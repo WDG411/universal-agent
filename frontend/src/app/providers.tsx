@@ -1,0 +1,102 @@
+import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Toaster } from 'sonner';
+import { useAuthStore } from '@/features/auth/store';
+import { useChatStore } from '@/features/chat/store';
+import { setUnauthorizedHandler } from '@/shared/api/token';
+import { Button } from '@/shared/components/ui/Button';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null };
+
+  private resetError = () => {
+    this.setState({ error: null });
+  };
+
+  private handleHotUpdate = () => {
+    if (this.state.error !== null) {
+      this.resetError();
+    }
+  };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidMount(): void {
+    import.meta.hot?.on('vite:afterUpdate', this.handleHotUpdate);
+  }
+
+  componentWillUnmount(): void {
+    import.meta.hot?.off('vite:afterUpdate', this.handleHotUpdate);
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('React render error:', error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex h-full items-center justify-center bg-[#fbfbfb] p-6">
+          <div className="w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
+            <h2 className="mb-2 text-sm font-semibold text-zinc-950">页面渲染异常</h2>
+            <pre className="mb-4 overflow-auto rounded-xl border border-red-200 bg-red-50/70 p-3 font-mono text-xs text-red-700 whitespace-pre-wrap">
+              {this.state.error.message}
+            </pre>
+            <div className="flex items-center gap-2">
+              <Button size="sm" onClick={() => window.location.reload()}>
+                重新加载工作台
+              </Button>
+              <Button size="sm" variant="outline" onClick={this.resetError}>
+                重试渲染
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+interface AppProvidersProps {
+  children: ReactNode;
+}
+
+export function AppProviders({ children }: AppProvidersProps) {
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      useChatStore.getState().resetAll();
+      useAuthStore.getState().logout();
+      queryClient.clear();
+    });
+    void useAuthStore.getState().bootstrap();
+
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, []);
+
+  return (
+    <AppErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        {children}
+        <Toaster position="top-center" richColors />
+      </QueryClientProvider>
+    </AppErrorBoundary>
+  );
+}

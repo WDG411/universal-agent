@@ -1,0 +1,314 @@
+@import "tailwindcss";
+@import "highlight.js/styles/github-dark.css";
+
+@layer base {
+  :root {
+    --canvas: #fbfbfb;
+    --sidebar: #f4f4f5;
+    --surface: #ffffff;
+    --border-hairline: #e4e4e7;
+    --ink-primary: #18181b;
+    --ink-secondary: #52525b;
+    --ink-muted: #a1a1aa;
+    font-family:
+      'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+      'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--canvas);
+    color: var(--ink-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* 精致细滚动条 */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(161, 161, 170, 0.35) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(161, 161, 170, 0.35);
+    border-radius: 9999px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(113, 113, 122, 0.55);
+  }
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: fadeSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 排版级 Markdown 样式（对齐 Antigravity / Claude / Codex） */
+.markdown-body {
+  color: #18181b;
+  font-size: 0.9375rem;
+  line-height: 1.75;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  color: #09090b;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  line-height: 1.35;
+}
+
+.markdown-body h1 {
+  font-size: 1.25rem;
+}
+
+.markdown-body h2 {
+  font-size: 1.125rem;
+}
+
+.markdown-body h3 {
+  font-size: 1rem;
+}
+
+.markdown-body p {
+  margin: 0.6rem 0;
+}
+
+.markdown-body p:first-child {
+  margin-top: 0;
+}
+
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body strong {
+  font-weight: 600;
+  color: #09090b;
+}
+
+.markdown-body blockquote {
+  margin: 0.75rem 0;
+  padding: 0.35rem 0 0.35rem 0.9rem;
+  border-left: 2px solid #d4d4d8;
+  color: #52525b;
+}
+
+.markdown-body pre {
+  margin: 0.85rem 0;
+  padding: 0.9rem 1rem;
+  border-radius: 0.75rem;
+  background-color: #18181b;
+  color: #f4f4f5;
+  border: 1px solid #27272a;
+  overflow-x: auto;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.markdown-body code {
+  font-family:
+    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.84em;
+}
+
+.markdown-body :not(pre) > code {
+  padding: 0.14rem 0.4rem;
+  border-radius: 0.375rem;
+  background-color: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  color: #18181b;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0.6rem 0;
+  padding-left: 1.4rem;
+}
+
+.markdown-body li {
+  margin: 0.25rem 0;
+}
+
+.markdown-body ul {
+  list-style-type: disc;
+}
+
+.markdown-body ol {
+  list-style-type: decimal;
+}
+
+.markdown-body hr {
+  margin: 1rem 0;
+  border-color: #e4e4e7;
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 0.875rem;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  border: 1px solid #e4e4e7;
+}
+
+.markdown-body th,
+.markdown-body td {
+  border-bottom: 1px solid #e4e4e7;
+  padding: 0.55rem 0.75rem;
+  text-align: left;
+}
+
+.markdown-body th {
+  background-color: #f4f4f5;
+  font-weight: 600;
+  color: #27272a;
+}
+
+.markdown-body a {
+  color: #4f46e5;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* 引用溯源弹窗与阅读器的紧凑 Markdown 排版 */
+.markdown-citation {
+  color: #27272a;
+  font-size: 0.8125rem;
+  line-height: 1.68;
+}
+
+.markdown-citation h1,
+.markdown-citation h2,
+.markdown-citation h3,
+.markdown-citation h4 {
+  color: #09090b;
+  font-weight: 600;
+  margin-top: 0.75rem;
+  margin-bottom: 0.35rem;
+  line-height: 1.35;
+}
+
+.markdown-citation h1 {
+  font-size: 0.9375rem;
+}
+
+.markdown-citation h2 {
+  font-size: 0.875rem;
+}
+
+.markdown-citation h3,
+.markdown-citation h4 {
+  font-size: 0.8125rem;
+}
+
+.markdown-citation > :first-child {
+  margin-top: 0;
+}
+
+.markdown-citation > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-citation p {
+  margin: 0.45rem 0;
+}
+
+.markdown-citation ul,
+.markdown-citation ol {
+  margin: 0.4rem 0;
+  padding-left: 1.25rem;
+}
+
+.markdown-citation ul {
+  list-style-type: disc;
+}
+
+.markdown-citation ol {
+  list-style-type: decimal;
+}
+
+.markdown-citation li {
+  margin: 0.15rem 0;
+}
+
+.markdown-citation blockquote {
+  margin: 0.5rem 0;
+  padding: 0.25rem 0 0.25rem 0.75rem;
+  border-left: 2px solid #d4d4d8;
+  color: #52525b;
+}
+
+.markdown-citation code {
+  font-family:
+    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+}
+
+.markdown-citation :not(pre) > code {
+  padding: 0.1rem 0.32rem;
+  border-radius: 0.3rem;
+  background-color: #f4f4f5;
+  border: 1px solid #e4e4e7;
+  color: #18181b;
+}
+
+.markdown-citation pre {
+  margin: 0.6rem 0;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.55rem;
+  background-color: #18181b;
+  color: #f4f4f5;
+  overflow-x: auto;
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
+.markdown-citation table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6rem 0;
+  font-size: 0.75rem;
+  border: 1px solid #e4e4e7;
+}
+
+.markdown-citation th,
+.markdown-citation td {
+  border-bottom: 1px solid #e4e4e7;
+  padding: 0.38rem 0.55rem;
+  text-align: left;
+}
+
+.markdown-citation th {
+  background-color: #f4f4f5;
+  font-weight: 600;
+  color: #27272a;
+}

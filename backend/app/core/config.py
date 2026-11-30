@@ -1,0 +1,122 @@
+import os
+from pathlib import Path
+
+from dotenv import dotenv_values
+from pydantic import Field, PostgresDsn, computed_field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+APP_ROOT = Path(__file__).resolve().parents[2]
+ENV_FILE_PATH = APP_ROOT / ".env"
+
+
+def load_merged_env() -> dict[str, str]:
+    """加载 .env 与系统环境变量的合并字典（系统环境变量优先级高于 .env）"""
+    file_values = dotenv_values(ENV_FILE_PATH) if ENV_FILE_PATH.exists() else {}
+    merged: dict[str, str] = {k: v for k, v in file_values.items() if v is not None}
+    merged.update(os.environ)
+    return merged
+
+
+class EnvSettings(BaseSettings):
+    """公共环境变量配置基类：统一指定 .env 文件路径与 UTF-8 编码"""
+
+    model_config = SettingsConfigDict(
+        env_file=(ENV_FILE_PATH,),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+
+class AppSettings(EnvSettings):
+    """Web 应用基础运行配置"""
+
+    name: str = Field(alias="APP_NAME")
+    host: str = Field(alias="APP_HOST")
+    port: int = Field(alias="APP_PORT")
+    debug: bool = Field(alias="APP_DEBUG")
+
+
+class DatabaseSettings(EnvSettings):
+    """PostgreSQL 数据库与连接池配置"""
+
+    host: str = Field(alias="DB_HOST")
+    port: int = Field(alias="DB_PORT")
+    name: str = Field(alias="DB_NAME")
+    user: str = Field(alias="DB_USER")
+    password: str = Field(alias="DB_PASSWORD")
+    biz_schema: str = Field(alias="DB_BIZ_SCHEMA")
+    agent_schema: str = Field(alias="DB_AGENT_SCHEMA")
+    echo: bool = Field(alias="DB_ECHO", default=False)
+    pool_size: int = Field(alias="DB_POOL_SIZE", default=5)
+    max_overflow: int = Field(alias="DB_MAX_OVERFLOW", default=10)
+    pool_timeout: int = Field(alias="DB_POOL_TIMEOUT", default=30)
+    pool_recycle: int = Field(alias="DB_POOL_RECYCLE", default=1800)
+
+    def build_url(self, scheme: str) -> str:
+        return PostgresDsn.build(
+            scheme=scheme,
+            username=self.user,
+            password=self.password,
+            host=self.host,
+            port=self.port,
+            path=self.name,
+        ).encoded_string()
+
+    @computed_field
+    @property
+    def url(self) -> str:
+        """业务数据库 SQLAlchemy 异步连接串（asyncpg 驱动）"""
+        return self.build_url("postgresql+asyncpg")
+
+    @computed_field
+    @property
+    def checkpoint_url(self) -> str:
+        """LangGraph Checkpointer 连接串（psycopg 驱动）"""
+        return self.build_url("postgresql")
+
+
+class JWTSettings(EnvSettings):
+    """JWT 令牌签发与校验配置"""
+
+    secret_key: str = Field(alias="JWT_SECRET_KEY")
+    algorithm: str = Field(alias="JWT_ALGORITHM")
+    expire_minutes: int = Field(alias="JWT_EXPIRE_MINUTES")
+
+
+class LoggingSettings(EnvSettings):
+    """日志级别配置"""
+
+    level: str = Field(alias="LOGGING_LEVEL", default="INFO")
+
+
+class RAGSettings(EnvSettings):
+    """RAG 知识库、Milvus 向量库与 MinerU 文档解析配置"""
+
+    milvus_host: str = Field(alias="MILVUS_HOST", default="127.0.0.1")
+    milvus_port: int = Field(alias="MILVUS_PORT", default=19530)
+    milvus_collection: str = Field(alias="MILVUS_COLLECTION", default="learn_agent_child_chunks")
+    mineru_token: str = Field(alias="MINERU_TOKEN", default="")
+    storage_dir: str = Field(alias="KNOWLEDGE_STORAGE_DIR", default="data/knowledge")
+
+    @computed_field
+    @property
+    def milvus_uri(self) -> str:
+        return f"http://{self.milvus_host}:{self.milvus_port}"
+
+    @property
+    def storage_path(self) -> Path:
+        path = Path(self.storage_dir)
+        return path if path.is_absolute() else (APP_ROOT / path)
+
+
+class Settings(BaseSettings):
+    """聚合应用基础配置的顶层对象（LLM/Embedding/Rerank 清单由 config/models.yaml 驱动）"""
+
+    app: AppSettings = Field(default_factory=AppSettings)
+    db: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    jwt: JWTSettings = Field(default_factory=JWTSettings)
+    logging: LoggingSettings = Field(default_factory=LoggingSettings)
+    rag: RAGSettings = Field(default_factory=RAGSettings)
+
+
+settings = Settings()

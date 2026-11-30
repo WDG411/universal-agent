@@ -1,0 +1,167 @@
+# 前后端通信协议规范（API & SSE & HITL）
+
+> 本文档为 `learn-agent` 与 `learn-react` 之间通信契约的**单一事实来源**。
+> 任何接口或事件变更必须按 **本文档 → 后端 `schemas` → 前端 `src/protocol/` → 具体实现** 的顺序同步更新。
+
+---
+
+## 1. 基础约定
+
+- **接口前缀**：统一 `/api/<模块>/<动作>`，**不使用 `/v1` 版本前缀**。
+- **HTTP 方法**：采用 **RPC 风格，全站仅使用 `GET`（查询）和 `POST`（变更 / 流式执行）**，不使用 `PUT`、`PATCH`、`DELETE`。
+- **本地地址与代理**：
+  - 后端：`http://127.0.0.1:8000`
+  - 前端：`http://127.0.0.1:5173`，Vite 将 `/api/*` 反向代理至后端 `http://127.0.0.1:8000`（后端同时保留本地 CORS 配置便于独立调试）。
+- **字段命名**：JSON 请求体、响应体及 SSE 载荷统一使用 **`snake_case`**。
+- **鉴权方式**：**JWT Bearer Token**。除 `/api/auth/register`、`/api/auth/login` 与 `/health` 外，所有业务接口均需携带请求头：
+  ```http
+  Authorization: Bearer <access_token>
+  ```
+- **归属隔离**：所有涉及 `thread_id` 的接口，后端必须校验该会话归属于当前 JWT 解析出的用户。
+
+---
+
+## 2. 接口清单
+
+### 2.1 鉴权（`auth`）
+
+| 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `POST /api/auth/register` | `{ username, password }` | `{ id, username, created_at }` | 注册新用户 |
+| `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: { id, username } }` | 登录签发 JWT |
+| `GET /api/auth/me` | Header JWT | `{ id, username }` | 获取当前登录用户 |
+
+### 2.2 会话管理（`chat_thread`）
+
+| 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET /api/chat-thread/list` | — | `ChatThread[]` | 当前用户会话列表（按更新时间倒序） |
+| `POST /api/chat-thread/create` | `{ title? }` | `ChatThread`（含 `thread_id`） | 创建新会话 |
+| `POST /api/chat-thread/rename` | `{ thread_id, title }` | `ChatThread` | 重命名会话 |
+| `POST /api/chat-thread/delete` | `{ thread_id }` | `{ ok: true }` | 删除会话 |
+| `GET /api/chat-thread/messages` | Query: `thread_id`, `agent_id` | `{ thread_id, messages: MessageItem[], pending_interrupt: InterruptPayload \| null }` | 拉取历史消息与挂起的 HITL 中断态（显式传 `agent_id`） |
+| `GET /api/chat-thread/state` | Query: `thread_id`, `agent_id` | `{ thread_id, next_nodes: string[], checkpoint_id: string \| null, values: Record<string, any> }` | 获取当前 Graph State 快照（显式传 `agent_id`） |
+
+### 2.3 对话与 HITL 执行（`chat`）
+
+| 方法与路径 | 请求 Body | 响应类型 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `POST /api/chat/stream` | `{ thread_id, message, agent_id, kb_ids? }` | `text/event-stream` | 发送新消息（显式传 `agent_id`，可选挂载 `kb_ids`），流式返回执行事件 |
+| `POST /api/chat/resume` | `{ thread_id, interrupt_id, decision, agent_id, kb_ids? }` | `text/event-stream` | 提交 HITL 人工决策恢复执行（显式传 `agent_id`），继续流式返回 |
+
+`decision` 结构约定：
+```json
+{
+  "action": "approve | reject | edit | input",
+  "data": {},
+  "reason": null
+}
+```
+- `approve`：同意继续执行（如高风险工具调用审批通过）
+- `reject`：拒绝执行，可附带 `reason` 说明原因
+- `edit`：修订参数或内容后继续，`data` 携带修订后的结构化数据
+- `input`：向 Agent 补充额外信息，`data` 携带用户输入内容
+
+### 2.4 知识库与 RAG（`knowledge`）
+
+| 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET /api/knowledge/list` | — | `KnowledgeBaseItem[]` | 获取当前用户全部知识库及下属文档清单 |
+| `GET /api/knowledge/events` | JWT Bearer | `text/event-stream` | 接收当前用户入库进度变化通知 |
+| `POST /api/knowledge/create` | `{ name, description? }` | `KnowledgeBaseItem` | 创建新知识库 |
+| `POST /api/knowledge/update-config` | `{ kb_id, config }` | `KnowledgeBaseItem` | 更新分块大小、混合检索与 Rerank 配置 |
+| `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与磁盘文件 |
+| `POST /api/knowledge/upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 保存原文件并提交后台队列（HTTP 202） |
+| `POST /api/knowledge/document-retry` | `{ doc_id }` | `KnowledgeDocumentItem` | 使用原文件重试失败任务（HTTP 202） |
+| `POST /api/knowledge/document-toggle` | `{ doc_id, enabled }` | `KnowledgeDocumentItem` | 启用或停用指定文档检索（即时生效） |
+| `POST /api/knowledge/document-delete` | `{ doc_id }` | `{ ok: true }` | 删除指定文档并清理 Milvus 子块与 PG 父块 |
+| `POST /api/knowledge/retrieve` | `{ query, kb_ids, top_k? }` | `RetrievedChunkItem[]` | 混合检索（Dense + 中文 BM25）+ Cross-Encoder 重排预览 |
+
+上传使用知识库当前的分块参数。向量模型与共享索引保持一致。长 PDF 以同一个文档 ID 入库。后端默认每批最多 200 页，并优先按目录书签分批。解析服务拒绝当前批次页数时，后端缩小批次后重试。全部解析成功后合并正文，再执行语义分块。
+
+上传和重试返回 `status: "processing"`，表示任务已提交。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。阶段来自业务表，页数按本地已保存的 PDF 批次计算。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留原文档 ID、上传时的分块设置与已完成的解析批次。待入库或正在入库的文档及其所属知识库删除请求返回 409。
+
+知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`。收到任一事件后读取 `GET /api/knowledge/list` 获取最新快照。断线重连使用相同流程补齐离线期间的状态变化。通知可合并，知识库事件不携带对话 `run_id`。
+
+### 2.5 元数据（`meta`）
+
+| 方法与路径 | 响应核心字段 | 说明 |
+| :--- | :--- | :--- |
+| `GET /api/meta/agents` | `Array<{ agent_id, name, description, tier, capabilities }>` | 获取已注册可用 Agent（含三层编排 `orchestrator` 与第二层 `specialist`） |
+| `GET /api/meta/models` | `{ loaded_models: string[], roles: Record<string, string> }` | 获取启动期预加载的模型清单与内部职能绑定关系 |
+
+---
+
+## 3. 统一错误规范
+
+所有非 2xx 业务错误统一返回如下 JSON 结构：
+```json
+{
+  "code": "ERROR_CODE",
+  "message": "面向用户的错误说明",
+  "detail": null
+}
+```
+
+常用状态码约定：
+- `401 Unauthorized`：未携带 Token 或 Token 过期/无效（前端统一清理登录态并跳转登录）。
+- `403 Forbidden`：无权限访问目标资源。
+- `404 Not Found`：资源（如 `thread_id`）不存在。
+- `409 Conflict`：状态冲突（例如同一 `thread_id` 正在执行中、处于 HITL 挂起态却直接调用 `/api/chat/stream`、或重复提交已消费的 `interrupt_id`）。
+- `422 Unprocessable Entity`：请求参数校验失败。
+
+---
+
+## 4. 统一 SSE 事件协议
+
+后端使用 FastAPI 原生 `EventSourceResponse` + `ServerSentEvent`，所有事件格式严格为：
+```text
+event: <event_type>
+data: <json_string>
+
+```
+
+**对话事件约束**：每条事件的 JSON `data` 均包含 `run_id`（单次执行唯一 ID，前端用于关联流式块与防止会话切换串台）。
+
+| `event` | JSON `data` 结构 | 前端处理行为 |
+| :--- | :--- | :--- |
+| `run_start` | `{ run_id, thread_id }` | 初始化本轮运行态，锁定重复发送 |
+| `thread_title` | `{ run_id, thread_id, title }` | 默认标题自动生成并写入后，立即刷新会话列表 |
+| `node_start` | `{ run_id, node, task_id? }` | 高亮当前正在执行的 Graph 节点 |
+| `node_end` | `{ run_id, node, task_id? }` | 标记节点完成 |
+| `token` | `{ run_id, message_id, content, reasoning?, provisional? }` | 模型原始分片。带 `provisional: true` 时只进入调试检查器 |
+| `answer` | `{ run_id, message_id, content }` | 模型步骤完成且无工具调用时发布正文，并收起本轮执行过程 |
+| `progress` | `{ run_id, message_id, progress_id, text }` | 追加模型主动发布的进度说明，运行结束后折叠到本轮执行过程 |
+| `message_remove` | `{ run_id, message_id }` | 审核层打回重答时撤回已流式输出的草稿消息气泡 |
+| `tool_call` | `{ run_id, message_id?, tool_call_id, name, args }` | 记录工具调用事件（状态：`running`） |
+| `tool_result` | `{ run_id, tool_call_id, name, output, is_error, sources? }` | 更新对应工具卡片为 `success` / `error` |
+| `interrupt` | `{ run_id, interrupt_id, kind, title, description?, payload }` | 挂起执行并按 `kind` 查前端注册表渲染 HITL 交互卡片 |
+| `state_update` | `{ run_id, next_nodes, values }` | 更新右侧调试抽屉中的 Graph State |
+| `error` | `{ run_id, code, message }` | 展示流内错误提示 |
+| `done` | `{ run_id, status, duration_ms? }` | 结束本次流；`status` 取值：`completed` \| `interrupted` \| `cancelled` \| `error` |
+
+---
+
+节点起止来自 LangGraph 的 `tasks` 模式。同名节点可通过 `task_id` 区分。工具调用、结果与正文补发来自 `updates`，模型正文增量来自 `messages`。
+对话历史通过消息和 Checkpoint 恢复工具调用、返回结果与挂起的 HITL 卡片。节点起止用于当前流式状态和调试抽屉。
+模型可调用 `report_progress` 发布简短的用户可读说明。后端从 `updates` 提取该调用并发出 `progress`。历史消息的 `progress` 数组包含 `{ progress_id, text }`，供刷新后回看。进度文案与正文 token 分开归约。
+完成后的 `duration_ms` 为本轮从发送到完成的耗时，含人工等待时间。同一值保存在历史用户消息中。路由与审核模型的输出不会进入正文事件。
+
+知识库工具的 `sources` 是本次检索命中的来源快照数组。每项包含 `parent_id`、`kb_id`、`doc_id`、`file_name`、`section_path` 和 `content`。回答通过 `[来源](#source-<parent_id>)` 引用本轮来源，前端显示紧凑的编号并提供就近的来源预览。历史消息的 `tool_calls[].sources` 提供相同快照。
+明确要求运行 RAG 或检索知识库时，本轮至少尝试一次检索。传入 `kb_ids` 时检索限定在这些库。为空时检索当前用户拥有的可用知识库。引用取自实际召回结果。
+
+## 5. HITL 全链路闭环约定
+
+1. **触发中断**：
+   - Agent 节点内部调用 LangGraph `interrupt({...})`。
+   - PostgreSQL `AsyncPostgresSaver` 持久化当前 Checkpoint 与 Interrupt 载荷。
+   - 后端事件翻译器发出 `event: interrupt`，随后发出 `event: done`（`status: "interrupted"`）。
+2. **挂起态保护**：
+   - 会话存在未决 `interrupt` 时，若前端误调 `POST /api/chat/stream`，后端必须拒绝并返回 `409 Conflict`。
+3. **页面刷新可恢复**：
+   - 用户刷新页面或切换回该会话时，前端调用 `GET /api/chat-thread/messages?thread_id=...`。
+   - 后端合并返回历史消息与 Checkpointer 中未决的 `pending_interrupt`，前端据此立即恢复 HITL 卡片。
+4. **人工决策恢复**：
+   - 用户在卡片中操作后，前端调用 `POST /api/chat/resume` 传入 `thread_id`、`interrupt_id` 与 `decision`。
+   - 后端校验 `interrupt_id` 有效后，按中断 ID 构造 `Command(resume={interrupt_id: decision})` 恢复同一 `thread_id` 的图执行，并继续以标准 SSE 流向前端推送后续事件（支持多轮连续中断）。
+   - 恢复使用本轮新对话开始时保存的智能体和知识库范围。输入框修改的智能体应用于下一条新消息。

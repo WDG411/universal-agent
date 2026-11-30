@@ -1,0 +1,117 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: learn-agent-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-learn_agent}
+      POSTGRES_USER: ${DB_USER:-learn_agent}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-learn_agent_123}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - learn_agent_pg_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-learn_agent} -d ${DB_NAME:-learn_agent}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - learn-agent-net
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.13
+    container_name: learn-agent-etcd
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - learn_agent_etcd_data:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - learn-agent-net
+
+  minio:
+    image: minio/minio:RELEASE.2022-10-24T18-35-07Z
+    container_name: learn-agent-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
+    command: minio server /minio_data --console-address ":9001"
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - learn_agent_minio_data:/minio_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - learn-agent-net
+
+  milvus:
+    image: milvusdb/milvus:v3.0.0
+    container_name: learn-agent-milvus
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
+    command: milvus run standalone
+    ports:
+      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
+      - "127.0.0.1:9091:9091"
+    volumes:
+      - learn_agent_milvus_data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+    restart: unless-stopped
+    networks:
+      - learn-agent-net
+
+  attu:
+    image: zilliz/attu:v3.0.0-beta.6
+    container_name: learn-agent-attu
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - MILVUS_ADDRESS=milvus:19530
+    volumes:
+      - learn_agent_attu_data:/data
+    depends_on:
+      milvus:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - learn-agent-net
+
+volumes:
+  learn_agent_pg_data:
+  learn_agent_etcd_data:
+  learn_agent_minio_data:
+  learn_agent_milvus_data:
+  learn_agent_attu_data:
+
+networks:
+  learn-agent-net:
+    driver: bridge

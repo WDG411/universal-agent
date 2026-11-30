@@ -1,0 +1,98 @@
+from datetime import datetime, timezone
+from uuid import UUID
+
+from sqlalchemy import desc, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.infra.database import open_session
+
+from .models import ChatThread
+
+
+class ChatThreadRepository:
+    """会话元数据表数据访问层（操作 biz.chat_threads）"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_by_user(self, user_id: int) -> list[ChatThread]:
+        """查询指定用户的全部会话，按最后活跃时间倒序排列"""
+        stmt = (
+            select(ChatThread)
+            .where(ChatThread.user_id == user_id)
+            .order_by(desc(ChatThread.updated_at))
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def get_owned(self, user_id: int, thread_id: UUID) -> ChatThread | None:
+        """按 thread_id 与 user_id 联合校验归属权"""
+        stmt = select(ChatThread).where(
+            ChatThread.id == thread_id,
+            ChatThread.user_id == user_id,
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def create(
+        self,
+        user_id: int,
+        title: str,
+        *,
+        title_source: str = "default",
+    ) -> ChatThread:
+        """为用户创建一条新会话元数据记录"""
+        thread = ChatThread(user_id=user_id, title=title, title_source=title_source)
+        self.session.add(thread)
+        await self.session.commit()
+        await self.session.refresh(thread)
+        return thread
+
+    async def rename(self, thread: ChatThread, title: str) -> ChatThread:
+        """用户显式重命名会话：同步将 title_source 置为 'user'，防止后续被自动起标题覆盖"""
+        thread.title = title
+        thread.title_source = "user"
+        thread.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+        await self.session.refresh(thread)
+        return thread
+
+    async def apply_auto_title(self, user_id: int, thread_id: UUID, title: str) -> bool:
+        """原子条件更新自动标题：仅当 title_source 仍为 'default' 时生效"""
+        stmt = (
+            update(ChatThread)
+            .where(
+                ChatThread.id == thread_id,
+                ChatThread.user_id == user_id,
+                ChatThread.title_source == "default",
+            )
+            .values(
+                title=title,
+                title_source="auto",
+                updated_at=datetime.now(timezone.utc),
+            )
+        )
+        result = await self.session.execute(stmt)
+        await self.session.commit()
+        return (result.rowcount or 0) > 0
+
+    @classmethod
+    async def apply_auto_title_isolated(
+        cls,
+        user_id: int,
+        thread_id: UUID,
+        title: str,
+    ) -> bool:
+        """脱离请求生命周期的后台短事务写入，避免与 SSE 请求并发共用同一 AsyncSession"""
+        async with open_session() as session:
+            return await cls(session).apply_auto_title(user_id, thread_id, title)
+
+    async def touch(self, thread: ChatThread) -> None:
+        """刷新会话活跃时间并立即提交，避免 SSE 长连接期间事务挂起"""
+        thread.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+
+    async def delete(self, thread: ChatThread) -> None:
+        """从业务表中删除会话元数据记录"""
+        await self.session.delete(thread)
+        await self.session.commit()

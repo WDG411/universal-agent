@@ -1,0 +1,499 @@
+import asyncio
+import json
+import sys
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
+import uuid
+from threading import Event
+from types import SimpleNamespace
+
+from pypdf import PdfReader, PdfWriter
+from fastapi.testclient import TestClient
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage
+import pytest
+
+from app.agents.schemas import ReviewDecision
+from app.core.config import settings
+from app.infra.llm import (
+    get_embedding_model,
+    get_reranker,
+    get_role_embedding,
+    get_role_reranker,
+)
+from app.main import app
+from app.infra.database import close_database, open_session
+from app.modules.knowledge.notifications import KnowledgeNotifications, notify_ingestion_change
+from app.modules.knowledge.router import knowledge_events
+from app.rag import ParentChildSplitter
+from app.rag.exceptions import DocumentParseError
+from app.rag.parsers import parse_document_to_markdown
+from app.rag.parse_checkpoint import ParseCheckpoint, ParsePaused
+
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
+class _ToolFakeLLM(FakeMessagesListChatModel):
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+@pytest.mark.asyncio
+async def test_knowledge_sse_updates_only_the_owner_after_commit():
+    notifications = KnowledgeNotifications()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        knowledge_notifications=notifications,
+    )))
+    owner_stream = knowledge_events(request, 71)
+    listener = asyncio.create_task(notifications.listen())
+    try:
+        with notifications.subscribe(72) as other:
+            assert (await anext(owner_stream)).event == "knowledge_ready"
+            assert (await asyncio.wait_for(anext(owner_stream), timeout=3)).event == "knowledge_changed"
+            assert other.is_set()  # 初次建立 PostgreSQL 监听时各订阅同步一次快照
+            other.clear()
+            async with open_session() as session:
+                await notify_ingestion_change(session, 71)
+                await session.commit()
+            assert (await asyncio.wait_for(anext(owner_stream), timeout=3)).event == "knowledge_changed"
+            assert not other.is_set()
+    finally:
+        await owner_stream.aclose()
+        listener.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await listener
+        await close_database()
+
+
+def _wait_for_document(client, headers, kb_id, doc_id):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        response = client.get("/api/knowledge/list", headers=headers)
+        response.raise_for_status()
+        kb = next(item for item in response.json() if item["kb_id"] == kb_id)
+        doc = next(item for item in kb["documents"] if item["doc_id"] == doc_id)
+        if doc["status"] != "processing":
+            return doc
+        time.sleep(0.1)
+    pytest.fail(f"等待文档 {doc_id} 入库超时")
+
+
+@pytest.mark.asyncio
+async def test_mineru_page_limit_and_long_document(tmp_path):
+    with PdfWriter() as writer:
+        writer.add_blank_page(width=100, height=100)
+        writer.write(tmp_path / "book.pdf")
+    with (
+        patch.object(settings.rag, "mineru_token", "test"),
+        patch("app.rag.parsers.MinerU") as mineru,
+        patch("app.rag.parsers._optimize_markdown_headings") as optimize,
+    ):
+        result = mineru.return_value.extract.return_value
+        result.state = "failed"
+        result.error = "number of pages exceeds limit (200 pages), please split the file and try again"
+        with pytest.raises(DocumentParseError, match="200 pages"):
+            await parse_document_to_markdown(tmp_path / "book.pdf")
+        result.state = "done"
+        result.markdown = "正文" * 20000
+        assert await parse_document_to_markdown(tmp_path / "book.pdf") == result.markdown
+        optimize.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_long_pdf_uses_bookmark_boundary_before_semantic_chunking(tmp_path):
+    path = tmp_path / "book.pdf"
+    with PdfWriter() as writer:
+        for _ in range(7):
+            writer.add_blank_page(width=100, height=100)
+        writer.add_outline_item("第二章", 4)
+        writer.write(path)
+
+    batches = []
+    def extract(part, **kwargs):
+        with open(part, "rb") as stream:
+            batches.append(len(PdfReader(stream).pages))
+        return MagicMock(state="done", markdown=f"# 第{len(batches)}章" + "原文" * 3000)
+
+    with (
+        patch.object(settings.rag, "mineru_token", "test"),
+        patch("app.rag.parsers.MINERU_PAGE_LIMIT", 5),
+        patch("app.rag.parsers.MinerU") as mineru,
+    ):
+        mineru.return_value.extract.side_effect = extract
+        markdown = await parse_document_to_markdown(path)
+    assert batches == [4, 3]
+    assert markdown.index("# 第1章") < markdown.index("# 第2章")
+    assert path.is_file()
+
+
+@pytest.mark.asyncio
+async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):
+    path = tmp_path / "book.pdf"
+    with PdfWriter() as writer:
+        for width in range(101, 108):
+            writer.add_blank_page(width=width, height=100)
+        writer.write(path)
+
+    attempts = []
+
+    def extract(part, **kwargs):
+        with open(part, "rb") as stream:
+            pages = [int(page.mediabox.width) for page in PdfReader(stream).pages]
+        attempts.append(pages)
+        if len(pages) > 3:
+            return MagicMock(state="failed", error="number of pages exceeds limit (3 pages)")
+        return MagicMock(state="done", markdown=", ".join(map(str, pages)))
+
+    with (
+        patch.object(settings.rag, "mineru_token", "test"),
+        patch("app.rag.parsers.MinerU") as mineru,
+        patch("app.rag.parsers._optimize_markdown_headings", side_effect=lambda text: text),
+    ):
+        mineru.return_value.extract.side_effect = extract
+        markdown = await parse_document_to_markdown(path)
+
+    assert list(map(len, attempts)) == [7, 3, 3, 1]
+    assert markdown == "101, 102, 103\n\n104, 105, 106\n\n107"
+
+
+def test_parent_child_splitter_preserves_hierarchy_and_metadata():
+    """验证父子切分器按 Markdown 标题生成父块，并把章节路径注入子块与标量元数据"""
+    sample_md = (
+        "# 第一章 平台架构\n"
+        "## 1.1 分层原则\n"
+        "严格遵循 modules -> (agents, rag, infra) -> core 单向依赖。\n\n"
+        "## 1.2 双库存储\n"
+        "父块写入 PostgreSQL 保存完整上下文，子块写入 Milvus 3.0 执行混合检索。\n"
+    )
+    kb_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    parents, children = ParentChildSplitter.split(
+        sample_md,
+        user_id=7,
+        kb_id=kb_id,
+        doc_id=doc_id,
+        file_name="arch.md",
+        chunk_strategy="parent_child_markdown",
+        child_chunk_size=128,
+        child_chunk_overlap=20,
+    )
+
+    assert len(parents) == 2
+    assert parents[0].section_path == ["第一章 平台架构", "1.1 分层原则"]
+    assert parents[1].section_path == ["第一章 平台架构", "1.2 双库存储"]
+    assert len(children) >= 2
+    assert children[0].metadata == {
+        "user_id": 7,
+        "kb_id": str(kb_id),
+        "doc_id": str(doc_id),
+        "parent_id": str(parents[0].id),
+    }
+    assert children[0].page_content.startswith("第一章 平台架构 > 1.1 分层原则")
+
+
+@pytest.mark.asyncio
+async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):
+    source = tmp_path / "book.pdf"
+    with PdfWriter() as writer:
+        for width in range(101, 106):
+            writer.add_blank_page(width=width, height=100)
+        writer.write(source)
+
+    stop = Event()
+    checkpoint = ParseCheckpoint(source, stop)
+    attempts = []
+
+    def extract(part, **kwargs):
+        with open(part, "rb") as stream:
+            pages = [int(page.mediabox.width) for page in PdfReader(stream).pages]
+        attempts.append(pages)
+        if len(attempts) == 1:
+            stop.set()
+        elif len(attempts) == 2:
+            return MagicMock(state="failed", error="OCR 测试故障")
+        return MagicMock(state="done", markdown=", ".join(map(str, pages)))
+
+    with (
+        patch.object(settings.rag, "mineru_token", "test"),
+        patch("app.rag.parsers.MINERU_PAGE_LIMIT", 2),
+        patch("app.rag.parsers.MinerU") as mineru,
+        patch("app.rag.parsers._optimize_markdown_headings", side_effect=lambda text: text),
+    ):
+        mineru.return_value.extract.side_effect = extract
+        with pytest.raises(ParsePaused):
+            await parse_document_to_markdown(source, checkpoint=checkpoint)
+        assert checkpoint.progress() == (2, 5)
+        with pytest.raises(DocumentParseError, match="第 3–4 页"):
+            await parse_document_to_markdown(source, checkpoint=ParseCheckpoint(source))
+        markdown = await parse_document_to_markdown(source, checkpoint=ParseCheckpoint(source))
+
+    assert attempts == [[101, 102], [103, 104], [103, 104], [105]]
+    assert markdown == "101, 102\n\n103, 104\n\n105"
+    assert checkpoint.progress() == (5, 5)
+
+
+def test_long_heading_and_unbroken_body_fit_chunk_limits():
+    parents, children = ParentChildSplitter.split(
+        "# " + "题" * 200 + "\n" + "文" * 4000,
+        user_id=1, kb_id=uuid.uuid4(), doc_id=uuid.uuid4(), file_name="long.md",
+        chunk_strategy="parent_child_markdown", child_chunk_size=128, child_chunk_overlap=20,
+    )
+    assert parents and children
+    assert all(len(chunk.content) <= 2200 for chunk in parents)
+    assert all(len(chunk.page_content) <= 128 for chunk in children)
+    assert parents[0].section_path == ["题" * 200]
+
+
+def test_embedding_and_reranker_forbid_implicit_default():
+    """验证向量与重排模型获取函数强制显式传参，禁止空参回退"""
+    with pytest.raises(TypeError):
+        get_embedding_model()  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        get_reranker()  # type: ignore[call-arg]
+    with pytest.raises(ValueError):
+        get_role_embedding("")
+    with pytest.raises(ValueError):
+        get_role_reranker("   ")
+
+
+def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
+    source = tmp_path / "book.pdf"
+    with PdfWriter() as writer:
+        for _ in range(3):
+            writer.add_blank_page(width=100, height=100)
+        writer.write(source)
+
+    attempts = []
+
+    def extract(part, **kwargs):
+        with open(part, "rb") as stream:
+            attempts.append(len(PdfReader(stream).pages))
+        if len(attempts) == 2:
+            return MagicMock(state="failed", error="OCR 测试故障")
+        return MagicMock(state="done", markdown="# 章节\n正文示例")
+
+    with (
+        patch.object(settings.rag, "mineru_token", "test"),
+        patch("app.rag.parsers.MINERU_PAGE_LIMIT", 2),
+        patch("app.rag.parsers.MinerU") as mineru,
+        patch("app.rag.parsers._optimize_markdown_headings", side_effect=lambda text: text),
+        patch("app.modules.knowledge.ingestion.get_milvus_store", return_value=AsyncMock()),
+        TestClient(app) as client,
+    ):
+        mineru.return_value.extract.side_effect = extract
+        creds = {"username": f"rag_retry_{uuid.uuid4().hex}", "password": "password123"}
+        client.post("/api/auth/register", json=creds).raise_for_status()
+        token = client.post("/api/auth/login", json=creds).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        kb_id = client.post("/api/knowledge/create", json={"name": "重试测试"}, headers=headers).json()["kb_id"]
+        try:
+            response = client.post(
+                "/api/knowledge/upload", data={"kb_id": kb_id},
+                files={"file": ("book.pdf", source.read_bytes(), "application/pdf")}, headers=headers,
+            )
+            assert response.status_code == 202
+            doc_id = response.json()["doc_id"]
+            failed = _wait_for_document(client, headers, kb_id, doc_id)
+            assert (failed["status"], failed["pages_done"], failed["pages_total"]) == ("failed", 2, 3)
+            assert "第 3–3 页" in failed["error_message"]
+            retry = client.post("/api/knowledge/document-retry", json={"doc_id": doc_id}, headers=headers)
+            assert retry.status_code == 202
+            assert retry.json()["doc_id"] == doc_id
+            ready = _wait_for_document(client, headers, kb_id, doc_id)
+            assert ready["status"] == "ready", ready
+            assert attempts == [2, 1, 1]
+        finally:
+            client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers).raise_for_status()
+
+
+def test_live_rag_lifecycle_and_agent_retrieval():
+    """端到端集成测试（真实 PostgreSQL + Milvus 3.0 + DashScope Embedding/Rerank）：
+    建库 -> MinerU 无 Token 报错校验 -> 上传 MD -> 混合检索与重排 -> 停用/启用切换 -> 对话工具召回 -> 删除清理
+    """
+    sample_markdown = (
+        "# 第三章 安全与鉴权规范\n"
+        "## 3.1 令牌校验规则\n"
+        "全站业务接口必须携带 JWT Bearer Token，且所有涉及 thread_id 或 kb_id 的操作均校验归属权。\n\n"
+        "## 3.2 违约审计条款\n"
+        "若发生未授权越权访问尝试，系统必须返回 HTTP 404 或 401，并写入结构化安全告警日志（code=AUTH_AUDIT_ALERT）。\n"
+    ).encode("utf-8")
+
+    with TestClient(app) as client:
+        # 1. 注册登录
+        username = f"rag_tester_{uuid.uuid4().hex[:8]}"
+        client.post("/api/auth/register", json={"username": username, "password": "password123"})
+        token = client.post(
+            "/api/auth/login",
+            json={"username": username, "password": "password123"},
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # 2. 创建知识库
+        created = client.post(
+            "/api/knowledge/create",
+            json={"name": "安全规范测试库", "description": "RAG 端到端自动化验证"},
+            headers=headers,
+        )
+        assert created.status_code == 200
+        kb_id = created.json()["kb_id"]
+
+        # 3. 验证禁止黑盒降级：当 MINERU_TOKEN 为空时上传 PDF 直接返回 400 MINERU_TOKEN_MISSING
+        with patch.object(settings.rag, "mineru_token", ""):
+            pdf_res = client.post(
+                "/api/knowledge/upload",
+                data={"kb_id": kb_id},
+                files={"file": ("spec.pdf", b"%PDF-1.4 fake", "application/pdf")},
+                headers=headers,
+            )
+            assert pdf_res.status_code == 400
+            assert pdf_res.json()["code"] == "MINERU_TOKEN_MISSING"
+
+        # 4. 上传 Markdown 文档 -> 真实切分、DashScope 向量化、写入 Milvus 3.0 与 PG 父块表
+        up_res = client.post(
+            "/api/knowledge/upload",
+            data={"kb_id": kb_id},
+            files={"file": ("security_spec.md", sample_markdown, "text/markdown")},
+            headers=headers,
+        )
+        assert up_res.status_code == 202
+        assert up_res.json()["ingest_stage"] == "queued"
+        doc = _wait_for_document(client, headers, kb_id, up_res.json()["doc_id"])
+        assert doc["status"] == "ready", doc
+        assert doc["parent_chunks"] == 2
+        assert doc["child_chunks"] >= 2
+        doc_id = doc["doc_id"]
+
+        # 5. 调用混合检索 + gte-rerank-v2 重排接口验证父块召回
+        ret_res = client.post(
+            "/api/knowledge/retrieve",
+            json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id], "top_k": 2},
+            headers=headers,
+        )
+        assert ret_res.status_code == 200
+        hits = ret_res.json()
+        assert len(hits) >= 1
+        assert hits[0]["file_name"] == "security_spec.md"
+        assert "AUTH_AUDIT_ALERT" in hits[0]["content"]
+        assert hits[0]["score"] > 0
+
+        # 6. 停用文档应即时屏蔽检索命中；重新启用后立即恢复
+        toggle_off = client.post(
+            "/api/knowledge/document-toggle",
+            json={"doc_id": doc_id, "enabled": False},
+            headers=headers,
+        )
+        assert toggle_off.status_code == 200
+        assert toggle_off.json()["enabled"] is False
+
+        ret_disabled = client.post(
+            "/api/knowledge/retrieve",
+            json={"query": "AUTH_AUDIT_ALERT", "kb_ids": [kb_id]},
+            headers=headers,
+        )
+        assert ret_disabled.status_code == 200
+        assert ret_disabled.json() == []
+
+        toggle_on = client.post(
+            "/api/knowledge/document-toggle",
+            json={"doc_id": doc_id, "enabled": True},
+            headers=headers,
+        )
+        assert toggle_on.status_code == 200
+        assert toggle_on.json()["enabled"] is True
+
+        # 7. 验证通过对话流 + RuntimeContext.kb_ids 调通 task_agent -> search_knowledge_base -> review_node
+        thread_id = client.post("/api/chat-thread/create", json={"title": "RAG 对话测试"}, headers=headers).json()["thread_id"]
+        spec = client.app.state.agent_registry.get("task_agent")
+        assert spec is not None
+
+        fake_kb_llm = _ToolFakeLLM(
+            responses=[
+                AIMessage(
+                    content="",
+                    id="kb_progress_msg",
+                    tool_calls=[{
+                        "id": "tc_progress",
+                        "name": "report_progress",
+                        "args": {"text": "我会先查阅已挂载的规范。"},
+                    }],
+                ),
+                AIMessage(
+                    content="",
+                    id="kb_tc_msg",
+                    tool_calls=[
+                        {
+                            "id": "tc_rag_1",
+                            "name": "search_knowledge_base",
+                            "args": {"query": "越权访问告警错误码"},
+                        }
+                    ],
+                ),
+                AIMessage(content="根据《security_spec.md》3.2 章节，越权访问会写入 AUTH_AUDIT_ALERT 日志。", id="kb_final_msg"),
+            ]
+        )
+        reviewer_mock = MagicMock()
+        reviewer_mock.ainvoke = AsyncMock(return_value=ReviewDecision(passed=True, comment="依据准确"))
+        router_mock = MagicMock()
+        router_mock.with_structured_output.return_value = reviewer_mock
+
+        # 动态构建绑定了 mock 模型的新主图来跑 HTTP /api/chat/stream 端到端闭环（同时共用真实 Checkpointer + 真实 Milvus/PG 检索）
+        with (
+            patch("app.agents.graphs.workflows.get_role_model", return_value=fake_kb_llm),
+            patch("app.agents.reviewer.get_role_model", return_value=router_mock),
+        ):
+            from app.agents.graphs.orchestrator import build_main_graph
+
+            original_graph = spec.graph
+            spec.graph = build_main_graph(client.app.state.checkpointer)
+            try:
+                stream_res = client.post(
+                    "/api/chat/stream",
+                    json={
+                        "thread_id": thread_id,
+                        "message": "越权访问会记录什么日志错误码？",
+                        "agent_id": "task_agent",
+                        "kb_ids": [kb_id],
+                    },
+                    headers=headers,
+                )
+            finally:
+                spec.graph = original_graph
+
+        assert stream_res.status_code == 200
+        assert stream_res.text.index("event: progress") < stream_res.text.index("event: tool_call")
+        assert "search_knowledge_base" in stream_res.text
+        assert "AUTH_AUDIT_ALERT" in stream_res.text
+        assert '"status": "completed"' in stream_res.text or '"status":"completed"' in stream_res.text
+
+        tool_results = [
+            json.loads(frame.split("data: ", 1)[1])
+            for frame in stream_res.text.replace("\r\n", "\n").split("\n\n")
+            if frame.startswith("event: tool_result\n")
+        ]
+        source = tool_results[0]["sources"][0]
+        assert source["doc_id"] == doc_id
+        assert source["kb_id"] == kb_id
+        assert source["content"] and source["section_path"]
+        assert "#source-" + source["parent_id"] in tool_results[0]["output"]
+        history = client.get("/api/chat-thread/messages", headers=headers, params={
+            "thread_id": thread_id, "agent_id": "task_agent",
+        }).json()
+        calls = [call for msg in history["messages"] for call in msg["tool_calls"]]
+        assert calls[0]["sources"] == tool_results[0]["sources"]
+        progress = [item for msg in history["messages"] for item in msg["progress"]]
+        assert progress == [{"progress_id": "tc_progress", "text": "我会先查阅已挂载的规范。"}]
+        saved_user = next(msg for msg in history["messages"] if msg["role"] == "user")
+        terminal = next(
+            json.loads(frame.split("data: ", 1)[1])
+            for frame in stream_res.text.replace("\r\n", "\n").split("\n\n")
+            if frame.startswith("event: done\n")
+        )
+        assert saved_user["duration_ms"] == terminal["duration_ms"]
+        assert terminal["duration_ms"] > 0
+
+        # 8. 清理测试会话与知识库
+        client.post("/api/chat-thread/delete", json={"thread_id": thread_id}, headers=headers)
+        del_kb = client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers)
+        assert del_kb.status_code == 200
