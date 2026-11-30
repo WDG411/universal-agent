@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { ChatThreadItem } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
+import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { cn } from '@/shared/lib/cn';
 
@@ -48,6 +49,7 @@ export function ThreadSidebar({
 }: ThreadSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [pendingDeleteThread, setPendingDeleteThread] = useState<ChatThreadItem | null>(null);
 
   function startEdit(thread: ChatThreadItem) {
     setEditingId(thread.thread_id);
@@ -171,6 +173,7 @@ export function ThreadSidebar({
                       value={editingTitle}
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
                         if (e.key === 'Enter') submitEdit(thread.thread_id);
                         if (e.key === 'Escape') setEditingId(null);
                       }}
@@ -226,7 +229,7 @@ export function ThreadSidebar({
                       <button
                         type="button"
                         title="删除"
-                        onClick={() => onDeleteThread(thread.thread_id)}
+                        onClick={() => setPendingDeleteThread(thread)}
                         className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -265,6 +268,39 @@ export function ThreadSidebar({
           </Button>
         </div>
       </div>
+      <DialogRoot
+        open={pendingDeleteThread !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteThread(null);
+        }}
+      >
+        <DialogContent
+          title="确认删除会话"
+          description={
+            pendingDeleteThread
+              ? `删除后将永久清空会话「${pendingDeleteThread.title}」及其历史记忆，此操作不可撤销。`
+              : undefined
+          }
+        >
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" size="sm" onClick={() => setPendingDeleteThread(null)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              className="bg-red-600 text-white hover:bg-red-700"
+              onClick={() => {
+                if (!pendingDeleteThread) return;
+                const targetId = pendingDeleteThread.thread_id;
+                setPendingDeleteThread(null);
+                onDeleteThread(targetId);
+              }}
+            >
+              确认删除
+            </Button>
+          </div>
+        </DialogContent>
+      </DialogRoot>
     </aside>
   );
 }

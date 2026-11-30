@@ -111,13 +111,20 @@ class ChatThreadService:
 
     def __init__(
         self,
-        session: AsyncSession,
+        session: AsyncSession | None = None,
         graph: CompiledStateGraph | None = None,
         checkpointer: BaseCheckpointSaver | None = None,
+        active_threads: set[UUID] | None = None,
     ) -> None:
-        self.repo = ChatThreadRepository(session)
+        self.repo = ChatThreadRepository(session) if session is not None else None
         self.graph = graph
         self.checkpointer = checkpointer
+        self.active_threads = active_threads
+
+    def _require_repo(self) -> ChatThreadRepository:
+        if self.repo is None:
+            raise RuntimeError("ChatThreadService 未注入数据库会话")
+        return self.repo
 
     @staticmethod
     def _to_item(thread: ChatThread) -> ChatThreadItem:
@@ -135,28 +142,35 @@ class ChatThreadService:
 
     async def require_owned(self, user_id: int, thread_id: UUID) -> ChatThread:
         """校验目标会话存在且归属当前用户，否则抛出 404"""
-        thread = await self.repo.get_owned(user_id, thread_id)
+        if self.repo is None:
+            thread = await ChatThreadRepository.get_owned_isolated(user_id, thread_id)
+        else:
+            thread = await self.repo.get_owned(user_id, thread_id)
         if thread is None:
             raise ChatThreadNotFoundError()
         return thread
 
     async def touch_thread(self, thread: ChatThread) -> None:
-        await self.repo.touch(thread)
+        if self.repo is None:
+            await ChatThreadRepository.touch_isolated(thread.user_id, thread.id)
+        else:
+            await self.repo.touch(thread)
 
     async def apply_auto_title(self, user_id: int, thread_id: UUID, title: str) -> bool:
         """委托仓储在独立短事务中条件写入自动标题"""
         return await ChatThreadRepository.apply_auto_title_isolated(user_id, thread_id, title)
 
     async def list_threads(self, user_id: int) -> list[ChatThreadItem]:
-        threads = await self.repo.list_by_user(user_id)
+        threads = await self._require_repo().list_by_user(user_id)
         return [self._to_item(t) for t in threads]
 
     async def create_thread(self, user_id: int, request: CreateThreadRequest) -> ChatThreadItem:
         """创建新会话：未传 title 时为 default（允许首轮自动命名），显式传了 title 则标记为 user"""
+        repo = self._require_repo()
         if request.title is not None:
-            thread = await self.repo.create(user_id, request.title.strip(), title_source="user")
+            thread = await repo.create(user_id, request.title.strip(), title_source="user")
         else:
-            thread = await self.repo.create(user_id, "新会话", title_source="default")
+            thread = await repo.create(user_id, "新会话", title_source="default")
         logger.info(
             "创建新会话",
             user_id=user_id,
@@ -168,7 +182,7 @@ class ChatThreadService:
 
     async def rename_thread(self, user_id: int, request: RenameThreadRequest) -> ChatThreadItem:
         thread = await self.require_owned(user_id, request.thread_id)
-        updated = await self.repo.rename(thread, request.title.strip())
+        updated = await self._require_repo().rename(thread, request.title.strip())
         logger.info(
             "用户重命名会话",
             user_id=user_id,
@@ -179,7 +193,11 @@ class ChatThreadService:
 
     async def delete_thread(self, user_id: int, request: DeleteThreadRequest) -> None:
         thread = await self.require_owned(user_id, request.thread_id)
-        await self.repo.delete(thread)
+        if self.active_threads is not None and thread.id in self.active_threads:
+            from app.core.exceptions import ConflictError
+
+            raise ConflictError("该会话正在生成回复中，请先停止后再删除", code="THREAD_BUSY")
+        await self._require_repo().delete(thread)
         if self.checkpointer is not None and hasattr(self.checkpointer, "adelete_thread"):
             await self.checkpointer.adelete_thread(str(thread.id))
         logger.info("删除会话及检查点完成", user_id=user_id, thread_id=str(thread.id))

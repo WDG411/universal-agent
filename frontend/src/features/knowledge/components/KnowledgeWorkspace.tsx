@@ -126,6 +126,9 @@ export function KnowledgeWorkspace() {
   const [tab, setTab] = useState<'documents' | 'settings' | 'retrieve'>('documents');
   const [retrieveQuery, setRetrieveQuery] = useState('');
   const [chunkDraft, setChunkDraft] = useState<ChunkDraft>();
+  const [topKDraft, setTopKDraft] = useState<{ kbId: string; value: string }>();
+  const [pendingDeleteKb, setPendingDeleteKb] = useState<KnowledgeBaseItem | null>(null);
+  const [pendingDeleteDoc, setPendingDeleteDoc] = useState<KnowledgeDocumentItem | null>(null);
 
   const activeKb =
     knowledgeBases.find((item) => item.kb_id === selectedKbId) ?? knowledgeBases[0];
@@ -362,7 +365,7 @@ export function KnowledgeWorkspace() {
                     title="删除知识库"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void handleDeleteKb(kb);
+                      setPendingDeleteKb(kb);
                     }}
                     className="rounded-md p-1 text-zinc-400 opacity-0 transition-all group-hover:opacity-100 hover:bg-red-50 hover:text-red-600 cursor-pointer"
                   >
@@ -596,24 +599,25 @@ export function KnowledgeWorkspace() {
                                 checked={doc.enabled}
                                 disabled={doc.status !== 'ready' || toggleDocMutation.isPending}
                                 onCheckedChange={(checked) =>
-                                  toggleDocMutation.mutate({
-                                    doc_id: doc.doc_id,
-                                    enabled: checked,
-                                  })
+                                  toggleDocMutation.mutate(
+                                    {
+                                      doc_id: doc.doc_id,
+                                      enabled: checked,
+                                    },
+                                    {
+                                      onError: (err) =>
+                                        toast.error(
+                                          err instanceof ApiError ? err.message : '切换文档状态失败',
+                                        ),
+                                    },
+                                  )
                                 }
                               />
                               <button
                                 type="button"
                                 title="移除文档"
                                 disabled={doc.status === 'processing' || deleteDocMutation.isPending}
-                                onClick={() =>
-                                  deleteDocMutation.mutate(
-                                    { doc_id: doc.doc_id },
-                                    {
-                                      onSuccess: () => toast.info(`已删除文档「${doc.name}」`),
-                                    },
-                                  )
-                                }
+                                onClick={() => setPendingDeleteDoc(doc)}
                                 className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -663,8 +667,8 @@ export function KnowledgeWorkspace() {
                       />
                     </div>
 
-                    {activeKb.config.rerank_enabled && (
-                      <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      {activeKb.config.rerank_enabled && (
                         <div>
                           <label className="mb-1.5 block text-xs font-medium text-zinc-700">
                             Rerank 精排模型
@@ -675,24 +679,42 @@ export function KnowledgeWorkspace() {
                             options={rerankOptions}
                           />
                         </div>
-                        <div>
-                          <label className="mb-1.5 block text-xs font-medium text-zinc-700">
-                            最终召回父块数 (Top-K)
-                          </label>
+                      )}
+                      <div>
+                        <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                          最终召回父块数 (Top-K)
+                        </label>
+                        <div className="flex items-center gap-2">
                           <Input
                             type="number"
                             min={1}
                             max={20}
-                            value={activeKb.config.top_k}
-                            onChange={(e) =>
-                              handlePatchConfig({
-                                top_k: Math.min(20, Math.max(1, Number(e.target.value) || 4)),
-                              })
+                            value={
+                              topKDraft?.kbId === activeKb.kb_id
+                                ? topKDraft.value
+                                : String(activeKb.config.top_k)
                             }
+                            onChange={(e) =>
+                              setTopKDraft({ kbId: activeKb.kb_id, value: e.target.value })
+                            }
+                            onBlur={() => {
+                              if (topKDraft?.kbId !== activeKb.kb_id) return;
+                              const clamped = Math.min(20, Math.max(1, Number(topKDraft.value) || 4));
+                              setTopKDraft(undefined);
+                              if (clamped !== activeKb.config.top_k) {
+                                handlePatchConfig({ top_k: clamped });
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.nativeEvent.isComposing) return;
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
                           />
                         </div>
                       </div>
-                    )}
+                    </div>
                   </div>
                 </div>
               </Tabs.Content>
@@ -704,6 +726,7 @@ export function KnowledgeWorkspace() {
                       value={retrieveQuery}
                       onChange={(e) => setRetrieveQuery(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
                         if (e.key === 'Enter') {
                           void handleRetrieveTest();
                         }
@@ -766,6 +789,83 @@ export function KnowledgeWorkspace() {
           </div>
         )}
       </div>
+
+      <DialogRoot
+        open={pendingDeleteKb !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteKb(null);
+        }}
+      >
+        <DialogContent
+          title="确认删除知识库"
+          description={
+            pendingDeleteKb
+              ? `删除知识库「${pendingDeleteKb.name}」将永久清除其下全部文档、父章节块及向量索引，此操作不可撤销。`
+              : undefined
+          }
+        >
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" size="sm" onClick={() => setPendingDeleteKb(null)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              disabled={deleteKbMutation.isPending}
+              className="bg-red-600 text-white hover:bg-red-700"
+              onClick={() => {
+                if (!pendingDeleteKb) return;
+                const target = pendingDeleteKb;
+                setPendingDeleteKb(null);
+                void handleDeleteKb(target);
+              }}
+            >
+              确认删除
+            </Button>
+          </div>
+        </DialogContent>
+      </DialogRoot>
+
+      <DialogRoot
+        open={pendingDeleteDoc !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteDoc(null);
+        }}
+      >
+        <DialogContent
+          title="确认移除文档"
+          description={
+            pendingDeleteDoc
+              ? `移除文档「${pendingDeleteDoc.name}」将同步清理其父块与 Milvus 向量切片，是否继续？`
+              : undefined
+          }
+        >
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="outline" size="sm" onClick={() => setPendingDeleteDoc(null)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              disabled={deleteDocMutation.isPending}
+              className="bg-red-600 text-white hover:bg-red-700"
+              onClick={() => {
+                if (!pendingDeleteDoc) return;
+                const target = pendingDeleteDoc;
+                setPendingDeleteDoc(null);
+                deleteDocMutation.mutate(
+                  { doc_id: target.doc_id },
+                  {
+                    onSuccess: () => toast.info(`已删除文档「${target.name}」`),
+                    onError: (err) =>
+                      toast.error(err instanceof ApiError ? err.message : '删除文档失败'),
+                  },
+                );
+              }}
+            >
+              确认移除
+            </Button>
+          </div>
+        </DialogContent>
+      </DialogRoot>
     </section>
   );
 }

@@ -347,3 +347,8 @@ class ModelRegistry:
 
     def get_reranker_by_role(self, role: str) -> DashScopeReranker:
         return self.get_reranker(self.resolve_role(role))
+
+    async def aclose(self) -> None:
+        """应用关闭时释放重排客户端的 HTTP 长连接池"""
+        for reranker in self._rerankers.values():
+            await reranker.aclose()

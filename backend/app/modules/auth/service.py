@@ -11,6 +11,14 @@ from .schemas import LoginRequest, LoginResponse, RegisterRequest, UserInfo
 logger = get_logger(__name__)
 # 每次 Argon2 运算都需要独立的内存工作区。
 _password_limiter = CapacityLimiter(2)
+_dummy_password_hash: str | None = None
+
+
+def _get_dummy_password_hash() -> str:
+    global _dummy_password_hash
+    if _dummy_password_hash is None:
+        _dummy_password_hash = hash_password("dummy-timing-guard-password")
+    return _dummy_password_hash
 
 
 class AuthService:
@@ -39,6 +47,10 @@ class AuthService:
         username = request.username.strip()
         user = await self.repo.get_by_username(username)
         if user is None or user.status != "active":
+            # 恒定耗时防护：用户不存在时同样执行一次 Argon2 校验，防止计时枚举用户名
+            await to_thread.run_sync(
+                verify_password, request.password, _get_dummy_password_hash(), limiter=_password_limiter,
+            )
             raise InvalidCredentialsError()
         matches = await to_thread.run_sync(
             verify_password, request.password, user.password_hash, limiter=_password_limiter,

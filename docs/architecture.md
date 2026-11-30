@@ -5,16 +5,17 @@
 
 ---
 
-## 1. 双仓定位与协同关系
+## 1. 仓库定位与协同关系
 
-| 仓库路径 | 角色 | 技术栈主线 |
+| 目录路径 | 角色 | 技术栈主线 |
 | :--- | :--- | :--- |
-| `d:\WorkSpace\learn-agent` | 后端服务 + 原理实验仓 | Python（Conda）+ FastAPI + LangChain / LangGraph + PostgreSQL（Docker） |
-| `d:\WorkSpace\learn-react` | 前端应用（用户侧验收为主） | React 19 + TypeScript（strict）+ Vite 8 + Tailwind CSS + shadcn/ui + Zustand + TanStack Query + React Router |
+| `backend/` | 后端服务 + 原理实验区 | Python（Conda）+ FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 |
+| `frontend/` | 前端应用（用户侧验收为主） | React 19 + TypeScript（strict）+ Vite 8 + Tailwind CSS + Radix UI + Zustand + TanStack Query + React Router |
+| `deploy/` | 容器化基础设施编排 | Docker Compose（PostgreSQL 16 + Milvus 3.0 + MinIO + Etcd + Attu） |
 
 **核心边界**：
-- `learn-agent/docs/protocol.md` 是前后端通信契约的**单一事实来源**。
-- `learn-agent/notebook/` 仅做独立实验与原理验证，可单向 `import app.*` 复用配置/模型/图，但 `app/` **严禁**反向依赖 `notebook/`。
+- `docs/protocol.md` 是前后端通信契约的**单一事实来源**。
+- `backend/notebook/` 仅做独立实验与原理验证，可单向 `import app.*` 复用配置/模型/图，但 `backend/app/` **严禁**反向依赖 `notebook/`。
 - 标有 `[预留]` 的目录先在架构上明确归属，学到对应阶段再按需建文件，避免提前堆砌空文件。
 
 ---

@@ -1,6 +1,9 @@
 from collections.abc import Callable
 from pathlib import Path
+import re
 from threading import Event
+
+_BATCH_STEM_RE = re.compile(r"^(\d+)-(\d+)$")
 
 
 class ParsePaused(Exception):
@@ -42,10 +45,15 @@ class ParseCheckpoint:
             self.on_progress()
 
     def batches(self) -> list[tuple[int, int, Path]]:
+        if not self.path.exists():
+            return []
         batches = []
         expected = 0
         for path in sorted(self.path.glob("*-*.md")):
-            start, end = map(int, path.stem.split("-"))
+            match = _BATCH_STEM_RE.match(path.stem)
+            if match is None:
+                continue
+            start, end = int(match.group(1)), int(match.group(2))
             if start != expected or end <= start:
                 break
             batches.append((start, end, path))
@@ -54,8 +62,8 @@ class ParseCheckpoint:
 
     def progress(self) -> tuple[int | None, int | None]:
         try:
-            total = int((self.path / "pages.txt").read_text(encoding="utf-8"))
-        except FileNotFoundError:
+            total = int((self.path / "pages.txt").read_text(encoding="utf-8").strip())
+        except (FileNotFoundError, ValueError):
             return None, None
         batches = self.batches()
         return batches[-1][1] if batches else 0, total

@@ -87,6 +87,27 @@ class ChatThreadRepository:
         async with open_session() as session:
             return await cls(session).apply_auto_title(user_id, thread_id, title)
 
+    @classmethod
+    async def get_owned_isolated(cls, user_id: int, thread_id: UUID) -> ChatThread | None:
+        """在独立短会话中校验会话归属并返回脱管实体，供 SSE 长连接前置校验及时释放连接池"""
+        async with open_session() as session:
+            thread = await cls(session).get_owned(user_id, thread_id)
+            if thread is not None:
+                session.expunge(thread)
+            return thread
+
+    @classmethod
+    async def touch_isolated(cls, user_id: int, thread_id: UUID) -> None:
+        """在独立短会话中刷新会话活跃时间并立即提交归还连接"""
+        async with open_session() as session:
+            stmt = (
+                update(ChatThread)
+                .where(ChatThread.id == thread_id, ChatThread.user_id == user_id)
+                .values(updated_at=datetime.now(timezone.utc))
+            )
+            await session.execute(stmt)
+            await session.commit()
+
     async def touch(self, thread: ChatThread) -> None:
         """刷新会话活跃时间并立即提交，避免 SSE 长连接期间事务挂起"""
         thread.updated_at = datetime.now(timezone.utc)

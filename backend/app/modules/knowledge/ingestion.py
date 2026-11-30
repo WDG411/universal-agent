@@ -40,12 +40,16 @@ async def ensure_ingestion_schema() -> None:
         """))
 
 
-async def _set_stage(doc_id: UUID, stage: str) -> None:
+async def _set_stage(doc_id: UUID, stage: str) -> bool:
     async with open_session() as session:
         doc = await session.get(KnowledgeDocument, doc_id)
+        if doc is None:
+            logger.warning("文档在入库阶段切换前已被删除", doc_id=str(doc_id), stage=stage)
+            return False
         doc.ingest_stage = stage
         await notify_ingestion_change(session, doc.user_id)
         await session.commit()
+        return True
 
 
 async def _publish_progress(user_id: int) -> None:
@@ -66,13 +70,15 @@ async def _index_document(doc: KnowledgeDocument, stop: Event) -> None:
     try:
         checkpoint.check_stop()
         config = KnowledgeRetrievalConfig.model_validate(doc.ingest_config)
-        await _set_stage(doc_id, "parsing")
+        if not await _set_stage(doc_id, "parsing"):
+            return
         markdown = await asyncio.to_thread(checkpoint.load_markdown)
         if markdown is None:
             markdown = await parse_document_to_markdown(source, checkpoint=checkpoint)
             await asyncio.to_thread(checkpoint.save_markdown, markdown)
         checkpoint.check_stop()
-        await _set_stage(doc_id, "indexing")
+        if not await _set_stage(doc_id, "indexing"):
+            return
         parents, children = await asyncio.to_thread(
             ParentChildSplitter.split,
             markdown,
@@ -96,6 +102,10 @@ async def _index_document(doc: KnowledgeDocument, stop: Event) -> None:
         async with open_session() as session:
             kb = await session.get(KnowledgeBase, doc.kb_id)
             current = await session.get(KnowledgeDocument, doc_id)
+            if kb is None or current is None:
+                logger.warning("入库完成回写时知识库或文档已不存在，清理孤儿向量", doc_id=str(doc_id))
+                await store.delete_by_expr(vector_filter)
+                return
             await KnowledgeRepository(session).mark_document_ready(
                 doc=current, kb=kb, parent_chunks=parents, child_count=len(children),
             )
@@ -133,6 +143,9 @@ async def _process_next(stop: Event) -> bool:
                     return False
                 if doc.ingest_config is None:
                     kb = await session.get(KnowledgeBase, doc.kb_id)
+                    if kb is None:
+                        await KnowledgeRepository(session).mark_document_failed(doc, "所属知识库已不存在")
+                        return True
                     doc.ingest_config = kb.config
                     await session.commit()
                 session.expunge(doc)

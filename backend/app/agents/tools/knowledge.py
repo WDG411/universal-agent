@@ -1,6 +1,8 @@
+from typing import Annotated
 from uuid import UUID
 
 from langchain.tools import ToolRuntime, tool
+from pydantic import Field
 
 from app.agents.schemas import KnowledgeSource
 from app.agents.state import AgentRuntimeContext
@@ -14,32 +16,33 @@ logger = get_logger(__name__)
 async def search_knowledge_base(
     query: str,
     runtime: ToolRuntime[AgentRuntimeContext],
-    top_k: int = 4,
+    top_k: Annotated[int, Field(ge=1, le=20)] = 4,
 ) -> tuple[str, list[dict]]:
     """检索用户知识库中的文档片段（支持 Dense + 中文 BM25 混合召回、Cross-Encoder 重排与完整章节父块回表）。
 
     Args:
         query: 用于检索的查询词或完整问题。
-        top_k: 期望召回的父文档片段数量，默认 4。
+        top_k: 期望召回的父文档片段数量（1~20），默认 4。
     """
     ctx = runtime.context
     if ctx is None:
         return "未能获取当前用户上下文，无法检索知识库。", []
 
+    safe_top_k = max(1, min(int(top_k), 20))
     kb_uuids = [UUID(kid) for kid in ctx.kb_ids if kid] if ctx.kb_ids else None
     logger.info(
         "Agent 调用知识库检索工具",
         user_id=ctx.user_id,
         query=query,
         kb_ids=[str(k) for k in kb_uuids] if kb_uuids else "all",
-        top_k=top_k,
+        top_k=safe_top_k,
     )
 
     chunks = await HybridParentRetriever().retrieve(
         user_id=ctx.user_id,
         query=query,
         kb_ids=kb_uuids,
-        top_k=top_k,
+        top_k=safe_top_k,
     )
     if not chunks:
         return (

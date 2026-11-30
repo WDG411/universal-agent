@@ -5,6 +5,7 @@ interface KnowledgeAttachmentStoreState {
   attachedByThread: Record<string, string[]>;
   toggleThreadAttachment: (threadId: string, kbId: string) => void;
   removeDeletedKbFromThreads: (kbId: string) => void;
+  resetAll: () => void;
 }
 
 export const useKnowledgeStore = create<KnowledgeAttachmentStoreState>()(
@@ -39,6 +40,8 @@ export const useKnowledgeStore = create<KnowledgeAttachmentStoreState>()(
           });
           return { attachedByThread: next };
         }),
+
+      resetAll: () => set({ attachedByThread: {} }),
     }),
     {
       name: 'learn-agent-knowledge-attachments-v2',

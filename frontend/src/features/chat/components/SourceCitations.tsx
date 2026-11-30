@@ -29,9 +29,13 @@ function CopyTextButton({
 
   async function handleCopy() {
     if (!text) return;
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // 非安全上下文或权限受限时静默降级
+    }
   }
 
   return (

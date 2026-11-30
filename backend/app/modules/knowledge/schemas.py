@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 ChunkStrategy = Literal["parent_child_markdown", "recursive_character"]
 DocumentIndexStatus = Literal["processing", "ready", "failed"]
@@ -19,6 +19,12 @@ class KnowledgeRetrievalConfig(BaseModel):
     rerank_enabled: bool = True
     rerank_model: str = Field(min_length=1)
     top_k: int = Field(default=4, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _validate_overlap(self) -> "KnowledgeRetrievalConfig":
+        if self.child_chunk_overlap >= self.child_chunk_size:
+            raise ValueError("child_chunk_overlap 必须小于 child_chunk_size")
+        return self
 
 
 class KnowledgeDocumentItem(BaseModel):
@@ -53,8 +59,8 @@ class KnowledgeBaseItem(BaseModel):
 class CreateKnowledgeBaseRequest(BaseModel):
     """新建知识库请求体"""
 
-    name: str = Field(min_length=1, max_length=120)
-    description: str = Field(default="", max_length=500)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
 
 
 class UpdateKnowledgeConfigRequest(BaseModel):
@@ -90,7 +96,7 @@ class RetryDocumentRequest(BaseModel):
 class RetrievePreviewRequest(BaseModel):
     """在线召回测试请求体"""
 
-    query: str = Field(min_length=1, max_length=2000)
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     kb_ids: list[UUID] = Field(min_length=1)
     top_k: int | None = Field(default=None, ge=1, le=20)
 

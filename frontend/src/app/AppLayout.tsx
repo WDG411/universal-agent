@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/features/auth/store';
@@ -42,18 +42,24 @@ export function AppLayout() {
   const isInspectorOpen = useInspectorStore((s) => s.isOpen);
   const toggleInspector = useInspectorStore((s) => s.toggleOpen);
   const appendInspectorEvent = useInspectorStore((s) => s.appendEvent);
+  const resetInspector = useInspectorStore((s) => s.resetAll);
 
   const kbListQuery = useKnowledgeBaseList();
   useKnowledgeIngestionEvents();
-  const knowledgeBases = Array.isArray(kbListQuery.data) ? kbListQuery.data : [];
+  const knowledgeBases = useMemo(
+    () => (Array.isArray(kbListQuery.data) ? kbListQuery.data : []),
+    [kbListQuery.data],
+  );
   const rawAttachedKbIds = useKnowledgeStore((s) => {
     const ids = threadId ? s.attachedByThread?.[threadId] : undefined;
     return Array.isArray(ids) ? ids : EMPTY_IDS;
   });
-  const attachedKbIds = rawAttachedKbIds.filter((id) =>
-    knowledgeBases.some((kb) => kb.kb_id === id),
+  const attachedKbIds = useMemo(
+    () => rawAttachedKbIds.filter((id) => knowledgeBases.some((kb) => kb.kb_id === id)),
+    [knowledgeBases, rawAttachedKbIds],
   );
   const toggleThreadAttachment = useKnowledgeStore((s) => s.toggleThreadAttachment);
+  const resetKnowledge = useKnowledgeStore((s) => s.resetAll);
 
   const hydrateThread = useChatStore((s) => s.hydrateThread);
   const resetChat = useChatStore((s) => s.resetAll);
@@ -136,6 +142,8 @@ export function AppLayout() {
 
   function handleLogout() {
     resetChat();
+    resetInspector();
+    resetKnowledge();
     queryClient.clear();
     logout();
     navigate('/login', { replace: true });

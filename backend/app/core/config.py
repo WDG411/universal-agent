@@ -34,6 +34,15 @@ class AppSettings(EnvSettings):
     host: str = Field(alias="APP_HOST")
     port: int = Field(alias="APP_PORT")
     debug: bool = Field(alias="APP_DEBUG")
+    cors_origins_raw: str = Field(
+        alias="CORS_ORIGINS",
+        default="http://localhost:5173,http://127.0.0.1:5173",
+    )
+
+    @computed_field
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins_raw.split(",") if origin.strip()]
 
 
 class DatabaseSettings(EnvSettings):
@@ -97,6 +106,7 @@ class RAGSettings(EnvSettings):
     milvus_collection: str = Field(alias="MILVUS_COLLECTION", default="learn_agent_child_chunks")
     mineru_token: str = Field(alias="MINERU_TOKEN", default="")
     storage_dir: str = Field(alias="KNOWLEDGE_STORAGE_DIR", default="data/knowledge")
+    max_upload_size_bytes: int = Field(alias="MAX_UPLOAD_SIZE_BYTES", default=100 * 1024 * 1024, ge=1024)
 
     @computed_field
     @property

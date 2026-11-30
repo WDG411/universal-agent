@@ -176,6 +176,7 @@ class ChatService:
                 yield event
             await graph_publisher
         finally:
+            title_task.cancel()
             title_publisher.cancel()
             graph_publisher.cancel()
-            await asyncio.gather(title_publisher, graph_publisher, return_exceptions=True)
+            await asyncio.gather(title_task, title_publisher, graph_publisher, return_exceptions=True)

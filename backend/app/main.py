@@ -7,6 +7,8 @@ import time
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import structlog
@@ -18,7 +20,7 @@ from app.core.exceptions import ApplicationError
 from app.core.logging import configure_logging, get_logger
 from app.infra.checkpointer import close_checkpointer, init_checkpointer
 from app.infra.database import check_database, close_database
-from app.infra.llm import DEFAULT_MODELS_YAML, init_model_registry
+from app.infra.llm import DEFAULT_MODELS_YAML, init_model_registry, model_registry
 from app.infra.milvus import close_milvus_store, init_milvus_store
 from app.modules.auth.router import router as auth_router
 from app.modules.chat.router import router as chat_router
@@ -72,6 +74,7 @@ async def lifespan(app: FastAPI):
                     await listener
     finally:
         logger.info("应用关闭中，开始释放基础设施连接")
+        await model_registry.aclose()
         close_milvus_store()
         await close_checkpointer()
         await close_database()
@@ -85,7 +88,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=settings.app.cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -100,7 +103,19 @@ async def access_log_middleware(request: Request, call_next):
     structlog.contextvars.bind_contextvars(request_id=request_id)
     started_at = time.perf_counter()
 
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
+        logger.exception(
+            "HTTP 请求处理未捕获异常",
+            method=request.method,
+            path=request.url.path,
+            status_code=500,
+            duration_ms=duration_ms,
+        )
+        raise
+
     response.headers["X-Request-ID"] = request_id
 
     if request.url.path != "/health":
@@ -113,6 +128,26 @@ async def access_log_middleware(request: Request, call_next):
             duration_ms=duration_ms,
         )
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """统一 422 请求校验错误响应格式，与 docs/protocol.md 保持一致"""
+    errors = jsonable_encoder(exc.errors())
+    first_msg = errors[0].get("msg") if errors else "请求参数校验失败"
+    logger.warning(
+        "请求参数校验失败",
+        path=str(request.url.path),
+        error_count=len(errors),
+    )
+    return JSONResponse(
+        status_code=422,
+        content={
+            "code": "VALIDATION_ERROR",
+            "message": str(first_msg or "请求参数校验失败"),
+            "detail": errors,
+        },
+    )
 
 
 @app.exception_handler(ApplicationError)

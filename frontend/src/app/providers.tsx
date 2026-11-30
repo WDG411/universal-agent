@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { useAuthStore } from '@/features/auth/store';
 import { useChatStore } from '@/features/chat/store';
+import { useInspectorStore } from '@/features/inspector/store';
+import { useKnowledgeStore } from '@/features/knowledge/store';
 import { setUnauthorizedHandler } from '@/shared/api/token';
 import { Button } from '@/shared/components/ui/Button';
 
@@ -81,6 +83,8 @@ export function AppProviders({ children }: AppProvidersProps) {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       useChatStore.getState().resetAll();
+      useInspectorStore.getState().resetAll();
+      useKnowledgeStore.getState().resetAll();
       useAuthStore.getState().logout();
       queryClient.clear();
     });

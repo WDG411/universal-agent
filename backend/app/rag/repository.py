@@ -1,6 +1,9 @@
+from collections.abc import Sequence
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, column, delete, select, table
+from sqlalchemy import Boolean, column, delete, desc, select, table
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -8,11 +11,19 @@ from app.infra.database import open_session
 
 from .models import KnowledgeParentChunk
 
-# 仅以轻量化 Table 声明关联启用开关，保持 app/rag 对业务模块的零反向依赖
+# 仅以轻量化 Table 声明关联业务表字段，保持 app/rag 对业务模块的零反向依赖
 _documents_table = table(
     "knowledge_documents",
     column("id"),
     column("enabled", Boolean),
+    schema=settings.db.biz_schema,
+)
+_knowledge_bases_table = table(
+    "knowledge_bases",
+    column("id"),
+    column("user_id"),
+    column("config", JSONB),
+    column("updated_at"),
     schema=settings.db.biz_schema,
 )
 
@@ -65,3 +76,20 @@ class ParentChunkRepository:
         """独立短会话查询接口，供 Agent 工具层安全回查父块，不与长流复用请求 Session"""
         async with open_session() as session:
             return await cls(session).query_enabled_by_ids(user_id, parent_ids)
+
+    @classmethod
+    async def fetch_kb_config_isolated(
+        cls,
+        user_id: int,
+        kb_ids: Sequence[UUID] | None,
+    ) -> dict[str, Any] | None:
+        """独立短会话读取目标知识库的检索策略配置（供 Agent 检索工具透传 BM25/Rerank 开关）"""
+        async with open_session() as session:
+            stmt = select(_knowledge_bases_table.c.config).where(
+                _knowledge_bases_table.c.user_id == user_id
+            )
+            if kb_ids:
+                stmt = stmt.where(_knowledge_bases_table.c.id.in_(list(kb_ids)))
+            stmt = stmt.order_by(desc(_knowledge_bases_table.c.updated_at)).limit(1)
+            config = await session.scalar(stmt)
+            return config if isinstance(config, dict) else None

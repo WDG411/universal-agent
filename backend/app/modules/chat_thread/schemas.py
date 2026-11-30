@@ -1,23 +1,25 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.agents.schemas import InterruptPayload, KnowledgeSource
+
+TrimmedTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
 class CreateThreadRequest(BaseModel):
     """新建会话请求体"""
 
-    title: str | None = Field(default=None, min_length=1, max_length=200)
+    title: TrimmedTitle | None = None
 
 
 class RenameThreadRequest(BaseModel):
     """重命名会话请求体"""
 
     thread_id: UUID
-    title: str = Field(min_length=1, max_length=200)
+    title: TrimmedTitle
 
 
 class DeleteThreadRequest(BaseModel):

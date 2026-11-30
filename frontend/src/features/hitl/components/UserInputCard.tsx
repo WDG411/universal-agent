@@ -221,6 +221,7 @@ export function UserInputCard({ interrupt, disabled, onSubmit }: HitlCardProps) 
                   value={customText}
                   onChange={(e) => setCustomText(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       handleSubmit();

@@ -12,6 +12,7 @@ interface InspectorState {
   appendEvent: (threadId: string, event: AgentSseEvent) => void;
   finishStream: (threadId: string, runId: string) => void;
   clearThreadEvents: (threadId: string) => void;
+  resetAll: () => void;
 }
 
 export const useInspectorStore = create<InspectorState>((set) => ({
@@ -62,4 +63,10 @@ export const useInspectorStore = create<InspectorState>((set) => ({
         [threadId]: [],
       },
     })),
+
+  resetAll: () =>
+    set({
+      eventsByThread: {},
+      liveStateByThread: {},
+    }),
 }));

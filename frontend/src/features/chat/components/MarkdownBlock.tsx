@@ -42,9 +42,13 @@ function CodePreBlock({ children }: { children?: ReactNode }) {
   async function handleCopy() {
     const raw = extractCodeText(children).replace(/\n$/, '');
     if (!raw) return;
-    await navigator.clipboard.writeText(raw);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+    try {
+      await navigator.clipboard.writeText(raw);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // 非安全上下文或权限受限时静默降级，避免未捕获 Promise 异常
+    }
   }
 
   return (

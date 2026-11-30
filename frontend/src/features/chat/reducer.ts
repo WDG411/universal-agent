@@ -86,6 +86,15 @@ export function applySseEvent(
   state: ThreadChatRuntime,
   sseEvent: AgentSseEvent,
 ): ThreadChatRuntime {
+  if (
+    sseEvent.event !== 'run_start' &&
+    sseEvent.event !== 'thread_title' &&
+    state.activeRunId !== null &&
+    sseEvent.data.run_id !== state.activeRunId
+  ) {
+    return state;
+  }
+
   switch (sseEvent.event) {
     case 'run_start':
       return {

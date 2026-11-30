@@ -34,6 +34,17 @@ class DashScopeReranker:
         self.model_name = model_name
         self.api_key = api_key
         self.endpoint = f"{_resolve_dashscope_root(base_url)}/api/v1/services/rerank/text-rerank/text-rerank"
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=20.0)
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
 
     async def rerank(
         self,
@@ -54,10 +65,10 @@ class DashScopeReranker:
         }
         headers = {"Authorization": f"Bearer {self.api_key}"}
 
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(self.endpoint, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        client = self._get_client()
+        resp = await client.post(self.endpoint, headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
 
         raw_results = (data.get("output") or {}).get("results") or []
         items = [

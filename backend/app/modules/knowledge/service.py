@@ -131,6 +131,15 @@ class KnowledgeService:
 
         if request.config.embedding_model != model_registry.resolve_role("embedding"):
             raise ApplicationError("向量模型由当前向量索引统一配置", code="EMBEDDING_MODEL_MISMATCH", status_code=422)
+        if (
+            request.config.rerank_enabled
+            and request.config.rerank_model not in model_registry.list_rerankers()
+        ):
+            raise ApplicationError(
+                f"精排模型 '{request.config.rerank_model}' 未加载或不可用",
+                code="RERANK_MODEL_NOT_FOUND",
+                status_code=422,
+            )
         updated = await self.repo.update_kb_config(kb, request.config.model_dump())
         docs = await self.repo.list_docs_by_kb(updated.id)
         logger.info("更新知识库检索配置", user_id=user_id, kb_id=str(updated.id))
@@ -148,14 +157,18 @@ class KnowledgeService:
         if any(doc.status == "processing" for doc in docs):
             raise ConflictError("知识库仍有待入库的文档", code="DOCUMENT_INGESTION_ACTIVE")
 
-        await get_milvus_store().delete_by_expr(f'kb_id == "{kb.id}"')
+        kb_id = kb.id
         await self.repo.delete_kb(kb)
+        try:
+            await get_milvus_store().delete_by_expr(f'kb_id == "{kb_id}"')
+        except Exception:  # noqa: BLE001
+            logger.warning("清理已删知识库的 Milvus 向量失败", user_id=user_id, kb_id=str(kb_id), exc_info=True)
 
-        kb_dir = settings.rag.storage_path / str(user_id) / str(kb.id)
+        kb_dir = settings.rag.storage_path / str(user_id) / str(kb_id)
         if kb_dir.exists():
-            shutil.rmtree(kb_dir, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, kb_dir, ignore_errors=True)
 
-        logger.info("删除知识库完成", user_id=user_id, kb_id=str(kb.id))
+        logger.info("删除知识库完成", user_id=user_id, kb_id=str(kb_id))
         return OkResponse()
 
     async def upload_document(
@@ -177,11 +190,23 @@ class KnowledgeService:
         dest_dir = settings.rag.storage_path / str(user_id) / str(kb_id)
         dest_path = dest_dir / f"{doc_id}{Path(safe_name).suffix.lower()}"
 
+        max_bytes = settings.rag.max_upload_size_bytes
+
         def save_original() -> int:
             dest_dir.mkdir(parents=True, exist_ok=True)
+            written = 0
             with dest_path.open("xb") as output:
-                shutil.copyfileobj(upload_file.file, output, length=1024 * 1024)
-                return output.tell()
+                while chunk := upload_file.file.read(1024 * 1024):
+                    written += len(chunk)
+                    if written > max_bytes:
+                        limit_mb = max(1, max_bytes // (1024 * 1024))
+                        raise ApplicationError(
+                            f"上传文件超过体积限制（最大 {limit_mb} MB）",
+                            code="FILE_TOO_LARGE",
+                            status_code=413,
+                        )
+                    output.write(chunk)
+                return written
 
         try:
             await upload_file.seek(0)
@@ -262,13 +287,17 @@ class KnowledgeService:
 
         if doc.status == "processing":
             raise ConflictError("文档仍在等待或执行入库", code="DOCUMENT_INGESTION_ACTIVE")
-        await get_milvus_store().delete_by_expr(f'doc_id == "{doc.id}"')
+        doc_id = doc.id
         storage_file = Path(doc.storage_path)
         await self.repo.delete_document(doc)
-        storage_file.unlink(missing_ok=True)
+        try:
+            await get_milvus_store().delete_by_expr(f'doc_id == "{doc_id}"')
+        except Exception:  # noqa: BLE001
+            logger.warning("清理已删文档的 Milvus 向量失败", user_id=user_id, doc_id=str(doc_id), exc_info=True)
+        await asyncio.to_thread(storage_file.unlink, missing_ok=True)
         await asyncio.to_thread(shutil.rmtree, ParseCheckpoint(storage_file).path, ignore_errors=True)
 
-        logger.info("删除知识库文档完成", user_id=user_id, doc_id=str(doc.id))
+        logger.info("删除知识库文档完成", user_id=user_id, doc_id=str(doc_id))
         return OkResponse()
 
     async def retrieve_preview(

@@ -28,7 +28,12 @@ def get_thread_meta_service(
 ) -> ChatThreadService:
     """组装仅操作会话元数据与 Checkpointer 清理的 Service"""
     checkpointer = getattr(request.app.state, "checkpointer", None)
-    return ChatThreadService(session=session, checkpointer=checkpointer)
+    active_threads = getattr(request.app.state, "active_threads", None)
+    return ChatThreadService(
+        session=session,
+        checkpointer=checkpointer,
+        active_threads=active_threads,
+    )
 
 
 def get_thread_graph_service(

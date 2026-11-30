@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from threading import Lock
 
 from langchain_core.documents import Document
 from langchain_milvus import BM25BuiltInFunction, Milvus
@@ -32,12 +33,17 @@ class MilvusChildStore:
     def __init__(self, *, collection_name: str, uri: str, embedding_role: str) -> None:
         self.collection_name = collection_name
         self.uri = uri
-        self._vector_store = Milvus(
-            embedding_function=get_role_embedding(embedding_role),
-            collection_name=collection_name,
+        self._embedding_role = embedding_role
+        self._lock = Lock()
+        self._vector_store = self._build_vector_store()
+
+    def _build_vector_store(self) -> Milvus:
+        return Milvus(
+            embedding_function=get_role_embedding(self._embedding_role),
+            collection_name=self.collection_name,
             builtin_function=BM25BuiltInFunction(analyzer_params={"type": "chinese"}),
             vector_field=["dense", "sparse"],
-            connection_args={"uri": uri},
+            connection_args={"uri": self.uri},
             metadata_schema={
                 "user_id": {"dtype": DataType.INT64},
                 "kb_id": {"dtype": DataType.VARCHAR, "kwargs": {"max_length": 64}},
@@ -46,6 +52,21 @@ class MilvusChildStore:
             },
             auto_id=True,
         )
+
+    def _ensure_collection_bound_sync(self) -> bool:
+        """多进程部署时若其他进程新建了 Collection，自动重新绑定客户端以避免永久空召回"""
+        if not self._has_collection_sync():
+            return False
+        if self._vector_store.col is None:
+            with self._lock:
+                if self._vector_store.col is None:
+                    old_store = self._vector_store
+                    self._vector_store = self._build_vector_store()
+                    try:
+                        old_store.client.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        return self._vector_store.col is not None
 
     def _has_collection_sync(self) -> bool:
         return bool(self._vector_store.client.has_collection(self.collection_name))
@@ -56,7 +77,7 @@ class MilvusChildStore:
         return list(self._vector_store.add_documents(documents))
 
     def _delete_by_expr_sync(self, expr: str) -> None:
-        if not self._has_collection_sync():
+        if not self._ensure_collection_bound_sync():
             return
         self._vector_store.delete(expr=expr)
 
@@ -68,7 +89,7 @@ class MilvusChildStore:
         fetch_k: int,
         hybrid_bm25: bool,
     ) -> list[tuple[Document, float]]:
-        if self._vector_store.col is None or not self._has_collection_sync():
+        if not self._ensure_collection_bound_sync():
             return []
         ranker = _RRF_RANKER if hybrid_bm25 else _DENSE_ONLY_RANKER
         return list(

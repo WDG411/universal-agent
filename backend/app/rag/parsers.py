@@ -73,10 +73,20 @@ def _extract_long_pdf(
 ) -> str:
     """优先在顶层书签处分批 OCR；所有批次成功后再统一按知识库策略切块。"""
     page_count = len(reader.pages)
-    chapters = {
-        reader.get_destination_page_number(item)
-        for item in reader.outline if not isinstance(item, list)
-    }
+    chapters: set[int] = set()
+    try:
+        raw_outline = reader.outline or []
+    except Exception:  # noqa: BLE001
+        raw_outline = []
+    for item in raw_outline:
+        if isinstance(item, list):
+            continue
+        try:
+            page_num = reader.get_destination_page_number(item)
+            if isinstance(page_num, int) and 0 <= page_num < page_count:
+                chapters.add(page_num)
+        except Exception:  # noqa: BLE001
+            continue
     sections: list[str] = []
     start = 0
     if checkpoint is not None:
