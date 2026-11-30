@@ -1,0 +1,56 @@
+# AGENTS.md — `agent-react`（全栈一体化仓库）
+
+本文件用于指导 AI 编码代理在 `agent-react` 仓库中遵循既定架构、工程规范与前后端通信契约。
+在修改架构、接口或核心模块前，请先阅读 [docs/architecture.md](./docs/architecture.md) 与 [docs/protocol.md](./docs/protocol.md)。
+
+---
+
+## 1. 仓库布局
+
+```text
+agent-react/
+├── backend/    # FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 + RAG
+├── frontend/   # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS + Zustand + TanStack Query
+├── deploy/     # Docker Compose 与 PostgreSQL Schema 初始化脚本
+└── docs/       # 架构蓝图（architecture.md）与接口/SSE/HITL 契约（protocol.md）
+```
+
+---
+
+## 2. 后端约束（`backend/`）
+
+- **环境管理**：使用 **Conda**（`environment.yml` + `requirements.txt`），**禁止**引入 `uv` 或生成 `uv.lock`。
+- **持久化与异步**：使用 Docker PostgreSQL（业务 Schema `biz` 与 Checkpointer Schema `agent` 隔离）与 Milvus 3.0；全异步 I/O；Windows 下 `uvicorn` 必须保留 `SelectorEventLoop`。
+- **分层铁律**：
+  1. 依赖方向：`modules (router -> service -> repository) -> (agents, rag, infra) -> core`。
+  2. `app/agents/` 与 `app/rag/` **严禁**导入 `fastapi` 或 `app/modules/`。
+  3. 禁止在 `app/main.py` 散落 Agent 注册细节，统一由 `init_agent_registry(checkpointer)` 装配。
+- **模型与编排约束**：
+  - `app/infra/llm/` 获取模型必须显式传参，禁止隐式默认模型；启动期预热加载并输出结构化日志。
+  - 统一主图 `START -> route_node -> [task_agent | knowledge_agent | chitchat | fallback] -> review_node -> END`，所有路径必经审核层；子工作流使用 `checkpointer=None`。
+  - `ask_human` 作为共享工具由模型自主调用，不设独立 `hitl_assistant`。
+  - 富版式文档（PDF / Office / 图片）严格使用 `mineru-open-sdk` 解析，未配置 `MINERU_TOKEN` 时明确报错，禁止黑盒静默降级。
+- **防腐层（ACL）**：严禁向前端透传 LangChain / LangGraph 原始对象，统一由 `app/modules/chat/translator.py` 翻译为标准 SSE 事件。
+
+---
+
+## 3. 前端约束（`frontend/`）
+
+- **分层铁律**：
+  1. 依赖方向：`app -> features -> (protocol, shared)`。
+  2. 禁止 `shared` 反向依赖 `features` 或 `app`；禁止 `features` 之间直接互相读写内部 Zustand store。
+- **状态与通信**：
+  - 服务端持久数据走 TanStack Query；实时流态与中断态走 Zustand，并由 `features/chat/reducer.ts` 纯函数归约。
+  - `src/protocol/` **严禁使用 `any`**，字段与后端保持 `snake_case`。
+  - POST-SSE 统一通过 `shared/api/sse.ts`（`fetch + ReadableStream + AbortController`）解析；401 自动清理登录态并跳转登录。
+- **交付门禁**：每次修改前端代码后，必须确保以下两项全部通过：
+  1. `npm run lint`（ESLint 无报错）
+  2. `npm run build`（`tsc -b && vite build` 无报错）
+
+---
+
+## 4. 前后端通信契约铁律
+
+- **RPC 风格**：所有接口统一 `/api/<模块>/<动作>`（**无 `/v1`**），**仅允许 `GET` 和 `POST`**，禁止 `PUT` / `PATCH` / `DELETE`。
+- **鉴权与归属校验**：除登录、注册、健康检查外全部强制 JWT，涉及 `thread_id` / `kb_id` / `doc_id` 的操作必须校验归属权。
+- **契约同步**：修改接口或 SSE 事件时，按 `docs/protocol.md` → `backend/app/modules/*/schemas.py` → `frontend/src/protocol/` 顺序同步更新。
