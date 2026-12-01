@@ -6,12 +6,12 @@ import {  // 导入下方列出的共享依赖。
   Check,  // 补全当前数据结构或表达式的这一项。
   MessageSquare,  // 补全当前数据结构或表达式的这一项。
   Pencil,  // 补全当前数据结构或表达式的这一项。
-  Sparkles,  // 补全当前数据结构或表达式的这一项。
   SquarePen,  // 补全当前数据结构或表达式的这一项。
   Trash2,  // 补全当前数据结构或表达式的这一项。
   X,  // 补全当前数据结构或表达式的这一项。
 } from 'lucide-react';  // 使用这段固定文本、标签或类名。
 import type { ChatThreadItem } from '@/protocol/api';  // 复用前后端互通的数据契约。
+import { BrandLogo } from '@/shared/components/ui/BrandLogo';  // 复用统一品牌标识。
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';  // 引入 @/shared/components/ui/Dialog 提供的能力。
 import { Input } from '@/shared/components/ui/Input';  // 引入 @/shared/components/ui/Input 提供的能力。
@@ -71,13 +71,14 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
 
 
   return (  // 返回当前状态下的组件内容。
-    <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-zinc-200/80 bg-[#f4f4f5]">{/* 渲染 aside 组件或元素。 */}
-      <div className="flex h-13 items-center justify-between px-3.5">{/* 用容器组织本组内容和布局。 */}
-        <div className="flex items-center gap-2">{/* 用容器组织本组内容和布局。 */}
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-900 text-white shadow-2xs">{/* 用容器组织本组内容和布局。 */}
-            <Sparkles className="h-3.5 w-3.5" />{/* 渲染 Sparkles 组件或元素。 */}
-          </div>{/* 结束 div 对应的界面区域。 */}
-          <span className="text-sm font-semibold tracking-tight text-zinc-900">Learn Agent</span>{/* 渲染行内文字或图标。 */}
+    <aside className="flex h-full w-[268px] shrink-0 flex-col border-r border-slate-200/85 bg-slate-50/90">{/* 渲染 aside 组件或元素。 */}
+      <div className="flex h-14 items-center justify-between px-3.5">{/* 用容器组织本组内容和布局。 */}
+        <div className="flex items-center gap-2.5">{/* 用容器组织本组内容和布局。 */}
+          <BrandLogo size="xs" />
+          <div className="leading-tight">
+            <span className="block text-sm font-semibold tracking-tight text-slate-900">Learn Agent</span>
+            <span className="block text-[10px] font-medium text-slate-400">Workbench</span>
+          </div>
         </div>{/* 结束 div 对应的界面区域。 */}
 
         <Button /* 渲染 Button 组件或元素。 */
@@ -85,7 +86,7 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
           variant="ghost" /* 提供 variant 的值或类型约束。 */
           onClick={onCreateThread} /* 设置在用户点击时触发动作。 */
           title="新建会话" /* 设置用于标题或弹窗的简短名称。 */
-          className="h-8 w-8 rounded-lg text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-950" /* 记录保持组件基础样式并合并局部样式。 */
+          className="h-8 w-8 rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900" /* 记录保持组件基础样式并合并局部样式。 */
         >{/* 结束或衔接当前声明、表达式或组件参数。 */}
           <SquarePen className="h-4 w-4" />{/* 渲染 SquarePen 组件或元素。 */}
         </Button>{/* 结束 Button 对应的界面区域。 */}
@@ -93,15 +94,15 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
 
       {/* 一级工作区导航切换：对话 / 知识库 */}
       <div className="px-3 pb-2.5">{/* 用容器组织本组内容和布局。 */}
-        <div className="grid grid-cols-2 rounded-xl bg-zinc-200/70 p-0.5 text-xs font-medium">{/* 用容器组织本组内容和布局。 */}
+        <div className="grid grid-cols-2 rounded-xl bg-slate-200/70 p-1 text-xs font-medium">{/* 用容器组织本组内容和布局。 */}
           <button /* 显示可操作按钮。 */
             type="button" /* 设置声明控件语义或载荷类型。 */
             onClick={() => onSelectSection('chat')} /* 设置在用户点击时触发动作。 */
             className={cn(  // 设置保持组件基础样式并合并局部样式。
-              'flex items-center justify-center gap-1.5 rounded-[10px] py-1.5 transition-all cursor-pointer',  // 使用这段固定文本、标签或类名。
+              'flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition-all cursor-pointer',  // 使用这段固定文本、标签或类名。
               activeSection === 'chat'  // 补全当前数据结构或表达式的这一项。
-                ? 'bg-white text-zinc-950 shadow-2xs'  // 补全当前数据结构或表达式的这一项。
-                : 'text-zinc-600 hover:text-zinc-900',  // 补全当前数据结构或表达式的这一项。
+                ? 'bg-white text-blue-700 shadow-[0_1px_3px_rgba(15,23,42,0.08)]'  // 补全当前数据结构或表达式的这一项。
+                : 'text-slate-600 hover:text-slate-900',  // 补全当前数据结构或表达式的这一项。
             )} /* 结束或衔接当前声明、表达式或组件参数。 */
           >{/* 结束或衔接当前声明、表达式或组件参数。 */}
             <MessageSquare className="h-3.5 w-3.5" />{/* 渲染 MessageSquare 组件或元素。 */}
@@ -111,16 +112,21 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
             type="button" /* 设置声明控件语义或载荷类型。 */
             onClick={() => onSelectSection('knowledge')} /* 设置在用户点击时触发动作。 */
             className={cn(  // 设置保持组件基础样式并合并局部样式。
-              'flex items-center justify-center gap-1.5 rounded-[10px] py-1.5 transition-all cursor-pointer',  // 使用这段固定文本、标签或类名。
+              'flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition-all cursor-pointer',  // 使用这段固定文本、标签或类名。
               activeSection === 'knowledge'  // 补全当前数据结构或表达式的这一项。
-                ? 'bg-white text-zinc-950 shadow-2xs'  // 补全当前数据结构或表达式的这一项。
-                : 'text-zinc-600 hover:text-zinc-900',  // 补全当前数据结构或表达式的这一项。
+                ? 'bg-white text-blue-700 shadow-[0_1px_3px_rgba(15,23,42,0.08)]'  // 补全当前数据结构或表达式的这一项。
+                : 'text-slate-600 hover:text-slate-900',  // 补全当前数据结构或表达式的这一项。
             )} /* 结束或衔接当前声明、表达式或组件参数。 */
           >{/* 结束或衔接当前声明、表达式或组件参数。 */}
             <BookOpen className="h-3.5 w-3.5" />{/* 渲染 BookOpen 组件或元素。 */}
             <span>知识库</span>{/* 渲染行内文字或图标。 */}
             {knowledgeCount > 0 && (  // 补全当前数据结构或表达式的这一项。
-              <span className="rounded-full bg-zinc-200/80 px-1.5 text-[10px] text-zinc-700">{/* 渲染行内文字或图标。 */}
+              <span className={cn(
+                'rounded-full px-1.5 text-[10px] font-semibold',
+                activeSection === 'knowledge'
+                  ? 'bg-blue-50 text-blue-600'
+                  : 'bg-slate-300/65 text-slate-700',
+              )}>{/* 渲染行内文字或图标。 */}
                 {knowledgeCount}{/* 将表达式计算的值放入当前界面区域。 */}
               </span>  // 结束 span 对应的界面区域。
             )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
@@ -132,14 +138,14 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
         <button /* 显示可操作按钮。 */
           type="button" /* 设置声明控件语义或载荷类型。 */
           onClick={onCreateThread} /* 设置在用户点击时触发动作。 */
-          className="flex h-9 w-full items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs transition-all hover:border-zinc-300 hover:text-zinc-950 cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+          className="flex h-9 w-full items-center gap-2 rounded-xl border border-slate-200/90 bg-white px-3 text-xs font-medium text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all hover:border-blue-300/80 hover:bg-blue-50/40 hover:text-blue-700 cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
         >{/* 结束或衔接当前声明、表达式或组件参数。 */}
-          <SquarePen className="h-3.5 w-3.5 text-zinc-500" />{/* 渲染 SquarePen 组件或元素。 */}
+          <SquarePen className="h-3.5 w-3.5 text-blue-600" />{/* 渲染 SquarePen 组件或元素。 */}
           <span>开启新对话</span>{/* 渲染行内文字或图标。 */}
         </button>{/* 结束 button 对应的界面区域。 */}
       </div>{/* 结束 div 对应的界面区域。 */}
 
-      <div className="px-4 pt-2 pb-1.5 text-[11px] font-medium tracking-wide text-zinc-400">{/* 用容器组织本组内容和布局。 */}
+      <div className="px-4 pt-2 pb-1.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">{/* 用容器组织本组内容和布局。 */}
         历史会话{/* 呈现当前控件的可见文本或子项。 */}
       </div>{/* 结束 div 对应的界面区域。 */}
 
@@ -167,8 +173,8 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
                 className={cn(  // 设置保持组件基础样式并合并局部样式。
                   'group relative flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-[13px] transition-all',  // 使用这段固定文本、标签或类名。
                   isActive  // 补全当前数据结构或表达式的这一项。
-                    ? 'bg-white font-medium text-zinc-950 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-zinc-200/80'  // 补全当前数据结构或表达式的这一项。
-                    : 'text-zinc-600 hover:bg-zinc-200/55 hover:text-zinc-900',  // 补全当前数据结构或表达式的这一项。
+                    ? 'bg-white font-medium text-slate-950 shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-blue-500/20'  // 补全当前数据结构或表达式的这一项。
+                    : 'text-slate-600 hover:bg-slate-200/55 hover:text-slate-900',  // 补全当前数据结构或表达式的这一项。
                 )} /* 结束或衔接当前声明、表达式或组件参数。 */
               >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                 {isEditing ? (  // 补全当前数据结构或表达式的这一项。
@@ -211,7 +217,7 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
                       <MessageSquare /* 渲染 MessageSquare 组件或元素。 */
                         className={cn(  // 设置保持组件基础样式并合并局部样式。
                           'h-3.5 w-3.5 shrink-0 transition-colors',  // 使用这段固定文本、标签或类名。
-                          isActive ? 'text-zinc-800' : 'text-zinc-400',  // 补全当前数据结构或表达式的这一项。
+                          isActive ? 'text-blue-600' : 'text-slate-400 group-hover:text-slate-600',  // 补全当前数据结构或表达式的这一项。
                         )} /* 结束或衔接当前声明、表达式或组件参数。 */
                       />{/* 结束或衔接当前声明、表达式或组件参数。 */}
                       <span className="truncate">{thread.title}</span>{/* 渲染行内文字或图标。 */}
@@ -219,14 +225,14 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
                     <div /* 用容器组织本组内容和布局。 */
                       className={cn(  // 设置保持组件基础样式并合并局部样式。
                         'hidden items-center gap-0.5 pl-1 group-hover:flex',  // 使用这段固定文本、标签或类名。
-                        isActive ? 'bg-white' : 'bg-zinc-200/55',  // 补全当前数据结构或表达式的这一项。
+                        isActive ? 'bg-white' : 'bg-slate-200/55',  // 补全当前数据结构或表达式的这一项。
                       )} /* 结束或衔接当前声明、表达式或组件参数。 */
                     >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                       <button /* 显示可操作按钮。 */
                         type="button" /* 设置声明控件语义或载荷类型。 */
                         title="重命名" /* 设置用于标题或弹窗的简短名称。 */
                         onClick={() => startEdit(thread)} /* 设置在用户点击时触发动作。 */
-                        className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800 cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+                        className="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800 cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
                       >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                         <Pencil className="h-3 w-3" />{/* 渲染 Pencil 组件或元素。 */}
                       </button>{/* 结束 button 对应的界面区域。 */}
@@ -234,7 +240,7 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
                         type="button" /* 设置声明控件语义或载荷类型。 */
                         title="删除" /* 设置用于标题或弹窗的简短名称。 */
                         onClick={() => setPendingDeleteThread(thread)} /* 设置在用户点击时触发动作。 */
-                        className="rounded-md p-1 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+                        className="rounded-md p-1 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
                       >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                         <Trash2 className="h-3 w-3" />{/* 渲染 Trash2 组件或元素。 */}
                       </button>{/* 结束 button 对应的界面区域。 */}
@@ -247,7 +253,7 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
         </ul>{/* 结束 ul 对应的界面区域。 */}
       </div>{/* 结束 div 对应的界面区域。 */}
 
-      <div className="border-t border-zinc-200/80 p-3">{/* 用容器组织本组内容和布局。 */}
+      <div className="border-t border-slate-200/80 p-3">{/* 用容器组织本组内容和布局。 */}
         <AccountMenu username={username} onSettings={onOpenSettings} onLogout={onLogout} />{/* 渲染 AccountMenu 组件或元素。 */}
       </div>{/* 结束 div 对应的界面区域。 */}
       <DialogRoot /* 渲染 DialogRoot 组件或元素。 */

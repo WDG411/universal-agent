@@ -252,13 +252,13 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
   );  // 结束或衔接当前声明、表达式或组件参数。
 
   return (  // 返回当前状态下的组件内容。
-    <section className="flex h-full min-w-0 flex-1 overflow-hidden bg-[#fbfbfb]">{/* 组织同一主题的界面区域。 */}
+    <section className="flex h-full min-w-0 flex-1 overflow-hidden bg-[#f8fafc]">{/* 组织同一主题的界面区域。 */}
       {/* 左侧知识库集合列表 */}
-      <div className="flex h-full w-72 shrink-0 flex-col border-r border-zinc-200/80 bg-white">{/* 用容器组织本组内容和布局。 */}
-        <div className="flex h-13 items-center justify-between border-b border-zinc-100 px-4">{/* 用容器组织本组内容和布局。 */}
+      <div className="flex h-full w-72 shrink-0 flex-col border-r border-slate-200/85 bg-white">{/* 用容器组织本组内容和布局。 */}
+        <div className="flex h-14 items-center justify-between border-b border-slate-100 px-4">{/* 用容器组织本组内容和布局。 */}
           <div className="flex items-center gap-2">{/* 用容器组织本组内容和布局。 */}
-            <BookOpen className="h-4 w-4 text-zinc-800" />{/* 渲染 BookOpen 组件或元素。 */}
-            <h2 className="text-sm font-semibold tracking-tight text-zinc-900">知识库集合</h2>{/* 渲染 h2 组件或元素。 */}
+            <BookOpen className="h-4 w-4 text-blue-600" />{/* 渲染 BookOpen 组件或元素。 */}
+            <h2 className="text-sm font-semibold tracking-tight text-slate-900">知识库集合</h2>{/* 渲染 h2 组件或元素。 */}
           </div>{/* 结束 div 对应的界面区域。 */}
 
           <DialogRoot open={createOpen} onOpenChange={setCreateOpen}>{/* 渲染 DialogRoot 组件或元素。 */}
@@ -338,8 +338,8 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                 className={cn(  // 设置保持组件基础样式并合并局部样式。
                   'group relative rounded-xl border p-3 transition-all cursor-pointer',  // 使用这段固定文本、标签或类名。
                   selected  // 补全当前数据结构或表达式的这一项。
-                    ? 'border-zinc-900/20 bg-zinc-50/90 shadow-2xs ring-1 ring-zinc-900/5'  // 补全当前数据结构或表达式的这一项。
-                    : 'border-zinc-200/70 bg-white hover:border-zinc-300 hover:bg-zinc-50/40',  // 补全当前数据结构或表达式的这一项。
+                    ? 'border-blue-300/80 bg-blue-50/55 shadow-[0_2px_8px_rgba(37,99,235,0.06)] ring-1 ring-blue-500/15'  // 补全当前数据结构或表达式的这一项。
+                    : 'border-slate-200/75 bg-white hover:border-slate-300 hover:bg-slate-50/60',  // 补全当前数据结构或表达式的这一项。
                 )} /* 结束或衔接当前声明、表达式或组件参数。 */
               >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                 <div className="flex items-start justify-between gap-2">{/* 用容器组织本组内容和布局。 */}

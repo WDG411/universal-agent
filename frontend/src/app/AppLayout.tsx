@@ -70,7 +70,7 @@ export function AppLayout() {  // 声明 AppLayout 的调用入口及其输入�
   }  // 结束或衔接当前声明、表达式或组件参数。
 
   return (  // 返回当前状态下的组件内容。
-    <div className="flex h-full w-full overflow-hidden bg-[#fbfbfb]">{/* 用容器组织本组内容和布局。 */}
+    <div className="flex h-full w-full overflow-hidden bg-[#f8fafc]">{/* 用容器组织本组内容和布局。 */}
       <ThreadSidebar /* 渲染 ThreadSidebar 组件或元素。 */
         username={user?.username ?? '未知用户'} /* 提供 username 的值或类型约束。 */
         activeSection={activeSection} /* 提供 activeSection 的值或类型约束。 */

@@ -12,7 +12,7 @@ import { ModelEditor } from './ModelEditor';  // 引入 ./ModelEditor 提供的�
 import { PlatformEditor } from './PlatformEditor';  // 引入 ./PlatformEditor 提供的能力。
 import { modelKindLabel, modelRoleGroups } from './labels';  // 引入 ./labels 提供的能力。
 
-const tabClass = 'rounded-md px-3 py-1.5 text-sm text-zinc-600 data-[state=active]:bg-white data-[state=active]:font-medium data-[state=active]:text-zinc-950 data-[state=active]:shadow-sm';  // 计算或保存 tabClass。
+const tabClass = 'rounded-lg px-3.5 py-1.5 text-sm text-slate-600 transition-all cursor-pointer data-[state=active]:bg-white data-[state=active]:font-medium data-[state=active]:text-blue-700 data-[state=active]:shadow-[0_1px_3px_rgba(15,23,42,0.08)]';  // 计算或保存 tabClass。
 
 function RoleRow({  // 声明 RoleRow 的调用入口及其输入约定。
   role, models, canManage, pending, onSave,  // 补全当前数据结构或表达式的这一项。
@@ -85,13 +85,16 @@ export function ModelSettings() {  // 声明 ModelSettings 的调用入口及其
   // 按 API 提供的展示名渲染供应方，表格行无需重复扫描列表。
 
   return (  // 返回当前状态下的组件内容。
-    <main className="min-w-0 flex-1 overflow-y-auto bg-[#fbfbfb]">{/* 渲染 main 组件或元素。 */}
+    <main className="min-w-0 flex-1 overflow-y-auto bg-[#f8fafc]">{/* 渲染 main 组件或元素。 */}
       <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 sm:py-12">{/* 用容器组织本组内容和布局。 */}
-        <div className="mb-7 flex items-center gap-3">{/* 用容器组织本组内容和布局。 */}
-          <div aria-hidden="true" className="grid h-10 w-10 place-items-center rounded-xl border border-zinc-200 bg-white text-zinc-600">{/* 用容器组织本组内容和布局。 */}
+        <div className="mb-7 flex items-center gap-3.5">{/* 用容器组织本组内容和布局。 */}
+          <div aria-hidden="true" className="grid h-10 w-10 place-items-center rounded-xl border border-blue-200/80 bg-blue-50/80 text-blue-600 shadow-[0_2px_8px_rgba(37,99,235,0.08)]">{/* 用容器组织本组内容和布局。 */}
             <Boxes className="h-5 w-5" />{/* 渲染 Boxes 组件或元素。 */}
           </div>{/* 结束 div 对应的界面区域。 */}
-          <h1 className="text-xl font-semibold tracking-tight text-zinc-950">模型</h1>{/* 渲染 h1 组件或元素。 */}
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight text-slate-950">模型目录</h1>{/* 渲染 h1 组件或元素。 */}
+            <p className="text-xs text-slate-500">管理模型平台连接、可用模型清单与全局默认职责绑定</p>
+          </div>
         </div>{/* 结束 div 对应的界面区域。 */}
 
         {notice && <p role="status" className="mb-4 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{notice}</p>}{/* 仅在相应状态成立时显示这部分内容。 */}

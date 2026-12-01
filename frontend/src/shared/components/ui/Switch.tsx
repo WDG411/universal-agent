@@ -18,8 +18,8 @@ export function Switch({ checked, onCheckedChange, disabled, className }: Switch
       disabled={disabled} /* 设置当前是否禁止交互。 */
       className={cn(  // 设置保持组件基础样式并合并局部样式。
         'peer inline-flex h-5 w-9 shrink-0 items-center rounded-full border-2 border-transparent transition-colors cursor-pointer',  // 使用这段固定文本、标签或类名。
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20 disabled:cursor-not-allowed disabled:opacity-50',  // 提供 focus-visible 的值或类型约束。
-        checked ? 'bg-zinc-900' : 'bg-zinc-200',  // 补全当前数据结构或表达式的这一项。
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30 disabled:cursor-not-allowed disabled:opacity-50',  // 提供 focus-visible 的值或类型约束。
+        checked ? 'bg-blue-600' : 'bg-slate-200',  // 补全当前数据结构或表达式的这一项。
         className,  // 补全当前数据结构或表达式的这一项。
       )} /* 结束或衔接当前声明、表达式或组件参数。 */
     >{/* 结束或衔接当前声明、表达式或组件参数。 */}

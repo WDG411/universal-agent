@@ -6,8 +6,10 @@
 /* 定义页面填满视口所需的基础布局、字体和颜色。 */
 @layer base {  /* 将基础样式放入可由组件或工具类覆盖的样式层。 */
   :root {  /* 定义全局颜色和字体变量。 */
-    --canvas: #fbfbfb;  /* 基础页面背景色。 */
-    --ink-primary: #18181b;  /* 主要正文颜色。 */
+    --canvas: #f8fafc;  /* 基础页面冷中性纸面背景色。 */
+    --surface: #ffffff;  /* 卡片与主交互面板背景色。 */
+    --ink-primary: #0f172a;  /* 主要正文颜色。 */
+    --brand-primary: #2563eb;  /* 主强调色。 */
     font-family:  /* 定义优先字体和系统回退序列。 */
       'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',  /* 补充此字体栈中的回退候选。 */
       'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;  /* 补充此字体栈中的回退候选。 */
@@ -27,7 +29,7 @@
   /* 精致细滚动条 */
   * {  /* 提供全应用滚动条的基础外观。 */
     scrollbar-width: thin;  /* 使用细型滚动条。 */
-    scrollbar-color: rgba(161, 161, 170, 0.35) transparent;  /* 分别指定滚动条滑块和轨道颜色。 */
+    scrollbar-color: rgba(148, 163, 184, 0.36) transparent;  /* 分别指定滚动条滑块和轨道颜色。 */
   }  /* 结束当前样式规则或层。 */
 
   *::-webkit-scrollbar {  /* 调整滚动条的对应组成部分。 */
@@ -40,12 +42,12 @@
   }  /* 结束当前样式规则或层。 */
 
   *::-webkit-scrollbar-thumb {  /* 调整滚动条的对应组成部分。 */
-    background-color: rgba(161, 161, 170, 0.35);  /* 设置背景表面颜色。 */
+    background-color: rgba(148, 163, 184, 0.36);  /* 设置背景表面颜色。 */
     border-radius: 9999px;  /* 圆化表面、轨道或滑块的边缘。 */
   }  /* 结束当前样式规则或层。 */
 
   *::-webkit-scrollbar-thumb:hover {  /* 调整滚动条的对应组成部分。 */
-    background-color: rgba(113, 113, 122, 0.55);  /* 设置背景表面颜色。 */
+    background-color: rgba(100, 116, 139, 0.55);  /* 设置背景表面颜色。 */
   }  /* 结束当前样式规则或层。 */
 }  /* 结束当前样式规则或层。 */
 
@@ -61,9 +63,39 @@
   }  /* 结束当前样式规则或层。 */
 }  /* 结束当前样式规则或层。 */
 
+@keyframes floatSlow {  /* 为登录页展示视觉卡片提供舒缓悬浮呼吸动效。 */
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
 .animate-fade-up {  /* 在指定动画工具类上启用入场动效。 */
-  animation: fadeSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;  /* 启动指定时长和缓动的入场动效。 */
+  animation: fadeSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;  /* 启动指定时长和缓动的入场动效。 */
 }  /* 结束当前样式规则或层。 */
+
+.animate-float-slow {  /* 应用轻缓悬浮动效。 */
+  animation: floatSlow 6.5s ease-in-out infinite;
+}
+
+/* 登录页品牌画布的极光渐变与精密网格肌理（参考 Vben Admin v5 视觉层次） */
+.auth-showcase-bg {
+  background:
+    radial-gradient(64% 52% at 18% 16%, rgba(37, 99, 235, 0.36) 0%, rgba(37, 99, 235, 0) 70%),
+    radial-gradient(56% 48% at 84% 26%, rgba(99, 102, 241, 0.28) 0%, rgba(99, 102, 241, 0) 68%),
+    radial-gradient(52% 48% at 50% 92%, rgba(14, 165, 233, 0.22) 0%, rgba(14, 165, 233, 0) 72%),
+    linear-gradient(155deg, #070b14 0%, #0b1224 48%, #0f172a 100%);
+}
+
+.auth-grid-overlay {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.09) 1px, transparent 1px);
+  background-size: 38px 38px;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 48%, #000 35%, transparent 100%);
+}
 
 /* 排版级 Markdown 样式（对齐 Antigravity / Claude / Codex） */
 .markdown-body {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
@@ -194,9 +226,9 @@
 }  /* 结束当前样式规则或层。 */
 
 .markdown-body a {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
-  color: #4f46e5;  /* 设置当前区块的前景文字色。 */
+  color: #2563eb;  /* 设置当前区块的前景文字色。 */
   text-decoration: underline;  /* 用下划线标识可点击链接。 */
-  text-underline-offset: 2px;  /* 将链接下划线向下移开少许，便于阅读。 */
+  text-underline-offset: 3px;  /* 将链接下划线向下移开少许，便于阅读。 */
 }  /* 结束当前样式规则或层。 */
 
 /* 引用溯源弹窗与阅读器的紧凑 Markdown 排版 */

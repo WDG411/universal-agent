@@ -59,7 +59,7 @@ export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输�
       animate={{ opacity: 1, y: 0 }} /* 提供 animate 的值或类型约束。 */
       exit={{ opacity: 0, y: 8 }} /* 提供 exit 的值或类型约束。 */
       transition={{ duration: 0.16 }} /* 提供 transition 的值或类型约束。 */
-      className={cn(isInterrupted && 'mt-2', "rounded-2xl border border-zinc-200/90 bg-white p-2.5 shadow-[0_2px_12px_rgba(0,0,0,0.04)] transition-all focus-within:border-zinc-400 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.06)]")} /* 记录保持组件基础样式并合并局部样式。 */
+      className={cn(isInterrupted && 'mt-2', 'rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-[0_4px_18px_rgba(15,23,42,0.05)] transition-all focus-within:border-blue-400/80 focus-within:ring-4 focus-within:ring-blue-500/10 focus-within:shadow-[0_6px_24px_rgba(37,99,235,0.08)]')} /* 记录保持组件基础样式并合并局部样式。 */
     >{/* 结束或衔接当前声明、表达式或组件参数。 */}
       {attachedKbs.length > 0 && (  // 补全当前数据结构或表达式的这一项。
         <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1.5 pt-0.5">{/* 用容器组织本组内容和布局。 */}
@@ -125,7 +125,7 @@ export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输�
               onClick={handleSend} /* 设置在用户点击时触发动作。 */
               disabled={isInterrupted || !input.trim()} /* 设置当前是否禁止交互。 */
               title="发送" /* 设置用于标题或弹窗的简短名称。 */
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-600 text-white transition-all hover:bg-blue-700 active:scale-95 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-[0_4px_12px_rgba(37,99,235,0.28)] transition-all hover:from-blue-700 hover:to-indigo-700 active:scale-95 disabled:cursor-not-allowed disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 disabled:shadow-none cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
             >{/* 结束或衔接当前声明、表达式或组件参数。 */}
               <ArrowUp className="h-4 w-4" />{/* 渲染 ArrowUp 组件或元素。 */}
             </button>  // 结束 button 对应的界面区域。

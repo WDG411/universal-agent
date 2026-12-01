@@ -1,9 +1,10 @@
 // 将扁平消息组织成轮次，独立展示问题、执行过程、正文和来源面板。
 
 import { useState } from 'react';  // 使用 React 的状态和生命周期能力。
-import { ChevronDown, Sparkles } from 'lucide-react';  // 使用轻量图标表达操作。
+import { ChevronDown } from 'lucide-react';  // 使用轻量图标表达操作。
 import type { MessageItem } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import type { KnowledgeSource } from '@/protocol/events';  // 复用前后端互通的数据契约。
+import { BrandLogo } from '@/shared/components/ui/BrandLogo';  // 复用统一品牌标识。
 import { ToolCallCard } from '../execution/components/ToolCallCard';  // 引入 ../execution/components/ToolCallCard 提供的能力。
 import { buildTurnCitations, type OrderedCitation } from '../citations';  // 引入 ../citations 提供的能力。
 import type { ThreadChatRuntime } from '../runtime/reducer';  // 引入 ../runtime/reducer 提供的能力。
@@ -78,7 +79,7 @@ export function ConversationHistory({ runtime, kbNameMap }: ConversationHistoryP
             <div key={turn.id} className="space-y-4">{/* 用容器组织本组内容和布局。 */}
               {turn.user && (  // 补全当前数据结构或表达式的这一项。
                 <div className="animate-fade-up flex justify-end">{/* 用容器组织本组内容和布局。 */}
-                  <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-zinc-200/75 px-4 py-2.5 text-[14.5px] leading-relaxed text-zinc-900">{/* 用容器组织本组内容和布局。 */}
+                  <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl rounded-br-md border border-blue-200/70 bg-blue-50/85 px-4 py-2.5 text-[14.5px] leading-relaxed text-slate-900 shadow-[0_1px_2px_rgba(37,99,235,0.05)]">{/* 用容器组织本组内容和布局。 */}
                     {turn.user.content}{/* 将表达式计算的值放入当前界面区域。 */}
                   </div>{/* 结束 div 对应的界面区域。 */}
                 </div>  // 结束 div 对应的界面区域。
@@ -122,9 +123,7 @@ export function ConversationHistory({ runtime, kbNameMap }: ConversationHistoryP
               )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
               {answers.map((reply) => (  // 补全当前数据结构或表达式的这一项。
                 <div key={reply.id} className="animate-fade-up flex items-start gap-3.5">{/* 用容器组织本组内容和布局。 */}
-                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-900 shadow-2xs">{/* 用容器组织本组内容和布局。 */}
-                    <Sparkles className="h-3.5 w-3.5" />{/* 渲染 Sparkles 组件或元素。 */}
-                  </div>{/* 结束 div 对应的界面区域。 */}
+                  <BrandLogo size="xs" variant="subtle" className="mt-0.5 rounded-xl" />
                   <div className="min-w-0 flex-1 pt-0.5">{/* 用容器组织本组内容和布局。 */}
                     <MarkdownBlock /* 渲染 MarkdownBlock 组件或元素。 */
                       content={reply.content} /* 设置面向用户的正文或流片段。 */
@@ -144,13 +143,11 @@ export function ConversationHistory({ runtime, kbNameMap }: ConversationHistoryP
           (reply) => reply.content.trim() || reply.progress?.length || reply.tool_calls.length,  // 补全当前数据结构或表达式的这一项。
         ) && (  // 补全当前数据结构或表达式的这一项。
             <div className="animate-fade-up flex items-start gap-3.5">{/* 用容器组织本组内容和布局。 */}
-              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-900 shadow-2xs">{/* 用容器组织本组内容和布局。 */}
-                <Sparkles className="h-3.5 w-3.5 animate-pulse text-indigo-600" />{/* 渲染 Sparkles 组件或元素。 */}
-              </div>{/* 结束 div 对应的界面区域。 */}
+              <BrandLogo size="xs" variant="subtle" className="mt-0.5 animate-pulse rounded-xl" />
               <div className="flex items-center gap-1.5 pt-2">{/* 用容器组织本组内容和布局。 */}
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-zinc-400 [animation-delay:-0.2s]" />{/* 渲染行内文字或图标。 */}
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-zinc-400 [animation-delay:-0.1s]" />{/* 渲染行内文字或图标。 */}
-                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-zinc-400" />{/* 渲染行内文字或图标。 */}
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-400 [animation-delay:-0.2s]" />{/* 渲染行内文字或图标。 */}
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-400 [animation-delay:-0.1s]" />{/* 渲染行内文字或图标。 */}
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-400" />{/* 渲染行内文字或图标。 */}
               </div>{/* 结束 div 对应的界面区域。 */}
             </div>  // 结束 div 对应的界面区域。
           )}{/* 结束或衔接当前声明、表达式或组件参数。 */}

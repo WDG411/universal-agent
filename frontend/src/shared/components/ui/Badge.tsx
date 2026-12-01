@@ -10,8 +10,8 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {  // 定义
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 const toneClasses: Record<BadgeTone, string> = {  // 计算或保存 toneClasses。
-  neutral: 'bg-zinc-100 text-zinc-600 border-zinc-200/80',  // 提供 neutral 的值或类型约束。
-  blue: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',  // 提供 blue 的值或类型约束。
+  neutral: 'bg-slate-100 text-slate-600 border-slate-200/80',  // 提供 neutral 的值或类型约束。
+  blue: 'bg-blue-50 text-blue-700 border-blue-200/80',  // 提供 blue 的值或类型约束。
   green: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',  // 提供 green 的值或类型约束。
   amber: 'bg-amber-50 text-amber-700 border-amber-200/80',  // 提供 amber 的值或类型约束。
   red: 'bg-red-50 text-red-700 border-red-200/80',  // 提供 red 的值或类型约束。

@@ -18,10 +18,10 @@ interface DialogContentProps {  // 定义 DialogContentProps 所使用的字段�
 export function DialogContent({ title, description, children, className }: DialogContentProps) {  // 声明 DialogContent 的调用入口及其输入约定。
   return (  // 返回当前状态下的组件内容。
     <DialogPrimitive.Portal>{/* 渲染 DialogPrimitive.Portal 组件或元素。 */}
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/30 backdrop-blur-[2px]" />{/* 渲染 DialogPrimitive.Overlay 组件或元素。 */}
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[3px]" />{/* 渲染 DialogPrimitive.Overlay 组件或元素。 */}
       <DialogPrimitive.Content /* 渲染 DialogPrimitive.Content 组件或元素。 */
         className={cn(  // 设置保持组件基础样式并合并局部样式。
-          'fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-zinc-200 bg-white p-6 shadow-[0_20px_60px_rgba(0,0,0,0.14)] outline-none',  // 使用这段固定文本、标签或类名。
+          'fixed top-1/2 left-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-[0_24px_64px_rgba(15,23,42,0.16)] outline-none',  // 使用这段固定文本、标签或类名。
           className,  // 补全当前数据结构或表达式的这一项。
         )} /* 结束或衔接当前声明、表达式或组件参数。 */
       >{/* 结束或衔接当前声明、表达式或组件参数。 */}
