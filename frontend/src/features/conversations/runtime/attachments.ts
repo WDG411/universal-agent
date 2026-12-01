@@ -1,57 +1,57 @@
 // 按会话持久化挂载关系。原存储键继续支撑旧页面保存的挂载记录。
 
-import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { create } from 'zustand';  // 创建可订阅的界面状态。
+import { persist } from 'zustand/middleware';  // 引入 zustand/middleware 提供的能力。
 
-interface KnowledgeAttachmentStoreState {
-  attachedByThread: Record<string, string[]>;
-  toggleThreadAttachment: (threadId: string, kbId: string) => void;
-  removeDeletedKbFromThreads: (kbId: string) => void;
-  resetAll: () => void;
-}
+interface KnowledgeAttachmentStoreState {  // 定义 KnowledgeAttachmentStoreState 所使用的字段或可选类型。
+  attachedByThread: Record<string, string[]>;  // 提供 attachedByThread 的值或类型约束。
+  toggleThreadAttachment: (threadId: string, kbId: string) => void;  // 提供 toggleThreadAttachment 的值或类型约束。
+  removeDeletedKbFromThreads: (kbId: string) => void;  // 提供 removeDeletedKbFromThreads 的值或类型约束。
+  resetAll: () => void;  // 提供 resetAll 的值或类型约束。
+}  // 结束或衔接当前声明、表达式或组件参数。
 
-export const useKnowledgeStore = create<KnowledgeAttachmentStoreState>()(
-  persist(
-    (set) => ({
-      attachedByThread: {},
+export const useKnowledgeStore = create<KnowledgeAttachmentStoreState>()(  // 补全当前数据结构或表达式的这一项。
+  persist(  // 执行 persist，更新或消费当前数据。
+    (set) => ({  // 补全当前数据结构或表达式的这一项。
+      attachedByThread: {},  // 提供 attachedByThread 的值或类型约束。
 
-      toggleThreadAttachment: (threadId, kbId) =>
-        set((state) => {
-          const map = state.attachedByThread ?? {};
-          const rawCurrent = map[threadId];
-          const current = Array.isArray(rawCurrent) ? rawCurrent : [];
-          const next = current.includes(kbId)
-            ? current.filter((id) => id !== kbId)
-            : [...current, kbId];
-          return {
-            attachedByThread: {
-              ...map,
-              [threadId]: next,
-            },
-          };
-        }),
+      toggleThreadAttachment: (threadId, kbId) =>  // 提供 toggleThreadAttachment 的值或类型约束。
+        set((state) => {  // 执行 set，更新或消费当前数据。
+          const map = state.attachedByThread ?? {};  // 计算或保存 map。
+          const rawCurrent = map[threadId];  // 计算或保存 rawCurrent。
+          const current = Array.isArray(rawCurrent) ? rawCurrent : [];  // 计算或保存 current。
+          const next = current.includes(kbId)  // 计算或保存 next。
+            ? current.filter((id) => id !== kbId)  // 补全当前数据结构或表达式的这一项。
+            : [...current, kbId];  // 补全当前数据结构或表达式的这一项。
+          return {  // 返回这一分支计算出的对象。
+            attachedByThread: {  // 提供 attachedByThread 的值或类型约束。
+              ...map,  // 展开已有属性，供当前对象或组件复用。
+              [threadId]: next,  // 补全当前数据结构或表达式的这一项。
+            },  // 结束或衔接当前声明、表达式或组件参数。
+          };  // 结束或衔接当前声明、表达式或组件参数。
+        }),  // 结束或衔接当前声明、表达式或组件参数。
 
       // 删除知识库后清理所有会话上对该库的关联。
-      removeDeletedKbFromThreads: (kbId) =>
-        set((state) => {
-          const map = state.attachedByThread ?? {};
-          const next: Record<string, string[]> = {};
-          Object.entries(map).forEach(([tid, ids]) => {
-            if (Array.isArray(ids)) {
-              next[tid] = ids.filter((id) => id !== kbId);
-            }
-          });
-          return { attachedByThread: next };
-        }),
+      removeDeletedKbFromThreads: (kbId) =>  // 提供 removeDeletedKbFromThreads 的值或类型约束。
+        set((state) => {  // 执行 set，更新或消费当前数据。
+          const map = state.attachedByThread ?? {};  // 计算或保存 map。
+          const next: Record<string, string[]> = {};  // 计算或保存 next。
+          Object.entries(map).forEach(([tid, ids]) => {  // 执行 Object.entries，更新或消费当前数据。
+            if (Array.isArray(ids)) {  // 仅在当前条件满足时执行后续逻辑。
+              next[tid] = ids.filter((id) => id !== kbId);  // 补全当前数据结构或表达式的这一项。
+            }  // 结束或衔接当前声明、表达式或组件参数。
+          });  // 结束或衔接当前声明、表达式或组件参数。
+          return { attachedByThread: next };  // 返回这一分支计算出的对象。
+        }),  // 结束或衔接当前声明、表达式或组件参数。
 
-      resetAll: () => set({ attachedByThread: {} }),
-    }),
-    {
-      name: 'learn-agent-knowledge-attachments-v2',
-    },
-  ),
-);
+      resetAll: () => set({ attachedByThread: {} }),  // 提供 resetAll 的值或类型约束。
+    }),  // 结束或衔接当前声明、表达式或组件参数。
+    {  // 结束或衔接当前声明、表达式或组件参数。
+      name: 'learn-agent-knowledge-attachments-v2',  // 提供 name 的值或类型约束。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+  ),  // 结束或衔接当前声明、表达式或组件参数。
+);  // 结束或衔接当前声明、表达式或组件参数。
 
-export function forgetKnowledgeAttachment(kbId: string) {
-  useKnowledgeStore.getState().removeDeletedKbFromThreads(kbId);
-}
+export function forgetKnowledgeAttachment(kbId: string) {  // 声明 forgetKnowledgeAttachment 的调用入口及其输入约定。
+  useKnowledgeStore.getState().removeDeletedKbFromThreads(kbId);  // 执行 useKnowledgeStore.getState，更新或消费当前数据。
+}  // 结束或衔接当前声明、表达式或组件参数。

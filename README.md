@@ -17,27 +17,40 @@ agent-react/
 ### 1. 启动基础设施（Docker）
 
 ```powershell
+# 进入包含 Docker Compose 配置的目录。
 cd deploy
+# 在后台启动数据库、向量库和它们的依赖。
 docker compose up -d
 ```
+
+PostgreSQL 官方镜像首次初始化数据卷时执行 `deploy/postgres/init/`，创建业务表、模型目录和检查点表。已有数据卷不会重放初始化脚本。
 
 ### 2. 配置并启动后端（Conda）
 
 ```powershell
+# 进入后端目录，使模块导入、环境文件和相对路径与配置一致。
 cd backend
 # 复制环境变量模板并填入 DASHSCOPE_API_KEY / MINERU_TOKEN 等敏感配置
 copy .env.example .env
 
-# 使用 Conda 环境启动（Windows 下自动启用 SelectorEventLoop）
+# 使用 Conda 环境启动（使用 Docker 已初始化的业务表，Windows 自动启用 SelectorEventLoop）
 conda activate learn-agent
+# 通过项目入口启动 Uvicorn，服务默认监听 127.0.0.1:8000。
 python -m app.main
 ```
+
+数据库重构后，使用 `identity`、`conversation`、`knowledge`、`model_catalog` 和 `checkpoint`。首次部署应用前，先让 Docker 完成数据库初始化。
+
+模型目录通过左下角头像 → 设置 → 模型管理。先在「平台」配置共享的 Base URL 和 API Key，然后在「模型」添加上游名称并选择平台。平台 API Key 只以密文写入 `model_catalog.platforms.api_key_ciphertext`。默认连接未保存平台 Key 时可使用 `.env` 的提供商密钥。部署时可配置 `MODEL_API_KEY_ENCRYPTION_SECRET` 并和数据库一起保管。默认本机开发模式下首位注册账号自动获得权限。生产部署通过受信数据库连接为指定账号设置 `identity.users.is_admin`。模型引用和职责绑定的限制见 [协议文档](./docs/protocol.md#25-模型目录与设置)。
 
 ### 3. 启动前端工作台
 
 ```powershell
+# 进入前端目录以读取 npm 脚本和 Vite 设置。
 cd frontend
+# 使用依赖清单与锁文件安装浏览器端和构建端依赖。
 npm install
+# 启动开发服务器和同源 API 代理。
 npm run dev
 ```
 
@@ -45,9 +58,46 @@ npm run dev
 
 本地同时保留 `learn-agent` 时，请确认端口 8000 上运行的是从本仓库 `backend/` 启动的后端。访问 `http://127.0.0.1:8000/docs` 可检查 `GET /api/meta/models` 的响应结构，新版模型菜单依赖 `role_options` 字段。
 
+### 前端依赖清单
+
+`frontend/package.json` 由 npm 按标准 JSON 读取。以下字段说明用于维护依赖清单。安装时 npm 根据 `frontend/package-lock.json` 复现确定的依赖图，其中记录精确版本、解析来源、完整性校验和传递依赖。
+
+| 字段 | 用途 |
+| --- | --- |
+| `name` | npm 项目标识 |
+| `private` | 禁用意外发布 |
+| `version` | 前端包版本 |
+| `type` | 以 ES module 解释项目的 JavaScript 配置 |
+| `scripts.dev` | 运行开发服务器及 API 代理 |
+| `scripts.build` | 先检查 TypeScript，再生成 Vite 产物 |
+| `scripts.lint` | 静态检查前端源码 |
+| `scripts.preview` | 在本机检查已构建的页面 |
+| `dependencies` | 浏览器运行和样式生成所需的依赖 |
+| `devDependencies` | 类型检查、静态检查和打包所需的开发依赖 |
+
+| 运行或构建依赖 | 用途 |
+| --- | --- |
+| `react`、`react-dom` | 组件、渲染和浏览器挂载 |
+| `react-router-dom` | 登录、工作区和设置页导航 |
+| `zustand` | 会话运行状态、挂载项及其他本地状态 |
+| `@tanstack/react-query` | 管理会话、知识库和模型目录的服务端查询 |
+| `@radix-ui/react-dialog`、`@radix-ui/react-popover` | 弹窗和浮层的焦点、键盘操作及可访问语义 |
+| `@radix-ui/react-select`、`@radix-ui/react-switch`、`@radix-ui/react-tabs` | 下拉选择、开关和选项卡 |
+| `lucide-react`、`motion`、`sonner` | 操作图标、界面动画和反馈通知 |
+| `react-dropzone` | 从文件对话框或拖放动作接收上传 |
+| `react-markdown`、`remark-gfm` | 显示 Markdown、表格和任务列表 |
+| `highlight.js`、`rehype-highlight` | 识别并着色 Markdown 代码块 |
+| `tailwindcss`、`@tailwindcss/vite` | 为应用生成样式并接入 Vite 构建 |
+| `clsx`、`tailwind-merge` | 按条件组合类名并去掉冲突的 Tailwind 类 |
+| `typescript`、`@types/node`、`@types/react`、`@types/react-dom` | 检查 Node 构建配置和 React 应用类型 |
+| `vite`、`@vitejs/plugin-react` | 开发代理、生产打包和 React 热更新 |
+| `eslint`、`@eslint/js`、`typescript-eslint`、`globals` | 分析 JavaScript 和 TypeScript 代码 |
+| `eslint-plugin-react-hooks`、`eslint-plugin-react-refresh` | 检查 Hooks 和热更新约束 |
+
 ## 文档索引
 
 - 架构与工程规范：[docs/architecture.md](./docs/architecture.md)
+- 数据库架构与字段字典：[docs/database.md](./docs/database.md)
 - 目标架构与迁移方案：[docs/redesign.md](./docs/redesign.md)
 - 前后端接口与 SSE / HITL 协议：[docs/protocol.md](./docs/protocol.md)
 - 编码与工程约束：[AGENTS.md](./AGENTS.md)

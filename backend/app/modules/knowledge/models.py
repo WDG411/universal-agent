@@ -1,67 +1,73 @@
-# 知识库和文档的业务模型。库级配置、原文件位置与文档工作状态保存于 PostgreSQL，父块正文由独立模型管理。
+# 定义知识库、文档和入库尝试。文档保存可用性，任务保存执行阶段、快照和错误。
 
-from typing import Any
-import uuid
+import uuid  # 引入 uuid，供下文使用。
+from datetime import datetime  # 读取或表示带时间信息的业务值。
+from typing import Any, Literal  # 引入供本文件共用的 Any、Literal。
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, String, Text
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
-from sqlalchemy.orm import Mapped, mapped_column
+# 引入供本文件共用的 BigInteger、Boolean、DateTime、ForeignKey。
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
+from sqlalchemy.orm import Mapped, mapped_column  # 映射 ORM 字段与数据库列。
 
-from app.common.models import Base, TimestampMixin
+from app.common.models import Base, TimestampMixin  # 引入供本文件共用的 Base、TimestampMixin。
 
-
-# 按所有者管理知识集合、默认检索策略和实际索引模型。
-class KnowledgeBase(TimestampMixin, Base):
-    """用户知识库集合元数据（映射 biz.knowledge_bases）"""
-
-    __tablename__ = "knowledge_bases"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-    )
-    user_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    name: Mapped[str] = mapped_column(String(120), nullable=False)
-    description: Mapped[str] = mapped_column(String(500), nullable=False, default="")
-    config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+ActiveIngestionStatus = Literal["queued", "parsing", "indexing"]  # 设置ActiveIngestionStatus。
+IngestionStatus = Literal["queued", "parsing", "indexing", "succeeded", "failed"]  # 设置IngestionStatus。
+ACTIVE_INGESTION_STATUSES = ("queued", "parsing", "indexing")  # 设置ACTIVE_INGESTION_STATUSES。
 
 
-# 同一文档 ID 从上传、待确认到索引可检索全程复用。入库快照仅在用户确认后写入。
-class KnowledgeDocument(TimestampMixin, Base):
-    """知识库文档元数据与索引状态（映射 biz.knowledge_documents）"""
+class KnowledgeBase(TimestampMixin, Base):  # 定义 KnowledgeBase 的数据结构与行为。
+    """拥有一套有效检索配置和一个确定的 Milvus 向量模型。"""
 
-    __tablename__ = "knowledge_documents"
+    __tablename__ = "bases"  # 设置__tablename__。
+    __table_args__ = {"schema": "knowledge"}  # 设置__table_args__。
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-    )
-    kb_id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("knowledge_bases.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    user_id: Mapped[int] = mapped_column(
-        BigInteger,
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    file_type: Mapped[str] = mapped_column(String(30), nullable=False)
-    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
-    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    status: Mapped[str] = mapped_column(String(30), nullable=False, default="uploaded")
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    parent_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    child_chunks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    # 冻结已经确认的分块与向量配置，解析失败后重试时继续使用。
-    ingest_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    # processing 的细分阶段，用于区分排队、解析和索引。
-    ingest_stage: Mapped[str | None] = mapped_column(String(20))
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)  # 为id映射 ORM 字段与数据库列。
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("identity.users.id", ondelete="CASCADE"))  # 为账户 ID映射 ORM 字段与数据库列。
+    name: Mapped[str] = mapped_column(String(120))  # 为name映射 ORM 字段与数据库列。
+    description: Mapped[str] = mapped_column(String(500), default="")  # 为可读约束说明映射 ORM 字段与数据库列。
+    embedding_model: Mapped[str] = mapped_column(Text)  # 为索引向量模型映射 ORM 字段与数据库列。
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB)  # 为执行配置映射 ORM 字段与数据库列。
+
+
+class KnowledgeDocument(TimestampMixin, Base):  # 定义 KnowledgeDocument 的数据结构与行为。
+    """原文件的长期业务记录。UUID 从上传到入库完成全程复用。"""
+
+    __tablename__ = "documents"  # 设置__tablename__。
+    __table_args__ = (  # 设置__table_args__。
+        ForeignKeyConstraint(  # 使用ForeignKeyConstraint作为当前表达式的输入。
+            ("kb_id", "user_id"), ("knowledge.bases.id", "knowledge.bases.user_id"), ondelete="CASCADE",  # 为调用传入 ondelete。
+        ),  # 结束 ForeignKeyConstraint 的参数列表。
+        {"schema": "knowledge"},  # 附加这行文字到当前模板或固定值。
+    )  # 结束当前集合。
+
+    id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)  # 为id映射 ORM 字段与数据库列。
+    kb_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True))  # 为知识库 ID映射 ORM 字段与数据库列。
+    user_id: Mapped[int] = mapped_column(BigInteger)  # 为账户 ID映射 ORM 字段与数据库列。
+    file_name: Mapped[str] = mapped_column(String(255))  # 为用户原始文件名映射 ORM 字段与数据库列。
+    file_type: Mapped[str] = mapped_column(String(30))  # 为file_type映射 ORM 字段与数据库列。
+    size_bytes: Mapped[int] = mapped_column(BigInteger)  # 为size_bytes映射 ORM 字段与数据库列。
+    storage_path: Mapped[str] = mapped_column(Text)  # 为存储路径映射 ORM 字段与数据库列。
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)  # 为是否启用映射 ORM 字段与数据库列。
+    status: Mapped[str] = mapped_column(String(30), default="uploaded")  # 为当前状态映射 ORM 字段与数据库列。
+    parent_chunks: Mapped[int] = mapped_column(Integer, default=0)  # 为父块列表或数量映射 ORM 字段与数据库列。
+    child_chunks: Mapped[int] = mapped_column(Integer, default=0)  # 为子块列表或数量映射 ORM 字段与数据库列。
+
+
+class IngestionJob(Base):  # 定义 IngestionJob 的数据结构与行为。
+    """一次确认入库或主动重试，分块参数和向量模型在入队时固定。"""
+
+    __tablename__ = "ingestion_jobs"  # 设置__tablename__。
+    __table_args__ = {"schema": "knowledge"}  # 设置__table_args__。
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)  # 为id映射 ORM 字段与数据库列。
+    doc_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("knowledge.documents.id", ondelete="CASCADE"))  # 为文档 ID映射 ORM 字段与数据库列。
+    status: Mapped[IngestionStatus] = mapped_column(String(16), default="queued")  # 为当前状态映射 ORM 字段与数据库列。
+    chunking: Mapped[dict[str, Any]] = mapped_column(JSONB)  # 为本次入库的分块策略映射 ORM 字段与数据库列。
+    # 模型修改触发的索引任务沿用父块正文，跳过 OCR。
+    reuse_parent_chunks: Mapped[bool] = mapped_column(Boolean, default=False)  # 为reuse_parent_chunks映射 ORM 字段与数据库列。
+    embedding_model: Mapped[str] = mapped_column(Text)  # 为索引向量模型映射 ORM 字段与数据库列。
+    error_message: Mapped[str | None] = mapped_column(String(1000))  # 为error_message映射 ORM 字段与数据库列。
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())  # 为queued_at映射 ORM 字段与数据库列。
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 为started_at映射 ORM 字段与数据库列。
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 为finished_at映射 ORM 字段与数据库列。

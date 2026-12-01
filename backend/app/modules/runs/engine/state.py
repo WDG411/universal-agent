@@ -1,42 +1,44 @@
 # 区分运行上下文和图状态。依赖与用户范围通过上下文注入，检查点保存可恢复的纯数据。
 
-from dataclasses import dataclass, field
-from typing import NotRequired, TypedDict
+from dataclasses import dataclass, field  # 引入供本文件共用的 dataclass、field。
+from typing import NotRequired, TypedDict  # 引入供本文件共用的 NotRequired、TypedDict。
 
-from langgraph.graph import MessagesState
+from langgraph.graph import MessagesState  # 引入 MessagesState，供下文使用。
 
-from app.common.knowledge import KnowledgeLookup
-from app.infra.llm.roles import ModelSelections
+from app.common.knowledge import KnowledgeLookup  # 引入 KnowledgeLookup，供下文使用。
+from app.infra.llm.roles import ModelSelections  # 引入 ModelSelections，供下文使用。
+
+from .schemas import ResponseBranch  # 引入 ResponseBranch，供下文使用。
 
 
-# 当前执行可见的用户、入口、知识库范围和覆盖模型。检索回调只在运行时存在。
-@dataclass(frozen=True, slots=True)
-class AgentRuntimeContext:
-    """主图运行期上下文（对应架构图中的 RuntimeContext：承载用户信息、入口标识与挂载的知识库）"""
+# 当前执行可见的用户、知识库范围和覆盖模型。检索回调只在运行时存在。
+@dataclass(frozen=True, slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
+class AgentRuntimeContext:  # 注入本轮用户范围、知识检索及模型覆盖信息。
+    """主图运行期上下文（对应架构图中的 RuntimeContext：承载用户信息与挂载的知识库）"""
 
-    user_id: int
-    agent_id: str
-    kb_ids: tuple[str, ...] = ()
-    models: ModelSelections = field(default_factory=dict)
-    knowledge_lookup: KnowledgeLookup | None = None
+    user_id: int  # 声明账户 ID的类型约束。
+    kb_ids: tuple[str, ...] = ()  # 设置知识库 ID 列表并声明其类型。
+    models: ModelSelections = field(default_factory=dict)  # 为models调用 field 处理当前值。
+    knowledge_lookup: KnowledgeLookup | None = None  # 设置运行时注入的知识库查询能力并声明其类型。
+    # 应用层仅在发送且标题来源为默认值时请求自动命名。
+    needs_title: bool = False  # 设置是否需要自动命名会话并声明其类型。
 
 
 # 与用户消息一起保存的配置。旧检查点允许没有 models 字段。
-class RunContextSnapshot(TypedDict):
-    agent_id: str
-    kb_ids: list[str]
-    models: NotRequired[ModelSelections]
+class RunContextSnapshot(TypedDict):  # 与用户消息一起保存的配置。旧检查点允许没有 models 字段。
+    kb_ids: list[str]  # 声明知识库 ID 列表的类型约束。
+    models: NotRequired[ModelSelections]  # 声明models的类型约束。
 
 
 # 主图消息与路由、审核归约状态。字段由负责的节点写入，便于继续执行。
-class AgentState(MessagesState):
-    """主图与子工作流共享状态（对应架构图中的 AgentState：承载历史消息与路由/审核任务状态）"""
+class AgentState(MessagesState):  # 保存图消息、回复分支、审核与原轮次配置。
+    """主图保存消息、当轮回复分支以及审核状态。"""
 
-    active_workflow: str
-    previous_workflow: str
-    route_reason: str
-    revision_count: int
-    review_passed: bool
-    review_comment: str
-    review_feedback_msg_id: str
-    run_context: NotRequired[RunContextSnapshot]
+    response_branch: ResponseBranch  # 声明response_branch的类型约束。
+    # 只在意图节点的当轮更新中使用，下一轮意图识别会重新赋值。
+    suggested_title: str  # 声明suggested_title的类型约束。
+    revision_count: int  # 声明当前回答的修订次数的类型约束。
+    review_passed: bool  # 声明review_passed的类型约束。
+    review_comment: str  # 声明review_comment的类型约束。
+    review_feedback_msg_id: str  # 声明review_feedback_msg_id的类型约束。
+    run_context: NotRequired[RunContextSnapshot]  # 声明run_context的类型约束。

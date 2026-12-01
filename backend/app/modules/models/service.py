@@ -1,0 +1,356 @@
+# PostgreSQL 是目录的事实来源。控制台修改提交后更新运行时；其他 API 进程由 LISTEN/NOTIFY 同步。
+
+import asyncio  # 使用 Python 异步任务与事件循环。
+from collections.abc import Mapping  # 引入 Mapping，供下文使用。
+from dataclasses import asdict  # 引入 asdict，供下文使用。
+import re  # 用正则匹配文本结构。
+from uuid import UUID, uuid4  # 使用贯穿 API、数据库和检查点的标准标识类型，并生成独立的随机标识。
+from typing import Any  # 引入 Any，供下文使用。
+
+from psycopg import AsyncConnection  # 引入 AsyncConnection，供下文使用。
+from sqlalchemy import or_, select, text  # 构建数据库查询。
+from sqlalchemy.exc import IntegrityError  # 引入 IntegrityError，供下文使用。
+from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
+
+from app.core.config import load_merged_env, settings  # 引入供本文件共用的 load_merged_env、settings。
+from app.core.exceptions import ApplicationError, ConflictError, ForbiddenError  # 引入供本文件共用的 ApplicationError、ConflictError、ForbiddenError。
+from app.core.logging import get_logger  # 获取结构化日志器。
+from app.infra.database import open_session  # 打开独立的短生命周期会话。
+from app.infra.llm import ModelNotFoundError, ModelRegistry, model_registry  # 引入供本文件共用的 ModelNotFoundError、ModelRegistry、model_registry。
+from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使用。
+from app.infra.llm.roles import ROLE_SPECS  # 引入 ROLE_SPECS，供下文使用。
+from app.modules.auth.models import User  # 引入 User，供下文使用。
+from app.modules.knowledge.ingestion.locks import INGESTION_LOCK  # 引入 INGESTION_LOCK，供下文使用。
+from app.modules.knowledge.models import IngestionJob, KnowledgeBase  # 引入供本文件共用的 IngestionJob、KnowledgeBase。
+
+from .credentials import decrypt_key, encrypt_key  # 引入供本文件共用的 decrypt_key、encrypt_key。
+from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
+from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本文件共用的 CHANGE_CHANNEL、ModelCatalogRepository。
+from .schemas import (  # 从 .schemas 引入下面这组依赖。
+    ConsoleResponse, ModelCreate, ModelKey, ModelSaveResponse, ModelUpdate, ModelView,  # 补全当前多行表达式的组成项。
+    PlatformCreate, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,  # 补全当前多行表达式的组成项。
+)  # 结束本组导入项。
+
+logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
+_KIND_SECTION = {"chat": "models", "embedding": "embeddings", "rerank": "rerankers"}  # 设置_KIND_SECTION。
+
+
+def may_manage_models(user: User) -> bool:  # 声明 may_manage_models 入口，具体输入和返回值由签名约束。
+    # 权限由登录后的数据库账户决定，注册请求自身无法提交管理员标记。
+    return user.is_admin  # 返回user的 is_admin。
+
+
+def _provider_configured(name: str, env: Mapping[str, str]) -> bool:  # 声明 _provider_configured 入口，具体输入和返回值由签名约束。
+    # Ollama 没有必需密钥。其他适配器通过环境变量名判断服务端是否已配凭证。
+    key = PROVIDERS[name].spec.api_key_env  # 设置key。
+    return not key or bool(env.get(key, "").strip())  # 返回未满足key或bool 的结果。
+
+
+def _default_base_url(provider: str, env: Mapping[str, str]) -> str:  # 声明 _default_base_url 入口，具体输入和返回值由签名约束。
+    spec = PROVIDERS[provider].spec  # 设置spec。
+    return env.get(spec.base_url_env, "").strip() or spec.default_base_url  # 返回清理边缘的字符或spec的 default_base_url。
+
+
+def _available(platform: ModelPlatform, env: Mapping[str, str]) -> bool:  # 声明 _available 入口，具体输入和返回值由签名约束。
+    # 自定义地址仅使用该平台的密钥，避免把部署侧环境密钥发送到自定义网关。
+    return bool(  # 返回bool 的结果。
+        platform.api_key_ciphertext or not PROVIDERS[platform.provider].spec.api_key_env  # 为返回值组装当前分项。
+        or (platform.base_url is None and _provider_configured(platform.provider, env))  # 以前述条件或该备选条件决定分支。
+    )  # 结束 bool 的参数列表。
+
+
+def _build_registry(  # 声明 _build_registry 入口，具体输入和返回值由签名约束。
+    models: list[ModelEntry], roles: list[RoleBinding], platforms: list[ModelPlatform], *, eager: bool = False,  # 传入启动时是否预建客户端。
+) -> ModelRegistry:  # 使用ModelRegistry作为当前表达式的输入。
+    # 每个平台只解析一次连接并解密一次。模型仍独立保存上游名称和模态参数。
+    env = load_merged_env()  # load_merged_env 的结果，结果存入env。
+    raw: dict[str, Any] = {  # 设置raw并声明其类型。
+        "providers": {}, "models": {}, "embeddings": {}, "rerankers": {},  # 将providers加入当前映射。
+        # 只装配当前应用声明的职责。
+        "roles": {role.role: role.model_id for role in roles if role.role in ROLE_SPECS},  # 将roles加入当前映射。
+    }  # 结束当前键值映射。
+    for platform in platforms:  # 逐项处理platforms中的 platform。
+        if not _available(platform, env):  # 仅当条件成立时执行：未满足_available 的结果。
+            continue  # 结束当前项的处理并检查下一项。
+        connection = asdict(PROVIDERS[platform.provider].spec)  # asdict 的结果，结果存入数据库连接。
+        if platform.base_url is not None:  # 仅当条件成立时执行：上游请求地址不指向空值。
+            connection.update(base_url=platform.base_url, api_key_env="")  # 调用 update 处理当前值。
+        if platform.api_key_ciphertext:  # 仅当条件成立时执行：platform的 api_key_ciphertext。
+            connection["api_key"] = decrypt_key(platform.api_key_ciphertext)  # decrypt_key 的结果，结果存入connection['api_key']。
+        raw["providers"][str(platform.id)] = connection  # 设置raw['providers'][str(platform.id)]。
+
+    for entry in models:  # 逐项处理models中的 entry。
+        platform_id = str(entry.platform_id)  # 转换为字符串，结果存入platform_id。
+        if not entry.enabled or platform_id not in raw["providers"]:  # 仅当条件成立时执行：未满足是否启用或platform_id不在raw中指定的项。
+            continue  # 结束当前项的处理并检查下一项。
+        raw[_KIND_SECTION[entry.kind]][entry.id] = {  # 设置raw[_KIND_SECTION[entry.kind]][entry.id]。
+            "provider": platform_id,  # 将上游适配器标识加入当前映射。
+            "upstream_name": entry.upstream_name,  # 将upstream_name加入当前映射。
+            "temperature": entry.temperature,  # 将模型采样温度加入当前映射。
+            "max_tokens": entry.max_tokens,  # 将生成长度的 Token 上限加入当前映射。
+            "dimensions": entry.dimensions,  # 将向量维数加入当前映射。
+            "index_key": str(entry.catalog_id),  # 将向量索引代际键加入当前映射。
+            "disable_thinking": entry.disable_thinking,  # 将是否关闭上游思考模式加入当前映射。
+        }  # 结束当前键值映射。
+    # 一次发布完整目录，监听进程和请求不会看到部分更新。
+    return ModelRegistry(env=env).load_config(raw, eager=eager)  # 返回load_config 的结果。
+
+
+async def refresh_model_catalog(*, eager: bool = False) -> None:  # 按数据库版本刷新进程内模型目录。
+    async with open_session() as session:  # 在受控上下文中打开独立的短生命周期会话，退出时自动清理。
+        # 从同一个会话读取版本、目录和绑定，避免拿版本 A 却读到版本 B 的行。
+        repo = ModelCatalogRepository(session)  # 创建 ModelCatalogRepository 实例，结果存入repo。
+        # 共享锁随会话退出而释放。此处不持有跨模型请求或后台任务的事务。
+        version = (await repo.revision()).version  # 设置version。
+        # 只有新版本才读取目录详情并替换客户端集合。
+        if version <= model_registry.version:  # 仅当条件成立时执行：version最多为进程共享的模型目录的 version。
+            return  # 提前退出本步骤并保留既有结果。
+        # 只有持久化版本前进时才重建注册表。启动时 eager 预创建当前可用的客户端。
+        # _build_registry 的结果，结果存入replacement。
+        replacement = _build_registry(await repo.models(), await repo.roles(), await repo.platforms(), eager=eager)
+    model_registry.install(version, replacement)  # 调用 install 处理当前值。
+
+
+async def listen_for_model_changes() -> None:  # 订阅模型目录刷新通知。
+    # 先 LISTEN 再同步一次，覆盖建立监听或重连期间已提交的更新。
+    while True:  # 继续迭代，直到条件变化：真。
+        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+            async with await AsyncConnection.connect(  # 在受控上下文中等待connect 的结果，退出时自动清理。
+                settings.db.checkpoint_url, autocommit=True, connect_timeout=5,  # 为调用传入 autocommit。
+            ) as connection:  # 使用数据库连接作为当前表达式的输入。
+                # 通知通道名是模块常量，通知无需携带模型配置或模型名称。
+                await connection.execute(f"LISTEN {CHANGE_CHANNEL}")  # 等待execute 的结果完成。
+                await refresh_model_catalog()  # 等待按数据库版本刷新进程内模型目录完成。
+                # 将通知视作失效信号。真实目录数据始终从业务表重新读取。
+                async for _ in connection.notifies():  # 逐项处理notifies 的结果中的 _。
+                    await refresh_model_catalog()  # 等待按数据库版本刷新进程内模型目录完成。
+        except Exception:  # 捕获Exception并进入恢复或响应处理。
+            logger.exception("模型目录监听中断")  # 记录异常及调用栈。
+        # 连接异常时退避，防止 PostgreSQL 未就绪期间密集重连。
+        await asyncio.sleep(2)  # 等待让出事件循环并等待完成。
+
+
+class ModelCatalogService:  # 协调模型目录权限、持久写入和运行时刷新。
+    def __init__(self, session: AsyncSession) -> None:  # 初始化实例持有的依赖与内部状态。
+        self.session = session  # 设置self.session。
+        self.repo = ModelCatalogRepository(session)  # 创建 ModelCatalogRepository 实例，结果存入self.repo。
+
+    # 普通用户也能读取非敏感目录。配置写入权限由返回的 can_manage 单独表示。
+    async def get_console(self, user: User) -> ConsoleResponse:  # 普通用户也能读取非敏感目录。配置写入权限由返回的 can_manage 单独表示。
+        await self.repo.revision()  # 等待revision 的结果完成。
+        env = load_merged_env()  # load_merged_env 的结果，结果存入env。
+        can_manage = may_manage_models(user)  # may_manage_models 的结果，结果存入can_manage。
+        platforms = {row.id: row for row in await self.repo.platforms()}  # 设置platforms。
+        bindings = {row.role: row.model_id for row in await self.repo.roles()}  # 设置bindings。
+        return ConsoleResponse(  # 返回创建 ConsoleResponse 实例。
+            # 这个标记只影响前端显示。服务端每个写入口都单独校验权限。
+            can_manage=can_manage,  # 为调用传入 can_manage。
+            models=[  # 为调用传入 models。
+                ModelView(  # 为返回值组装当前分项。
+                    id=model.id, display_name=model.display_name, upstream_name=model.upstream_name,  # 为调用传入 id。
+                    platform_id=model.platform_id, kind=model.kind,  # 提供类型标识。
+                    enabled=model.enabled, temperature=model.temperature, max_tokens=model.max_tokens,  # 提供是否启用。
+                    disable_thinking=model.disable_thinking, dimensions=model.dimensions,  # 提供向量维数。
+                    available=model.enabled and _available(platforms[model.platform_id], env),  # 提供当前是否可用。
+                )  # 结束 ModelView 的参数列表。
+                for model in await self.repo.models()  # 持续消费当前序列的元素。
+            ],  # 结束 ConsoleResponse 的参数列表。
+            platforms=[  # 为调用传入 platforms。
+                PlatformView(  # 为返回值组装当前分项。
+                    id=platform.id, name=platform.name, provider=platform.provider,  # 为调用传入 id。
+                    base_url=platform.base_url if can_manage else None,  # 提供上游请求地址。
+                    has_api_key=bool(platform.api_key_ciphertext), available=_available(platform, env),  # 提供当前是否可用。
+                )  # 结束 PlatformView 的参数列表。
+                for platform in platforms.values()  # 持续消费当前序列的元素。
+            ],  # 结束 ConsoleResponse 的参数列表。
+            providers=[  # 为调用传入 providers。
+                ProviderView(  # 为返回值组装当前分项。
+                    name=name, label=adapter.label, kinds=adapter.kinds,  # 为调用传入 name。
+                    configured=_provider_configured(name, env),  # 为调用传入 configured。
+                    default_base_url=_default_base_url(name, env) if can_manage else "",  # 为调用传入 default_base_url。
+                )  # 结束 ProviderView 的参数列表。
+                # 提供商能力由后端返回，前端复用这份列表可避免添加无法处理的模型类型。
+                for name, adapter in PROVIDERS.items()  # 持续消费当前序列的元素。
+            ],  # 结束 ConsoleResponse 的参数列表。
+            roles=[  # 为调用传入 roles。
+                # 职责返回顺序与会话配置一致，绑定值取自数据库。
+                RoleView(role=role, label=spec.label, kind=spec.kind, group=spec.group, model_id=bindings[role])  # 提供模型职责。
+                for role, spec in ROLE_SPECS.items()  # 持续消费当前序列的元素。
+                if role in bindings  # 为当前结果应用过滤条件。
+            ],  # 结束 ConsoleResponse 的参数列表。
+        )  # 结束 ConsoleResponse 的参数列表。
+
+    async def _start_edit(self, user: User) -> CatalogRevision:  # 声明异步 _start_edit 入口，具体输入和返回值由签名约束。
+        # 所有写入口都在服务层鉴权，前端仅使用权限位控制交互状态。
+        if not may_manage_models(user):  # 仅当条件成立时执行：未满足may_manage_models 的结果。
+            raise ForbiddenError("只有管理员可以修改全局模型目录")  # 抛出创建 ForbiddenError 实例，交由上层处理。
+        # 在检查引用和修改配置前锁住公共版本行。并发管理员操作按事务顺序生效。
+        return await self.repo.revision(writable=True)  # 返回等待revision 的结果。
+
+    async def _finish_edit(self, revision: CatalogRevision) -> None:  # 声明异步 _finish_edit 入口，具体输入和返回值由签名约束。
+        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+            # 查询新的快照前刷新写入，以便同时校验约束和解析将要生效的数据。
+            await self.session.flush()  # 等待发送挂起的数据库变更以触发约束校验完成。
+            # _build_registry 的结果，结果存入replacement。
+            replacement = _build_registry(await self.repo.models(), await self.repo.roles(), await self.repo.platforms())
+            # 增加版本并登记 PostgreSQL 通知。数据库提交时才会把信号交给监听方。
+            version = await self.repo.notify_change(revision)  # 等待notify_change 的结果，结果存入version。
+            await self.session.commit()  # 等待提交事务并持久化操作完成。
+        # 服务层预检查负责可读提示；并发产生的新外键引用由数据库再兜底。
+        except IntegrityError as exc:  # 捕获IntegrityError并进入恢复或响应处理。
+            await self.session.rollback()  # 等待回滚当前事务完成。
+            raise ConflictError("模型仍被默认职责或知识库引用，无法完成修改", code="MODEL_IN_USE") from exc  # 抛出创建 ConflictError 实例，交由上层处理。
+        # 先提交再替换。运行中的 SDK 引用在当前调用结束前仍可用。
+        model_registry.install(version, replacement)  # 调用 install 处理当前值。
+
+    async def _get(self, model_id: str) -> ModelEntry:  # 声明异步 _get 入口，具体输入和返回值由签名约束。
+        # 按稳定主键读取可编辑的 ORM 对象，状态或名称变更不会改变被引用的 ID。
+        model = await self.session.get(ModelEntry, model_id)  # 等待查找指定键并允许按默认值处理缺失，结果存入模型客户端。
+        if model is None:  # 仅当条件成立时执行：模型客户端指向空值。
+            raise ModelNotFoundError("模型目录中找不到该条目")  # 抛出创建 ModelNotFoundError 实例，交由上层处理。
+        return model  # 返回模型客户端。
+
+    async def _get_platform(self, platform_id: UUID) -> ModelPlatform:  # 声明异步 _get_platform 入口，具体输入和返回值由签名约束。
+        platform = await self.session.get(ModelPlatform, platform_id)  # 等待查找指定键并允许按默认值处理缺失，结果存入platform。
+        if platform is None:  # 仅当条件成立时执行：platform指向空值。
+            raise ApplicationError("指定平台不存在", status_code=404, code="MODEL_PLATFORM_NOT_FOUND")  # 抛出创建 ApplicationError 实例，交由上层处理。
+        return platform  # 返回platform。
+
+    @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
+    def _check_kind(provider: str, kind: str) -> None:  # 声明 _check_kind 入口，具体输入和返回值由签名约束。
+        if kind not in PROVIDERS[provider].kinds:  # 仅当条件成立时执行：类型标识不在PROVIDERS中指定的项的 kinds。
+            raise ApplicationError("所选平台的提供商不支持此模型类型", status_code=422, code="INVALID_MODEL_PROVIDER")  # 抛出创建 ApplicationError 实例，交由上层处理。
+
+    @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
+    def _apply_platform(platform: ModelPlatform, payload: PlatformCreate) -> None:  # 声明 _apply_platform 入口，具体输入和返回值由签名约束。
+        target_url = str(payload.base_url).rstrip("/") if payload.base_url is not None else None  # 按当前条件为target_url选择对应值。
+        # 仅当条件成立时执行：platform的 api_key_ciphertext且「api_key」不在结构化载荷的 model_fields_set且上游适配器标识…。
+        if platform.api_key_ciphertext and "api_key" not in payload.model_fields_set and (
+            platform.provider != payload.provider or platform.base_url != target_url  # 使用结构化载荷作为当前表达式的输入。
+        ):  # 结束参数声明，进入函数体。
+            # 地址或协议变化后，由管理员显式确认新平台使用哪一份密钥。
+            raise ApplicationError(  # 抛出创建 ApplicationError 实例，交由上层处理。
+                "更换提供商或 Base URL 时，请重新填写或清除平台 API Key",  # 提供当前调用所需的文本或标识。
+                status_code=422, code="MODEL_KEY_REENTRY_REQUIRED",  # 提供HTTP 状态码。
+            )  # 结束 ApplicationError 的参数列表。
+        platform.name = payload.name  # 设置platform.name。
+        platform.provider = payload.provider  # 设置platform.provider。
+        platform.base_url = target_url  # 设置platform.base_url。
+        if "api_key" in payload.model_fields_set:  # 仅当条件成立时执行：「api_key」属于结构化载荷的 model_fields_set。
+            value = payload.api_key.get_secret_value().strip() if payload.api_key is not None else ""  # 按当前条件为value选择对应值。
+            platform.api_key_ciphertext = encrypt_key(value) if value else None  # 按当前条件为platform.api_key_ciphertext选择对应值。
+        # 仅当条件成立时执行：target_url且PROVIDERS中指定的项的 spec的 api_key_env且未满足platform的 api_key_ciphe…。
+        if target_url and PROVIDERS[platform.provider].spec.api_key_env and not platform.api_key_ciphertext:
+            raise ApplicationError(  # 抛出创建 ApplicationError 实例，交由上层处理。
+                "自定义 Base URL 需要单独填写平台 API Key", status_code=422, code="MODEL_API_KEY_REQUIRED",  # 提供HTTP 状态码。
+            )  # 结束 ApplicationError 的参数列表。
+
+    async def _reindex(self, models: list[ModelEntry]) -> int:  # 声明异步 _reindex 入口，具体输入和返回值由签名约束。
+        if not models:  # 仅当条件成立时执行：未满足models。
+            return 0  # 返回0。
+        # 更换向量连接或维度时，和 Milvus 写入任务互斥，避免混用两个索引代际。
+        locked = await self.session.scalar(  # 等待scalar 的结果，结果存入locked。
+            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": INGESTION_LOCK},  # 使用text作为当前表达式的输入。
+        )  # 结束 self.session.scalar 的参数列表。
+        if not locked:  # 仅当条件成立时执行：未满足locked。
+            raise ConflictError("正在入库，请等当前任务完成再修改向量模型连接", code="MODEL_INGESTION_ACTIVE")  # 抛出创建 ConflictError 实例，交由上层处理。
+
+        count = 0  # 设置count。
+        for model in models:  # 逐项处理models中的 模型客户端。
+            model.catalog_id = uuid4()  # 生成独立的随机标识，结果存入model.catalog_id。
+            count += await self.repo.queue_reindex(model.id)  # 在原值基础上更新count。
+        return count  # 返回count。
+
+    async def _check_unused(self, model_id: str) -> None:  # 声明异步 _check_unused 入口，具体输入和返回值由签名约束。
+        if await self.session.scalar(select(RoleBinding.role).where(RoleBinding.model_id == model_id).limit(1)):  # 仅当条件成立时执行：等待scalar 的结果。
+            raise ConflictError("请先为使用该模型的职责选择其他默认模型", code="MODEL_IN_USE")  # 抛出创建 ConflictError 实例，交由上层处理。
+        # 向量依赖包括入库快照；已开启重排的库也需要保留其指定模型。
+        # 向量模型有显式外键；库内可选的重排模型在 JSONB 中，所以还需检查当前开关。
+        kb_dependency = select(KnowledgeBase.id).where(or_(  # limit 的结果，结果存入kb_dependency。
+            KnowledgeBase.embedding_model == model_id,  # 使用内部模型 ID作为当前表达式的输入。
+            (KnowledgeBase.config["rerank_model"].astext == model_id)  # 使用内部模型 ID作为当前表达式的输入。
+            & (KnowledgeBase.config["rerank_enabled"].astext == "true"),  # 附加这行文字到当前模板或固定值。
+        )).limit(1)  # 使用固定值明确本项参数。
+        if await self.session.scalar(kb_dependency) or await self.session.scalar(  # 仅当条件成立时执行：等待scalar 的结果或等待scalar 的结果。
+            select(IngestionJob.id).where(IngestionJob.embedding_model == model_id).limit(1)  # 使用固定值明确本项参数。
+        ):  # 结束 self.session.scalar 的参数列表。
+            raise ConflictError("模型仍被知识库或入库记录引用", code="MODEL_IN_USE")  # 抛出创建 ConflictError 实例，交由上层处理。
+
+    async def create_platform(self, user: User, payload: PlatformCreate) -> None:  # 声明异步 create_platform 入口，具体输入和返回值由签名约束。
+        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
+        platform = ModelPlatform()  # 创建 ModelPlatform 实例，结果存入platform。
+        self._apply_platform(platform, payload)  # 调用 _apply_platform 处理当前值。
+        self.session.add(platform)  # 把当前对象纳入会话或集合。
+        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+
+    async def update_platform(self, user: User, payload: PlatformUpdate) -> ModelSaveResponse:  # 声明异步 update_platform 入口，具体输入和返回值由签名约束。
+        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
+        platform = await self._get_platform(payload.id)  # 等待_get_platform 的结果，结果存入platform。
+        attached = list(await self.session.scalars(select(ModelEntry).where(ModelEntry.platform_id == platform.id)))  # 展开为列表，结果存入attached。
+        for entry in attached:  # 逐项处理attached中的 entry。
+            self._check_kind(payload.provider, entry.kind)  # 调用 _check_kind 处理当前值。
+
+        previous_connection = platform.provider, platform.base_url  # 设置previous_connection。
+        self._apply_platform(platform, payload)  # 调用 _apply_platform 处理当前值。
+        reindex_count = 0  # 设置reindex_count。
+        if (platform.provider, platform.base_url) != previous_connection:  # 仅当条件成立时执行：有序元组不同于previous_connection。
+            reindex_count = await self._reindex([entry for entry in attached if entry.kind == "embedding"])  # 等待_reindex 的结果，结果存入reindex_count。
+
+        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+        return ModelSaveResponse(reindex_documents=reindex_count)  # 返回创建 ModelSaveResponse 实例。
+
+    async def delete_platform(self, user: User, payload: PlatformKey) -> None:  # 声明异步 delete_platform 入口，具体输入和返回值由签名约束。
+        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
+        platform = await self._get_platform(payload.id)  # 等待_get_platform 的结果，结果存入platform。
+        if await self.session.scalar(select(ModelEntry.id).where(ModelEntry.platform_id == platform.id).limit(1)):  # 仅当条件成立时执行：等待scalar 的结果。
+            raise ConflictError("请先移动或删除平台下的模型", code="MODEL_PLATFORM_IN_USE")  # 抛出创建 ConflictError 实例，交由上层处理。
+        await self.session.delete(platform)  # 等待按指定条件移除记录完成。
+        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+
+    async def create(self, user: User, payload: ModelCreate) -> None:  # 声明异步 create 入口，具体输入和返回值由签名约束。
+        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
+        platform = await self._get_platform(payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
+        self._check_kind(platform.provider, payload.kind)  # 调用 _check_kind 处理当前值。
+        # 逻辑 ID 用于业务引用。模型与平台的展示名更新时不影响引用。
+        slug = re.sub(r"[^\w./:-]+", "-", payload.upstream_name).strip("-./:")[:140] or "model"  # 设置slug。
+        self.session.add(ModelEntry(id=f"{slug}_{uuid4().hex[:16]}", **payload.model_dump()))  # 把当前对象纳入会话或集合。
+        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+
+    async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:  # 声明异步 update 入口，具体输入和返回值由签名约束。
+        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
+        model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
+        platform = await self._get_platform(payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
+        self._check_kind(platform.provider, payload.kind)  # 调用 _check_kind 处理当前值。
+        if payload.kind != model.kind or (not payload.enabled and model.enabled):  # 仅当条件成立时执行：类型标识不同于类型标识或未满足是否启用且是否启用。
+            # 已挂载的索引和默认职责需要继续使用兼容、已启用的模型。
+            await self._check_unused(model.id)  # 等待_check_unused 的结果完成。
+
+        old_space = (model.upstream_name, model.platform_id, model.dimensions)  # 设置old_space。
+        for field, value in payload.model_dump(exclude={"id"}).items():  # 逐项处理items 的结果中的 有序元组。
+            setattr(model, field, value)  # 调用 setattr 处理当前值。
+        new_space = (model.upstream_name, model.platform_id, model.dimensions)  # 设置new_space。
+        reindex_count = await self._reindex([model]) if model.kind == "embedding" and old_space != new_space else 0  # 按当前条件为reindex_count选择对应值。
+
+        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+        return ModelSaveResponse(reindex_documents=reindex_count)  # 返回创建 ModelSaveResponse 实例。
+
+    async def delete(self, user: User, payload: ModelKey) -> None:  # 按指定条件移除记录。
+        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
+        model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
+        await self._check_unused(model.id)  # 等待_check_unused 的结果完成。
+        # 仅删除目录记录。已引用项先被业务检查或 PostgreSQL 外键拒绝。
+        await self.session.delete(model)  # 等待按指定条件移除记录完成。
+        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+
+    async def set_role(self, user: User, payload: RoleUpdate) -> None:  # 声明异步 set_role 入口，具体输入和返回值由签名约束。
+        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
+        # 从已初始化的职责行读取目标模态，避免根据前端表单值推断类型。
+        binding = await self.session.get(RoleBinding, payload.role)  # 等待查找指定键并允许按默认值处理缺失，结果存入binding。
+        model = await self._get(payload.model_id)  # 等待_get 的结果，结果存入模型客户端。
+        platform = await self._get_platform(model.platform_id)  # 等待_get_platform 的结果，结果存入platform。
+        # 仅当条件成立时执行：binding指向空值或类型标识不同于类型标识或未满足是否启用或未满足_available 的结果。
+        if binding is None or model.kind != binding.kind or not model.enabled or not _available(platform, load_merged_env()):
+            raise ApplicationError("请为该职责选择可用且类型匹配的模型", status_code=422, code="INVALID_ROLE_MODEL")  # 抛出创建 ApplicationError 实例，交由上层处理。
+        # 更新默认绑定供后续请求使用。单轮覆盖仍按会话请求独立解析。
+        binding.model_id = model.id  # 设置binding.model_id。
+        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。

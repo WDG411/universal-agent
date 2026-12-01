@@ -1,56 +1,49 @@
 # 声明通用助手可用工具的装配清单。工具描述参与模型决策，执行结果仍按工具协议归档。
 
-from datetime import datetime, timezone
-from typing import Annotated
+from datetime import datetime, timezone  # 读取或表示带时间信息的业务值。
+from typing import Annotated  # 引入 Annotated，供下文使用。
 
-from langchain.tools import tool
-from langchain_core.tools import BaseTool
-from pydantic import StringConstraints
+from langchain.tools import tool  # 引入 tool，供下文使用。
+from langchain_core.tools import BaseTool  # 引入 BaseTool，供下文使用。
+from pydantic import StringConstraints  # 引入 StringConstraints，供下文使用。
 
-from .hitl import ask_human
-from .knowledge import search_knowledge_base
+from .hitl import ask_human  # 引入 ask_human，供下文使用。
+from .knowledge import search_knowledge_base  # 引入 search_knowledge_base，供下文使用。
 
 
-@tool
-def get_current_time() -> str:
+@tool  # 由 tool 为下方定义注册运行行为。
+def get_current_time() -> str:  # 声明 get_current_time 入口，具体输入和返回值由签名约束。
     """获取当前本地与 UTC 时间戳，用于回答与当前时间相关的问题。"""
-    now = datetime.now().astimezone()
-    return f"local={now.isoformat()} | utc={now.astimezone(timezone.utc).isoformat()}"
+    now = datetime.now().astimezone()  # astimezone 的结果，结果存入now。
+    return f"local={now.isoformat()} | utc={now.astimezone(timezone.utc).isoformat()}"  # 返回带运行值的文本。
 
 
-@tool
-def add_numbers(a: float, b: float) -> float:
+@tool  # 由 tool 为下方定义注册运行行为。
+def add_numbers(a: float, b: float) -> float:  # 声明 add_numbers 入口，具体输入和返回值由签名约束。
     """计算两个数的和。"""
-    return a + b
+    return a + b  # 返回按运算规则计算的值。
 
 
 # 由模型主动提交一条适合展示的进度文本，后续由翻译器单独发布。
-@tool
-def report_progress(
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)],
-) -> str:
+@tool  # 由 tool 为下方定义注册运行行为。
+def report_progress(  # 声明 report_progress 入口，具体输入和返回值由签名约束。
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)],  # 为调用传入 min_length。
+) -> str:  # 使用str作为当前表达式的输入。
     """向用户发布一句简短的执行进度说明。纯通知，不执行其他操作。"""
-    return "进度已发送，继续完成任务。"
+    return "进度已发送，继续完成任务。"  # 返回「进度已发送，继续完成任务。」。
 
 
-# 构建通用工作流共享的工具清单。
-def get_default_tools() -> list[BaseTool]:
-    """任务与知识库入口共用的工具集。"""
-    return [get_current_time, add_numbers, ask_human, search_knowledge_base, report_progress]
+# 维护正常回复分支的完整工具清单。
+def get_default_tools() -> list[BaseTool]:  # 维护正常回复分支的完整工具清单。
+    """返回正常分支可调用的全部工具。"""
+    return [get_current_time, add_numbers, ask_human, search_knowledge_base, report_progress]  # 返回有序列表。
 
 
-# 返回人工交互能力，便于需要它的图复用。
-def get_hitl_tools() -> list[BaseTool]:
-    """最小 HITL 工具集"""
-    return [ask_human]
-
-
-__all__ = [
-    "add_numbers",
-    "ask_human",
-    "get_current_time",
-    "get_default_tools",
-    "get_hitl_tools",
-    "report_progress",
-    "search_knowledge_base",
-]
+__all__ = [  # 列出此模块明确对外提供的符号。
+    "add_numbers",  # 附加这行文字到当前模板或固定值。
+    "ask_human",  # 附加这行文字到当前模板或固定值。
+    "get_current_time",  # 附加这行文字到当前模板或固定值。
+    "get_default_tools",  # 附加这行文字到当前模板或固定值。
+    "report_progress",  # 附加这行文字到当前模板或固定值。
+    "search_knowledge_base",  # 附加这行文字到当前模板或固定值。
+]  # 结束当前集合。

@@ -1,10 +1,10 @@
 // TypeScript 工作区聚合配置。应用和 Node 构建配置分别设置各自的环境类型。
 
-{
-  "files": [],
+{  // 开始顶层 JSONC 配置。
+  "files": [],  // 此聚合配置通过项目引用组织检查。
   // tsc -b 从这里按项目引用顺序检查，构建配置也能接受类型检查。
-  "references": [
-    { "path": "./tsconfig.app.json" },
-    { "path": "./tsconfig.node.json" }
-  ]
-}
+  "references": [  // 列出 tsc -b 一并检查的子项目。
+    { "path": "./tsconfig.app.json" },  // 检查浏览器端 React 应用。
+    { "path": "./tsconfig.node.json" }  // 检查 Node.js 运行的 Vite 配置。
+  ]  // 结束当前配置项或引用列表。
+}  // 结束当前配置项或引用列表。

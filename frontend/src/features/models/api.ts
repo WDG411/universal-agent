@@ -1,23 +1,67 @@
 // 读取并缓存模型职责目录，检查新版职责字段以识别误连旧后端。
 
-import { useQuery } from '@tanstack/react-query';
-import type { ModelMetaResponse } from '@/protocol/api';
-import { httpGet } from '@/shared/api/http';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import type { CatalogRole, ModelConsoleResponse, ModelCreate, ModelMetaResponse, ModelSaveResponse, ModelUpdate, PlatformCreate, PlatformUpdate } from '@/protocol/api';  // 复用前后端互通的数据契约。
+import { httpGet, httpPost } from '@/shared/api/http';  // 引入 @/shared/api/http 提供的能力。
 
-export class ModelCatalogContractError extends Error {
-  constructor() {
-    super('当前后端未提供职责模型目录，请检查是否启动了 agent-react 后端。');
-  }
-}
+// 输入框消费轻量的运行时目录。
+const metaQueryKey = ['meta', 'models'] as const;  // 计算或保存 metaQueryKey。
+// 设置页分开缓存完整模型参数和当前账户的管理权限。
+const consoleQueryKey = ['models', 'console'] as const;  // 计算或保存 consoleQueryKey。
 
-export function useModelCatalog() {
-  return useQuery({
-    queryKey: ['meta', 'models'],
-    queryFn: async ({ signal }) => {
-      const catalog = await httpGet<Partial<ModelMetaResponse> | null>('/meta/models', undefined, signal);
-      if (!Array.isArray(catalog?.role_options)) throw new ModelCatalogContractError();
-      return { ...catalog, role_options: catalog.role_options };
-    },
-    staleTime: 60_000,
-  });
-}
+export class ModelCatalogContractError extends Error {  // 声明 ModelCatalogContractError 的调用入口及其输入约定。
+  constructor() {  // 执行 constructor，更新或消费当前数据。
+    super('当前后端未提供职责模型目录，请检查是否启动了 agent-react 后端。');  // 执行 super，更新或消费当前数据。
+  }  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
+
+export function useModelCatalog() {  // 声明 useModelCatalog 的调用入口及其输入约定。
+  return useQuery({  // 以当前分支的结果结束本步骤。
+    // 复用同一个键供模型选择界面与修改后的缓存失效。
+    queryKey: metaQueryKey,  // 记录以稳定键组织服务端缓存。
+    queryFn: async ({ signal }) => {  // 记录执行获取最新数据的请求。
+      const catalog = await httpGet<Partial<ModelMetaResponse> | null>('/meta/models', undefined, signal);  // 计算或保存 catalog。
+      if (!Array.isArray(catalog?.role_options)) throw new ModelCatalogContractError();  // 仅在当前条件满足时执行后续逻辑。
+      return { ...catalog, role_options: catalog.role_options };  // 返回这一分支计算出的对象。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+    staleTime: 60_000,  // 记录定义缓存数据被视为新鲜的时间。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
+
+// 管理页读取完整目录与权限位。编辑完成后同步失效管理页和对话职责缓存。
+export function useModelConsole() {  // 声明 useModelConsole 的调用入口及其输入约定。
+  return useQuery({  // 以当前分支的结果结束本步骤。
+    // 读取设置页目录，登录退出时由工作台清理同一 QueryClient。
+    queryKey: consoleQueryKey,  // 记录以稳定键组织服务端缓存。
+    queryFn: ({ signal }) => httpGet<ModelConsoleResponse>('/models/list', undefined, signal),  // 记录执行获取最新数据的请求。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
+
+type ModelAction =  // 声明 ModelAction 的调用入口及其输入约定。
+  | { kind: 'create'; body: ModelCreate }  // 允许这一个类型或状态分支。
+  | { kind: 'update'; body: ModelUpdate }  // 允许这一个类型或状态分支。
+  | { kind: 'delete'; body: { id: string } }  // 允许这一个类型或状态分支。
+  | { kind: 'role'; body: { role: CatalogRole; model_id: string } }  // 允许这一个类型或状态分支。
+  | { kind: 'platform-create'; body: PlatformCreate }  // 允许这一个类型或状态分支。
+  | { kind: 'platform-update'; body: PlatformUpdate }  // 允许这一个类型或状态分支。
+  | { kind: 'platform-delete'; body: { id: string } };  // 允许这一个类型或状态分支。
+
+const endpoint: Record<ModelAction['kind'], string> = {  // 计算或保存 endpoint。
+  create: 'create', update: 'update', delete: 'delete', role: 'set-role',  // 提供 create 的值或类型约束。
+  'platform-create': 'platforms/create', 'platform-update': 'platforms/update', 'platform-delete': 'platforms/delete',  // 提供 platform-create 的值或类型约束。
+};  // 结束或衔接当前声明、表达式或组件参数。
+
+export function useModelConsoleAction() {  // 声明 useModelConsoleAction 的调用入口及其输入约定。
+  const cache = useQueryClient();  // 从 Hook 取得并跟踪 cache。
+  return useMutation({  // 以当前分支的结果结束本步骤。
+    // 前端通过协议规定的 POST 动作提交。模型操作和职责命令复用同一保存状态。
+    mutationFn: ({ kind, body }: ModelAction) => httpPost<typeof body, ModelSaveResponse>(`/models/${endpoint[kind]}`, body),  // 提供 mutationFn 的值或类型约束。
+    onSuccess: async () => {  // 记录在请求成功后更新界面或缓存。
+      // 等待两个视图的更新。成功关闭弹窗时，列表和现有选择器都已收到失效通知。
+      await Promise.all([  // 等待此异步操作完成再继续。
+        cache.invalidateQueries({ queryKey: consoleQueryKey }),  // 执行 cache.invalidateQueries，更新或消费当前数据。
+        cache.invalidateQueries({ queryKey: metaQueryKey }),  // 执行 cache.invalidateQueries，更新或消费当前数据。
+      ]);  // 结束或衔接当前声明、表达式或组件参数。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。

@@ -1,667 +1,693 @@
 # 覆盖分阶段上传、PDF 检查点、模型建议、Milvus 父子检索与来源传递。部分用例使用真实 PostgreSQL 和向量服务。
 
-import asyncio
-import json
-import sys
-import time
-from unittest.mock import AsyncMock, MagicMock, patch
-import uuid
-from threading import Event
-from types import SimpleNamespace
+import asyncio  # 使用 Python 异步任务与事件循环。
+import json  # 编解码 JSON 协议与持久化数据。
+import sys  # 读取操作系统标识及模块运行环境。
+import time  # 读取计时器或系统时钟。
+from unittest.mock import AsyncMock, MagicMock, patch  # 模拟协程并记录等待参数，并在测试范围内替换外部依赖。
+import uuid  # 引入 uuid，供下文使用。
+from threading import Event  # 引入 Event，供下文使用。
+from types import SimpleNamespace  # 引入 SimpleNamespace，供下文使用。
 
-from pypdf import PdfReader, PdfWriter
-from fastapi.testclient import TestClient
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
-import pytest
+from psycopg import connect  # 引入 connect，供下文使用。
+from pypdf import PdfReader, PdfWriter  # 引入供本文件共用的 PdfReader、PdfWriter。
+from fastapi.testclient import TestClient  # 引入 TestClient，供下文使用。
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel  # 引入 FakeMessagesListChatModel，供下文使用。
+from langchain_core.messages import AIMessage  # 识别或构造模型消息。
+import pytest  # 声明测试用例、断言辅助和 fixtures。
 
-from app.modules.runs.engine.schemas import ReviewDecision
-from app.core.config import settings
-from app.infra.llm import (
-    get_embedding_model,
-    get_reranker,
-    get_role_embedding,
-    get_role_reranker,
-)
-from app.main import app
-from app.infra.database import close_database, open_session
-from app.modules.knowledge.notifications import KnowledgeNotifications, notify_ingestion_change
-from app.modules.knowledge.router import knowledge_events
-from app.modules.knowledge.ingestion.splitter import ParentChildSplitter
-from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation
-from app.modules.knowledge.exceptions import DocumentParseError
-from app.modules.knowledge.ingestion.parsers import parse_document_to_markdown
-from app.modules.knowledge.retrieval.query_expansion import QueryExpansion
-from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint, ParsePaused
-
-
-if sys.platform == "win32":
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+from app.modules.runs.engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
+from app.modules.runs.engine.schemas import ReviewDecision, RouteDecision  # 引入供本文件共用的 ReviewDecision、RouteDecision。
+from app.core.config import settings  # 引入 settings，供下文使用。
+from app.infra.llm import (  # 从 app.infra.llm 引入下面这组依赖。
+    get_embedding_model,  # 补全当前多行表达式的组成项。
+    get_reranker,  # 补全当前多行表达式的组成项。
+    get_role_embedding,  # 补全当前多行表达式的组成项。
+    get_role_reranker,  # 补全当前多行表达式的组成项。
+)  # 结束本组导入项。
+from app.main import app  # 引入 app，供下文使用。
+from app.infra.database import close_database, open_session  # 释放业务数据库连接池，并打开独立的短生命周期会话。
+from app.modules.knowledge.notifications import KnowledgeNotifications, notify_ingestion_change  # 建立知识库变更通知协调器。
+from app.modules.knowledge.router import knowledge_events  # 引入 knowledge_events，供下文使用。
+from app.modules.knowledge.ingestion.splitter import ParentChildSplitter  # 引入 ParentChildSplitter，供下文使用。
+from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation  # 引入供本文件共用的 ChunkingConfig、ChunkingRecommendation。
+from app.modules.knowledge.exceptions import DocumentParseError  # 引入 DocumentParseError，供下文使用。
+from app.modules.knowledge.ingestion.parsers import parse_document_to_markdown  # 引入 parse_document_to_markdown，供下文使用。
+from app.modules.knowledge.retrieval.query_expansion import QueryExpansion  # 引入 QueryExpansion，供下文使用。
+from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint, ParsePaused  # 引入供本文件共用的 ParseCheckpoint、ParsePaused。
 
 
-class _ToolFakeLLM(FakeMessagesListChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
+if sys.platform == "win32":  # 仅当条件成立时执行：sys的 platform等于「win32」。
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())  # 调用 set_event_loop_policy 处理当前值。
+
+
+class _ToolFakeLLM(FakeMessagesListChatModel):  # 定义 _ToolFakeLLM 的数据结构与行为。
+    def bind_tools(self, tools, **kwargs):  # 向模型声明可调用的工具。
+        return self  # 返回当前实例。
 
 
 # 校验 PostgreSQL 通知提交后只唤醒归属用户的 SSE 订阅。
-@pytest.mark.asyncio
-async def test_knowledge_sse_updates_only_the_owner_after_commit():
-    notifications = KnowledgeNotifications()
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-        knowledge_notifications=notifications,
-    )))
-    owner_stream = knowledge_events(request, 71)
-    listener = asyncio.create_task(notifications.listen())
-    try:
-        with notifications.subscribe(72) as other:
-            assert (await anext(owner_stream)).event == "knowledge_ready"
+@pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
+async def test_knowledge_sse_updates_only_the_owner_after_commit():  # 验证 knowledge sse updates only the owner after commit 场景。
+    notifications = KnowledgeNotifications()  # 建立知识库变更通知协调器，结果存入notifications。
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(  # 创建 SimpleNamespace 实例，结果存入当前请求。
+        knowledge_notifications=notifications,  # 为调用传入 knowledge_notifications。
+    )))  # 结束 SimpleNamespace 的参数列表。
+    owner_stream = knowledge_events(request, 71)  # knowledge_events 的结果，结果存入owner_stream。
+    listener = asyncio.create_task(notifications.listen())  # 启动独立的协程任务，结果存入listener。
+    try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+        with notifications.subscribe(72) as other:  # 在受控上下文中subscribe 的结果，退出时自动清理。
+            assert (await anext(owner_stream)).event == "knowledge_ready"  # 验证等待anext 的结果的 event等于「knowledge_ready」。
+            # 验证等待wait_for 的结果的 event等于「knowledge_changed」。
             assert (await asyncio.wait_for(anext(owner_stream), timeout=3)).event == "knowledge_changed"
             assert other.is_set()  # 初次建立 PostgreSQL 监听时各订阅同步一次快照
-            other.clear()
-            async with open_session() as session:
-                await notify_ingestion_change(session, 71)
-                await session.commit()
+            other.clear()  # 执行 clear 步骤。
+            async with open_session() as session:  # 在受控上下文中打开独立的短生命周期会话，退出时自动清理。
+                await notify_ingestion_change(session, 71)  # 等待notify_ingestion_change 的结果完成。
+                await session.commit()  # 等待提交事务并持久化操作完成。
+            # 验证等待wait_for 的结果的 event等于「knowledge_changed」。
             assert (await asyncio.wait_for(anext(owner_stream), timeout=3)).event == "knowledge_changed"
-            assert not other.is_set()
-    finally:
-        await owner_stream.aclose()
-        listener.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await listener
-        await close_database()
+            assert not other.is_set()  # 验证反向条件，防止不应发生的行为。
+    finally:  # 无论任务成功、异常或取消，都执行资源收尾。
+        await owner_stream.aclose()  # 等待关闭异步资源完成。
+        listener.cancel()  # 向异步任务发送取消信号。
+        with pytest.raises(asyncio.CancelledError):  # 在受控上下文中raises 的结果，退出时自动清理。
+            await listener  # 等待listener完成。
+        await close_database()  # 等待释放业务数据库连接池完成。
 
 
 # 在测试客户端轮询持久快照以等候异步 Worker。生产页面由通知流触发更新。
-def _wait_for_document(client, headers, kb_id, doc_id):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        response = client.get("/api/knowledge/list", headers=headers)
-        response.raise_for_status()
-        kb = next(item for item in response.json() if item["kb_id"] == kb_id)
-        doc = next(item for item in kb["documents"] if item["doc_id"] == doc_id)
-        if doc["status"] != "processing":
-            return doc
-        time.sleep(0.1)
-    pytest.fail(f"等待文档 {doc_id} 入库超时")
+def _wait_for_document(client, headers, kb_id, doc_id):  # 在测试客户端轮询持久快照以等候异步 Worker。生产页面由通知流触发更新。
+    deadline = time.monotonic() + 15  # 设置deadline。
+    while time.monotonic() < deadline:  # 继续迭代，直到条件变化：monotonic 的结果小于deadline。
+        response = client.get("/api/knowledge/list", headers=headers)  # 查找指定键并允许按默认值处理缺失，结果存入HTTP 响应。
+        response.raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+        kb = next(item for item in response.json() if item["kb_id"] == kb_id)  # 读取迭代器中的首个匹配值，结果存入kb。
+        doc = next(item for item in kb["documents"] if item["doc_id"] == doc_id)  # 读取迭代器中的首个匹配值，结果存入doc。
+        if doc["status"] != "processing":  # 仅当条件成立时执行：doc中指定的项不同于「processing」。
+            return doc  # 返回doc。
+        time.sleep(0.1)  # 让出事件循环并等待。
+    pytest.fail(f"等待文档 {doc_id} 入库超时")  # 调用 fail 处理当前值。
 
 
 # 覆盖解析上限错误及长输出跳过额外标题整理的保护。
-@pytest.mark.asyncio
-async def test_mineru_page_limit_and_long_document(tmp_path):
-    with PdfWriter() as writer:
-        writer.add_blank_page(width=100, height=100)
-        writer.write(tmp_path / "book.pdf")
-    with (
-        patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
-        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings") as optimize,
-    ):
-        result = mineru.return_value.extract.return_value
-        result.state = "failed"
-        result.error = "number of pages exceeds limit (200 pages), please split the file and try again"
-        with pytest.raises(DocumentParseError, match="200 pages"):
-            await parse_document_to_markdown(tmp_path / "book.pdf")
-        result.state = "done"
-        result.markdown = "正文" * 20000
+@pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
+async def test_mineru_page_limit_and_long_document(tmp_path):  # 验证 mineru page limit and long document 场景。
+    with PdfWriter() as writer:  # 在受控上下文中创建 PdfWriter 实例，退出时自动清理。
+        writer.add_blank_page(width=100, height=100)  # 调用 add_blank_page 处理当前值。
+        writer.write(tmp_path / "book.pdf")  # 调用 write 处理当前值。
+    with (  # 在受控上下文中object 的结果，退出时自动清理。
+        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings") as optimize,  # 使用patch作为当前表达式的输入。
+    ):  # 上下文全部进入后执行下面的步骤。
+        result = mineru.return_value.extract.return_value  # 设置result。
+        result.state = "failed"  # 设置result.state。
+        result.error = "number of pages exceeds limit (200 pages), please split the file and try again"  # 设置result.error。
+        with pytest.raises(DocumentParseError, match="200 pages"):  # 在受控上下文中raises 的结果，退出时自动清理。
+            await parse_document_to_markdown(tmp_path / "book.pdf")  # 等待parse_document_to_markdown 的结果完成。
+        result.state = "done"  # 设置result.state。
+        result.markdown = "正文" * 20000  # 设置result.markdown。
+        # 验证等待parse_document_to_markdown 的结果等于result的 markdown。
         assert await parse_document_to_markdown(tmp_path / "book.pdf") == result.markdown
-        optimize.assert_not_called()
+        optimize.assert_not_called()  # 核对该依赖没有执行。
 
 
 # 使用包含目录书签的临时 PDF，检查解析批次和最终正文的原序。
-@pytest.mark.asyncio
+@pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
+# 验证 long pdf uses bookmark boundary before semantic chunking 场景。
 async def test_long_pdf_uses_bookmark_boundary_before_semantic_chunking(tmp_path):
-    path = tmp_path / "book.pdf"
-    with PdfWriter() as writer:
-        for _ in range(7):
-            writer.add_blank_page(width=100, height=100)
-        writer.add_outline_item("第二章", 4)
-        writer.write(path)
+    path = tmp_path / "book.pdf"  # 设置path。
+    with PdfWriter() as writer:  # 在受控上下文中创建 PdfWriter 实例，退出时自动清理。
+        for _ in range(7):  # 逐项处理range 的结果中的 _。
+            writer.add_blank_page(width=100, height=100)  # 调用 add_blank_page 处理当前值。
+        writer.add_outline_item("第二章", 4)  # 调用 add_outline_item 处理当前值。
+        writer.write(path)  # 调用 write 处理当前值。
 
-    batches = []
-    def extract(part, **kwargs):
-        with open(part, "rb") as stream:
-            batches.append(len(PdfReader(stream).pages))
-        return MagicMock(state="done", markdown=f"# 第{len(batches)}章" + "原文" * 3000)
+    batches = []  # 设置batches。
+    def extract(part, **kwargs):  # 声明 extract 入口，具体输入和返回值由签名约束。
+        with open(part, "rb") as stream:  # 在受控上下文中open 的结果，退出时自动清理。
+            batches.append(len(PdfReader(stream).pages))  # 把当前项追加到末尾。
+        return MagicMock(state="done", markdown=f"# 第{len(batches)}章" + "原文" * 3000)  # 返回创建 MagicMock 实例。
 
-    with (
-        patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 5),
-        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
-    ):
-        mineru.return_value.extract.side_effect = extract
-        markdown = await parse_document_to_markdown(path)
-    assert batches == [4, 3]
-    assert markdown.index("# 第1章") < markdown.index("# 第2章")
-    assert path.is_file()
+    with (  # 在受控上下文中object 的结果，退出时自动清理。
+        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 5),  # 使用固定值明确本项参数。
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
+    ):  # 上下文全部进入后执行下面的步骤。
+        mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
+        markdown = await parse_document_to_markdown(path)  # 等待parse_document_to_markdown 的结果，结果存入markdown。
+    assert batches == [4, 3]  # 验证batches等于有序列表。
+    assert markdown.index("# 第1章") < markdown.index("# 第2章")  # 验证index 的结果小于index 的结果。
+    assert path.is_file()  # 验证is_file 的结果满足本用例的预期。
 
 
 # 上游页数限制时细分对应区间，最终原页内容保持连续。
-@pytest.mark.asyncio
-async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):
-    path = tmp_path / "book.pdf"
-    with PdfWriter() as writer:
-        for width in range(101, 108):
-            writer.add_blank_page(width=width, height=100)
-        writer.write(path)
+@pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
+async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):  # 验证 pdf retries only page limit with smaller batches 场景。
+    path = tmp_path / "book.pdf"  # 设置path。
+    with PdfWriter() as writer:  # 在受控上下文中创建 PdfWriter 实例，退出时自动清理。
+        for width in range(101, 108):  # 逐项处理range 的结果中的 width。
+            writer.add_blank_page(width=width, height=100)  # 调用 add_blank_page 处理当前值。
+        writer.write(path)  # 调用 write 处理当前值。
 
-    attempts = []
+    attempts = []  # 设置attempts。
 
-    def extract(part, **kwargs):
-        with open(part, "rb") as stream:
-            pages = [int(page.mediabox.width) for page in PdfReader(stream).pages]
-        attempts.append(pages)
-        if len(pages) > 3:
-            return MagicMock(state="failed", error="number of pages exceeds limit (3 pages)")
-        return MagicMock(state="done", markdown=", ".join(map(str, pages)))
+    def extract(part, **kwargs):  # 声明 extract 入口，具体输入和返回值由签名约束。
+        with open(part, "rb") as stream:  # 在受控上下文中open 的结果，退出时自动清理。
+            pages = [int(page.mediabox.width) for page in PdfReader(stream).pages]  # 设置pages。
+        attempts.append(pages)  # 把当前项追加到末尾。
+        if len(pages) > 3:  # 仅当条件成立时执行：统计元素数量大于3。
+            return MagicMock(state="failed", error="number of pages exceeds limit (3 pages)")  # 返回创建 MagicMock 实例。
+        return MagicMock(state="done", markdown=", ".join(map(str, pages)))  # 返回创建 MagicMock 实例。
 
-    with (
-        patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
-        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),
-    ):
-        mineru.return_value.extract.side_effect = extract
-        markdown = await parse_document_to_markdown(path)
+    with (  # 在受控上下文中object 的结果，退出时自动清理。
+        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),  # 接收参数 text，类型由签名约束。
+    ):  # 上下文全部进入后执行下面的步骤。
+        mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
+        markdown = await parse_document_to_markdown(path)  # 等待parse_document_to_markdown 的结果，结果存入markdown。
 
-    assert list(map(len, attempts)) == [7, 3, 3, 1]
-    assert markdown == "101, 102, 103\n\n104, 105, 106\n\n107"
+    assert list(map(len, attempts)) == [7, 3, 3, 1]  # 验证展开为列表等于有序列表。
+    assert markdown == "101, 102, 103\n\n104, 105, 106\n\n107"  # 验证markdown等于「101, 102, 103 104, 105, …」。
 
 
 # 验证父章节路径与子块元数据连接，召回可以定位原文。
-def test_parent_child_splitter_preserves_hierarchy_and_metadata():
+def test_parent_child_splitter_preserves_hierarchy_and_metadata():  # 验证父章节路径与子块元数据连接，召回可以定位原文。
     """验证父子切分器按 Markdown 标题生成父块，并把章节路径注入子块与标量元数据"""
-    sample_md = (
-        "# 第一章 平台架构\n"
-        "## 1.1 分层原则\n"
-        "严格遵循 modules -> (agents, rag, infra) -> core 单向依赖。\n\n"
-        "## 1.2 双库存储\n"
-        "父块写入 PostgreSQL 保存完整上下文，子块写入 Milvus 3.0 执行混合检索。\n"
-    )
-    kb_id = uuid.uuid4()
-    doc_id = uuid.uuid4()
-    parents, children = ParentChildSplitter.split(
-        sample_md,
-        user_id=7,
-        kb_id=kb_id,
-        doc_id=doc_id,
-        file_name="arch.md",
-        chunk_strategy="parent_child_markdown",
-        child_chunk_size=128,
-        child_chunk_overlap=20,
-    )
+    sample_md = (  # 保存 sample_md 使用的原始文本模板。
+        "# 第一章 平台架构\n"  # 附加这行文字到当前模板或固定值。
+        "## 1.1 分层原则\n"  # 附加这行文字到当前模板或固定值。
+        "严格遵循 modules -> (agents, rag, infra) -> core 单向依赖。\n\n"  # 附加这行文字到当前模板或固定值。
+        "## 1.2 双库存储\n"  # 附加这行文字到当前模板或固定值。
+        "父块写入 PostgreSQL 保存完整上下文，子块写入 Milvus 3.0 执行混合检索。\n"  # 附加这行文字到当前模板或固定值。
+    )  # 结束参数声明，进入函数体。
+    kb_id = uuid.uuid4()  # 生成独立的随机标识，结果存入知识库 ID。
+    doc_id = uuid.uuid4()  # 生成独立的随机标识，结果存入文档 ID。
+    parents, children = ParentChildSplitter.split(  # split 的结果，结果存入(parents, children)。
+        sample_md,  # 使用sample_md作为当前表达式的输入。
+        user_id=7,  # 提供账户 ID。
+        kb_id=kb_id,  # 提供知识库 ID。
+        doc_id=doc_id,  # 提供文档 ID。
+        chunk_strategy="parent_child_markdown",  # 为调用传入 chunk_strategy。
+        child_chunk_size=128,  # 为调用传入 child_chunk_size。
+        child_chunk_overlap=20,  # 为调用传入 child_chunk_overlap。
+    )  # 结束 ParentChildSplitter.split 的参数列表。
 
-    assert len(parents) == 2
-    assert parents[0].section_path == ["第一章 平台架构", "1.1 分层原则"]
-    assert parents[1].section_path == ["第一章 平台架构", "1.2 双库存储"]
-    assert len(children) >= 2
-    assert children[0].metadata == {
-        "user_id": 7,
-        "kb_id": str(kb_id),
-        "doc_id": str(doc_id),
-        "parent_id": str(parents[0].id),
-    }
-    assert children[0].page_content.startswith("第一章 平台架构 > 1.1 分层原则")
+    assert len(parents) == 2  # 验证统计元素数量等于2。
+    assert parents[0].section_path == ["第一章 平台架构", "1.1 分层原则"]  # 验证章节层级等于有序列表。
+    assert parents[1].section_path == ["第一章 平台架构", "1.2 双库存储"]  # 验证章节层级等于有序列表。
+    assert len(children) >= 2  # 验证统计元素数量至少为2。
+    assert children[0].metadata == {  # 验证children中指定的项的 metadata等于键值映射。
+        "user_id": 7,  # 将账户 ID加入当前映射。
+        "kb_id": str(kb_id),  # 将知识库 ID加入当前映射。
+        "doc_id": str(doc_id),  # 将文档 ID加入当前映射。
+        "parent_id": str(parents[0].id),  # 将父块 ID加入当前映射。
+    }  # 结束当前键值映射。
+    assert children[0].page_content.startswith("第一章 平台架构 > 1.1 分层原则")  # 验证startswith 的结果满足本用例的预期。
 
 
 # 停机和错误后保留已经确认的短批次，续跑时只重试未处理的原页。
-@pytest.mark.asyncio
-async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):
-    source = tmp_path / "book.pdf"
-    with PdfWriter() as writer:
-        for width in range(101, 106):
-            writer.add_blank_page(width=width, height=100)
-        writer.write(source)
+@pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
+async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):  # 验证 pdf checkpoint resumes after pause and failure 场景。
+    source = tmp_path / "book.pdf"  # 设置source。
+    with PdfWriter() as writer:  # 在受控上下文中创建 PdfWriter 实例，退出时自动清理。
+        for width in range(101, 106):  # 逐项处理range 的结果中的 width。
+            writer.add_blank_page(width=width, height=100)  # 调用 add_blank_page 处理当前值。
+        writer.write(source)  # 调用 write 处理当前值。
 
-    stop = Event()
-    checkpoint = ParseCheckpoint(source, stop)
-    attempts = []
+    stop = Event()  # 创建 Event 实例，结果存入stop。
+    checkpoint = ParseCheckpoint(source, stop)  # 创建 ParseCheckpoint 实例，结果存入checkpoint。
+    attempts = []  # 设置attempts。
 
-    def extract(part, **kwargs):
-        with open(part, "rb") as stream:
-            pages = [int(page.mediabox.width) for page in PdfReader(stream).pages]
-        attempts.append(pages)
-        if len(attempts) == 1:
-            stop.set()
-        elif len(attempts) == 2:
-            return MagicMock(state="failed", error="OCR 测试故障")
-        return MagicMock(state="done", markdown=", ".join(map(str, pages)))
+    def extract(part, **kwargs):  # 声明 extract 入口，具体输入和返回值由签名约束。
+        with open(part, "rb") as stream:  # 在受控上下文中open 的结果，退出时自动清理。
+            pages = [int(page.mediabox.width) for page in PdfReader(stream).pages]  # 设置pages。
+        attempts.append(pages)  # 把当前项追加到末尾。
+        if len(attempts) == 1:  # 仅当条件成立时执行：统计元素数量等于1。
+            stop.set()  # 设置标志或创建去重集合。
+        elif len(attempts) == 2:  # 仅当条件成立时执行：统计元素数量等于2。
+            return MagicMock(state="failed", error="OCR 测试故障")  # 返回创建 MagicMock 实例。
+        return MagicMock(state="done", markdown=", ".join(map(str, pages)))  # 返回创建 MagicMock 实例。
 
-    with (
-        patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),
-        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
-        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),
-    ):
-        mineru.return_value.extract.side_effect = extract
-        with pytest.raises(ParsePaused):
-            await parse_document_to_markdown(source, checkpoint=checkpoint)
-        assert checkpoint.progress() == (2, 5)
-        with pytest.raises(DocumentParseError, match="第 3–4 页"):
-            await parse_document_to_markdown(source, checkpoint=ParseCheckpoint(source))
+    with (  # 在受控上下文中object 的结果，退出时自动清理。
+        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),  # 使用固定值明确本项参数。
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),  # 接收参数 text，类型由签名约束。
+    ):  # 上下文全部进入后执行下面的步骤。
+        mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
+        with pytest.raises(ParsePaused):  # 在受控上下文中raises 的结果，退出时自动清理。
+            await parse_document_to_markdown(source, checkpoint=checkpoint)  # 等待parse_document_to_markdown 的结果完成。
+        assert checkpoint.progress() == (2, 5)  # 验证progress 的结果等于有序元组。
+        with pytest.raises(DocumentParseError, match="第 3–4 页"):  # 在受控上下文中raises 的结果，退出时自动清理。
+            await parse_document_to_markdown(source, checkpoint=ParseCheckpoint(source))  # 等待parse_document_to_markdown 的结果完成。
+        # 等待parse_document_to_markdown 的结果，结果存入markdown。
         markdown = await parse_document_to_markdown(source, checkpoint=ParseCheckpoint(source))
 
-    assert attempts == [[101, 102], [103, 104], [103, 104], [105]]
-    assert markdown == "101, 102\n\n103, 104\n\n105"
-    assert checkpoint.progress() == (5, 5)
+    assert attempts == [[101, 102], [103, 104], [103, 104], [105]]  # 验证attempts等于有序列表。
+    assert markdown == "101, 102\n\n103, 104\n\n105"  # 验证markdown等于「101, 102 103, 104 105」。
+    assert checkpoint.progress() == (5, 5)  # 验证progress 的结果等于有序元组。
 
 
 # 极长标题和无分隔符正文也必须遵守子块硬上限。
-def test_long_heading_and_unbroken_body_fit_chunk_limits():
-    parents, children = ParentChildSplitter.split(
-        "# " + "题" * 200 + "\n" + "文" * 4000,
-        user_id=1, kb_id=uuid.uuid4(), doc_id=uuid.uuid4(), file_name="long.md",
-        chunk_strategy="parent_child_markdown", child_chunk_size=128, child_chunk_overlap=20,
-    )
-    assert parents and children
-    assert all(len(chunk.content) <= 2200 for chunk in parents)
-    assert all(len(chunk.page_content) <= 128 for chunk in children)
-    assert parents[0].section_path == ["题" * 200]
+def test_long_heading_and_unbroken_body_fit_chunk_limits():  # 极长标题和无分隔符正文也必须遵守子块硬上限。
+    parents, children = ParentChildSplitter.split(  # split 的结果，结果存入(parents, children)。
+        "# " + "题" * 200 + "\n" + "文" * 4000,  # 使用固定值明确本项参数。
+        user_id=1, kb_id=uuid.uuid4(), doc_id=uuid.uuid4(),  # 提供账户 ID。
+        chunk_strategy="parent_child_markdown", child_chunk_size=128, child_chunk_overlap=20,  # 为调用传入 child_chunk_size。
+    )  # 结束 ParentChildSplitter.split 的参数列表。
+    assert parents and children  # 验证parents且children满足本用例的预期。
+    assert all(len(chunk.content) <= 2200 for chunk in parents)  # 验证all 的结果满足本用例的预期。
+    assert all(len(chunk.page_content) <= 128 for chunk in children)  # 验证all 的结果满足本用例的预期。
+    assert parents[0].section_path == ["题" * 200]  # 验证章节层级等于有序列表。
 
 
 # 获取索引相关模型时要求显式型号或职责。
-def test_embedding_and_reranker_forbid_implicit_default():
+def test_embedding_and_reranker_forbid_implicit_default():  # 获取索引相关模型时要求显式型号或职责。
     """验证向量与重排模型获取函数强制显式传参，禁止空参回退"""
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError):  # 在受控上下文中raises 的结果，退出时自动清理。
         get_embedding_model()  # type: ignore[call-arg]
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError):  # 在受控上下文中raises 的结果，退出时自动清理。
         get_reranker()  # type: ignore[call-arg]
-    with pytest.raises(ValueError):
-        get_role_embedding("")
-    with pytest.raises(ValueError):
-        get_role_reranker("   ")
+    with pytest.raises(ValueError):  # 在受控上下文中raises 的结果，退出时自动清理。
+        get_role_embedding("")  # 读取 role_embedding。
+    with pytest.raises(ValueError):  # 在受控上下文中raises 的结果，退出时自动清理。
+        get_role_reranker("   ")  # 读取 role_reranker。
 
 
 # 跟踪上传、确认、部分成功、失败重试和完成，验证同一个文档 ID 与既有批次仍可用。
-def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
-    source = tmp_path / "book.pdf"
-    with PdfWriter() as writer:
-        for _ in range(3):
-            writer.add_blank_page(width=100, height=100)
-        writer.write(source)
+def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):  # 跟踪上传、确认、部分成功、失败重试和完成，验证同一个文档 ID 与既有批次仍可用。
+    source = tmp_path / "book.pdf"  # 设置source。
+    with PdfWriter() as writer:  # 在受控上下文中创建 PdfWriter 实例，退出时自动清理。
+        for _ in range(3):  # 逐项处理range 的结果中的 _。
+            writer.add_blank_page(width=100, height=100)  # 调用 add_blank_page 处理当前值。
+        writer.write(source)  # 调用 write 处理当前值。
 
-    attempts = []
+    attempts = []  # 设置attempts。
+    # 创建 ChunkingConfig 实例，结果存入defaults。
     defaults = ChunkingConfig(chunk_strategy="parent_child_markdown", child_chunk_size=500, child_chunk_overlap=50)
-    advisor = MagicMock()
-    recommendation_call = advisor.with_structured_output.return_value.ainvoke = AsyncMock(
-        return_value=ChunkingRecommendation(chunking=defaults, reason="页数统计不足以判断章节结构，保留默认参数。"),
-    )
+    advisor = MagicMock()  # 创建 MagicMock 实例，结果存入advisor。
+    recommendation_call = advisor.with_structured_output.return_value.ainvoke = AsyncMock(  # 创建 AsyncMock 实例，结果存入recommendation_call。
+        return_value=ChunkingRecommendation(chunking=defaults, reason="页数统计不足以判断章节结构，保留默认参数。"),  # 提供本次入库的分块策略。
+    )  # 结束 AsyncMock 的参数列表。
 
-    def extract(part, **kwargs):
-        with open(part, "rb") as stream:
-            attempts.append(len(PdfReader(stream).pages))
-        if len(attempts) == 2:
-            return MagicMock(state="failed", error="OCR 测试故障")
-        return MagicMock(state="done", markdown="# 章节\n正文示例")
+    def extract(part, **kwargs):  # 声明 extract 入口，具体输入和返回值由签名约束。
+        with open(part, "rb") as stream:  # 在受控上下文中open 的结果，退出时自动清理。
+            attempts.append(len(PdfReader(stream).pages))  # 把当前项追加到末尾。
+        if len(attempts) == 2:  # 仅当条件成立时执行：统计元素数量等于2。
+            return MagicMock(state="failed", error="OCR 测试故障")  # 返回创建 MagicMock 实例。
+        return MagicMock(state="done", markdown="# 章节\n正文示例")  # 返回创建 MagicMock 实例。
 
-    with (
-        patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),
-        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
-        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),
-        patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor),
-        patch("app.modules.knowledge.ingestion.worker.get_embedding_store", new=AsyncMock(return_value=AsyncMock())),
-        patch("app.modules.knowledge.ingestion.worker.ParentChildSplitter.split", wraps=ParentChildSplitter.split) as split,
-        TestClient(app) as client,
-    ):
-        mineru.return_value.extract.side_effect = extract
-        creds = {"username": f"rag_retry_{uuid.uuid4().hex}", "password": "password123"}
-        client.post("/api/auth/register", json=creds).raise_for_status()
-        token = client.post("/api/auth/login", json=creds).json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
-        kb_id = client.post("/api/knowledge/create", json={"name": "重试测试"}, headers=headers).json()["kb_id"]
-        try:
-            response = client.post(
-                "/api/knowledge/document-upload", data={"kb_id": kb_id},
-                files={"file": ("book.pdf", source.read_bytes(), "application/pdf")}, headers=headers,
-            )
-            assert response.status_code == 201
-            assert response.json()["status"] == "uploaded"
-            doc_id = response.json()["doc_id"]
-            recommended = client.post(
-                "/api/knowledge/document-recommend-chunking", json={"doc_id": doc_id}, headers=headers,
-            )
-            assert recommended.status_code == 200
-            profile = json.loads(recommendation_call.await_args.args[0][-1].content)["structure"]
-            assert profile == {"page_count": 3, "has_pdf_outline": False}
-            mineru.assert_not_called()
-            submitted = client.post("/api/knowledge/document-ingest", json={"doc_id": doc_id}, headers=headers)
-            assert submitted.status_code == 202
-            failed = _wait_for_document(client, headers, kb_id, doc_id)
-            assert (failed["status"], failed["pages_done"], failed["pages_total"]) == ("failed", 2, 3)
-            assert "第 3–3 页" in failed["error_message"]
-            retry = client.post("/api/knowledge/document-retry", json={"doc_id": doc_id}, headers=headers)
-            assert retry.status_code == 202
-            assert retry.json()["doc_id"] == doc_id
-            ready = _wait_for_document(client, headers, kb_id, doc_id)
-            assert ready["status"] == "ready", ready
-            assert attempts == [2, 1, 1]
-            split.assert_called_once()
-            assert split.call_args.kwargs["child_chunk_size"] == defaults.child_chunk_size
-        finally:
-            client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers).raise_for_status()
+    with (  # 在受控上下文中object 的结果，退出时自动清理。
+        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),  # 使用固定值明确本项参数。
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),  # 接收参数 text，类型由签名约束。
+        patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor),  # 为调用传入 return_value。
+        patch("app.modules.knowledge.ingestion.worker.get_embedding_store", new=AsyncMock(return_value=AsyncMock())),  # 为调用传入 return_value。
+        patch("app.modules.knowledge.ingestion.worker.ParentChildSplitter.split", wraps=ParentChildSplitter.split) as split,  # 为调用传入 wraps。
+        TestClient(app) as client,  # 使用FastAPI 应用作为当前表达式的输入。
+    ):  # 上下文全部进入后执行下面的步骤。
+        mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
+        creds = {"username": f"rag_retry_{uuid.uuid4().hex}", "password": "password123"}  # 设置creds。
+        client.post("/api/auth/register", json=creds).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+        token = client.post("/api/auth/login", json=creds).json()["access_token"]  # 设置token。
+        headers = {"Authorization": f"Bearer {token}"}  # 设置headers。
+        kb_id = client.post("/api/knowledge/create", json={"name": "重试测试"}, headers=headers).json()["kb_id"]  # 设置知识库 ID。
+        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+            response = client.post(  # post 的结果，结果存入HTTP 响应。
+                "/api/knowledge/document-upload", data={"kb_id": kb_id},  # 为调用传入 data。
+                files={"file": ("book.pdf", source.read_bytes(), "application/pdf")}, headers=headers,  # 为调用传入 headers。
+            )  # 结束 client.post 的参数列表。
+            assert response.status_code == 201  # 验证HTTP 状态码等于201。
+            assert response.json()["status"] == "uploaded"  # 验证json 的结果中指定的项等于「uploaded」。
+            doc_id = response.json()["doc_id"]  # 设置文档 ID。
+            recommended = client.post(  # post 的结果，结果存入recommended。
+                "/api/knowledge/document-recommend-chunking", json={"doc_id": doc_id}, headers=headers,  # 为调用传入 headers。
+            )  # 结束 client.post 的参数列表。
+            assert recommended.status_code == 200  # 验证HTTP 状态码等于200。
+            profile = json.loads(recommendation_call.await_args.args[0][-1].content)["structure"]  # 设置profile。
+            assert profile == {"page_count": 3, "has_pdf_outline": False}  # 验证profile等于键值映射。
+            mineru.assert_not_called()  # 核对该依赖没有执行。
+            submitted = client.post("/api/knowledge/document-ingest", json={"doc_id": doc_id}, headers=headers)  # post 的结果，结果存入submitted。
+            assert submitted.status_code == 202  # 验证HTTP 状态码等于202。
+            failed = _wait_for_document(client, headers, kb_id, doc_id)  # _wait_for_document 的结果，结果存入failed。
+            assert (failed["status"], failed["pages_done"], failed["pages_total"]) == ("failed", 2, 3)  # 验证有序元组等于有序元组。
+            assert "第 3–3 页" in failed["error_message"]  # 验证「第 3–3 页」属于failed中指定的项。
+            retry = client.post("/api/knowledge/document-retry", json={"doc_id": doc_id}, headers=headers)  # post 的结果，结果存入retry。
+            assert retry.status_code == 202  # 验证HTTP 状态码等于202。
+            assert retry.json()["doc_id"] == doc_id  # 验证json 的结果中指定的项等于文档 ID。
+            ready = _wait_for_document(client, headers, kb_id, doc_id)  # _wait_for_document 的结果，结果存入ready。
+            assert ready["status"] == "ready", ready  # 验证ready中指定的项等于「ready」。
+            assert attempts == [2, 1, 1]  # 验证attempts等于有序列表。
+            split.assert_called_once()  # 执行 assert_called_once 步骤。
+            assert split.call_args.kwargs["child_chunk_size"] == defaults.child_chunk_size  # 验证具名参数中指定的项等于defaults的 child_chunk_size。
+
+            # 失败与重试分开记录，且重试沿用原始分块快照和嵌入模型。
+            with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
+                jobs = connection.execute(  # fetchall 的结果，结果存入jobs。
+                    "SELECT status, chunking, embedding_model, error_message, started_at, finished_at "  # 附加这行文字到当前模板或固定值。
+                    "FROM knowledge.ingestion_jobs WHERE doc_id = %s ORDER BY id",  # 附加这行文字到当前模板或固定值。
+                    (uuid.UUID(doc_id),),  # 使用uuid作为当前表达式的输入。
+                ).fetchall()  # 补全当前多行表达式的组成项。
+            assert [job[0] for job in jobs] == ["failed", "succeeded"]  # 验证逐项生成的列表等于有序列表。
+            assert jobs[0][1:3] == jobs[1][1:3]  # 验证jobs中指定的项中指定的项等于jobs中指定的项中指定的项。
+            assert jobs[0][3] == failed["error_message"] and jobs[1][3] is None  # 验证jobs中指定的项中指定的项等于failed中指定的项且jobs中指定的项中指定的项指向空值满足本用例的预期。
+            assert all(started <= finished for *_, started, finished in jobs)  # 验证all 的结果满足本用例的预期。
+        finally:  # 无论任务成功、异常或取消，都执行资源收尾。
+            client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
 
 
 # 真实向量链路覆盖索引、召回、禁用、对话引用和删除。
-def test_live_rag_lifecycle_and_agent_retrieval():
+def test_live_rag_lifecycle_and_agent_retrieval():  # 真实向量链路覆盖索引、召回、禁用、对话引用和删除。
     """端到端集成测试（真实 PostgreSQL + Milvus 3.0 + DashScope Embedding/Rerank）：
     建库 -> MinerU 无 Token 报错校验 -> 上传 MD -> 混合检索与重排 -> 停用/启用切换 -> 对话工具召回 -> 删除清理
     """
-    sample_markdown = (
-        "# 第三章 安全与鉴权规范\n"
-        "## 3.1 令牌校验规则\n"
-        "全站业务接口必须携带 JWT Bearer Token，且所有涉及 thread_id 或 kb_id 的操作均校验归属权。\n\n"
-        "## 3.2 违约审计条款\n"
-        "若发生未授权越权访问尝试，系统必须返回 HTTP 404 或 401，并写入结构化安全告警日志（code=AUTH_AUDIT_ALERT）。\n"
-    ).encode("utf-8")
+    sample_markdown = (  # encode 的结果，结果存入sample_markdown。
+        "# 第三章 安全与鉴权规范\n"  # 附加这行文字到当前模板或固定值。
+        "## 3.1 令牌校验规则\n"  # 附加这行文字到当前模板或固定值。
+        "全站业务接口必须携带 JWT Bearer Token，且所有涉及 thread_id 或 kb_id 的操作均校验归属权。\n\n"  # 附加这行文字到当前模板或固定值。
+        "## 3.2 违约审计条款\n"  # 附加这行文字到当前模板或固定值。
+        "若发生未授权越权访问尝试，系统必须返回 HTTP 404 或 401，并写入结构化安全告警日志（code=AUTH_AUDIT_ALERT）。\n"  # 附加这行文字到当前模板或固定值。
+    ).encode("utf-8")  # 附加这行文字到当前模板或固定值。
 
-    with TestClient(app) as client:
+    with TestClient(app) as client:  # 在受控上下文中创建 TestClient 实例，退出时自动清理。
         # 1. 注册登录
-        username = f"rag_tester_{uuid.uuid4().hex[:8]}"
-        client.post("/api/auth/register", json={"username": username, "password": "password123"})
-        token = client.post(
-            "/api/auth/login",
-            json={"username": username, "password": "password123"},
-        ).json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        username = f"rag_tester_{uuid.uuid4().hex[:8]}"  # 设置username。
+        client.post("/api/auth/register", json={"username": username, "password": "password123"})  # 调用 post 处理当前值。
+        token = client.post(  # 设置token。
+            "/api/auth/login",  # 附加这行文字到当前模板或固定值。
+            json={"username": username, "password": "password123"},  # 为调用传入 json。
+        ).json()["access_token"]  # 附加这行文字到当前模板或固定值。
+        headers = {"Authorization": f"Bearer {token}"}  # 设置headers。
 
         # 2. 创建知识库
-        created = client.post(
-            "/api/knowledge/create",
-            json={"name": "安全规范测试库", "description": "RAG 端到端自动化验证"},
-            headers=headers,
-        )
-        assert created.status_code == 200
-        kb_id = created.json()["kb_id"]
-        catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]
-        embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")
-        indexed_model = created.json()["config"]["embedding_model"]
-        alternate = next(model for model in embeddings if model != indexed_model)
+        created = client.post(  # post 的结果，结果存入created。
+            "/api/knowledge/create",  # 附加这行文字到当前模板或固定值。
+            json={"name": "安全规范测试库", "description": "RAG 端到端自动化验证"},  # 为调用传入 json。
+            headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert created.status_code == 200  # 验证HTTP 状态码等于200。
+        kb_id = created.json()["kb_id"]  # 设置知识库 ID。
+        catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]  # 设置catalog。
+        embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")  # 读取迭代器中的首个匹配值，结果存入embeddings。
+        indexed_model = created.json()["config"]["embedding_model"]  # 设置indexed_model。
+        alternate = next(model for model in embeddings if model != indexed_model)  # 读取迭代器中的首个匹配值，结果存入alternate。
 
         # 3. PDF 可以提前上传，确认入库时校验 MinerU 配置。
-        with patch.object(settings.rag, "mineru_token", ""):
-            pdf_res = client.post(
-                "/api/knowledge/document-upload",
-                data={"kb_id": kb_id},
-                files={"file": ("spec.pdf", b"%PDF-1.4 fake", "application/pdf")},
-                headers=headers,
-            )
-            assert pdf_res.status_code == 201
-            pdf_id = pdf_res.json()["doc_id"]
-            rejected = client.post("/api/knowledge/document-ingest", json={"doc_id": pdf_id}, headers=headers)
-            assert rejected.status_code == 400
-            assert rejected.json()["code"] == "MINERU_TOKEN_MISSING"
-            client.post("/api/knowledge/document-delete", json={"doc_id": pdf_id}, headers=headers).raise_for_status()
+        with patch.object(settings.rag, "mineru_token", ""):  # 在受控上下文中object 的结果，退出时自动清理。
+            pdf_res = client.post(  # post 的结果，结果存入pdf_res。
+                "/api/knowledge/document-upload",  # 附加这行文字到当前模板或固定值。
+                data={"kb_id": kb_id},  # 为调用传入 data。
+                files={"file": ("spec.pdf", b"%PDF-1.4 fake", "application/pdf")},  # 为调用传入 files。
+                headers=headers,  # 为调用传入 headers。
+            )  # 结束 client.post 的参数列表。
+            assert pdf_res.status_code == 201  # 验证HTTP 状态码等于201。
+            pdf_id = pdf_res.json()["doc_id"]  # 设置pdf_id。
+            rejected = client.post("/api/knowledge/document-ingest", json={"doc_id": pdf_id}, headers=headers)  # post 的结果，结果存入rejected。
+            assert rejected.status_code == 400  # 验证HTTP 状态码等于400。
+            assert rejected.json()["code"] == "MINERU_TOKEN_MISSING"  # 验证json 的结果中指定的项等于「MINERU_TOKEN_MISSING」。
+            client.post("/api/knowledge/document-delete", json={"doc_id": pdf_id}, headers=headers).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
 
         # 4. 上传 Markdown 文档 -> 真实切分、DashScope 向量化、写入 Milvus 3.0 与 PG 父块表
-        up_res = client.post(
-            "/api/knowledge/upload",
-            data={"kb_id": kb_id},
-            files={"file": ("security_spec.md", sample_markdown, "text/markdown")},
-            headers=headers,
-        )
-        assert up_res.status_code == 201
-        assert up_res.json()["status"] == "uploaded"
-        submitted = client.post(
-            "/api/knowledge/document-ingest", json={"doc_id": up_res.json()["doc_id"]}, headers=headers,
-        )
-        assert submitted.status_code == 202
-        assert submitted.json()["ingest_stage"] == "queued"
-        doc = _wait_for_document(client, headers, kb_id, up_res.json()["doc_id"])
-        assert doc["status"] == "ready", doc
-        assert doc["parent_chunks"] == 2
-        assert doc["child_chunks"] >= 2
-        doc_id = doc["doc_id"]
-        rejected_config = client.post(
-            "/api/knowledge/update-config", headers=headers,
-            json={"kb_id": kb_id, "config": {**created.json()["config"], "embedding_model": alternate}},
-        )
-        assert rejected_config.status_code == 409
-        assert rejected_config.json()["code"] == "EMBEDDING_INDEX_CONFLICT"
+        up_res = client.post(  # post 的结果，结果存入up_res。
+            "/api/knowledge/upload",  # 附加这行文字到当前模板或固定值。
+            data={"kb_id": kb_id},  # 为调用传入 data。
+            files={"file": ("security_spec.md", sample_markdown, "text/markdown")},  # 为调用传入 files。
+            headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert up_res.status_code == 201  # 验证HTTP 状态码等于201。
+        assert up_res.json()["status"] == "uploaded"  # 验证json 的结果中指定的项等于「uploaded」。
+        submitted = client.post(  # post 的结果，结果存入submitted。
+            "/api/knowledge/document-ingest", json={"doc_id": up_res.json()["doc_id"]}, headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert submitted.status_code == 202  # 验证HTTP 状态码等于202。
+        assert submitted.json()["ingest_stage"] == "queued"  # 验证json 的结果中指定的项等于「queued」。
+        doc = _wait_for_document(client, headers, kb_id, up_res.json()["doc_id"])  # _wait_for_document 的结果，结果存入doc。
+        assert doc["status"] == "ready", doc  # 验证doc中指定的项等于「ready」。
+        assert doc["parent_chunks"] == 2  # 验证doc中指定的项等于2。
+        assert doc["child_chunks"] >= 2  # 验证doc中指定的项至少为2。
+        doc_id = doc["doc_id"]  # 设置文档 ID。
+        rejected_config = client.post(  # post 的结果，结果存入rejected_config。
+            "/api/knowledge/update-config", headers=headers,  # 为调用传入 headers。
+            json={"kb_id": kb_id, "config": {**created.json()["config"], "embedding_model": alternate}},  # 为调用传入 json。
+        )  # 结束 client.post 的参数列表。
+        assert rejected_config.status_code == 409  # 验证HTTP 状态码等于409。
+        assert rejected_config.json()["code"] == "EMBEDDING_INDEX_CONFLICT"  # 验证json 的结果中指定的项等于「EMBEDDING_INDEX_CONFLICT」。
 
         # 5. 调用混合检索 + gte-rerank-v2 重排接口验证父块召回
-        ret_res = client.post(
-            "/api/knowledge/retrieve",
-            json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id], "top_k": 2},
-            headers=headers,
-        )
-        assert ret_res.status_code == 200
-        hits = ret_res.json()
-        assert len(hits) >= 1
-        assert hits[0]["file_name"] == "security_spec.md"
-        assert "AUTH_AUDIT_ALERT" in hits[0]["content"]
-        assert hits[0]["score"] > 0
+        ret_res = client.post(  # post 的结果，结果存入ret_res。
+            "/api/knowledge/retrieve",  # 附加这行文字到当前模板或固定值。
+            json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id], "top_k": 2},  # 为调用传入 json。
+            headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert ret_res.status_code == 200  # 验证HTTP 状态码等于200。
+        hits = ret_res.json()  # json 的结果，结果存入hits。
+        assert len(hits) >= 1  # 验证统计元素数量至少为1。
+        assert hits[0]["file_name"] == "security_spec.md"  # 验证hits中指定的项中指定的项等于「security_spec.md」。
+        assert "AUTH_AUDIT_ALERT" in hits[0]["content"]  # 验证「AUTH_AUDIT_ALERT」属于hits中指定的项中指定的项。
+        assert hits[0]["score"] > 0  # 验证hits中指定的项中指定的项大于0。
 
         # 6. 停用文档应即时屏蔽检索命中；重新启用后立即恢复
-        toggle_off = client.post(
-            "/api/knowledge/document-toggle",
-            json={"doc_id": doc_id, "enabled": False},
-            headers=headers,
-        )
-        assert toggle_off.status_code == 200
-        assert toggle_off.json()["enabled"] is False
+        toggle_off = client.post(  # post 的结果，结果存入toggle_off。
+            "/api/knowledge/document-toggle",  # 附加这行文字到当前模板或固定值。
+            json={"doc_id": doc_id, "enabled": False},  # 为调用传入 json。
+            headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert toggle_off.status_code == 200  # 验证HTTP 状态码等于200。
+        assert toggle_off.json()["enabled"] is False  # 验证json 的结果中指定的项指向假。
 
-        ret_disabled = client.post(
-            "/api/knowledge/retrieve",
-            json={"query": "AUTH_AUDIT_ALERT", "kb_ids": [kb_id]},
-            headers=headers,
-        )
-        assert ret_disabled.status_code == 200
-        assert ret_disabled.json() == []
+        ret_disabled = client.post(  # post 的结果，结果存入ret_disabled。
+            "/api/knowledge/retrieve",  # 附加这行文字到当前模板或固定值。
+            json={"query": "AUTH_AUDIT_ALERT", "kb_ids": [kb_id]},  # 为调用传入 json。
+            headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert ret_disabled.status_code == 200  # 验证HTTP 状态码等于200。
+        assert ret_disabled.json() == []  # 验证json 的结果等于有序列表。
 
-        toggle_on = client.post(
-            "/api/knowledge/document-toggle",
-            json={"doc_id": doc_id, "enabled": True},
-            headers=headers,
-        )
-        assert toggle_on.status_code == 200
-        assert toggle_on.json()["enabled"] is True
+        toggle_on = client.post(  # post 的结果，结果存入toggle_on。
+            "/api/knowledge/document-toggle",  # 附加这行文字到当前模板或固定值。
+            json={"doc_id": doc_id, "enabled": True},  # 为调用传入 json。
+            headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert toggle_on.status_code == 200  # 验证HTTP 状态码等于200。
+        assert toggle_on.json()["enabled"] is True  # 验证json 的结果中指定的项指向真。
 
-        config = {**created.json()["config"], "query_strategy": "multi_query"}
-        configured = client.post(
-            "/api/knowledge/update-config", json={"kb_id": kb_id, "config": config}, headers=headers,
-        )
-        assert configured.status_code == 200
-        assert configured.json()["config"]["query_strategy"] == "multi_query"
-        query_plan = AsyncMock(return_value=QueryExpansion(queries=["审计日志错误码", "AUTH_AUDIT_ALERT"]))
-        expansion_model = MagicMock()
+        config = {**created.json()["config"], "query_strategy": "multi_query"}  # 设置执行配置。
+        configured = client.post(  # post 的结果，结果存入configured。
+            "/api/knowledge/update-config", json={"kb_id": kb_id, "config": config}, headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert configured.status_code == 200  # 验证HTTP 状态码等于200。
+        assert configured.json()["config"]["query_strategy"] == "multi_query"  # 验证json 的结果中指定的项中指定的项等于「multi_query」。
+        query_plan = AsyncMock(return_value=QueryExpansion(queries=["审计日志错误码", "AUTH_AUDIT_ALERT"]))  # 创建 AsyncMock 实例，结果存入query_plan。
+        expansion_model = MagicMock()  # 创建 MagicMock 实例，结果存入expansion_model。
+        # 设置expansion_model.with_structured_output.return_value.ainvoke。
         expansion_model.with_structured_output.return_value.ainvoke = query_plan
-        with patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model):
-            expanded = client.post(
-                "/api/knowledge/retrieve",
-                json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id]},
-                headers=headers,
-            )
-        assert expanded.status_code == 200
-        assert expanded.json()[0]["parent_id"] == hits[0]["parent_id"]
+        with patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model):  # 在受控上下文中patch 的结果，退出时自动清理。
+            expanded = client.post(  # post 的结果，结果存入expanded。
+                "/api/knowledge/retrieve",  # 附加这行文字到当前模板或固定值。
+                json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id]},  # 为调用传入 json。
+                headers=headers,  # 为调用传入 headers。
+            )  # 结束 client.post 的参数列表。
+        assert expanded.status_code == 200  # 验证HTTP 状态码等于200。
+        assert expanded.json()[0]["parent_id"] == hits[0]["parent_id"]  # 验证json 的结果中指定的项中指定的项等于hits中指定的项中指定的项。
 
-        # 7. 验证通过对话流 + RuntimeContext.kb_ids 调通 task_agent -> search_knowledge_base -> review_node
-        thread_id = client.post("/api/chat-thread/create", json={"title": "RAG 对话测试"}, headers=headers).json()["thread_id"]
-        rejected_run = client.post(
-            "/api/chat/stream", headers=headers,
-            json={
-                "thread_id": thread_id, "agent_id": "task_agent", "kb_ids": [kb_id],
-                "message": "检索告警错误码", "models": {"embedding": alternate},
-            },
-        )
-        assert rejected_run.status_code == 409
-        assert rejected_run.json()["code"] == "EMBEDDING_INDEX_CONFLICT"
-        spec = client.app.state.agent_registry.get("task_agent")
-        assert spec is not None
+        # 7. 验证通过对话流 + RuntimeContext.kb_ids 调通 normal -> search_knowledge_base -> review_node
+        thread_id = client.post("/api/chat-thread/create", json={"title": "RAG 对话测试"}, headers=headers).json()["thread_id"]  # 设置会话 ID。
+        rejected_run = client.post(  # post 的结果，结果存入rejected_run。
+            "/api/chat/stream", headers=headers,  # 为调用传入 headers。
+            json={  # 为调用传入 json。
+                "thread_id": thread_id, "kb_ids": [kb_id],  # 将会话 ID加入当前映射。
+                "message": "检索告警错误码", "models": {"embedding": alternate},  # 将消息正文加入当前映射。
+            },  # 结束当前键值映射。
+        )  # 结束 client.post 的参数列表。
+        assert rejected_run.status_code == 409  # 验证HTTP 状态码等于409。
+        assert rejected_run.json()["code"] == "EMBEDDING_INDEX_CONFLICT"  # 验证json 的结果中指定的项等于「EMBEDDING_INDEX_CONFLICT」。
 
-        fake_kb_llm = _ToolFakeLLM(
-            responses=[
-                AIMessage(
-                    content="",
-                    id="kb_progress_msg",
-                    tool_calls=[{
-                        "id": "tc_progress",
-                        "name": "report_progress",
-                        "args": {"text": "我会先查阅已挂载的规范。"},
-                    }],
-                ),
-                AIMessage(
-                    content="",
-                    id="kb_tc_msg",
-                    tool_calls=[
-                        {
-                            "id": "tc_rag_1",
-                            "name": "search_knowledge_base",
-                            "args": {"query": "越权访问告警错误码"},
-                        }
-                    ],
-                ),
-                AIMessage(content="根据《security_spec.md》3.2 章节，越权访问会写入 AUTH_AUDIT_ALERT 日志。", id="kb_final_msg"),
-            ]
-        )
-        reviewer_mock = MagicMock()
+        fake_kb_llm = _ToolFakeLLM(  # _ToolFakeLLM 的结果，结果存入fake_kb_llm。
+            responses=[  # 为调用传入 responses。
+                AIMessage(  # 使用AIMessage作为当前表达式的输入。
+                    content="",  # 提供正文内容。
+                    id="kb_progress_msg",  # 为调用传入 id。
+                    tool_calls=[{  # 为调用传入 tool_calls。
+                        "id": "tc_progress",  # 将id加入当前映射。
+                        "name": "report_progress",  # 将name加入当前映射。
+                        "args": {"text": "我会先查阅已挂载的规范。"},  # 将调用参数加入当前映射。
+                    }],  # 结束当前键值映射。
+                ),  # 结束 AIMessage 的参数列表。
+                AIMessage(  # 使用AIMessage作为当前表达式的输入。
+                    content="",  # 提供正文内容。
+                    id="kb_tc_msg",  # 为调用传入 id。
+                    tool_calls=[  # 为调用传入 tool_calls。
+                        {  # 补充当前集合的这一项。
+                            "id": "tc_rag_1",  # 将id加入当前映射。
+                            "name": "search_knowledge_base",  # 将name加入当前映射。
+                            "args": {"query": "越权访问告警错误码"},  # 将调用参数加入当前映射。
+                        }  # 结束当前键值映射。
+                    ],  # 结束当前集合。
+                ),  # 结束 AIMessage 的参数列表。
+                AIMessage(content="根据《security_spec.md》3.2 章节，越权访问会写入 AUTH_AUDIT_ALERT 日志。", id="kb_final_msg"),  # 为调用传入 id。
+            ]  # 结束当前集合。
+        )  # 结束 _ToolFakeLLM 的参数列表。
+        reviewer_mock = MagicMock()  # 创建 MagicMock 实例，结果存入reviewer_mock。
+        # 创建 AsyncMock 实例，结果存入reviewer_mock.ainvoke。
         reviewer_mock.ainvoke = AsyncMock(return_value=ReviewDecision(passed=True, comment="依据准确"))
-        router_mock = MagicMock()
-        router_mock.with_structured_output.return_value = reviewer_mock
+        router_mock = MagicMock()  # 创建 MagicMock 实例，结果存入router_mock。
+        router_mock.with_structured_output.return_value = reviewer_mock  # 设置router_mock.with_structured_output.return_value。
 
         # 动态构建绑定了 mock 模型的新主图来跑 HTTP /api/chat/stream 端到端闭环（同时共用真实 Checkpointer + 真实 Milvus/PG 检索）
-        with (
-            patch("app.modules.runs.engine.graphs.workflows.get_role_model", return_value=fake_kb_llm),
-            patch("app.modules.runs.engine.reviewer.get_role_model", return_value=router_mock),
-            patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model),
-        ):
-            from app.modules.runs.engine.graphs.orchestrator import build_main_graph
+        with (  # 在受控上下文中patch 的结果，退出时自动清理。
+            patch("app.modules.runs.engine.graphs.workflows.get_role_model", return_value=fake_kb_llm),  # 为调用传入 return_value。
+            patch("app.modules.runs.engine.reviewer.get_role_model", return_value=router_mock),  # 为调用传入 return_value。
+            patch("app.modules.runs.engine.router.IntentRouter._classify_intent", new=AsyncMock(  # 为调用传入 new。
+                return_value=RouteDecision(branch="normal", reason="查询知识库")  # 为调用传入 branch。
+            )),  # 结束 AsyncMock 的参数列表。
+            patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model),  # 为调用传入 return_value。
+        ):  # 上下文全部进入后执行下面的步骤。
+            from app.modules.runs.engine.graphs.orchestrator import build_main_graph  # 编译可恢复的主图。
 
-            original_graph = spec.graph
-            spec.graph = build_main_graph(client.app.state.checkpointer)
-            try:
-                stream_res = client.post(
-                    "/api/chat/stream",
-                    json={
-                        "thread_id": thread_id,
-                        "message": "越权访问会记录什么日志错误码？",
-                        "agent_id": "task_agent",
-                        "kb_ids": [kb_id],
-                        "models": {"embedding": indexed_model},
-                    },
-                    headers=headers,
-                )
-            finally:
-                spec.graph = original_graph
+            original_execution = client.app.state.execution  # 设置original_execution。
+            # 包装主图执行和流式翻译能力，结果存入client.app.state.execution。
+            client.app.state.execution = RunExecution(build_main_graph(client.app.state.checkpointer))
+            try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+                stream_res = client.post(  # post 的结果，结果存入stream_res。
+                    "/api/chat/stream",  # 附加这行文字到当前模板或固定值。
+                    json={  # 为调用传入 json。
+                        "thread_id": thread_id,  # 将会话 ID加入当前映射。
+                        "message": "越权访问会记录什么日志错误码？",  # 将消息正文加入当前映射。
+                        "kb_ids": [kb_id],  # 将知识库 ID 列表加入当前映射。
+                        "models": {"embedding": indexed_model},  # 将models加入当前映射。
+                    },  # 结束当前键值映射。
+                    headers=headers,  # 为调用传入 headers。
+                )  # 结束 client.post 的参数列表。
+            finally:  # 无论任务成功、异常或取消，都执行资源收尾。
+                client.app.state.execution = original_execution  # 设置client.app.state.execution。
 
-        assert stream_res.status_code == 200
-        assert query_plan.await_count == 2
-        assert stream_res.text.index("event: progress") < stream_res.text.index("event: tool_call")
-        assert "search_knowledge_base" in stream_res.text
-        assert "AUTH_AUDIT_ALERT" in stream_res.text
+        assert stream_res.status_code == 200  # 验证HTTP 状态码等于200。
+        assert query_plan.await_count == 2  # 验证query_plan的 await_count等于2。
+        assert stream_res.text.index("event: progress") < stream_res.text.index("event: tool_call")  # 验证index 的结果小于index 的结果。
+        assert "search_knowledge_base" in stream_res.text  # 验证「search_knowledge_base」属于stream_res的 text。
+        assert "AUTH_AUDIT_ALERT" in stream_res.text  # 验证「AUTH_AUDIT_ALERT」属于stream_res的 text。
+        # 验证「"status": "completed"」属于stream_res的 text或「"status":"completed"」属于stream_res的 t…。
         assert '"status": "completed"' in stream_res.text or '"status":"completed"' in stream_res.text
 
-        tool_results = [
-            json.loads(frame.split("data: ", 1)[1])
-            for frame in stream_res.text.replace("\r\n", "\n").split("\n\n")
-            if frame.startswith("event: tool_result\n")
-        ]
-        source = tool_results[0]["sources"][0]
-        assert source["doc_id"] == doc_id
-        assert source["kb_id"] == kb_id
-        assert source["content"] and source["section_path"]
-        assert "#source-" + source["parent_id"] in tool_results[0]["output"]
-        history = client.get("/api/chat-thread/messages", headers=headers, params={
-            "thread_id": thread_id, "agent_id": "task_agent",
-        }).json()
-        calls = [call for msg in history["messages"] for call in msg["tool_calls"]]
-        assert calls[0]["sources"] == tool_results[0]["sources"]
-        progress = [item for msg in history["messages"] for item in msg["progress"]]
-        assert progress == [{"progress_id": "tc_progress", "text": "我会先查阅已挂载的规范。"}]
-        saved_user = next(msg for msg in history["messages"] if msg["role"] == "user")
-        terminal = next(
-            json.loads(frame.split("data: ", 1)[1])
-            for frame in stream_res.text.replace("\r\n", "\n").split("\n\n")
-            if frame.startswith("event: done\n")
-        )
-        assert saved_user["duration_ms"] == terminal["duration_ms"]
-        assert terminal["duration_ms"] > 0
+        tool_results = [  # 设置tool_results。
+            json.loads(frame.split("data: ", 1)[1])  # 使用固定值明确本项参数。
+            for frame in stream_res.text.replace("\r\n", "\n").split("\n\n")  # 持续消费当前序列的元素。
+            if frame.startswith("event: tool_result\n")  # 为当前结果应用过滤条件。
+        ]  # 上下文全部进入后执行下面的步骤。
+        source = tool_results[0]["sources"][0]  # 设置source。
+        assert source["doc_id"] == doc_id  # 验证source中指定的项等于文档 ID。
+        assert source["kb_id"] == kb_id  # 验证source中指定的项等于知识库 ID。
+        assert source["content"] and source["section_path"]  # 验证source中指定的项且source中指定的项满足本用例的预期。
+        assert "#source-" + source["parent_id"] in tool_results[0]["output"]  # 验证按运算规则计算的值属于tool_results中指定的项中指定的项。
+        history = client.get("/api/chat-thread/messages", headers=headers, params={  # json 的结果，结果存入history。
+            "thread_id": thread_id,  # 将会话 ID加入当前映射。
+        }).json()  # 补充当前集合的这一项。
+        calls = [call for msg in history["messages"] for call in msg["tool_calls"]]  # 设置calls。
+        assert calls[0]["sources"] == tool_results[0]["sources"]  # 验证calls中指定的项中指定的项等于tool_results中指定的项中指定的项。
+        progress = [item for msg in history["messages"] for item in msg["progress"]]  # 设置progress。
+        assert progress == [{"progress_id": "tc_progress", "text": "我会先查阅已挂载的规范。"}]  # 验证progress等于有序列表。
+        saved_user = next(msg for msg in history["messages"] if msg["role"] == "user")  # 读取迭代器中的首个匹配值，结果存入saved_user。
+        terminal = next(  # 读取迭代器中的首个匹配值，结果存入terminal。
+            json.loads(frame.split("data: ", 1)[1])  # 使用固定值明确本项参数。
+            for frame in stream_res.text.replace("\r\n", "\n").split("\n\n")  # 持续消费当前序列的元素。
+            if frame.startswith("event: done\n")  # 为当前结果应用过滤条件。
+        )  # 结束 next 的参数列表。
+        assert saved_user["duration_ms"] == terminal["duration_ms"]  # 验证saved_user中指定的项等于terminal中指定的项。
+        assert terminal["duration_ms"] > 0  # 验证terminal中指定的项大于0。
 
         # 8. 清理测试会话与知识库
-        client.post("/api/chat-thread/delete", json={"thread_id": thread_id}, headers=headers)
-        del_kb = client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers)
-        assert del_kb.status_code == 200
+        client.post("/api/chat-thread/delete", json={"thread_id": thread_id}, headers=headers)  # 调用 post 处理当前值。
+        del_kb = client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers)  # post 的结果，结果存入del_kb。
+        assert del_kb.status_code == 200  # 验证HTTP 状态码等于200。
 
 
 # 建议只传结构统计，采纳只影响当前文档，向量模型按确认时的库设置。
-def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():
-    store = AsyncMock()
-    store.search.return_value = []
-    suggestion = ChunkingRecommendation(
-        chunking=ChunkingConfig(
-            chunk_strategy="recursive_character", child_chunk_size=256, child_chunk_overlap=32,
-        ),
-        reason="结构统计可用于选择较短的递归切片。",
-    )
-    advisor = MagicMock()
-    invocation = advisor.with_structured_output.return_value.ainvoke = AsyncMock(
-        side_effect=[TimeoutError(), suggestion],
-    )
-    with (
-        patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor) as get_advisor,
+def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():  # 建议只传结构统计，采纳只影响当前文档，向量模型按确认时的库设置。
+    store = AsyncMock()  # 创建 AsyncMock 实例，结果存入store。
+    store.search.return_value = []  # 设置store.search.return_value。
+    suggestion = ChunkingRecommendation(  # 创建 ChunkingRecommendation 实例，结果存入suggestion。
+        chunking=ChunkingConfig(  # 提供本次入库的分块策略。
+            chunk_strategy="recursive_character", child_chunk_size=256, child_chunk_overlap=32,  # 为调用传入 child_chunk_size。
+        ),  # 结束 ChunkingConfig 的参数列表。
+        reason="结构统计可用于选择较短的递归切片。",  # 为调用传入 reason。
+    )  # 结束 ChunkingRecommendation 的参数列表。
+    advisor = MagicMock()  # 创建 MagicMock 实例，结果存入advisor。
+    invocation = advisor.with_structured_output.return_value.ainvoke = AsyncMock(  # 创建 AsyncMock 实例，结果存入invocation。
+        side_effect=[TimeoutError(), suggestion],  # 为调用传入 side_effect。
+    )  # 结束 AsyncMock 的参数列表。
+    with (  # 在受控上下文中patch 的结果，退出时自动清理。
+        patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor) as get_advisor,  # 为调用传入 return_value。
+        # 为调用传入 return_value。
         patch("app.modules.knowledge.ingestion.worker.get_embedding_store", new=AsyncMock(return_value=store)) as ingest_store,
-        patch("app.modules.knowledge.ingestion.worker.ParentChildSplitter.split", wraps=ParentChildSplitter.split) as split,
-        patch("app.modules.knowledge.service.get_embedding_store", new=AsyncMock(return_value=store)) as delete_store,
+        patch("app.modules.knowledge.ingestion.worker.ParentChildSplitter.split", wraps=ParentChildSplitter.split) as split,  # 为调用传入 wraps。
+        patch("app.modules.knowledge.service.get_embedding_store", new=AsyncMock(return_value=store)) as delete_store,  # 为调用传入 return_value。
+        # 为调用传入 return_value。
         patch("app.modules.knowledge.retrieval.retriever.get_embedding_store", new=AsyncMock(return_value=store)) as search_store,
-        TestClient(app) as client,
-    ):
-        creds = {"username": f"rag_models_{uuid.uuid4().hex}", "password": "password123"}
-        client.post("/api/auth/register", json=creds).raise_for_status()
-        token = client.post("/api/auth/login", json=creds).json()["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
-        kb = client.post("/api/knowledge/create", json={"name": "向量模型测试"}, headers=headers).json()
-        upload = client.post(
-            "/api/knowledge/document-upload", data={"kb_id": kb["kb_id"]},
-            files={"file": ("private-name.md", "# 说明\n不传给建议模型的原文。".encode(), "text/markdown")},
-            headers=headers,
-        )
-        assert upload.status_code == 201
-        assert upload.json()["status"] == "uploaded"
-        doc_id = upload.json()["doc_id"]
-        get_advisor.assert_not_called()
+        TestClient(app) as client,  # 使用FastAPI 应用作为当前表达式的输入。
+    ):  # 上下文全部进入后执行下面的步骤。
+        creds = {"username": f"rag_models_{uuid.uuid4().hex}", "password": "password123"}  # 设置creds。
+        client.post("/api/auth/register", json=creds).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+        token = client.post("/api/auth/login", json=creds).json()["access_token"]  # 设置token。
+        headers = {"Authorization": f"Bearer {token}"}  # 设置headers。
+        kb = client.post("/api/knowledge/create", json={"name": "向量模型测试"}, headers=headers).json()  # json 的结果，结果存入kb。
+        upload = client.post(  # post 的结果，结果存入upload。
+            "/api/knowledge/document-upload", data={"kb_id": kb["kb_id"]},  # 为调用传入 data。
+            files={"file": ("private-name.md", "# 说明\n不传给建议模型的原文。".encode(), "text/markdown")},  # 为调用传入 files。
+            headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert upload.status_code == 201  # 验证HTTP 状态码等于201。
+        assert upload.json()["status"] == "uploaded"  # 验证json 的结果中指定的项等于「uploaded」。
+        doc_id = upload.json()["doc_id"]  # 设置文档 ID。
+        get_advisor.assert_not_called()  # 核对该依赖没有执行。
 
-        catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]
-        embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")
-        alternate = next(model for model in embeddings if model != kb["config"]["embedding_model"])
-        config = {**kb["config"], "embedding_model": alternate}
+        catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]  # 设置catalog。
+        embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")  # 读取迭代器中的首个匹配值，结果存入embeddings。
+        alternate = next(model for model in embeddings if model != kb["config"]["embedding_model"])  # 读取迭代器中的首个匹配值，结果存入alternate。
+        config = {**kb["config"], "embedding_model": alternate}  # 设置执行配置。
+        # post 的结果，结果存入changed。
         changed = client.post("/api/knowledge/update-config", json={"kb_id": kb["kb_id"], "config": config}, headers=headers)
-        assert changed.status_code == 200
-        assert changed.json()["config"]["embedding_model"] == alternate
+        assert changed.status_code == 200  # 验证HTTP 状态码等于200。
+        assert changed.json()["config"]["embedding_model"] == alternate  # 验证json 的结果中指定的项中指定的项等于alternate。
 
-        advisor_path = "/api/knowledge/document-recommend-chunking"
-        unavailable = client.post(advisor_path, json={"doc_id": doc_id}, headers=headers)
-        assert unavailable.status_code == 503
-        recommendation = client.post(advisor_path, json={"doc_id": doc_id}, headers=headers)
-        assert recommendation.status_code == 200
-        assert recommendation.json() == suggestion.model_dump()
-        payload = invocation.await_args.args[0][-1].content
-        assert json.loads(payload)["structure"]["sample_markdown_headings"] == 1
-        assert "private-name" not in payload and "不传给建议模型的原文" not in payload
-        status = client.get("/api/knowledge/list", headers=headers).json()[0]["documents"][0]
-        assert status["status"] == "uploaded" and status["ingest_stage"] is None
-        ingest_store.assert_not_awaited()
+        advisor_path = "/api/knowledge/document-recommend-chunking"  # 设置advisor_path。
+        unavailable = client.post(advisor_path, json={"doc_id": doc_id}, headers=headers)  # post 的结果，结果存入unavailable。
+        assert unavailable.status_code == 503  # 验证HTTP 状态码等于503。
+        recommendation = client.post(advisor_path, json={"doc_id": doc_id}, headers=headers)  # post 的结果，结果存入recommendation。
+        assert recommendation.status_code == 200  # 验证HTTP 状态码等于200。
+        assert recommendation.json() == suggestion.model_dump()  # 验证json 的结果等于投影为普通数据。
+        payload = invocation.await_args.args[0][-1].content  # 设置结构化载荷。
+        assert json.loads(payload)["structure"]["sample_markdown_headings"] == 1  # 验证loads 的结果中指定的项中指定的项等于1。
+        assert "private-name" not in payload and "不传给建议模型的原文" not in payload  # 验证「private-name」不在结构化载荷且「不传给建议模型的原文」不在结构化载荷满足本用例的预期。
+        status = client.get("/api/knowledge/list", headers=headers).json()[0]["documents"][0]  # 设置当前状态。
+        assert status["status"] == "uploaded" and status["ingest_stage"] is None  # 验证当前状态中指定的项等于「uploaded」且当前状态中指定的项指向空值满足本用例的预期。
+        ingest_store.assert_not_awaited()  # 执行 assert_not_awaited 步骤。
 
-        ingest_path = "/api/knowledge/document-ingest"
-        unsafe = {**suggestion.chunking.model_dump(), "embedding_model": alternate}
-        assert client.post(ingest_path, json={"doc_id": doc_id, "chunking": unsafe}, headers=headers).status_code == 422
-        request = {"doc_id": doc_id, "chunking": suggestion.chunking.model_dump()}
-        submitted = client.post(ingest_path, json=request, headers=headers)
-        assert submitted.status_code == 202
-        doc = _wait_for_document(client, headers, kb["kb_id"], doc_id)
-        assert doc["status"] == "ready"
-        assert client.post(ingest_path, json=request, headers=headers).status_code == 202
-        ingest_store.assert_awaited_once_with(alternate)
-        store.add_documents.assert_awaited_once()
-        split.assert_called_once()
-        assert split.call_args.kwargs["chunk_strategy"] == "recursive_character"
-        assert split.call_args.kwargs["child_chunk_size"] == 256
-        kb_after = client.get("/api/knowledge/list", headers=headers).json()[0]
-        assert kb_after["config"]["child_chunk_size"] == kb["config"]["child_chunk_size"]
+        ingest_path = "/api/knowledge/document-ingest"  # 设置ingest_path。
+        unsafe = {**suggestion.chunking.model_dump(), "embedding_model": alternate}  # 设置unsafe。
+        assert client.post(ingest_path, json={"doc_id": doc_id, "chunking": unsafe}, headers=headers).status_code == 422  # 验证HTTP 状态码等于422。
+        request = {"doc_id": doc_id, "chunking": suggestion.chunking.model_dump()}  # 设置当前请求。
+        submitted = client.post(ingest_path, json=request, headers=headers)  # post 的结果，结果存入submitted。
+        assert submitted.status_code == 202  # 验证HTTP 状态码等于202。
+        doc = _wait_for_document(client, headers, kb["kb_id"], doc_id)  # _wait_for_document 的结果，结果存入doc。
+        assert doc["status"] == "ready"  # 验证doc中指定的项等于「ready」。
+        assert client.post(ingest_path, json=request, headers=headers).status_code == 202  # 验证HTTP 状态码等于202。
+        ingest_store.assert_awaited_once_with(alternate)  # 核对仅一次异步调用且参数完整匹配。
+        store.add_documents.assert_awaited_once()  # 核对协程恰好被等待一次。
+        split.assert_called_once()  # 执行 assert_called_once 步骤。
+        assert split.call_args.kwargs["chunk_strategy"] == "recursive_character"  # 验证具名参数中指定的项等于「recursive_character」。
+        assert split.call_args.kwargs["child_chunk_size"] == 256  # 验证具名参数中指定的项等于256。
+        kb_after = client.get("/api/knowledge/list", headers=headers).json()[0]  # 设置kb_after。
+        assert kb_after["config"]["child_chunk_size"] == kb["config"]["child_chunk_size"]  # 验证kb_after中指定的项中指定的项等于kb中指定的项中指定的项。
 
-        result = client.post(
-            "/api/knowledge/retrieve", json={"kb_ids": [kb["kb_id"]], "query": "说明"}, headers=headers,
-        )
-        assert result.status_code == 200
-        search_store.assert_awaited_once_with(alternate)
+        result = client.post(  # post 的结果，结果存入result。
+            "/api/knowledge/retrieve", json={"kb_ids": [kb["kb_id"]], "query": "说明"}, headers=headers,  # 为调用传入 headers。
+        )  # 结束 client.post 的参数列表。
+        assert result.status_code == 200  # 验证HTTP 状态码等于200。
+        search_store.assert_awaited_once_with(alternate)  # 核对仅一次异步调用且参数完整匹配。
 
-        assert client.post("/api/knowledge/delete", json={"kb_id": kb["kb_id"]}, headers=headers).status_code == 200
-        delete_store.assert_awaited_once_with(alternate)
+        assert client.post("/api/knowledge/delete", json={"kb_id": kb["kb_id"]}, headers=headers).status_code == 200  # 验证HTTP 状态码等于200。
+        delete_store.assert_awaited_once_with(alternate)  # 核对仅一次异步调用且参数完整匹配。

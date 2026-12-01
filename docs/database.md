@@ -1,0 +1,335 @@
+# agent-react 数据库架构设计
+
+本文描述当前实现。PostgreSQL 包含 **11 张业务表和 3 张检查点表**。检查点结构对应本地安装的 `langgraph-checkpoint-postgres 3.2.1`。Milvus 字段和索引以本地基础集合的只读检查结果为例。
+
+## 1. 数据存放位置
+
+| 存储 | 职责 | 主要读取方 |
+| --- | --- | --- |
+| PostgreSQL `identity` | 用户、密码哈希与账号状态 | 登录与鉴权 |
+| PostgreSQL `conversation` | 会话归属、标题、SSE 执行尝试 | 导航、运行服务 |
+| PostgreSQL `knowledge` | 库配置、向量模型绑定、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
+| PostgreSQL `model_catalog` | 平台连接、模型参数、职责绑定与目录版本 | 设置控制台和运行时 |
+| PostgreSQL `checkpoint` | LangGraph 快照与任务待写记录，承载对话消息、执行过程、未决 HITL 和来源快照 | LangGraph 继续执行、历史与诊断接口 |
+| Milvus | 子块正文、稠密向量、BM25 稀疏向量、用于归属过滤及回表的标量字段 | RAG 检索器 |
+| 原文件目录 | 上传的原文件、解析中间结果及长 PDF 页数进度 | MinerU 入库流程、失败重试、文档列表进度 |
+| etcd / MinIO | Milvus 的元数据与对象数据，由 Milvus 管理 | Milvus |
+
+模型目录和角色默认值来自 PostgreSQL，每个平台可保存独立 Base URL 和加密的 API Key，同一平台提供多个模型。默认地址和未保存的提供商凭证可由部署环境提供。知识库的向量模型保存在独立列中，对话覆盖值保存在当前轮次的检查点上下文。JWT 由 API 签发并在请求时校验，登录状态依赖 `identity.users` 的当前账号状态。
+
+### 业务表关系
+
+图中的连线是 PostgreSQL 外键。用户、会话、知识库和文档的归属外键支持级联删除。平台和模型的引用约束阻止删除仍被使用的配置。`documents` 用 `(kb_id, user_id)` 组合外键保证文档与库属于同一账号。父块只引用文档，检索回表时取得归属与文件名。
+
+```mermaid
+erDiagram
+    users ||--o{ threads : owns
+    threads ||--o{ run_attempts : has
+    users ||--o{ bases : owns
+    platforms ||--o{ models : provides
+    models ||--o{ role_bindings : serves
+    bases ||--o{ documents : contains
+    documents ||--o{ ingestion_jobs : queues
+    documents ||--o{ parent_chunks : yields
+```
+
+| 跨存储关联 | 匹配规则 |
+| --- | --- |
+| 会话 → 图检查点 | `conversation.threads.id` 转成标准带连字符 UUID 字符串，作为 `checkpoint.*.thread_id`。 |
+| SSE 执行 → 尝试记录 | SSE `run_id` 是 `conversation.run_attempts.id` 的 32 个十六进制字符组成的无连字符表示。一次发送或一次恢复各有一个 ID。 |
+| 子块 → 父块 | Milvus `parent_id` 是 `knowledge.parent_chunks.id` 的字符串表示。多个子块可回到同一个父块。 |
+| 文档 → 原文件 | `knowledge.documents.storage_path` 指向原文件。正常路径为 `<KNOWLEDGE_STORAGE_DIR>/<user_id>/<kb_id>/<doc_id>.<ext>`。 |
+
+跨存储关联由应用维护。PostgreSQL 外键级联的范围限于上图中的业务表。
+
+## 2. PostgreSQL 业务表字段字典
+
+下面的「默认值」指数据库默认值。表中「必填」等同于 `NOT NULL`，主键隐含非空。UUID 由应用生成。时间字段使用 `timestamptz`。带 `updated_at` 的业务表在插入时使用数据库当前时间，之后由 ORM 或应用刷新；直接执行 SQL 更新数据时需要显式写入相应的更新时间。
+
+### 2.1 `identity.users` — 用户账号
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | `bigint` | 主键，`GENERATED ALWAYS AS IDENTITY` | 账号标识。JWT 的 `sub` 存它的字符串形式，也是会话和知识库的归属键。 |
+| `username` | `varchar(80)` | 必填，唯一 | 登录用户名。注册和登录都会去掉首尾空白，数据库唯一约束防止并发重复注册。 |
+| `password_hash` | `varchar(255)` | 必填 | Argon2 密码哈希，用于登录校验。 |
+| `status` | `varchar(30)` | 必填，默认 `active`，CHECK 限定 `active / disabled` | 账号状态。登录与 JWT 鉴权均要求值为 `active`。 |
+| `is_admin` | `boolean` | 必填，默认 `false` | 模型目录管理权限。本机开发的首位注册用户可自动获得。 |
+| `created_at` | `timestamptz` | 必填，默认当前时间 | 账号创建时间。 |
+| `updated_at` | `timestamptz` | 必填，默认当前时间 | 账号记录最后更新时间。 |
+
+### 2.2 `conversation.threads` — 会话元数据
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | `uuid` | 主键 | 会话 ID。API 用它定位会话，LangGraph 用其字符串形式定位检查点。 |
+| `user_id` | `bigint` | 必填，外键 → `identity.users.id` | 会话所有者，用于列表筛选和归属检查。 |
+| `title` | `varchar(200)` | 必填，默认 `新会话` | 侧栏展示的会话标题。 |
+| `title_source` | `varchar(20)` | 必填，默认 `default`，CHECK 限定 `default / auto / user` | 标题来源。默认标题可被首轮自动命名覆盖；`auto` 表示模型生成，`user` 表示创建时指定或手动重命名。 |
+| `created_at` | `timestamptz` | 必填，默认当前时间 | 会话创建时间。 |
+| `updated_at` | `timestamptz` | 必填，默认当前时间 | 会话最后活跃或更新的时间。发送、恢复和标题变更等操作会触发更新，侧栏据此排序。 |
+
+### 2.3 `conversation.run_attempts` — 执行尝试
+
+每次实际开启的发送或恢复流各写一条尝试。一轮对话经历 HITL 后，一个会话会出现多条相关尝试，图状态仍从同一个会话键读取。
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | `uuid` | 主键 | 本次执行尝试的 ID。SSE 使用同一个 UUID 的无连字符形式作为 `run_id`。 |
+| `thread_id` | `uuid` | 必填，外键 → `conversation.threads.id` | 本次发送或恢复所属的会话。 |
+| `graph_version` | `text` | 必填 | 本次使用的图版本，当前代码为 `orchestrator-2`。 |
+| `operation` | `varchar(16)` | 必填，CHECK 限定 `start / resume` | 操作类型。应用写入 `start`（新一轮）或 `resume`（恢复）。 |
+| `status` | `varchar(16)` | 必填，CHECK 见下方 | 请求级执行状态。写入时为 `running`，收尾时记录终态。 |
+| `created_at` | `timestamptz` | 必填，默认当前时间 | 尝试记录创建时间，略早于对话流开始派发事件。 |
+| `finished_at` | `timestamptz` | 可空 | 终态写入时间。约束保证仅 `running` 阶段为空。终态回写失败时，该行仍为 `running`。 |
+
+`status` 取值为 `running`、`completed`（完成）、`interrupted`（等待人工输入）、`cancelled`（连接提前退出等取消场景）和 `error`（异常）。收尾仅更新仍处于 `running` 的行。判断是否仍可恢复时，服务查询最新图检查点中的未决中断。
+
+### 2.4 `knowledge.bases` — 知识库
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | `uuid` | 主键 | 知识库标识。挂载 `kb_ids`、文档归属和 Milvus 检索过滤都用此 ID。 |
+| `user_id` | `bigint` | 必填，外键 → `identity.users.id` | 知识库所有者，用于业务鉴权和检索范围计算。 |
+| `name` | `varchar(120)` | 必填 | 知识库显示名称。 |
+| `description` | `varchar(500)` | 必填，默认空字符串 | 用户填写的知识库用途说明。 |
+| `embedding_model` | `text` | 必填、非空字符串 | 库实际绑定的嵌入模型，用于定位 Milvus 集合，也是新任务的模型来源。 |
+| `config` | `jsonb` | 必填，JSON 对象 | 当前默认分块与检索参数。内部字段见 [知识库配置](#knowledge-config)。 |
+| `created_at` | `timestamptz` | 必填，默认当前时间 | 知识库创建时间。 |
+| `updated_at` | `timestamptz` | 必填，默认当前时间 | 配置更新或文档入库成功等操作刷新该值。用于知识库列表排序，以及未挂载时选取检索默认配置。 |
+
+### 2.5 `knowledge.documents` — 文档与入库状态
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | `uuid` | 主键 | 文档 ID。上传时生成，确认、失败重试、切片和删除沿用它。 |
+| `kb_id` | `uuid` | 必填，组合外键 → `knowledge.bases(id, user_id)` | 所属知识库。 |
+| `user_id` | `bigint` | 必填，组合外键成员 | 文档所有者。组合外键阻止文档绑定其他账号的库。 |
+| `file_name` | `varchar(255)` | 必填 | 上传文件的基本名称，保留扩展名，用于列表和来源展示。 |
+| `file_type` | `varchar(30)` | 必填 | 由扩展名归类并规范为大写，例如 `PDF`、`DOCX` 或 `TXT`。 |
+| `size_bytes` | `bigint` | 必填，CHECK 要求大于 0 | 原文件实际落盘的字节数，由上传时累计。 |
+| `storage_path` | `text` | 必填，唯一 | 服务端原文件完整路径，解析、策略建议、重试与删除使用。 |
+| `enabled` | `boolean` | 必填，默认 `true` | 召回开关。回表时要求 `enabled = true` 且 `status = 'ready'`。关闭后保留切片和向量。 |
+| `status` | `varchar(30)` | 必填，默认 `uploaded`，CHECK 见下方 | 从上传到索引完成的文档状态。数据库约束要求 `ready` 有正的父子块计数，其他状态计数为零。 |
+| `parent_chunks` | `integer` | 必填，默认 `0` | 最近一次成功入库写入的父块数量。 |
+| `child_chunks` | `integer` | 必填，默认 `0` | 最近一次成功入库生成的 Milvus 子块数量。 |
+| `created_at` | `timestamptz` | 必填，默认当前时间 | 文档上传记录创建时间，API 对外名为 `uploaded_at`。 |
+| `updated_at` | `timestamptz` | 必填，默认当前时间 | 文档行最后一次状态或开关更新的时间。单批 PDF 的页数进度可仅更新磁盘检查点。 |
+
+| `status` | 含义 |
+| --- | --- |
+| `uploaded` | 原文件已保存，等待用户确认。LLM 分块建议可以在此状态调用，建议本身不入库。 |
+| `processing` | 已确认并提交，阶段从 `queued` 经过 `parsing` 到 `indexing`。正常停机暂停时可回到 `queued`。 |
+| `ready` | 向量已写入，父块、计数和就绪状态已提交，可参与召回。 |
+| `failed` | 入库失败，记录错误。用户重试后恢复为 `processing / queued`。 |
+
+<a id="knowledge-config"></a>
+
+#### 知识库默认配置的 JSONB 字段
+
+下面的默认值由应用初始化新知识库时写入。PostgreSQL 负责保存 JSONB，字段类型、枚举和数值范围由 Pydantic 和业务服务校验。
+
+| JSON 键 | 类型、默认值和范围 | 作用 |
+| --- | --- | --- |
+| `chunk_strategy` | 字符串，默认 `parent_child_markdown`，可选 `recursive_character` | 前者按 Markdown 标题组织父块，后者按字符和分隔符划分，子块随后递归生成。 |
+| `child_chunk_size` | 整数，默认 `500`，范围 128–2,000 | 子块的目标最大字符数。标题前缀也占用这个长度预算。 |
+| `child_chunk_overlap` | 整数，默认 `50`，范围 0–500，且小于 `child_chunk_size` | 相邻子块的目标重叠字符数。切分时还会按正文剩余预算收紧。 |
+| `hybrid_bm25` | 布尔值，默认 `true` | 控制稠密向量与 BM25 混合召回。关闭时仅用稠密向量得分排名。 |
+| `rerank_enabled` | 布尔值，默认 `true` | 是否对已召回并聚合的父块候选按原问题重排。 |
+| `rerank_model` | 非空字符串，默认取 `rerank` 角色 | 用于父块重排的模型 ID，可由请求级模型覆盖指定。 |
+| `top_k` | 整数，默认 `4`，范围 1–20 | 目标返回父块数。工具或召回测试显式指定的值优先，实际返回可以更少。 |
+| `query_strategy` | 字符串，默认 `single`，可选 `multi_query` | `single` 用原问题召回，`multi_query` 可额外生成至多两条查询并融合结果。 |
+
+`config` 是知识库当前默认值。Worker 使用入库尝试冻结的 `chunking` 与 `embedding_model`。线上检索使用知识库当前检索参数和请求覆盖值。库内存在状态不为 `uploaded` 的文档时，当前服务会拒绝直接切换该库的向量模型。多个挂载库使用不同模型时，召回按模型分别访问对应集合。
+
+### 2.6 `knowledge.ingestion_jobs` — 入库执行尝试
+
+每次确认或重试各保存一行。列表通过同一条 SQL 取文档和最新尝试，向 API 投影原有的 `ingest_stage` 与 `error_message`。
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | `bigint` | 主键，`GENERATED ALWAYS AS IDENTITY` | 尝试 ID。按文档取最大 ID 即最新尝试。 |
+| `doc_id` | `uuid` | 必填，外键 → `knowledge.documents.id` | 被处理的文档。 |
+| `status` | `varchar(16)` | 必填，默认 `queued`，CHECK 限定取值 | `queued` 排队，`parsing` 解析，`indexing` 写索引，`succeeded` 成功，`failed` 失败。每个文档最多有一条处于前三种状态的任务。 |
+| `chunking` | `jsonb` | 必填，JSON 对象 | 确认时冻结的 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap`。重试复制上一条尝试的值。 |
+| `reuse_parent_chunks` | `boolean` | 必填，默认 `false` | 向量模型变更触发的重建从既有父块生成子块，跳过 OCR 并保留引用 ID。 |
+| `embedding_model` | `text` | 必填、非空字符串 | 本次写入 Milvus 所用的向量模型。重试沿用上一条尝试。 |
+| `error_message` | `varchar(1000)` | 失败时必填，其他状态为空 | 保留这一次失败的原因，重试时旧记录继续可查。 |
+| `queued_at` | `timestamptz` | 必填，默认当前时间 | 进入队列的时间，是消费顺序的首要排序键。 |
+| `started_at` | `timestamptz` | 排队时可空 | 首次开始处理的时间。进程停机回到排队时保留原值。 |
+| `finished_at` | `timestamptz` | 仅终态必填 | 这次尝试完成或失败的时间。 |
+
+### 2.7 `knowledge.parent_chunks` — RAG 父语义块
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | `uuid` | 主键 | 父块 ID，在切分时生成。Milvus 子块的 `parent_id` 和回答里的引用标记使用同一 ID。 |
+| `doc_id` | `uuid` | 必填，外键 → `knowledge.documents.id` | 父块所属文档，用于关联文档可用状态及重新替换该文档的父块。 |
+| `section_path` | `text[]` | 必填，默认空数组 | 从外到内的章节标题，如 `["第 2 章", "2.1 基础"]`。字符切分或无标题时可为空。 |
+| `content` | `text` | 必填 | 父块正文，供模型阅读上下文、父块重排和引用预览。 |
+| `created_at` | `timestamptz` | 必填，默认当前时间 | 当前父块持久化时间。 |
+
+### 2.8 业务索引
+
+| 索引 | 字段或条件 | 服务的查询和约束 |
+| --- | --- | --- |
+| `users_username_key` | `(username)`，唯一 | 登录查找账号及注册去重。 |
+| `ix_threads_owner_activity` | `(user_id, updated_at DESC)` | 加载会话侧栏。 |
+| `ix_run_attempts_thread_time` | `(thread_id, created_at)` | 查询会话下的尝试。 |
+| `ix_bases_owner_activity` | `(user_id, updated_at DESC)` | 查询用户知识库及默认配置。 |
+| `bases_id_user_id_key` | `(id, user_id)`，唯一 | 作为文档组合外键的引用目标。 |
+| `documents_storage_path_key` | `(storage_path)`，唯一 | 保证一条文件路径只对应一份文档。 |
+| `ix_documents_base_time` | `(kb_id, created_at DESC)` | 按库列出文档。 |
+| `ix_documents_owner_time` | `(user_id, created_at DESC)` | 按用户查找文档。 |
+| `ix_ingestion_jobs_doc_history` | `(doc_id, id DESC)` | 读取某份文档的最新任务和历史。 |
+| `ux_ingestion_jobs_active_doc` | `(doc_id)`，只覆盖活跃任务，唯一 | 阻止为同一文档重复排队。 |
+| `ix_ingestion_jobs_fifo` | `(queued_at, id)`，只覆盖活跃任务 | 根据确认入队顺序领取，崩溃后未结束任务仍可领取。 |
+| `ix_parent_chunks_doc` | `(doc_id)` | 按文档替换或级联删除父块。 |
+
+### 2.9 模型目录字段
+
+| 表 | 字段 | 类型和作用 |
+| --- | --- | --- |
+| `model_catalog.platforms` | `id` | `uuid` 主键，模型用它引用平台。 |
+| 同上 | `name` | `text`，平台名称，可区分同一协议的不同网关或账号。 |
+| 同上 | `provider` | `text`，匹配请求协议与默认连接。 |
+| 同上 | `base_url` | `text`，可空的平台连接覆盖。 |
+| 同上 | `api_key_ciphertext` | `bytea`，可空的认证密文，接口仅返回是否已保存。 |
+| 同上 | `updated_at` | `timestamptz`，平台配置最后修改时间。 |
+| `model_catalog.models` | `id` | `text` 主键，新条目用上游名称和随机后缀生成，改名后保持原值。 |
+| 同上 | `catalog_id` | `uuid` 唯一键，参与物理向量集合命名。 |
+| 同上 | `display_name` | `text`，控制台展示名。 |
+| 同上 | `upstream_name` | `text`，实际发给提供商的模型名称。 |
+| 同上 | `platform_id` | `uuid` 外键，指向平台。仍被模型引用的平台无法删除。 |
+| 同上 | `kind` | `text`，对话、向量或重排。 |
+| 同上 | `enabled` | `boolean`，是否进入运行候选。 |
+| 同上 | `temperature` | `double precision`，可空的对话温度。 |
+| 同上 | `max_tokens` | `integer`，可空的对话最大输出长度。 |
+| 同上 | `disable_thinking` | `boolean`，对话适配器禁用思考开关。 |
+| 同上 | `dimensions` | `integer`，仅用于向量。修改时分配新的物理索引代际并排队重建。 |
+| 同上 | `updated_at` | `timestamptz`，模型最后更新时刻。 |
+| `model_catalog.role_bindings` | `role` | `text` 主键，程序职责名称。 |
+| 同上 | `kind` | `text`，允许绑定的模型类型。 |
+| 同上 | `model_id` | `text`，与 `kind` 一起通过外键校验模型。 |
+| `model_catalog.revision` | `singleton` | `boolean` 主键且只允许 `true`，目录读写锁的目标。 |
+| 同上 | `version` | `bigint`，配置变化时递增，供各进程刷新缓存。 |
+
+Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立平台与模型关系，再由 [默认模型脚本](../deploy/postgres/init/03-default-models.sql) 写入空库初始目录。运行时按平台解析并共享连接，模型自身保留上游名称和生成参数。运行时加载数据库目录，根据保存的模型名、地址及密钥创建客户端。
+
+## 3. PostgreSQL 图检查点字段字典
+
+以下三张表由 Docker 的 [检查点初始化脚本](../deploy/postgres/init/02-checkpoint.sql) 创建，`AsyncPostgresSaver` 在运行时读写。主图从 `checkpoint_ns = ''` 进入，LangGraph 为子图维护内部命名空间。表与表之间通过复合键逻辑关联，未定义数据库外键。会话删除 API 先提交业务删除，再调用 Saver 按会话键清理检查点，这两步分别提交。
+
+### 3.1 `checkpoint.checkpoints` — 快照索引与图状态
+
+复合主键为 `(thread_id, checkpoint_ns, checkpoint_id)`。
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `thread_id` | `text` | 主键成员 | 应用会话 UUID 的字符串，用于读写同一会话的整组快照。 |
+| `checkpoint_ns` | `text` | 主键成员，默认空字符串 | 区分主图与子图的快照范围。 |
+| `checkpoint_id` | `text` | 主键成员 | LangGraph 生成的快照 ID，用于定位具体快照。 |
+| `parent_checkpoint_id` | `text` | 可空 | 上一个快照的 ID，用于还原检查点时间线。首个快照可以为空。 |
+| `type` | `text` | 可空 | SDK 表结构保留的类型列。当前版本的快照写入 SQL 不填它。 |
+| `checkpoint` | `jsonb` | 必填 | 快照本体。包括格式版本 `v`、快照 ID `id`、时间 `ts`、内联值 `channel_values`、通道版本 `channel_versions`、各节点已见版本 `versions_seen` 及更新通道 `updated_channels`。 |
+| `metadata` | `jsonb` | 必填，默认 `{}` | SDK 附加信息，例如快照来源 `source`、图迭代步 `step`、父命名空间映射 `parents`。键随 SDK 和快照类型而异。 |
+
+### 3.2 `checkpoint.checkpoint_blobs` — 序列化通道内容
+
+复合主键为 `(thread_id, checkpoint_ns, channel, version)`。快照的 `channel_versions` 指向对应版本的通道内容。字符串、数字、布尔等基本值可内联在 `checkpoints.checkpoint`，消息列表、上下文对象等复杂值由 Saver 序列化。
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `thread_id` | `text` | 主键成员 | 所属会话键。 |
+| `checkpoint_ns` | `text` | 主键成员，默认空字符串 | 所属图命名空间。 |
+| `channel` | `text` | 主键成员 | 图状态通道的名称，例如 `messages` 或 `run_context`。 |
+| `version` | `text` | 主键成员 | 该通道值的版本键，供多个快照引用同一版本。 |
+| `type` | `text` | 必填 | SDK 的序列化类型标记，供读取时选择解码方式。 |
+| `blob` | `bytea` | 可空 | 通道值的二进制载荷。表结构允许用空载荷表示无值。 |
+
+### 3.3 `checkpoint.checkpoint_writes` — 任务级待写记录
+
+复合主键为 `(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)`。Saver 记录当前快照下任务产生的写入供恢复使用。通道可以是普通状态，也可以是 SDK 的控制通道，例如 `__interrupt__`、`__resume__` 或 `__error__`。
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `thread_id` | `text` | 主键成员 | 所属会话键。 |
+| `checkpoint_ns` | `text` | 主键成员，默认空字符串 | 该任务所在的图命名空间。 |
+| `checkpoint_id` | `text` | 主键成员 | 该写入所关联的快照，连同会话键和命名空间定位。 |
+| `task_id` | `text` | 主键成员 | 生成该写入的 LangGraph 任务标识。 |
+| `idx` | `integer` | 主键成员 | 任务内写入的位置。SDK 给部分控制通道分配保留的负索引。 |
+| `channel` | `text` | 必填 | 目标状态通道或控制通道名称。 |
+| `type` | `text` | 可空 | 写入载荷的序列化类型标记，由 SDK 处理。 |
+| `blob` | `bytea` | 必填 | 序列化后的状态值、中断、恢复数据或其他任务写入。 |
+| `task_path` | `text` | 必填，默认空字符串 | SDK 内部的任务路径，辅助还原任务写入的顺序和来源。 |
+
+`checkpoints`、`checkpoint_blobs` 和 `checkpoint_writes` 还各有一个 `thread_id` 单列索引，支持按会话查找和清理各命名空间的数据。
+
+### 3.4 项目图状态与持久化载荷
+
+下面这些是项目定义的 LangGraph 状态键，Saver 会按值类型保存于快照或通道二进制数据中。
+
+| 图状态键 | 作用 |
+| --- | --- |
+| `messages` | LangChain 消息序列，包括用户问题、助手回复、工具调用和工具结果。历史接口经投影过滤内部消息，并把工具、进度和正文交给各自的界面组件。 |
+| `response_branch` | 本轮回复分支，取 `chitchat` 或 `normal`，审核修订时回到同一分支。 |
+| `suggested_title` | 意图节点为默认标题生成的短标题。应用服务写入会话表后发布 SSE。 |
+| `revision_count` | 本轮审核打回重答的次数。 |
+| `review_passed` | 审核节点是否已放行最终候选。 |
+| `review_comment` | 审核摘要。 |
+| `review_feedback_msg_id` | 图内反馈消息 ID，供下一步定位并清除对应反馈。 |
+| `run_context` | 本轮配置快照，含挂载范围 `kb_ids`、职责模型覆盖字典 `models`。恢复优先沿用它，兼容旧记录缺失 `models` 的情况。模型覆盖可按 `router`、`chitchat`、`normal`、`reviewer`、`query_expansion`、`embedding`、`rerank` 分别指定。 |
+
+- **HITL**。未决状态从任务中断记录读取，HTTP 层将它转换成 `interrupt_id`、`kind`、`title`、`description`、`payload`。恢复时以该中断 ID 提交人工决定给 LangGraph。数据库没有单独的 HITL 工单表。
+- **执行进度与耗时**。`report_progress` 通过工具调用参数保存在消息历史中。轮次耗时使用用户消息的 `additional_kwargs.turn_started_at`（Unix 秒）和 `turn_duration_ms`（完成后的毫秒数），因此可以覆盖跨 HITL 等待的整轮。运行尝试表只记录单次发送或恢复的开始与结束。实时 SSE 全量事件和逐 token 数据没有独立的回放表。
+- **引用快照**。检索工具把 `parent_id`、`kb_id`、`doc_id`、`file_name`、`section_path`、`content` 写入工具消息的 `artifact`。历史通过 `tool_call_id` 把工具结果与发起调用的消息关联。正文的 `#source-<parent_id>` 标记定位本轮来源快照，文档删除或重建索引后仍可展示已保存的摘录。当前父块与引用载荷保存章节路径，未保存 PDF 页码或逐页坐标。
+
+## 4. Milvus 子块集合字段字典
+
+按嵌入模型区分集合。每个集合名采用 `MILVUS_COLLECTION` 的前缀、`_v3_` 和模型行身份派生的哈希后缀。同名模型删除后重建会进入新的向量空间。旧命名的集合不参与这套索引。
+
+| 字段 | Milvus 类型 | 作用 |
+| --- | --- | --- |
+| `pk` | `INT64`，自动生成主键 | 单个子块的集合内部标识。 |
+| `text` | `VARCHAR(65535)` | 子块文本。带章节标题前缀时用于向量化，也由中文分析器分词供 BM25 使用。 |
+| `dense` | `FLOAT_VECTOR` | 嵌入模型输出的稠密向量。维度由模型决定，例如仓库默认 `text-embedding-v4` 为 1,024 维。 |
+| `sparse` | `SPARSE_FLOAT_VECTOR` | Milvus 内建 BM25 函数从 `text` 自动生成的稀疏表示。 |
+| `user_id` | `INT64` | 检索必带的用户范围过滤值。 |
+| `kb_id` | `VARCHAR(64)` | 知识库 UUID 字符串，供挂载范围过滤和按库清理向量。 |
+| `doc_id` | `VARCHAR(64)` | 文档 UUID 字符串，供按文档清理和重建索引。 |
+| `parent_id` | `VARCHAR(64)` | PostgreSQL 父块 UUID 字符串，用于父块聚合、回查正文和构建引用。 |
+
+默认模型创建的集合关闭动态字段。`dense` 使用 `AUTOINDEX / L2`，`sparse` 使用 `AUTOINDEX / BM25`。检索先按用户、库范围和向量模型分组召回。命中后按父块 ID 回到 PostgreSQL 校验归属与文档状态，再融合父块候选并按配置重排。Milvus 的子块 ID 和父块的 PostgreSQL UUID 分属各自系统，不构成数据库外键。
+
+## 5. 写入顺序与数据一致性
+
+### 对话执行
+
+1. 校验 `chat_threads.user_id`，用会话 UUID 查询最新检查点。当前应用进程用会话级执行门闩协调发送、恢复与删除。
+2. 开流时写入 `conversation.run_attempts`。LangGraph 按执行步骤保存快照、消息与任务待写记录。
+3. 完成、中断、取消或失败后回写尝试终态。恢复创建新的尝试记录，继续使用原会话的检查点。
+4. 读取历史时先校验会话归属，再读取最新快照，必要时合并挂起子图中的消息。
+
+### 文档入库和检索
+
+1. **上传**。保存原文件，创建 `uploaded` 记录。LLM 策略建议只读取文件元数据和结构统计，客户端可选择是否在确认时提交分块覆盖。
+2. **确认**。把文档 `status = 'processing'` 与独立的 `queued` 任务放进同一次提交。Worker 用 PostgreSQL 会话级 advisory lock 串行领取活跃任务，按 `queued_at, id` 排序。
+3. **解析**。长 PDF 在原文件旁的 `<doc_id>.ingest/` 写入 `pages.txt`（总页数）、`<start>-<end>.md`（固定宽度的原页区间批次，0 起始、右端不包含）和 `parsed.md`（合并正文）。API 的 `pages_done` 从连续完成区间计算，`pages_total` 读取总页数。两者均是读取时计算的展示字段。
+4. **索引**。按入库快照生成父子块，先清除同一文档遗留的向量并批量写入 Milvus，再用一个 PostgreSQL 事务替换父块、写入计数并同时把文档置为 `ready`、任务置为 `succeeded`。两个存储分别提交。Worker 失败时尝试清理部分向量，召回始终用 PostgreSQL 的就绪与启用状态过滤命中。
+5. **通知与删除**。入库事务通过 `knowledge_ingestion_changed` 发出 PostgreSQL 通知，载荷只有用户 ID。SSE 通知浏览器重新拉取最新快照。文档或库删除先提交业务记录，再清理 Milvus 和原文件目录。历史引用快照随会话检查点保存。
+
+### 初始化与部署边界
+
+- Docker 在空 PostgreSQL 数据卷首次启动时按文件顺序执行 [初始化 SQL](../deploy/postgres/init)。已有卷启动时保留已部署的表结构。
+- API 建立连接并检查所需表是否存在。业务 DDL 和 LangGraph 检查点都由部署层准备。
+- PostgreSQL 卷保存应用各 Schema，Milvus 的数据依赖自身、etcd 和 MinIO 的卷，上传原件及解析检查点位于 `KNOWLEDGE_STORAGE_DIR`。多进程部署时，入库 Worker 与上传 API 需要访问同一个文件存储和路径布局。
+
+## 6. 实现入口
+
+| 内容 | 代码 |
+| --- | --- |
+| 启动、连接池、检查点初始化 | [bootstrap.py](../backend/app/bootstrap.py)、[database.py](../backend/app/infra/database.py)、[checkpointer.py](../backend/app/infra/checkpointer.py) |
+| 会话元数据、执行尝试和历史投影 | [会话仓储](../backend/app/modules/conversations/repository.py)、[执行尝试仓储](../backend/app/modules/runs/repository.py)、[历史投影](../backend/app/modules/runs/engine/history.py) |
+| 入库配置、队列与磁盘检查点 | [配置定义](../backend/app/modules/knowledge/schemas.py)、[业务服务](../backend/app/modules/knowledge/service.py)、[入库 Worker](../backend/app/modules/knowledge/ingestion/worker.py)、[解析检查点](../backend/app/modules/knowledge/ingestion/parse_checkpoint.py) |
+| Milvus 字段与检索回表 | [Milvus 封装](../backend/app/infra/milvus.py)、[父块切分](../backend/app/modules/knowledge/ingestion/splitter.py)、[检索仓储](../backend/app/modules/knowledge/retrieval/repository.py) |
+| 接口与 SSE 数据契约 | [protocol.md](protocol.md) |

@@ -1,133 +1,140 @@
 // 负责当前会话的历史、运行命令、挂载、模型覆盖和诊断订阅。
 
-import { useCallback, useEffect, useMemo } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { InspectorDrawer } from '@/features/diagnostics/components/InspectorDrawer';
-import { finishDiagnosticRun, useDiagnostics } from '@/features/diagnostics/controller';
-import type { KnowledgeBaseItem } from '@/protocol/api';
-import type { AgentSseEvent } from '@/protocol/events';
-import { threadQueryKeys, useThreadMessages, useThreadState } from './api';
-import { ChatView } from './components/ChatView';
-import { useKnowledgeStore } from './runtime/attachments';
-import { useChatStore } from './runtime/store';
-import { useChatStream } from './runtime/useChatStream';
+import { useCallback, useEffect, useMemo } from 'react';  // 使用 React 的状态和生命周期能力。
+import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import { InspectorDrawer } from '@/features/diagnostics/components/InspectorDrawer';  // 引入 @/features/diagnostics/components/InspectorDrawer 提供的能力。
+import { finishDiagnosticRun, useDiagnostics } from '@/features/diagnostics/controller';  // 引入 @/features/diagnostics/controller 提供的能力。
+import type { KnowledgeBaseItem } from '@/protocol/api';  // 复用前后端互通的数据契约。
+import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
+import { threadQueryKeys, useThreadMessages, useThreadState } from './api';  // 引入 ./api 提供的能力。
+import { ChatView } from './components/ChatView';  // 引入 ./components/ChatView 提供的能力。
+import { useKnowledgeStore } from './runtime/attachments';  // 引入 ./runtime/attachments 提供的能力。
+import { useChatStore } from './runtime/store';  // 引入 ./runtime/store 提供的能力。
+import { useChatStream } from './runtime/useChatStream';  // 引入 ./runtime/useChatStream 提供的能力。
 
-const EMPTY_IDS: string[] = [];
-const ORCHESTRATOR_ID = 'default';
+const EMPTY_IDS: string[] = [];  // 计算或保存 EMPTY_IDS。
 
-interface ConversationWorkspaceProps {
-  threadId?: string;
-  threadTitle?: string;
-  knowledgeBases: KnowledgeBaseItem[];
-  onCreateFirstThread: () => void;
-  onOpenKnowledgeWorkspace: () => void;
-}
+interface ConversationWorkspaceProps {  // 定义 ConversationWorkspaceProps 所使用的字段或可选类型。
+  threadId?: string;  // 提供 threadId 的值或类型约束。
+  threadTitle?: string;  // 提供 threadTitle 的值或类型约束。
+  knowledgeBases: KnowledgeBaseItem[];  // 提供 knowledgeBases 的值或类型约束。
+  onCreateFirstThread: () => void;  // 将 onCreateFirstThread 交给此控件处理交互。
+  onOpenKnowledgeWorkspace: () => void;  // 将 onOpenKnowledgeWorkspace 交给此控件处理交互。
+}  // 结束或衔接当前声明、表达式或组件参数。
 
-export function ConversationWorkspace({
-  threadId, threadTitle, knowledgeBases, onCreateFirstThread, onOpenKnowledgeWorkspace,
-}: ConversationWorkspaceProps) {
-  const queryClient = useQueryClient();
-  const modelSelections = useChatStore((s) => s.modelSelections);
-  const selectModel = useChatStore((s) => s.selectModel);
-  const { isInspectorOpen, toggleInspector, appendInspectorEvent } = useDiagnostics();
+export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调用入口及其输入约定。
+  threadId, threadTitle, knowledgeBases, onCreateFirstThread, onOpenKnowledgeWorkspace,  // 补全当前数据结构或表达式的这一项。
+}: ConversationWorkspaceProps) {  // 补全当前数据结构或表达式的这一项。
+  // 运行结束后通过同一个缓存实例刷新会话、历史和诊断查询。
+  const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
+  // 输入框职责选择只作用于新的一轮，恢复保留服务端快照。
+  const modelSelections = useChatStore((s) => s.modelSelections);  // 从 Hook 取得并跟踪 modelSelections。
+  const selectModel = useChatStore((s) => s.selectModel);  // 从 Hook 取得并跟踪 selectModel。
+  const { isInspectorOpen, toggleInspector, appendInspectorEvent } = useDiagnostics();  // 补全当前数据结构或表达式的这一项。
   // 保存的挂载与最新可访问知识库取交集，避免请求引用已删除的库。
-  const rawAttachedKbIds = useKnowledgeStore((s) => {
-    const ids = threadId ? s.attachedByThread?.[threadId] : undefined;
-    return Array.isArray(ids) ? ids : EMPTY_IDS;
-  });
-  const attachedKbIds = useMemo(
-    () => rawAttachedKbIds.filter((id) => knowledgeBases.some((kb) => kb.kb_id === id)),
-    [knowledgeBases, rawAttachedKbIds],
-  );
-  const toggleThreadAttachment = useKnowledgeStore((s) => s.toggleThreadAttachment);
+  // 按会话保存挂载，避免切换会话后带上上一页选择。
+  const rawAttachedKbIds = useKnowledgeStore((s) => {  // 从 Hook 取得并跟踪 rawAttachedKbIds。
+    const ids = threadId ? s.attachedByThread?.[threadId] : undefined;  // 计算或保存 ids。
+    return Array.isArray(ids) ? ids : EMPTY_IDS;  // 以当前分支的结果结束本步骤。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+  // 同时核对服务端知识库清单，已删除或失去访问权的 ID 不会作为挂载提交。
+  const attachedKbIds = useMemo(  // 从 Hook 取得并跟踪 attachedKbIds。
+    () => rawAttachedKbIds.filter((id) => knowledgeBases.some((kb) => kb.kb_id === id)),  // 补全当前数据结构或表达式的这一项。
+    [knowledgeBases, rawAttachedKbIds],  // 补全当前数据结构或表达式的这一项。
+  );  // 结束或衔接当前声明、表达式或组件参数。
+  const toggleThreadAttachment = useKnowledgeStore((s) => s.toggleThreadAttachment);  // 从 Hook 取得并跟踪 toggleThreadAttachment。
 
-  const hydrateThread = useChatStore((s) => s.hydrateThread);
+  const hydrateThread = useChatStore((s) => s.hydrateThread);  // 从 Hook 取得并跟踪 hydrateThread。
 
-  const attachedEmbeddingModels = [...new Set(knowledgeBases
-    .filter((kb) => attachedKbIds.includes(kb.kb_id))
-    .map((kb) => kb.config.embedding_model))];
-  const selectedEmbedding = modelSelections.embedding;
+  // 收集已挂载知识库真实的索引模型，供前端提示不兼容的覆盖项。
+  const attachedEmbeddingModels = [...new Set(knowledgeBases  // 计算或保存 attachedEmbeddingModels。
+    .filter((kb) => attachedKbIds.includes(kb.kb_id))  // 执行 .filter，更新或消费当前数据。
+    .map((kb) => kb.config.embedding_model))];  // 执行 .map，更新或消费当前数据。
+  const selectedEmbedding = modelSelections.embedding;  // 计算或保存 selectedEmbedding。
   // 显式向量模型与任一挂载索引不相容时，让检索使用对应索引的模型。
-  const embeddingConflict = Boolean(
-    selectedEmbedding && attachedEmbeddingModels.some((name) => name !== selectedEmbedding),
-  );
-  const models = { ...modelSelections };
-  if (embeddingConflict) delete models.embedding;
+  const embeddingConflict = Boolean(  // 计算或保存 embeddingConflict。
+    selectedEmbedding && attachedEmbeddingModels.some((name) => name !== selectedEmbedding),  // 补全当前数据结构或表达式的这一项。
+  );  // 结束或衔接当前声明、表达式或组件参数。
+  // 复制草稿供本次调用使用，修整不兼容配置时不会清掉用户保存的偏好。
+  const models = { ...modelSelections };  // 计算或保存 models。
+  if (embeddingConflict) delete models.embedding;  // 仅在当前条件满足时执行后续逻辑。
 
   // 读取可回放的用户历史。独立诊断快照只在检查器打开时主动查询。
-  const messagesQuery = useThreadMessages(threadId, ORCHESTRATOR_ID);
-  const stateQuery = useThreadState(threadId, ORCHESTRATOR_ID, isInspectorOpen);
+  // 对话和诊断只用会话 ID 定位同一个执行图的状态。
+  const messagesQuery = useThreadMessages(threadId);  // 从 Hook 取得并跟踪 messagesQuery。
+  const stateQuery = useThreadState(threadId, isInspectorOpen);  // 从 Hook 取得并跟踪 stateQuery。
 
-  useEffect(() => {
-    if (threadId && messagesQuery.data) {
-      hydrateThread(threadId, messagesQuery.data);
-    }
-  }, [hydrateThread, messagesQuery.data, threadId]);
+  useEffect(() => {  // 执行 useEffect，更新或消费当前数据。
+    // 刷新时把正文和未决人工卡片一起传入 reducer。
+    if (threadId && messagesQuery.data) {  // 仅在当前条件满足时执行后续逻辑。
+      hydrateThread(threadId, messagesQuery.data);  // 执行 hydrateThread，更新或消费当前数据。
+    }  // 结束或衔接当前声明、表达式或组件参数。
+  }, [hydrateThread, messagesQuery.data, threadId]);  // 补全当前数据结构或表达式的这一项。
 
   // 标题事件更新会话列表，诊断观察同时接收可记录的运行事件。
-  const handleSseEvent = useCallback(
-    (tid: string, event: AgentSseEvent) => {
-      if (event.event === 'thread_title' && event.data.thread_id === tid) {
-        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
-      }
-      appendInspectorEvent(tid, event);
-    },
-    [appendInspectorEvent, queryClient],
-  );
+  const handleSseEvent = useCallback(  // 从 Hook 取得并跟踪 handleSseEvent。
+    (tid: string, event: AgentSseEvent) => {  // 补全当前数据结构或表达式的这一项。
+      if (event.event === 'thread_title' && event.data.thread_id === tid) {  // 仅在当前条件满足时执行后续逻辑。
+        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });  // 补全当前数据结构或表达式的这一项。
+      }  // 结束或衔接当前声明、表达式或组件参数。
+      appendInspectorEvent(tid, event);  // 执行 appendInspectorEvent，更新或消费当前数据。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+    [appendInspectorEvent, queryClient],  // 补全当前数据结构或表达式的这一项。
+  );  // 结束或衔接当前声明、表达式或组件参数。
 
   // 收尾合并调试分片，然后以服务端历史与状态收敛本地运行视图。
-  const handleStreamFinished = useCallback(
-    (tid: string, runId?: string) => {
-      if (runId) finishDiagnosticRun(tid, runId);
-      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
-      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.state(tid) });
-      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(tid) });
-    },
-    [queryClient],
-  );
+  const handleStreamFinished = useCallback(  // 从 Hook 取得并跟踪 handleStreamFinished。
+    (tid: string, runId?: string) => {  // 补全当前数据结构或表达式的这一项。
+      // 只有收到 run_start 的流才有真正的 run ID，短连接失败没有独立历史条目。
+      if (runId) finishDiagnosticRun(tid, runId);  // 仅在当前条件满足时执行后续逻辑。
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });  // 补全当前数据结构或表达式的这一项。
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.state(tid) });  // 补全当前数据结构或表达式的这一项。
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(tid) });  // 补全当前数据结构或表达式的这一项。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+    [queryClient],  // 补全当前数据结构或表达式的这一项。
+  );  // 结束或衔接当前声明、表达式或组件参数。
 
-  const { sendMessage, resumeInterrupt, stopStreaming } = useChatStream({
-    threadId,
-    agentId: ORCHESTRATOR_ID,
-    kbIds: attachedKbIds,
-    models,
-    onSseEvent: handleSseEvent,
-    onStreamFinished: handleStreamFinished,
-  });
+  const { sendMessage, resumeInterrupt, stopStreaming } = useChatStream({  // 补全当前数据结构或表达式的这一项。
+    threadId,  // 补全当前数据结构或表达式的这一项。
+    kbIds: attachedKbIds,  // 提供 kbIds 的值或类型约束。
+    models,  // 补全当前数据结构或表达式的这一项。
+    onSseEvent: handleSseEvent,  // 将 onSseEvent 交给此控件处理交互。
+    onStreamFinished: handleStreamFinished,  // 将 onStreamFinished 交给此控件处理交互。
+  });  // 结束或衔接当前声明、表达式或组件参数。
 
-  return (
-    <>
-    <ChatView
-      threadId={threadId}
-      threadTitle={threadTitle}
-      models={models}
-      attachedEmbeddingModels={attachedEmbeddingModels}
-      embeddingConflict={embeddingConflict}
-      knowledgeBases={knowledgeBases}
-      attachedKbIds={attachedKbIds}
-      onSelectModel={selectModel}
-      onToggleKnowledgeBase={(kbId) => {
-        if (threadId) {
-          toggleThreadAttachment(threadId, kbId);
-        }
-      }}
-      onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace}
-      isInspectorOpen={isInspectorOpen}
-      onToggleInspector={toggleInspector}
-      onCreateFirstThread={onCreateFirstThread}
-      onSendMessage={(content) => void sendMessage(content)}
-      onResumeInterrupt={(interruptId, decision) =>
-        void resumeInterrupt(interruptId, decision)
-      }
-      onStopStreaming={stopStreaming}
-    />
+  return (  // 返回当前状态下的组件内容。
+    <>{/* 将一组 JSX 子项合并，避免额外的 DOM 容器。 */}
+    <ChatView /* 渲染 ChatView 组件或元素。 */
+      threadId={threadId} /* 提供 threadId 的值或类型约束。 */
+      threadTitle={threadTitle} /* 提供 threadTitle 的值或类型约束。 */
+      models={models} /* 提供 models 的值或类型约束。 */
+      attachedEmbeddingModels={attachedEmbeddingModels} /* 提供 attachedEmbeddingModels 的值或类型约束。 */
+      embeddingConflict={embeddingConflict} /* 提供 embeddingConflict 的值或类型约束。 */
+      knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */
+      attachedKbIds={attachedKbIds} /* 提供 attachedKbIds 的值或类型约束。 */
+      onSelectModel={selectModel} /* 将 onSelectModel 交给此控件处理交互。 */
+      onToggleKnowledgeBase={(kbId) => {  // 将 onToggleKnowledgeBase 交给此控件处理交互。
+        if (threadId) {  // 仅在当前条件满足时执行后续逻辑。
+          toggleThreadAttachment(threadId, kbId);  // 执行 toggleThreadAttachment，更新或消费当前数据。
+        }  // 结束或衔接当前声明、表达式或组件参数。
+      }} /* 结束或衔接当前声明、表达式或组件参数。 */
+      onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace} /* 将 onOpenKnowledgeWorkspace 交给此控件处理交互。 */
+      isInspectorOpen={isInspectorOpen} /* 提供 isInspectorOpen 的值或类型约束。 */
+      onToggleInspector={toggleInspector} /* 将 onToggleInspector 交给此控件处理交互。 */
+      onCreateFirstThread={onCreateFirstThread} /* 将 onCreateFirstThread 交给此控件处理交互。 */
+      onSendMessage={(content) => void sendMessage(content)} /* 将 onSendMessage 交给此控件处理交互。 */
+      onResumeInterrupt={(interruptId, decision) =>  // 将 onResumeInterrupt 交给此控件处理交互。
+        void resumeInterrupt(interruptId, decision)  // 补全当前数据结构或表达式的这一项。
+      } /* 结束或衔接当前声明、表达式或组件参数。 */
+      onStopStreaming={stopStreaming} /* 将 onStopStreaming 交给此控件处理交互。 */
+    />{/* 结束或衔接当前声明、表达式或组件参数。 */}
 
-    <InspectorDrawer
-      threadId={threadId}
-      serverState={stateQuery.data}
-      isStateLoading={stateQuery.isFetching}
-      onRefreshState={() => void stateQuery.refetch()}
-    />
-    </>
-  );
-}
+    <InspectorDrawer /* 渲染 InspectorDrawer 组件或元素。 */
+      threadId={threadId} /* 提供 threadId 的值或类型约束。 */
+      serverState={stateQuery.data} /* 提供 serverState 的值或类型约束。 */
+      isStateLoading={stateQuery.isFetching} /* 提供 isStateLoading 的值或类型约束。 */
+      onRefreshState={() => void stateQuery.refetch()} /* 将 onRefreshState 交给此控件处理交互。 */
+    />{/* 结束或衔接当前声明、表达式或组件参数。 */}
+    </>  // 结束当前 JSX 片段。
+  );  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。

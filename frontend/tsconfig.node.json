@@ -1,27 +1,27 @@
 // 检查运行于 Node.js 的 Vite 构建配置，使用 Node 对模块和运行时类型的解释。
 
-{
-  "compilerOptions": {
-    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
-    "target": "es2023",
-    "lib": ["ES2023"],
-    "types": ["node"],
-    "skipLibCheck": true,
+{  // 开始顶层 JSONC 配置。
+  "compilerOptions": {  // 配置 TypeScript 的目标运行时、模块解析和静态检查约束。
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",  // 将增量编译信息缓存在可重建的依赖目录下。
+    "target": "es2023",  // 以 ES2023 语言特性作为编译和类型检查目标。
+    "lib": ["ES2023"],  // 加载当前执行环境提供的内置类型声明。
+    "types": ["node"],  // 限定自动加载的全局环境类型。
+    "skipLibCheck": true,  // 跳过第三方声明文件的完整交叉检查。
 
     /* Bundler mode */
     // nodenext 处理由 Node.js 解释的构建配置模块。
-    "module": "nodenext",
-    "allowImportingTsExtensions": true,
-    "verbatimModuleSyntax": true,
-    "moduleDetection": "force",
-    "noEmit": true,
+    "module": "nodenext",  // 声明类型检查时解释导入导出的模块模式。
+    "allowImportingTsExtensions": true,  // 允许在模块导入中保留 TypeScript 后缀。
+    "verbatimModuleSyntax": true,  // 逐字保留值导入，类型导入必须用 type 标明。
+    "moduleDetection": "force",  // 将源文件统一按模块处理以隔离顶级作用域。
+    "noEmit": true,  // 只做静态检查，实际构建输出由 Vite 生成。
 
     /* Linting */
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "erasableSyntaxOnly": true,
-    "noFallthroughCasesInSwitch": true
-  },
+    "noUnusedLocals": true,  // 将未使用的本地声明或导入列为错误。
+    "noUnusedParameters": true,  // 将未使用的形参列为错误。
+    "erasableSyntaxOnly": true,  // 仅允许可在生成 JavaScript 时直接移除的类型语法。
+    "noFallthroughCasesInSwitch": true  // 避免有执行逻辑的分支漏写跳出语句。
+  },  // 结束当前配置项或引用列表。
   // 只编译构建脚本，浏览器代码由应用配置处理。
-  "include": ["vite.config.ts"]
-}
+  "include": ["vite.config.ts"]  // 限定此项目负责检查的源码路径。
+}  // 结束当前配置项或引用列表。

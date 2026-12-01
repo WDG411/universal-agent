@@ -1,48 +1,47 @@
-# 创建专用于 LangGraph 的 psycopg 异步连接池。图状态所用 Schema 与业务表分开。
+# 创建专用于 LangGraph 的连接池。Docker 准备 checkpoint Schema，Saver 只负责运行时读写。
 
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from psycopg.rows import dict_row
-from psycopg_pool import AsyncConnectionPool
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver  # 引入 AsyncPostgresSaver，供下文使用。
+from psycopg.rows import dict_row  # 引入 dict_row，供下文使用。
+from psycopg_pool import AsyncConnectionPool  # 引入 AsyncConnectionPool，供下文使用。
 
-from app.core.config import settings
-from app.core.logging import get_logger
+from app.core.config import settings  # 引入 settings，供下文使用。
+from app.core.logging import get_logger  # 获取结构化日志器。
 
-logger = get_logger(__name__)
+logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
-_checkpoint_pool: AsyncConnectionPool | None = None
+_checkpoint_pool: AsyncConnectionPool | None = None  # 设置_checkpoint_pool并声明其类型。
 
 
-# 设定检查点连接的搜索路径和字典行格式，并在启动时初始化 LangGraph 需要的表。
-async def init_checkpointer() -> AsyncPostgresSaver:
-    """初始化 LangGraph PostgreSQL Checkpointer 并在独立 agent Schema 下完成幂等建表"""
-    global _checkpoint_pool
+# 为已经存在的检查点表建立专用连接池和 Saver。
+async def init_checkpointer() -> AsyncPostgresSaver:  # 为已经存在的检查点表建立专用连接池和 Saver。
+    """连接 Docker 初始化的 LangGraph 检查点表。"""
+    global _checkpoint_pool  # 补全当前多行表达式的组成项。
 
-    _checkpoint_pool = AsyncConnectionPool(
-        conninfo=settings.db.checkpoint_url,
-        min_size=1,
-        max_size=5,
-        kwargs={
-            "autocommit": True,
-            "prepare_threshold": 0,
-            "row_factory": dict_row,
-            "options": f"-c search_path={settings.db.agent_schema},public",
-        },
-        open=False,
-    )
-    await _checkpoint_pool.open()
-    await _checkpoint_pool.wait()
+    _checkpoint_pool = AsyncConnectionPool(  # 创建 AsyncConnectionPool 实例，结果存入_checkpoint_pool。
+        conninfo=settings.db.checkpoint_url,  # 为调用传入 conninfo。
+        min_size=1,  # 为调用传入 min_size。
+        max_size=5,  # 为调用传入 max_size。
+        kwargs={  # 提供具名参数。
+            "autocommit": True,  # 将autocommit加入当前映射。
+            "prepare_threshold": 0,  # 将prepare_threshold加入当前映射。
+            "row_factory": dict_row,  # 将row_factory加入当前映射。
+            "options": "-c search_path=checkpoint",  # 将options加入当前映射。
+        },  # 结束当前键值映射。
+        open=False,  # 为调用传入 open。
+    )  # 结束 AsyncConnectionPool 的参数列表。
+    await _checkpoint_pool.open()  # 等待open 的结果完成。
+    await _checkpoint_pool.wait()  # 等待wait 的结果完成。
 
-    checkpointer = AsyncPostgresSaver(_checkpoint_pool)
-    await checkpointer.setup()
-    logger.info("LangGraph Checkpointer 初始化完成", schema=settings.db.agent_schema)
-    return checkpointer
+    checkpointer = AsyncPostgresSaver(_checkpoint_pool)  # 创建 AsyncPostgresSaver 实例，结果存入图检查点存储器。
+    logger.info("LangGraph Checkpointer 初始化完成", schema="checkpoint")  # 记录关键运行进展。
+    return checkpointer  # 返回图检查点存储器。
 
 
 # 待使用检查点的操作收尾后关闭并清除连接池实例。
-async def close_checkpointer() -> None:
+async def close_checkpointer() -> None:  # 待使用检查点的操作收尾后关闭并清除连接池实例。
     """应用关闭时释放 Checkpointer 连接池"""
-    global _checkpoint_pool
-    if _checkpoint_pool is not None:
-        await _checkpoint_pool.close()
-        _checkpoint_pool = None
-        logger.info("LangGraph Checkpointer 连接池已关闭")
+    global _checkpoint_pool  # 补全当前多行表达式的组成项。
+    if _checkpoint_pool is not None:  # 仅当条件成立时执行：_checkpoint_pool不指向空值。
+        await _checkpoint_pool.close()  # 等待close 的结果完成。
+        _checkpoint_pool = None  # 设置_checkpoint_pool。
+        logger.info("LangGraph Checkpointer 连接池已关闭")  # 记录关键运行进展。

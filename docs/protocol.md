@@ -39,15 +39,15 @@
 | `POST /api/chat-thread/create` | `{ title? }` | `ChatThread`（含 `thread_id`） | 创建新会话 |
 | `POST /api/chat-thread/rename` | `{ thread_id, title }` | `ChatThread` | 重命名会话 |
 | `POST /api/chat-thread/delete` | `{ thread_id }` | `{ ok: true }` | 删除会话 |
-| `GET /api/chat-thread/messages` | Query: `thread_id`, `agent_id` | `{ thread_id, messages: MessageItem[], pending_interrupt: InterruptPayload \| null }` | 拉取历史消息与挂起的 HITL 中断态（显式传 `agent_id`） |
-| `GET /api/chat-thread/state` | Query: `thread_id`, `agent_id` | `{ thread_id, next_nodes: string[], checkpoint_id: string \| null, values: Record<string, any> }` | 获取当前 Graph State 快照（显式传 `agent_id`） |
+| `GET /api/chat-thread/messages` | Query: `thread_id` | `{ thread_id, messages: MessageItem[], pending_interrupt: InterruptPayload \| null }` | 拉取历史消息与挂起的 HITL 中断态 |
+| `GET /api/chat-thread/state` | Query: `thread_id` | `{ thread_id, next_nodes: string[], checkpoint_id: string \| null, values: Record<string, any> }` | 获取当前 Graph State 快照 |
 
 ### 2.3 对话与 HITL 执行（`chat`）
 
 | 方法与路径 | 请求 Body | 响应类型 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST /api/chat/stream` | `{ thread_id, message, agent_id, kb_ids? }` | `text/event-stream` | 发送新消息（显式传 `agent_id`，可选挂载 `kb_ids`），流式返回执行事件 |
-| `POST /api/chat/resume` | `{ thread_id, interrupt_id, decision, agent_id, kb_ids? }` | `text/event-stream` | 提交 HITL 人工决策恢复执行（显式传 `agent_id`），继续流式返回 |
+| `POST /api/chat/stream` | `{ thread_id, message, kb_ids?, models? }` | `text/event-stream` | 发送新消息（可选挂载知识库和覆盖模型），流式返回执行事件 |
+| `POST /api/chat/resume` | `{ thread_id, interrupt_id, decision }` | `text/event-stream` | 提交 HITL 人工决策恢复统一执行图，继续流式返回 |
 
 `decision` 结构约定：
 ```json
@@ -89,16 +89,29 @@
 
 知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`。收到任一事件后读取 `GET /api/knowledge/list` 获取最新快照。断线重连使用相同流程补齐离线期间的状态变化。通知可合并，知识库事件不携带对话 `run_id`。
 
-### 2.5 元数据（`meta`）
+### 2.5 模型目录与设置
 
 | 方法与路径 | 响应核心字段 | 说明 |
 | :--- | :--- | :--- |
-| `GET /api/meta/agents` | `Array<{ agent_id, name, description, tier, capabilities }>` | 获取已注册可用 Agent（含三层编排 `orchestrator` 与第二层 `specialist`） |
-| `GET /api/meta/models` | `{ loaded_models: string[], roles: Record<string, string>, role_options: ModelRoleOptions[] }` | 获取各职责的已注册模型与默认值 |
+| `GET /api/meta/models` | `{ loaded_models, roles, role_options, model_labels }` | 获取各职责的可用模型与默认值 |
+| `GET /api/models/list` | `{ can_manage, platforms, models, providers, roles }` | 设置页模型、提供商和权限 |
+| `POST /api/models/platforms/create` | `{ ok }` | 新增共享平台连接 |
+| `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新共享平台，地址或协议变化时安排受影响的向量文档重建 |
+| `POST /api/models/platforms/delete` | `{ ok }` | 删除未关联模型的平台 |
+| `POST /api/models/create` | `{ ok }` | 新增模型并关联平台，后端生成内部 ID |
+| `POST /api/models/update` | `{ ok, reindex_documents }` | 修改所属平台、模态和生成参数。向量空间变化时返回已排队文档数 |
+| `POST /api/models/delete` | `{ ok }` | 传 `{ id }` 删除未被引用的模型 |
+| `POST /api/models/set-role` | `{ ok }` | 传 `{ role, model_id }` 修改默认职责 |
 
-`ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`default_model` 和 `models`（模型 ID 数组）。
+写入要求管理员权限。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。新建和编辑模型接收 `platform_id`、`upstream_name`、`display_name`、`kind`、`enabled` 及对应模态参数。更新需传内部 `id`。内部 ID 由服务端生成并保持稳定，`model_labels` 用于映射界面标签。
 
-`POST /api/chat/stream` 可传 `models`，以职责为键、模型 ID 为值。支持 `router`、`default_chat`、`reviewer`、`title`、`query_expansion`、`embedding`、`rerank`。省略的职责沿用服务端或知识库默认值。无效职责或模型返回 422。显式选择向量模型时，所有挂载的知识库须使用该模型，否则返回 409。未挂载时，显式选择将检索范围限制为该模型的知识库。HITL 恢复沿用原轮次的选择。
+`base_url` 为 `null` 时使用提供商默认连接。自定义云端地址需要单独保存平台 API Key。该 Key 供同一平台的所有模型复用。编辑平台时省略 `api_key` 保留，显式传 `null` 清除。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回 `has_api_key`，并且仅向管理员展示 Base URL。
+
+修改向量服务、模型名称或维度时建立新的索引代际。已就绪文档会用保留的父块重新生成子块和向量。已经被职责或索引引用的模型改类型、停用或删除之前，须解除相应引用。
+
+`ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`group`（`graph` / `knowledge`）、`default_model` 和 `models`（模型 ID 数组）。设置页的默认职责也返回 `group`。
+
+`POST /api/chat/stream` 可传 `models`，以职责为键、模型 ID 为值。对话流程支持 `router`（意图）、`chitchat`（闲聊）、`normal`（正常）、`reviewer`（审核）。知识库检索另支持 `query_expansion`、`embedding`、`rerank`。省略的职责沿用服务端或知识库默认值。无效职责或模型返回 422。显式选择向量模型时，所有挂载的知识库须使用该模型，否则返回 409。未挂载时，显式选择将检索范围限制为该模型的知识库。HITL 恢复沿用原轮次的选择。
 
 ---
 
@@ -133,12 +146,12 @@ data: <json_string>
 
 **对话事件约束**：每条事件的 JSON `data` 均包含 `run_id`（单次执行唯一 ID，前端用于关联流式块与防止会话切换串台）。
 
-当前每次发送或恢复各自分配 `run_id`。服务端在 `chat_run_attempts` 记录尝试、图版本和终态，会话历史继续从既有 Checkpoint 读取。
+当前每次发送或恢复各自分配 `run_id`。服务端在 `conversation.run_attempts` 记录尝试、图版本和终态，会话历史继续从既有 Checkpoint 读取。
 
 | `event` | JSON `data` 结构 | 前端处理行为 |
 | :--- | :--- | :--- |
 | `run_start` | `{ run_id, thread_id }` | 初始化本轮运行态，锁定重复发送 |
-| `thread_title` | `{ run_id, thread_id, title }` | 默认标题自动生成并写入后，立即刷新会话列表 |
+| `thread_title` | `{ run_id, thread_id, title }` | 意图节点在默认标题的会话中生成并写入标题后，立即刷新会话列表 |
 | `node_start` | `{ run_id, node, task_id? }` | 高亮当前正在执行的 Graph 节点 |
 | `node_end` | `{ run_id, node, task_id? }` | 标记节点完成 |
 | `token` | `{ run_id, message_id, content, reasoning?, provisional? }` | 模型原始分片。带 `provisional: true` 时只进入调试检查器 |
@@ -154,7 +167,7 @@ data: <json_string>
 
 ---
 
-节点起止来自 LangGraph 的 `tasks` 模式。同名节点可通过 `task_id` 区分。工具调用、结果与正文补发来自 `updates`，模型正文增量来自 `messages`。
+节点起止来自 LangGraph 的 `tasks` 模式。主图节点为 `route_node`、`chitchat`、`normal` 和 `review_node`。标题由意图节点的 `updates` 先行发布，用户手动标题优先。同名节点可通过 `task_id` 区分。工具调用、结果与正文补发来自 `updates`，模型正文增量来自 `messages`。
 对话历史通过消息和 Checkpoint 恢复工具调用、返回结果与挂起的 HITL 卡片。节点起止用于当前流式状态和调试抽屉。
 模型可调用 `report_progress` 发布简短的用户可读说明。后端从 `updates` 提取该调用并发出 `progress`。历史消息的 `progress` 数组包含 `{ progress_id, text }`，供刷新后回看。进度文案与正文 token 分开归约。
 完成后的 `duration_ms` 为本轮从发送到完成的耗时，含人工等待时间。同一值保存在历史用户消息中。路由与审核模型的输出不会进入正文事件。
@@ -176,4 +189,4 @@ data: <json_string>
 4. **人工决策恢复**：
    - 用户在卡片中操作后，前端调用 `POST /api/chat/resume` 传入 `thread_id`、`interrupt_id` 与 `decision`。
    - 后端校验 `interrupt_id` 有效后，按中断 ID 构造 `Command(resume={interrupt_id: decision})` 恢复同一 `thread_id` 的图执行，并继续以标准 SSE 流向前端推送后续事件（支持多轮连续中断）。
-   - 恢复使用本轮新对话开始时保存的智能体和知识库范围。输入框修改的智能体应用于下一条新消息。
+   - 恢复沿用原轮次的知识库范围与单轮模型覆盖。输入框的修改应用于下一条新消息。

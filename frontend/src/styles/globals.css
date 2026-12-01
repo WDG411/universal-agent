@@ -1,320 +1,315 @@
-@import "tailwindcss";
-@import "highlight.js/styles/github-dark.css";
+@import "tailwindcss";  /* 引入 Tailwind 样式入口。 */
+@import "highlight.js/styles/github-dark.css";  /* 引入代码高亮的深色主题。 */
 
 /* 提供页面画布、字体、动效与 Markdown 公共排版，正文和来源面板使用各自的排版尺度。 */
 
 /* 定义页面填满视口所需的基础布局、字体和颜色。 */
-@layer base {
-  :root {
-    --canvas: #fbfbfb;
-    --sidebar: #f4f4f5;
-    --surface: #ffffff;
-    --border-hairline: #e4e4e7;
-    --ink-primary: #18181b;
-    --ink-secondary: #52525b;
-    --ink-muted: #a1a1aa;
-    font-family:
-      'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-      'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
-  }
+@layer base {  /* 将基础样式放入可由组件或工具类覆盖的样式层。 */
+  :root {  /* 定义全局颜色和字体变量。 */
+    --canvas: #fbfbfb;  /* 基础页面背景色。 */
+    --ink-primary: #18181b;  /* 主要正文颜色。 */
+    font-family:  /* 定义优先字体和系统回退序列。 */
+      'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',  /* 补充此字体栈中的回退候选。 */
+      'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;  /* 补充此字体栈中的回退候选。 */
+  }  /* 结束当前样式规则或层。 */
 
-  html,
-  body,
-  #root {
-    height: 100%;
-    margin: 0;
-    background-color: var(--canvas);
-    color: var(--ink-primary);
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
+  html,  /* 让这一层页面容器参与填满视口的布局。 */
+  body,  /* 让这一层页面容器参与填满视口的布局。 */
+  #root {  /* 让这一层页面容器参与填满视口的布局。 */
+    height: 100%;  /* 控制容器或滚动条高度。 */
+    margin: 0;  /* 设置元素外侧留白。 */
+    background-color: var(--canvas);  /* 设置背景表面颜色。 */
+    color: var(--ink-primary);  /* 设置当前区块的前景文字色。 */
+    -webkit-font-smoothing: antialiased;  /* 在 WebKit／Blink 启用抗锯齿字体。 */
+    -moz-osx-font-smoothing: grayscale;  /* 在 macOS Firefox 启用灰度字体平滑。 */
+  }  /* 结束当前样式规则或层。 */
 
   /* 精致细滚动条 */
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(161, 161, 170, 0.35) transparent;
-  }
+  * {  /* 提供全应用滚动条的基础外观。 */
+    scrollbar-width: thin;  /* 使用细型滚动条。 */
+    scrollbar-color: rgba(161, 161, 170, 0.35) transparent;  /* 分别指定滚动条滑块和轨道颜色。 */
+  }  /* 结束当前样式规则或层。 */
 
-  *::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
+  *::-webkit-scrollbar {  /* 调整滚动条的对应组成部分。 */
+    width: 6px;  /* 控制容器或滚动条宽度。 */
+    height: 6px;  /* 控制容器或滚动条高度。 */
+  }  /* 结束当前样式规则或层。 */
 
-  *::-webkit-scrollbar-track {
-    background: transparent;
-  }
+  *::-webkit-scrollbar-track {  /* 调整滚动条的对应组成部分。 */
+    background: transparent;  /* 设置该区域的背景填充。 */
+  }  /* 结束当前样式规则或层。 */
 
-  *::-webkit-scrollbar-thumb {
-    background-color: rgba(161, 161, 170, 0.35);
-    border-radius: 9999px;
-  }
+  *::-webkit-scrollbar-thumb {  /* 调整滚动条的对应组成部分。 */
+    background-color: rgba(161, 161, 170, 0.35);  /* 设置背景表面颜色。 */
+    border-radius: 9999px;  /* 圆化表面、轨道或滑块的边缘。 */
+  }  /* 结束当前样式规则或层。 */
 
-  *::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(113, 113, 122, 0.55);
-  }
-}
+  *::-webkit-scrollbar-thumb:hover {  /* 调整滚动条的对应组成部分。 */
+    background-color: rgba(113, 113, 122, 0.55);  /* 设置背景表面颜色。 */
+  }  /* 结束当前样式规则或层。 */
+}  /* 结束当前样式规则或层。 */
 
 /* 为新消息和空状态提供轻微的出现动画。 */
-@keyframes fadeSlideUp {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
+@keyframes fadeSlideUp {  /* 声明从轻度偏移过渡到原位的动画。 */
+  from {  /* 定义动效开始时的偏移和透明度。 */
+    opacity: 0;  /* 在关键帧控制透明度。 */
+    transform: translateY(6px);  /* 沿纵向偏移形成入场动效。 */
+  }  /* 结束当前样式规则或层。 */
+  to {  /* 定义动效结束后的稳定样式。 */
+    opacity: 1;  /* 在关键帧控制透明度。 */
+    transform: translateY(0);  /* 沿纵向偏移形成入场动效。 */
+  }  /* 结束当前样式规则或层。 */
+}  /* 结束当前样式规则或层。 */
 
-.animate-fade-up {
-  animation: fadeSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
+.animate-fade-up {  /* 在指定动画工具类上启用入场动效。 */
+  animation: fadeSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;  /* 启动指定时长和缓动的入场动效。 */
+}  /* 结束当前样式规则或层。 */
 
 /* 排版级 Markdown 样式（对齐 Antigravity / Claude / Codex） */
-.markdown-body {
-  color: #18181b;
-  font-size: 0.9375rem;
-  line-height: 1.75;
-}
+.markdown-body {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  color: #18181b;  /* 设置当前区块的前景文字色。 */
+  font-size: 0.9375rem;  /* 设置当前层级使用的字号。 */
+  line-height: 1.75;  /* 安排文本行的垂直间距。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body h1,
-.markdown-body h2,
-.markdown-body h3,
-.markdown-body h4 {
-  color: #09090b;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  margin-top: 1.25rem;
-  margin-bottom: 0.5rem;
-  line-height: 1.35;
-}
+.markdown-body h1,  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+.markdown-body h2,  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+.markdown-body h3,  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+.markdown-body h4 {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  color: #09090b;  /* 设置当前区块的前景文字色。 */
+  font-weight: 600;  /* 设置当前层级的字重。 */
+  letter-spacing: -0.015em;  /* 调整标题相邻字符之间的距离。 */
+  margin-top: 1.25rem;  /* 设置与前一块内容的垂直间隔。 */
+  margin-bottom: 0.5rem;  /* 设置与后一块内容的垂直间隔。 */
+  line-height: 1.35;  /* 安排文本行的垂直间距。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body h1 {
-  font-size: 1.25rem;
-}
+.markdown-body h1 {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  font-size: 1.25rem;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body h2 {
-  font-size: 1.125rem;
-}
+.markdown-body h2 {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  font-size: 1.125rem;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body h3 {
-  font-size: 1rem;
-}
+.markdown-body h3 {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  font-size: 1rem;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body p {
-  margin: 0.6rem 0;
-}
+.markdown-body p {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin: 0.6rem 0;  /* 设置元素外侧留白。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body p:first-child {
-  margin-top: 0;
-}
+.markdown-body p:first-child {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin-top: 0;  /* 设置与前一块内容的垂直间隔。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body p:last-child {
-  margin-bottom: 0;
-}
+.markdown-body p:last-child {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin-bottom: 0;  /* 设置与后一块内容的垂直间隔。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body strong {
-  font-weight: 600;
-  color: #09090b;
-}
+.markdown-body strong {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  font-weight: 600;  /* 设置当前层级的字重。 */
+  color: #09090b;  /* 设置当前区块的前景文字色。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body blockquote {
-  margin: 0.75rem 0;
-  padding: 0.35rem 0 0.35rem 0.9rem;
-  border-left: 2px solid #d4d4d8;
-  color: #52525b;
-}
+.markdown-body blockquote {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin: 0.75rem 0;  /* 设置元素外侧留白。 */
+  padding: 0.35rem 0 0.35rem 0.9rem;  /* 设置边界以内的阅读留白。 */
+  border-left: 2px solid #d4d4d8;  /* 给引用内容添加左侧识别标线。 */
+  color: #52525b;  /* 设置当前区块的前景文字色。 */
+}  /* 结束当前样式规则或层。 */
 
 /* 代码长行在块内滚动，保持对话列宽。 */
-.markdown-body pre {
-  margin: 0.85rem 0;
-  padding: 0.9rem 1rem;
-  border-radius: 0.75rem;
-  background-color: #18181b;
-  color: #f4f4f5;
-  border: 1px solid #27272a;
-  overflow-x: auto;
-  font-size: 0.8125rem;
-  line-height: 1.6;
-}
+.markdown-body pre {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin: 0.85rem 0;  /* 设置元素外侧留白。 */
+  padding: 0.9rem 1rem;  /* 设置边界以内的阅读留白。 */
+  border-radius: 0.75rem;  /* 圆化表面、轨道或滑块的边缘。 */
+  background-color: #18181b;  /* 设置背景表面颜色。 */
+  color: #f4f4f5;  /* 设置当前区块的前景文字色。 */
+  border: 1px solid #27272a;  /* 用边框区分当前表面。 */
+  overflow-x: auto;  /* 允许代码长行在块内横向滚动。 */
+  font-size: 0.8125rem;  /* 设置当前层级使用的字号。 */
+  line-height: 1.6;  /* 安排文本行的垂直间距。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body code {
-  font-family:
-    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.84em;
-}
+.markdown-body code {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  font-family:  /* 定义优先字体和系统回退序列。 */
+    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;  /* 补充此字体栈中的回退候选。 */
+  font-size: 0.84em;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body :not(pre) > code {
-  padding: 0.14rem 0.4rem;
-  border-radius: 0.375rem;
-  background-color: #f4f4f5;
-  border: 1px solid #e4e4e7;
-  color: #18181b;
-}
+.markdown-body :not(pre) > code {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  padding: 0.14rem 0.4rem;  /* 设置边界以内的阅读留白。 */
+  border-radius: 0.375rem;  /* 圆化表面、轨道或滑块的边缘。 */
+  background-color: #f4f4f5;  /* 设置背景表面颜色。 */
+  border: 1px solid #e4e4e7;  /* 用边框区分当前表面。 */
+  color: #18181b;  /* 设置当前区块的前景文字色。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body ul,
-.markdown-body ol {
-  margin: 0.6rem 0;
-  padding-left: 1.4rem;
-}
+.markdown-body ul,  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+.markdown-body ol {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin: 0.6rem 0;  /* 设置元素外侧留白。 */
+  padding-left: 1.4rem;  /* 给项目标记和缩进留出位置。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body li {
-  margin: 0.25rem 0;
-}
+.markdown-body li {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin: 0.25rem 0;  /* 设置元素外侧留白。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body ul {
-  list-style-type: disc;
-}
+.markdown-body ul {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  list-style-type: disc;  /* 指定项目符号或数字序号的外观。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body ol {
-  list-style-type: decimal;
-}
+.markdown-body ol {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  list-style-type: decimal;  /* 指定项目符号或数字序号的外观。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body hr {
-  margin: 1rem 0;
-  border-color: #e4e4e7;
-}
+.markdown-body hr {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  margin: 1rem 0;  /* 设置元素外侧留白。 */
+  border-color: #e4e4e7;  /* 设置分隔线颜色。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0.85rem 0;
-  font-size: 0.875rem;
-  border-radius: 0.5rem;
-  overflow: hidden;
-  border: 1px solid #e4e4e7;
-}
+.markdown-body table {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  width: 100%;  /* 控制容器或滚动条宽度。 */
+  border-collapse: collapse;  /* 合并相邻表格单元格的边框。 */
+  margin: 0.85rem 0;  /* 设置元素外侧留白。 */
+  font-size: 0.875rem;  /* 设置当前层级使用的字号。 */
+  border-radius: 0.5rem;  /* 圆化表面、轨道或滑块的边缘。 */
+  overflow: hidden;  /* 控制越出边界的内容是否可见。 */
+  border: 1px solid #e4e4e7;  /* 用边框区分当前表面。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body th,
-.markdown-body td {
-  border-bottom: 1px solid #e4e4e7;
-  padding: 0.55rem 0.75rem;
-  text-align: left;
-}
+.markdown-body th,  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+.markdown-body td {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  border-bottom: 1px solid #e4e4e7;  /* 为每行表格数据添加轻细分隔线。 */
+  padding: 0.55rem 0.75rem;  /* 设置边界以内的阅读留白。 */
+  text-align: left;  /* 让表格文本沿同一侧对齐。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body th {
-  background-color: #f4f4f5;
-  font-weight: 600;
-  color: #27272a;
-}
+.markdown-body th {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  background-color: #f4f4f5;  /* 设置背景表面颜色。 */
+  font-weight: 600;  /* 设置当前层级的字重。 */
+  color: #27272a;  /* 设置当前区块的前景文字色。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-body a {
-  color: #4f46e5;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
+.markdown-body a {  /* 为对话正文中匹配的 Markdown 元素指定排版。 */
+  color: #4f46e5;  /* 设置当前区块的前景文字色。 */
+  text-decoration: underline;  /* 用下划线标识可点击链接。 */
+  text-underline-offset: 2px;  /* 将链接下划线向下移开少许，便于阅读。 */
+}  /* 结束当前样式规则或层。 */
 
 /* 引用溯源弹窗与阅读器的紧凑 Markdown 排版 */
-.markdown-citation {
-  color: #27272a;
-  font-size: 0.8125rem;
-  line-height: 1.68;
-}
+.markdown-citation {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  color: #27272a;  /* 设置当前区块的前景文字色。 */
+  font-size: 0.8125rem;  /* 设置当前层级使用的字号。 */
+  line-height: 1.68;  /* 安排文本行的垂直间距。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation h1,
-.markdown-citation h2,
-.markdown-citation h3,
-.markdown-citation h4 {
-  color: #09090b;
-  font-weight: 600;
-  margin-top: 0.75rem;
-  margin-bottom: 0.35rem;
-  line-height: 1.35;
-}
+.markdown-citation h1,  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+.markdown-citation h2,  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+.markdown-citation h3,  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+.markdown-citation h4 {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  color: #09090b;  /* 设置当前区块的前景文字色。 */
+  font-weight: 600;  /* 设置当前层级的字重。 */
+  margin-top: 0.75rem;  /* 设置与前一块内容的垂直间隔。 */
+  margin-bottom: 0.35rem;  /* 设置与后一块内容的垂直间隔。 */
+  line-height: 1.35;  /* 安排文本行的垂直间距。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation h1 {
-  font-size: 0.9375rem;
-}
+.markdown-citation h1 {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  font-size: 0.9375rem;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation h2 {
-  font-size: 0.875rem;
-}
+.markdown-citation h2 {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  font-size: 0.875rem;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation h3,
-.markdown-citation h4 {
-  font-size: 0.8125rem;
-}
+.markdown-citation h3,  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+.markdown-citation h4 {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  font-size: 0.8125rem;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation > :first-child {
-  margin-top: 0;
-}
+.markdown-citation > :first-child {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  margin-top: 0;  /* 设置与前一块内容的垂直间隔。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation > :last-child {
-  margin-bottom: 0;
-}
+.markdown-citation > :last-child {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  margin-bottom: 0;  /* 设置与后一块内容的垂直间隔。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation p {
-  margin: 0.45rem 0;
-}
+.markdown-citation p {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  margin: 0.45rem 0;  /* 设置元素外侧留白。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation ul,
-.markdown-citation ol {
-  margin: 0.4rem 0;
-  padding-left: 1.25rem;
-}
+.markdown-citation ul,  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+.markdown-citation ol {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  margin: 0.4rem 0;  /* 设置元素外侧留白。 */
+  padding-left: 1.25rem;  /* 给项目标记和缩进留出位置。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation ul {
-  list-style-type: disc;
-}
+.markdown-citation ul {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  list-style-type: disc;  /* 指定项目符号或数字序号的外观。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation ol {
-  list-style-type: decimal;
-}
+.markdown-citation ol {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  list-style-type: decimal;  /* 指定项目符号或数字序号的外观。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation li {
-  margin: 0.15rem 0;
-}
+.markdown-citation li {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  margin: 0.15rem 0;  /* 设置元素外侧留白。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation blockquote {
-  margin: 0.5rem 0;
-  padding: 0.25rem 0 0.25rem 0.75rem;
-  border-left: 2px solid #d4d4d8;
-  color: #52525b;
-}
+.markdown-citation blockquote {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  margin: 0.5rem 0;  /* 设置元素外侧留白。 */
+  padding: 0.25rem 0 0.25rem 0.75rem;  /* 设置边界以内的阅读留白。 */
+  border-left: 2px solid #d4d4d8;  /* 给引用内容添加左侧识别标线。 */
+  color: #52525b;  /* 设置当前区块的前景文字色。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation code {
-  font-family:
-    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.85em;
-}
+.markdown-citation code {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  font-family:  /* 定义优先字体和系统回退序列。 */
+    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;  /* 补充此字体栈中的回退候选。 */
+  font-size: 0.85em;  /* 设置当前层级使用的字号。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation :not(pre) > code {
-  padding: 0.1rem 0.32rem;
-  border-radius: 0.3rem;
-  background-color: #f4f4f5;
-  border: 1px solid #e4e4e7;
-  color: #18181b;
-}
+.markdown-citation :not(pre) > code {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  padding: 0.1rem 0.32rem;  /* 设置边界以内的阅读留白。 */
+  border-radius: 0.3rem;  /* 圆化表面、轨道或滑块的边缘。 */
+  background-color: #f4f4f5;  /* 设置背景表面颜色。 */
+  border: 1px solid #e4e4e7;  /* 用边框区分当前表面。 */
+  color: #18181b;  /* 设置当前区块的前景文字色。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation pre {
-  margin: 0.6rem 0;
-  padding: 0.65rem 0.8rem;
-  border-radius: 0.55rem;
-  background-color: #18181b;
-  color: #f4f4f5;
-  overflow-x: auto;
-  font-size: 0.75rem;
-  line-height: 1.55;
-}
+.markdown-citation pre {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  margin: 0.6rem 0;  /* 设置元素外侧留白。 */
+  padding: 0.65rem 0.8rem;  /* 设置边界以内的阅读留白。 */
+  border-radius: 0.55rem;  /* 圆化表面、轨道或滑块的边缘。 */
+  background-color: #18181b;  /* 设置背景表面颜色。 */
+  color: #f4f4f5;  /* 设置当前区块的前景文字色。 */
+  overflow-x: auto;  /* 允许代码长行在块内横向滚动。 */
+  font-size: 0.75rem;  /* 设置当前层级使用的字号。 */
+  line-height: 1.55;  /* 安排文本行的垂直间距。 */
+}  /* 结束当前样式规则或层。 */
 
 /* 引用面板空间较窄，表格使用紧凑的排版与间距。 */
-.markdown-citation table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 0.6rem 0;
-  font-size: 0.75rem;
-  border: 1px solid #e4e4e7;
-}
+.markdown-citation table {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  width: 100%;  /* 控制容器或滚动条宽度。 */
+  border-collapse: collapse;  /* 合并相邻表格单元格的边框。 */
+  margin: 0.6rem 0;  /* 设置元素外侧留白。 */
+  font-size: 0.75rem;  /* 设置当前层级使用的字号。 */
+  border: 1px solid #e4e4e7;  /* 用边框区分当前表面。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation th,
-.markdown-citation td {
-  border-bottom: 1px solid #e4e4e7;
-  padding: 0.38rem 0.55rem;
-  text-align: left;
-}
+.markdown-citation th,  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+.markdown-citation td {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  border-bottom: 1px solid #e4e4e7;  /* 为每行表格数据添加轻细分隔线。 */
+  padding: 0.38rem 0.55rem;  /* 设置边界以内的阅读留白。 */
+  text-align: left;  /* 让表格文本沿同一侧对齐。 */
+}  /* 结束当前样式规则或层。 */
 
-.markdown-citation th {
-  background-color: #f4f4f5;
-  font-weight: 600;
-  color: #27272a;
-}
+.markdown-citation th {  /* 为引用预览中匹配的 Markdown 元素提供紧凑排版。 */
+  background-color: #f4f4f5;  /* 设置背景表面颜色。 */
+  font-weight: 600;  /* 设置当前层级的字重。 */
+  color: #27272a;  /* 设置当前区块的前景文字色。 */
+}  /* 结束当前样式规则或层。 */

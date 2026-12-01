@@ -1,80 +1,78 @@
-# 将发送或恢复命令转换为 LangGraph 输入。保留会话 ID 作为检查点键，使已挂起的任务继续兼容。
+# 将发送或恢复命令转换为 LangGraph 输入。会话 ID 同时用作历史查询与恢复的检查点键。
 
-from collections.abc import AsyncGenerator
-from dataclasses import dataclass
-import time
-from uuid import UUID
+from collections.abc import AsyncGenerator  # 引入 AsyncGenerator，供下文使用。
+from dataclasses import dataclass  # 引入 dataclass，供下文使用。
+import time  # 读取计时器或系统时钟。
+from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
-from langchain_core.messages import HumanMessage
-from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import Command
+from langchain_core.messages import HumanMessage  # 识别或构造用户消息。
+from langgraph.graph.state import CompiledStateGraph  # 引入 CompiledStateGraph，供下文使用。
+from langgraph.types import Command  # 返回状态更新、图跳转或恢复指令。
 
-from ..events import RunEvent
-from ..exceptions import AgentNotFoundError
-from .registry import GRAPH_VERSION, AgentRegistry
-from .schemas import InterruptPayload, ResumeDecision
-from .serialization import extract_pending_interrupt
-from .state import AgentRuntimeContext, RunContextSnapshot
-from .stream import GraphStreamTranslator
+from ..events import RunEvent  # 引入 RunEvent，供下文使用。
+from .schemas import InterruptPayload, ResumeDecision  # 引入供本文件共用的 InterruptPayload、ResumeDecision。
+from .serialization import extract_pending_interrupt  # 从持久状态中提取未决的人机交互。
+from .state import AgentRuntimeContext, RunContextSnapshot  # 引入供本文件共用的 AgentRuntimeContext、RunContextSnapshot。
+from .stream import GraphStreamTranslator  # 引入 GraphStreamTranslator，供下文使用。
+
+# 版本标注统一主图的实现，执行尝试用它区分不同部署版本。
+GRAPH_VERSION = "orchestrator-2"  # 设置GRAPH_VERSION。
 
 
 # 向应用服务提供判断是否可发送或恢复所需的最小快照。
-@dataclass(frozen=True, slots=True)
-class RunCheckpoint:
-    pending_interrupt: InterruptPayload | None
-    original_context: RunContextSnapshot | None
+@dataclass(frozen=True, slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
+class RunCheckpoint:  # 定义 RunCheckpoint 的数据结构与行为。
+    pending_interrupt: InterruptPayload | None  # 声明pending_interrupt的类型约束。
+    original_context: RunContextSnapshot | None  # 声明原轮次的配置快照的类型约束。
 
 
 # 统一生成已有检查点键，避免历史查询和继续执行使用不同的命名规则。
-def checkpoint_config(thread_id: UUID) -> dict:
-    return {"configurable": {"thread_id": str(thread_id)}}
+def checkpoint_config(thread_id: UUID) -> dict:  # 统一生成已有检查点键，避免历史查询和继续执行使用不同的命名规则。
+    # 数据库 UUID 统一转成带连字符的字符串，历史和恢复复用同一个检查点键。
+    return {"configurable": {"thread_id": str(thread_id)}}  # 返回键值映射。
 
 
-@dataclass(frozen=True, slots=True)
-class RunExecution:
-    graph: CompiledStateGraph
-    agent_id: str
-    graph_version: str = GRAPH_VERSION
-
-    # 客户端入口 ID 在注册表解析。图和版本绑定在一起，供本次执行选择实现及记录日志。
-    @classmethod
-    def select(cls, registry: AgentRegistry, agent_id: str) -> "RunExecution":
-        spec = registry.get(agent_id)
-        if spec is None:
-            raise AgentNotFoundError()
-        return cls(spec.graph, agent_id, spec.graph_version)
+@dataclass(frozen=True, slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
+class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点读取。
+    graph: CompiledStateGraph  # 声明已编译主图的类型约束。
+    graph_version: str = GRAPH_VERSION  # 设置执行图版本并声明其类型。
 
     # 只提取未决中断与原始配置，业务层无需读取 LangGraph 内部状态对象。
-    async def checkpoint(self, thread_id: UUID) -> RunCheckpoint:
-        snapshot = await self.graph.aget_state(checkpoint_config(thread_id))
-        values = (snapshot.values or {}) if snapshot else {}
-        return RunCheckpoint(extract_pending_interrupt(snapshot), values.get("run_context"))
+    async def checkpoint(self, thread_id: UUID) -> RunCheckpoint:  # 只提取未决中断与原始配置，业务层无需读取 LangGraph 内部状态对象。
+        # 恢复前查询持久化图状态。未决中断不能通过上一次 SSE 是否断开来推断。
+        snapshot = await self.graph.aget_state(checkpoint_config(thread_id))  # 等待aget_state 的结果，结果存入snapshot。
+        values = (snapshot.values or {}) if snapshot else {}  # 按当前条件为values选择对应值。
+        return RunCheckpoint(extract_pending_interrupt(snapshot), values.get("run_context"))  # 返回创建 RunCheckpoint 实例。
 
     # 新轮次记录用户消息和配置，恢复时按中断 ID 构造 Command。两条路径共用同一个翻译器。
-    def events(
-        self,
-        *,
-        run_id: str,
-        thread_id: UUID,
-        context: AgentRuntimeContext,
-        message: str | None = None,
-        resume: tuple[str, ResumeDecision] | None = None,
-    ) -> AsyncGenerator[RunEvent, None]:
-        if resume is not None:
-            interrupt_id, decision = resume
-            graph_input = Command(resume={interrupt_id: decision.model_dump()})
-        else:
-            if message is None:
-                raise ValueError("新对话需要用户消息")
-            graph_input = {
-                "messages": [HumanMessage(content=message, additional_kwargs={"turn_started_at": time.time()})],
-                "run_context": {
-                    "agent_id": context.agent_id,
-                    "kb_ids": list(context.kb_ids),
-                    "models": context.models,
-                },
-            }
-        translator = GraphStreamTranslator(run_id=run_id, thread_id=thread_id, agent_id=self.agent_id)
-        return translator.stream(
-            graph=self.graph, graph_input=graph_input, config=checkpoint_config(thread_id), context=context,
-        )
+    def events(  # 新轮次记录用户消息和配置，恢复时按中断 ID 构造 Command。两条路径共用同一个翻译器。
+        self,  # 由 Python 传入当前实例。
+        *,  # 后续参数只能按名称传入。
+        run_id: str,  # 传入执行尝试 ID。
+        thread_id: UUID,  # 传入会话 ID。
+        context: AgentRuntimeContext,  # 传入运行上下文。
+        message: str | None = None,  # 传入消息正文。
+        resume: tuple[str, ResumeDecision] | None = None,  # 传入用于继续执行的人工决定。
+    ) -> AsyncGenerator[RunEvent, None]:  # 使用固定值明确本项参数。
+        if resume is not None:  # 仅当条件成立时执行：用于继续执行的人工决定不指向空值。
+            # 每张 HITL 卡片带精确的中断 ID，归约器可以在同轮中恢复其中一个任务。
+            interrupt_id, decision = resume  # 设置(interrupt_id, decision)。
+            # 用 ID 到决策的映射构造恢复命令，LangGraph 负责把它派发给等待的任务。
+            graph_input = Command(resume={interrupt_id: decision.model_dump()})  # 创建 Command 实例，结果存入graph_input。
+        else:  # 处理前述条件未命中的分支。
+            if message is None:  # 仅当条件成立时执行：消息正文指向空值。
+                raise ValueError("新对话需要用户消息")  # 抛出创建 ValueError 实例，交由上层处理。
+            graph_input = {  # 设置graph_input。
+                "messages": [HumanMessage(content=message, additional_kwargs={"turn_started_at": time.time()})],  # 提供正文内容。
+                "run_context": {  # 将run_context加入当前映射。
+                    # 把挂载范围转为可序列化列表。刷新后仍可沿用这一轮的库选择。
+                    "kb_ids": list(context.kb_ids),  # 将知识库 ID 列表加入当前映射。
+                    # 保存本轮的模型覆盖字典，后续页面设置不会改写这个快照。
+                    "models": context.models,  # 将models加入当前映射。
+                },  # 结束当前键值映射。
+            }  # 结束当前键值映射。
+        # 每次发送或恢复建立自己的事件翻译器和去重状态。
+        translator = GraphStreamTranslator(run_id=run_id, thread_id=thread_id)  # 创建 GraphStreamTranslator 实例，结果存入translator。
+        return translator.stream(  # 返回stream 的结果。
+            graph=self.graph, graph_input=graph_input, config=checkpoint_config(thread_id), context=context,  # 提供运行上下文。
+        )  # 结束 translator.stream 的参数列表。

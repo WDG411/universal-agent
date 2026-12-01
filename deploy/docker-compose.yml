@@ -1,143 +1,142 @@
 # 本地应用依赖栈。前端和 API 由宿主机单独运行，容器提供业务数据库、图检查点和向量索引所需服务。
 
-services:
-  # 业务数据和 LangGraph 检查点使用同一个 PostgreSQL 实例，业务与图状态分别保存在 biz 和 agent Schema。
-  postgres:
-    image: postgres:16
-    container_name: learn-agent-postgres
-    environment:
+services:  # 声明应用依赖的服务进程。
+  # PostgreSQL 镜像首次初始化数据卷时执行 deploy/postgres/init 中的建表脚本。
+  postgres:  # 业务数据和图检查点共用的 PostgreSQL 进程。
+    image: postgres:16  # 锁定容器运行使用的镜像标签。
+    container_name: learn-agent-postgres  # 维持本机排查时可识别的容器名。
+    environment:  # 将下面的环境参数传给容器进程。
       # 默认值应与后端环境模板对应。其余环境变量用于新数据库初始化。
-      POSTGRES_DB: ${DB_NAME:-learn_agent}
-      POSTGRES_USER: ${DB_USER:-learn_agent}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-learn_agent_123}
-    ports:
+      POSTGRES_DB: ${DB_NAME:-learn_agent}  # 首次初始化时创建的数据库名。
+      POSTGRES_USER: ${DB_USER:-learn_agent}  # 初始化时创建的登录角色。
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-learn_agent_123}  # 初始化数据库角色的密码。
+    ports:  # 配置从宿主机到容器的端口映射。
       # 仅在宿主本机发布数据库端口，供本地 API 和测试访问。
-      - "127.0.0.1:${DB_PORT:-5432}:5432"
-    volumes:
-      - learn_agent_pg_data:/var/lib/postgresql/data
-      # PostgreSQL 镜像只在数据目录首次初始化时执行这些只读脚本。旧卷升级由后端兼容迁移处理。
-      - ./postgres/init:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      # 健康检查验证数据库接受连接，不代表应用的全部 Schema 已准备好。
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-learn_agent} -d ${DB_NAME:-learn_agent}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-    networks:
-      - learn-agent-net
+      - "127.0.0.1:${DB_PORT:-5432}:5432"  # 仅通过本机回环地址对宿主机提供此端口。
+    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
+      - learn_agent_pg_data:/var/lib/postgresql/data  # 将容器内该数据目录存入可跨容器重建的命名卷。
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro  # 在新 PostgreSQL 数据卷初始化期间只读挂载项目 SQL。
+    healthcheck:  # 定期探测容器是否可接受请求。
+      # 使用 TCP 避开 Docker 初始化时仅监听 Unix socket 的临时服务。
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]  # 执行容器健康检查的命令。
+      interval: 5s  # 两次健康探测之间的间隔。
+      timeout: 5s  # 单次健康检查允许的最长时间。
+      retries: 10  # 容器标记为不健康前允许的连续失败次数。
+    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
+    networks:  # 指定各服务所在的 Compose 网络。
+      - learn-agent-net  # 所有服务共用的内部网络。
 
-  etcd:
+  etcd:  # 保存 Milvus 的集合等元数据。
     # Milvus 用 etcd 维护元数据。服务通过 Compose 内部 DNS 地址访问，宿主机无须暴露该端口。
-    image: quay.io/coreos/etcd:v3.5.13
-    container_name: learn-agent-etcd
-    environment:
+    image: quay.io/coreos/etcd:v3.5.13  # 锁定容器运行使用的镜像标签。
+    container_name: learn-agent-etcd  # 维持本机排查时可识别的容器名。
+    environment:  # 将下面的环境参数传给容器进程。
       # 按 revision 压缩旧历史，保留有限窗口以控制元数据存储开销。
-      - ETCD_AUTO_COMPACTION_MODE=revision
-      - ETCD_AUTO_COMPACTION_RETENTION=1000
-      - ETCD_QUOTA_BACKEND_BYTES=4294967296
-      - ETCD_SNAPSHOT_COUNT=50000
+      - ETCD_AUTO_COMPACTION_MODE=revision  # 以 revision 为单位清理历史修订。
+      - ETCD_AUTO_COMPACTION_RETENTION=1000  # 保留的最近修订窗口。
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296  # 给 etcd 存储后端设置配额上限。
+      - ETCD_SNAPSHOT_COUNT=50000  # 控制 etcd 日志和快照触发间隔。
     # 服务在容器内监听客户端请求，对同网络容器宣告 etcd 域名。
-    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
-    volumes:
-      - learn_agent_etcd_data:/etcd
-    healthcheck:
-      test: ["CMD", "etcdctl", "endpoint", "health"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-    restart: unless-stopped
-    networks:
-      - learn-agent-net
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd  # 指定镜像内服务进程的实际启动命令。
+    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
+      - learn_agent_etcd_data:/etcd  # 将容器内该数据目录存入可跨容器重建的命名卷。
+    healthcheck:  # 定期探测容器是否可接受请求。
+      test: ["CMD", "etcdctl", "endpoint", "health"]  # 执行容器健康检查的命令。
+      interval: 30s  # 两次健康探测之间的间隔。
+      timeout: 10s  # 单次健康检查允许的最长时间。
+      retries: 5  # 容器标记为不健康前允许的连续失败次数。
+    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
+    networks:  # 指定各服务所在的 Compose 网络。
+      - learn-agent-net  # 所有服务共用的内部网络。
 
-  minio:
+  minio:  # 保存 Milvus 产生的向量对象文件。
     # Milvus 用 MinIO 保存向量系统的对象数据。本地上传的原文件目录由 Python 应用另行配置。
-    image: minio/minio:RELEASE.2022-10-24T18-35-07Z
-    container_name: learn-agent-minio
-    environment:
+    image: minio/minio:RELEASE.2022-10-24T18-35-07Z  # 锁定容器运行使用的镜像标签。
+    container_name: learn-agent-minio  # 维持本机排查时可识别的容器名。
+    environment:  # 将下面的环境参数传给容器进程。
       # Milvus 使用相同的 Compose 环境变量获取对象存储凭证。
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}  # 对象存储管理账户，须与 Milvus 的访问凭证一致。
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin2026}  # 对象存储管理密钥，须与 Milvus 的访问凭证一致。
     # 对象数据写入挂载目录，管理控制台使用独立于对象 API 的端口。
-    command: minio server /minio_data --console-address ":9001"
-    ports:
+    command: minio server /minio_data --console-address ":9001"  # 指定镜像内服务进程的实际启动命令。
+    ports:  # 配置从宿主机到容器的端口映射。
       # 本地 API 与控制台只绑回环地址，供调试环境使用。
-      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
-      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
-    volumes:
-      - learn_agent_minio_data:/minio_data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-    restart: unless-stopped
-    networks:
-      - learn-agent-net
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"  # 仅通过本机回环地址对宿主机提供此端口。
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"  # 仅通过本机回环地址对宿主机提供此端口。
+    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
+      - learn_agent_minio_data:/minio_data  # 将容器内该数据目录存入可跨容器重建的命名卷。
+    healthcheck:  # 定期探测容器是否可接受请求。
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]  # 执行容器健康检查的命令。
+      interval: 30s  # 两次健康探测之间的间隔。
+      timeout: 10s  # 单次健康检查允许的最长时间。
+      retries: 5  # 容器标记为不健康前允许的连续失败次数。
+    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
+    networks:  # 指定各服务所在的 Compose 网络。
+      - learn-agent-net  # 所有服务共用的内部网络。
 
-  milvus:
+  milvus:  # 建立索引并处理向量召回的数据服务。
     # 单机 Milvus 承担稠密向量与 BM25 混合召回。元数据依赖 etcd，对象存储依赖 MinIO。
-    image: milvusdb/milvus:v3.0.0
-    container_name: learn-agent-milvus
-    depends_on:
-      etcd:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
-    environment:
+    image: milvusdb/milvus:v3.0.0  # 锁定容器运行使用的镜像标签。
+    container_name: learn-agent-milvus  # 维持本机排查时可识别的容器名。
+    depends_on:  # 等待列出的依赖服务达到指定状态。
+      etcd:  # 保存 Milvus 的集合等元数据。
+        condition: service_healthy  # 依赖健康后再启动当前服务。
+      minio:  # 保存 Milvus 产生的向量对象文件。
+        condition: service_healthy  # 依赖健康后再启动当前服务。
+    environment:  # 将下面的环境参数传给容器进程。
       # 依赖地址采用内部服务名，端口改映射只影响宿主机访问。
-      ETCD_ENDPOINTS: etcd:2379
-      MINIO_ADDRESS: minio:9000
-      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
+      ETCD_ENDPOINTS: etcd:2379  # 从容器网络连接 etcd 的地址。
+      MINIO_ADDRESS: minio:9000  # 从容器网络连接对象存储的地址。
+      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}  # 向 MinIO 认证使用的访问账户。
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin2026}  # 向 MinIO 认证使用的密钥。
     # 在单实例中启用 standalone 部署模式。
-    command: milvus run standalone
-    ports:
+    command: milvus run standalone  # 指定镜像内服务进程的实际启动命令。
+    ports:  # 配置从宿主机到容器的端口映射。
       # 向量客户端连接 19530，9091 用于健康与诊断接口。
-      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
-      - "127.0.0.1:9091:9091"
-    volumes:
-      - learn_agent_milvus_data:/var/lib/milvus
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
-      interval: 15s
-      timeout: 10s
-      retries: 15
-    restart: unless-stopped
-    networks:
-      - learn-agent-net
+      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"  # 仅通过本机回环地址对宿主机提供此端口。
+      - "127.0.0.1:9091:9091"  # 仅通过本机回环地址对宿主机提供此端口。
+    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
+      - learn_agent_milvus_data:/var/lib/milvus  # 将容器内该数据目录存入可跨容器重建的命名卷。
+    healthcheck:  # 定期探测容器是否可接受请求。
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]  # 执行容器健康检查的命令。
+      interval: 15s  # 两次健康探测之间的间隔。
+      timeout: 10s  # 单次健康检查允许的最长时间。
+      retries: 15  # 容器标记为不健康前允许的连续失败次数。
+    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
+    networks:  # 指定各服务所在的 Compose 网络。
+      - learn-agent-net  # 所有服务共用的内部网络。
 
   # 用于浏览向量库的管理界面。启动时等待 Milvus 健康，并通过内部网络连接。
-  attu:
-    image: zilliz/attu:v3.0.0-beta.6
-    container_name: learn-agent-attu
-    ports:
-      - "127.0.0.1:3000:3000"
-    environment:
+  attu:  # 通过浏览器查看 Milvus 索引。
+    image: zilliz/attu:v3.0.0-beta.6  # 锁定容器运行使用的镜像标签。
+    container_name: learn-agent-attu  # 维持本机排查时可识别的容器名。
+    ports:  # 配置从宿主机到容器的端口映射。
+      - "127.0.0.1:3000:3000"  # 仅通过本机回环地址对宿主机提供此端口。
+    environment:  # 将下面的环境参数传给容器进程。
       # 管理界面访问的是容器网络地址，而非宿主机公开端口。
-      - MILVUS_ADDRESS=milvus:19530
-    volumes:
-      - learn_agent_attu_data:/data
-    depends_on:
-      milvus:
-        condition: service_healthy
-    restart: unless-stopped
-    networks:
-      - learn-agent-net
+      - MILVUS_ADDRESS=milvus:19530  # Attu 在容器网络内访问向量服务的地址。
+    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
+      - learn_agent_attu_data:/data  # 将容器内该数据目录存入可跨容器重建的命名卷。
+    depends_on:  # 等待列出的依赖服务达到指定状态。
+      milvus:  # 建立索引并处理向量召回的数据服务。
+        condition: service_healthy  # 依赖健康后再启动当前服务。
+    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
+    networks:  # 指定各服务所在的 Compose 网络。
+      - learn-agent-net  # 所有服务共用的内部网络。
 
-volumes:
+volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
   # 保留已有命名卷，重建容器可继续使用原业务与检查点数据。
-  learn_agent_pg_data:
+  learn_agent_pg_data:  # 声明由 Docker 管理的持久化命名卷。
   # 保存 Milvus 元数据。备份时与对象存储保持一致。
-  learn_agent_etcd_data:
+  learn_agent_etcd_data:  # 声明由 Docker 管理的持久化命名卷。
   # 保存由 Milvus 管理的对象数据。
-  learn_agent_minio_data:
+  learn_agent_minio_data:  # 声明由 Docker 管理的持久化命名卷。
   # 保存 Milvus 实例本地数据。
-  learn_agent_milvus_data:
+  learn_agent_milvus_data:  # 声明由 Docker 管理的持久化命名卷。
   # 保存管理工具的本地配置。
-  learn_agent_attu_data:
+  learn_agent_attu_data:  # 声明由 Docker 管理的持久化命名卷。
 
-networks:
-  learn-agent-net:
+networks:  # 指定各服务所在的 Compose 网络。
+  learn-agent-net:  # 所有服务共用的内部网络。
     # 为同一 Compose 项目提供容器间网络和内部 DNS。
-    driver: bridge
+    driver: bridge  # 使用单机 Docker bridge 提供内部地址解析及连通。

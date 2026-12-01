@@ -1,349 +1,349 @@
 # 将 LangGraph 的任务、增量消息和状态更新映射为公开事件。每次 SSE 执行独立去重，保留 tool_call、progress 和 answer 的分工。
 
-from __future__ import annotations
+from __future__ import annotations  # 引入 annotations，供下文使用。
 
-from collections.abc import AsyncGenerator, Iterator
-from dataclasses import dataclass, field
-from functools import singledispatchmethod
-import time
-from typing import Any
-from uuid import UUID
+from collections.abc import AsyncGenerator, Iterator  # 引入供本文件共用的 AsyncGenerator、Iterator。
+from dataclasses import dataclass, field  # 引入供本文件共用的 dataclass、field。
+from functools import singledispatchmethod  # 引入 singledispatchmethod，供下文使用。
+import time  # 读取计时器或系统时钟。
+from typing import Any  # 引入 Any，供下文使用。
+from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
-from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
-from langgraph.graph.state import CompiledStateGraph
+from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage  # 识别或构造模型消息，并识别或构造工具执行结果。
+from langgraph.graph.state import CompiledStateGraph  # 引入 CompiledStateGraph，供下文使用。
 
-from .serialization import (
-    extract_message_reasoning,
-    extract_message_text,
-    extract_pending_interrupt,
-    extract_progress_text,
-    is_internal_message,
-    knowledge_sources,
-    serialize_state_values,
-)
-from .turn_timing import latest_user_message, turn_duration_ms
-from app.core.logging import get_logger
+from .serialization import (  # 从 .serialization 引入下面这组依赖。
+    extract_message_reasoning,  # 补全当前多行表达式的组成项。
+    extract_message_text,  # 补全当前多行表达式的组成项。
+    extract_pending_interrupt,  # 补全当前多行表达式的组成项。
+    extract_progress_text,  # 补全当前多行表达式的组成项。
+    is_internal_message,  # 补全当前多行表达式的组成项。
+    knowledge_sources,  # 补全当前多行表达式的组成项。
+    serialize_state_values,  # 补全当前多行表达式的组成项。
+)  # 结束本组导入项。
+from .turn_timing import latest_user_message, turn_duration_ms  # 提取最后一条真实用户消息。
+from app.core.logging import get_logger  # 获取结构化日志器。
 
-from ..events import RunEvent, RunEventName
+from ..events import RunEvent, RunEventName  # 引入供本文件共用的 RunEvent、RunEventName。
 
-logger = get_logger(__name__)
-_INTERNAL_MODEL_NODES = {"route_node", "review_node"}
-
-
-def _subgraph_root(namespace: tuple[Any, ...]) -> str | None:
-    """提取子图顶层节点名（例如 ('task_agent:3a8d...',) -> 'task_agent'）"""
-    if not namespace:
-        return None
-    return str(namespace[0]).split(":", 1)[0]
+logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
+_INTERNAL_MODEL_NODES = {"route_node", "review_node"}  # 设置_INTERNAL_MODEL_NODES。
 
 
-def _format_node_label(namespace: tuple[Any, ...], node_name: str | None) -> str | None:
-    """将子图命名空间与叶子节点拼为可读阶段名（如 task_agent.model / route_node）"""
-    if not node_name:
-        return None
-    parent = _subgraph_root(namespace)
-    if parent and node_name != parent:
-        return f"{parent}.{node_name}"
-    return str(node_name)
+def _subgraph_root(namespace: tuple[Any, ...]) -> str | None:  # 声明 _subgraph_root 入口，具体输入和返回值由签名约束。
+    """提取子图顶层节点名（例如 ('normal:3a8d...',) -> 'normal'）"""
+    if not namespace:  # 仅当条件成立时执行：未满足namespace。
+        return None  # 返回空值。
+    return str(namespace[0]).split(":", 1)[0]  # 返回split 的结果中指定的项。
 
 
-def _has_nostream_tag(metadata: Any) -> bool:
+def _format_node_label(namespace: tuple[Any, ...], node_name: str | None) -> str | None:  # 声明 _format_node_label 入口，具体输入和返回值由签名约束。
+    """将子图命名空间与叶子节点拼为可读阶段名（如 normal.model / route_node）"""
+    if not node_name:  # 仅当条件成立时执行：未满足node_name。
+        return None  # 返回空值。
+    parent = _subgraph_root(namespace)  # _subgraph_root 的结果，结果存入parent。
+    if parent and node_name != parent:  # 仅当条件成立时执行：parent且node_name不同于parent。
+        return f"{parent}.{node_name}"  # 返回带运行值的文本。
+    return str(node_name)  # 返回转换为字符串。
+
+
+def _has_nostream_tag(metadata: Any) -> bool:  # 声明 _has_nostream_tag 入口，具体输入和返回值由签名约束。
     """判断当前模型分片是否携带内部静默标签 nostream"""
-    if not isinstance(metadata, dict):
-        return False
-    tags = metadata.get("tags")
-    return isinstance(tags, (list, tuple, set)) and "nostream" in tags
+    if not isinstance(metadata, dict):  # 仅当条件成立时执行：未满足isinstance 的结果。
+        return False  # 返回假。
+    tags = metadata.get("tags")  # 查找指定键并允许按默认值处理缺失，结果存入tags。
+    return isinstance(tags, (list, tuple, set)) and "nostream" in tags  # 返回isinstance 的结果且「nostream」属于tags。
 
 
-@dataclass(slots=True)
-class GraphStreamTranslator:
+@dataclass(slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
+class GraphStreamTranslator:  # 把 LangGraph 原始输出投影成稳定的浏览器 SSE 协议。
     """有状态流式事件适配器（Adapter + Single-Dispatch）：
 
     负责将单轮 LangGraph 多模式子图流（tasks、messages、updates）翻译为前端协议约定的公开事件序列。
     每个方法遵循单一职责与卫语句原则，消除多层嵌套与散落状态。
     """
 
-    run_id: str
-    thread_id: UUID
-    agent_id: str
-    _started_at: float = field(default_factory=time.perf_counter, init=False)
-    _interrupted: bool = field(default=False, init=False)
-    _seen_tool_calls: set[str] = field(default_factory=set, init=False)
-    _seen_tool_results: set[str] = field(default_factory=set, init=False)
-    _seen_subgraphs: set[str] = field(default_factory=set, init=False)
-    _published_answers: set[str] = field(default_factory=set, init=False)
+    run_id: str  # 声明执行尝试 ID的类型约束。
+    thread_id: UUID  # 声明会话 ID的类型约束。
+    _started_at: float = field(default_factory=time.perf_counter, init=False)  # 为_started_at调用 field 处理当前值。
+    _interrupted: bool = field(default=False, init=False)  # 为_interrupted调用 field 处理当前值。
+    _seen_tool_calls: set[str] = field(default_factory=set, init=False)  # 为_seen_tool_calls调用 field 处理当前值。
+    _seen_tool_results: set[str] = field(default_factory=set, init=False)  # 为_seen_tool_results调用 field 处理当前值。
+    _seen_subgraphs: set[str] = field(default_factory=set, init=False)  # 为_seen_subgraphs调用 field 处理当前值。
+    _published_answers: set[str] = field(default_factory=set, init=False)  # 为_published_answers调用 field 处理当前值。
 
-    def _event(self, event: RunEventName, **fields: Any) -> RunEvent:
+    def _event(self, event: RunEventName, **fields: Any) -> RunEvent:  # 声明 _event 入口，具体输入和返回值由签名约束。
         """为公开事件附加执行标识"""
-        return RunEvent(event, {"run_id": self.run_id, **fields})
+        return RunEvent(event, {"run_id": self.run_id, **fields})  # 返回创建 RunEvent 实例。
 
-    def _elapsed_ms(self) -> float:
-        return round((time.perf_counter() - self._started_at) * 1000, 1)
+    def _elapsed_ms(self) -> float:  # 声明 _elapsed_ms 入口，具体输入和返回值由签名约束。
+        return round((time.perf_counter() - self._started_at) * 1000, 1)  # 返回round 的结果。
 
-    def _on_task(self, namespace: tuple[Any, ...], chunk: dict[str, Any]) -> Iterator[RunEvent]:
+    def _on_task(self, namespace: tuple[Any, ...], chunk: dict[str, Any]) -> Iterator[RunEvent]:  # 声明 _on_task 入口，具体输入和返回值由签名约束。
         """只发布节点名与任务 ID，避免透传 LangGraph 的内部输入和结果。"""
-        name = chunk.get("name")
-        task_id = chunk.get("id")
-        if not name or not task_id or str(name).startswith("__"):
-            return
-        node = _format_node_label(namespace, name)
-        event = "node_end" if "result" in chunk else "node_start"
-        yield self._event(event, node=node, task_id=str(task_id))
+        name = chunk.get("name")  # 查找指定键并允许按默认值处理缺失，结果存入name。
+        task_id = chunk.get("id")  # 查找指定键并允许按默认值处理缺失，结果存入图任务 ID。
+        if not name or not task_id or str(name).startswith("__"):  # 仅当条件成立时执行：未满足name或未满足图任务 ID或startswith 的结果。
+            return  # 提前退出本步骤并保留既有结果。
+        node = _format_node_label(namespace, name)  # _format_node_label 的结果，结果存入node。
+        event = "node_end" if "result" in chunk else "node_start"  # 按当前条件为event选择对应值。
+        yield self._event(event, node=node, task_id=str(task_id))  # 向上游逐条交付产生的数据或事件。
 
     # 根据 stream_mode 分派到对应适配逻辑。记录子图名称，用于过滤父图重复汇总。
-    def handle_chunk(
-        self,
-        namespace: tuple[Any, ...],
-        mode: str,
-        chunk: Any,
-    ) -> Iterator[RunEvent]:
+    def handle_chunk(  # 根据 stream_mode 分派到对应适配逻辑。记录子图名称，用于过滤父图重复汇总。
+        self,  # 由 Python 传入当前实例。
+        namespace: tuple[Any, ...],  # 接收参数 namespace，类型由签名约束。
+        mode: str,  # 接收参数 mode，类型由签名约束。
+        chunk: Any,  # 接收参数 chunk，类型由签名约束。
+    ) -> Iterator[RunEvent]:  # 使用Iterator作为当前表达式的输入。
         """按流模式路由单帧事件"""
-        subgraph_name = _subgraph_root(namespace)
-        if subgraph_name:
-            self._seen_subgraphs.add(subgraph_name)
+        subgraph_name = _subgraph_root(namespace)  # _subgraph_root 的结果，结果存入subgraph_name。
+        if subgraph_name:  # 仅当条件成立时执行：subgraph_name。
+            self._seen_subgraphs.add(subgraph_name)  # 把当前对象纳入会话或集合。
 
-        if mode == "tasks" and isinstance(chunk, dict):
-            yield from self._on_task(namespace, chunk)
-        elif mode == "messages":
-            yield from self._on_messages_chunk(namespace, chunk)
-        elif mode == "updates" and isinstance(chunk, dict):
-            yield from self._on_updates_chunk(namespace, chunk)
+        if mode == "tasks" and isinstance(chunk, dict):  # 仅当条件成立时执行：mode等于「tasks」且isinstance 的结果。
+            yield from self._on_task(namespace, chunk)  # 向上游逐条交付产生的数据或事件。
+        elif mode == "messages":  # 仅当条件成立时执行：mode等于「messages」。
+            yield from self._on_messages_chunk(namespace, chunk)  # 向上游逐条交付产生的数据或事件。
+        elif mode == "updates" and isinstance(chunk, dict):  # 仅当条件成立时执行：mode等于「updates」且isinstance 的结果。
+            yield from self._on_updates_chunk(namespace, chunk)  # 向上游逐条交付产生的数据或事件。
 
     # 仅把允许展示的增量发为 provisional token；路由和审核等内部模型输出在这里隔离。
-    def _on_messages_chunk(
-        self,
-        namespace: tuple[Any, ...],
-        chunk: tuple[Any, Any],
-    ) -> Iterator[RunEvent]:
+    def _on_messages_chunk(  # 仅把允许展示的增量发为 provisional token；路由和审核等内部模型输出在这里隔离。
+        self,  # 由 Python 传入当前实例。
+        namespace: tuple[Any, ...],  # 接收参数 namespace，类型由签名约束。
+        chunk: tuple[Any, Any],  # 接收参数 chunk，类型由签名约束。
+    ) -> Iterator[RunEvent]:  # 使用Iterator作为当前表达式的输入。
         """处理逐 Token 增量分片（messages 模式）"""
-        message_chunk, metadata = chunk
-        # 同时检查节点、子图、消息标记和流式标签，避免路由、审核或标题的内部输出进入可见流。
-        node = metadata.get("langgraph_node") if isinstance(metadata, dict) else None
-        if (
-            _has_nostream_tag(metadata)
-            or node in _INTERNAL_MODEL_NODES
-            or _subgraph_root(namespace) in _INTERNAL_MODEL_NODES
-            or is_internal_message(message_chunk)
-        ):
-            return
+        message_chunk, metadata = chunk  # 设置(message_chunk, metadata)。
+        # 同时检查节点、子图、消息标记和流式标签，避免意图和审核的结构化输出进入可见流。
+        node = metadata.get("langgraph_node") if isinstance(metadata, dict) else None  # 按当前条件为node选择对应值。
+        if (  # 仅当条件成立时执行：_has_nostream_tag 的结果或node属于_INTERNAL_MODEL_NODES或_subgraph_root 的结果属于_…。
+            _has_nostream_tag(metadata)  # 使用metadata作为当前表达式的输入。
+            or node in _INTERNAL_MODEL_NODES  # 以前述条件或该备选条件决定分支。
+            or _subgraph_root(namespace) in _INTERNAL_MODEL_NODES  # 以前述条件或该备选条件决定分支。
+            or is_internal_message(message_chunk)  # 以前述条件或该备选条件决定分支。
+        ):  # 结束参数声明，进入函数体。
+            return  # 提前退出本步骤并保留既有结果。
 
-        if not isinstance(message_chunk, AIMessageChunk):
-            return
+        if not isinstance(message_chunk, AIMessageChunk):  # 仅当条件成立时执行：未满足isinstance 的结果。
+            return  # 提前退出本步骤并保留既有结果。
 
-        text = extract_message_text(message_chunk.content)
-        reasoning = extract_message_reasoning(message_chunk)
-        if not text and not reasoning:
-            return
+        text = extract_message_text(message_chunk.content)  # 规范化消息的可见文本，结果存入text。
+        reasoning = extract_message_reasoning(message_chunk)  # extract_message_reasoning 的结果，结果存入reasoning。
+        if not text and not reasoning:  # 仅当条件成立时执行：未满足text且未满足reasoning。
+            return  # 提前退出本步骤并保留既有结果。
 
-        msg_id = str(message_chunk.id or f"msg_{self.run_id}")
+        msg_id = str(message_chunk.id or f"msg_{self.run_id}")  # 转换为字符串，结果存入msg_id。
         # 标为临时分片。前端依据后续 answer 或其它终态事件收束临时展示。
-        extra = {"reasoning": reasoning} if reasoning else {}
-        yield self._event("token", message_id=msg_id, content=text, provisional=True, **extra)
+        extra = {"reasoning": reasoning} if reasoning else {}  # 按当前条件为extra选择对应值。
+        yield self._event("token", message_id=msg_id, content=text, provisional=True, **extra)  # 向上游逐条交付产生的数据或事件。
 
     # 从节点完成的消息中提取正文、进度和工具事件，过滤控制消息及重复的子图汇总。
-    def _on_updates_chunk(
-        self,
-        namespace: tuple[Any, ...],
-        chunk: dict[str, Any],
-    ) -> Iterator[RunEvent]:
+    def _on_updates_chunk(  # 从节点完成的消息中提取正文、进度和工具事件，过滤控制消息及重复的子图汇总。
+        self,  # 由 Python 传入当前实例。
+        namespace: tuple[Any, ...],  # 接收参数 namespace，类型由签名约束。
+        chunk: dict[str, Any],  # 接收参数 chunk，类型由签名约束。
+    ) -> Iterator[RunEvent]:  # 使用Iterator作为当前表达式的输入。
         """处理节点完成增量与中断信号（updates 模式）"""
-        for node_name, update in chunk.items():
-            if node_name == "__interrupt__":
-                self._interrupted = True
-                continue
+        for node_name, update in chunk.items():  # 逐项处理items 的结果中的 有序元组。
+            if node_name == "__interrupt__":  # 仅当条件成立时执行：node_name等于「__interrupt__」。
+                self._interrupted = True  # 记录本段流需要以 HITL 挂起状态结束。
+                continue  # 结束当前项的处理并检查下一项。
             # 父图收到子图整体历史汇总包时跳过，避免重复扫描子图内部已实时推送的消息
-            if not namespace and node_name in self._seen_subgraphs:
-                continue
-            if isinstance(update, dict):
-                for message in update.get("messages") or []:
+            if not namespace and node_name in self._seen_subgraphs:  # 仅当条件成立时执行：未满足namespace且node_name属于当前实例的 _seen_subgraphs。
+                continue  # 结束当前项的处理并检查下一项。
+            if isinstance(update, dict):  # 仅当条件成立时执行：isinstance 的结果。
+                # 只接收主图意图节点的当轮标题，应用服务写入成功后才向客户端发布。
+                # 仅当条件成立时执行：未满足namespace且node_name等于「route_node」且取得查找指定键并允许按默认值处理缺失并暂存。
+                if not namespace and node_name == "route_node" and (title := update.get("suggested_title")):
+                    yield self._event("thread_title", thread_id=str(self.thread_id), title=title)  # 向上游逐条交付产生的数据或事件。
+                for message in update.get("messages") or []:  # 逐项处理查找指定键并允许按默认值处理缺失或有序列表中的 消息正文。
+                    # 仅当条件成立时执行：node_name属于_INTERNAL_MODEL_NODES且未满足isinstance 的结果。
                     if node_name in _INTERNAL_MODEL_NODES and not isinstance(message, RemoveMessage):
-                        continue
-                    if is_internal_message(message):
-                        continue
-                    yield from self._translate_message(message)
+                        continue  # 结束当前项的处理并检查下一项。
+                    if is_internal_message(message):  # 仅当条件成立时执行：is_internal_message 的结果。
+                        continue  # 结束当前项的处理并检查下一项。
+                    yield from self._translate_message(message)  # 向上游逐条交付产生的数据或事件。
 
     # ---- 3. 消息类型单分派（消除 isinstance 判断链，符合开闭原则）----
 
-    @singledispatchmethod
-    def _translate_message(self, _message: Any) -> Iterator[RunEvent]:
+    @singledispatchmethod  # 由 singledispatchmethod 为下方定义注册运行行为。
+    def _translate_message(self, _message: Any) -> Iterator[RunEvent]:  # 声明 _translate_message 入口，具体输入和返回值由签名约束。
         """默认忽略无需推送给前端的消息类型（如 HumanMessage / SystemMessage）"""
-        return
+        return  # 提前退出本步骤并保留既有结果。
         yield  # pragma: no cover
 
-    @_translate_message.register
-    def _(self, message: RemoveMessage) -> Iterator[RunEvent]:
+    @_translate_message.register  # 由 _translate_message.register 为下方定义注册运行行为。
+    def _(self, message: RemoveMessage) -> Iterator[RunEvent]:  # 声明 _ 入口，具体输入和返回值由签名约束。
         """审核层撤回不合格草稿时，通知前端同步移除已流式渲染的草稿气泡"""
-        target_id = str(message.id or "")
-        if target_id and target_id in self._published_answers:
-            self._published_answers.discard(target_id)
-            yield self._event("message_remove", message_id=target_id)
+        target_id = str(message.id or "")  # 转换为字符串，结果存入target_id。
+        if target_id and target_id in self._published_answers:  # 仅当条件成立时执行：target_id且target_id属于当前实例的 _published_answers。
+            self._published_answers.discard(target_id)  # 调用 discard 处理当前值。
+            yield self._event("message_remove", message_id=target_id)  # 向上游逐条交付产生的数据或事件。
 
-    @_translate_message.register
-    def _(self, message: AIMessage) -> Iterator[RunEvent]:
+    @_translate_message.register  # 由 _translate_message.register 为下方定义注册运行行为。
+    def _(self, message: AIMessage) -> Iterator[RunEvent]:  # 声明 _ 入口，具体输入和返回值由签名约束。
         """提取并去重推送模型发起的工具调用事件"""
-        msg_id = str(message.id or f"msg_{self.run_id}")
-        content = extract_message_text(message.content)
+        msg_id = str(message.id or f"msg_{self.run_id}")  # 转换为字符串，结果存入msg_id。
+        content = extract_message_text(message.content)  # 规范化消息的可见文本，结果存入正文内容。
         # 完整无工具调用的模型消息才有资格成为正文，避免把调用工具前的文字写入回答。
+        # 仅当条件成立时执行：清理边缘的字符且未满足消息正文的 tool_calls且msg_id不在当前实例的 _published_answers。
         if content.strip() and not message.tool_calls and msg_id not in self._published_answers:
-            self._published_answers.add(msg_id)
-            yield self._event("answer", message_id=msg_id, content=content)
+            self._published_answers.add(msg_id)  # 把当前对象纳入会话或集合。
+            yield self._event("answer", message_id=msg_id, content=content)  # 向上游逐条交付产生的数据或事件。
 
-        for tool_call in message.tool_calls or []:
-            tc_id = str(tool_call.get("id") or "")
-            if not tc_id or tc_id in self._seen_tool_calls:
-                continue
+        for tool_call in message.tool_calls or []:  # 逐项处理消息正文的 tool_calls或有序列表中的 tool_call。
+            tc_id = str(tool_call.get("id") or "")  # 转换为字符串，结果存入tc_id。
+            if not tc_id or tc_id in self._seen_tool_calls:  # 仅当条件成立时执行：未满足tc_id或tc_id属于当前实例的 _seen_tool_calls。
+                continue  # 结束当前项的处理并检查下一项。
 
-            self._seen_tool_calls.add(tc_id)
-            tc_name = str(tool_call.get("name") or "")
-            raw_args = tool_call.get("args")
+            self._seen_tool_calls.add(tc_id)  # 把当前对象纳入会话或集合。
+            tc_name = str(tool_call.get("name") or "")  # 转换为字符串，结果存入tc_name。
+            raw_args = tool_call.get("args")  # 查找指定键并允许按默认值处理缺失，结果存入raw_args。
             # 进度工具有独立事件类型，前端将它放入可折叠的执行过程。
-            if tc_name == "report_progress":
-                text = extract_progress_text(raw_args)
-                if text:
-                    yield self._event("progress", message_id=msg_id, progress_id=tc_id, text=text)
-                continue
-            logger.info(
-                "Agent 发起工具调用",
-                run_id=self.run_id,
-                agent_id=self.agent_id,
-                tool_name=tc_name,
-                tool_call_id=tc_id,
-            )
-            yield self._event(
-                "tool_call",
-                message_id=msg_id,
-                tool_call_id=tc_id,
-                name=tc_name,
-                args=raw_args if isinstance(raw_args, dict) else {},
-            )
+            if tc_name == "report_progress":  # 仅当条件成立时执行：tc_name等于「report_progress」。
+                text = extract_progress_text(raw_args)  # extract_progress_text 的结果，结果存入text。
+                if text:  # 仅当条件成立时执行：text。
+                    yield self._event("progress", message_id=msg_id, progress_id=tc_id, text=text)  # 向上游逐条交付产生的数据或事件。
+                continue  # 结束当前项的处理并检查下一项。
+            logger.info(  # 记录关键运行进展。
+                "Agent 发起工具调用",  # 提供当前调用所需的文本或标识。
+                run_id=self.run_id,  # 提供执行尝试 ID。
+                tool_name=tc_name,  # 为调用传入 tool_name。
+                tool_call_id=tc_id,  # 为调用传入 tool_call_id。
+            )  # 结束参数声明，进入函数体。
+            yield self._event(  # 向上游逐条交付产生的数据或事件。
+                "tool_call",  # 提供当前调用所需的文本或标识。
+                message_id=msg_id,  # 为调用传入 message_id。
+                tool_call_id=tc_id,  # 为调用传入 tool_call_id。
+                name=tc_name,  # 为调用传入 name。
+                args=raw_args if isinstance(raw_args, dict) else {},  # 提供调用参数。
+            )  # 结束 self._event 的参数列表。
 
-    @_translate_message.register
-    def _(self, message: ToolMessage) -> Iterator[RunEvent]:
+    @_translate_message.register  # 由 _translate_message.register 为下方定义注册运行行为。
+    def _(self, message: ToolMessage) -> Iterator[RunEvent]:  # 声明 _ 入口，具体输入和返回值由签名约束。
         """提取并去重推送工具执行结果事件"""
-        if message.name == "report_progress":
-            return
-        tc_id = str(message.tool_call_id or "")
+        if message.name == "report_progress":  # 仅当条件成立时执行：消息正文的 name等于「report_progress」。
+            return  # 提前退出本步骤并保留既有结果。
+        tc_id = str(message.tool_call_id or "")  # 转换为字符串，结果存入tc_id。
         # 消息 ID 缺失时用调用 ID 去重，使同一工具结果通过不同图层上报时只展示一次。
-        dedup_key = str(message.id or tc_id)
-        if not dedup_key or dedup_key in self._seen_tool_results:
-            return
+        dedup_key = str(message.id or tc_id)  # 转换为字符串，结果存入dedup_key。
+        if not dedup_key or dedup_key in self._seen_tool_results:  # 仅当条件成立时执行：未满足dedup_key或dedup_key属于当前实例的 _seen_tool_results。
+            return  # 提前退出本步骤并保留既有结果。
 
-        self._seen_tool_results.add(dedup_key)
-        yield self._event(
-            "tool_result",
-            tool_call_id=tc_id,
-            name=str(message.name or ""),
-            output=extract_message_text(message.content),
-            sources=[source.model_dump() for source in knowledge_sources(message)],
-            is_error=message.status == "error",
-        )
+        self._seen_tool_results.add(dedup_key)  # 把当前对象纳入会话或集合。
+        yield self._event(  # 向上游逐条交付产生的数据或事件。
+            "tool_result",  # 提供当前调用所需的文本或标识。
+            tool_call_id=tc_id,  # 为调用传入 tool_call_id。
+            name=str(message.name or ""),  # 为调用传入 name。
+            output=extract_message_text(message.content),  # 为调用传入 output。
+            sources=[source.model_dump() for source in knowledge_sources(message)],  # 提供命中片段的来源快照。
+            is_error=message.status == "error",  # 为调用传入 is_error。
+        )  # 结束 self._event 的参数列表。
 
     # ---- 4. 收尾快照与异常转换 ----
 
     # 以持久化快照为准确认是否进入 HITL，并发布状态与 done。完成时包含本轮耗时。
-    async def finalize(
-        self,
-        graph: CompiledStateGraph,
-        config: dict[str, Any],
-    ) -> list[RunEvent]:
+    async def finalize(  # 以持久化快照为准确认是否进入 HITL，并发布状态与 done。完成时包含本轮耗时。
+        self,  # 由 Python 传入当前实例。
+        graph: CompiledStateGraph,  # 传入已编译主图。
+        config: dict[str, Any],  # 传入执行配置。
+    ) -> list[RunEvent]:  # 使用list作为当前表达式的输入。
         """核对持久化中断态并产出 state_update 与 done"""
-        events: list[RunEvent] = []
-        snapshot = await graph.aget_state(config)
+        events: list[RunEvent] = []  # 设置events并声明其类型。
+        snapshot = await graph.aget_state(config)  # 等待aget_state 的结果，结果存入snapshot。
 
-        pending = extract_pending_interrupt(snapshot)
-        if pending is not None:
-            self._interrupted = True
-            logger.info(
-                "SSE 执行流进入 HITL 挂起态",
-                run_id=self.run_id,
-                thread_id=str(self.thread_id),
-                agent_id=self.agent_id,
-                interrupt_id=pending.interrupt_id,
-                kind=pending.kind,
-            )
+        pending = extract_pending_interrupt(snapshot)  # 从持久状态中提取未决的人机交互，结果存入尚未处理的中断。
+        if pending is not None:  # 仅当条件成立时执行：尚未处理的中断不指向空值。
+            self._interrupted = True  # 记录本段流需要以 HITL 挂起状态结束。
+            logger.info(  # 记录关键运行进展。
+                "SSE 执行流进入 HITL 挂起态",  # 提供当前调用所需的文本或标识。
+                run_id=self.run_id,  # 提供执行尝试 ID。
+                thread_id=str(self.thread_id),  # 提供会话 ID。
+                interrupt_id=pending.interrupt_id,  # 提供待恢复中断 ID。
+                kind=pending.kind,  # 提供类型标识。
+            )  # 结束参数声明，进入函数体。
             # 恢复需要的是检查点里仍然未决的中断 ID，不能仅凭增量事件判断可恢复的请求。
-            events.append(self._event("interrupt", **pending.model_dump()))
+            events.append(self._event("interrupt", **pending.model_dump()))  # 把当前项追加到末尾。
 
-        if snapshot is not None:
-            values = snapshot.values if isinstance(snapshot.values, dict) else {}
-            next_nodes = list(snapshot.next) if snapshot.next else []
-            events.append(
-                self._event(
-                    "state_update",
-                    next_nodes=next_nodes,
-                    values=serialize_state_values(values),
-                )
-            )
+        if snapshot is not None:  # 仅当条件成立时执行：snapshot不指向空值。
+            values = snapshot.values if isinstance(snapshot.values, dict) else {}  # 按当前条件为values选择对应值。
+            next_nodes = list(snapshot.next) if snapshot.next else []  # 按当前条件为next_nodes选择对应值。
+            events.append(  # 把当前项追加到末尾。
+                self._event(  # 使用当前实例作为当前表达式的输入。
+                    "state_update",  # 提供当前调用所需的文本或标识。
+                    next_nodes=next_nodes,  # 为调用传入 next_nodes。
+                    values=serialize_state_values(values),  # 为调用传入 values。
+                )  # 结束 self._event 的参数列表。
+            )  # 结束参数声明，进入函数体。
 
-        end_status = "interrupted" if self._interrupted else "completed"
-        logger.info(
-            "SSE 执行流结束",
-            run_id=self.run_id,
-            thread_id=str(self.thread_id),
-            agent_id=self.agent_id,
-            status=end_status,
-            duration_ms=self._elapsed_ms(),
-        )
-        fields: dict[str, Any] = {"status": end_status}
-        if end_status == "completed":
-            values = snapshot.values if snapshot and isinstance(snapshot.values, dict) else {}
-            user_message = latest_user_message(values.get("messages") or [])
+        end_status = "interrupted" if self._interrupted else "completed"  # 按当前条件为end_status选择对应值。
+        logger.info(  # 记录关键运行进展。
+            "SSE 执行流结束",  # 提供当前调用所需的文本或标识。
+            run_id=self.run_id,  # 提供执行尝试 ID。
+            thread_id=str(self.thread_id),  # 提供会话 ID。
+            status=end_status,  # 提供当前状态。
+            duration_ms=self._elapsed_ms(),  # 为调用传入 duration_ms。
+        )  # 结束参数声明，进入函数体。
+        fields: dict[str, Any] = {"status": end_status}  # 设置fields并声明其类型。
+        if end_status == "completed":  # 仅当条件成立时执行：end_status等于「completed」。
+            values = snapshot.values if snapshot and isinstance(snapshot.values, dict) else {}  # 按当前条件为values选择对应值。
+            user_message = latest_user_message(values.get("messages") or [])  # 提取最后一条真实用户消息，结果存入user_message。
             # 优先读取持久化的轮次耗时，使跨 HITL 恢复的多段运行共享一条最终耗时。
-            duration = turn_duration_ms(user_message)
-            fields["duration_ms"] = duration if duration is not None else round(self._elapsed_ms())
-        events.append(self._event("done", **fields))
-        return events
+            duration = turn_duration_ms(user_message)  # turn_duration_ms 的结果，结果存入duration。
+            fields["duration_ms"] = duration if duration is not None else round(self._elapsed_ms())  # 按当前条件为fields['duration_ms']选择对应值。
+        events.append(self._event("done", **fields))  # 把当前项追加到末尾。
+        return events  # 返回events。
 
     # 把 SDK 或执行异常收敛为用户可读的 error 和终态，异常堆栈只写后端日志。
-    def handle_error(self, exc: Exception) -> list[RunEvent]:
+    def handle_error(self, exc: Exception) -> list[RunEvent]:  # 把 SDK 或执行异常收敛为用户可读的 error 和终态，异常堆栈只写后端日志。
         """捕获运行异常并转换为协议约定的 error + done 事件对"""
-        logger.exception(
-            "SSE 执行流异常终止",
-            run_id=self.run_id,
-            thread_id=str(self.thread_id),
-            agent_id=self.agent_id,
-            duration_ms=self._elapsed_ms(),
-        )
-        return [
-            self._event(
-                "error",
-                code="AGENT_EXECUTION_ERROR",
-                message="本次回复未能完成，请重试。",
-            ),
-            self._event("done", status="error"),
-        ]
+        logger.exception(  # 记录异常及调用栈。
+            "SSE 执行流异常终止",  # 提供当前调用所需的文本或标识。
+            run_id=self.run_id,  # 提供执行尝试 ID。
+            thread_id=str(self.thread_id),  # 提供会话 ID。
+            duration_ms=self._elapsed_ms(),  # 为调用传入 duration_ms。
+        )  # 结束参数声明，进入函数体。
+        return [  # 返回有序列表。
+            self._event(  # 为返回值组装当前分项。
+                "error",  # 提供当前调用所需的文本或标识。
+                code="AGENT_EXECUTION_ERROR",  # 为调用传入 code。
+                message="本次回复未能完成，请重试。",  # 提供消息正文。
+            ),  # 结束 self._event 的参数列表。
+            self._event("done", status="error"),  # 提供当前状态。
+        ]  # 结束当前集合。
 
     # 先发 run_start，再消费图流，最后查询检查点生成终态。
-    async def stream(
-        self,
-        *,
-        graph: CompiledStateGraph,
-        graph_input: Any,
-        config: dict[str, Any],
-        context: Any = None,
-    ) -> AsyncGenerator[RunEvent, None]:
+    async def stream(  # 先发 run_start，再消费图流，最后查询检查点生成终态。
+        self,  # 由 Python 传入当前实例。
+        *,  # 后续参数只能按名称传入。
+        graph: CompiledStateGraph,  # 传入已编译主图。
+        graph_input: Any,  # 接收参数 graph_input，类型由签名约束。
+        config: dict[str, Any],  # 传入执行配置。
+        context: Any = None,  # 传入运行上下文。
+    ) -> AsyncGenerator[RunEvent, None]:  # 使用固定值明确本项参数。
         """模板主流程：启动事件 -> 逐帧翻译 -> 快照收尾 / 异常兜底"""
-        logger.info(
-            "SSE 执行流启动",
-            run_id=self.run_id,
-            thread_id=str(self.thread_id),
-            agent_id=self.agent_id,
-        )
-        yield self._event("run_start", thread_id=str(self.thread_id))
+        logger.info(  # 记录关键运行进展。
+            "SSE 执行流启动",  # 提供当前调用所需的文本或标识。
+            run_id=self.run_id,  # 提供执行尝试 ID。
+            thread_id=str(self.thread_id),  # 提供会话 ID。
+        )  # 结束参数声明，进入函数体。
+        yield self._event("run_start", thread_id=str(self.thread_id))  # 先给客户端当前运行和会话身份，再消费下游事件。
 
-        try:
-            async for namespace, mode, chunk in graph.astream(
-                graph_input,
-                config=config,
-                context=context,
-                stream_mode=["tasks", "messages", "updates"],
-                subgraphs=True,
-            ):
-                for event in self.handle_chunk(namespace, mode, chunk):
-                    yield event
+        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+            async for namespace, mode, chunk in graph.astream(  # 逐项处理astream 的结果中的 有序元组。
+                graph_input,  # 使用graph_input作为当前表达式的输入。
+                config=config,  # 提供执行配置。
+                context=context,  # 提供运行上下文。
+                stream_mode=["tasks", "messages", "updates"],  # 分别取得节点生命周期、Token 与结构化状态更新。
+                subgraphs=True,  # 接收子图细粒度的模型和工具事件。
+            ):  # 结束 graph.astream 的参数列表。
+                for event in self.handle_chunk(namespace, mode, chunk):  # 逐项处理handle_chunk 的结果中的 event。
+                    yield event  # 向上游逐条交付产生的数据或事件。
 
-            for event in await self.finalize(graph, config):
-                yield event
+            for event in await self.finalize(graph, config):  # 逐项处理等待finalize 的结果中的 event。
+                yield event  # 向上游逐条交付产生的数据或事件。
         except Exception as exc:  # noqa: BLE001
-            for event in self.handle_error(exc):
-                yield event
+            for event in self.handle_error(exc):  # 逐项处理handle_error 的结果中的 event。
+                yield event  # 向上游逐条交付产生的数据或事件。

@@ -20,16 +20,17 @@ backend/app/
     ├── knowledge/           # 知识库、文档、配置、归属和索引
     │   ├── ingestion/       # 分块建议、解析、分块、队列消费
     │   └── retrieval/       # 查询扩展、召回、融合、重排
-    └── models/              # 模型目录与兼容的 Agent 元数据 API
+    └── models/              # 数据库模型目录、职责绑定与管理 API
 ```
 
-- HTTP 路由负责鉴权、输入验证和响应编码。业务服务协调仓储与能力。启动阶段装配应用内共享的 Agent 注册表、会话执行权、知识库检索器与任务通知。
+- HTTP 路由负责鉴权、输入验证和响应编码。业务服务协调仓储与能力。启动阶段装配统一执行图、会话执行权、知识库检索器与任务通知。
 - `modules/runs/engine` 适配 LangGraph。图与工具通过运行上下文接收知识库检索能力，独立于 FastAPI 和知识库实现。公开 `RunEvent` 不携带 SDK 对象，由对话路由编码为 SSE。历史和待处理 HITL 由 `CheckpointHistory` 投影，短事务校验会话归属后再读 Checkpoint。
-- 主图保留 `route_node → task_agent | knowledge_agent | chitchat | fallback → review_node`。图节点名、会话 Checkpoint 键和恢复载荷保持兼容。恢复使用原轮次挂载的知识库与模型覆盖值。模型客户端由现有工厂创建并由注册表复用，模型和工具调用中间件作用于指定的工作流步骤。
-- PostgreSQL `biz` 保存用户、会话、执行尝试、知识库和文档，`agent` 保存图检查点。`chat_run_attempts` 记录每次发送或恢复对应的 SSE `run_id`、图版本和终态。一个用户轮次跨多次恢复仍可对应多条尝试记录。现阶段执行权与 SSE 请求同生命周期，进程内由共享执行权防止同一会话并发和执行中删除。
-- 上传保留原文件与待入库状态。分块建议使用文件元数据与本地结构统计。确认时保存分块及向量模型快照，再提交后台队列。Worker 使用 PostgreSQL advisory lock 串行消费队列，已解析批次和原文件需保存在共享存储。
+- 主图执行 `意图 → 闲聊 / 正常 → 审核`。意图模型通过一次结构化调用选择分支，并在会话仍使用默认标题时拟定标题。闲聊只调用回复模型，正常分支绑定共享工具集。所有候选回答进入审核，必要时退回原分支修订一次。
+- 模型目录单独管理对话节点与知识库职责。平台内的模型共享连接配置，客户端由工厂创建，目录更新通过 PostgreSQL 通知传递。HITL 恢复以会话检查点和原轮次的挂载范围及模型覆盖值为准。
+- PostgreSQL `identity`、`conversation`、`knowledge` 分别保存账号、会话运行、知识库业务数据，`checkpoint` 保存图检查点。`conversation.run_attempts` 记录每次发送或恢复对应的 SSE `run_id`、图版本和终态。一个用户轮次跨多次恢复仍可对应多条尝试记录。现阶段执行权与 SSE 请求同生命周期，进程内由共享执行权防止同一会话并发和执行中删除。
+- 上传保留原文件与待入库状态。分块建议使用文件元数据与本地结构统计。确认时向 `knowledge.ingestion_jobs` 新增任务，冻结分块及向量模型。每次主动重试保留独立的历史尝试。Worker 使用 PostgreSQL advisory lock 串行消费队列，已解析批次和原文件需保存在共享存储。
 - 召回测试和 Agent 工具共用检索器。多查询、父块过滤及 RRF 融合、可选重排依次执行。每个向量模型使用独立 Milvus 集合。历史引用保存检索时的来源快照。
-- 环境使用 Conda。Windows 上用 `python -m app.main` 启动，入口显式使用 SelectorEventLoop。Docker 初始化和已有数据卷启动迁移共同维护 `biz` 表结构。
+- 环境使用 Conda。Windows 上用 `python -m app.main` 启动，入口显式使用 SelectorEventLoop。Docker 首次初始化 PostgreSQL 数据卷时建好业务表、检查点表和默认模型，后端启动时只做只读自检。字段和关联见 [数据库设计](database.md)。
 
 ## 前端
 

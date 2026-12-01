@@ -1,0 +1,233 @@
+# 验证模型控制台权限、独立连接、密钥保护、可编辑字段以及向量索引重建。
+
+import asyncio  # 使用 Python 异步任务与事件循环。
+import json  # 编解码 JSON 协议与持久化数据。
+import sys  # 读取操作系统标识及模块运行环境。
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # 引入供本文件共用的 BaseHTTPRequestHandler、ThreadingHTTPServer。
+from threading import Event, Thread  # 引入供本文件共用的 Event、Thread。
+from uuid import uuid4  # 生成独立的随机标识。
+from unittest.mock import AsyncMock, patch  # 模拟协程并记录等待参数，并在测试范围内替换外部依赖。
+
+from fastapi.testclient import TestClient  # 引入 TestClient，供下文使用。
+from psycopg import connect  # 引入 connect，供下文使用。
+from psycopg.types.json import Jsonb  # 引入 Jsonb，供下文使用。
+
+from app.core.config import settings  # 引入 settings，供下文使用。
+from app.infra.llm import get_chat_model, model_registry  # 按内部名称解析显式指定的模型。
+from app.main import app  # 引入 app，供下文使用。
+from app.modules.knowledge.ingestion.worker import _process_next  # 引入 _process_next，供下文使用。
+from app.modules.models.service import refresh_model_catalog  # 按数据库版本刷新进程内模型目录。
+
+if sys.platform == "win32":  # 仅当条件成立时执行：sys的 platform等于「win32」。
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())  # 调用 set_event_loop_policy 处理当前值。
+
+
+def _login(client: TestClient, username: str) -> dict[str, str]:  # 声明 _login 入口，具体输入和返回值由签名约束。
+    payload = {"username": username, "password": "test-password-123"}  # 设置结构化载荷。
+    client.post("/api/auth/register", json=payload).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+    response = client.post("/api/auth/login", json=payload)  # post 的结果，结果存入HTTP 响应。
+    response.raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}  # 返回键值映射。
+
+
+def _admin(client: TestClient) -> dict[str, str]:  # 声明 _admin 入口，具体输入和返回值由签名约束。
+    name = f"model_admin_{uuid4().hex[:10]}"  # 设置name。
+    headers = _login(client, name)  # _login 的结果，结果存入headers。
+    with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
+        connection.execute("UPDATE identity.users SET is_admin = true WHERE username = %s", (name,))  # 调用 execute 处理当前值。
+    return headers  # 返回headers。
+
+
+def _entry(client: TestClient, headers: dict, name: str) -> dict:  # 声明 _entry 入口，具体输入和返回值由签名约束。
+    response = client.get("/api/models/list", headers=headers)  # 查找指定键并允许按默认值处理缺失，结果存入HTTP 响应。
+    response.raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+    return next(row for row in response.json()["models"] if row["upstream_name"] == name)  # 返回读取迭代器中的首个匹配值。
+
+
+def _platform(client: TestClient, headers: dict, name: str) -> dict:  # 声明 _platform 入口，具体输入和返回值由签名约束。
+    response = client.get("/api/models/list", headers=headers)  # 查找指定键并允许按默认值处理缺失，结果存入HTTP 响应。
+    response.raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+    return next(row for row in response.json()["platforms"] if row["name"] == name)  # 返回读取迭代器中的首个匹配值。
+
+
+# 验证 model console shares platform connection and preserves generated id 场景。
+def test_model_console_shares_platform_connection_and_preserves_generated_id():
+    # 使用测试 HTTP 服务校验 SDK 实际发出的路径、Authorization 和上游模型名。
+    received = []  # 设置received。
+
+    class Upstream(BaseHTTPRequestHandler):  # 定义 Upstream 的数据结构与行为。
+        def do_POST(self):  # 声明 do_POST 入口，具体输入和返回值由签名约束。
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))  # loads 的结果，结果存入当前请求。
+            received.append((self.path, self.headers.get("Authorization"), request["model"]))  # 把当前项追加到末尾。
+            payload = json.dumps({  # encode 的结果，结果存入结构化载荷。
+                "id": "chatcmpl-test", "object": "chat.completion", "created": 1, "model": request["model"],  # 将id加入当前映射。
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "ready"}, "finish_reason": "stop"}],  # 将choices加入当前映射。
+            }).encode()  # 补充当前集合的这一项。
+            self.send_response(200)  # 调用 send_response 处理当前值。
+            self.send_header("Content-Type", "application/json")  # 调用 send_header 处理当前值。
+            self.send_header("Content-Length", str(len(payload)))  # 调用 send_header 处理当前值。
+            self.end_headers()  # 执行 end_headers 步骤。
+            self.wfile.write(payload)  # 调用 write 处理当前值。
+
+    first_name = f"custom-{uuid4().hex[:10]}"  # 设置first_name。
+    revised_name = f"{first_name}-rev"  # 设置revised_name。
+    secret = "fixture-api-key-" + uuid4().hex  # 设置secret。
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream, TestClient(app) as client:  # 在受控上下文中创建 ThreadingHTTPServer 实例，退出时自动清理。
+        runner = Thread(target=upstream.serve_forever, daemon=True)  # 创建 Thread 实例，结果存入runner。
+        runner.start()  # 执行 start 步骤。
+        admin = _admin(client)  # _admin 的结果，结果存入admin。
+        member = _login(client, f"model_member_{uuid4().hex[:10]}")  # _login 的结果，结果存入member。
+        original_role = client.get("/api/meta/models", headers=admin).json()["roles"]["router"]  # 设置original_role。
+        platform_body = {  # 设置platform_body。
+            "name": first_name, "provider": "openai",  # 将name加入当前映射。
+            "base_url": f"http://127.0.0.1:{upstream.server_port}/v1", "api_key": secret,  # 将上游请求地址加入当前映射。
+        }  # 结束当前键值映射。
+        model_ids = []  # 设置model_ids。
+        platform_id = None  # 设置platform_id。
+        changed_role = False  # 设置changed_role。
+        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+            assert not client.get("/api/models/list", headers=member).json()["can_manage"]  # 验证反向条件，防止不应发生的行为。
+            assert client.post("/api/models/platforms/create", json=platform_body, headers=member).status_code == 403  # 验证HTTP 状态码等于403。
+            # post 的结果，结果存入invalid。
+            invalid = client.post("/api/models/platforms/create", json={**platform_body, "base_url": "invalid"}, headers=admin)
+            assert invalid.status_code == 422 and secret not in invalid.text  # 验证HTTP 状态码等于422且secret不在invalid的 text满足本用例的预期。
+            client.post("/api/models/platforms/create", json=platform_body, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+            platform = _platform(client, admin, first_name)  # _platform 的结果，结果存入platform。
+            platform_id = platform["id"]  # 设置platform_id。
+            # 验证platform中指定的项且platform中指定的项等于platform_body中指定的项满足本用例的预期。
+            assert platform["has_api_key"] and platform["base_url"] == platform_body["base_url"]
+            # 验证「api_key」不在platform且「api_key_ciphertext」不在platform满足本用例的预期。
+            assert "api_key" not in platform and "api_key_ciphertext" not in platform
+            assert _platform(client, member, first_name)["base_url"] is None  # 验证_platform 的结果中指定的项指向空值。
+
+            second_name = first_name + "-second"  # 设置second_name。
+            body = {"display_name": "测试模型", "platform_id": platform_id, "kind": "chat"}  # 设置body。
+            for name in (first_name, second_name):  # 逐项处理有序元组中的 name。
+                # 让 HTTP 非成功响应立即导致测试失败。
+                client.post("/api/models/create", json={**body, "upstream_name": name}, headers=admin).raise_for_status()
+                entry = _entry(client, admin, name)  # _entry 的结果，结果存入entry。
+                model_ids.append(entry["id"])  # 把当前项追加到末尾。
+                assert entry["platform_id"] == platform_id and "base_url" not in entry  # 验证entry中指定的项等于platform_id且「base_url」不在entry满足本用例的预期。
+                assert get_chat_model(entry["id"]).invoke("test").content == "ready"  # 验证正文内容等于「ready」。
+                assert received[-1] == ("/v1/chat/completions", f"Bearer {secret}", name)  # 验证received中指定的项等于有序元组。
+            model_id = model_ids[0]  # 设置内部模型 ID。
+            assert model_id.startswith(first_name + "_")  # 验证startswith 的结果满足本用例的预期。
+
+            update = {**body, "id": model_id, "upstream_name": revised_name, "temperature": 0.4}  # 设置update。
+            client.post("/api/models/update", json=update, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+            assert _entry(client, admin, revised_name)["id"] == model_id  # 验证_entry 的结果中指定的项等于内部模型 ID。
+            with connect(settings.db.checkpoint_url) as db:  # 在受控上下文中connect 的结果，退出时自动清理。
+                (ciphertext,) = db.execute(  # fetchone 的结果，结果存入(ciphertext,)。
+                    "SELECT api_key_ciphertext FROM model_catalog.platforms WHERE id = %s", (platform_id,),  # 使用platform_id作为当前表达式的输入。
+                ).fetchone()  # 补全当前多行表达式的组成项。
+                assert secret.encode() not in ciphertext  # 验证encode 的结果不在ciphertext。
+
+            # 同一平台轮换 Key 后，两个模型都向各自的上游型号发送新认证。
+            platform_edit = {key: value for key, value in platform_body.items() if key != "api_key"} | {"id": platform_id}  # 设置platform_edit。
+            # post 的结果，结果存入unsafe。
+            unsafe = client.post("/api/models/platforms/update", json={**platform_edit, "base_url": "https://invalid.example/v1"}, headers=admin)
+            assert unsafe.status_code == 422  # 验证HTTP 状态码等于422。
+            rotated = "rotated-" + uuid4().hex  # 设置rotated。
+            # 让 HTTP 非成功响应立即导致测试失败。
+            client.post("/api/models/platforms/update", json={**platform_edit, "api_key": rotated}, headers=admin).raise_for_status()
+            for ident, name in zip(model_ids, (revised_name, second_name), strict=True):  # 逐项处理zip 的结果中的 有序元组。
+                assert get_chat_model(ident).invoke("test").content == "ready"  # 验证正文内容等于「ready」。
+                assert received[-1][1:] == (f"Bearer {rotated}", name)  # 验证received中指定的项中指定的项等于有序元组。
+
+            assert client.post("/api/models/platforms/delete", json={"id": platform_id}, headers=admin).status_code == 409  # 验证HTTP 状态码等于409。
+            # 验证HTTP 状态码等于422。
+            assert client.post("/api/models/set-role", json={"role": "embedding", "model_id": model_id}, headers=admin).status_code == 422
+            # 让 HTTP 非成功响应立即导致测试失败。
+            client.post("/api/models/set-role", json={"role": "router", "model_id": model_id}, headers=admin).raise_for_status()
+            changed_role = True  # 设置changed_role。
+            assert client.get("/api/meta/models", headers=admin).json()["model_labels"][model_id] == "测试模型"  # 验证json 的结果中指定的项中指定的项等于「测试模型」。
+            assert client.post("/api/models/delete", json={"id": model_id}, headers=admin).status_code == 409  # 验证HTTP 状态码等于409。
+        finally:  # 无论任务成功、异常或取消，都执行资源收尾。
+            if changed_role:  # 仅当条件成立时执行：changed_role。
+                client.post("/api/models/set-role", json={"role": "router", "model_id": original_role}, headers=admin)  # 调用 post 处理当前值。
+            for model in model_ids:  # 逐项处理model_ids中的 模型客户端。
+                client.post("/api/models/delete", json={"id": model}, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+            if platform_id:  # 仅当条件成立时执行：platform_id。
+                client.post("/api/models/platforms/delete", json={"id": platform_id}, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+            upstream.shutdown()  # 执行 shutdown 步骤。
+            runner.join(timeout=2)  # 用指定分隔符拼接内容。
+
+
+def test_platform_address_change_enqueues_previously_indexed_document():  # 验证 platform address change enqueues previously indexed document 场景。
+    async def pause_test_worker(stop, refresh_catalog):  # 声明异步 pause_test_worker 入口，具体输入和返回值由签名约束。
+        # 保留排队记录供断言，本用例无需向外部服务生成向量。
+        await asyncio.to_thread(stop.wait)  # 等待to_thread 的结果完成。
+
+    suffix = uuid4().hex[:10]  # 设置suffix。
+    name = f"embedding-{suffix}"  # 设置name。
+    kb_id, doc_id, parent_id = uuid4(), uuid4(), uuid4()  # 设置(kb_id, doc_id, parent_id)。
+    with patch("app.bootstrap.run_ingestion_worker", new=pause_test_worker), TestClient(app) as client:  # 在受控上下文中patch 的结果，退出时自动清理。
+        admin = _admin(client)  # _admin 的结果，结果存入admin。
+        owner = client.get("/api/auth/me", headers=admin).json()["id"]  # 设置owner。
+        platform_body = {"name": name, "provider": "ollama", "base_url": "http://127.0.0.1:11434"}  # 设置platform_body。
+        client.post('/api/models/platforms/create', json=platform_body, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+        platform_id = _platform(client, admin, name)['id']  # 设置platform_id。
+        body = {"upstream_name": name, "display_name": name, "platform_id": platform_id, "kind": "embedding", "dimensions": 768}  # 设置body。
+        client.post("/api/models/create", json=body, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+        ident = _entry(client, admin, name)["id"]  # 设置ident。
+        old_index = model_registry.embedding_index_key(ident)  # embedding_index_key 的结果，结果存入old_index。
+        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
+            # 创建 Jsonb 实例，结果存入strategy。
+            strategy = Jsonb({"chunk_strategy": "recursive_character", "child_chunk_size": 256, "child_chunk_overlap": 32})
+            with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
+                connection.execute(  # 调用 execute 处理当前值。
+                    # 提供当前调用所需的文本或标识。
+                    "INSERT INTO knowledge.bases (id, user_id, name, embedding_model, config) VALUES (%s, %s, 'test', %s, '{}')",
+                    (kb_id, owner, ident),  # 使用知识库 ID作为当前表达式的输入。
+                )  # 上下文全部进入后执行下面的步骤。
+                # 调用 execute 处理当前值。
+                connection.execute(
+                    "\n"  # 保留 SQL 文本边界。
+                    "                    INSERT INTO knowledge.documents\n"  # 写入稳定的测试用文档。
+                    "                    (id, kb_id, user_id, file_name, file_type, size_bytes, storage_path, status, parent_chunks, child_chunks)\n"  # 声明文档归属、存储和现有切片计数。
+                    "                    VALUES (%s, %s, %s, 'test.txt', 'TXT', 1, %s, 'ready', 1, 1)\n"  # 模拟有一父块和一子块的就绪文件。
+                    "                ", (doc_id, kb_id, owner, f"fake-{suffix}"))  # 使用知识库 ID作为当前表达式的输入。
+                connection.execute(  # 调用 execute 处理当前值。
+                    "INSERT INTO knowledge.parent_chunks (id, doc_id, content) VALUES (%s, %s, 'saved source')",  # 提供当前调用所需的文本或标识。
+                    (parent_id, doc_id),  # 使用文档 ID作为当前表达式的输入。
+                )  # 上下文全部进入后执行下面的步骤。
+                # 调用 execute 处理当前值。
+                connection.execute(
+                    "\n"  # 保留 SQL 文本边界。
+                    "                    INSERT INTO knowledge.ingestion_jobs\n"  # 构造一条已有的成功入库任务。
+                    "                    (doc_id, status, chunking, embedding_model, started_at, finished_at)\n"  # 为原始成功记录保存分块配置和执行时间。
+                    "                    VALUES (%s, 'succeeded', %s, %s, now(), now())\n"  # 写入固定成功状态与用例配置，供后续重建复用。
+                    "                ", (doc_id, strategy, ident))  # 使用ident作为当前表达式的输入。
+            response = client.post('/api/models/platforms/update', json={  # post 的结果，结果存入HTTP 响应。
+                **platform_body, 'id': platform_id, 'base_url': 'http://127.0.0.1:11435',  # 将附加键值展开到调用或映射中。
+            }, headers=admin)  # 为调用传入 headers。
+            response.raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+            assert response.json()["reindex_documents"] == 1  # 验证json 的结果中指定的项等于1。
+            assert model_registry.embedding_index_key(ident) != old_index  # 验证embedding_index_key 的结果不同于old_index。
+            with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
+                # 验证fetchone 的结果等于有序元组。
+                assert connection.execute("SELECT status FROM knowledge.documents WHERE id = %s", (doc_id,)).fetchone() == ("processing",)
+                assert connection.execute(  # 验证fetchall 的结果等于有序列表。
+                    # 使用文档 ID作为当前表达式的输入。
+                    "SELECT status, reuse_parent_chunks FROM knowledge.ingestion_jobs WHERE doc_id = %s ORDER BY id", (doc_id,),
+                ).fetchall() == [("succeeded", False), ("queued", True)]  # 使用固定值明确本项参数。
+
+            # 文件路径故意不存在。重建应走父块切分并保持引用 ID，而不是调用解析器。
+            store = AsyncMock()  # 创建 AsyncMock 实例，结果存入store。
+            with (  # 在受控上下文中patch 的结果，退出时自动清理。
+                patch("app.modules.knowledge.ingestion.worker.get_embedding_store", return_value=store),  # 为调用传入 return_value。
+                patch("app.modules.knowledge.ingestion.worker.parse_document_to_markdown") as parse_document,  # 使用patch作为当前表达式的输入。
+            ):  # 上下文全部进入后执行下面的步骤。
+                assert client.portal is not None  # 验证client的 portal不指向空值。
+                assert client.portal.call(_process_next, Event(), refresh_model_catalog)  # 验证call 的结果满足本用例的预期。
+                parse_document.assert_not_called()  # 核对该依赖没有执行。
+            indexed = store.add_documents.await_args.args[0]  # 设置indexed。
+            assert indexed[0].metadata["parent_id"] == str(parent_id)  # 验证indexed中指定的项的 metadata中指定的项等于转换为字符串。
+            with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
+                # 验证fetchone 的结果等于有序元组。
+                assert connection.execute("SELECT status FROM knowledge.documents WHERE id = %s", (doc_id,)).fetchone() == ("ready",)
+        finally:  # 无论任务成功、异常或取消，都执行资源收尾。
+            with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
+                connection.execute("DELETE FROM knowledge.bases WHERE id = %s", (kb_id,))  # 调用 execute 处理当前值。
+            client.post("/api/models/delete", json={"id": ident}, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+            client.post('/api/models/platforms/delete', json={'id': platform_id}, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。

@@ -1,86 +1,78 @@
 // 封装会话列表、历史、诊断快照与写操作。按查询键更新需要刷新的具体范围。
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type {
-  ChatThreadItem,
-  CreateThreadRequest,
-  DeleteThreadRequest,
-  OkResponse,
-  RenameThreadRequest,
-  ThreadMessagesResponse,
-  ThreadStateResponse,
-} from '@/protocol/api';
-import { httpGet, httpPost } from '@/shared/api/http';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import type {  // 导入下方列出的共享依赖。
+  ChatThreadItem,  // 补全当前数据结构或表达式的这一项。
+  CreateThreadRequest,  // 补全当前数据结构或表达式的这一项。
+  DeleteThreadRequest,  // 补全当前数据结构或表达式的这一项。
+  OkResponse,  // 补全当前数据结构或表达式的这一项。
+  RenameThreadRequest,  // 补全当前数据结构或表达式的这一项。
+  ThreadMessagesResponse,  // 补全当前数据结构或表达式的这一项。
+  ThreadStateResponse,  // 补全当前数据结构或表达式的这一项。
+} from '@/protocol/api';  // 使用这段固定文本、标签或类名。
+import { httpGet, httpPost } from '@/shared/api/http';  // 引入 @/shared/api/http 提供的能力。
 
 // 会话列表、消息和图快照分别缓存，精确失效可减少无关业务请求。
-export const threadQueryKeys = {
-  list: ['threads', 'list'] as const,
-  messages: (threadId: string) => ['threads', 'messages', threadId] as const,
-  state: (threadId: string) => ['threads', 'state', threadId] as const,
-};
+export const threadQueryKeys = {  // 补全当前数据结构或表达式的这一项。
+  list: ['threads', 'list'] as const,  // 提供 list 的值或类型约束。
+  messages: (threadId: string) => ['threads', 'messages', threadId] as const,  // 记录按时间排列的消息。
+  state: (threadId: string) => ['threads', 'state', threadId] as const,  // 记录上一步的运行快照。
+};  // 结束或衔接当前声明、表达式或组件参数。
 
-export function useThreadList() {
-  return useQuery({
-    queryKey: threadQueryKeys.list,
-    queryFn: () => httpGet<ChatThreadItem[]>('/chat-thread/list'),
-  });
-}
+export function useThreadList() {  // 声明 useThreadList 的调用入口及其输入约定。
+  return useQuery({  // 以当前分支的结果结束本步骤。
+    queryKey: threadQueryKeys.list,  // 记录以稳定键组织服务端缓存。
+    queryFn: () => httpGet<ChatThreadItem[]>('/chat-thread/list'),  // 记录执行获取最新数据的请求。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
 
-export function useCreateThread() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: CreateThreadRequest = {}) =>
-      httpPost<CreateThreadRequest, ChatThreadItem>('/chat-thread/create', payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
-    },
-  });
-}
+export function useCreateThread() {  // 声明 useCreateThread 的调用入口及其输入约定。
+  const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
+  return useMutation({  // 以当前分支的结果结束本步骤。
+    mutationFn: (payload: CreateThreadRequest = {}) =>  // 提供 mutationFn 的值或类型约束。
+      httpPost<CreateThreadRequest, ChatThreadItem>('/chat-thread/create', payload),  // 补全当前数据结构或表达式的这一项。
+    onSuccess: () => {  // 记录在请求成功后更新界面或缓存。
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });  // 补全当前数据结构或表达式的这一项。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
 
-export function useRenameThread() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: RenameThreadRequest) =>
-      httpPost<RenameThreadRequest, ChatThreadItem>('/chat-thread/rename', payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
-    },
-  });
-}
+export function useRenameThread() {  // 声明 useRenameThread 的调用入口及其输入约定。
+  const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
+  return useMutation({  // 以当前分支的结果结束本步骤。
+    mutationFn: (payload: RenameThreadRequest) =>  // 提供 mutationFn 的值或类型约束。
+      httpPost<RenameThreadRequest, ChatThreadItem>('/chat-thread/rename', payload),  // 补全当前数据结构或表达式的这一项。
+    onSuccess: () => {  // 记录在请求成功后更新界面或缓存。
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });  // 补全当前数据结构或表达式的这一项。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
 
-export function useDeleteThread() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: DeleteThreadRequest) =>
-      httpPost<DeleteThreadRequest, OkResponse>('/chat-thread/delete', payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
-    },
-  });
-}
+export function useDeleteThread() {  // 声明 useDeleteThread 的调用入口及其输入约定。
+  const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
+  return useMutation({  // 以当前分支的结果结束本步骤。
+    mutationFn: (payload: DeleteThreadRequest) =>  // 提供 mutationFn 的值或类型约束。
+      httpPost<DeleteThreadRequest, OkResponse>('/chat-thread/delete', payload),  // 补全当前数据结构或表达式的这一项。
+    onSuccess: () => {  // 记录在请求成功后更新界面或缓存。
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });  // 补全当前数据结构或表达式的这一项。
+    },  // 结束或衔接当前声明、表达式或组件参数。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
 
-// 服务端历史包含尚待人工响应的中断，刷新后可直接恢复界面。
-export function useThreadMessages(threadId: string | undefined, agentId: string) {
-  return useQuery({
-    queryKey: [...threadQueryKeys.messages(threadId ?? ''), agentId],
-    queryFn: () =>
-      httpGet<ThreadMessagesResponse>('/chat-thread/messages', {
-        thread_id: threadId,
-        agent_id: agentId,
-      }),
-    enabled: Boolean(threadId && agentId),
-  });
-}
+// 历史包含未决 HITL，键只依赖稳定的会话 ID。
+export function useThreadMessages(threadId: string | undefined) {  // 声明 useThreadMessages 的调用入口及其输入约定。
+  return useQuery({  // 以当前分支的结果结束本步骤。
+    queryKey: threadQueryKeys.messages(threadId ?? ''),  // 记录以稳定键组织服务端缓存。
+    queryFn: () => httpGet<ThreadMessagesResponse>('/chat-thread/messages', { thread_id: threadId }),  // 记录执行获取最新数据的请求。
+    enabled: Boolean(threadId),  // 记录是否启用这项能力。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。
 
-// 诊断快照和用户历史独立读取。
-export function useThreadState(threadId: string | undefined, agentId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: [...threadQueryKeys.state(threadId ?? ''), agentId],
-    queryFn: () =>
-      httpGet<ThreadStateResponse>('/chat-thread/state', {
-        thread_id: threadId,
-        agent_id: agentId,
-      }),
-    enabled: enabled && Boolean(threadId && agentId),
-  });
-}
+// 诊断快照只在诊断面板打开时读取，不跟随正文请求。
+export function useThreadState(threadId: string | undefined, enabled: boolean) {  // 声明 useThreadState 的调用入口及其输入约定。
+  return useQuery({  // 以当前分支的结果结束本步骤。
+    queryKey: threadQueryKeys.state(threadId ?? ''),  // 记录以稳定键组织服务端缓存。
+    queryFn: () => httpGet<ThreadStateResponse>('/chat-thread/state', { thread_id: threadId }),  // 记录执行获取最新数据的请求。
+    enabled: Boolean(threadId && enabled),  // 记录是否启用这项能力。
+  });  // 结束或衔接当前声明、表达式或组件参数。
+}  // 结束或衔接当前声明、表达式或组件参数。

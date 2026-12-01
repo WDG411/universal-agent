@@ -1,50 +1,91 @@
 # 忽略本机环境变量与密钥文件。带占位符的环境变量模板允许提交。
+# 忽略本地部署配置和凭证。
 .env
+# 忽略按环境区分的本地配置。
 .env.*
+# 允许共享配置变量模板。
 !.env.example
+# 忽略开发者个人覆盖设置。
 *.local
 
 # Python 字节码、工具缓存、本地虚拟环境和 Notebook 保存点。
+# 忽略Python 自动生成的缓存目录。
 __pycache__/
+# 忽略Python 字节码或编译扩展。
 *.py[cod]
+# 忽略Jython 的 JVM 字节码。
 *$py.class
+# 忽略本机生成的动态共享库。
 *.so
+# 忽略pytest 测试结果缓存。
 .pytest_cache/
+# 忽略mypy 静态检查缓存。
 .mypy_cache/
+# 忽略Ruff 静态检查缓存。
 .ruff_cache/
+# 忽略测试覆盖率测量文件。
 .coverage
+# 忽略已生成的覆盖率网页报告。
 htmlcov/
+# 忽略项目目录内隐藏虚拟环境。
 .venv/
+# 忽略项目目录内普通虚拟环境。
 venv/
+# 忽略Notebook 临时保存点。
 .ipynb_checkpoints/
 
 # 前端依赖、构建产物和包管理器调试日志。
+# 忽略npm 安装的可复现依赖。
 node_modules/
+# 忽略浏览器生产构建结果。
 dist/
+# 忽略服务端渲染构建结果。
 dist-ssr/
+# 忽略npm 调试日志。
 npm-debug.log*
+# 忽略Yarn 调试日志。
 yarn-debug.log*
+# 忽略Yarn 错误日志。
 yarn-error.log*
+# 忽略pnpm 调试日志。
 pnpm-debug.log*
+# 忽略Lerna 调试日志。
 lerna-debug.log*
 
 # 本地运行数据、日志、数据库文件以及文档 OCR 的解析检查点。
+# 忽略上传文件与其他本地运行数据。
 data/
+# 忽略集中存放的日志目录。
 logs/
+# 忽略各组件运行日志。
 *.log
+# 忽略本机数据库文件。
 *.db
+# 忽略本机 SQLite 数据文件。
 *.sqlite3
+# 忽略文档解析检查点目录。
 *.ingest/
 
 # IDE 和操作系统生成的文件。VS Code 扩展推荐列表可以共享。
+# 忽略JetBrains IDE 配置。
 .idea/
+# 忽略VS Code 工作区本地设置。
 .vscode/*
+# 允许共享 VS Code 扩展列表。
 !.vscode/extensions.json
+# 忽略macOS 目录信息。
 .DS_Store
+# 忽略Windows 文件缩略图缓存。
 Thumbs.db
+# 忽略Visual Studio 的个人项目选项。
 *.suo
+# 忽略Visual Studio Node 工具生成的数据。
 *.ntvs*
+# 忽略Visual Studio Node 工程文件。
 *.njsproj
+# 忽略Visual Studio 解决方案文件。
 *.sln
+# 忽略编辑器交换文件。
 *.swp
+# 忽略其他 Vim 交换文件。
 *.sw?

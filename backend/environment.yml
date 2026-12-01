@@ -4,11 +4,11 @@
 name: learn-agent
 # 以定义顺序查找 Conda 软件包。
 channels:
-  - defaults
-  - conda-forge
-dependencies:
-  - python=3.13
-  - pip
-  - pip:
+  - defaults  # 先从 Conda 默认源解析 Python 和基础依赖。
+  - conda-forge  # 默认源缺少依赖时可使用社区源。
+dependencies:  # 定义解释器、包管理器与应用依赖。
+  - python=3.13  # 统一服务和测试使用的 Python 主次版本。
+  - pip  # 在 Conda 环境中安装 PyPI 包。
+  - pip:  # 创建 Conda 环境时同步安装后端依赖。
       # 应用和测试依赖维护在同一清单中。
       - -r requirements.txt

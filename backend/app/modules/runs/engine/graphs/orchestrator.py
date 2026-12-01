@@ -1,40 +1,28 @@
-# 编译应用使用的主图。路由选择子图，所有工作流进入审核，主图统一持有持久化检查点。
+# 主图统一持有会话检查点。两条回复分支的候选答案都交给同一个审核节点。
 
-from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.constants import START
-from langgraph.graph import StateGraph
-from langgraph.graph.state import CompiledStateGraph
+from langgraph.checkpoint.base import BaseCheckpointSaver  # 引入 BaseCheckpointSaver，供下文使用。
+from langgraph.constants import START  # 引入 START，供下文使用。
+from langgraph.graph import StateGraph  # 声明 LangGraph 的状态与节点拓扑。
+from langgraph.graph.state import CompiledStateGraph  # 引入 CompiledStateGraph，供下文使用。
 
-from app.modules.runs.engine.reviewer import OutputReviewer
-from app.modules.runs.engine.router import IntentRouter
-from app.modules.runs.engine.state import AgentRuntimeContext, AgentState
+from app.modules.runs.engine.reviewer import OutputReviewer  # 引入 OutputReviewer，供下文使用。
+from app.modules.runs.engine.router import IntentRouter  # 引入 IntentRouter，供下文使用。
+from app.modules.runs.engine.state import AgentRuntimeContext, AgentState  # 引入供本文件共用的 AgentRuntimeContext、AgentState。
 
-from .workflows import (
-    build_chitchat_workflow,
-    build_knowledge_workflow,
-    build_task_workflow,
-    fallback_node,
-)
+from .workflows import build_chitchat_workflow, build_normal_workflow  # 构建无工具的闲聊分支，并构建完整工具分支。
 
 
-# 节点名也是检查点恢复读写的一部分。保存旧任务时应在迁移方案中考虑节点改名。
-def build_main_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
-    """装配统一主 Graph：
-    START -> route_node -> [task_agent | knowledge_agent | chitchat | fallback] -> review_node -> END
-    """
-    builder = StateGraph(AgentState, context_schema=AgentRuntimeContext)
+def build_main_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:  # 编译可恢复的主图。
+    """START → 意图 → 闲聊或正常 → 审核 → END。"""
+    builder = StateGraph(AgentState, context_schema=AgentRuntimeContext)  # 创建 StateGraph 实例，结果存入builder。
 
-    # 先注册所有合法目标节点。运行时路由函数通过 Command 指定衔接的目标。
-    builder.add_node("route_node", IntentRouter())
-    builder.add_node("task_agent", build_task_workflow())
-    builder.add_node("knowledge_agent", build_knowledge_workflow())
-    builder.add_node("chitchat", build_chitchat_workflow())
-    builder.add_node("fallback", fallback_node)
-    builder.add_node("review_node", OutputReviewer(max_revisions=1))
+    # 意图以 Command 指定回复分支，审核可将候选答案退回原分支修订一次。
+    builder.add_node("route_node", IntentRouter())  # 登记一个图节点。
+    builder.add_node("chitchat", build_chitchat_workflow())  # 登记一个图节点。
+    builder.add_node("normal", build_normal_workflow())  # 登记一个图节点。
+    builder.add_node("review_node", OutputReviewer(max_revisions=1))  # 登记一个图节点。
 
-    # 主图入口始终在路由，并为每个业务分支统一接入审核。
-    builder.add_edge(START, "route_node")
-    for workflow_name in ("task_agent", "knowledge_agent", "chitchat", "fallback"):
-        builder.add_edge(workflow_name, "review_node")
-
-    return builder.compile(checkpointer=checkpointer)
+    builder.add_edge(START, "route_node")  # 登记图节点之间的执行边。
+    builder.add_edge("chitchat", "review_node")  # 登记图节点之间的执行边。
+    builder.add_edge("normal", "review_node")  # 登记图节点之间的执行边。
+    return builder.compile(checkpointer=checkpointer)  # 返回编译图并配置持久化。

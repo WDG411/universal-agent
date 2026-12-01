@@ -1,154 +1,155 @@
 # 知识库 HTTP 层区分文件上传、推荐配置和确认入库。列表、预览与事件订阅均受账号权限约束。
 
-from collections.abc import AsyncGenerator
-from uuid import UUID
+from collections.abc import AsyncGenerator  # 引入 AsyncGenerator，供下文使用。
+from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.sse import EventSourceResponse, ServerSentEvent
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile  # 按业务模块组织 FastAPI 路由，并让框架注入鉴权、数据库或资源依赖。
+from fastapi.sse import EventSourceResponse, ServerSentEvent  # 从异步事件序列创建 SSE 响应，并编码客户端可接收的单条 SSE。
+from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
-from app.common.schemas import OkResponse
-from app.infra.database import get_session
-from app.modules.auth.deps import get_current_user, get_stream_user_id
-from app.modules.auth.models import User
-from app.modules.knowledge.ingestion.chunking import ChunkingRecommendation
+from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
+from app.infra.database import get_session  # 取得请求级数据库会话。
+from app.modules.auth.deps import get_current_user, get_stream_user_id  # 引入供本文件共用的 get_current_user、get_stream_user_id。
+from app.modules.auth.models import User  # 引入 User，供下文使用。
+from app.modules.knowledge.ingestion.chunking import ChunkingRecommendation  # 引入 ChunkingRecommendation，供下文使用。
 
-from .schemas import (
-    CreateKnowledgeBaseRequest,
-    DeleteDocumentRequest,
-    DeleteKnowledgeBaseRequest,
-    IngestDocumentRequest,
-    KnowledgeBaseItem,
-    KnowledgeDocumentItem,
-    RecommendChunkingRequest,
-    RetrievedChunkItem,
-    RetrievePreviewRequest,
-    RetryDocumentRequest,
-    ToggleDocumentRequest,
-    UpdateKnowledgeConfigRequest,
-)
-from .service import KnowledgeService
+from .schemas import (  # 从 .schemas 引入下面这组依赖。
+    CreateKnowledgeBaseRequest,  # 补全当前多行表达式的组成项。
+    DeleteDocumentRequest,  # 补全当前多行表达式的组成项。
+    DeleteKnowledgeBaseRequest,  # 补全当前多行表达式的组成项。
+    IngestDocumentRequest,  # 补全当前多行表达式的组成项。
+    KnowledgeBaseItem,  # 补全当前多行表达式的组成项。
+    KnowledgeDocumentItem,  # 补全当前多行表达式的组成项。
+    RecommendChunkingRequest,  # 补全当前多行表达式的组成项。
+    RetrievedChunkItem,  # 补全当前多行表达式的组成项。
+    RetrievePreviewRequest,  # 补全当前多行表达式的组成项。
+    RetryDocumentRequest,  # 补全当前多行表达式的组成项。
+    ToggleDocumentRequest,  # 补全当前多行表达式的组成项。
+    UpdateKnowledgeConfigRequest,  # 补全当前多行表达式的组成项。
+)  # 结束本组导入项。
+from .service import KnowledgeService  # 引入 KnowledgeService，供下文使用。
 
-router = APIRouter(prefix="/api/knowledge", tags=["知识库与 RAG"])
+router = APIRouter(prefix="/api/knowledge", tags=["知识库与 RAG"])  # 创建 APIRouter 实例，结果存入router。
 
 
+# 声明 get_knowledge_service 入口，具体输入和返回值由签名约束。
 def get_knowledge_service(request: Request, session: AsyncSession = Depends(get_session)) -> KnowledgeService:
-    return KnowledgeService(session, retriever=request.app.state.knowledge_retriever)
+    return KnowledgeService(session, retriever=request.app.state.knowledge_retriever)  # 返回创建 KnowledgeService 实例。
 
 
-@router.get("/list", response_model=list[KnowledgeBaseItem], summary="获取知识库及文档列表")
-async def list_knowledge_bases(
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> list[KnowledgeBaseItem]:
-    return await service.list_knowledge_bases(current_user.id)
+@router.get("/list", response_model=list[KnowledgeBaseItem], summary="获取知识库及文档列表")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def list_knowledge_bases(  # 声明异步 list_knowledge_bases 入口，具体输入和返回值由签名约束。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> list[KnowledgeBaseItem]:  # 使用list作为当前表达式的输入。
+    return await service.list_knowledge_bases(current_user.id)  # 返回等待list_knowledge_bases 的结果。
 
 
 # 建立用户级订阅后发布就绪事件，后续只发送变更信号。详细进度由列表接口提供。
-@router.get("/events", response_class=EventSourceResponse, summary="订阅知识库入库变化")
-async def knowledge_events(
-    request: Request,
-    user_id: int = Depends(get_stream_user_id),
-) -> AsyncGenerator[ServerSentEvent, None]:
-    with request.app.state.knowledge_notifications.subscribe(user_id) as pending:
-        yield ServerSentEvent(event="knowledge_ready", data={})
-        while True:
-            await pending.wait()
-            pending.clear()
-            yield ServerSentEvent(event="knowledge_changed", data={})
+@router.get("/events", response_class=EventSourceResponse, summary="订阅知识库入库变化")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def knowledge_events(  # 声明异步 knowledge_events 入口，具体输入和返回值由签名约束。
+    request: Request,  # 传入当前请求。
+    user_id: int = Depends(get_stream_user_id),  # 传入账户 ID。
+) -> AsyncGenerator[ServerSentEvent, None]:  # 使用固定值明确本项参数。
+    with request.app.state.knowledge_notifications.subscribe(user_id) as pending:  # 在受控上下文中subscribe 的结果，退出时自动清理。
+        yield ServerSentEvent(event="knowledge_ready", data={})  # 向上游逐条交付产生的数据或事件。
+        while True:  # 继续迭代，直到条件变化：真。
+            await pending.wait()  # 等待wait 的结果完成。
+            pending.clear()  # 执行 clear 步骤。
+            yield ServerSentEvent(event="knowledge_changed", data={})  # 向上游逐条交付产生的数据或事件。
 
 
-@router.post("/create", response_model=KnowledgeBaseItem, summary="新建知识库")
-async def create_knowledge_base(
-    request: CreateKnowledgeBaseRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> KnowledgeBaseItem:
-    return await service.create_knowledge_base(current_user.id, request)
+@router.post("/create", response_model=KnowledgeBaseItem, summary="新建知识库")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def create_knowledge_base(  # 声明异步 create_knowledge_base 入口，具体输入和返回值由签名约束。
+    request: CreateKnowledgeBaseRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> KnowledgeBaseItem:  # 使用KnowledgeBaseItem作为当前表达式的输入。
+    return await service.create_knowledge_base(current_user.id, request)  # 返回等待组装 knowledge_base。
 
 
-@router.post("/update-config", response_model=KnowledgeBaseItem, summary="更新知识库分块与检索配置")
-async def update_knowledge_config(
-    request: UpdateKnowledgeConfigRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> KnowledgeBaseItem:
-    return await service.update_config(current_user.id, request)
+@router.post("/update-config", response_model=KnowledgeBaseItem, summary="更新知识库分块与检索配置")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def update_knowledge_config(  # 声明异步 update_knowledge_config 入口，具体输入和返回值由签名约束。
+    request: UpdateKnowledgeConfigRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> KnowledgeBaseItem:  # 使用KnowledgeBaseItem作为当前表达式的输入。
+    return await service.update_config(current_user.id, request)  # 返回等待update_config 的结果。
 
 
-@router.post("/delete", response_model=OkResponse, summary="删除知识库")
-async def delete_knowledge_base(
-    request: DeleteKnowledgeBaseRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> OkResponse:
-    return await service.delete_knowledge_base(current_user.id, request)
+@router.post("/delete", response_model=OkResponse, summary="删除知识库")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def delete_knowledge_base(  # 声明异步 delete_knowledge_base 入口，具体输入和返回值由签名约束。
+    request: DeleteKnowledgeBaseRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> OkResponse:  # 使用OkResponse作为当前表达式的输入。
+    return await service.delete_knowledge_base(current_user.id, request)  # 返回等待delete_knowledge_base 的结果。
 
 
 # 接收 multipart 文件并保存待确认文档，Worker 尚不能领取。
-@router.post("/upload", response_model=KnowledgeDocumentItem, status_code=201, include_in_schema=False)
-@router.post("/document-upload", response_model=KnowledgeDocumentItem, status_code=201, summary="上传待入库文档")
-async def upload_document(
-    kb_id: UUID = Form(..., description="目标知识库 ID"),
-    file: UploadFile = File(..., description="待解析入库的文档文件"),
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> KnowledgeDocumentItem:
-    return await service.upload_document(current_user.id, kb_id, file)
+@router.post("/upload", response_model=KnowledgeDocumentItem, status_code=201, include_in_schema=False)  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+@router.post("/document-upload", response_model=KnowledgeDocumentItem, status_code=201, summary="上传待入库文档")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def upload_document(  # 声明异步 upload_document 入口，具体输入和返回值由签名约束。
+    kb_id: UUID = Form(..., description="目标知识库 ID"),  # 传入知识库 ID。
+    file: UploadFile = File(..., description="待解析入库的文档文件"),  # 接收参数 file，类型由签名约束。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> KnowledgeDocumentItem:  # 使用KnowledgeDocumentItem作为当前表达式的输入。
+    return await service.upload_document(current_user.id, kb_id, file)  # 返回等待upload_document 的结果。
 
 
 # 调用只读分块建议的用例，不推进文档状态。
-@router.post("/document-recommend-chunking", response_model=ChunkingRecommendation, summary="推荐文档分块策略")
-async def recommend_chunking(
-    request: RecommendChunkingRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> ChunkingRecommendation:
-    return await service.recommend_document_chunking(current_user.id, request)
+@router.post("/document-recommend-chunking", response_model=ChunkingRecommendation, summary="推荐文档分块策略")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def recommend_chunking(  # 声明异步 recommend_chunking 入口，具体输入和返回值由签名约束。
+    request: RecommendChunkingRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> ChunkingRecommendation:  # 使用ChunkingRecommendation作为当前表达式的输入。
+    return await service.recommend_document_chunking(current_user.id, request)  # 返回等待recommend_document_chunking 的结果。
 
 
 # 确认默认或覆盖分块策略后独立提交后台任务。
-@router.post("/document-ingest", response_model=KnowledgeDocumentItem, status_code=202, summary="确认文档入库")
-async def ingest_document(
-    request: IngestDocumentRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> KnowledgeDocumentItem:
-    return await service.ingest_document(current_user.id, request)
+@router.post("/document-ingest", response_model=KnowledgeDocumentItem, status_code=202, summary="确认文档入库")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def ingest_document(  # 声明异步 ingest_document 入口，具体输入和返回值由签名约束。
+    request: IngestDocumentRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> KnowledgeDocumentItem:  # 使用KnowledgeDocumentItem作为当前表达式的输入。
+    return await service.ingest_document(current_user.id, request)  # 返回等待ingest_document 的结果。
 
 
-@router.post("/document-retry", response_model=KnowledgeDocumentItem, status_code=202, summary="重试文档入库")
-async def retry_document(
-    request: RetryDocumentRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> KnowledgeDocumentItem:
-    return await service.retry_document(current_user.id, request)
+@router.post("/document-retry", response_model=KnowledgeDocumentItem, status_code=202, summary="重试文档入库")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def retry_document(  # 声明异步 retry_document 入口，具体输入和返回值由签名约束。
+    request: RetryDocumentRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> KnowledgeDocumentItem:  # 使用KnowledgeDocumentItem作为当前表达式的输入。
+    return await service.retry_document(current_user.id, request)  # 返回等待retry_document 的结果。
 
 
-@router.post("/document-toggle", response_model=KnowledgeDocumentItem, summary="启用或停用文档检索")
-async def toggle_document(
-    request: ToggleDocumentRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> KnowledgeDocumentItem:
-    return await service.toggle_document(current_user.id, request)
+@router.post("/document-toggle", response_model=KnowledgeDocumentItem, summary="启用或停用文档检索")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def toggle_document(  # 声明异步 toggle_document 入口，具体输入和返回值由签名约束。
+    request: ToggleDocumentRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> KnowledgeDocumentItem:  # 使用KnowledgeDocumentItem作为当前表达式的输入。
+    return await service.toggle_document(current_user.id, request)  # 返回等待toggle_document 的结果。
 
 
-@router.post("/document-delete", response_model=OkResponse, summary="删除知识库文档")
-async def delete_document(
-    request: DeleteDocumentRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> OkResponse:
-    return await service.delete_document(current_user.id, request)
+@router.post("/document-delete", response_model=OkResponse, summary="删除知识库文档")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def delete_document(  # 声明异步 delete_document 入口，具体输入和返回值由签名约束。
+    request: DeleteDocumentRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> OkResponse:  # 使用OkResponse作为当前表达式的输入。
+    return await service.delete_document(current_user.id, request)  # 返回等待delete_document 的结果。
 
 
 # 与 Agent 共用检索器，便于在 UI 中验证实际召回结果。
-@router.post("/retrieve", response_model=list[RetrievedChunkItem], summary="混合检索与重排预览测试")
-async def retrieve_preview(
-    request: RetrievePreviewRequest,
-    current_user: User = Depends(get_current_user),
-    service: KnowledgeService = Depends(get_knowledge_service),
-) -> list[RetrievedChunkItem]:
-    return await service.retrieve_preview(current_user.id, request)
+@router.post("/retrieve", response_model=list[RetrievedChunkItem], summary="混合检索与重排预览测试")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
+async def retrieve_preview(  # 声明异步 retrieve_preview 入口，具体输入和返回值由签名约束。
+    request: RetrievePreviewRequest,  # 传入当前请求。
+    current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
+    service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+) -> list[RetrievedChunkItem]:  # 使用list作为当前表达式的输入。
+    return await service.retrieve_preview(current_user.id, request)  # 返回等待retrieve_preview 的结果。

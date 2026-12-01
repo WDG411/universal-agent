@@ -1,131 +1,131 @@
 # 验证 SDK 事件到公开事件的翻译。重要规则包括内部输出过滤、工具去重和正式正文发布。
 
-from uuid import uuid4
+from uuid import uuid4  # 生成独立的随机标识。
 
-from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage  # 识别或构造模型消息，并识别或构造工具执行结果。
 
-from app.modules.runs.engine.stream import GraphStreamTranslator
+from app.modules.runs.engine.stream import GraphStreamTranslator  # 引入 GraphStreamTranslator，供下文使用。
 
 
 # 将事件对象转成简单元组，方便对输出顺序与载荷作精确比较。
-def _decode_events(events):
-    return [(e.event, e.data) for e in events]
+def _decode_events(events):  # 将事件对象转成简单元组，方便对输出顺序与载荷作精确比较。
+    return [(e.event, e.data) for e in events]  # 返回逐项生成的列表。
 
 
 # 检测节点起止与流式静默策略，内部路由结果不能当作公开分片。
-def test_translator_node_lifecycle_and_nostream_filtering():
+def test_translator_node_lifecycle_and_nostream_filtering():  # 检测节点起止与流式静默策略，内部路由结果不能当作公开分片。
     """验证节点切换成对产出 node_start / node_end，且自动过滤带 nostream 标签的内部模型分片"""
-    translator = GraphStreamTranslator(run_id="r1", thread_id=uuid4(), agent_id="default")
+    translator = GraphStreamTranslator(run_id="r1", thread_id=uuid4())  # 创建 GraphStreamTranslator 实例，结果存入translator。
 
     # 1. 带 nostream 标签的路由模型分片应被静默忽略
-    silent = list(
-        translator.handle_chunk(
-            (),
-            "messages",
-            (AIMessageChunk(content='{"workflow":"task_agent"}', id="m_silent"), {"tags": ["nostream"], "langgraph_node": "route_node"}),
-        )
-    )
-    assert silent == []
+    silent = list(  # 展开为列表，结果存入silent。
+        translator.handle_chunk(  # 使用translator作为当前表达式的输入。
+            (),  # 补充当前集合的这一项。
+            "messages",  # 附加这行文字到当前模板或固定值。
+            (AIMessageChunk(content='{"branch":"normal"}', id="m_silent"), {"tags": ["nostream"], "langgraph_node": "route_node"}),  # 为调用传入 id。
+        )  # 结束 translator.handle_chunk 的参数列表。
+    )  # 结束 list 的参数列表。
+    assert silent == []  # 验证silent等于有序列表。
     # 某些 Provider 的结构化输出不会带上 nostream 标签，由节点来源兜底拦截。
-    for node_name in ("route_node", "review_node"):
-        chunks = translator.handle_chunk(
-            (), "messages",
-            (AIMessageChunk(content='{"workflow":"task_agent"}'), {"langgraph_node": node_name}),
-        )
-        assert list(chunks) == []
+    for node_name in ("route_node", "review_node"):  # 逐项处理有序元组中的 node_name。
+        chunks = translator.handle_chunk(  # handle_chunk 的结果，结果存入chunks。
+            (), "messages",  # 补充当前集合的这一项。
+            (AIMessageChunk(content='{"branch":"normal"}'), {"langgraph_node": node_name}),  # 提供正文内容。
+        )  # 结束 translator.handle_chunk 的参数列表。
+        assert list(chunks) == []  # 验证展开为列表等于有序列表。
 
     # 2. tasks 发起阶段，messages 只负责正文。
-    namespace = ("task_agent:abc",)
-    start = list(translator.handle_chunk(namespace, "tasks", {
-        "id": "task-1", "name": "model", "input": {"private": "hidden"},
-    }))
-    events = _decode_events(
-        translator.handle_chunk(
-            ("task_agent:abc",),
-            "messages",
-            (AIMessageChunk(content="你好", id="m1"), {"langgraph_node": "model"}),
-        )
-    )
-    end = list(translator.handle_chunk(namespace, "tasks", {
-        "id": "task-1", "name": "model", "result": {"private": "hidden"},
-    }))
-    assert _decode_events(start) == [
-        ("node_start", {"run_id": "r1", "node": "task_agent.model", "task_id": "task-1"}),
-    ]
-    assert _decode_events(end) == [
-        ("node_end", {"run_id": "r1", "node": "task_agent.model", "task_id": "task-1"}),
-    ]
-    assert events == [
-        ("token", {"run_id": "r1", "message_id": "m1", "content": "你好", "provisional": True}),
-    ]
+    namespace = ("normal:abc",)  # 设置namespace。
+    start = list(translator.handle_chunk(namespace, "tasks", {  # 展开为列表，结果存入start。
+        "id": "task-1", "name": "model", "input": {"private": "hidden"},  # 将id加入当前映射。
+    }))  # 结束当前键值映射。
+    events = _decode_events(  # _decode_events 的结果，结果存入events。
+        translator.handle_chunk(  # 使用translator作为当前表达式的输入。
+            ("normal:abc",),  # 附加这行文字到当前模板或固定值。
+            "messages",  # 附加这行文字到当前模板或固定值。
+            (AIMessageChunk(content="你好", id="m1"), {"langgraph_node": "model"}),  # 为调用传入 id。
+        )  # 结束 translator.handle_chunk 的参数列表。
+    )  # 结束 _decode_events 的参数列表。
+    end = list(translator.handle_chunk(namespace, "tasks", {  # 展开为列表，结果存入end。
+        "id": "task-1", "name": "model", "result": {"private": "hidden"},  # 将id加入当前映射。
+    }))  # 结束当前键值映射。
+    assert _decode_events(start) == [  # 验证_decode_events 的结果等于有序列表。
+        ("node_start", {"run_id": "r1", "node": "normal.model", "task_id": "task-1"}),  # 提供当前调用所需的文本或标识。
+    ]  # 结束当前集合。
+    assert _decode_events(end) == [  # 验证_decode_events 的结果等于有序列表。
+        ("node_end", {"run_id": "r1", "node": "normal.model", "task_id": "task-1"}),  # 提供当前调用所需的文本或标识。
+    ]  # 结束当前集合。
+    assert events == [  # 验证events等于有序列表。
+        ("token", {"run_id": "r1", "message_id": "m1", "content": "你好", "provisional": True}),  # 提供当前调用所需的文本或标识。
+    ]  # 结束当前集合。
 
 
 # 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回消息。
-def test_translator_singledispatch_dedup_and_draft_removal():
+def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回消息。
     """验证单分派消息转换：工具调用/结果去重、子图汇总包防重，以及审核层 RemoveMessage 撤回草稿"""
-    translator = GraphStreamTranslator(run_id="r2", thread_id=uuid4(), agent_id="default")
+    translator = GraphStreamTranslator(run_id="r2", thread_id=uuid4())  # 创建 GraphStreamTranslator 实例，结果存入translator。
 
     # 先流式输出一条草稿消息 m_draft
-    list(
-        translator.handle_chunk(
-            ("task_agent:1",),
-            "messages",
-            (AIMessageChunk(content="不完整草稿", id="m_draft"), {"langgraph_node": "model"}),
-        )
-    )
+    list(  # 展开为列表。
+        translator.handle_chunk(  # 使用translator作为当前表达式的输入。
+            ("normal:1",),  # 提供当前调用所需的文本或标识。
+            "messages",  # 提供当前调用所需的文本或标识。
+            (AIMessageChunk(content="不完整草稿", id="m_draft"), {"langgraph_node": "model"}),  # 为调用传入 id。
+        )  # 结束 translator.handle_chunk 的参数列表。
+    )  # 结束参数声明，进入函数体。
 
-    list(translator.handle_chunk(("task_agent:1",), "updates", {"model": {"messages": [
-        AIMessage(content="不完整草稿", id="m_draft"),
-    ]}}))
+    list(translator.handle_chunk(("normal:1",), "updates", {"model": {"messages": [  # 展开为列表。
+        AIMessage(content="不完整草稿", id="m_draft"),  # 为调用传入 id。
+    ]}}))  # 结束当前集合。
 
     # 子图内部发出工具调用与结果
-    ai_tc = AIMessage(
-        content="我会先计算。",
-        id="m_tc",
-        tool_calls=[{"id": "tc_1", "name": "add_numbers", "args": {"a": 1, "b": 2}}],
-    )
-    tool_msg = ToolMessage(content="3", id="tm_1", tool_call_id="tc_1", name="add_numbers")
+    ai_tc = AIMessage(  # 创建 AIMessage 实例，结果存入ai_tc。
+        content="我会先计算。",  # 提供正文内容。
+        id="m_tc",  # 为调用传入 id。
+        tool_calls=[{"id": "tc_1", "name": "add_numbers", "args": {"a": 1, "b": 2}}],  # 为调用传入 tool_calls。
+    )  # 结束 AIMessage 的参数列表。
+    tool_msg = ToolMessage(content="3", id="tm_1", tool_call_id="tc_1", name="add_numbers")  # 创建 ToolMessage 实例，结果存入tool_msg。
 
-    sub_events = _decode_events([
-        *translator.handle_chunk(("task_agent:1",), "updates", {"model": {"messages": [ai_tc]}}),
-        *translator.handle_chunk(("task_agent:1",), "updates", {"tools": {"messages": [tool_msg]}}),
+    sub_events = _decode_events([  # _decode_events 的结果，结果存入sub_events。
+        *translator.handle_chunk(("normal:1",), "updates", {"model": {"messages": [ai_tc]}}),  # 展开待处理元素。
+        *translator.handle_chunk(("normal:1",), "updates", {"tools": {"messages": [tool_msg]}}),  # 展开待处理元素。
         # 父图收到子图整体历史汇总包时应自动跳过，不重复发送 tool_call / tool_result
-        *translator.handle_chunk((), "updates", {"task_agent": {"messages": [ai_tc, tool_msg]}}),
-    ])
-    tool_call_events = [e for e in sub_events if e[0] == "tool_call"]
-    tool_result_events = [e for e in sub_events if e[0] == "tool_result"]
-    assert all(event != "answer" for event, _ in sub_events)
-    assert len(tool_call_events) == 1
-    assert tool_call_events[0][1]["message_id"] == "m_tc"
-    assert len(tool_result_events) == 1
+        *translator.handle_chunk((), "updates", {"normal": {"messages": [ai_tc, tool_msg]}}),  # 展开待处理元素。
+    ])  # 结束当前集合。
+    tool_call_events = [e for e in sub_events if e[0] == "tool_call"]  # 设置tool_call_events。
+    tool_result_events = [e for e in sub_events if e[0] == "tool_result"]  # 设置tool_result_events。
+    assert all(event != "answer" for event, _ in sub_events)  # 验证all 的结果满足本用例的预期。
+    assert len(tool_call_events) == 1  # 验证统计元素数量等于1。
+    assert tool_call_events[0][1]["message_id"] == "m_tc"  # 验证tool_call_events中指定的项中指定的项中指定的项等于「m_tc」。
+    assert len(tool_result_events) == 1  # 验证统计元素数量等于1。
 
     # 审核层发出 RemoveMessage(id="m_draft") 撤回草稿 + RemoveMessage(id="never_streamed") 清理内部消息
-    review_events = _decode_events(
-        translator.handle_chunk(
-            (),
-            "updates",
-            {
-                "review_node": {
-                    "messages": [
-                        RemoveMessage(id="m_draft"),
-                        RemoveMessage(id="never_streamed"),
-                    ]
-                }
-            },
-        )
-    )
-    assert review_events == [
-        ("message_remove", {"run_id": "r2", "message_id": "m_draft"}),
-    ]
+    review_events = _decode_events(  # _decode_events 的结果，结果存入review_events。
+        translator.handle_chunk(  # 使用translator作为当前表达式的输入。
+            (),  # 补充当前集合的这一项。
+            "updates",  # 附加这行文字到当前模板或固定值。
+            {  # 补充当前集合的这一项。
+                "review_node": {  # 将review_node加入当前映射。
+                    "messages": [  # 将消息序列加入当前映射。
+                        RemoveMessage(id="m_draft"),  # 为调用传入 id。
+                        RemoveMessage(id="never_streamed"),  # 为调用传入 id。
+                    ]  # 结束当前集合。
+                }  # 结束当前键值映射。
+            },  # 结束当前键值映射。
+        )  # 结束 translator.handle_chunk 的参数列表。
+    )  # 结束 _decode_events 的参数列表。
+    assert review_events == [  # 验证review_events等于有序列表。
+        ("message_remove", {"run_id": "r2", "message_id": "m_draft"}),  # 提供当前调用所需的文本或标识。
+    ]  # 结束当前集合。
 
 
 # 模型只发送完整更新时仍要发布一次正文，重复更新不应造成多条答案。
-def test_complete_message_sends_body_once_without_token_chunks():
-    translator = GraphStreamTranslator(run_id="fallback", thread_id=uuid4(), agent_id="default")
-    update = {"fallback": {"messages": [AIMessage(content="请补充问题", id="reply")]}}
-    emitted = [
-        event for _ in range(2)
-        for event in translator.handle_chunk((), "updates", update) if event.event == "answer"
-    ]
-    assert len(emitted) == 1
-    assert emitted[0].data["content"] == "请补充问题"
+def test_complete_message_sends_body_once_without_token_chunks():  # 模型只发送完整更新时仍要发布一次正文，重复更新不应造成多条答案。
+    translator = GraphStreamTranslator(run_id="fallback", thread_id=uuid4())  # 创建 GraphStreamTranslator 实例，结果存入translator。
+    update = {"fallback": {"messages": [AIMessage(content="请补充问题", id="reply")]}}  # 设置update。
+    emitted = [  # 设置emitted。
+        event for _ in range(2)  # 使用_作为当前表达式的输入。
+        for event in translator.handle_chunk((), "updates", update) if event.event == "answer"  # 持续消费当前序列的元素。
+    ]  # 结束参数声明，进入函数体。
+    assert len(emitted) == 1  # 验证统计元素数量等于1。
+    assert emitted[0].data["content"] == "请补充问题"  # 验证emitted中指定的项的 data中指定的项等于「请补充问题」。

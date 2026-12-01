@@ -1,19 +1,12 @@
-# 集中导出图节点和工作流提示词，调用方依据职责选用对应模板。
+# 集中导出意图、回复分支和审核的提示词。
 
-from .reviewer import REVIEWER_SYSTEM_PROMPT
-from .router import ROUTER_SYSTEM_PROMPT
-from .system import (
-    CHITCHAT_WORKFLOW_PROMPT,
-    KNOWLEDGE_WORKFLOW_PROMPT,
-    TASK_WORKFLOW_PROMPT,
-)
-from .title import TITLE_SYSTEM_PROMPT
+from .reviewer import REVIEWER_SYSTEM_PROMPT  # 引入 REVIEWER_SYSTEM_PROMPT，供下文使用。
+from .router import ROUTER_SYSTEM_PROMPT  # 引入 ROUTER_SYSTEM_PROMPT，供下文使用。
+from .system import CHITCHAT_PROMPT, NORMAL_PROMPT  # 引入供本文件共用的 CHITCHAT_PROMPT、NORMAL_PROMPT。
 
-__all__ = [
-    "CHITCHAT_WORKFLOW_PROMPT",
-    "KNOWLEDGE_WORKFLOW_PROMPT",
-    "REVIEWER_SYSTEM_PROMPT",
-    "ROUTER_SYSTEM_PROMPT",
-    "TASK_WORKFLOW_PROMPT",
-    "TITLE_SYSTEM_PROMPT",
-]
+__all__ = [  # 列出此模块明确对外提供的符号。
+    "CHITCHAT_PROMPT",  # 附加这行文字到当前模板或固定值。
+    "NORMAL_PROMPT",  # 附加这行文字到当前模板或固定值。
+    "REVIEWER_SYSTEM_PROMPT",  # 附加这行文字到当前模板或固定值。
+    "ROUTER_SYSTEM_PROMPT",  # 附加这行文字到当前模板或固定值。
+]  # 结束当前集合。

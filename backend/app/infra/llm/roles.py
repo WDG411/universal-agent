@@ -1,52 +1,64 @@
-# 将不同模态的模型映射到可配置职责。模型目录与执行校验使用相同的候选范围。
+# 请求候选项和设置后台共用模型职责定义，具体模型绑定从数据库读取。
 
-from dataclasses import dataclass
-from typing import Literal
+from dataclasses import dataclass  # 引入 dataclass，供下文使用。
+from typing import Literal  # 引入 Literal，供下文使用。
 
-from app.infra.llm import model_registry
+from app.infra.llm import model_registry  # 引入 model_registry，供下文使用。
 
-ModelRole = Literal["router", "default_chat", "reviewer", "title", "query_expansion", "embedding", "rerank"]
-ModelSelections = dict[ModelRole, str]
-ModelKind = Literal["chat", "embedding", "rerank"]
-
-
-@dataclass(frozen=True, slots=True)
-class ModelRoleOptions:
-    role: ModelRole
-    label: str
-    kind: ModelKind
-    default_model: str
-    models: list[str]
+ModelRole = Literal["router", "chitchat", "normal", "reviewer", "query_expansion", "embedding", "rerank"]  # 设置ModelRole。
+CatalogRole = ModelRole | Literal["chunking_advisor"]  # 设置CatalogRole。
+ModelSelections = dict[ModelRole, str]  # 设置ModelSelections。
+ModelKind = Literal["chat", "embedding", "rerank"]  # 设置ModelKind。
+ModelRoleGroup = Literal["graph", "knowledge"]  # 设置ModelRoleGroup。
 
 
-# 读取已加载模型和职责绑定，组装可供前端展示的默认项与可选项。
-def list_model_role_options() -> list[ModelRoleOptions]:
-    bindings = model_registry.list_roles()
-    pools = {
-        "chat": model_registry.list_models(),
-        "embedding": model_registry.list_embeddings(),
-        "rerank": model_registry.list_rerankers(),
-    }
-    roles: tuple[tuple[ModelRole, str, ModelKind, str], ...] = (
-        ("router", "意图路由", "chat", "router"),
-        ("default_chat", "对话与工具调用", "chat", "default_chat"),
-        ("reviewer", "回答审核", "chat", "router"),
-        ("title", "会话标题", "chat", "router"),
-        ("query_expansion", "检索查询扩展", "chat", "router"),
-        ("embedding", "检索向量", "embedding", "embedding"),
-        ("rerank", "检索重排", "rerank", "rerank"),
-    )
-    return [
-        ModelRoleOptions(role, label, kind, bindings.get(role) or bindings.get(fallback, ""), pools[kind])
-        for role, label, kind, fallback in roles
-    ]
+@dataclass(frozen=True, slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
+class RoleSpec:  # 定义 RoleSpec 的数据结构与行为。
+    label: str  # 声明label的类型约束。
+    kind: ModelKind  # 声明类型标识的类型约束。
+    group: ModelRoleGroup  # 声明group的类型约束。
 
 
-# 回退到既有集合使用的绑定。旧数据缺少索引模型标记时需要保持向量空间一致。
-def legacy_embedding_model() -> str:
-    return model_registry.list_roles().get("legacy_embedding") or model_registry.resolve_role("embedding")
+# 定义职责展示顺序及模型类型，模型 ID 由管理员独立设置。
+ROLE_SPECS: dict[CatalogRole, RoleSpec] = {  # 设置ROLE_SPECS并声明其类型。
+    "router": RoleSpec("意图", "chat", "graph"),  # 将router加入当前映射。
+    "chitchat": RoleSpec("闲聊", "chat", "graph"),  # 将chitchat加入当前映射。
+    "normal": RoleSpec("正常", "chat", "graph"),  # 将normal加入当前映射。
+    "reviewer": RoleSpec("审核", "chat", "graph"),  # 将reviewer加入当前映射。
+    "query_expansion": RoleSpec("检索查询扩展", "chat", "knowledge"),  # 将query_expansion加入当前映射。
+    "embedding": RoleSpec("检索向量", "embedding", "knowledge"),  # 将embedding加入当前映射。
+    "rerank": RoleSpec("检索重排", "rerank", "knowledge"),  # 将rerank加入当前映射。
+    "chunking_advisor": RoleSpec("分块策略建议", "chat", "knowledge"),  # 将chunking_advisor加入当前映射。
+}  # 结束当前键值映射。
 
 
-# 允许结构化任务使用独立配置；缺少该职责绑定时沿用路由模型。
-def structured_chat_role(role: ModelRole) -> str:
-    return role if role in model_registry.list_roles() else "router"
+@dataclass(frozen=True, slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
+class ModelRoleOptions:  # 定义 ModelRoleOptions 的数据结构与行为。
+    role: ModelRole  # 声明模型职责的类型约束。
+    label: str  # 声明label的类型约束。
+    kind: ModelKind  # 声明类型标识的类型约束。
+    group: ModelRoleGroup  # 声明group的类型约束。
+    default_model: str  # 声明default_model的类型约束。
+    models: list[str]  # 声明models的类型约束。
+
+
+def list_model_role_options() -> list[ModelRoleOptions]:  # 声明 list_model_role_options 入口，具体输入和返回值由签名约束。
+    # 候选项只含已加载的同类型模型，分块建议仅在设置页管理。
+    bindings = model_registry.list_roles()  # list_roles 的结果，结果存入bindings。
+    pools = {  # 设置pools。
+        "chat": model_registry.list_models(),  # 将chat加入当前映射。
+        "embedding": model_registry.list_embeddings(),  # 将embedding加入当前映射。
+        "rerank": model_registry.list_rerankers(),  # 将rerank加入当前映射。
+    }  # 结束当前键值映射。
+    return [  # 返回逐项生成的列表。
+        ModelRoleOptions(  # 为返回值组装当前分项。
+            role=role,  # 提供模型职责。
+            label=spec.label,  # 为调用传入 label。
+            kind=spec.kind,  # 提供类型标识。
+            group=spec.group,  # 为调用传入 group。
+            default_model=bindings.get(role, ""),  # 为调用传入 default_model。
+            models=pools[spec.kind],  # 为调用传入 models。
+        )  # 结束 ModelRoleOptions 的参数列表。
+        for role, spec in ROLE_SPECS.items()  # 持续消费当前序列的元素。
+        if role != "chunking_advisor"  # 为当前结果应用过滤条件。
+    ]  # 结束参数声明，进入函数体。
