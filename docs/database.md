@@ -58,6 +58,12 @@ erDiagram
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 账号创建时间。 |
 | `updated_at` | `timestamptz` | 必填，默认当前时间 | 账号记录最后更新时间。 |
 
+### 登录会话与刷新凭证
+
+`identity.sessions` 管理单次设备登录。字段 `id` 对应 JWT 的 `sid`，`user_id` 指向账号，`created_at` 记录登录时间，`expires_at` 限制整个家族的期限，`revoked_at` 保存撤销时间。
+
+`identity.refresh_tokens` 管理该家族的刷新链。字段 `token_hash` 保存随机凭证摘要，`session_id` 关联登录会话，`issued_at` 记录发放时间，`used_at` 标记旧凭证已消费。Redis 保存带 TTL 的会话缓存与限流依据，PostgreSQL 裁决请求授权。
+
 ### 2.2 `conversation.threads` — 会话元数据
 
 | 字段 | 类型 | 约束和默认值 | 作用 |
@@ -140,7 +146,7 @@ erDiagram
 | `top_k` | 整数，默认 `4`，范围 1–20 | 目标返回父块数。工具或召回测试显式指定的值优先，实际返回可以更少。 |
 | `query_strategy` | 字符串，默认 `single`，可选 `multi_query` | `single` 用原问题召回，`multi_query` 可额外生成至多两条查询并融合结果。 |
 
-`config` 是知识库当前默认值。Worker 使用入库尝试冻结的 `chunking` 与 `embedding_model`。线上检索使用知识库当前检索参数和请求覆盖值。库内存在状态不为 `uploaded` 的文档时，当前服务会拒绝直接切换该库的向量模型。多个挂载库使用不同模型时，召回按模型分别访问对应集合。
+`config` 是知识库当前默认值。Worker 使用入库尝试冻结的 `chunking`、`embedding_model` 和目标 `catalog_id`。线上检索使用知识库当前检索参数和请求覆盖值。库内存在状态不为 `uploaded` 的文档时，当前服务会拒绝直接切换该库的向量模型。多个挂载库使用不同模型时，召回按模型分别访问对应集合。
 
 ### 2.6 `knowledge.ingestion_jobs` — 入库执行尝试
 
@@ -158,6 +164,8 @@ erDiagram
 | `queued_at` | `timestamptz` | 必填，默认当前时间 | 进入队列的时间，是消费顺序的首要排序键。 |
 | `started_at` | `timestamptz` | 排队时可空 | 首次开始处理的时间。进程停机回到排队时保留原值。 |
 | `finished_at` | `timestamptz` | 仅终态必填 | 这次尝试完成或失败的时间。 |
+
+入库领取使用 `lease_token` 确认 Worker 所有权，`lease_until` 保存数据库侧到期时间。索引写入目标由 `catalog_id` 标识。旧任务在首次领取时补齐该字段。在途模型切换可重新排队同一任务并更新目标代际。
 
 ### 2.7 `knowledge.parent_chunks` — RAG 父语义块
 
@@ -313,9 +321,9 @@ Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立
 ### 文档入库和检索
 
 1. **上传**。保存原文件，创建 `uploaded` 记录。LLM 策略建议只读取文件元数据和结构统计，客户端可选择是否在确认时提交分块覆盖。
-2. **确认**。把文档 `status = 'processing'` 与独立的 `queued` 任务放进同一次提交。Worker 用 PostgreSQL 会话级 advisory lock 串行领取活跃任务，按 `queued_at, id` 排序。
+2. **确认**。把文档 `status = 'processing'` 与独立的 `queued` 任务放进同一次提交。独立 Worker 按 `queued_at, id` 使用 `SKIP LOCKED` 并行领取。每份文档使用独立会话锁与 60 秒租约，每 15 秒续租。提交通知负责及时唤醒，周期性扫描兜底重领。
 3. **解析**。长 PDF 在原文件旁的 `<doc_id>.ingest/` 写入 `pages.txt`（总页数）、`<start>-<end>.md`（固定宽度的原页区间批次，0 起始、右端不包含）和 `parsed.md`（合并正文）。API 的 `pages_done` 从连续完成区间计算，`pages_total` 读取总页数。两者均是读取时计算的展示字段。
-4. **索引**。按入库快照生成父子块，先清除同一文档遗留的向量并批量写入 Milvus，再用一个 PostgreSQL 事务替换父块、写入计数并同时把文档置为 `ready`、任务置为 `succeeded`。两个存储分别提交。Worker 失败时尝试清理部分向量，召回始终用 PostgreSQL 的就绪与启用状态过滤命中。
+4. **索引**。按入库快照生成父子块，先清除同一文档遗留的向量并批量写入 Milvus，再用一个 PostgreSQL 事务替换父块、写入计数并同时把文档置为 `ready`、任务置为 `succeeded`。两个存储分别提交。Worker 在发布事务内核对模型代际和领取凭证。代际变化时清理该任务的旧集合写入，保留解析检查点并重排。召回以当前就绪且启用的文档过滤结果。
 5. **通知与删除**。入库事务通过 `knowledge_ingestion_changed` 发出 PostgreSQL 通知，载荷只有用户 ID。SSE 通知浏览器重新拉取最新快照。文档或库删除先提交业务记录，再清理 Milvus 和原文件目录。历史引用快照随会话检查点保存。
 
 ### 初始化与部署边界

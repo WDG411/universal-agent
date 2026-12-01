@@ -1,5 +1,6 @@
 // 登录后的工作台外壳，装配会话导航、知识库更新订阅和当前工作区。
 
+import { toast } from 'sonner';  // 向用户报告注销失败。
 import { useLocation, useNavigate, useParams } from 'react-router-dom';  // 匹配路由并处理页面导航。
 import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
 import { useAuthStore } from '@/features/auth/store';  // 引入 @/features/auth/store 提供的能力。
@@ -9,6 +10,7 @@ import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/c
 import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/attachments';  // 引入 @/features/conversations/runtime/attachments 提供的能力。
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';  // 引入 @/features/knowledge/api 提供的能力。
 import { KnowledgeWorkspace } from '@/features/knowledge/components/KnowledgeWorkspace';  // 引入 @/features/knowledge/components/KnowledgeWorkspace 提供的能力。
+import { logoutAuthSession } from '@/shared/api/token';  // 用户退出时通知后端撤销 JWT。
 import { clearWorkspaceSession } from './session';  // 引入 ./session 提供的能力。
 
 export function AppLayout() {  // 声明 AppLayout 的调用入口及其输入约定。
@@ -56,7 +58,13 @@ export function AppLayout() {  // 声明 AppLayout 的调用入口及其输入�
     }  // 结束或衔接当前声明、表达式或组件参数。
   }  // 结束或衔接当前声明、表达式或组件参数。
 
-  function handleLogout() {  // 声明 handleLogout 的调用入口及其输入约定。
+  async function handleLogout() {  // 退出当前登录会话。
+    try {  // 先完成服务端撤销。
+      await logoutAuthSession();  // 关闭该会话已打开的流。
+    } catch (error) {  // 网络故障时由用户决定是否重试。
+      toast.error(error instanceof Error ? error.message : '退出失败');  // 显示可恢复错误。
+      return;  // 保留可重试的会话状态。
+    }  // 确认后端注销成功后再清理。
     clearWorkspaceSession(queryClient);  // 执行 clearWorkspaceSession，更新或消费当前数据。
     navigate('/login', { replace: true });  // 执行 navigate，更新或消费当前数据。
   }  // 结束或衔接当前声明、表达式或组件参数。

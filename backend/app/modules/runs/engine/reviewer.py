@@ -138,7 +138,6 @@ class OutputReviewer:  # 审核候选答案，必要时将它退回同一分支�
         return ReviewDecision(passed=True, comment="回复完整切题")  # 返回创建 ReviewDecision 实例。
 
     # 根据回复分支、候选正文与修订次数决定需要模型审核、重新生成或完成。
-    # 根据回复分支、候选正文与修订次数决定需要模型审核、重新生成或完成。
     async def __call__(self, state: AgentState, runtime: Runtime[AgentRuntimeContext]) -> Command[Literal["chitchat", "normal", "__end__"]]:
         messages = state.get("messages") or []  # 设置消息序列。
         response_branch = state.get("response_branch", "normal")  # 查找指定键并允许按默认值处理缺失，结果存入response_branch。

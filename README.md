@@ -8,7 +8,7 @@
 agent-react/
 ├── backend/    # 后端服务（FastAPI + LangGraph 编排 + RAG 检索 + 异步入库队列）
 ├── frontend/   # 前端工作台（React 19 + Vite 8 + Tailwind CSS + Zustand + TanStack Query）
-├── deploy/     # 容器化部署编排（PostgreSQL 16 + Milvus 3.0 + MinIO + Etcd + Attu）
+├── deploy/     # 容器化部署编排（PostgreSQL 16 + Milvus 3.0 + MinIO + Etcd + Attu + Redis）
 └── docs/       # 架构规范、前后端通信协议与交接文档
 ```
 
@@ -23,7 +23,16 @@ cd deploy
 docker compose up -d
 ```
 
-PostgreSQL 官方镜像首次初始化数据卷时执行 `deploy/postgres/init/`，创建业务表、模型目录和检查点表。已有数据卷不会重放初始化脚本。
+PostgreSQL 官方镜像首次初始化数据卷时执行 `deploy/postgres/init/`，创建业务表、模型目录和检查点表。已有数据卷升级时，从仓库根目录显式应用新增的两个幂等脚本。
+
+已有数据卷的升级命令如下。
+
+```powershell
+# 增加入库任务租约和索引代际。
+Get-Content -Raw -Encoding utf8 deploy/postgres/init/04-ingestion-leases.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+# 创建可撤销会话与刷新令牌轮换记录。
+Get-Content -Raw -Encoding utf8 deploy/postgres/init/05-auth-sessions.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
 
 ### 2. 配置并启动后端（Conda）
 
@@ -35,11 +44,24 @@ copy .env.example .env
 
 # 使用 Conda 环境启动（使用 Docker 已初始化的业务表，Windows 自动启用 SelectorEventLoop）
 conda activate learn-agent
+# 安装后端依赖，包括 Redis 客户端。
+pip install -r requirements.txt
 # 通过项目入口启动 Uvicorn，服务默认监听 127.0.0.1:8000。
 python -m app.main
 ```
 
-数据库重构后，使用 `identity`、`conversation`、`knowledge`、`model_catalog` 和 `checkpoint`。首次部署应用前，先让 Docker 完成数据库初始化。
+在第二个终端从同一个后端目录启动入库 Worker。两端共用配置和原文件目录。
+
+```powershell
+# 进入使用同一份 .env 和入库目录的后端项目。
+cd backend
+# 使用与 API 相同的 Conda 环境。
+conda activate learn-agent
+# 监听并执行已提交的 PostgreSQL 入库任务。
+python -m app.worker
+```
+
+数据库使用 `identity`、`conversation`、`knowledge`、`model_catalog` 和 `checkpoint`。旧版访问令牌升级后须重新登录。首次部署应用前，先让 Docker 完成数据库初始化。
 
 模型目录通过左下角头像 → 设置 → 模型管理。先在「平台」配置共享的 Base URL 和 API Key，然后在「模型」添加上游名称并选择平台。平台 API Key 只以密文写入 `model_catalog.platforms.api_key_ciphertext`。默认连接未保存平台 Key 时可使用 `.env` 的提供商密钥。部署时可配置 `MODEL_API_KEY_ENCRYPTION_SECRET` 并和数据库一起保管。默认本机开发模式下首位注册账号自动获得权限。生产部署通过受信数据库连接为指定账号设置 `identity.users.is_admin`。模型引用和职责绑定的限制见 [协议文档](./docs/protocol.md#25-模型目录与设置)。
 

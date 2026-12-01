@@ -53,5 +53,5 @@ agent-react/
 ## 4. 前后端通信契约铁律
 
 - **RPC 风格**：所有接口统一 `/api/<模块>/<动作>`（**无 `/v1`**），**仅允许 `GET` 和 `POST`**，禁止 `PUT` / `PATCH` / `DELETE`。
-- **鉴权与归属校验**：除登录、注册、健康检查外全部强制 JWT，涉及 `thread_id` / `kb_id` / `doc_id` 的操作必须校验归属权。
+- **鉴权与归属校验**：业务接口强制 JWT，注册、登录和健康检查公开，刷新与登出使用受保护的会话 Cookie，涉及 `thread_id` / `kb_id` / `doc_id` 的操作必须校验归属权。
 - **契约同步**：修改接口或 SSE 事件时，按 `docs/protocol.md` → `backend/app/modules/*/schemas.py` → `frontend/src/protocol/` 顺序同步更新。

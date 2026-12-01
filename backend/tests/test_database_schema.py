@@ -66,4 +66,4 @@ def test_legacy_tokens_cannot_authenticate_against_new_user_ids():  # 验证 leg
     )  # 结束 jwt.encode 的参数列表。
     with pytest.raises(UnauthorizedError):  # 在受控上下文中raises 的结果，退出时自动清理。
         decode_access_token(old_token)  # 调用 decode_access_token 处理当前值。
-    assert decode_access_token(create_access_token(1, "test"))["sub"] == "1"  # 验证decode_access_token 的结果中指定的项等于「1」。
+    assert decode_access_token(create_access_token(1, "test", uuid4()))["sub"] == "1"  # 验证decode_access_token 的结果中指定的项等于「1」。

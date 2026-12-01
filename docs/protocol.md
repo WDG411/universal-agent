@@ -13,7 +13,7 @@
   - 后端：`http://127.0.0.1:8000`
   - 前端：`http://127.0.0.1:5173`，Vite 将 `/api/*` 反向代理至后端 `http://127.0.0.1:8000`（后端同时保留本地 CORS 配置便于独立调试）。
 - **字段命名**：JSON 请求体、响应体及 SSE 载荷统一使用 **`snake_case`**。
-- **鉴权方式**：**JWT Bearer Token**。除 `/api/auth/register`、`/api/auth/login` 与 `/health` 外，所有业务接口均需携带请求头：
+- **鉴权方式**：**JWT Bearer Token**。除注册、登录、刷新、登出和健康探针外，接口需携带请求头：
   ```http
   Authorization: Bearer <access_token>
   ```
@@ -28,8 +28,14 @@
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `POST /api/auth/register` | `{ username, password }` | `{ id, username, created_at }` | 注册新用户 |
-| `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: { id, username } }` | 登录签发 JWT |
+| `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: { id, username } }` | 创建登录会话，签发短期 JWT 和刷新 Cookie |
+| `POST /api/auth/refresh` | HttpOnly Cookie `agent_refresh` | 与登录相同 | 轮换刷新凭证并换发 JWT |
+| `POST /api/auth/logout` | Cookie `agent_refresh` | `{ ok: true }` | 撤销当前登录会话，清除 Cookie，并通知已开 SSE |
 | `GET /api/auth/me` | Header JWT | `{ id, username }` | 获取当前登录用户 |
+
+访问令牌包含 `sid`。业务接口查验 PostgreSQL 的账号与会话状态，Redis 命中已撤销状态时可提前拒绝。刷新 Cookie 的路径为 `/api/auth`，使用 `HttpOnly`、`SameSite=Strict` 以及部署环境的 `Secure` 设置。Cookie 认证检查浏览器来源。发现已用刷新凭证被重放时撤销该家族，返回 401 `REFRESH_REUSED`。统一请求层合并并行 401 的刷新请求，成功后仅重试原请求一次。会话撤销会关闭已建立的知识库和对话 SSE，通知漏送时由周期性回源兜底。
+
+登录和对话执行共享 Redis 限流。超额返回 429 `RATE_LIMITED`，限流服务暂不可用时返回 503 `RATE_LIMIT_UNAVAILABLE`。访问会话校验可回源 PostgreSQL。
 
 ### 2.2 会话管理（`chat_thread`）
 
@@ -85,7 +91,7 @@
 
 确认时省略 `chunking` 即使用知识库当前的默认分块设置，传入的策略只应用于该文档。后端保存当次入库配置，向量模型沿用知识库索引。知识库内只有待确认的文档时仍可更改向量模型。富格式文件在确认和重试时校验 MinerU 配置。长 PDF 仍按页范围分批解析，合并后执行语义分块。
 
-确认和重试返回 `status: "processing"`，表示任务已提交。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留文档 ID、确认入库时的设置和已完成批次。状态为 `uploaded` 的文档可以删除，排队或执行中的文档及其知识库删除请求返回 409。
+确认和重试返回 `status: "processing"`，表示任务已提交给独立 Worker。Worker 使用 PostgreSQL 通知唤醒和租约回收。在途文档遇到向量代际切换时回到 `queued`，继续复用原解析检查点。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留文档 ID、确认入库时的设置和已完成批次。状态为 `uploaded` 的文档可以删除，排队或执行中的文档及其知识库删除请求返回 409。
 
 知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`。收到任一事件后读取 `GET /api/knowledge/list` 获取最新快照。断线重连使用相同流程补齐离线期间的状态变化。通知可合并，知识库事件不携带对话 `run_id`。
 

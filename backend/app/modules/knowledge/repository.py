@@ -7,12 +7,13 @@ from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识
 from sqlalchemy import desc, select  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
+from app.modules.models.models import ModelEntry  # 查询当前索引代际。
+
 from .chunk_models import KnowledgeParentChunk  # 引入 KnowledgeParentChunk，供下文使用。
 from .retrieval.repository import ParentChunkRepository  # 引入 ParentChunkRepository，供下文使用。
 
-# 引入供本文件共用的 ACTIVE_INGESTION_STATUSES、IngestionJob、KnowledgeBase、KnowledgeDocument。
-from .models import ACTIVE_INGESTION_STATUSES, IngestionJob, KnowledgeBase, KnowledgeDocument
-from .notifications import notify_ingestion_change  # 引入 notify_ingestion_change，供下文使用。
+from .models import IngestionJob, KnowledgeBase, KnowledgeDocument  # 使用知识库与入库的持久实体。
+from .notifications import notify_ingestion_change, notify_ingestion_queued  # 引入 notify_ingestion_change，供下文使用。
 
 
 class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行为。
@@ -51,7 +52,6 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
         return await self.session.scalar(stmt.with_for_update() if lock else stmt)  # 返回等待scalar 的结果。
 
     # 按用户和文档联合查询。加锁读刷新会话内实体，使并发后判断基于最新状态。
-    # 按用户和文档联合查询。加锁读刷新会话内实体，使并发后判断基于最新状态。
     async def get_owned_doc(self, user_id: int, doc_id: UUID, *, lock: bool = False) -> KnowledgeDocument | None:
         stmt = select(KnowledgeDocument).where(  # where 的结果，结果存入stmt。
             KnowledgeDocument.id == doc_id,  # 使用文档 ID作为当前表达式的输入。
@@ -67,19 +67,6 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
         )  # 结束 self.session.scalar 的参数列表。
 
     # 全局消费锁由 Worker 持有。异常退出留下的解析或索引任务也可重新领取。
-    async def next_pending_job(self) -> tuple[IngestionJob, KnowledgeDocument] | None:  # 全局消费锁由 Worker 持有。异常退出留下的解析或索引任务也可重新领取。
-        row = (await self.session.execute(  # one_or_none 的结果，结果存入row。
-            # 领取时返回工作参数和文件记录，Worker 不必在解析期间保持 ORM 对象的会话绑定。
-            select(IngestionJob, KnowledgeDocument)  # 使用select作为当前表达式的输入。
-            .join(KnowledgeDocument, KnowledgeDocument.id == IngestionJob.doc_id)  # 使用IngestionJob作为当前表达式的输入。
-            # 包含 queued 及异常关闭后可能留下的 parsing/indexing；终态不会重新入队。
-            .where(IngestionJob.status.in_(ACTIVE_INGESTION_STATUSES))  # 使用IngestionJob作为当前表达式的输入。
-            # 先比较入队时间，再用单调 ID 打破时间相同的情况。
-            .order_by(IngestionJob.queued_at, IngestionJob.id)  # 使用IngestionJob作为当前表达式的输入。
-            .limit(1)  # 使用固定值明确本项参数。
-        )).one_or_none()  # 补全当前多行表达式的组成项。
-        return (row[0], row[1]) if row is not None else None  # 返回按条件选取的结果。
-
     async def create_kb(  # 声明异步 create_kb 入口，具体输入和返回值由签名约束。
         self,  # 由 Python 传入当前实例。
         *,  # 后续参数只能按名称传入。
@@ -158,13 +145,15 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
     ) -> IngestionJob:  # 使用IngestionJob作为当前表达式的输入。
         # 创建不可变的本次入库参数快照，后续只更新阶段、错误和时间。
         job = IngestionJob(  # 创建 IngestionJob 实例，结果存入job。
-            doc_id=doc.id, chunking=chunking, embedding_model=embedding_model, reuse_parent_chunks=reuse_parent_chunks,  # 提供文档 ID。
+            doc_id=doc.id, chunking=chunking, embedding_model=embedding_model, reuse_parent_chunks=reuse_parent_chunks,  # 冻结执行参数。
+            catalog_id=await self.session.scalar(select(ModelEntry.catalog_id).where(ModelEntry.id == embedding_model)),  # 保存入队时的索引代际。
         )  # 结束 IngestionJob 的参数列表。
         # 任务插入和文档进入 processing 使用同一个提交，避免队列漏领。
         self.session.add(job)  # 把当前对象纳入会话或集合。
-        doc.status = "processing"  # 设置doc.status。
-        doc.updated_at = datetime.now(timezone.utc)  # now 的结果，结果存入doc.updated_at。
-        await notify_ingestion_change(self.session, doc.user_id)  # 等待notify_ingestion_change 的结果完成。
+        doc.status = "processing"  # 文档与任务原子进入后台处理状态。
+        doc.updated_at = datetime.now(timezone.utc)  # 刷新文档列表时间。
+        await notify_ingestion_queued(self.session)  # 提交后唤醒独立 Worker。
+        await notify_ingestion_change(self.session, doc.user_id)  # 同步用户的文档列表。
         await self.session.commit()  # 等待提交事务并持久化操作完成。
         return job  # 返回job。
 
@@ -189,7 +178,9 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
         # 父块、计数及文档状态一起成功后才能被 PostgreSQL 检索回表使用。
         doc.status = "ready"  # 设置doc.status。
         # 同一次提交结束尝试，部分索引会自动移除该活跃任务。
-        job.status = "succeeded"  # 设置job.status。
+        job.status = "succeeded"  # 记录成功终态。
+        job.lease_token = None  # 释放领取凭证。
+        job.lease_until = None  # 终态任务无需续租。
         job.finished_at = now  # 设置job.finished_at。
         doc.parent_chunks = len(parent_chunks)  # 统计元素数量，结果存入doc.parent_chunks。
         doc.child_chunks = child_count  # 设置doc.child_chunks。
@@ -197,15 +188,16 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
         kb.updated_at = now  # 设置kb.updated_at。
         await notify_ingestion_change(self.session, doc.user_id)  # 等待notify_ingestion_change 的结果完成。
         await self.session.commit()  # 等待提交事务并持久化操作完成。
-        await self.session.refresh(doc)  # 等待refresh 的结果完成。
-        return doc  # 返回doc。
+        return doc  # 返回已提交且仍可读的对象。
 
     # 保留这次尝试的失败详情，由文档记录提供当前可用性状态。
     async def mark_document_failed(self, doc: KnowledgeDocument, job: IngestionJob, error_message: str) -> None:  # 保留这次尝试的失败详情，由文档记录提供当前可用性状态。
         now = datetime.now(timezone.utc)  # now 的结果，结果存入now。
         doc.status = "failed"  # 设置doc.status。
         doc.updated_at = now  # 设置doc.updated_at。
-        job.status = "failed"  # 设置job.status。
+        job.status = "failed"  # 保存失败终态。
+        job.lease_token = None  # 清除领取凭证。
+        job.lease_until = None  # 用户可发起独立的重试。
         job.started_at = job.started_at or now  # 设置job.started_at。
         # 失败详情按列长截断，并保留在历史尝试行供定位问题。
         job.error_message = error_message[:1000]  # 设置job.error_message。

@@ -124,6 +124,21 @@ services:  # 声明应用依赖的服务进程。
     networks:  # 指定各服务所在的 Compose 网络。
       - learn-agent-net  # 所有服务共用的内部网络。
 
+  redis:  # 缓存会话状态并维护共享限流计数。
+    image: redis:7-alpine  # 使用本地部署所需的轻量 Redis 镜像。
+    container_name: learn-agent-redis  # 管理员可以按固定名称查看状态。
+    ports:  # 仅向宿主机开发服务暴露 Redis。
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"  # 禁止从宿主机外部直接访问。
+    command: ["redis-server", "--save", "", "--appendonly", "no"]  # 数据库保存权威会话，Redis 可重建。
+    healthcheck:  # 检查命令接口可用性。
+      test: ["CMD", "redis-cli", "ping"]  # 使用容器内客户端。
+      interval: 5s  # 定期检测 Redis。
+      timeout: 3s  # 限制单次探测等待。
+      retries: 5  # 短暂启动波动自动重试。
+    restart: unless-stopped  # Docker 负责恢复异常退出。
+    networks:  # 使用现有容器网络。
+      - learn-agent-net  # 保持与其他基础设施一致。
+
 volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
   # 保留已有命名卷，重建容器可继续使用原业务与检查点数据。
   learn_agent_pg_data:  # 声明由 Docker 管理的持久化命名卷。

@@ -12,7 +12,12 @@ from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.logging import get_logger  # 获取结构化日志器。
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
-_CHANNEL = "knowledge_ingestion_changed"  # 设置_CHANNEL。
+_CHANNEL = "knowledge_ingestion_changed"  # 用户级文档列表通知。
+INGESTION_QUEUE_CHANNEL = "knowledge_ingestion_queued"  # 可领任务产生时唤醒 Worker。
+
+
+async def notify_ingestion_queued(session: AsyncSession) -> None:  # 在任务写入事务中登记唤醒信号。
+    await session.execute(text("SELECT pg_notify(:channel, '')"), {"channel": INGESTION_QUEUE_CHANNEL})  # 事务提交才广播。
 
 
 # 向数据库通知通道写入拥有者标识。提交成功后监听方才会收到消息。

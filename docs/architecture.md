@@ -28,9 +28,11 @@ backend/app/
 - 主图执行 `意图 → 闲聊 / 正常 → 审核`。意图模型通过一次结构化调用选择分支，并在会话仍使用默认标题时拟定标题。闲聊只调用回复模型，正常分支绑定共享工具集。所有候选回答进入审核，必要时退回原分支修订一次。
 - 模型目录单独管理对话节点与知识库职责。平台内的模型共享连接配置，客户端由工厂创建，目录更新通过 PostgreSQL 通知传递。HITL 恢复以会话检查点和原轮次的挂载范围及模型覆盖值为准。
 - PostgreSQL `identity`、`conversation`、`knowledge` 分别保存账号、会话运行、知识库业务数据，`checkpoint` 保存图检查点。`conversation.run_attempts` 记录每次发送或恢复对应的 SSE `run_id`、图版本和终态。一个用户轮次跨多次恢复仍可对应多条尝试记录。现阶段执行权与 SSE 请求同生命周期，进程内由共享执行权防止同一会话并发和执行中删除。
-- 上传保留原文件与待入库状态。分块建议使用文件元数据与本地结构统计。确认时向 `knowledge.ingestion_jobs` 新增任务，冻结分块及向量模型。每次主动重试保留独立的历史尝试。Worker 使用 PostgreSQL advisory lock 串行消费队列，已解析批次和原文件需保存在共享存储。
+- 上传保留原文件与待入库状态。确认入库时，文档状态、分块参数、模型及目标索引代际与任务通知在同一 PostgreSQL 事务提交。独立 Worker 使用 `SKIP LOCKED` 并行领取，续租记录所有权，文档锁保护同一文档的解析与外部向量写入。已解析批次和原文件需保存在共享存储。
+- 模型代际按 Milvus 集合隔离。Worker 最终发布时在短事务中再次核对模型代际和租约，过期任务清理本次旧代际写入并复用解析产物重排。管理员的批量重建覆盖已就绪文档。
+- 登录会话和轮换凭证摘要存于 PostgreSQL。Redis 缓存会话状态并维护登录、对话执行限流。会话撤销通过 PostgreSQL 事务通知 API，已建立的对话和知识库 SSE 随会话撤销关闭。
 - 召回测试和 Agent 工具共用检索器。多查询、父块过滤及 RRF 融合、可选重排依次执行。每个向量模型使用独立 Milvus 集合。历史引用保存检索时的来源快照。
-- 环境使用 Conda。Windows 上用 `python -m app.main` 启动，入口显式使用 SelectorEventLoop。Docker 首次初始化 PostgreSQL 数据卷时建好业务表、检查点表和默认模型，后端启动时只做只读自检。字段和关联见 [数据库设计](database.md)。
+- 环境使用 Conda。Windows 上用 `python -m app.main` 启动 API，用 `python -m app.worker` 启动独立入库消费者。两个入口都使用 SelectorEventLoop。Docker 首次初始化 PostgreSQL 数据卷时建好业务表、检查点表和默认模型，后端启动时只做只读自检。字段和关联见 [数据库设计](database.md)。
 
 ## 前端
 

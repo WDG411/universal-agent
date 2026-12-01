@@ -285,7 +285,6 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         return await recommend_chunking(source, file_type=file_type, size_bytes=size_bytes, defaults=defaults)  # 返回等待recommend_chunking 的结果。
 
     # 统一按知识库后文档的顺序锁定，串行化确认和重试对配置与状态的修改。
-    # 统一按知识库后文档的顺序锁定，串行化确认和重试对配置与状态的修改。
     async def _lock_document_for_queue(self, user_id: int, doc_id: UUID) -> tuple[KnowledgeBase, KnowledgeDocument]:
         doc = await self.repo.get_owned_doc(user_id, doc_id)  # 等待读取 owned_doc，结果存入doc。
         if doc is None:  # 仅当条件成立时执行：doc指向空值。

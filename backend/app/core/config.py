@@ -94,7 +94,16 @@ class JWTSettings(EnvSettings):  # 定义 JWTSettings 的数据结构与行为�
 
     secret_key: str = Field(alias="JWT_SECRET_KEY")  # 为secret_key声明字段约束、默认值或环境别名。
     algorithm: str = Field(alias="JWT_ALGORITHM")  # 为algorithm声明字段约束、默认值或环境别名。
-    expire_minutes: int = Field(alias="JWT_EXPIRE_MINUTES")  # 为expire_minutes声明字段约束、默认值或环境别名。
+    expire_minutes: int = Field(alias="JWT_ACCESS_EXPIRE_MINUTES", default=15, ge=1, le=60)  # 限定 JWT 访问有效期。
+    refresh_days: int = Field(alias="AUTH_REFRESH_DAYS", default=30, ge=1, le=90)  # 刷新家族的绝对有效期。
+    secure_cookie: bool | None = Field(alias="AUTH_COOKIE_SECURE", default=None)  # 默认按后端是否启用本地调试决定。
+
+
+class RedisSettings(EnvSettings):  # 配置认证缓存与分布式限流。
+    url: str = Field(alias="REDIS_URL", default="redis://127.0.0.1:6379/0")  # 使用 Compose 的回环 Redis。
+    key_prefix: str = Field(alias="REDIS_KEY_PREFIX", default="agent-react")  # 不同环境可分别使用键空间。
+    login_per_minute: int = Field(alias="LOGIN_ATTEMPTS_PER_MINUTE", default=10, ge=1)  # 同一来源和账号的登录次数。
+    runs_per_minute: int = Field(alias="CHAT_RUNS_PER_MINUTE", default=30, ge=1)  # 对话启动与恢复共用账户额度。
 
 
 class ModelCredentialsSettings(EnvSettings):  # 定义 ModelCredentialsSettings 的数据结构与行为。
@@ -114,7 +123,8 @@ class RAGSettings(EnvSettings):  # 定义 RAGSettings 的数据结构与行为�
 
     milvus_host: str = Field(alias="MILVUS_HOST", default="127.0.0.1")  # 为milvus_host声明字段约束、默认值或环境别名。
     milvus_port: int = Field(alias="MILVUS_PORT", default=19530)  # 为milvus_port声明字段约束、默认值或环境别名。
-    milvus_collection: str = Field(alias="MILVUS_COLLECTION", default="agent_react_chunks")  # 为milvus_collection声明字段约束、默认值或环境别名。
+    milvus_collection: str = Field(alias="MILVUS_COLLECTION", default="agent_react_chunks")  # 向量集合前缀。
+    ingestion_concurrency: int = Field(alias="INGESTION_CONCURRENCY", default=2, ge=1, le=16)  # 限制每个独立 Worker 的并行文档数。
     mineru_token: str = Field(alias="MINERU_TOKEN", default="")  # 为mineru_token声明字段约束、默认值或环境别名。
     storage_dir: str = Field(alias="KNOWLEDGE_STORAGE_DIR", default="data/knowledge")  # 为storage_dir声明字段约束、默认值或环境别名。
     # 为max_upload_size_bytes声明字段约束、默认值或环境别名。
@@ -138,6 +148,7 @@ class Settings(BaseSettings):  # 合并环境变量与本地配置并验证配�
 
     app: AppSettings = Field(default_factory=AppSettings)  # 为FastAPI 应用声明字段约束、默认值或环境别名。
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)  # 为db声明字段约束、默认值或环境别名。
+    redis: RedisSettings = Field(default_factory=RedisSettings)  # 管理短生命周期认证缓存和限流计数。
     jwt: JWTSettings = Field(default_factory=JWTSettings)  # 为jwt声明字段约束、默认值或环境别名。
     model_credentials: ModelCredentialsSettings = Field(default_factory=ModelCredentialsSettings)  # 为model_credentials声明字段约束、默认值或环境别名。
     logging: LoggingSettings = Field(default_factory=LoggingSettings)  # 为logging声明字段约束、默认值或环境别名。

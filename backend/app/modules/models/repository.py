@@ -1,9 +1,11 @@
 # 一次目录修改持有版本行的锁。模型、角色绑定和版本号在同一个 PostgreSQL 事务内提交。
 
+from uuid import UUID  # 传递固定的索引代际。
+
 from sqlalchemy import select, text  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
-from app.modules.knowledge.notifications import notify_ingestion_change  # 引入 notify_ingestion_change，供下文使用。
+from app.modules.knowledge.notifications import notify_ingestion_change, notify_ingestion_queued  # 引入 notify_ingestion_change，供下文使用。
 
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
 
@@ -32,7 +34,7 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         # 绑定行独立于展示名，模型重命名后职责关联保持一致。
         return list(await self.session.scalars(select(RoleBinding).order_by(RoleBinding.role)))  # 返回展开为列表。
 
-    async def queue_reindex(self, model_id: str) -> int:  # 声明异步 queue_reindex 入口，具体输入和返回值由签名约束。
+    async def queue_reindex(self, model_id: str, catalog_id: UUID) -> int:  # 声明异步 queue_reindex 入口，具体输入和返回值由签名约束。
         # 只重建已就绪的索引。保留最近一次成功入库的分块策略，新尝试使用同一个逻辑模型 ID。
         # 等待execute 的结果，结果存入result。
         result = await self.session.execute(text(
@@ -54,12 +56,14 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
             "                FROM ready WHERE d.id = ready.id\n"  # 把更新限定在已被上一步筛选和加锁的文档。
             "                RETURNING d.id, ready.chunking\n"  # 把文档 ID 和原分块策略传给下一步。
             "            ), jobs AS (\n"  # 在同一个 SQL 操作中创建实际队列记录。
-            "                INSERT INTO knowledge.ingestion_jobs (doc_id, chunking, embedding_model, reuse_parent_chunks)\n"  # 声明重建任务要写入的文档、分块策略、模型和复用标志。
-            "                SELECT id, chunking, :model_id, true FROM reset RETURNING doc_id\n"  # 用原父块与配置重建向量，并返回已入队的文档 ID。
+            "                INSERT INTO knowledge.ingestion_jobs (doc_id, chunking, embedding_model, reuse_parent_chunks, catalog_id)\n"  # 声明重建任务要写入的文档、分块策略、模型和复用标志。
+            "                SELECT id, chunking, :model_id, true, :catalog_id FROM reset RETURNING doc_id\n"  # 用原父块与配置重建向量，并返回已入队的文档 ID。
             "            )\n"  # 结束队列写入步骤。
             "            SELECT ready.user_id FROM jobs JOIN ready ON ready.id = jobs.doc_id\n"  # 以入队成功文档的所有者名单为结果，用于提交时发进度通知。
-            "        "), {"model_id": model_id})  # 使用内部模型 ID作为当前表达式的输入。
-        user_ids = list(result.scalars())  # 展开为列表，结果存入user_ids。
+            "        "), {"model_id": model_id, "catalog_id": catalog_id})  # 使用内部模型 ID作为当前表达式的输入。
+        user_ids = list(result.scalars())  # 取得本次成功入队的文档拥有者。
+        if user_ids:  # 有重建任务时唤醒消费者。
+            await notify_ingestion_queued(self.session)  # 唤醒随模型切换事务一起提交。
         for user_id in set(user_ids):  # 逐项处理设置标志或创建去重集合中的 账户 ID。
             await notify_ingestion_change(self.session, user_id)  # 等待notify_ingestion_change 的结果完成。
         return len(user_ids)  # 返回统计元素数量。

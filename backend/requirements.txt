@@ -27,6 +27,8 @@ pwdlib[argon2]>=0.2.1
 sqlalchemy[asyncio]>=2.0.38
 # 供 SQLAlchemy 的 PostgreSQL 业务数据引擎使用。
 asyncpg>=0.30.0
+# 提供 Redis 会话缓存和分布式限流客户端。
+redis>=6,<8
 # 建立检查点连接池、监听 PostgreSQL 通知并执行数据库集成测试。
 psycopg[binary,pool]>=3.2.6
 # Docker 中的静态检查点 DDL 与该版本的 Saver 匹配。

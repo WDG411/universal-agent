@@ -154,14 +154,10 @@ def test_model_console_shares_platform_connection_and_preserves_generated_id():
 
 
 def test_platform_address_change_enqueues_previously_indexed_document():  # 验证 platform address change enqueues previously indexed document 场景。
-    async def pause_test_worker(stop, refresh_catalog):  # 声明异步 pause_test_worker 入口，具体输入和返回值由签名约束。
-        # 保留排队记录供断言，本用例无需向外部服务生成向量。
-        await asyncio.to_thread(stop.wait)  # 等待to_thread 的结果完成。
-
     suffix = uuid4().hex[:10]  # 设置suffix。
     name = f"embedding-{suffix}"  # 设置name。
     kb_id, doc_id, parent_id = uuid4(), uuid4(), uuid4()  # 设置(kb_id, doc_id, parent_id)。
-    with patch("app.bootstrap.run_ingestion_worker", new=pause_test_worker), TestClient(app) as client:  # 在受控上下文中patch 的结果，退出时自动清理。
+    with TestClient(app) as client:  # 在受控上下文中patch 的结果，退出时自动清理。
         admin = _admin(client)  # _admin 的结果，结果存入admin。
         owner = client.get("/api/auth/me", headers=admin).json()["id"]  # 设置owner。
         platform_body = {"name": name, "provider": "ollama", "base_url": "http://127.0.0.1:11434"}  # 设置platform_body。
@@ -231,3 +227,69 @@ def test_platform_address_change_enqueues_previously_indexed_document():  # 验�
                 connection.execute("DELETE FROM knowledge.bases WHERE id = %s", (kb_id,))  # 调用 execute 处理当前值。
             client.post("/api/models/delete", json={"id": ident}, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
             client.post('/api/models/platforms/delete', json={'id': platform_id}, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
+
+# 模型更新允许旧索引写入中的任务保留解析结果，只有新代际最终可见。
+def test_model_change_during_vector_write_requeues_cached_document():  # 验证管理员与在途入库的乐观代际交叉。
+    name = f"generation-{uuid4().hex[:8]}"  # 构造独立的向量平台。
+    entered, release = Event(), Event()  # 让旧集合的写入停在可控位置。
+    old_store, new_store = AsyncMock(), AsyncMock()  # 模拟物理集合和上游向量调用。
+    generations = []  # 保存实际打开的代际顺序。
+
+    async def write_old(_documents):  # 记录旧代际已开始写入，再等待管理员提交。
+        entered.set()  # 允许测试线程更新模型。
+        assert await asyncio.to_thread(release.wait, 5)  # 模拟外部 I/O 有界等待。
+
+    async def store_for_generation(model_name, *, catalog):  # 确认 Worker 使用固定目录快照。
+        generations.append(catalog.embedding_index_key(model_name))  # 收集实际向量写入目标。
+        return old_store if len(generations) == 1 else new_store  # 切换后必须打开新目标。
+
+    old_store.add_documents.side_effect = write_old  # 只有第一个向量写入需要等待。
+    parsed = AsyncMock(return_value="# 测试文档\n这是会被索引的正文。")  # 通过检查点验证只解析一次。
+    with TestClient(app) as client:  # API 与测试线程中的独立 Worker 共用真实 PostgreSQL。
+        admin = _admin(client)  # 管理员可更新模型平台。
+        platform_body = {"name": name, "provider": "ollama", "base_url": "http://127.0.0.1:11434"}  # 建立独立平台。
+        client.post("/api/models/platforms/create", headers=admin, json=platform_body).raise_for_status()  # 保存平台。
+        platform_id = _platform(client, admin, name)["id"]  # 取得引用标识。
+        model_body = {"platform_id": platform_id, "upstream_name": name, "display_name": name, "kind": "embedding", "dimensions": 768}  # 测试向量模型。
+        client.post("/api/models/create", headers=admin, json=model_body).raise_for_status()  # 保存模型目录。
+        model_id = _entry(client, admin, name)["id"]  # 知识库使用该模型。
+        kb = client.post("/api/knowledge/create", headers=admin, json={"name": name}).json()  # 创建测试知识库。
+        kb_id = kb["kb_id"]  # 保存测试清理目标。
+        config = {**kb["config"], "embedding_model": model_id}  # 文档上传前选择测试嵌入模型。
+        client.post("/api/knowledge/update-config", headers=admin, json={"kb_id": kb_id, "config": config}).raise_for_status()  # 更新向量索引配置。
+        sent = client.post(  # 文件通过真实 API 写入共享存储。
+            "/api/knowledge/document-upload", headers=admin, data={"kb_id": kb_id},  # 选择目标知识库。
+            files={"file": ("source.txt", b"test before indexing", "text/plain")},  # 本地文本输入。
+        )  # 取得文档身份。
+        sent.raise_for_status()  # 校验上传完成。
+        doc_id = sent.json()["doc_id"]  # 使用上传接口返回的文档 ID。
+        client.post("/api/knowledge/document-ingest", headers=admin, json={"doc_id": doc_id}).raise_for_status()  # 进入持久队列。
+        with (  # 保留真实数据库和 Worker，替换外部模型与 Milvus。
+            patch("app.modules.knowledge.ingestion.worker.parse_document_to_markdown", new=parsed),  # 统计解析次数。
+            patch("app.modules.knowledge.ingestion.worker.get_embedding_store", side_effect=store_for_generation),  # 模拟两代集合。
+        ):  # 开始代际竞态测试。
+            first = client.portal.start_task_soon(_process_next, Event(), refresh_model_catalog)  # 异步开始旧代际任务。
+            try:  # 更新完成后无论结果如何都释放旧写入。
+                assert entered.wait(5)  # 证明更新时旧集合正在被写入。
+                changed = client.post(  # 管理员修改向量空间。
+                    "/api/models/platforms/update", headers=admin,  # 使用真实控制台 API。
+                    json={**platform_body, "id": platform_id, "base_url": "http://127.0.0.1:11435"},  # 改用新连接地址。
+                )  # 管理端无需等待长写入。
+                assert changed.status_code == 200 and changed.json()["reindex_documents"] == 0  # 当前文档仍在途。
+            finally:  # 避免测试异常导致后台挂起。
+                release.set()  # 让旧写入到达最终提交检查。
+            assert first.result(5)  # Worker 已处理代际过期分支。
+            assert old_store.delete_by_expr.await_count == 2  # 写前删除旧半成品，发现代际变化后清理本次向量。
+            before = client.get("/api/knowledge/list", headers=admin).json()  # 读取重新排队后的文档。
+            doc = next(item["documents"][0] for item in before if item["kb_id"] == kb_id)  # 只核对本次上传。
+            assert doc["status"] == "processing" and doc["ingest_stage"] == "queued"  # 旧代际从未发布为就绪。
+            assert client.portal.call(_process_next, Event(), refresh_model_catalog)  # 领取刚被重排的文档。
+            parsed.assert_awaited_once()  # 新向量任务复用现有 Markdown。
+            assert len(set(generations)) == 2  # 确实访问了不同物理索引代际。
+            after = client.get("/api/knowledge/list", headers=admin).json()  # 检查持久业务终态。
+            doc = next(item["documents"][0] for item in after if item["kb_id"] == kb_id)  # 定位本次文档。
+            assert doc["status"] == "ready"  # 只有新代际写完才发布。
+        with patch("app.modules.knowledge.service.get_embedding_store", return_value=new_store):  # 清理时也隔离真实向量服务。
+            client.post("/api/knowledge/delete", headers=admin, json={"kb_id": kb_id}).raise_for_status()  # 删除文档与任务历史。
+        client.post("/api/models/delete", headers=admin, json={"id": model_id}).raise_for_status()  # 删除独立模型。
+        client.post("/api/models/platforms/delete", headers=admin, json={"id": platform_id}).raise_for_status()  # 删除测试平台。

@@ -56,7 +56,8 @@ async def check_database() -> None:  # 只读检查 Docker 已经准备好运行
         result = await connection.scalars(text(
             "\n"  # 保留 SQL 文本边界。
             "            SELECT name FROM (VALUES\n"  # 从表名清单选择需要回报的关系。
-            "                ('identity.users'), ('conversation.threads'), ('conversation.run_attempts'),\n"  # 确保账户、会话及执行尝试表已经存在。
+            "                ('identity.users'), ('identity.sessions'), ('identity.refresh_tokens'),\n"  # 检查鉴权和刷新凭证表。
+            "                ('conversation.threads'), ('conversation.run_attempts'),\n"  # 确保账户、会话及执行尝试表已经存在。
             "                ('knowledge.bases'), ('knowledge.documents'), ('knowledge.ingestion_jobs'),\n"  # 确认知识库、上传文件及入库队列表已经创建。
             "                ('knowledge.parent_chunks'), ('model_catalog.platforms'), ('model_catalog.models'),\n"  # 确认父块、模型平台与模型明细表已经创建。
             "                ('model_catalog.role_bindings'), ('model_catalog.revision'),\n"  # 确认默认职责和目录版本表已经创建。

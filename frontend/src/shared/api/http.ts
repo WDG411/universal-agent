@@ -2,7 +2,7 @@
 
 import type { ApiErrorBody } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import { APP_CONFIG } from '@/shared/config/env';  // 引入 @/shared/config/env 提供的能力。
-import { getAccessToken, notifyUnauthorized } from './token';  // 引入 ./token 提供的能力。
+import { authorizedFetch } from './token';  // 引入 ./token 提供的能力。
 
 export class ApiError extends Error {  // 声明 ApiError 的调用入口及其输入约定。
   readonly status: number;  // 补全当前数据结构或表达式的这一项。
@@ -16,24 +16,11 @@ export class ApiError extends Error {  // 声明 ApiError 的调用入口及其�
   }  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-// 仅浏览器存有访问令牌时加入 Authorization。
-function buildHeaders(extra?: HeadersInit): HeadersInit {  // 声明 buildHeaders 的调用入口及其输入约定。
-  const token = getAccessToken();  // 计算或保存登录后的访问令牌。
-  return {  // 返回这一分支计算出的对象。
-    'Content-Type': 'application/json',  // 提供 Content-Type 的值或类型约束。
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),  // 展开已有属性，供当前对象或组件复用。
-    ...extra,  // 展开已有属性，供当前对象或组件复用。
-  };  // 结束或衔接当前声明、表达式或组件参数。
-}  // 结束或衔接当前声明、表达式或组件参数。
-
-// 将错误标准化。401 通知全局会话模块清除账号状态。
+// 将底层已处理鉴权重试的最终错误标准化。
 async function parseError(response: Response): Promise<ApiError> {  // 声明 parseError 的调用入口及其输入约定。
   const body = (await response.json().catch(() => null)) as Partial<ApiErrorBody> | null;  // 计算或保存HTTP 请求正文。
   const message = body?.message ?? `请求失败 (${response.status})`;  // 计算或保存用户发出的本轮消息。
   const code = body?.code ?? 'API_ERROR';  // 计算或保存 code。
-  if (response.status === 401) {  // 仅在当前条件满足时执行后续逻辑。
-    notifyUnauthorized();  // 执行 notifyUnauthorized，更新或消费当前数据。
-  }  // 结束或衔接当前声明、表达式或组件参数。
   return new ApiError(message, response.status, code);  // 以当前分支的结果结束本步骤。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -54,9 +41,9 @@ export async function httpGet<T>(  // 声明 httpGet 的调用入口及其输入
   const query = search.toString();  // 计算或保存 query。
   const url = `${APP_CONFIG.apiBase}${path}${query ? `?${query}` : ''}`;  // 计算或保存请求或引用的目标地址。
 
-  const response = await fetch(url, {  // 计算或保存 response。
-    method: 'GET',  // 提供 method 的值或类型约束。
-    headers: buildHeaders(),  // 记录需发送的请求头。
+  const response = await authorizedFetch(url, {  // 计算或保存 response。
+    method: 'GET',  // 发起只读查询。
+    headers: { 'Content-Type': 'application/json' },  // 由统一入口设置授权。
     signal,  // 补全当前数据结构或表达式的这一项。
   });  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -71,12 +58,12 @@ export async function httpPost<TReq, TRes>(  // 声明 httpPost 的调用入口�
   body: TReq,  // 记录HTTP 请求正文。
   signal?: AbortSignal,  // 记录取消请求和停止读流的信号。
 ): Promise<TRes> {  // 补全当前数据结构或表达式的这一项。
-  const response = await fetch(`${APP_CONFIG.apiBase}${path}`, {  // 计算或保存 response。
-    method: 'POST',  // 提供 method 的值或类型约束。
-    headers: buildHeaders(),  // 记录需发送的请求头。
-    body: JSON.stringify(body),  // 记录HTTP 请求正文。
-    signal,  // 补全当前数据结构或表达式的这一项。
-  });  // 结束或衔接当前声明、表达式或组件参数。
+  const response = await authorizedFetch(`${APP_CONFIG.apiBase}${path}`, {  // 发起带单飞刷新保护的写请求。
+    method: 'POST',  // 提交 RPC 命令。
+    headers: { 'Content-Type': 'application/json' },  // RPC 写操作使用 JSON。
+    body: JSON.stringify(body),  // 请求体可在刷新后重放。
+    signal,  // 透传取消信号。
+  }, path !== '/auth/login' && path !== '/auth/register');  // 公开凭证错误直接交给登录页。
 
   if (!response.ok) {  // 仅在当前条件满足时执行后续逻辑。
     throw await parseError(response);  // 将当前失败向请求或组件的错误边界传递。
@@ -90,12 +77,8 @@ export async function httpPostForm<TRes>(  // 声明 httpPostForm 的调用入�
   formData: FormData,  // 提供 formData 的值或类型约束。
   signal?: AbortSignal,  // 记录取消请求和停止读流的信号。
 ): Promise<TRes> {  // 补全当前数据结构或表达式的这一项。
-  const token = getAccessToken();  // 计算或保存登录后的访问令牌。
-  const response = await fetch(`${APP_CONFIG.apiBase}${path}`, {  // 计算或保存 response。
-    method: 'POST',  // 提供 method 的值或类型约束。
-    headers: {  // 记录需发送的请求头。
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),  // 展开已有属性，供当前对象或组件复用。
-    },  // 结束或衔接当前声明、表达式或组件参数。
+  const response = await authorizedFetch(`${APP_CONFIG.apiBase}${path}`, {  // 表单使用同一鉴权重试入口。
+    method: 'POST',  // 使用 RPC 写操作。
     body: formData,  // 记录HTTP 请求正文。
     signal,  // 补全当前数据结构或表达式的这一项。
   });  // 结束或衔接当前声明、表达式或组件参数。

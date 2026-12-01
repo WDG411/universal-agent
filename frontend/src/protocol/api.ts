@@ -28,6 +28,7 @@ export interface LoginRequest {  // 定义 LoginRequest 所使用的字段或可
   password: string;  // 提供 password 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
+// 登录与刷新使用同一个公开响应，浏览器单独保存 HttpOnly 刷新 Cookie。
 export interface LoginResponse {  // 定义 LoginResponse 所使用的字段或可选类型。
   access_token: string;  // 提供 access_token 的值或类型约束。
   token_type: string;  // 提供 token_type 的值或类型约束。

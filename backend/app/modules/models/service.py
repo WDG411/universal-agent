@@ -8,7 +8,7 @@ from uuid import UUID, uuid4  # 使用贯穿 API、数据库和检查点的标�
 from typing import Any  # 引入 Any，供下文使用。
 
 from psycopg import AsyncConnection  # 引入 AsyncConnection，供下文使用。
-from sqlalchemy import or_, select, text  # 构建数据库查询。
+from sqlalchemy import or_, select  # 构建数据库查询。
 from sqlalchemy.exc import IntegrityError  # 引入 IntegrityError，供下文使用。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
@@ -20,7 +20,6 @@ from app.infra.llm import ModelNotFoundError, ModelRegistry, model_registry  # �
 from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使用。
 from app.infra.llm.roles import ROLE_SPECS  # 引入 ROLE_SPECS，供下文使用。
 from app.modules.auth.models import User  # 引入 User，供下文使用。
-from app.modules.knowledge.ingestion.locks import INGESTION_LOCK  # 引入 INGESTION_LOCK，供下文使用。
 from app.modules.knowledge.models import IngestionJob, KnowledgeBase  # 引入供本文件共用的 IngestionJob、KnowledgeBase。
 
 from .credentials import decrypt_key, encrypt_key  # 引入供本文件共用的 decrypt_key、encrypt_key。
@@ -248,17 +247,12 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     async def _reindex(self, models: list[ModelEntry]) -> int:  # 声明异步 _reindex 入口，具体输入和返回值由签名约束。
         if not models:  # 仅当条件成立时执行：未满足models。
             return 0  # 返回0。
-        # 更换向量连接或维度时，和 Milvus 写入任务互斥，避免混用两个索引代际。
-        locked = await self.session.scalar(  # 等待scalar 的结果，结果存入locked。
-            text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": INGESTION_LOCK},  # 使用text作为当前表达式的输入。
-        )  # 结束 self.session.scalar 的参数列表。
-        if not locked:  # 仅当条件成立时执行：未满足locked。
-            raise ConflictError("正在入库，请等当前任务完成再修改向量模型连接", code="MODEL_INGESTION_ACTIVE")  # 抛出创建 ConflictError 实例，交由上层处理。
-
+        # 模型行的提交顺序与 Worker 一致。新代际映射至独立 Milvus 集合。
         count = 0  # 设置count。
         for model in models:  # 逐项处理models中的 模型客户端。
-            model.catalog_id = uuid4()  # 生成独立的随机标识，结果存入model.catalog_id。
-            count += await self.repo.queue_reindex(model.id)  # 在原值基础上更新count。
+            model.catalog_id = uuid4()  # 派生新索引代际。
+            await self.session.flush()  # 在更新文档前先锁住模型行。
+            count += await self.repo.queue_reindex(model.id, model.catalog_id)  # 为已就绪文档创建新代际任务。
         return count  # 返回count。
 
     async def _check_unused(self, model_id: str) -> None:  # 声明异步 _check_unused 入口，具体输入和返回值由签名约束。

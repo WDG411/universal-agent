@@ -1,6 +1,7 @@
 # 统一维护密码哈希、密码校验和 JWT。认证服务在工作线程运行耗资源的哈希操作。
 
 from datetime import datetime, timedelta, timezone  # 读取或表示带时间信息的业务值。
+from uuid import UUID, uuid4  # 为会话和每个访问凭证使用独立标识。
 from typing import Any  # 引入 Any，供下文使用。
 
 import jwt  # 引入 jwt，供下文使用。
@@ -12,7 +13,7 @@ from app.core.exceptions import UnauthorizedError  # 引入 UnauthorizedError，
 _password_hasher = PasswordHash.recommended()  # recommended 的结果，结果存入_password_hasher。
 
 # 隔离新账号库签发的令牌，防止旧令牌绑定到新库中复用的数字账号 ID。
-_TOKEN_ISSUER = "agent-react.identity.v1"  # 设置_TOKEN_ISSUER。
+_TOKEN_ISSUER = "agent-react.identity.v2"  # 设置_TOKEN_ISSUER。
 
 
 # 将用户密码转成可持久化的 Argon2 哈希。
@@ -28,13 +29,15 @@ def verify_password(plain_password: str, password_hash: str) -> bool:  # 使用�
 
 
 # 写入用户标识与有效期并签名，客户端只携带签发的访问令牌。
-def create_access_token(user_id: int, username: str) -> str:  # 写入用户标识与有效期并签名，客户端只携带签发的访问令牌。
+def create_access_token(user_id: int, username: str, sid: UUID) -> str:  # 写入用户标识与有效期并签名，客户端只携带签发的访问令牌。
     """为已认证用户签发 JWT Access Token"""
     now = datetime.now(timezone.utc)  # now 的结果，结果存入now。
     expire = now + timedelta(minutes=settings.jwt.expire_minutes)  # 设置expire。
     payload: dict[str, Any] = {  # 设置结构化载荷并声明其类型。
         "iss": _TOKEN_ISSUER,  # 将iss加入当前映射。
         "sub": str(user_id),  # 将sub加入当前映射。
+        "jti": uuid4().hex,  # 同一秒内换发的访问凭证也有不同身份。
+        "sid": str(sid),  # 将 JWT 绑定到服务端会话。
         "username": username,  # 将username加入当前映射。
         "iat": int(now.timestamp()),  # 将iat加入当前映射。
         "exp": int(expire.timestamp()),  # 将exp加入当前映射。
@@ -54,6 +57,7 @@ def decode_access_token(token: str) -> dict[str, Any]:  # 校验签名与过期�
             token,  # 使用token作为当前表达式的输入。
             settings.jwt.secret_key,  # 使用应用配置作为当前表达式的输入。
             algorithms=[settings.jwt.algorithm],  # 为调用传入 algorithms。
+            options={"require": ["exp", "iat", "sub", "sid"]},  # 强制提供有效期和关联标识。
             issuer=_TOKEN_ISSUER,  # 为调用传入 issuer。
         )  # 结束 jwt.decode 的参数列表。
     except jwt.ExpiredSignatureError as exc:  # 捕获jwt的 ExpiredSignatureError并进入恢复或响应处理。

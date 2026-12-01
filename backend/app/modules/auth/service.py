@@ -4,12 +4,12 @@ from anyio import CapacityLimiter, to_thread  # 引入供本文件共用的 Capa
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
 from app.core.logging import get_logger  # 获取结构化日志器。
-# 引入供本文件共用的 create_access_token、hash_password、verify_password。
-from app.core.security import create_access_token, hash_password, verify_password
+from app.core.security import hash_password, verify_password  # 负责账号口令，签发交给会话服务。
 
 from .exceptions import InvalidCredentialsError, UsernameAlreadyExistsError  # 引入供本文件共用的 InvalidCredentialsError、UsernameAlreadyExistsError。
 from .repository import AuthRepository  # 引入 AuthRepository，供下文使用。
-from .schemas import LoginRequest, LoginResponse, RegisterRequest, UserInfo  # 引入供本文件共用的 LoginRequest、LoginResponse、RegisterRequest、UserInfo。
+from .sessions import AuthSessions, IssuedSession  # 登录后建立可撤销会话。
+from .schemas import LoginRequest, RegisterRequest, UserInfo  # 引入供本文件共用的 LoginRequest、LoginResponse、RegisterRequest、UserInfo。
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 # 每次 Argon2 运算都需要独立的内存工作区。
@@ -29,6 +29,7 @@ class AuthService:  # 定义 AuthService 的数据结构与行为。
     """认证应用服务层：编排注册、登录与 JWT 签发流程"""
 
     def __init__(self, session: AsyncSession) -> None:  # 初始化实例持有的依赖与内部状态。
+        self.sessions = AuthSessions(session)  # 与账号仓储共用请求连接。
         self.repo = AuthRepository(session)  # 创建 AuthRepository 实例，结果存入self.repo。
 
     # 核验用户名可用后哈希并落库，返回公开账号字段。
@@ -48,8 +49,8 @@ class AuthService:  # 定义 AuthService 的数据结构与行为。
         return UserInfo.model_validate(user)  # 返回校验并构造数据模型。
 
     # 账号可用且密码正确才签发 JWT；各种凭证失败统一走错误映射。
-    async def login(self, request: LoginRequest) -> LoginResponse:  # 账号可用且密码正确才签发 JWT；各种凭证失败统一走错误映射。
-        """校验用户名密码并签发 JWT Access Token"""
+    async def login(self, request: LoginRequest) -> IssuedSession:  # 账号可用且密码正确才签发 JWT；各种凭证失败统一走错误映射。
+        """验证账号和口令，再创建可撤销的登录会话"""
         username = request.username.strip()  # 清理边缘的字符，结果存入username。
         user = await self.repo.get_by_username(username)  # 等待读取 by_username，结果存入user。
         if user is None or user.status != "active":  # 仅当条件成立时执行：user指向空值或当前状态不同于「active」。
@@ -65,9 +66,6 @@ class AuthService:  # 定义 AuthService 的数据结构与行为。
             logger.warning("用户登录失败：凭证无效或账号已禁用", username=username)  # 记录需要排查的情况。
             raise InvalidCredentialsError()  # 抛出创建 InvalidCredentialsError 实例，交由上层处理。
 
-        token = create_access_token(user_id=user.id, username=user.username)  # 组装 access_token，结果存入token。
-        logger.info("用户登录成功", user_id=user.id, username=user.username)  # 记录关键运行进展。
-        return LoginResponse(  # 返回创建 LoginResponse 实例。
-            access_token=token,  # 为调用传入 access_token。
-            user=UserInfo.model_validate(user),  # 为调用传入 user。
-        )  # 结束 LoginResponse 的参数列表。
+        issued = await self.sessions.create(user)  # 原子保存会话和首个刷新凭证。
+        logger.info("用户登录成功", user_id=user.id, username=user.username)  # 日志只记录用户身份。
+        return issued  # 认证路由负责公开响应和 HttpOnly Cookie。

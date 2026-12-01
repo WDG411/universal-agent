@@ -4,7 +4,7 @@ import type { ApiErrorBody } from '@/protocol/api';  // 复用前后端互通的
 import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { APP_CONFIG } from '@/shared/config/env';  // 引入 @/shared/config/env 提供的能力。
 import { ApiError } from './http';  // 引入 ./http 提供的能力。
-import { getAccessToken, notifyUnauthorized } from './token';  // 引入 ./token 提供的能力。
+import { authorizedFetch } from './token';  // 引入 ./token 提供的能力。
 
 export interface PostSseOptions<TReq> {  // 定义 PostSseOptions 所使用的字段或可选类型。
   path: string;  // 提供 path 的值或类型约束。
@@ -59,21 +59,16 @@ async function readSseStream(  // 声明 readSseStream 的调用入口及其输�
   request: RequestInit,  // 提供 request 的值或类型约束。
   onFrame: (frame: { event: string; data: string }) => void,  // 将 onFrame 交给此控件处理交互。
 ): Promise<void> {  // 补全当前数据结构或表达式的这一项。
-  const token = getAccessToken();  // 计算或保存登录后的访问令牌。
-  const response = await fetch(`${APP_CONFIG.apiBase}${path}`, {  // 计算或保存 response。
+  const response = await authorizedFetch(`${APP_CONFIG.apiBase}${path}`, {  // 计算或保存 response。
     ...request,  // 展开已有属性，供当前对象或组件复用。
     headers: {  // 记录需发送的请求头。
       Accept: 'text/event-stream',  // 提供 Accept 的值或类型约束。
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),  // 展开已有属性，供当前对象或组件复用。
       ...request.headers,  // 展开已有属性，供当前对象或组件复用。
     },  // 结束或衔接当前声明、表达式或组件参数。
   });  // 结束或衔接当前声明、表达式或组件参数。
 
   if (!response.ok || !response.body) {  // 仅在当前条件满足时执行后续逻辑。
     const errBody = (await response.json().catch(() => null)) as Partial<ApiErrorBody> | null;  // 计算或保存 errBody。
-    if (response.status === 401) {  // 仅在当前条件满足时执行后续逻辑。
-      notifyUnauthorized();  // 执行 notifyUnauthorized，更新或消费当前数据。
-    }  // 结束或衔接当前声明、表达式或组件参数。
     throw new ApiError(  // 将当前失败向请求或组件的错误边界传递。
       errBody?.message ?? `流式请求失败 (${response.status})`,  // 补全当前数据结构或表达式的这一项。
       response.status,  // 补全当前数据结构或表达式的这一项。

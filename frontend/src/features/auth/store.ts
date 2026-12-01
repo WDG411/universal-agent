@@ -38,7 +38,7 @@ export const useAuthStore = create<AuthState>((set) => ({  // 补全当前数据
     }  // 结束或衔接当前声明、表达式或组件参数。
     try {  // 执行可能失败的操作并进入相应清理或恢复分支。
       const user = await fetchCurrentUser();  // 计算或保存 user。
-      set({ token, user, initialized: true });  // 执行 set，更新或消费当前数据。
+      set({ token: getAccessToken(), user, initialized: true });  // 执行 set，更新或消费当前数据。
     } catch {  // 补全当前数据结构或表达式的这一项。
       clearAccessToken();  // 执行 clearAccessToken，更新或消费当前数据。
       set({ token: null, user: null, initialized: true });  // 执行 set，更新或消费当前数据。

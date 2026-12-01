@@ -1,0 +1,37 @@
+# 独立文档入库进程入口。与 API 使用相同配置、数据库和文档目录。
+
+import asyncio  # 启动独立事件循环。
+import signal  # 收到 Ctrl+C 或 SIGTERM 后停止领取新任务。
+import sys  # Windows 下选择 psycopg 支持的事件循环。
+from threading import Event  # 将停机状态传给文档解析线程。
+
+from app.core.config import settings  # 读取 Worker 并发和日志配置。
+from app.core.logging import configure_logging  # 初始化独立进程的结构化日志。
+from app.infra.database import check_database, close_database  # 校验部署结构并释放连接。
+from app.infra.llm import model_registry  # 关闭此进程持有的模型客户端。
+from app.infra.milvus import close_milvus_store  # 关闭当前 Worker 的向量客户端。
+from app.modules.knowledge.ingestion.worker import run_ingestion_worker  # 执行持久队列消费。
+from app.modules.models.service import refresh_model_catalog  # 在任务绑定向量集合前刷新目录。
+
+
+async def main() -> None:  # 在单独进程管理队列资源。
+    configure_logging(settings.logging.level)  # 与 API 采用一致的日志格式。
+    concurrency = settings.rag.ingestion_concurrency  # 每个执行槽持有独立文档锁连接。
+    if settings.db.pool_size > 0 and settings.db.max_overflow >= 0:  # 有界连接池需要为短事务留出容量。
+        if concurrency >= settings.db.pool_size + settings.db.max_overflow:  # 防止所有连接被长任务占满。
+            raise ValueError("入库并发必须为业务短事务保留连接，请调低 INGESTION_CONCURRENCY 或增大数据库池")  # 启动时暴露配置冲突。
+    stop = Event()  # 停机信号可供解析线程和事件循环读取。
+    for name in (signal.SIGINT, signal.SIGTERM):  # 本地 Ctrl+C 与服务管理器终止指令。
+        signal.signal(name, lambda *_: stop.set())  # 在安全批次边界暂停任务。
+    try:  # 运行前先确认数据库初始化完成。
+        await check_database()  # 连接并只读验证 Docker 提供的结构。
+        await refresh_model_catalog()  # 加载当前模型目录。
+        await run_ingestion_worker(stop, refresh_model_catalog, concurrency=concurrency)  # 启动配置数量的槽位。
+    finally:  # 消费停止后统一释放此进程连接。
+        await model_registry.aclose()  # 关闭上游模型客户端。
+        close_milvus_store()  # 关闭已用集合的客户端。
+        await close_database()  # 释放 PostgreSQL 连接池。
+
+
+if __name__ == "__main__":  # 支持 python -m app.worker 启动。
+    asyncio.run(main(), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None)  # 保留 Windows 异步数据库兼容性。

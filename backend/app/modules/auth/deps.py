@@ -1,49 +1,53 @@
-# 请求依赖验证 Bearer Token、解码用户 ID 并检查当前账号。流式入口的鉴权会释放短事务。
+# 在短事务中校验 JWT、登录会话和账户，SSE 只持有已验证的身份字段。
 
-from fastapi import Depends  # 让框架注入鉴权、数据库或资源依赖。
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # 引入供本文件共用的 HTTPAuthorizationCredentials、HTTPBearer。
-from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
+from uuid import UUID  # 校验 JWT 中的随机会话标识。
 
-from app.core.exceptions import UnauthorizedError  # 引入 UnauthorizedError，供下文使用。
-from app.core.logging import get_logger  # 获取结构化日志器。
-from app.core.security import decode_access_token  # 引入 decode_access_token，供下文使用。
-from app.infra.database import get_session  # 取得请求级数据库会话。
+from fastapi import Depends  # 注入 Bearer 凭证和数据库会话。
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer  # 解析 Authorization 头。
+from sqlalchemy.ext.asyncio import AsyncSession  # 声明鉴权所需业务连接类型。
 
-from .models import User  # 引入 User，供下文使用。
-from .repository import AuthRepository  # 引入 AuthRepository，供下文使用。
+from app.core.exceptions import UnauthorizedError  # 统一认证失败响应。
+from app.core.security import decode_access_token  # 验证签名、有效期和签发者。
+from app.infra.database import get_session  # 在请求或开流前建立短连接。
 
-logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
+from .models import User  # 当前已授权账户。
+from .sessions import AccessIdentity, authorized_user  # 同时校验账号和 sid。
 
-_bearer_scheme = HTTPBearer(auto_error=False)  # 创建 HTTPBearer 实例，结果存入_bearer_scheme。
-
-
-# 适合普通 HTTP 路由，返回已核验的用户实体。
-async def get_current_user(  # 适合普通 HTTP 路由，返回已核验的用户实体。
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # 接收参数 credentials，类型由签名约束。
-    session: AsyncSession = Depends(get_session),  # 传入异步数据库会话。
-) -> User:  # 使用User作为当前表达式的输入。
-    """FastAPI 公共鉴权依赖：校验 JWT 并返回当前活跃 User 实体"""
-    if credentials is None or credentials.scheme.lower() != "bearer":  # 仅当条件成立时执行：credentials指向空值或lower 的结果不同于「bearer」。
-        raise UnauthorizedError("缺少认证令牌")  # 抛出创建 UnauthorizedError 实例，交由上层处理。
-
-    payload = decode_access_token(credentials.credentials)  # decode_access_token 的结果，结果存入结构化载荷。
-    try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-        user_id = int(payload["sub"])  # 转换为整数，结果存入账户 ID。
-    except (TypeError, ValueError) as exc:  # 捕获有序元组并进入恢复或响应处理。
-        raise UnauthorizedError("令牌用户标识格式错误", code="INVALID_TOKEN") from exc  # 抛出创建 UnauthorizedError 实例，交由上层处理。
-
-    user = await AuthRepository(session).get_by_id(user_id)  # 等待读取 by_id，结果存入user。
-    if user is None or user.status != "active":  # 仅当条件成立时执行：user指向空值或当前状态不同于「active」。
-        logger.warning("鉴权被拒：用户不存在或已禁用", user_id=user_id)  # 记录需要排查的情况。
-        raise UnauthorizedError("用户不存在或已禁用")  # 抛出创建 UnauthorizedError 实例，交由上层处理。
-    return user  # 返回user。
+_bearer = HTTPBearer(auto_error=False)  # 空令牌由项目的异常处理器统一返回 401。
 
 
-# 开流前读取并校验账号，只保留用户 ID，不将 SQLAlchemy 会话带入 SSE 生命周期。
-async def get_stream_user_id(  # 开流前读取并校验账号，只保留用户 ID，不将 SQLAlchemy 会话带入 SSE 生命周期。
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # 接收参数 credentials，类型由签名约束。
-    session: AsyncSession = Depends(get_session, scope="function"),  # 为调用传入 scope。
-) -> int:  # 使用int作为当前表达式的输入。
-    """长连接鉴权完成后及时归还数据库连接。"""
-    user = await get_current_user(credentials, session)  # 等待读取 current_user，结果存入user。
-    return user.id  # 返回user的 id。
+def _decode(credentials: HTTPAuthorizationCredentials | None) -> AccessIdentity:  # 将公开 JWT 投影为服务端身份。
+    if credentials is None or credentials.scheme.lower() != "bearer":  # 只接受 Bearer 访问凭证。
+        raise UnauthorizedError("缺少认证令牌")  # 标准鉴权失败。
+    payload = decode_access_token(credentials.credentials)  # 先核验签名和时限。
+    try:  # 拒绝字段格式错误的已签名令牌。
+        return AccessIdentity(int(payload["sub"]), UUID(payload["sid"]))  # 核对身份和会话字段类型。
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:  # UUID 和整数解析均可能失败。
+        raise UnauthorizedError("访问令牌标识无效", code="INVALID_TOKEN") from exc  # 发布统一错误码。
+
+
+async def _verify(session: AsyncSession, identity: AccessIdentity) -> User:  # 复用普通与流式鉴权语义。
+    user = await authorized_user(session, identity)  # 联合核对当前账户与持久会话。
+    if user is None:  # Redis 或数据库已发现撤销、禁用或到期。
+        raise UnauthorizedError("会话已失效，请重新登录", code="SESSION_REVOKED")  # 当前 JWT 不能继续访问。
+    return user  # 供业务路由使用已授权账户。
+
+
+async def get_current_user(  # 给普通 API 提供账户。
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),  # 公开访问凭证。
+    session: AsyncSession = Depends(get_session),  # 随 HTTP 请求释放的连接。
+) -> User:  # 已验证的账户对象。
+    return await _verify(session, _decode(credentials))  # 验证 JWT 与持久会话。
+
+
+async def get_stream_identity(  # 给长连接提供用户与登录会话身份。
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),  # 首次建立连接时验证。
+    session: AsyncSession = Depends(get_session, scope="function"),  # 发送响应头前归还数据库连接。
+) -> AccessIdentity:  # 退出鉴权依赖后仅保留基本身份。
+    identity = _decode(credentials)  # 提取用户和会话。
+    await _verify(session, identity)  # 与普通接口使用同一撤销判定。
+    return identity  # 供运行期间监听 sid 撤销。
+
+
+async def get_stream_user_id(identity: AccessIdentity = Depends(get_stream_identity)) -> int:  # 为只需要短连接用户归属的命令提供 ID。
+    return identity.user_id  # 业务删除等操作无需持有登录状态对象。

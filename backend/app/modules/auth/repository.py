@@ -22,12 +22,6 @@ class AuthRepository:  # 定义 AuthRepository 的数据结构与行为。
         result = await self.session.execute(stmt)  # 等待execute 的结果，结果存入result。
         return result.scalar_one_or_none()  # 返回scalar_one_or_none 的结果。
 
-    # 鉴权依赖用令牌中的用户 ID 确认账号仍存在。
-    async def get_by_id(self, user_id: int) -> User | None:  # 鉴权依赖用令牌中的用户 ID 确认账号仍存在。
-        stmt = select(User).where(User.id == user_id)  # where 的结果，结果存入stmt。
-        result = await self.session.execute(stmt)  # 等待execute 的结果，结果存入result。
-        return result.scalar_one_or_none()  # 返回scalar_one_or_none 的结果。
-
     # 持久化哈希而非明文，提交后取得数据库生成的用户字段。
     async def create_user(self, username: str, password_hash: str) -> User:  # 持久化哈希而非明文，提交后取得数据库生成的用户字段。
         """写入新用户记录；并发触发唯一约束冲突时回滚并抛出 409"""

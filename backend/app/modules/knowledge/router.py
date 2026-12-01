@@ -1,5 +1,6 @@
 # 知识库 HTTP 层区分文件上传、推荐配置和确认入库。列表、预览与事件订阅均受账号权限约束。
 
+from contextlib import aclosing  # 撤销或断开时关闭通知生成器。
 from collections.abc import AsyncGenerator  # 引入 AsyncGenerator，供下文使用。
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
@@ -9,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标�
 
 from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
 from app.infra.database import get_session  # 取得请求级数据库会话。
-from app.modules.auth.deps import get_current_user, get_stream_user_id  # 引入供本文件共用的 get_current_user、get_stream_user_id。
+from app.modules.auth.deps import get_current_user, get_stream_identity  # 引入供本文件共用的 get_current_user、get_stream_user_id。
+from app.modules.auth.sessions import AccessIdentity  # 登录会话决定流连接的撤销归属。
+from app.modules.auth.streams import guarded_stream  # 统一长连接关闭语义。
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.knowledge.ingestion.chunking import ChunkingRecommendation  # 引入 ChunkingRecommendation，供下文使用。
 
@@ -49,14 +52,19 @@ async def list_knowledge_bases(  # 声明异步 list_knowledge_bases 入口，�
 @router.get("/events", response_class=EventSourceResponse, summary="订阅知识库入库变化")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
 async def knowledge_events(  # 声明异步 knowledge_events 入口，具体输入和返回值由签名约束。
     request: Request,  # 传入当前请求。
-    user_id: int = Depends(get_stream_user_id),  # 传入账户 ID。
-) -> AsyncGenerator[ServerSentEvent, None]:  # 使用固定值明确本项参数。
-    with request.app.state.knowledge_notifications.subscribe(user_id) as pending:  # 在受控上下文中subscribe 的结果，退出时自动清理。
-        yield ServerSentEvent(event="knowledge_ready", data={})  # 向上游逐条交付产生的数据或事件。
-        while True:  # 继续迭代，直到条件变化：真。
-            await pending.wait()  # 等待wait 的结果完成。
-            pending.clear()  # 执行 clear 步骤。
-            yield ServerSentEvent(event="knowledge_changed", data={})  # 向上游逐条交付产生的数据或事件。
+    identity: AccessIdentity = Depends(get_stream_identity),  # 验证用户和当前登录会话。
+) -> AsyncGenerator[ServerSentEvent, None]:  # 按用户推送文档变化。
+    async def notifications() -> AsyncGenerator[ServerSentEvent, None]:  # 订阅数据源由授权流持有。
+        with request.app.state.knowledge_notifications.subscribe(identity.user_id) as pending:  # 用户隔离。
+            yield ServerSentEvent(event="knowledge_ready", data={})  # 连接成功时让前端查询最新文档。
+            while True:  # 等待持久任务事务发出的变更。
+                await pending.wait()  # 合并同一时间的多个事件。
+                pending.clear()  # 为下一次变化重新等待。
+                yield ServerSentEvent(event="knowledge_changed", data={})  # 前端通过列表读取实际进度。
+
+    async with aclosing(guarded_stream(notifications(), identity, request.app.state.session_revocations)) as stream:  # 退出立即移除订阅。
+        async for event in stream:  # 只传送仍被授权的消息。
+            yield event  # 由 FastAPI 写入 SSE。
 
 
 @router.post("/create", response_model=KnowledgeBaseItem, summary="新建知识库")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。

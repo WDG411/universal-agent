@@ -51,13 +51,13 @@ async def test_compiled_workflow_resolves_default_model_on_every_call():  # 验�
     assert [call.args for call in resolve.call_args_list] == [("chitchat",), ("chitchat",)]  # 验证逐项生成的列表等于有序列表。
 
 
-# 区分用户不挂载特定库与明确禁止检索的表达。
-def test_default_tools_exclude_legacy_demo_tools():  # 验证默认工具集仅保留核心生产工具。
-    assert {tool.name for tool in get_default_tools()} == {
-        "ask_human",
-        "search_knowledge_base",
-        "report_progress",
-    }
+# 核对正常分支的工具清单，避免已移除的示例工具再次进入模型请求。
+def test_default_tools_exclude_legacy_demo_tools():  # 验证默认工具集仅保留核心工具。
+    assert {tool.name for tool in get_default_tools()} == {  # 精确匹配名称，任何意外添加或移除都导致测试失败。
+        "ask_human",  # 向用户提问并挂起当前轮。
+        "search_knowledge_base",  # 检索用户可访问的知识库。
+        "report_progress",  # 发送可独立查看的执行进度。
+    }  # 结束正常分支预期的完整工具集。
 
 
 def test_rag_intent_distinguishes_attachment_scope_from_opt_out():  # 区分用户不挂载特定库与明确禁止检索的表达。

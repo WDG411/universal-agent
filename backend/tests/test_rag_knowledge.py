@@ -27,9 +27,13 @@ from app.infra.llm import (  # 从 app.infra.llm 引入下面这组依赖。
 )  # 结束本组导入项。
 from app.main import app  # 引入 app，供下文使用。
 from app.infra.database import close_database, open_session  # 释放业务数据库连接池，并打开独立的短生命周期会话。
+from app.modules.auth.sessions import AccessIdentity  # 直接构造测试所需的登录会话身份。
+from app.modules.auth.streams import SessionRevocations  # 提供测试流的撤销订阅器。
 from app.modules.knowledge.notifications import KnowledgeNotifications, notify_ingestion_change  # 建立知识库变更通知协调器。
 from app.modules.knowledge.router import knowledge_events  # 引入 knowledge_events，供下文使用。
 from app.modules.knowledge.ingestion.splitter import ParentChildSplitter  # 引入 ParentChildSplitter，供下文使用。
+from app.modules.knowledge.ingestion.worker import _process_next  # 服务测试主动领取后台任务。
+from app.modules.models.service import refresh_model_catalog  # 向测试消费者提供目录刷新。
 from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation  # 引入供本文件共用的 ChunkingConfig、ChunkingRecommendation。
 from app.modules.knowledge.exceptions import DocumentParseError  # 引入 DocumentParseError，供下文使用。
 from app.modules.knowledge.ingestion.parsers import parse_document_to_markdown  # 引入 parse_document_to_markdown，供下文使用。
@@ -51,9 +55,12 @@ class _ToolFakeLLM(FakeMessagesListChatModel):  # 定义 _ToolFakeLLM 的数据�
 async def test_knowledge_sse_updates_only_the_owner_after_commit():  # 验证 knowledge sse updates only the owner after commit 场景。
     notifications = KnowledgeNotifications()  # 建立知识库变更通知协调器，结果存入notifications。
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(  # 创建 SimpleNamespace 实例，结果存入当前请求。
+        session_revocations=SessionRevocations(),  # 注册 SSE 的撤销跟踪。
         knowledge_notifications=notifications,  # 为调用传入 knowledge_notifications。
     )))  # 结束 SimpleNamespace 的参数列表。
-    owner_stream = knowledge_events(request, 71)  # knowledge_events 的结果，结果存入owner_stream。
+    owner_stream = knowledge_events(request, AccessIdentity(71, uuid.uuid4()))  # knowledge_events 的结果，结果存入owner_stream。
+    authorization = patch('app.modules.auth.streams.authorized_user', new=AsyncMock(return_value=object()))  # 本用例隔离真实会话鉴权。
+    authorization.start()  # 允许模拟账号直接订阅。
     listener = asyncio.create_task(notifications.listen())  # 启动独立的协程任务，结果存入listener。
     try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
         with notifications.subscribe(72) as other:  # 在受控上下文中subscribe 的结果，退出时自动清理。
@@ -70,6 +77,7 @@ async def test_knowledge_sse_updates_only_the_owner_after_commit():  # 验证 kn
             assert not other.is_set()  # 验证反向条件，防止不应发生的行为。
     finally:  # 无论任务成功、异常或取消，都执行资源收尾。
         await owner_stream.aclose()  # 等待关闭异步资源完成。
+        authorization.stop()  # 恢复真实会话查询。
         listener.cancel()  # 向异步任务发送取消信号。
         with pytest.raises(asyncio.CancelledError):  # 在受控上下文中raises 的结果，退出时自动清理。
             await listener  # 等待listener完成。
@@ -86,7 +94,7 @@ def _wait_for_document(client, headers, kb_id, doc_id):  # 在测试客户端轮
         doc = next(item for item in kb["documents"] if item["doc_id"] == doc_id)  # 读取迭代器中的首个匹配值，结果存入doc。
         if doc["status"] != "processing":  # 仅当条件成立时执行：doc中指定的项不同于「processing」。
             return doc  # 返回doc。
-        time.sleep(0.1)  # 让出事件循环并等待。
+        client.portal.call(_process_next, Event(), refresh_model_catalog)  # 测试显式启动一次消费，生产由独立进程运行。
     pytest.fail(f"等待文档 {doc_id} 入库超时")  # 调用 fail 处理当前值。
 
 
@@ -675,7 +683,8 @@ def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():  # �
         doc = _wait_for_document(client, headers, kb["kb_id"], doc_id)  # _wait_for_document 的结果，结果存入doc。
         assert doc["status"] == "ready"  # 验证doc中指定的项等于「ready」。
         assert client.post(ingest_path, json=request, headers=headers).status_code == 202  # 验证HTTP 状态码等于202。
-        ingest_store.assert_awaited_once_with(alternate)  # 核对仅一次异步调用且参数完整匹配。
+        ingest_store.assert_awaited_once()  # 唯一一次向量配置解析。
+        assert ingest_store.await_args.args == (alternate,)  # 使用确认入库时的模型。  # 核对仅一次异步调用且参数完整匹配。
         store.add_documents.assert_awaited_once()  # 核对协程恰好被等待一次。
         split.assert_called_once()  # 执行 assert_called_once 步骤。
         assert split.call_args.kwargs["chunk_strategy"] == "recursive_character"  # 验证具名参数中指定的项等于「recursive_character」。

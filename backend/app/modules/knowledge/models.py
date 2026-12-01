@@ -67,6 +67,9 @@ class IngestionJob(Base):  # 定义 IngestionJob 的数据结构与行为。
     # 模型修改触发的索引任务沿用父块正文，跳过 OCR。
     reuse_parent_chunks: Mapped[bool] = mapped_column(Boolean, default=False)  # 为reuse_parent_chunks映射 ORM 字段与数据库列。
     embedding_model: Mapped[str] = mapped_column(Text)  # 为索引向量模型映射 ORM 字段与数据库列。
+    catalog_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))  # 目标索引代际。
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))  # 每次领取的所有权凭证。
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 过期后允许其他 Worker 领取。
     error_message: Mapped[str | None] = mapped_column(String(1000))  # 为error_message映射 ORM 字段与数据库列。
     queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())  # 为queued_at映射 ORM 字段与数据库列。
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 为started_at映射 ORM 字段与数据库列。

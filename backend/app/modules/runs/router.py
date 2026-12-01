@@ -8,7 +8,11 @@ import json  # 编解码 JSON 协议与持久化数据。
 from fastapi import APIRouter, Depends, Request  # 按业务模块组织 FastAPI 路由，并让框架注入鉴权、数据库或资源依赖。
 from fastapi.sse import EventSourceResponse, ServerSentEvent  # 从异步事件序列创建 SSE 响应，并编码客户端可接收的单条 SSE。
 
-from app.modules.auth.deps import get_stream_user_id  # 引入 get_stream_user_id，供下文使用。
+from app.core.config import settings  # 读取单账号执行额度。
+from app.infra.redis import enforce_rate_limit  # 限制昂贵的模型执行请求。
+from app.modules.auth.deps import get_stream_identity  # 引入 get_stream_user_id，供下文使用。
+from app.modules.auth.sessions import AccessIdentity  # 绑定 SSE 与可撤销会话。
+from app.modules.auth.streams import SessionRevocations, guarded_stream  # 关闭已撤销会话的输出。
 from app.modules.conversations.models import ChatThread  # 引入 ChatThread，供下文使用。
 from app.modules.conversations.service import ChatThreadService  # 引入 ChatThreadService，供下文使用。
 
@@ -24,6 +28,8 @@ class StreamContext:  # 定义 StreamContext 的数据结构与行为。
     """新对话前置校验通过后打包给 SSE 生成器的上下文"""
 
     service: ChatService  # 声明service的类型约束。
+    identity: AccessIdentity  # 开流前验证的登录会话。
+    revocations: SessionRevocations  # 当前 API 进程的撤销广播。
     execution: RunExecution  # 声明execution的类型约束。
     thread: ChatThread  # 声明会话记录的类型约束。
     request: ChatStreamRequest | ChatResumeRequest  # 声明当前请求的类型约束。
@@ -44,32 +50,31 @@ def get_chat_service(request: Request) -> ChatService:  # 从应用实例获取�
 # 在写入 HTTP 响应头前完成开始新轮次的校验，状态冲突可以直接返回业务错误。
 async def prepare_stream_context(  # 在写入 HTTP 响应头前完成开始新轮次的校验，状态冲突可以直接返回业务错误。
     request: ChatStreamRequest,  # 传入当前请求。
-    user_id: int = Depends(get_stream_user_id),  # 传入账户 ID。
-    service: ChatService = Depends(get_chat_service),  # 接收参数 service，类型由签名约束。
-) -> AsyncGenerator[StreamContext, None]:  # 使用固定值明确本项参数。
-    """FastAPI 依赖阶段执行前置校验（在发送 HTTP 200 SSE 响应头之前运行）。
-
-    鉴权与会话归属校验均在独立短连接中完成并立即归还连接池，
-    确保整个 SSE 生成期间不占用业务数据库连接，同时在出错时返回标准 401/404/409 JSON。
-    """
-    async with service.prepare_run(user_id, request) as (execution, thread, prepared):  # 在受控上下文中prepare_run 的结果，退出时自动清理。
-        yield StreamContext(service=service, execution=execution, thread=thread, request=prepared)  # 向上游逐条交付产生的数据或事件。
+    http: Request,  # 获取应用内的撤销通知实例。
+    identity: AccessIdentity = Depends(get_stream_identity),  # 在写入响应前验证会话。
+    service: ChatService = Depends(get_chat_service),  # 使用对话应用服务。
+) -> AsyncGenerator[StreamContext, None]:  # 把会话执行权留给请求作用域管理。
+    async with service.prepare_run(identity.user_id, request) as (execution, thread, prepared):  # 先验证归属与冲突。
+        await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)  # 发起模型前检查共享额度。
+        yield StreamContext(service, identity, http.app.state.session_revocations, execution, thread, prepared)  # 绑定本次流的授权。
 
 
 # 在响应头发送前核对要恢复的中断 ID，避免旧卡片误恢复新的节点。
 async def prepare_resume_context(  # 在响应头发送前核对要恢复的中断 ID，避免旧卡片误恢复新的节点。
     request: ChatResumeRequest,  # 传入当前请求。
-    user_id: int = Depends(get_stream_user_id),  # 传入账户 ID。
-    service: ChatService = Depends(get_chat_service),  # 接收参数 service，类型由签名约束。
-) -> AsyncGenerator[StreamContext, None]:  # 使用固定值明确本项参数。
-    """HITL 恢复前置校验依赖（在开启 SSE 响应流前确认挂起中断项与 interrupt_id 匹配）"""
-    async with service.prepare_run(user_id, request) as (execution, thread, prepared):  # 在受控上下文中prepare_run 的结果，退出时自动清理。
-        yield StreamContext(service=service, execution=execution, thread=thread, request=prepared)  # 向上游逐条交付产生的数据或事件。
+    http: Request,  # 复用 API 进程通知实例。
+    identity: AccessIdentity = Depends(get_stream_identity),  # 验证继续执行者的当前会话。
+    service: ChatService = Depends(get_chat_service),  # 获取对话运行服务。
+) -> AsyncGenerator[StreamContext, None]:  # 依赖持续持有本轮执行权。
+    async with service.prepare_run(identity.user_id, request) as (execution, thread, prepared):  # 确认挂起中断和原轮配置。
+        await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)  # 恢复同样消耗执行额度。
+        yield StreamContext(service, identity, http.app.state.session_revocations, execution, thread, prepared)  # 继续受会话撤销保护。
 
 
 # 唯一的 SSE 编码边界。关闭 HTTP 流时同步关闭服务层迭代器，触发资源回收。
 async def _sse_events(ctx: StreamContext) -> AsyncGenerator[ServerSentEvent, None]:  # 唯一的 SSE 编码边界。关闭 HTTP 流时同步关闭服务层迭代器，触发资源回收。
-    async with aclosing(ctx.service.stream_run(ctx.execution, ctx.thread, ctx.request)) as stream:  # 在受控上下文中aclosing 的结果，退出时自动清理。
+    events = ctx.service.stream_run(ctx.execution, ctx.thread, ctx.request)  # 底层执行由授权流管理。
+    async with aclosing(guarded_stream(events, ctx.identity, ctx.revocations)) as stream:  # 在受控上下文中aclosing 的结果，退出时自动清理。
         async for event in stream:  # 逐项处理stream中的 event。
             yield ServerSentEvent(event=event.event, raw_data=json.dumps(event.data, ensure_ascii=False))  # 向上游逐条交付产生的数据或事件。
 
