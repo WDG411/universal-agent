@@ -96,7 +96,10 @@ learn-agent/
    - 知识库入库队列存于 PostgreSQL 业务表，应用进程内的后台 worker 使用 PostgreSQL advisory lock 串行消费。PDF 已完成批次保存在原文件旁，重试或重启后从下一个未完成批次继续。运行多个后端进程时，它们需要访问同一份文档存储。
 3. **防腐层隔离（ACL）**：LangChain/LangGraph 内部消息对象与事件块不得直接暴露给前端，必须经 `modules/chat/` 中的事件翻译器映射为 `docs/protocol.md` 定义的标准 SSE 事件。
    - 通用任务和资料问答工作流共用工具集。模型判断是否检索，检索范围由当轮挂载的知识库决定。
-   - 首轮标题独立生成，持久化后通过对话 SSE 通知前端。执行中的智能体和知识库配置写入图状态，供 HITL 恢复沿用。
+   - 召回测试和 Agent 使用同一个 `HybridParentRetriever`。多查询模式保留原问题，再并发召回最多两条术语改写或子问题。先按父块去重并过滤停用、未就绪或越界候选，再按倒数排名融合（RRF），最后用原问题对候选子块精排。查询扩展或精排失败时继续使用已有召回结果。
+   - 查询转换和融合检索的设计参考 Nir Diamant 的 [RAG_Techniques](https://github.com/NirDiamant/RAG_Techniques)。实现接入本项目现有的 Milvus、PostgreSQL 与模型角色，查询策略存于知识库 JSON 配置，启用时沿用既有索引和引用 ID。
+   - 首轮标题独立生成，持久化后通过对话 SSE 通知前端。对话入口、知识库挂载和各职责的模型覆盖值写入图状态，供 HITL 恢复沿用。模型目录由服务端注册表生成，对话模型在请求中绑定，图在启动时编译。
+   - 不同向量模型使用独立 Milvus 集合，同一模型下仍按用户和知识库隔离。旧集合沿用 `config/models.yaml` 的 `legacy_embedding` 绑定，迁移自定义部署时应填写旧集合实际使用的模型。多集合检索按排名融合父块，保留引用 ID。
 4. **环境与运行时约定**：
    - 使用 **Conda** 管理 Python 环境，不使用 `uv`。
    - 全链路异步 I/O；Windows 下 `uvicorn` 显式配置 `SelectorEventLoop`（兼容 `psycopg` 异步连接池）。

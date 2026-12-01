@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
+from app.rag.query_expansion import QueryStrategy
+
 ChunkStrategy = Literal["parent_child_markdown", "recursive_character"]
 DocumentIndexStatus = Literal["processing", "ready", "failed"]
 
@@ -19,6 +21,7 @@ class KnowledgeRetrievalConfig(BaseModel):
     rerank_enabled: bool = True
     rerank_model: str = Field(min_length=1)
     top_k: int = Field(default=4, ge=1, le=20)
+    query_strategy: QueryStrategy = "single"
 
     @model_validator(mode="after")
     def _validate_overlap(self) -> "KnowledgeRetrievalConfig":

@@ -8,7 +8,7 @@ from app.agents.schemas import RouteDecision, WorkflowId
 from app.agents.serialization import extract_message_text, is_internal_message
 from app.agents.state import AgentRuntimeContext, AgentState
 from app.core.logging import get_logger
-from app.infra.llm import get_role_model
+from app.infra.llm import get_chat_model, get_role_model
 
 logger = get_logger(__name__)
 
@@ -67,12 +67,15 @@ class IntentRouter:
         previous_workflow: str,
         previous_reply: str,
         kb_count: int = 0,
+        model_name: str | None = None,
     ) -> tuple[WorkflowId, str]:
         """调用 router 角色模型执行结构化意图识别，异常时平滑降级至 task_agent"""
         try:
-            model = get_role_model("router", disable_streaming=True).with_structured_output(
-                RouteDecision
+            chat_model = (
+                get_chat_model(model_name, with_fallback=False)
+                if model_name else get_role_model("router", disable_streaming=True)
             )
+            model = chat_model.with_structured_output(RouteDecision)
             prompt = (
                 f"上一轮工作流：{previous_workflow or '无'}\n"
                 f"上一轮助手回复摘要：{previous_reply or '无'}\n"
@@ -125,6 +128,7 @@ class IntentRouter:
             previous_workflow=previous_workflow,
             previous_reply=find_previous_assistant_reply(messages),
             kb_count=kb_count,
+            model_name=runtime.context.models.get("router") if runtime.context else None,
         )
         logger.info(
             "RouteNode 意图识别完成",

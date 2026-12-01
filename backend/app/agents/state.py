@@ -1,7 +1,9 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NotRequired, TypedDict
 
 from langgraph.graph import MessagesState
+
+from app.infra.llm.roles import ModelSelections
 
 
 @dataclass(frozen=True, slots=True)
@@ -11,11 +13,13 @@ class AgentRuntimeContext:
     user_id: int
     agent_id: str
     kb_ids: tuple[str, ...] = ()
+    models: ModelSelections = field(default_factory=dict)
 
 
 class RunContextSnapshot(TypedDict):
     agent_id: str
     kb_ids: list[str]
+    models: NotRequired[ModelSelections]
 
 
 class AgentState(MessagesState):

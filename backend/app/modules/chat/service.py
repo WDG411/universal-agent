@@ -13,9 +13,12 @@ from app.agents.registry import AgentRegistry
 from app.agents.serialization import extract_pending_interrupt
 from app.agents.state import AgentRuntimeContext
 from app.agents.title import generate_thread_title
+from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
+from app.infra.llm.roles import list_model_role_options
 from app.modules.chat_thread.models import ChatThread
 from app.modules.chat_thread.service import ChatThreadService
+from app.rag.repository import ParentChunkRepository
 
 from .exceptions import (
     AgentNotFoundError,
@@ -50,6 +53,24 @@ class ChatService:
             raise AgentNotFoundError()
         return spec.graph
 
+    @staticmethod
+    async def _validate_model_selections(user_id: int, request: ChatStreamRequest) -> None:
+        if not request.models:
+            return
+        options = {item.role: item.models for item in list_model_role_options()}
+        for role, model in request.models.items():
+            if model not in options[role]:
+                raise ApplicationError(
+                    f"模型 {model!r} 不适用于职责 {role}", code="INVALID_ROLE_MODEL", status_code=422,
+                )
+        embedding = request.models.get("embedding")
+        if embedding and request.kb_ids:
+            indexes = await ParentChunkRepository.fetch_scoped_configs(user_id, request.kb_ids)
+            if any(index.embedding_model != embedding for index in indexes):
+                raise ConflictError(
+                    "所选向量模型与挂载知识库的索引不兼容", code="EMBEDDING_INDEX_CONFLICT",
+                )
+
     @asynccontextmanager
     async def prepare_run(
         self, user_id: int, request: ChatStreamRequest | ChatResumeRequest,
@@ -74,19 +95,24 @@ class ChatService:
                         "agent_id": original_context["agent_id"],
                         "kb_ids": [UUID(kb_id) for kb_id in original_context["kb_ids"]],
                     })
+                    request._models = original_context.get("models", {})
                     graph = self._resolve_graph(request.agent_id)
             elif pending is not None:
                 raise ThreadInterruptedError()
+            else:
+                await self._validate_model_selections(user_id, request)
 
             await self.thread_service.touch_thread(thread)
             yield graph, thread, request
         finally:
             self.active_threads.discard(thread.id)
 
-    async def _auto_rename_thread(self, user_id: int, thread_id: UUID, user_message: str) -> str | None:
+    async def _auto_rename_thread(
+        self, user_id: int, thread_id: UUID, user_message: str, model_name: str | None = None,
+    ) -> str | None:
         """后台并发执行：调用标题生成模块，并通过 ChatThreadService 原子条件写回标题"""
         try:
-            title = await generate_thread_title(user_message)
+            title = await generate_thread_title(user_message, model_name=model_name)
             if title:
                 updated = await self.thread_service.apply_auto_title(user_id, thread_id, title)
                 logger.info(
@@ -117,11 +143,11 @@ class ChatService:
                 "messages": [HumanMessage(
                     content=request.message, additional_kwargs={"turn_started_at": time.time()},
                 )],
-                "run_context": {"agent_id": request.agent_id, "kb_ids": list(kb_ids)},
+                "run_context": {"agent_id": request.agent_id, "kb_ids": list(kb_ids), "models": request.models},
             }
             if thread.title_source == "default":
                 title_task = asyncio.create_task(
-                    self._auto_rename_thread(thread.user_id, thread.id, request.message)
+                    self._auto_rename_thread(thread.user_id, thread.id, request.message, request.models.get("title"))
                 )
 
         events = translate_graph_stream(
@@ -132,6 +158,7 @@ class ChatService:
                 user_id=thread.user_id,
                 agent_id=request.agent_id,
                 kb_ids=kb_ids,
+                models=request.models,
             ),
             run_id=run_id,
             thread_id=thread.id,

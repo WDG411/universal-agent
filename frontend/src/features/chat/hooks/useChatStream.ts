@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import type { ChatResumeRequest, ChatStreamRequest } from '@/protocol/api';
+import type { ChatResumeRequest, ChatStreamRequest, ModelSelections } from '@/protocol/api';
 import type { AgentSseEvent, ResumeDecision } from '@/protocol/events';
 import { ApiError } from '@/shared/api/http';
 import { postSseStream } from '@/shared/api/sse';
@@ -9,6 +9,7 @@ export interface UseChatStreamOptions {
   threadId?: string;
   agentId: string;
   kbIds?: string[];
+  models: ModelSelections;
   onSseEvent?: (threadId: string, event: AgentSseEvent) => void;
   onStreamFinished?: (threadId: string, runId?: string) => void;
 }
@@ -17,6 +18,7 @@ export function useChatStream({
   threadId,
   agentId,
   kbIds = [],
+  models,
   onSseEvent,
   onStreamFinished,
 }: UseChatStreamOptions) {
@@ -72,10 +74,11 @@ export function useChatStream({
         message: trimmed,
         agent_id: agentId,
         kb_ids: kbIds,
+        models,
       };
       await runStream(threadId, '/chat/stream', body);
     },
-    [agentId, kbIds, pushUserMessage, runStream, threadId],
+    [agentId, kbIds, models, pushUserMessage, runStream, threadId],
   );
 
   const resumeInterrupt = useCallback(

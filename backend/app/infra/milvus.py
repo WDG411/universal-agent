@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from hashlib import sha256
 from threading import Lock
 
 from langchain_core.documents import Document
@@ -9,7 +10,8 @@ from pymilvus import DataType, Function, FunctionType
 
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.infra.llm import get_role_embedding
+from app.infra.llm import get_embedding_model
+from app.infra.llm.roles import legacy_embedding_model
 
 logger = get_logger(__name__)
 
@@ -30,16 +32,16 @@ _DENSE_ONLY_RANKER = Function(
 class MilvusChildStore:
     """Milvus 3.0 子向量库封装：支持 Dense + 中文 BM25 双路混合召回与标量多租户隔离"""
 
-    def __init__(self, *, collection_name: str, uri: str, embedding_role: str) -> None:
+    def __init__(self, *, collection_name: str, uri: str, embedding_model: str) -> None:
         self.collection_name = collection_name
         self.uri = uri
-        self._embedding_role = embedding_role
+        self._embedding_model = embedding_model
         self._lock = Lock()
         self._vector_store = self._build_vector_store()
 
     def _build_vector_store(self) -> Milvus:
         return Milvus(
-            embedding_function=get_role_embedding(self._embedding_role),
+            embedding_function=get_embedding_model(self._embedding_model),
             collection_name=self.collection_name,
             builtin_function=BM25BuiltInFunction(analyzer_params={"type": "chinese"}),
             vector_field=["dense", "sparse"],
@@ -131,37 +133,47 @@ class MilvusChildStore:
         self._vector_store.client.close()
 
 
-_milvus_store: MilvusChildStore | None = None
+_stores: dict[str, MilvusChildStore] = {}
+_stores_lock = Lock()
+
+
+def _get_model_store(model_name: str) -> MilvusChildStore:
+    with _stores_lock:
+        store = _stores.get(model_name)
+        if store is None:
+            collection = settings.rag.milvus_collection
+            if model_name != legacy_embedding_model():
+                suffix = sha256(f"{collection}/{model_name}".encode()).hexdigest()[:24]
+                collection = f"{collection[:230]}_{suffix}"
+            store = MilvusChildStore(
+                collection_name=collection,
+                uri=settings.rag.milvus_uri,
+                embedding_model=model_name,
+            )
+            _stores[model_name] = store
+        return store
 
 
 def init_milvus_store() -> MilvusChildStore:
-    """在应用 lifespan 启动期初始化全局 MilvusChildStore 实例"""
-    global _milvus_store
-    _milvus_store = MilvusChildStore(
-        collection_name=settings.rag.milvus_collection,
-        uri=settings.rag.milvus_uri,
-        embedding_role="embedding",
-    )
+    """启动时连接旧集合，按需初始化其他模型的集合。"""
+    store = _get_model_store(legacy_embedding_model())
     logger.info(
         "Milvus 向量存储连接就绪",
-        uri=settings.rag.milvus_uri,
-        collection=settings.rag.milvus_collection,
-        collection_exists=_milvus_store._has_collection_sync(),
+        uri=store.uri,
+        collection=store.collection_name,
+        collection_exists=store._has_collection_sync(),
     )
-    return _milvus_store
+    return store
 
 
-def get_milvus_store() -> MilvusChildStore:
-    """获取已初始化的 MilvusChildStore；离线脚本首次调用时按配置懒初始化一次"""
-    if _milvus_store is None:
-        return init_milvus_store()
-    return _milvus_store
+async def get_embedding_store(model_name: str) -> MilvusChildStore:
+    return await asyncio.to_thread(_get_model_store, model_name)
 
 
 def close_milvus_store() -> None:
     """应用关闭时释放 Milvus 客户端连接"""
-    global _milvus_store
-    if _milvus_store is not None:
-        _milvus_store.close()
-        _milvus_store = None
-        logger.info("Milvus 向量存储连接已关闭")
+    with _stores_lock:
+        stores = list(_stores.values())
+        _stores.clear()
+    for store in stores:
+        store.close()

@@ -14,6 +14,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useModelCatalog } from '@/features/models/api';
 import type { ChunkStrategy, KnowledgeBaseItem, KnowledgeDocumentItem } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
 import { Badge } from '@/shared/components/ui/Badge';
@@ -74,14 +75,6 @@ const CHUNK_STRATEGY_OPTIONS = [
   },
 ];
 
-const RERANK_OPTIONS: SelectOption[] = [
-  {
-    value: 'gte-rerank-v2',
-    label: 'gte-rerank-v2 (Cross-Encoder · DashScope)',
-    description: '百炼原生语义交叉编码重排模型',
-  },
-];
-
 function ensureCurrentOption(options: SelectOption[], currentValue?: string): SelectOption[] {
   if (!currentValue || options.some((opt) => opt.value === currentValue)) {
     return options;
@@ -90,7 +83,7 @@ function ensureCurrentOption(options: SelectOption[], currentValue?: string): Se
     ...options,
     {
       value: currentValue,
-      label: `${currentValue} (自定义配置)`,
+      label: currentValue,
     },
   ];
 }
@@ -100,9 +93,11 @@ type ChunkDraft = {
   strategy: ChunkStrategy;
   size: string;
   overlap: string;
+  embeddingModel: string;
 };
 
 export function KnowledgeWorkspace() {
+  const modelCatalog = useModelCatalog();
   const kbListQuery = useKnowledgeBaseList();
   const createKbMutation = useCreateKnowledgeBase();
   const updateConfigMutation = useUpdateKnowledgeConfig();
@@ -139,11 +134,13 @@ export function KnowledgeWorkspace() {
     strategy: activeKb.config.chunk_strategy,
     size: String(activeKb.config.child_chunk_size),
     overlap: String(activeKb.config.child_chunk_overlap),
+    embeddingModel: activeKb.config.embedding_model,
   });
   const hasChunkChanges = Boolean(activeKb && chunkSettings && (
     chunkSettings.strategy !== activeKb.config.chunk_strategy ||
     chunkSettings.size !== String(activeKb.config.child_chunk_size) ||
-    chunkSettings.overlap !== String(activeKb.config.child_chunk_overlap)
+    chunkSettings.overlap !== String(activeKb.config.child_chunk_overlap) ||
+    chunkSettings.embeddingModel !== activeKb.config.embedding_model
   ));
   const uploadDisabled = !activeKb || hasChunkChanges ||
     updateConfigMutation.isPending || uploadDocMutation.isPending;
@@ -159,11 +156,12 @@ export function KnowledgeWorkspace() {
           chunk_strategy: chunkSettings.strategy,
           child_chunk_size: Number(chunkSettings.size),
           child_chunk_overlap: Number(chunkSettings.overlap),
+          embedding_model: chunkSettings.embeddingModel,
         },
       });
       setChunkDraft(undefined);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '保存分块设置失败');
+      toast.error(err instanceof ApiError ? err.message : '保存入库设置失败');
     }
   }
 
@@ -265,7 +263,15 @@ export function KnowledgeWorkspace() {
     doc.name.toLowerCase().includes(searchQuery.trim().toLowerCase()),
   );
 
-  const rerankOptions = ensureCurrentOption(RERANK_OPTIONS, activeKb?.config.rerank_model);
+  const roles = modelCatalog.data?.role_options ?? [];
+  const rerankModels = roles.find((item) => item.kind === 'rerank')?.models ?? [];
+  const embeddingModels = roles.find((item) => item.kind === 'embedding')?.models ?? [];
+  const rerankOptions = ensureCurrentOption(
+    rerankModels.map((model) => ({ value: model, label: model })), activeKb?.config.rerank_model,
+  );
+  const embeddingOptions = ensureCurrentOption(
+    embeddingModels.map((model) => ({ value: model, label: model })), activeKb?.config.embedding_model,
+  );
 
   return (
     <section className="flex h-full min-w-0 flex-1 overflow-hidden bg-[#fbfbfb]">
@@ -450,10 +456,18 @@ export function KnowledgeWorkspace() {
                           options={CHUNK_STRATEGY_OPTIONS}
                         />
                       </div>
-                      <label className="text-xs font-medium text-zinc-700">
-                        Embedding 向量模型
-                        <Input className="mt-1.5" readOnly value={activeKb.config.embedding_model} />
-                      </label>
+                      <div>
+                        <div className="mb-1.5 text-xs font-medium text-zinc-700">向量模型</div>
+                        <Select
+                          value={chunkSettings.embeddingModel}
+                          disabled={activeDocs.length > 0 || !embeddingModels.length}
+                          options={embeddingOptions}
+                          onValueChange={(value) => setChunkDraft({ ...chunkSettings, embeddingModel: value })}
+                        />
+                        {activeDocs.length > 0 && (
+                          <p className="mt-1.5 text-xs text-zinc-500">已有文档，更换向量模型需重建索引。</p>
+                        )}
+                      </div>
                       <label className="text-xs font-medium text-zinc-700">
                         子块最大长度
                         <Input
@@ -481,7 +495,7 @@ export function KnowledgeWorkspace() {
                       <div className="flex items-center justify-between gap-3 sm:col-span-2">
                         <p className="text-xs text-zinc-500">分块设置用于以后上传的文档。</p>
                         <Button type="submit" size="sm" disabled={!hasChunkChanges}>
-                          {updateConfigMutation.isPending ? '保存中…' : '保存分块设置'}
+                          {updateConfigMutation.isPending ? '保存中…' : '保存入库设置'}
                         </Button>
                       </div>
                     </fieldset>
@@ -633,7 +647,23 @@ export function KnowledgeWorkspace() {
 
               <Tabs.Content value="settings" className="outline-none">
                 <div className="space-y-5 rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-2xs">
-                  <div className="border-t border-zinc-100 pt-5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs font-semibold text-zinc-900">多查询检索</div>
+                      <p className="mt-0.5 text-[11px] text-zinc-500">
+                        改写术语或拆分复合问题，和原问题一起检索。开启后会增加一次模型调用。
+                      </p>
+                    </div>
+                    <Switch
+                      aria-label="多查询检索"
+                      checked={activeKb.config.query_strategy === 'multi_query'}
+                      disabled={updateConfigMutation.isPending}
+                      onCheckedChange={(checked) =>
+                        handlePatchConfig({ query_strategy: checked ? 'multi_query' : 'single' })
+                      }
+                    />
+                  </div>
+                  <div className="border-t border-zinc-100 pt-4">
                     <div className="flex items-center justify-between py-2">
                       <div>
                         <div className="text-xs font-semibold text-zinc-900">
@@ -655,8 +685,7 @@ export function KnowledgeWorkspace() {
                           开启 Cross-Encoder 精排重打分 (Rerank)
                         </div>
                         <div className="mt-0.5 text-[11px] text-zinc-500">
-                          初筛召回子块后经交叉编码器精排截取 Top-{activeKb.config.top_k}{' '}
-                          回查启用态父块
+                          用原问题精排来自已启用文档的候选，返回前 {activeKb.config.top_k} 个父块。
                         </div>
                       </div>
                       <Switch
@@ -675,6 +704,7 @@ export function KnowledgeWorkspace() {
                           </label>
                           <Select
                             value={activeKb.config.rerank_model}
+                            disabled={updateConfigMutation.isPending || !rerankModels.length}
                             onValueChange={(val) => handlePatchConfig({ rerank_model: val })}
                             options={rerankOptions}
                           />
@@ -731,7 +761,7 @@ export function KnowledgeWorkspace() {
                           void handleRetrieveTest();
                         }
                       }}
-                      placeholder="输入测试问题，验证 Milvus 混合召回 + Rerank + PG 父块回表效果..."
+                      placeholder="输入问题，按当前知识库策略检索"
                       className="flex-1"
                     />
                     <Button

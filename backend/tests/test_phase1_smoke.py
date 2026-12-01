@@ -9,12 +9,13 @@ from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.prebuilt import ToolNode
+from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 import pytest
 
 from app.agents.registry import AgentRegistry, AgentSpec
 from app.agents.serialization import extract_pending_interrupt
-from app.agents.state import AgentState
+from app.agents.state import AgentRuntimeContext, AgentState
 from app.agents.tools import ask_human
 from app.main import app
 from app.modules.chat.exceptions import ThreadBusyError
@@ -121,11 +122,25 @@ def test_auth_and_thread_crud_and_hitl_flow(client: TestClient):
     models_res = client.get("/api/meta/models", headers=headers)
     assert models_res.status_code == 200
     assert len(models_res.json()["loaded_models"]) >= 1
+    roles = {role["role"]: role for role in models_res.json()["role_options"]}
+    assert set(roles) == {"router", "default_chat", "reviewer", "title", "query_expansion", "embedding", "rerank"}
+    assert roles["embedding"]["kind"] == "embedding"
+    assert roles["embedding"]["default_model"] in roles["embedding"]["models"]
 
     # 3. 会话 CRUD
     created = client.post("/api/chat-thread/create", json={"title": "Phase1 测试会话"}, headers=headers)
     assert created.status_code == 200
     thread_id = created.json()["thread_id"]
+
+    invalid_model = client.post(
+        "/api/chat/stream", headers=headers,
+        json={
+            "thread_id": thread_id, "agent_id": "default", "message": "你好",
+            "models": {"router": roles["embedding"]["default_model"]},
+        },
+    )
+    assert invalid_model.status_code == 422
+    assert invalid_model.json()["code"] == "INVALID_ROLE_MODEL"
 
     listed = client.get("/api/chat-thread/list", headers=headers)
     assert listed.status_code == 200
@@ -269,15 +284,18 @@ async def test_thread_reserved_before_snapshot_and_released_on_cancellation():
 
 @pytest.mark.asyncio
 async def test_parallel_questions_resume_one_card_at_a_time():
-    def ask_budget(state):
+    models = {"router": "routing-model", "default_chat": "response-model"}
+
+    def ask_budget(state, runtime: Runtime[AgentRuntimeContext]):
         reply = interrupt({"kind": "input", "title": "预算"})
+        assert runtime.context.models == models
         return {"messages": [AIMessage(content="预算=" + reply["data"]["text"])]}
 
     def ask_city(state):
         reply = interrupt({"kind": "input", "title": "城市"})
         return {"messages": [AIMessage(content="城市=" + reply["data"]["text"])]}
 
-    builder = StateGraph(AgentState)
+    builder = StateGraph(AgentState, context_schema=AgentRuntimeContext)
     for name, node in (("budget", ask_budget), ("city", ask_city)):
         builder.add_node(name, node)
         builder.add_edge(START, name)
@@ -293,7 +311,7 @@ async def test_parallel_questions_resume_one_card_at_a_time():
     original_kb = uuid.uuid4()
     await graph.ainvoke({
         "messages": [],
-        "run_context": {"agent_id": "parallel", "kb_ids": [str(original_kb)]},
+        "run_context": {"agent_id": "parallel", "kb_ids": [str(original_kb)], "models": models},
     }, config=config)
     replies = {"预算": "100", "城市": "杭州"}
     for remaining in (1, 0):
@@ -306,6 +324,7 @@ async def test_parallel_questions_resume_one_card_at_a_time():
         async with service.prepare_run(1, request) as (selected_graph, owned, prepared):
             assert prepared.agent_id == "parallel"
             assert prepared.kb_ids == [original_kb]
+            assert prepared.models == models
             events = [event async for event in service.stream_run(selected_graph, owned, prepared)]
         assert events[-1].event == "done"
         status = "interrupted" if remaining else "completed"

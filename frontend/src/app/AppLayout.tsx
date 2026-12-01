@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/features/auth/store';
-import { useAgentList } from '@/features/chat/api';
 import { ChatView } from '@/features/chat/components/ChatView';
 import { useChatStream } from '@/features/chat/hooks/useChatStream';
 import { useChatStore } from '@/features/chat/store';
@@ -21,16 +20,18 @@ import {
   useThreadState,
 } from '@/features/threads/api';
 import { ThreadSidebar, type WorkspaceSection } from '@/features/threads/components/ThreadSidebar';
+import type { ModelRole, ModelSelections } from '@/protocol/api';
 import type { AgentSseEvent } from '@/protocol/events';
 
 const EMPTY_IDS: string[] = [];
+const ORCHESTRATOR_ID = 'default';
 
 export function AppLayout() {
   const { threadId } = useParams<{ threadId?: string }>();
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [userSelectedAgentId, setUserSelectedAgentId] = useState<string>('');
+  const [modelSelections, setModelSelections] = useState<ModelSelections>({});
 
   const activeSection: WorkspaceSection = location.pathname.startsWith('/knowledge')
     ? 'knowledge'
@@ -64,21 +65,31 @@ export function AppLayout() {
   const hydrateThread = useChatStore((s) => s.hydrateThread);
   const resetChat = useChatStore((s) => s.resetAll);
 
-  const agentListQuery = useAgentList();
-  const agents = Array.isArray(agentListQuery.data) ? agentListQuery.data : [];
-  const defaultOrchestratorId =
-    agents.find((a) => a.tier === 'orchestrator')?.agent_id ?? agents[0]?.agent_id ?? '';
-  const effectiveAgentId =
-    userSelectedAgentId && agents.some((a) => a.agent_id === userSelectedAgentId)
-      ? userSelectedAgentId
-      : defaultOrchestratorId;
+  const attachedEmbeddingModels = [...new Set(knowledgeBases
+    .filter((kb) => attachedKbIds.includes(kb.kb_id))
+    .map((kb) => kb.config.embedding_model))];
+  const selectedEmbedding = modelSelections.embedding;
+  const embeddingConflict = Boolean(
+    selectedEmbedding && attachedEmbeddingModels.some((name) => name !== selectedEmbedding),
+  );
+  const models = { ...modelSelections };
+  if (embeddingConflict) delete models.embedding;
+
+  function selectModel(role: ModelRole, model?: string) {
+    setModelSelections((current) => {
+      const next = { ...current };
+      if (model) next[role] = model;
+      else delete next[role];
+      return next;
+    });
+  }
 
   const threadListQuery = useThreadList();
   const createThreadMutation = useCreateThread();
   const renameThreadMutation = useRenameThread();
   const deleteThreadMutation = useDeleteThread();
-  const messagesQuery = useThreadMessages(threadId, effectiveAgentId);
-  const stateQuery = useThreadState(threadId, effectiveAgentId);
+  const messagesQuery = useThreadMessages(threadId, ORCHESTRATOR_ID);
+  const stateQuery = useThreadState(threadId, ORCHESTRATOR_ID);
 
   useEffect(() => {
     if (threadId && messagesQuery.data) {
@@ -108,8 +119,9 @@ export function AppLayout() {
 
   const { sendMessage, resumeInterrupt, stopStreaming } = useChatStream({
     threadId,
-    agentId: effectiveAgentId,
+    agentId: ORCHESTRATOR_ID,
     kbIds: attachedKbIds,
+    models,
     onSseEvent: handleSseEvent,
     onStreamFinished: handleStreamFinished,
   });
@@ -176,14 +188,12 @@ export function AppLayout() {
           <ChatView
             threadId={threadId}
             threadTitle={activeThread?.title}
-            agents={agents}
-            agentsLoading={agentListQuery.isLoading}
-            agentsError={agentListQuery.isError}
-            selectedAgentId={effectiveAgentId}
+            models={models}
+            attachedEmbeddingModels={attachedEmbeddingModels}
+            embeddingConflict={embeddingConflict}
             knowledgeBases={knowledgeBases}
             attachedKbIds={attachedKbIds}
-            onSelectAgent={setUserSelectedAgentId}
-            onRetryAgents={() => void agentListQuery.refetch()}
+            onSelectModel={selectModel}
             onToggleKnowledgeBase={(kbId) => {
               if (threadId) {
                 toggleThreadAttachment(threadId, kbId);

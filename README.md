@@ -43,6 +43,8 @@ npm run dev
 
 前端默认运行于 `http://localhost:5173`，通过 Vite 代理将 `/api/*` 转发至后端 `http://127.0.0.1:8000`。
 
+本地同时保留 `learn-agent` 时，请确认端口 8000 上运行的是从本仓库 `backend/` 启动的后端。访问 `http://127.0.0.1:8000/docs` 可检查 `GET /api/meta/models` 的响应结构，新版模型菜单依赖 `role_options` 字段。
+
 ## 文档索引
 
 - 架构与工程规范：[docs/architecture.md](./docs/architecture.md)

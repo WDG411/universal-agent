@@ -59,10 +59,50 @@ async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
         await graph.ainvoke(
             {"messages": [HumanMessage(content="请使用RAG查资料，数据库连接池怎么配置？")]},
             config={"configurable": {"thread_id": "explicit_retrieval"}},
-            context=AgentRuntimeContext(user_id=71, agent_id="default"),
+            context=AgentRuntimeContext(
+                user_id=71, agent_id="default",
+                models={"embedding": "another-embedding", "rerank": "another-reranker", "query_expansion": "another-chat"},
+            ),
         )
     assert tool_choices == ["search_knowledge_base", None]
-    retrieve.assert_awaited_once_with(user_id=71, query="数据库连接池", kb_ids=None, top_k=4)
+    retrieve.assert_awaited_once_with(
+        user_id=71, query="数据库连接池", kb_ids=None, top_k=None,
+        embedding_model="another-embedding", rerank_model="another-reranker", query_model="another-chat",
+    )
+
+
+@pytest.mark.asyncio
+async def test_request_selects_router_workflow_and_reviewer_models_without_recompiling():
+    default_llm = ToolCapableFakeModel(responses=[AIMessage(content="默认回复")])
+    selected_llm = ToolCapableFakeModel(responses=[AIMessage(content="所选模型的回复")])
+    router = MagicMock()
+    router.with_structured_output.return_value.ainvoke = AsyncMock(
+        return_value=RouteDecision(workflow="task_agent", reason="标准任务"),
+    )
+    reviewer = MagicMock()
+    reviewer.with_structured_output.return_value.ainvoke = AsyncMock(
+        return_value=ReviewDecision(passed=True, comment="通过"),
+    )
+    with (
+        patch("app.agents.graphs.workflows.get_role_model", return_value=default_llm),
+        patch("app.agents.graphs.workflows.get_chat_model", return_value=selected_llm) as choose_chat,
+        patch("app.agents.router.get_chat_model", return_value=router) as choose_router,
+        patch("app.agents.reviewer.get_chat_model", return_value=reviewer) as choose_reviewer,
+    ):
+        graph = build_main_graph(checkpointer=MemorySaver())
+        result = await graph.ainvoke(
+            {"messages": [HumanMessage(content="请回答我的问题")]},
+            config={"configurable": {"thread_id": "custom_roles"}},
+            context=AgentRuntimeContext(
+                user_id=1, agent_id="default",
+                models={"router": "route-model", "default_chat": "answer-model", "reviewer": "review-model"},
+            ),
+        )
+
+    choose_router.assert_called_once_with("route-model", with_fallback=False)
+    choose_chat.assert_called_once_with("answer-model", with_fallback=False)
+    choose_reviewer.assert_called_once_with("review-model", with_fallback=False)
+    assert result["messages"][-1].content == "所选模型的回复"
 
 
 @pytest.mark.asyncio

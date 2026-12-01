@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Request
 
 from app.infra.llm import model_registry
+from app.infra.llm.roles import list_model_role_options
 from app.modules.auth.deps import get_current_user
 from app.modules.auth.models import User
 
@@ -34,4 +35,5 @@ async def list_models(
     return ModelMetaResponse(
         loaded_models=model_registry.list_models(),
         roles=model_registry.list_roles(),
+        role_options=list_model_role_options(),
     )

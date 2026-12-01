@@ -94,6 +94,7 @@ export interface ChatStreamRequest {
   message: string;
   agent_id: string;
   kb_ids?: string[];
+  models?: ModelSelections;
 }
 
 export interface ChatResumeRequest {
@@ -104,19 +105,29 @@ export interface ChatResumeRequest {
   kb_ids?: string[];
 }
 
-export type AgentTier = 'orchestrator' | 'specialist';
+export type ModelRole =
+  | 'router'
+  | 'default_chat'
+  | 'reviewer'
+  | 'title'
+  | 'query_expansion'
+  | 'embedding'
+  | 'rerank';
 
-export interface AgentMetaItem {
-  agent_id: string;
-  name: string;
-  description: string;
-  tier: AgentTier;
-  capabilities: string[];
+export type ModelSelections = Partial<Record<ModelRole, string>>;
+
+export interface ModelRoleOptions {
+  role: ModelRole;
+  label: string;
+  kind: 'chat' | 'embedding' | 'rerank';
+  default_model: string;
+  models: string[];
 }
 
 export interface ModelMetaResponse {
   loaded_models: string[];
   roles: Record<string, string>;
+  role_options: ModelRoleOptions[];
 }
 
 export type ChunkStrategy = 'parent_child_markdown' | 'recursive_character';
@@ -131,6 +142,7 @@ export interface KnowledgeRetrievalConfig {
   rerank_enabled: boolean;
   rerank_model: string;
   top_k: number;
+  query_strategy?: 'single' | 'multi_query';
 }
 
 export interface KnowledgeDocumentItem {

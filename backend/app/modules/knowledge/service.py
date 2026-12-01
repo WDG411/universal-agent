@@ -13,7 +13,8 @@ from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
 from app.infra.llm import model_registry
-from app.infra.milvus import get_milvus_store
+from app.infra.milvus import get_embedding_store
+from app.rag.embedding_index import EMBEDDING_INDEX_MODEL, indexed_embedding_model
 from app.rag import (
     DocumentParseError,
     HybridParentRetriever,
@@ -52,10 +53,12 @@ class KnowledgeService:
 
     @staticmethod
     def _default_config() -> dict:
-        return KnowledgeRetrievalConfig(
-            embedding_model=model_registry.resolve_role("embedding"),
+        embedding_model = model_registry.resolve_role("embedding")
+        config = KnowledgeRetrievalConfig(
+            embedding_model=embedding_model,
             rerank_model=model_registry.resolve_role("rerank"),
         ).model_dump()
+        return {**config, EMBEDDING_INDEX_MODEL: embedding_model}
 
     @staticmethod
     def _to_doc_item(doc: KnowledgeDocument) -> KnowledgeDocumentItem:
@@ -81,7 +84,7 @@ class KnowledgeService:
             description=kb.description,
             updated_at=kb.updated_at,
             config=KnowledgeRetrievalConfig.model_validate({
-                **kb.config, "embedding_model": model_registry.resolve_role("embedding"),
+                **kb.config, "embedding_model": indexed_embedding_model(kb.config),
             }),
             documents=[cls._to_doc_item(d) for d in docs],
         )
@@ -125,12 +128,20 @@ class KnowledgeService:
         user_id: int,
         request: UpdateKnowledgeConfigRequest,
     ) -> KnowledgeBaseItem:
-        kb = await self.repo.get_owned_kb(user_id, request.kb_id)
+        kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=True)
         if kb is None:
             raise KnowledgeBaseNotFoundError()
 
-        if request.config.embedding_model != model_registry.resolve_role("embedding"):
-            raise ApplicationError("向量模型由当前向量索引统一配置", code="EMBEDDING_MODEL_MISMATCH", status_code=422)
+        embedding_model = request.config.embedding_model
+        if embedding_model != indexed_embedding_model(kb.config):
+            if embedding_model not in model_registry.list_embeddings():
+                raise ApplicationError(
+                    f"向量模型 {embedding_model!r} 未加载或不可用", code="INVALID_ROLE_MODEL", status_code=422,
+                )
+            if await self.repo.list_docs_by_kb(kb.id):
+                raise ConflictError(
+                    "已有文档的知识库更换向量模型需要重建索引", code="EMBEDDING_INDEX_CONFLICT",
+                )
         if (
             request.config.rerank_enabled
             and request.config.rerank_model not in model_registry.list_rerankers()
@@ -140,7 +151,9 @@ class KnowledgeService:
                 code="RERANK_MODEL_NOT_FOUND",
                 status_code=422,
             )
-        updated = await self.repo.update_kb_config(kb, request.config.model_dump())
+        updated = await self.repo.update_kb_config(
+            kb, {**request.config.model_dump(), EMBEDDING_INDEX_MODEL: embedding_model},
+        )
         docs = await self.repo.list_docs_by_kb(updated.id)
         logger.info("更新知识库检索配置", user_id=user_id, kb_id=str(updated.id))
         return self._to_kb_item(updated, docs)
@@ -158,9 +171,11 @@ class KnowledgeService:
             raise ConflictError("知识库仍有待入库的文档", code="DOCUMENT_INGESTION_ACTIVE")
 
         kb_id = kb.id
+        model_name = indexed_embedding_model(kb.config)
         await self.repo.delete_kb(kb)
         try:
-            await get_milvus_store().delete_by_expr(f'kb_id == "{kb_id}"')
+            store = await get_embedding_store(model_name)
+            await store.delete_by_expr(f'kb_id == "{kb_id}"')
         except Exception:  # noqa: BLE001
             logger.warning("清理已删知识库的 Milvus 向量失败", user_id=user_id, kb_id=str(kb_id), exc_info=True)
 
@@ -184,7 +199,8 @@ class KnowledgeService:
 
         safe_name = Path(upload_file.filename or "untitled.txt").name
         file_type = validate_upload_supported(safe_name)
-        config = KnowledgeRetrievalConfig.model_validate(kb.config)
+        model_name = indexed_embedding_model(kb.config)
+        config = KnowledgeRetrievalConfig.model_validate({**kb.config, "embedding_model": model_name})
 
         doc_id = uuid4()
         dest_dir = settings.rag.storage_path / str(user_id) / str(kb_id)
@@ -224,7 +240,7 @@ class KnowledgeService:
                     storage_path=str(dest_path),
                     enabled=True,
                     status="processing",
-                    ingest_config=config.model_dump(),
+                    ingest_config={**config.model_dump(), EMBEDDING_INDEX_MODEL: model_name},
                     ingest_stage="queued",
                 )
             )
@@ -289,9 +305,11 @@ class KnowledgeService:
             raise ConflictError("文档仍在等待或执行入库", code="DOCUMENT_INGESTION_ACTIVE")
         doc_id = doc.id
         storage_file = Path(doc.storage_path)
+        ingest_config = doc.ingest_config or {}
         await self.repo.delete_document(doc)
         try:
-            await get_milvus_store().delete_by_expr(f'doc_id == "{doc_id}"')
+            store = await get_embedding_store(indexed_embedding_model(ingest_config))
+            await store.delete_by_expr(f'doc_id == "{doc_id}"')
         except Exception:  # noqa: BLE001
             logger.warning("清理已删文档的 Milvus 向量失败", user_id=user_id, doc_id=str(doc_id), exc_info=True)
         await asyncio.to_thread(storage_file.unlink, missing_ok=True)
@@ -305,13 +323,14 @@ class KnowledgeService:
         user_id: int,
         request: RetrievePreviewRequest,
     ) -> list[RetrievedChunkItem]:
-        """校验知识库归属权后执行混合召回 + 重排预览"""
+        """校验知识库归属权后，使用与 Agent 一致的检索配置。"""
         unique_kb_ids = list(dict.fromkeys(request.kb_ids))
         owned_kbs = await self.repo.list_owned_kbs_by_ids(user_id, unique_kb_ids)
         if len(owned_kbs) != len(unique_kb_ids):
             raise KnowledgeBaseNotFoundError()
 
-        primary_cfg = KnowledgeRetrievalConfig.model_validate(owned_kbs[0].config)
+        primary = next(kb for kb in owned_kbs if kb.id == unique_kb_ids[0])
+        primary_cfg = KnowledgeRetrievalConfig.model_validate(primary.config)
         chunks = await self.retriever.retrieve(
             user_id=user_id,
             query=request.query.strip(),
@@ -320,6 +339,7 @@ class KnowledgeService:
             hybrid_bm25=primary_cfg.hybrid_bm25,
             rerank_enabled=primary_cfg.rerank_enabled,
             rerank_model=primary_cfg.rerank_model,
+            query_strategy=primary_cfg.query_strategy,
         )
         return [
             RetrievedChunkItem(

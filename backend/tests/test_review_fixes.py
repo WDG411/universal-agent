@@ -18,6 +18,7 @@ from app.modules.knowledge.schemas import CreateKnowledgeBaseRequest, KnowledgeR
 from app.modules.knowledge.service import KnowledgeService
 from app.rag.parse_checkpoint import ParseCheckpoint
 from app.rag.retriever import HybridParentRetriever
+from app.rag.repository import KnowledgeIndexConfig
 
 
 def test_whitespace_only_inputs_rejected_by_schemas():
@@ -74,10 +75,12 @@ async def test_retriever_uses_kb_config_when_flags_unspecified():
 
     with (
         patch(
-            "app.rag.retriever.ParentChunkRepository.fetch_kb_config_isolated",
-            new=AsyncMock(return_value={"hybrid_bm25": False, "rerank_enabled": False}),
+            "app.rag.retriever.ParentChunkRepository.fetch_scoped_configs",
+            new=AsyncMock(return_value=[KnowledgeIndexConfig(kb_id, {
+                "hybrid_bm25": False, "rerank_enabled": False, "embedding_index_model": "test",
+            })]),
         ),
-        patch("app.rag.retriever.get_milvus_store", return_value=fake_store),
+        patch("app.rag.retriever.get_embedding_store", new=AsyncMock(return_value=fake_store)),
         patch(
             "app.rag.retriever.ParentChunkRepository.fetch_enabled_isolated",
             new=AsyncMock(return_value=[fake_parent]),

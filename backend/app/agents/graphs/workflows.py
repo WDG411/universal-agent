@@ -13,7 +13,16 @@ from app.agents.retrieval_policy import explicitly_requests_retrieval
 from app.agents.serialization import extract_message_text, is_internal_message
 from app.agents.state import AgentRuntimeContext, AgentState
 from app.agents.tools import get_default_tools
-from app.infra.llm import get_role_model
+from app.infra.llm import get_chat_model, get_role_model
+
+
+@wrap_model_call
+async def use_selected_chat_model(request: ModelRequest[AgentRuntimeContext], handler):
+    context = request.runtime.context
+    model_name = context.models.get("default_chat") if context else None
+    if model_name:
+        request = request.override(model=get_chat_model(model_name, with_fallback=False))
+    return await handler(request)
 
 
 @wrap_model_call
@@ -39,7 +48,7 @@ def _build_tool_workflow(prompt: str, name: str) -> CompiledStateGraph:
     return create_agent(
         model=get_role_model("default_chat"),
         tools=get_default_tools(),
-        middleware=[prompt_for_request, honor_explicit_retrieval],
+        middleware=[prompt_for_request, use_selected_chat_model, honor_explicit_retrieval],
         context_schema=AgentRuntimeContext,
         checkpointer=None,
         name=name,
@@ -60,6 +69,8 @@ def build_chitchat_workflow() -> CompiledStateGraph:
         model=get_role_model("default_chat"),
         tools=[],
         system_prompt=CHITCHAT_WORKFLOW_PROMPT,
+        middleware=[use_selected_chat_model],
+        context_schema=AgentRuntimeContext,
         checkpointer=None,
         name="chitchat",
     )

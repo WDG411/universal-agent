@@ -1,8 +1,9 @@
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from app.agents.schemas import ResumeDecision
+from app.infra.llm.roles import ModelSelections
 
 
 class ChatStreamRequest(BaseModel):
@@ -12,6 +13,7 @@ class ChatStreamRequest(BaseModel):
     message: str = Field(min_length=1, max_length=16000)
     agent_id: str = Field(min_length=1)
     kb_ids: list[UUID] = Field(default_factory=list)
+    models: ModelSelections = Field(default_factory=dict)
 
 
 class ChatResumeRequest(BaseModel):
@@ -22,3 +24,8 @@ class ChatResumeRequest(BaseModel):
     decision: ResumeDecision
     agent_id: str = Field(min_length=1)
     kb_ids: list[UUID] = Field(default_factory=list)
+    _models: ModelSelections = PrivateAttr(default_factory=dict)
+
+    @property
+    def models(self) -> ModelSelections:
+        return self._models

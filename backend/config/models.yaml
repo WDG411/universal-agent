@@ -38,9 +38,10 @@ rerankers:
   gte-rerank-v2:
     provider: dashscope
 
-# 3. Agent 内部职能 -> 模型名映射（不暴露给用户；代码按职能名读取模型名后再查 Map）
+# 3. 可选职责的默认模型，以及旧 Milvus 集合的固定向量模型
 roles:
   default_chat: kimi-k3.1-pro
   router: qwen3.7-plus
   embedding: text-embedding-v4
+  legacy_embedding: text-embedding-v4
   rerank: gte-rerank-v2

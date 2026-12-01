@@ -69,15 +69,17 @@
 | `GET /api/knowledge/list` | — | `KnowledgeBaseItem[]` | 获取当前用户全部知识库及下属文档清单 |
 | `GET /api/knowledge/events` | JWT Bearer | `text/event-stream` | 接收当前用户入库进度变化通知 |
 | `POST /api/knowledge/create` | `{ name, description? }` | `KnowledgeBaseItem` | 创建新知识库 |
-| `POST /api/knowledge/update-config` | `{ kb_id, config }` | `KnowledgeBaseItem` | 更新分块大小、混合检索与 Rerank 配置 |
+| `POST /api/knowledge/update-config` | `{ kb_id, config }` | `KnowledgeBaseItem` | 更新分块、查询策略、混合检索和重排配置 |
 | `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与磁盘文件 |
 | `POST /api/knowledge/upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 保存原文件并提交后台队列（HTTP 202） |
 | `POST /api/knowledge/document-retry` | `{ doc_id }` | `KnowledgeDocumentItem` | 使用原文件重试失败任务（HTTP 202） |
 | `POST /api/knowledge/document-toggle` | `{ doc_id, enabled }` | `KnowledgeDocumentItem` | 启用或停用指定文档检索（即时生效） |
 | `POST /api/knowledge/document-delete` | `{ doc_id }` | `{ ok: true }` | 删除指定文档并清理 Milvus 子块与 PG 父块 |
-| `POST /api/knowledge/retrieve` | `{ query, kb_ids, top_k? }` | `RetrievedChunkItem[]` | 混合检索（Dense + 中文 BM25）+ Cross-Encoder 重排预览 |
+| `POST /api/knowledge/retrieve` | `{ query, kb_ids, top_k? }` | `RetrievedChunkItem[]` | 查询扩展、混合召回与重排预览 |
 
-上传使用知识库当前的分块参数。向量模型与共享索引保持一致。长 PDF 以同一个文档 ID 入库。后端默认每批最多 200 页，并优先按目录书签分批。解析服务拒绝当前批次页数时，后端缩小批次后重试。全部解析成功后合并正文，再执行语义分块。
+知识库配置的 `query_strategy` 可选 `single` 或 `multi_query`，旧配置默认 `single`。多查询策略保留原始查询，额外生成最多两条改写或子问题，按父块融合召回，使用原查询重排。召回测试和 Agent 共用该策略。指定多个库时以请求顺序中的第一个可访问库作为检索策略，召回范围仍覆盖所有指定库。未指定库的 Agent 检索沿用最近更新的自有库配置。显式传入的 `top_k` 优先于库配置。
+
+上传使用知识库当前的分块参数与索引向量模型。仅空知识库可以通过更新配置来切换向量模型。已有文档时返回 409。长 PDF 以同一个文档 ID 入库。后端默认每批最多 200 页，并优先按目录书签分批。解析服务拒绝当前批次页数时，后端缩小批次后重试。全部解析成功后合并正文，再执行语义分块。
 
 上传和重试返回 `status: "processing"`，表示任务已提交。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。阶段来自业务表，页数按本地已保存的 PDF 批次计算。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留原文档 ID、上传时的分块设置与已完成的解析批次。待入库或正在入库的文档及其所属知识库删除请求返回 409。
 
@@ -88,7 +90,11 @@
 | 方法与路径 | 响应核心字段 | 说明 |
 | :--- | :--- | :--- |
 | `GET /api/meta/agents` | `Array<{ agent_id, name, description, tier, capabilities }>` | 获取已注册可用 Agent（含三层编排 `orchestrator` 与第二层 `specialist`） |
-| `GET /api/meta/models` | `{ loaded_models: string[], roles: Record<string, string> }` | 获取启动期预加载的模型清单与内部职能绑定关系 |
+| `GET /api/meta/models` | `{ loaded_models: string[], roles: Record<string, string>, role_options: ModelRoleOptions[] }` | 获取各职责的已注册模型与默认值 |
+
+`ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`default_model` 和 `models`（模型 ID 数组）。
+
+`POST /api/chat/stream` 可传 `models`，以职责为键、模型 ID 为值。支持 `router`、`default_chat`、`reviewer`、`title`、`query_expansion`、`embedding`、`rerank`。省略的职责沿用服务端或知识库默认值。无效职责或模型返回 422。显式选择向量模型时，所有挂载的知识库须使用该模型，否则返回 409。未挂载时，显式选择将检索范围限制为该模型的知识库。HITL 恢复沿用原轮次的选择。
 
 ---
 

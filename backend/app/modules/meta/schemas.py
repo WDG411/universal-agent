@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.infra.llm.roles import ModelRoleOptions
+
 
 class AgentMetaItem(BaseModel):
     """前端 Agent 选择器展示的单个 Agent 元信息"""
@@ -18,3 +20,4 @@ class ModelMetaResponse(BaseModel):
 
     loaded_models: list[str] = Field(default_factory=list)
     roles: dict[str, str] = Field(default_factory=dict)
+    role_options: list[ModelRoleOptions] = Field(default_factory=list)

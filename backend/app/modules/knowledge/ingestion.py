@@ -10,7 +10,8 @@ from sqlalchemy import text
 
 from app.core.logging import get_logger
 from app.infra.database import engine, open_session
-from app.infra.milvus import get_milvus_store
+from app.infra.milvus import get_embedding_store
+from app.rag.embedding_index import EMBEDDING_INDEX_MODEL, indexed_embedding_model
 from app.rag import DocumentParseError, ParentChildSplitter, parse_document_to_markdown
 from app.rag.parse_checkpoint import ParseCheckpoint, ParsePaused
 
@@ -93,7 +94,7 @@ async def _index_document(doc: KnowledgeDocument, stop: Event) -> None:
         if not children:
             raise DocumentParseError("文档没有可入库的正文切片")
 
-        store = get_milvus_store()
+        store = await get_embedding_store(indexed_embedding_model(doc.ingest_config))
         await store.delete_by_expr(vector_filter)
         for start in range(0, len(children), _INDEX_BATCH_SIZE):
             checkpoint.check_stop()
@@ -141,12 +142,17 @@ async def _process_next(stop: Event) -> bool:
                 doc = await KnowledgeRepository(session).next_pending_document()
                 if doc is None:
                     return False
-                if doc.ingest_config is None:
+                if not doc.ingest_config or EMBEDDING_INDEX_MODEL not in doc.ingest_config:
                     kb = await session.get(KnowledgeBase, doc.kb_id)
                     if kb is None:
                         await KnowledgeRepository(session).mark_document_failed(doc, "所属知识库已不存在")
                         return True
-                    doc.ingest_config = kb.config
+                    model_name = indexed_embedding_model(kb.config)
+                    doc.ingest_config = {
+                        **(doc.ingest_config or kb.config),
+                        "embedding_model": model_name,
+                        EMBEDDING_INDEX_MODEL: model_name,
+                    }
                     await session.commit()
                 session.expunge(doc)
             await _index_document(doc, stop)

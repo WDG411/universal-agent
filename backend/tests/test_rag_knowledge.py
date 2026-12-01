@@ -28,6 +28,7 @@ from app.modules.knowledge.router import knowledge_events
 from app.rag import ParentChildSplitter
 from app.rag.exceptions import DocumentParseError
 from app.rag.parsers import parse_document_to_markdown
+from app.rag.query_expansion import QueryExpansion
 from app.rag.parse_checkpoint import ParseCheckpoint, ParsePaused
 
 
@@ -279,7 +280,7 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
         patch("app.rag.parsers.MINERU_PAGE_LIMIT", 2),
         patch("app.rag.parsers.MinerU") as mineru,
         patch("app.rag.parsers._optimize_markdown_headings", side_effect=lambda text: text),
-        patch("app.modules.knowledge.ingestion.get_milvus_store", return_value=AsyncMock()),
+        patch("app.modules.knowledge.ingestion.get_embedding_store", new=AsyncMock(return_value=AsyncMock())),
         TestClient(app) as client,
     ):
         mineru.return_value.extract.side_effect = extract
@@ -338,6 +339,10 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         )
         assert created.status_code == 200
         kb_id = created.json()["kb_id"]
+        catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]
+        embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")
+        indexed_model = created.json()["config"]["embedding_model"]
+        alternate = next(model for model in embeddings if model != indexed_model)
 
         # 3. 验证禁止黑盒降级：当 MINERU_TOKEN 为空时上传 PDF 直接返回 400 MINERU_TOKEN_MISSING
         with patch.object(settings.rag, "mineru_token", ""):
@@ -364,6 +369,12 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         assert doc["parent_chunks"] == 2
         assert doc["child_chunks"] >= 2
         doc_id = doc["doc_id"]
+        rejected_config = client.post(
+            "/api/knowledge/update-config", headers=headers,
+            json={"kb_id": kb_id, "config": {**created.json()["config"], "embedding_model": alternate}},
+        )
+        assert rejected_config.status_code == 409
+        assert rejected_config.json()["code"] == "EMBEDDING_INDEX_CONFLICT"
 
         # 5. 调用混合检索 + gte-rerank-v2 重排接口验证父块召回
         ret_res = client.post(
@@ -403,8 +414,35 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         assert toggle_on.status_code == 200
         assert toggle_on.json()["enabled"] is True
 
+        config = {**created.json()["config"], "query_strategy": "multi_query"}
+        configured = client.post(
+            "/api/knowledge/update-config", json={"kb_id": kb_id, "config": config}, headers=headers,
+        )
+        assert configured.status_code == 200
+        assert configured.json()["config"]["query_strategy"] == "multi_query"
+        query_plan = AsyncMock(return_value=QueryExpansion(queries=["审计日志错误码", "AUTH_AUDIT_ALERT"]))
+        expansion_model = MagicMock()
+        expansion_model.with_structured_output.return_value.ainvoke = query_plan
+        with patch("app.rag.query_expansion.get_role_model", return_value=expansion_model):
+            expanded = client.post(
+                "/api/knowledge/retrieve",
+                json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id]},
+                headers=headers,
+            )
+        assert expanded.status_code == 200
+        assert expanded.json()[0]["parent_id"] == hits[0]["parent_id"]
+
         # 7. 验证通过对话流 + RuntimeContext.kb_ids 调通 task_agent -> search_knowledge_base -> review_node
         thread_id = client.post("/api/chat-thread/create", json={"title": "RAG 对话测试"}, headers=headers).json()["thread_id"]
+        rejected_run = client.post(
+            "/api/chat/stream", headers=headers,
+            json={
+                "thread_id": thread_id, "agent_id": "task_agent", "kb_ids": [kb_id],
+                "message": "检索告警错误码", "models": {"embedding": alternate},
+            },
+        )
+        assert rejected_run.status_code == 409
+        assert rejected_run.json()["code"] == "EMBEDDING_INDEX_CONFLICT"
         spec = client.app.state.agent_registry.get("task_agent")
         assert spec is not None
 
@@ -442,6 +480,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         with (
             patch("app.agents.graphs.workflows.get_role_model", return_value=fake_kb_llm),
             patch("app.agents.reviewer.get_role_model", return_value=router_mock),
+            patch("app.rag.query_expansion.get_role_model", return_value=expansion_model),
         ):
             from app.agents.graphs.orchestrator import build_main_graph
 
@@ -455,6 +494,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():
                         "message": "越权访问会记录什么日志错误码？",
                         "agent_id": "task_agent",
                         "kb_ids": [kb_id],
+                        "models": {"embedding": indexed_model},
                     },
                     headers=headers,
                 )
@@ -462,6 +502,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():
                 spec.graph = original_graph
 
         assert stream_res.status_code == 200
+        assert query_plan.await_count == 2
         assert stream_res.text.index("event: progress") < stream_res.text.index("event: tool_call")
         assert "search_knowledge_base" in stream_res.text
         assert "AUTH_AUDIT_ALERT" in stream_res.text
@@ -497,3 +538,46 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         client.post("/api/chat-thread/delete", json={"thread_id": thread_id}, headers=headers)
         del_kb = client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers)
         assert del_kb.status_code == 200
+
+
+def test_empty_knowledge_base_can_select_embedding_before_upload():
+    store = AsyncMock()
+    store.search.return_value = []
+    with (
+        patch("app.modules.knowledge.ingestion.get_embedding_store", new=AsyncMock(return_value=store)) as ingest_store,
+        patch("app.modules.knowledge.service.get_embedding_store", new=AsyncMock(return_value=store)) as delete_store,
+        patch("app.rag.retriever.get_embedding_store", new=AsyncMock(return_value=store)) as search_store,
+        TestClient(app) as client,
+    ):
+        creds = {"username": f"rag_models_{uuid.uuid4().hex}", "password": "password123"}
+        client.post("/api/auth/register", json=creds).raise_for_status()
+        token = client.post("/api/auth/login", json=creds).json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        kb = client.post("/api/knowledge/create", json={"name": "向量模型测试"}, headers=headers).json()
+        catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]
+        embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")
+        alternate = next(model for model in embeddings if model != kb["config"]["embedding_model"])
+        config = {**kb["config"], "embedding_model": alternate}
+        changed = client.post("/api/knowledge/update-config", json={"kb_id": kb["kb_id"], "config": config}, headers=headers)
+        assert changed.status_code == 200
+        assert changed.json()["config"]["embedding_model"] == alternate
+
+        upload = client.post(
+            "/api/knowledge/upload", data={"kb_id": kb["kb_id"]},
+            files={"file": ("manual.md", "# 说明\n自定义向量模型测试。".encode(), "text/markdown")},
+            headers=headers,
+        )
+        assert upload.status_code == 202
+        doc = _wait_for_document(client, headers, kb["kb_id"], upload.json()["doc_id"])
+        assert doc["status"] == "ready"
+        ingest_store.assert_awaited_once_with(alternate)
+        store.add_documents.assert_awaited_once()
+
+        result = client.post(
+            "/api/knowledge/retrieve", json={"kb_ids": [kb["kb_id"]], "query": "说明"}, headers=headers,
+        )
+        assert result.status_code == 200
+        search_store.assert_awaited_once_with(alternate)
+
+        assert client.post("/api/knowledge/delete", json={"kb_id": kb["kb_id"]}, headers=headers).status_code == 200
+        delete_store.assert_awaited_once_with(alternate)

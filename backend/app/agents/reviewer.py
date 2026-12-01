@@ -2,16 +2,18 @@ from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
 from langgraph.constants import END
+from langgraph.runtime import Runtime
 from langgraph.types import Command
 
 from app.agents.prompts import REVIEWER_SYSTEM_PROMPT
 from app.agents.router import ALL_WORKFLOWS, find_latest_user_query
 from app.agents.schemas import ReviewDecision, WorkflowId
 from app.agents.serialization import extract_message_text, is_internal_message
-from app.agents.state import AgentState
+from app.agents.state import AgentRuntimeContext, AgentState
 from app.agents.turn_timing import complete_turn_message
 from app.core.logging import get_logger
-from app.infra.llm import get_role_model
+from app.infra.llm import get_chat_model, get_role_model
+from app.infra.llm.roles import structured_chat_role
 
 logger = get_logger(__name__)
 
@@ -102,12 +104,15 @@ class OutputReviewer:
         active_workflow: str,
         candidate_text: str,
         tool_context: list[str],
+        model_name: str | None = None,
     ) -> ReviewDecision:
         """调用审核模型评估候选回答质量，异常时降级放行"""
         try:
-            model = get_role_model("router", disable_streaming=True).with_structured_output(
-                ReviewDecision
+            chat_model = (
+                get_chat_model(model_name, with_fallback=False)
+                if model_name else get_role_model(structured_chat_role("reviewer"), disable_streaming=True)
             )
+            model = chat_model.with_structured_output(ReviewDecision)
             audit_prompt = (
                 f"【用户问题】\n{user_query}\n\n"
                 f"【子工作流 ({active_workflow}) 候选回复】\n{candidate_text}"
@@ -128,7 +133,7 @@ class OutputReviewer:
 
         return ReviewDecision(passed=True, comment="回复完整切题")
 
-    async def __call__(self, state: AgentState) -> Command[WorkflowId | str]:
+    async def __call__(self, state: AgentState, runtime: Runtime[AgentRuntimeContext]) -> Command[WorkflowId | str]:
         messages = state.get("messages") or []
         active_workflow = state.get("active_workflow") or "task_agent"
         revision_count = int(state.get("revision_count") or 0)
@@ -159,6 +164,7 @@ class OutputReviewer:
             active_workflow=active_workflow,
             candidate_text=candidate_text,
             tool_context=tool_context[::-1],
+            model_name=runtime.context.models.get("reviewer") if runtime.context else None,
         )
         if verdict.passed:
             logger.info(

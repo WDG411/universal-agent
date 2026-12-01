@@ -1,14 +1,16 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, column, delete, desc, select, table
+from sqlalchemy import Boolean, case, column, delete, desc, select, table
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.infra.database import open_session
 
+from .embedding_index import indexed_embedding_model
 from .models import KnowledgeParentChunk
 
 # 仅以轻量化 Table 声明关联业务表字段，保持 app/rag 对业务模块的零反向依赖
@@ -16,6 +18,7 @@ _documents_table = table(
     "knowledge_documents",
     column("id"),
     column("enabled", Boolean),
+    column("status"),
     schema=settings.db.biz_schema,
 )
 _knowledge_bases_table = table(
@@ -26,6 +29,16 @@ _knowledge_bases_table = table(
     column("updated_at"),
     schema=settings.db.biz_schema,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class KnowledgeIndexConfig:
+    kb_id: UUID
+    config: dict[str, Any]
+
+    @property
+    def embedding_model(self) -> str:
+        return indexed_embedding_model(self.config)
 
 
 class ParentChunkRepository:
@@ -51,7 +64,7 @@ class ParentChunkRepository:
         user_id: int,
         parent_ids: list[UUID],
     ) -> list[KnowledgeParentChunk]:
-        """批量回表查询处于启用状态（document.enabled=TRUE）的完整父块"""
+        """批量回表查询已就绪、启用的完整父块。"""
         if not parent_ids:
             return []
 
@@ -62,6 +75,7 @@ class ParentChunkRepository:
                 KnowledgeParentChunk.user_id == user_id,
                 KnowledgeParentChunk.id.in_(parent_ids),
                 _documents_table.c.enabled.is_(True),
+                _documents_table.c.status == "ready",
             )
         )
         result = await self.session.scalars(stmt)
@@ -78,18 +92,24 @@ class ParentChunkRepository:
             return await cls(session).query_enabled_by_ids(user_id, parent_ids)
 
     @classmethod
-    async def fetch_kb_config_isolated(
+    async def fetch_scoped_configs(
         cls,
         user_id: int,
         kb_ids: Sequence[UUID] | None,
-    ) -> dict[str, Any] | None:
-        """独立短会话读取目标知识库的检索策略配置（供 Agent 检索工具透传 BM25/Rerank 开关）"""
+    ) -> list[KnowledgeIndexConfig]:
+        """按挂载顺序或最近更新顺序读取当前用户的索引配置。"""
         async with open_session() as session:
-            stmt = select(_knowledge_bases_table.c.config).where(
+            stmt = select(_knowledge_bases_table.c.id, _knowledge_bases_table.c.config).where(
                 _knowledge_bases_table.c.user_id == user_id
             )
             if kb_ids:
                 stmt = stmt.where(_knowledge_bases_table.c.id.in_(list(kb_ids)))
-            stmt = stmt.order_by(desc(_knowledge_bases_table.c.updated_at)).limit(1)
-            config = await session.scalar(stmt)
-            return config if isinstance(config, dict) else None
+                order = case(
+                    {kb_id: position for position, kb_id in enumerate(dict.fromkeys(kb_ids))},
+                    value=_knowledge_bases_table.c.id,
+                )
+                stmt = stmt.order_by(order)
+            else:
+                stmt = stmt.order_by(desc(_knowledge_bases_table.c.updated_at), _knowledge_bases_table.c.id)
+            rows = await session.execute(stmt)
+            return [KnowledgeIndexConfig(kb_id, config or {}) for kb_id, config in rows]

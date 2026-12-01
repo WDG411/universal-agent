@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { AgentMetaItem, KnowledgeBaseItem, MessageItem } from '@/protocol/api';
+import type { KnowledgeBaseItem, MessageItem, ModelRole, ModelSelections } from '@/protocol/api';
 import type { KnowledgeSource, ResumeDecision } from '@/protocol/events';
 import { NodeStatusBar } from '@/features/execution/components/NodeStatusBar';
 import { ToolCallCard } from '@/features/execution/components/ToolCallCard';
@@ -21,7 +21,7 @@ import { cn } from '@/shared/lib/cn';
 import { buildTurnCitations, type OrderedCitation } from '../citations';
 import { EMPTY_THREAD_RUNTIME } from '../reducer';
 import { useChatStore } from '../store';
-import { AgentSelector } from './AgentSelector';
+import { RoleModelSelector } from './RoleModelSelector';
 import { KnowledgePicker } from './KnowledgePicker';
 import { MarkdownBlock } from './MarkdownBlock';
 import { SourceDetailDialog } from './SourceCitations';
@@ -29,14 +29,12 @@ import { SourceDetailDialog } from './SourceCitations';
 interface ChatViewProps {
   threadId?: string;
   threadTitle?: string;
-  agents: AgentMetaItem[];
-  agentsLoading: boolean;
-  agentsError: boolean;
-  selectedAgentId: string;
+  models: ModelSelections;
+  attachedEmbeddingModels: string[];
+  embeddingConflict: boolean;
   knowledgeBases: KnowledgeBaseItem[];
   attachedKbIds: string[];
-  onSelectAgent: (agentId: string) => void;
-  onRetryAgents: () => void;
+  onSelectModel: (role: ModelRole, model?: string) => void;
   onToggleKnowledgeBase: (kbId: string) => void;
   onOpenKnowledgeWorkspace: () => void;
   isInspectorOpen: boolean;
@@ -52,19 +50,6 @@ const ORCHESTRATOR_PROMPTS = [
   '帮我规划一个周末两日游方案，先问问我的偏好',
   '检索架构规范库中关于 SSE 事件与 HITL 恢复的约定',
 ];
-
-const SPECIALIST_PROMPTS: Record<string, string[]> = {
-  task_agent: [
-    '帮我算一下 128 + 256，并告诉我现在几点',
-    '我想制定一份 4 周 Agent 进阶学习计划，先向我确认方向',
-    '用简洁的要点对比 FastAPI 与 Spring Boot 的异步模型',
-  ],
-  knowledge_agent: [
-    '查询架构规范库中关于数据库双 Schema 隔离的说明',
-    '检索协议文档中 HITL 挂起态冲突的状态码约定',
-    '总结业务条款手册中的核心免责条款',
-  ],
-};
 
 type ChatTurn = { id: string; user?: MessageItem; replies: MessageItem[] };
 function formatElapsed(milliseconds: number) {
@@ -91,14 +76,12 @@ function groupTurns(messages: MessageItem[]): ChatTurn[] {
 export function ChatView({
   threadId,
   threadTitle,
-  agents = [],
-  agentsLoading,
-  agentsError,
-  selectedAgentId,
+  models,
+  attachedEmbeddingModels,
+  embeddingConflict,
   knowledgeBases = [],
   attachedKbIds = [],
-  onSelectAgent,
-  onRetryAgents,
+  onSelectModel,
   onToggleKnowledgeBase,
   onOpenKnowledgeWorkspace,
   isInspectorOpen,
@@ -131,8 +114,6 @@ export function ChatView({
 
   const turns = groupTurns(runtime.messages);
 
-  const activeAgent = agents.find((a) => a.agent_id === selectedAgentId);
-  const starterPrompts = SPECIALIST_PROMPTS[selectedAgentId] ?? ORCHESTRATOR_PROMPTS;
   const attachedKbs = knowledgeBases.filter((kb) => attachedKbIds.includes(kb.kb_id));
   const kbNameMap = new Map(knowledgeBases.map((kb) => [kb.kb_id, kb.name]));
 
@@ -188,7 +169,7 @@ export function ChatView({
               今天想一起完成什么？
             </h3>
             <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-              创建会话后，可以在输入框选择智能体并挂载知识库。
+              创建会话后，可以在输入框配置模型并挂载知识库。
             </p>
             <Button onClick={onCreateFirstThread} className="mt-6 h-10 rounded-xl px-5">
               <SquarePen className="h-4 w-4" />
@@ -207,16 +188,15 @@ export function ChatView({
                       <Sparkles className="h-5 w-5" />
                     </div>
                     <h3 className="text-lg font-semibold tracking-tight text-zinc-950">
-                      {activeAgent?.name ?? '通用助手'}
+                      通用助手
                     </h3>
                     <p className="mt-1 max-w-md text-xs leading-relaxed text-zinc-500">
-                      {activeAgent?.description ??
-                        '按需调用工具与查询资料。'}
+                      按需调用工具与查询资料。
                     </p>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                    {starterPrompts.map((prompt) => (
+                    {ORCHESTRATOR_PROMPTS.map((prompt) => (
                       <button
                         key={prompt}
                         type="button"
@@ -402,7 +382,7 @@ export function ChatView({
                   onKeyDown={handleKeyDown}
                   rows={2}
                   disabled={isStreaming || isInterrupted}
-                  placeholder={isInterrupted ? '请先回答上方的问题' : `给 ${activeAgent?.name ?? 'Agent'} 发消息…`}
+                  placeholder={isInterrupted ? '请先回答上方的问题' : '发消息…'}
                   className="max-h-40 w-full resize-none bg-transparent px-2 py-1 text-sm leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:outline-none disabled:cursor-not-allowed disabled:text-zinc-400"
                 />
 
@@ -417,14 +397,12 @@ export function ChatView({
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    <AgentSelector
-                      agents={agents}
-                      selectedAgentId={selectedAgentId}
-                      isLoading={agentsLoading}
-                      isError={agentsError}
+                    <RoleModelSelector
+                      models={models}
+                      attachedEmbeddingModels={attachedEmbeddingModels}
+                      embeddingConflict={embeddingConflict}
                       inProgress={isStreaming || isInterrupted}
-                      onChange={onSelectAgent}
-                      onRetry={onRetryAgents}
+                      onChange={onSelectModel}
                     />
                     {isStreaming ? (
                       <button
