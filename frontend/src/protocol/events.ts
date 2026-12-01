@@ -1,3 +1,5 @@
+// 声明 SSE 可判别联合与共享的人工交互和知识来源类型。
+
 export type JsonValue =
   | string
   | number
@@ -8,6 +10,7 @@ export type JsonValue =
 
 export type JsonObject = { [key: string]: JsonValue };
 
+// 知识库 SSE 只传通知名称，详细进度由客户端重新获取。
 export const KNOWLEDGE_INGESTION_EVENTS = {
   ready: 'knowledge_ready',
   changed: 'knowledge_changed',
@@ -17,6 +20,7 @@ export type InterruptKind = 'approval' | 'edit' | 'input';
 
 export type DecisionAction = 'approve' | 'reject' | 'edit' | 'input';
 
+// 持久记录检索时的章节和正文证据，供引用历史回放。
 export interface KnowledgeSource {
   parent_id: string;
   kb_id: string;
@@ -42,6 +46,7 @@ export interface ResumeDecision {
 
 export type RunEndStatus = 'completed' | 'interrupted' | 'cancelled' | 'error';
 
+// 用 event 字段缩小序列化载荷。run_id 标识当前发送或恢复尝试。
 export type AgentSseEvent =
   | {
       event: 'thread_title';

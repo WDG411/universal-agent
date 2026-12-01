@@ -1,3 +1,5 @@
+# 账户表持久化用户名、密码哈希和账号状态。对外响应由安全视图筛选字段。
+
 # 导入 SQLAlchemy 大整型主键与字符串列类型
 from sqlalchemy import BigInteger, String
 # 导入 ORM 强类型字段标注与列定义函数

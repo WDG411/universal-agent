@@ -1,3 +1,5 @@
+# 定义凭证无效和用户名重复的稳定错误码。登录错误文案对账号状态保持一致。
+
 # 导入全局 409 冲突异常与 401 未认证异常基类
 from app.core.exceptions import ConflictError, UnauthorizedError
 

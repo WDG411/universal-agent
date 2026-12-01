@@ -1,17 +1,24 @@
+# 本地应用依赖栈。前端和 API 由宿主机单独运行，容器提供业务数据库、图检查点和向量索引所需服务。
+
 services:
+  # 业务数据和 LangGraph 检查点使用同一个 PostgreSQL 实例，业务与图状态分别保存在 biz 和 agent Schema。
   postgres:
     image: postgres:16
     container_name: learn-agent-postgres
     environment:
+      # 默认值应与后端环境模板对应。其余环境变量用于新数据库初始化。
       POSTGRES_DB: ${DB_NAME:-learn_agent}
       POSTGRES_USER: ${DB_USER:-learn_agent}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-learn_agent_123}
     ports:
+      # 仅在宿主本机发布数据库端口，供本地 API 和测试访问。
       - "127.0.0.1:${DB_PORT:-5432}:5432"
     volumes:
       - learn_agent_pg_data:/var/lib/postgresql/data
+      # PostgreSQL 镜像只在数据目录首次初始化时执行这些只读脚本。旧卷升级由后端兼容迁移处理。
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
+      # 健康检查验证数据库接受连接，不代表应用的全部 Schema 已准备好。
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-learn_agent} -d ${DB_NAME:-learn_agent}"]
       interval: 5s
       timeout: 5s
@@ -21,13 +28,16 @@ services:
       - learn-agent-net
 
   etcd:
+    # Milvus 用 etcd 维护元数据。服务通过 Compose 内部 DNS 地址访问，宿主机无须暴露该端口。
     image: quay.io/coreos/etcd:v3.5.13
     container_name: learn-agent-etcd
     environment:
+      # 按 revision 压缩旧历史，保留有限窗口以控制元数据存储开销。
       - ETCD_AUTO_COMPACTION_MODE=revision
       - ETCD_AUTO_COMPACTION_RETENTION=1000
       - ETCD_QUOTA_BACKEND_BYTES=4294967296
       - ETCD_SNAPSHOT_COUNT=50000
+    # 服务在容器内监听客户端请求，对同网络容器宣告 etcd 域名。
     command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
     volumes:
       - learn_agent_etcd_data:/etcd
@@ -41,13 +51,17 @@ services:
       - learn-agent-net
 
   minio:
+    # Milvus 用 MinIO 保存向量系统的对象数据。本地上传的原文件目录由 Python 应用另行配置。
     image: minio/minio:RELEASE.2022-10-24T18-35-07Z
     container_name: learn-agent-minio
     environment:
+      # Milvus 使用相同的 Compose 环境变量获取对象存储凭证。
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
+    # 对象数据写入挂载目录，管理控制台使用独立于对象 API 的端口。
     command: minio server /minio_data --console-address ":9001"
     ports:
+      # 本地 API 与控制台只绑回环地址，供调试环境使用。
       - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
       - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
@@ -62,6 +76,7 @@ services:
       - learn-agent-net
 
   milvus:
+    # 单机 Milvus 承担稠密向量与 BM25 混合召回。元数据依赖 etcd，对象存储依赖 MinIO。
     image: milvusdb/milvus:v3.0.0
     container_name: learn-agent-milvus
     depends_on:
@@ -70,12 +85,15 @@ services:
       minio:
         condition: service_healthy
     environment:
+      # 依赖地址采用内部服务名，端口改映射只影响宿主机访问。
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
       MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin2026}
+    # 在单实例中启用 standalone 部署模式。
     command: milvus run standalone
     ports:
+      # 向量客户端连接 19530，9091 用于健康与诊断接口。
       - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
       - "127.0.0.1:9091:9091"
     volumes:
@@ -89,12 +107,14 @@ services:
     networks:
       - learn-agent-net
 
+  # 用于浏览向量库的管理界面。启动时等待 Milvus 健康，并通过内部网络连接。
   attu:
     image: zilliz/attu:v3.0.0-beta.6
     container_name: learn-agent-attu
     ports:
       - "127.0.0.1:3000:3000"
     environment:
+      # 管理界面访问的是容器网络地址，而非宿主机公开端口。
       - MILVUS_ADDRESS=milvus:19530
     volumes:
       - learn_agent_attu_data:/data
@@ -106,12 +126,18 @@ services:
       - learn-agent-net
 
 volumes:
+  # 保留已有命名卷，重建容器可继续使用原业务与检查点数据。
   learn_agent_pg_data:
+  # 保存 Milvus 元数据。备份时与对象存储保持一致。
   learn_agent_etcd_data:
+  # 保存由 Milvus 管理的对象数据。
   learn_agent_minio_data:
+  # 保存 Milvus 实例本地数据。
   learn_agent_milvus_data:
+  # 保存管理工具的本地配置。
   learn_agent_attu_data:
 
 networks:
   learn-agent-net:
+    # 为同一 Compose 项目提供容器间网络和内部 DNS。
     driver: bridge

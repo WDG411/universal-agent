@@ -1,3 +1,5 @@
+// 复用 Radix 弹窗语义和视觉。业务打开状态及完成操作由调用方维护。
+
 import type { ReactNode } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';

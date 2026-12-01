@@ -1,3 +1,5 @@
+// 检查运行于 Node.js 的 Vite 构建配置，使用 Node 对模块和运行时类型的解释。
+
 {
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
@@ -7,6 +9,7 @@
     "skipLibCheck": true,
 
     /* Bundler mode */
+    // nodenext 处理由 Node.js 解释的构建配置模块。
     "module": "nodenext",
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
@@ -19,5 +22,6 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
+  // 只编译构建脚本，浏览器代码由应用配置处理。
   "include": ["vite.config.ts"]
 }

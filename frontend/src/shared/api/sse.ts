@@ -1,3 +1,5 @@
+// 用 fetch 解析 SSE 文本帧，支持 Bearer、GET/POST 和 AbortSignal。
+
 import type { ApiErrorBody } from '@/protocol/api';
 import type { AgentSseEvent } from '@/protocol/events';
 import { APP_CONFIG } from '@/shared/config/env';
@@ -28,6 +30,7 @@ const KNOWN_EVENTS = new Set<AgentSseEvent['event']>([
   'done',
 ]);
 
+// 跳过心跳，拼接多行 data 字段，完整事件以空行分隔。
 function parseSseBlock(block: string): { event: string; data: string } | null {
   const lines = block.split(/\r?\n/);
   let eventName = '';
@@ -50,6 +53,7 @@ function parseSseBlock(block: string): { event: string; data: string } | null {
   return { event: eventName, data: dataLines.join('\n') };
 }
 
+// 先核验 HTTP 状态和内容类型，再从响应体读取连续字节。
 async function readSseStream(
   path: string,
   request: RequestInit,
@@ -92,6 +96,7 @@ async function readSseStream(
       if (done) {
         break;
       }
+      // 保留解码器跨块状态，避免网络边界截断一个 UTF-8 字符。
       buffer += decoder.decode(value, { stream: true });
       const blocks = buffer.split(/\r?\n\r?\n/);
       buffer = blocks.pop() ?? '';
@@ -112,10 +117,12 @@ async function readSseStream(
       }
     }
   } finally {
+    // 关闭或取消后释放响应阅读器的持有状态。
     reader.releaseLock();
   }
 }
 
+// 知识库只消费变更事件名，快照另行请求。
 export function getSseStream(
   path: string,
   signal: AbortSignal,
@@ -124,6 +131,7 @@ export function getSseStream(
   return readSseStream(path, { method: 'GET', signal }, ({ event }) => onEvent(event));
 }
 
+// 对话消费已知事件与 JSON 载荷。协议增加新事件时旧客户端可跳过。
 export function postSseStream<TReq>({
   path,
   body,

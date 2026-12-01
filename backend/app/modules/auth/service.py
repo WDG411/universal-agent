@@ -1,3 +1,5 @@
+# 认证服务编排登录及注册。CPU 密集的 Argon2 校验交给受并发限制的线程，HTTP 异步循环负责其余流程。
+
 from anyio import CapacityLimiter, to_thread
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +16,7 @@ _password_limiter = CapacityLimiter(2)
 _dummy_password_hash: str | None = None
 
 
+# 为用户不存在的分支准备固定的校验目标，使失败路径仍执行密码验证。
 def _get_dummy_password_hash() -> str:
     global _dummy_password_hash
     if _dummy_password_hash is None:
@@ -27,6 +30,7 @@ class AuthService:
     def __init__(self, session: AsyncSession) -> None:
         self.repo = AuthRepository(session)
 
+    # 核验用户名可用后哈希并落库，返回公开账号字段。
     async def register(self, request: RegisterRequest) -> UserInfo:
         """注册新用户：查重 → Argon2 哈希 → 落库返回安全视图"""
         username = request.username.strip()
@@ -42,6 +46,7 @@ class AuthService:
         logger.info("新用户注册成功", user_id=user.id, username=user.username)
         return UserInfo.model_validate(user)
 
+    # 账号可用且密码正确才签发 JWT；各种凭证失败统一走错误映射。
     async def login(self, request: LoginRequest) -> LoginResponse:
         """校验用户名密码并签发 JWT Access Token"""
         username = request.username.strip()

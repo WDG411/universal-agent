@@ -1,9 +1,10 @@
+// 装配知识库导航、上传入库与库级策略配置，提供独立的召回测试入口。
+
 import { useCallback, useState, type FormEvent } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useDropzone } from 'react-dropzone';
 import {
   BookOpen,
-  FileText,
   FlaskConical,
   Layers,
   Loader2,
@@ -30,37 +31,11 @@ import {
   useDeleteKnowledgeDocument,
   useKnowledgeBaseList,
   useRetrievePreview,
-  useRetryKnowledgeDocument,
-  useToggleKnowledgeDocument,
   useUpdateKnowledgeConfig,
   useUploadKnowledgeDocument,
 } from '../api';
-import { useKnowledgeStore } from '../store';
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function formatDateTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString('zh-CN', { hour12: false });
-}
-
-function statusBadge({ status, enabled, ingest_stage }: KnowledgeDocumentItem) {
-  if (status === 'failed') {
-    return { tone: 'red' as const, label: '入库失败' };
-  }
-  if (status === 'processing') {
-    const label = ingest_stage === 'queued' ? '排队中' : ingest_stage === 'parsing' ? '解析中' : '索引中';
-    return { tone: 'blue' as const, label };
-  }
-  return enabled
-    ? { tone: 'green' as const, label: '已就绪' }
-    : { tone: 'neutral' as const, label: '已停用' };
-}
+import { DocumentIngestDialog } from './DocumentIngestDialog';
+import { KnowledgeDocumentList } from './KnowledgeDocumentList';
 
 const CHUNK_STRATEGY_OPTIONS = [
   {
@@ -75,6 +50,7 @@ const CHUNK_STRATEGY_OPTIONS = [
   },
 ];
 
+// 模型目录变化时仍保留展示已保存的当前值。
 function ensureCurrentOption(options: SelectOption[], currentValue?: string): SelectOption[] {
   if (!currentValue || options.some((opt) => opt.value === currentValue)) {
     return options;
@@ -96,25 +72,21 @@ type ChunkDraft = {
   embeddingModel: string;
 };
 
-export function KnowledgeWorkspace() {
+export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBaseDeleted: (kbId: string) => void }) {
   const modelCatalog = useModelCatalog();
   const kbListQuery = useKnowledgeBaseList();
   const createKbMutation = useCreateKnowledgeBase();
   const updateConfigMutation = useUpdateKnowledgeConfig();
   const deleteKbMutation = useDeleteKnowledgeBase();
   const uploadDocMutation = useUploadKnowledgeDocument();
-  const retryDocMutation = useRetryKnowledgeDocument();
-  const toggleDocMutation = useToggleKnowledgeDocument();
   const deleteDocMutation = useDeleteKnowledgeDocument();
   const retrievePreviewMutation = useRetrievePreview();
-  const removeDeletedKbFromThreads = useKnowledgeStore((s) => s.removeDeletedKbFromThreads);
 
   const knowledgeBases: KnowledgeBaseItem[] = Array.isArray(kbListQuery.data)
     ? kbListQuery.data
     : [];
 
   const [selectedKbId, setSelectedKbId] = useState<string>('');
-  const [searchQuery, setSearchQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
@@ -124,10 +96,14 @@ export function KnowledgeWorkspace() {
   const [topKDraft, setTopKDraft] = useState<{ kbId: string; value: string }>();
   const [pendingDeleteKb, setPendingDeleteKb] = useState<KnowledgeBaseItem | null>(null);
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState<KnowledgeDocumentItem | null>(null);
+  const [ingestDocId, setIngestDocId] = useState<string>();
 
   const activeKb =
     knowledgeBases.find((item) => item.kb_id === selectedKbId) ?? knowledgeBases[0];
   const activeDocs = Array.isArray(activeKb?.documents) ? activeKb.documents : [];
+  const ingestDoc = activeDocs.find((doc) => doc.doc_id === ingestDocId);
+  // 确认过入库的文件会影响向量模型变更；纯上传草稿只占原文件。
+  const hasSubmittedDocuments = activeDocs.some((doc) => doc.status !== 'uploaded');
 
   const chunkSettings = activeKb && (chunkDraft?.kbId === activeKb.kb_id ? chunkDraft : {
     kbId: activeKb.kb_id,
@@ -142,9 +118,9 @@ export function KnowledgeWorkspace() {
     chunkSettings.overlap !== String(activeKb.config.child_chunk_overlap) ||
     chunkSettings.embeddingModel !== activeKb.config.embedding_model
   ));
-  const uploadDisabled = !activeKb || hasChunkChanges ||
-    updateConfigMutation.isPending || uploadDocMutation.isPending;
+  const uploadDisabled = !activeKb || uploadDocMutation.isPending;
 
+  // 保存后续文档确认可选的库默认分块设置。
   async function saveChunkSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!activeKb || !chunkSettings || !hasChunkChanges || updateConfigMutation.isPending) return;
@@ -165,6 +141,7 @@ export function KnowledgeWorkspace() {
     }
   }
 
+  // 按文件保存原件，单文件失败不影响其余文件继续上传。
   const onDrop = useCallback(
     async (acceptedFiles: File[]) => {
       if (!activeKb || uploadDisabled || acceptedFiles.length === 0) return;
@@ -175,9 +152,9 @@ export function KnowledgeWorkspace() {
             kbId: activeKb.kb_id,
             file,
           });
-          toast.success(`「${doc.name}」已加入入库队列`);
+          toast.success(`「${doc.name}」已上传，待确认入库`);
         } catch (err) {
-          const msg = err instanceof ApiError ? err.message : `「${file.name}」上传解析失败`;
+          const msg = err instanceof ApiError ? err.message : `「${file.name}」上传失败`;
           toast.error(msg);
         }
       }
@@ -221,7 +198,7 @@ export function KnowledgeWorkspace() {
   async function handleDeleteKb(kb: KnowledgeBaseItem) {
     try {
       await deleteKbMutation.mutateAsync({ kb_id: kb.kb_id });
-      removeDeletedKbFromThreads(kb.kb_id);
+      onKnowledgeBaseDeleted(kb.kb_id);
       if (selectedKbId === kb.kb_id) {
         setSelectedKbId('');
       }
@@ -231,6 +208,7 @@ export function KnowledgeWorkspace() {
     }
   }
 
+  // 用当前库配置与局部更新合成完整写入请求。
   function handlePatchConfig(patch: Partial<KnowledgeBaseItem['config']>) {
     if (!activeKb) return;
     updateConfigMutation.mutate(
@@ -246,6 +224,7 @@ export function KnowledgeWorkspace() {
     );
   }
 
+  // 在指定的当前库上执行召回测试，展示服务端排序及匹配来源。
   async function handleRetrieveTest() {
     if (!activeKb || !retrieveQuery.trim()) return;
     try {
@@ -258,10 +237,6 @@ export function KnowledgeWorkspace() {
       toast.error(err instanceof ApiError ? err.message : '召回测试失败');
     }
   }
-
-  const filteredDocuments = activeDocs.filter((doc) =>
-    doc.name.toLowerCase().includes(searchQuery.trim().toLowerCase()),
-  );
 
   const roles = modelCatalog.data?.role_options ?? [];
   const rerankModels = roles.find((item) => item.kind === 'rerank')?.models ?? [];
@@ -460,12 +435,12 @@ export function KnowledgeWorkspace() {
                         <div className="mb-1.5 text-xs font-medium text-zinc-700">向量模型</div>
                         <Select
                           value={chunkSettings.embeddingModel}
-                          disabled={activeDocs.length > 0 || !embeddingModels.length}
+                          disabled={hasSubmittedDocuments || !embeddingModels.length}
                           options={embeddingOptions}
                           onValueChange={(value) => setChunkDraft({ ...chunkSettings, embeddingModel: value })}
                         />
-                        {activeDocs.length > 0 && (
-                          <p className="mt-1.5 text-xs text-zinc-500">已有文档，更换向量模型需重建索引。</p>
+                        {hasSubmittedDocuments && (
+                          <p className="mt-1.5 text-xs text-zinc-500">库中已有提交入库的文档，更换向量模型需重建索引。</p>
                         )}
                       </div>
                       <label className="text-xs font-medium text-zinc-700">
@@ -493,7 +468,7 @@ export function KnowledgeWorkspace() {
                         />
                       </label>
                       <div className="flex items-center justify-between gap-3 sm:col-span-2">
-                        <p className="text-xs text-zinc-500">分块设置用于以后上传的文档。</p>
+                        <p className="text-xs text-zinc-500">确认入库时可使用这些默认设置。</p>
                         <Button type="submit" size="sm" disabled={!hasChunkChanges}>
                           {updateConfigMutation.isPending ? '保存中…' : '保存入库设置'}
                         </Button>
@@ -522,127 +497,23 @@ export function KnowledgeWorkspace() {
                   <p className="text-xs font-medium text-zinc-800">
                     {uploadDocMutation.isPending
                       ? '正在上传原始文件…'
-                      : updateConfigMutation.isPending
-                        ? '正在保存设置…'
-                        : hasChunkChanges
-                          ? '保存分块设置后即可上传'
-                          : isDragActive
-                            ? '松开鼠标上传并加入队列'
-                            : '拖拽文件到此处，或点击选择本地文档'}
+                      : isDragActive
+                        ? '松开鼠标上传文件'
+                        : '拖拽文件到此处，或点击选择本地文档'}
                   </p>
                   <p className="mt-1 text-[11px] text-zinc-400">
-                    支持 MD、TXT、PDF、Office 和图片。上传完成后可离开页面，系统会在后台分批解析并入库。
+                    支持 MD、TXT、PDF、Office 和图片。上传后可在文档列表中配置并确认入库。
                   </p>
                 </div>
 
-                <div className="overflow-hidden rounded-2xl border border-zinc-200/80 bg-white shadow-2xs">
-                  <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-2.5">
-                    <div className="relative w-64">
-                      <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
-                      <input
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="筛选文档名称..."
-                        className="h-7 w-full rounded-lg bg-zinc-50 pr-2.5 pl-8 text-xs text-zinc-800 placeholder:text-zinc-400 focus:bg-zinc-100/80 focus:outline-none"
-                      />
-                    </div>
-                    <span className="text-[11px] text-zinc-400">
-                      最近更新：{formatDateTime(activeKb.updated_at)}
-                    </span>
-                  </div>
-
-                  {filteredDocuments.length === 0 ? (
-                    <div className="py-10 text-center text-xs text-zinc-400">暂无匹配文档</div>
-                  ) : (
-                    <div className="divide-y divide-zinc-100">
-                      {filteredDocuments.map((doc) => {
-                        const badge = statusBadge(doc);
-                        return (
-                          <div
-                            key={doc.doc_id}
-                            className="flex items-center justify-between gap-4 px-4 py-3 text-xs transition-colors hover:bg-zinc-50/60"
-                          >
-                            <div className="flex min-w-0 items-center gap-3">
-                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200/80 bg-zinc-50 text-zinc-600">
-                                <FileText className="h-4 w-4" />
-                              </div>
-                              <div className="min-w-0">
-                                <div className="truncate font-medium text-zinc-900">{doc.name}</div>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
-                                  <span>{doc.file_type}</span>
-                                  <span>·</span>
-                                  <span>{formatBytes(doc.size_bytes)}</span>
-                                  <span>·</span>
-                                  <span>
-                                    {doc.parent_chunks} 父块 / {doc.child_chunks} 子块
-                                  </span>
-                                  <span>·</span>
-                                  <span>{formatDateTime(doc.uploaded_at)}</span>
-                                </div>
-                                {doc.pages_done != null && doc.pages_total != null && (
-                                  <div className="mt-1 text-[11px] text-zinc-500">
-                                    已解析 {doc.pages_done} / {doc.pages_total} 页
-                                  </div>
-                                )}
-                                {doc.error_message && (
-                                  <div className="mt-1 text-[11px] text-red-600">
-                                    {doc.error_message}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-3">
-                              <Badge tone={badge.tone}>{badge.label}</Badge>
-                              {doc.status === 'failed' && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={retryDocMutation.isPending}
-                                  onClick={() => retryDocMutation.mutate(
-                                    { doc_id: doc.doc_id },
-                                    {
-                                      onError: (err) => toast.error(err instanceof ApiError ? err.message : '重新入队失败'),
-                                    },
-                                  )}
-                                >
-                                  重试入库
-                                </Button>
-                              )}
-                              <Switch
-                                checked={doc.enabled}
-                                disabled={doc.status !== 'ready' || toggleDocMutation.isPending}
-                                onCheckedChange={(checked) =>
-                                  toggleDocMutation.mutate(
-                                    {
-                                      doc_id: doc.doc_id,
-                                      enabled: checked,
-                                    },
-                                    {
-                                      onError: (err) =>
-                                        toast.error(
-                                          err instanceof ApiError ? err.message : '切换文档状态失败',
-                                        ),
-                                    },
-                                  )
-                                }
-                              />
-                              <button
-                                type="button"
-                                title="移除文档"
-                                disabled={doc.status === 'processing' || deleteDocMutation.isPending}
-                                onClick={() => setPendingDeleteDoc(doc)}
-                                className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                <KnowledgeDocumentList
+                  documents={activeDocs}
+                  updatedAt={activeKb.updated_at}
+                  ingestDisabled={updateConfigMutation.isPending}
+                  deleting={deleteDocMutation.isPending}
+                  onIngest={setIngestDocId}
+                  onDelete={setPendingDeleteDoc}
+                />
               </Tabs.Content>
 
               <Tabs.Content value="settings" className="outline-none">
@@ -820,6 +691,16 @@ export function KnowledgeWorkspace() {
         )}
       </div>
 
+      {activeKb && ingestDoc && (
+        <DocumentIngestDialog
+          key={ingestDoc.doc_id}
+          document={ingestDoc}
+          defaults={activeKb.config}
+          embeddingModel={activeKb.config.embedding_model}
+          onClose={() => setIngestDocId(undefined)}
+        />
+      )}
+
       <DialogRoot
         open={pendingDeleteKb !== null}
         onOpenChange={(open) => {
@@ -865,7 +746,9 @@ export function KnowledgeWorkspace() {
           title="确认移除文档"
           description={
             pendingDeleteDoc
-              ? `移除文档「${pendingDeleteDoc.name}」将同步清理其父块与 Milvus 向量切片，是否继续？`
+              ? pendingDeleteDoc.status === 'uploaded'
+                ? `将删除已上传的原始文件「${pendingDeleteDoc.name}」。`
+                : `移除文档「${pendingDeleteDoc.name}」将同步清理其父块与 Milvus 向量切片，是否继续？`
               : undefined
           }
         >

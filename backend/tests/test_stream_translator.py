@@ -1,15 +1,18 @@
-import json
+# 验证 SDK 事件到公开事件的翻译。重要规则包括内部输出过滤、工具去重和正式正文发布。
+
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage
 
-from app.modules.chat.translator import GraphStreamTranslator
+from app.modules.runs.engine.stream import GraphStreamTranslator
 
 
+# 将事件对象转成简单元组，方便对输出顺序与载荷作精确比较。
 def _decode_events(events):
-    return [(e.event, json.loads(e.raw_data)) for e in events]
+    return [(e.event, e.data) for e in events]
 
 
+# 检测节点起止与流式静默策略，内部路由结果不能当作公开分片。
 def test_translator_node_lifecycle_and_nostream_filtering():
     """验证节点切换成对产出 node_start / node_end，且自动过滤带 nostream 标签的内部模型分片"""
     translator = GraphStreamTranslator(run_id="r1", thread_id=uuid4(), agent_id="default")
@@ -57,6 +60,7 @@ def test_translator_node_lifecycle_and_nostream_filtering():
     ]
 
 
+# 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回消息。
 def test_translator_singledispatch_dedup_and_draft_removal():
     """验证单分派消息转换：工具调用/结果去重、子图汇总包防重，以及审核层 RemoveMessage 撤回草稿"""
     translator = GraphStreamTranslator(run_id="r2", thread_id=uuid4(), agent_id="default")
@@ -115,6 +119,7 @@ def test_translator_singledispatch_dedup_and_draft_removal():
     ]
 
 
+# 模型只发送完整更新时仍要发布一次正文，重复更新不应造成多条答案。
 def test_complete_message_sends_body_once_without_token_chunks():
     translator = GraphStreamTranslator(run_id="fallback", thread_id=uuid4(), agent_id="default")
     update = {"fallback": {"messages": [AIMessage(content="请补充问题", id="reply")]}}
@@ -123,4 +128,4 @@ def test_complete_message_sends_body_once_without_token_chunks():
         for event in translator.handle_chunk((), "updates", update) if event.event == "answer"
     ]
     assert len(emitted) == 1
-    assert json.loads(emitted[0].raw_data)["content"] == "请补充问题"
+    assert emitted[0].data["content"] == "请补充问题"

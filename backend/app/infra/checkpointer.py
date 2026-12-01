@@ -1,3 +1,5 @@
+# 创建专用于 LangGraph 的 psycopg 异步连接池。图状态所用 Schema 与业务表分开。
+
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -10,6 +12,7 @@ logger = get_logger(__name__)
 _checkpoint_pool: AsyncConnectionPool | None = None
 
 
+# 设定检查点连接的搜索路径和字典行格式，并在启动时初始化 LangGraph 需要的表。
 async def init_checkpointer() -> AsyncPostgresSaver:
     """初始化 LangGraph PostgreSQL Checkpointer 并在独立 agent Schema 下完成幂等建表"""
     global _checkpoint_pool
@@ -35,6 +38,7 @@ async def init_checkpointer() -> AsyncPostgresSaver:
     return checkpointer
 
 
+# 待使用检查点的操作收尾后关闭并清除连接池实例。
 async def close_checkpointer() -> None:
     """应用关闭时释放 Checkpointer 连接池"""
     global _checkpoint_pool

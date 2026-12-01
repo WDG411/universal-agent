@@ -1,3 +1,5 @@
+// 短状态标签的基础样式。语义由业务模块转换成对应色调。
+
 import type { HTMLAttributes } from 'react';
 import { cn } from '@/shared/lib/cn';
 

@@ -1,3 +1,5 @@
+// 封装注册、登录、当前用户查询。维护传输层 DTO 与认证仓库之间的边界。
+
 import type { LoginRequest, LoginResponse, RegisterRequest, UserInfo } from '@/protocol/api';
 import { httpGet, httpPost } from '@/shared/api/http';
 

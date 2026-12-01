@@ -1,3 +1,5 @@
+# 请求依赖验证 Bearer Token、解码用户 ID 并检查当前账号。流式入口的鉴权会释放短事务。
+
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +17,7 @@ logger = get_logger(__name__)
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
+# 适合普通 HTTP 路由，返回已核验的用户实体。
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     session: AsyncSession = Depends(get_session),
@@ -36,6 +39,7 @@ async def get_current_user(
     return user
 
 
+# 开流前读取并校验账号，只保留用户 ID，不将 SQLAlchemy 会话带入 SSE 生命周期。
 async def get_stream_user_id(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     session: AsyncSession = Depends(get_session, scope="function"),

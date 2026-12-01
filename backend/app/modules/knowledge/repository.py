@@ -1,3 +1,5 @@
+# 管理知识库与文档的 SQL 读写边界。业务层负责选定操作范围，仓储负责提交状态与触发通知。
+
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -5,7 +7,8 @@ from uuid import UUID
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.rag import KnowledgeParentChunk, ParentChunkRepository
+from .chunk_models import KnowledgeParentChunk
+from .retrieval.repository import ParentChunkRepository
 
 from .models import KnowledgeBase, KnowledgeDocument
 from .notifications import notify_ingestion_change
@@ -46,6 +49,7 @@ class KnowledgeRepository:
         result = await self.session.scalars(stmt)
         return list(result.all())
 
+    # 按用户和知识库联合查询。配置修改等事务可获取行锁。
     async def get_owned_kb(self, user_id: int, kb_id: UUID, *, lock: bool = False) -> KnowledgeBase | None:
         stmt = select(KnowledgeBase).where(
             KnowledgeBase.id == kb_id,
@@ -53,6 +57,7 @@ class KnowledgeRepository:
         )
         return await self.session.scalar(stmt.with_for_update() if lock else stmt)
 
+    # 按用户和文档联合查询。加锁读刷新会话内实体，使并发后判断基于最新状态。
     async def get_owned_doc(self, user_id: int, doc_id: UUID, *, lock: bool = False) -> KnowledgeDocument | None:
         stmt = select(KnowledgeDocument).where(
             KnowledgeDocument.id == doc_id,
@@ -62,6 +67,7 @@ class KnowledgeRepository:
             stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return await self.session.scalar(stmt)
 
+    # 按创建顺序领取 processing 文档，由 Worker 持有队列消费锁。
     async def next_pending_document(self) -> KnowledgeDocument | None:
         stmt = (
             select(KnowledgeDocument)
@@ -106,6 +112,7 @@ class KnowledgeRepository:
         result = await self.session.scalars(stmt)
         return list(result.all())
 
+    # 写入原文件引用和待入库状态，提交后通知列表刷新。
     async def create_document(self, doc: KnowledgeDocument) -> KnowledgeDocument:
         self.session.add(doc)
         await notify_ingestion_change(self.session, doc.user_id)
@@ -113,6 +120,16 @@ class KnowledgeRepository:
         await self.session.refresh(doc)
         return doc
 
+    # 冻结本轮入库设置并切换到 queued，Worker 才能领取。
+    async def queue_document(self, doc: KnowledgeDocument, config: dict[str, Any]) -> None:
+        doc.ingest_config = config
+        doc.status = "processing"
+        doc.ingest_stage = "queued"
+        doc.error_message = None
+        await notify_ingestion_change(self.session, doc.user_id)
+        await self.session.commit()
+
+    # 在同一业务事务内写父块、更新统计和发布就绪状态。
     async def mark_document_ready(
         self,
         *,
@@ -135,6 +152,7 @@ class KnowledgeRepository:
         await self.session.refresh(doc)
         return doc
 
+    # 保留失败原因与文档标识，让客户端按原配置重试。
     async def mark_document_failed(self, doc: KnowledgeDocument, error_message: str) -> KnowledgeDocument:
         doc.status = "failed"
         doc.ingest_stage = None
@@ -145,6 +163,7 @@ class KnowledgeRepository:
         await self.session.refresh(doc)
         return doc
 
+    # 控制该文档是否参加召回，向量无需随开关重写。
     async def set_document_enabled(self, doc: KnowledgeDocument, enabled: bool) -> KnowledgeDocument:
         doc.enabled = enabled
         doc.updated_at = datetime.now(timezone.utc)

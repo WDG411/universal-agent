@@ -1,3 +1,5 @@
+# 负责创建各提供商的对话、向量和重排客户端。注册表提供声明规格，工厂负责 SDK 参数差异。
+
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -56,6 +58,7 @@ class RerankSpec:
 ProviderAdapter = Callable[[ModelSpec, dict[str, Any]], dict[str, Any]]
 
 
+# 把通用配置转换为 Ollama 接受的思考与输出长度参数。
 def _adapt_ollama_kwargs(spec: ModelSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
     """Ollama 适配策略：映射 num_predict 与 reasoning 参数"""
     if spec.max_tokens is not None:
@@ -65,6 +68,7 @@ def _adapt_ollama_kwargs(spec: ModelSpec, kwargs: dict[str, Any]) -> dict[str, A
     return kwargs
 
 
+# 按 OpenAI 兼容客户端的参数形状保留配置及提供商扩展。
 def _adapt_openai_compatible_kwargs(spec: ModelSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
     """DeepSeek / OpenAI 兼容厂商适配策略：映射 max_tokens 与 extra_body"""
     if spec.max_tokens is not None:
@@ -86,6 +90,7 @@ _PROVIDER_ADAPTERS: dict[str, ProviderAdapter] = {
 class ModelFactory:
     """无状态模型工厂：根据声明式规格 + 环境变量构造 Chat / Embedding / Reranker"""
 
+    # 从合并环境中查找规格引用的地址和凭证，模型配置文件只存这些变量名。
     @staticmethod
     def _resolve_auth(
         provider_spec: ProviderSpec,
@@ -95,6 +100,7 @@ class ModelFactory:
         base_url = env.get(provider_spec.base_url_env, "").strip() if provider_spec.base_url_env else ""
         return api_key, base_url
 
+    # 将提供商默认值和模型覆盖组合成适当的聊天客户端。
     @classmethod
     def create(
         cls,
@@ -124,6 +130,7 @@ class ModelFactory:
 
         return init_chat_model(**kwargs)
 
+    # 按提供商实现选择向量客户端并传递声明中的向量维度。
     @classmethod
     def create_embedding(
         cls,
@@ -157,6 +164,7 @@ class ModelFactory:
 
         raise ValueError(f"暂不支持为厂商 '{provider_spec.model_provider}' 创建 Embedding 模型")
 
+    # 创建需要单独 HTTP 调用的排序适配器。
     @classmethod
     def create_reranker(
         cls,

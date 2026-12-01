@@ -1,12 +1,17 @@
+// 封装上传、策略建议、入库和检索测试。知识库状态变化由用户级 SSE 通知。
+
 import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  ChunkingRecommendation,
   CreateKnowledgeBaseRequest,
   DeleteDocumentRequest,
   DeleteKnowledgeBaseRequest,
+  IngestDocumentRequest,
   KnowledgeBaseItem,
   KnowledgeDocumentItem,
   OkResponse,
+  RecommendChunkingRequest,
   RetrievedChunkItem,
   RetrievePreviewRequest,
   RetryDocumentRequest,
@@ -28,6 +33,7 @@ export function useKnowledgeBaseList() {
   });
 }
 
+// 断开按退避重连。收到通知时取消已过期的并行查询，再用数据库快照更新列表。
 export function useKnowledgeIngestionEvents() {
   const queryClient = useQueryClient();
 
@@ -97,6 +103,7 @@ export function useDeleteKnowledgeBase() {
   });
 }
 
+// 成功仅表示原文件已保存并可继续配置。
 export function useUploadKnowledgeDocument() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -104,7 +111,7 @@ export function useUploadKnowledgeDocument() {
       const formData = new FormData();
       formData.append('kb_id', kbId);
       formData.append('file', file);
-      return httpPostForm<KnowledgeDocumentItem>('/knowledge/upload', formData);
+      return httpPostForm<KnowledgeDocumentItem>('/knowledge/document-upload', formData);
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: knowledgeQueryKeys.list });
@@ -122,6 +129,26 @@ export function useToggleKnowledgeDocument() {
       httpPost<ToggleDocumentRequest, KnowledgeDocumentItem>('/knowledge/document-toggle', payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: knowledgeQueryKeys.list });
+    },
+  });
+}
+
+// 使用只读建议接口生成分块参数，供用户自行采纳。
+export function useRecommendDocumentChunking() {
+  return useMutation({
+    mutationFn: (payload: RecommendChunkingRequest) =>
+      httpPost<RecommendChunkingRequest, ChunkingRecommendation>('/knowledge/document-recommend-chunking', payload),
+  });
+}
+
+// 将选定方案交给后台，并同步列表上的排队状态。
+export function useIngestKnowledgeDocument() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: IngestDocumentRequest) =>
+      httpPost<IngestDocumentRequest, KnowledgeDocumentItem>('/knowledge/document-ingest', payload),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: knowledgeQueryKeys.list });
     },
   });
 }

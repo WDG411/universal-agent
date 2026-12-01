@@ -1,3 +1,5 @@
+# 使用 PostgreSQL LISTEN/NOTIFY 在入库事务和 SSE 订阅之间传递变更信号。客户端随后重新查询最新快照。
+
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,6 +15,7 @@ logger = get_logger(__name__)
 _CHANNEL = "knowledge_ingestion_changed"
 
 
+# 向数据库通知通道写入拥有者标识。提交成功后监听方才会收到消息。
 async def notify_ingestion_change(session: AsyncSession, user_id: int) -> None:
     """通知随事务提交送达，载荷仅用于路由到对应用户。"""
     await session.execute(
@@ -27,6 +30,7 @@ class KnowledgeNotifications:
     def __init__(self) -> None:
         self._subscriptions: dict[int, set[asyncio.Event]] = {}
 
+    # 为当前用户登记一个事件对象，断开时移除登记。
     @contextmanager
     def subscribe(self, user_id: int) -> Iterator[asyncio.Event]:
         pending = asyncio.Event()
@@ -39,6 +43,7 @@ class KnowledgeNotifications:
             if not subscribers:
                 del self._subscriptions[user_id]
 
+    # 收到信号时只唤醒同一用户的订阅。连接失败后重连并提示客户端补读。
     async def listen(self) -> None:
         while True:
             try:

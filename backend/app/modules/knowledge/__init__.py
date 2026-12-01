@@ -1,3 +1,1 @@
-from .router import router
-
-__all__ = ["router"]
+# 知识库模块拥有文档上传、配置、入库、检索与来源定位。Agent 通过明确的检索协议调用它。

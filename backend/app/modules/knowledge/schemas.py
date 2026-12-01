@@ -1,21 +1,26 @@
+# 定义知识库配置、文档状态、入库命令和召回响应。字段与前端协议的 snake_case 约定一致。
+
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.rag.query_expansion import QueryStrategy
+from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkOverlap, ChunkSize, ChunkStrategy
+from app.modules.knowledge.retrieval.query_expansion import QueryStrategy
 
-ChunkStrategy = Literal["parent_child_markdown", "recursive_character"]
-DocumentIndexStatus = Literal["processing", "ready", "failed"]
+DocumentIndexStatus = Literal["uploaded", "processing", "ready", "failed"]
 
 
-class KnowledgeRetrievalConfig(BaseModel):
+# 库级默认值与索引配置并存，文档确认时可覆盖分块三项但仍使用同一索引空间。
+class KnowledgeRetrievalConfig(ChunkingConfig):
     """知识库分块与混合检索配置"""
 
+    model_config = ConfigDict(extra="ignore")
+
     chunk_strategy: ChunkStrategy = "parent_child_markdown"
-    child_chunk_size: int = Field(default=500, ge=128, le=2000)
-    child_chunk_overlap: int = Field(default=50, ge=0, le=500)
+    child_chunk_size: ChunkSize = 500
+    child_chunk_overlap: ChunkOverlap = 50
     embedding_model: str = Field(min_length=1)
     hybrid_bm25: bool = True
     rerank_enabled: bool = True
@@ -23,11 +28,8 @@ class KnowledgeRetrievalConfig(BaseModel):
     top_k: int = Field(default=4, ge=1, le=20)
     query_strategy: QueryStrategy = "single"
 
-    @model_validator(mode="after")
-    def _validate_overlap(self) -> "KnowledgeRetrievalConfig":
-        if self.child_chunk_overlap >= self.child_chunk_size:
-            raise ValueError("child_chunk_overlap 必须小于 child_chunk_size")
-        return self
+    def chunking(self) -> ChunkingConfig:
+        return ChunkingConfig.model_validate(self.model_dump(include=set(ChunkingConfig.model_fields)))
 
 
 class KnowledgeDocumentItem(BaseModel):
@@ -94,6 +96,18 @@ class DeleteDocumentRequest(BaseModel):
 
 class RetryDocumentRequest(BaseModel):
     doc_id: UUID
+
+
+class RecommendChunkingRequest(BaseModel):
+    doc_id: UUID
+
+
+# 省略 chunking 则沿用库当前默认值；传入时按文档分块字段严格校验。
+class IngestDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    doc_id: UUID
+    chunking: ChunkingConfig | None = None
 
 
 class RetrievePreviewRequest(BaseModel):

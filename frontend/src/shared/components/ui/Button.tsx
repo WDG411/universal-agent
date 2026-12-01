@@ -1,3 +1,5 @@
+// 保留 HTML 按钮属性，集中复用大小、视觉变体、禁用和交互反馈。
+
 import type { ButtonHTMLAttributes } from 'react';
 import { cn } from '@/shared/lib/cn';
 
@@ -32,6 +34,7 @@ export function Button({
   variant = 'primary',
   size = 'md',
   className,
+  // 普通按钮默认不提交所在表单，实际提交入口显式指定 submit。
   type = 'button',
   ...props
 }: ButtonProps) {

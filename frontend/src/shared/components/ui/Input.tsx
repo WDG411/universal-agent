@@ -1,3 +1,5 @@
+// 保留原生字段校验和输入属性，只集中管理视觉样式。
+
 import type { InputHTMLAttributes } from 'react';
 import { cn } from '@/shared/lib/cn';
 

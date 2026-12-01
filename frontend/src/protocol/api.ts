@@ -1,3 +1,5 @@
+// 镜像 HTTP 请求与响应 DTO。网络字段保留 snake_case，避免业务组件重复转换。
+
 import type { InterruptPayload, KnowledgeSource, JsonObject, JsonValue, ResumeDecision } from './events';
 
 export interface ApiErrorBody {
@@ -76,6 +78,7 @@ export interface MessageItem {
   duration_ms?: number | null;
 }
 
+// 历史和未决 HITL 通过同一个快照同步。
 export interface ThreadMessagesResponse {
   thread_id: string;
   messages: MessageItem[];
@@ -89,6 +92,7 @@ export interface ThreadStateResponse {
   values: JsonObject;
 }
 
+// 新一轮接收显式入口、知识库 ID 和可选模型覆盖。
 export interface ChatStreamRequest {
   thread_id: string;
   message: string;
@@ -97,6 +101,7 @@ export interface ChatStreamRequest {
   models?: ModelSelections;
 }
 
+// 用中断 ID 定位此前挂起的运行，服务端恢复原轮配置。
 export interface ChatResumeRequest {
   thread_id: string;
   interrupt_id: string;
@@ -131,12 +136,16 @@ export interface ModelMetaResponse {
 }
 
 export type ChunkStrategy = 'parent_child_markdown' | 'recursive_character';
-export type DocumentIndexStatus = 'processing' | 'ready' | 'failed';
+// uploaded 表示待用户确认；processing 表示已交给后台队列。
+export type DocumentIndexStatus = 'uploaded' | 'processing' | 'ready' | 'failed';
 
-export interface KnowledgeRetrievalConfig {
+export interface ChunkingConfig {
   chunk_strategy: ChunkStrategy;
   child_chunk_size: number;
   child_chunk_overlap: number;
+}
+
+export interface KnowledgeRetrievalConfig extends ChunkingConfig {
   embedding_model: string;
   hybrid_bm25: boolean;
   rerank_enabled: boolean;
@@ -195,6 +204,21 @@ export interface DeleteDocumentRequest {
 
 export interface RetryDocumentRequest {
   doc_id: string;
+}
+
+export interface RecommendChunkingRequest {
+  doc_id: string;
+}
+
+export interface ChunkingRecommendation {
+  chunking: ChunkingConfig;
+  reason: string;
+}
+
+// 缺省 chunking 表示使用库当前预设，显式值仅影响此文档。
+export interface IngestDocumentRequest {
+  doc_id: string;
+  chunking?: ChunkingConfig;
 }
 
 export interface RetrievePreviewRequest {

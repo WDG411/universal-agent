@@ -1,3 +1,5 @@
+// 浏览器端应用类型检查配置。编译产物由 Vite 生成。
+
 {
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
@@ -7,6 +9,7 @@
     "types": ["vite/client"],
     "allowArbitraryExtensions": true,
     "skipLibCheck": true,
+    // 别名与 Vite 的实际解析保持一致。
     "paths": {
       "@/*": ["./src/*"]
     },
@@ -16,10 +19,12 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
+    // 类型检查阶段不生成可部署文件。
     "noEmit": true,
     "jsx": "react-jsx",
 
     /* Strict & Linting */
+    // 启用严格空值与类型检查约束。
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,

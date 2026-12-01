@@ -1,3 +1,5 @@
+# 认证请求和响应字段与前端协议配对。用户视图只暴露用于会话展示的账户信息。
+
 from datetime import datetime
 from typing import Annotated
 

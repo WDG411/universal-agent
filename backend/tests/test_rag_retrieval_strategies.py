@@ -1,3 +1,5 @@
+# 测试查询扩展、父块融合、候选窗口和模型集合隔离。以模拟存储断开外部依赖。
+
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -7,9 +9,9 @@ import pytest
 
 from app.modules.knowledge.schemas import KnowledgeRetrievalConfig, RetrievePreviewRequest
 from app.modules.knowledge.service import KnowledgeService
-from app.rag import query_expansion, retriever
-from app.rag.query_expansion import QueryExpansion
-from app.rag.repository import KnowledgeIndexConfig
+from app.modules.knowledge.retrieval import query_expansion, retriever
+from app.modules.knowledge.retrieval.query_expansion import QueryExpansion
+from app.modules.knowledge.retrieval.repository import KnowledgeIndexConfig
 
 
 def _hit(parent, excerpt="命中子块", score=0.8):
@@ -23,6 +25,7 @@ def _parent(kb_id):
     )
 
 
+# 注入本次用例的配置、候选和父块数据，隔离 PostgreSQL 与 Milvus。
 def _dependencies(monkeypatch, *, kb_id, search, parents, config):
     monkeypatch.setattr(retriever, "get_embedding_store", AsyncMock(return_value=SimpleNamespace(search=search)))
     read_parents = AsyncMock(side_effect=lambda user_id, ids: [p for p in parents if p.id in ids])
@@ -32,6 +35,7 @@ def _dependencies(monkeypatch, *, kb_id, search, parents, config):
     return read_parents
 
 
+# 保留原问题，限制可用改写数量并过滤重复。
 @pytest.mark.asyncio
 async def test_expansion_preserves_original_and_caps_unique_variants(monkeypatch):
     invoke = AsyncMock(return_value=QueryExpansion(queries=[
@@ -49,6 +53,7 @@ async def test_expansion_preserves_original_and_caps_unique_variants(monkeypatch
     assert await query_expansion.build_retrieval_queries("Postgres pool", "multi_query") == ["Postgres pool"]
 
 
+# 在精排之前排除无权限或不可检索的父块，重复子块只计同一名次。
 @pytest.mark.asyncio
 async def test_fusion_counts_each_parent_once_and_excludes_ineligible_before_rerank(monkeypatch):
     kb_id = uuid4()
@@ -79,6 +84,7 @@ async def test_fusion_counts_each_parent_once_and_excludes_ineligible_before_rer
     rerank.assert_awaited_once_with(query="原问题", documents=["改写命中", "原查询"], top_n=2)
 
 
+# 父块不足时允许扩大候选窗口一次，避免不受控地请求更多向量。
 @pytest.mark.asyncio
 async def test_duplicate_child_hits_trigger_one_larger_candidate_window(monkeypatch):
     kb_id = uuid4()
@@ -91,6 +97,7 @@ async def test_duplicate_child_hits_trigger_one_larger_candidate_window(monkeypa
     assert [call.kwargs["fetch_k"] for call in search.await_args_list] == [12, 24]
 
 
+# 跨多个向量空间时按集合分别搜，也支持显式限定某个相容模型。
 @pytest.mark.asyncio
 async def test_retrieval_uses_each_compatible_index_and_can_limit_to_one_embedding(monkeypatch):
     first, second = [_parent(uuid4()) for _ in range(2)]
@@ -122,6 +129,7 @@ async def test_retrieval_uses_each_compatible_index_and_can_limit_to_one_embeddi
     assert stores["embed-b"].search.await_count == 2
 
 
+# 召回测试以所选主库策略为准，而非被其余库的配置覆盖。
 @pytest.mark.asyncio
 async def test_preview_uses_first_requested_kb_strategy(monkeypatch):
     first, second = uuid4(), uuid4()

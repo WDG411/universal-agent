@@ -1,3 +1,5 @@
+// 受控开关。checked 来自调用方的业务状态，提交由调用方接管。
+
 import * as SwitchPrimitive from '@radix-ui/react-switch';
 import { cn } from '@/shared/lib/cn';
 

@@ -1,3 +1,5 @@
+# 公开登录与注册入口，并提供带 Bearer 鉴权的当前用户查询。
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 

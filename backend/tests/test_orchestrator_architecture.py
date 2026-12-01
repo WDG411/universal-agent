@@ -1,3 +1,5 @@
+# 用可控聊天替身验证图路由、模型覆盖、显式检索和审核重试。无需访问真实模型提供商。
+
 import asyncio
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -7,22 +9,24 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 import pytest
 
-from app.agents.graphs.orchestrator import build_main_graph
-from app.agents.registry import init_agent_registry
-from app.agents.schemas import ReviewDecision, RouteDecision
-from app.agents.state import AgentRuntimeContext
-from app.agents.retrieval_policy import explicitly_requests_retrieval
+from app.modules.runs.engine.graphs.orchestrator import build_main_graph
+from app.modules.runs.engine.registry import init_agent_registry
+from app.modules.runs.engine.schemas import ReviewDecision, RouteDecision
+from app.modules.runs.engine.state import AgentRuntimeContext
+from app.modules.runs.engine.retrieval_policy import explicitly_requests_retrieval
 
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
+# 固定模型回复与工具调用，隔离提供商波动以观察图选择。
 class ToolCapableFakeModel(FakeMessagesListChatModel):
     def bind_tools(self, tools, **kwargs):
         return self
 
 
+# 区分用户不挂载特定库与明确禁止检索的表达。
 def test_rag_intent_distinguishes_attachment_scope_from_opt_out():
     assert explicitly_requests_retrieval("测试不挂载具体知识库时，是否会使用RAG，并提供引用")
     assert not explicitly_requests_retrieval("不使用 RAG，直接解释连接池")
@@ -30,6 +34,7 @@ def test_rag_intent_distinguishes_attachment_scope_from_opt_out():
     assert not explicitly_requests_retrieval("解释什么是 RAG")
 
 
+# 显式检索需求从当轮上下文调用用户范围内的检索。
 @pytest.mark.asyncio
 async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
     workflow_llm = ToolCapableFakeModel(responses=[
@@ -48,19 +53,19 @@ async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
     review.ainvoke = AsyncMock(return_value=ReviewDecision(passed=True, comment="通过"))
     reviewer_model = MagicMock()
     reviewer_model.with_structured_output.return_value = review
+    retrieve = AsyncMock(return_value=[])
     with (
         patch.object(ToolCapableFakeModel, "bind_tools", autospec=True, side_effect=bind_tools),
-        patch("app.agents.graphs.workflows.get_role_model", return_value=workflow_llm),
-        patch("app.agents.reviewer.get_role_model", return_value=reviewer_model),
-        patch("app.agents.tools.knowledge.HybridParentRetriever.retrieve", new_callable=AsyncMock) as retrieve,
+        patch("app.modules.runs.engine.graphs.workflows.get_role_model", return_value=workflow_llm),
+        patch("app.modules.runs.engine.reviewer.get_role_model", return_value=reviewer_model),
     ):
-        retrieve.return_value = []
         graph = build_main_graph(checkpointer=MemorySaver())
         await graph.ainvoke(
             {"messages": [HumanMessage(content="请使用RAG查资料，数据库连接池怎么配置？")]},
             config={"configurable": {"thread_id": "explicit_retrieval"}},
             context=AgentRuntimeContext(
                 user_id=71, agent_id="default",
+                knowledge_lookup=retrieve,
                 models={"embedding": "another-embedding", "rerank": "another-reranker", "query_expansion": "another-chat"},
             ),
         )
@@ -71,6 +76,7 @@ async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
     )
 
 
+# 独立验证每个职责使用当轮模型覆盖，图实例无需重建。
 @pytest.mark.asyncio
 async def test_request_selects_router_workflow_and_reviewer_models_without_recompiling():
     default_llm = ToolCapableFakeModel(responses=[AIMessage(content="默认回复")])
@@ -84,10 +90,10 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
         return_value=ReviewDecision(passed=True, comment="通过"),
     )
     with (
-        patch("app.agents.graphs.workflows.get_role_model", return_value=default_llm),
-        patch("app.agents.graphs.workflows.get_chat_model", return_value=selected_llm) as choose_chat,
-        patch("app.agents.router.get_chat_model", return_value=router) as choose_router,
-        patch("app.agents.reviewer.get_chat_model", return_value=reviewer) as choose_reviewer,
+        patch("app.modules.runs.engine.graphs.workflows.get_role_model", return_value=default_llm),
+        patch("app.modules.runs.engine.graphs.workflows.get_chat_model", return_value=selected_llm) as choose_chat,
+        patch("app.modules.runs.engine.router.get_chat_model", return_value=router) as choose_router,
+        patch("app.modules.runs.engine.reviewer.get_chat_model", return_value=reviewer) as choose_reviewer,
     ):
         graph = build_main_graph(checkpointer=MemorySaver())
         result = await graph.ainvoke(
@@ -105,6 +111,7 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
     assert result["messages"][-1].content == "所选模型的回复"
 
 
+# 自动入口由分类选择工作流，审核最多触发受限的重新生成。
 @pytest.mark.asyncio
 async def test_default_mode_routes_via_llm_and_reviews_with_single_retry():
     """验证默认通用助手模式：RouteNode(LLM意图识别) -> 子工作流 -> ReviewNode(打回重答1次) -> 输出"""
@@ -144,9 +151,9 @@ async def test_default_mode_routes_via_llm_and_reviews_with_single_retry():
         raise AssertionError(f"unexpected role: {role}")
 
     with (
-        patch("app.agents.graphs.workflows.get_role_model", side_effect=fake_get_role_model),
-        patch("app.agents.router.get_role_model", side_effect=fake_get_role_model),
-        patch("app.agents.reviewer.get_role_model", side_effect=fake_get_role_model),
+        patch("app.modules.runs.engine.graphs.workflows.get_role_model", side_effect=fake_get_role_model),
+        patch("app.modules.runs.engine.router.get_role_model", side_effect=fake_get_role_model),
+        patch("app.modules.runs.engine.reviewer.get_role_model", side_effect=fake_get_role_model),
     ):
         graph = build_main_graph(checkpointer=MemorySaver())
         result = await graph.ainvoke(
@@ -164,6 +171,7 @@ async def test_default_mode_routes_via_llm_and_reviews_with_single_retry():
     assert [m.content for m in result["messages"]] == ["请回答我的问题", "修订后的完整准确答案"]
 
 
+# 兼容的直达入口跳过识别，但最终回答仍接受审核节点。
 @pytest.mark.asyncio
 async def test_direct_workflow_skips_intent_llm_but_still_passes_review_node():
     """验证手动指定具体 Agent 模式：跳过路由 LLM 直达目标子工作流，且依然必须经过 ReviewNode 审核把关"""
@@ -191,9 +199,9 @@ async def test_direct_workflow_skips_intent_llm_but_still_passes_review_node():
         raise AssertionError(f"unexpected role: {role}")
 
     with (
-        patch("app.agents.graphs.workflows.get_role_model", side_effect=fake_get_role_model),
-        patch("app.agents.router.get_role_model", side_effect=fake_get_role_model),
-        patch("app.agents.reviewer.get_role_model", side_effect=fake_get_role_model),
+        patch("app.modules.runs.engine.graphs.workflows.get_role_model", side_effect=fake_get_role_model),
+        patch("app.modules.runs.engine.router.get_role_model", side_effect=fake_get_role_model),
+        patch("app.modules.runs.engine.reviewer.get_role_model", side_effect=fake_get_role_model),
     ):
         registry = init_agent_registry(checkpointer=MemorySaver())
         kb_spec = registry.get("knowledge_agent")

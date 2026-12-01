@@ -1,4 +1,6 @@
 <!doctype html>
+<!-- Vite 的 HTML 入口。浏览器载入页面资源，再由模块脚本启动 React。 -->
+
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
@@ -7,7 +9,9 @@
     <title>Learn Agent Workbench</title>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased">
+    <!-- React 唯一挂载点，路由视图在此区域切换。 -->
     <div id="root"></div>
+    <!-- 开发时读取 TSX，构建时由 Vite 重写为产物入口。 -->
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

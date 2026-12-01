@@ -1,3 +1,5 @@
+// 和 Radix 原语配合呈现受控选项，为模型与参数配置复用。
+
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
 import { cn } from '@/shared/lib/cn';

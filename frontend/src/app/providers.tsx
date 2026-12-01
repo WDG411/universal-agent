@@ -1,13 +1,14 @@
+// 建立查询缓存、错误边界和认证恢复流程。HTTP 401 通过共享回调清空当前账号的会话。
+
 import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { useAuthStore } from '@/features/auth/store';
-import { useChatStore } from '@/features/chat/store';
-import { useInspectorStore } from '@/features/inspector/store';
-import { useKnowledgeStore } from '@/features/knowledge/store';
 import { setUnauthorizedHandler } from '@/shared/api/token';
 import { Button } from '@/shared/components/ui/Button';
+import { clearWorkspaceSession } from './session';
 
+// 通过写操作和通知进行定向失效。所有路由共享同一缓存实例。
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -21,6 +22,7 @@ interface ErrorBoundaryState {
   error: Error | null;
 }
 
+// 捕获 React 渲染错误，提供手动重试，同时支持开发热更新后的恢复。
 class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null };
 
@@ -81,13 +83,7 @@ interface AppProvidersProps {
 
 export function AppProviders({ children }: AppProvidersProps) {
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      useChatStore.getState().resetAll();
-      useInspectorStore.getState().resetAll();
-      useKnowledgeStore.getState().resetAll();
-      useAuthStore.getState().logout();
-      queryClient.clear();
-    });
+    setUnauthorizedHandler(() => clearWorkspaceSession(queryClient));
     void useAuthStore.getState().bootstrap();
 
     return () => {

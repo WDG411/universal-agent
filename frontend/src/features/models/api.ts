@@ -1,3 +1,5 @@
+// 读取并缓存模型职责目录，检查新版职责字段以识别误连旧后端。
+
 import { useQuery } from '@tanstack/react-query';
 import type { ModelMetaResponse } from '@/protocol/api';
 import { httpGet } from '@/shared/api/http';

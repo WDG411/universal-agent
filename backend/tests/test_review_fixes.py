@@ -1,3 +1,5 @@
+# 回归测试重点为输入校验、安全的检查点读取、检索配置和文件体积边界。
+
 import io
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,14 +15,15 @@ from app.core.config import settings
 from app.core.exceptions import ApplicationError
 from app.main import app
 from app.modules.auth.schemas import RegisterRequest
-from app.modules.chat_thread.schemas import RenameThreadRequest
+from app.modules.conversations.schemas import RenameThreadRequest
 from app.modules.knowledge.schemas import CreateKnowledgeBaseRequest, KnowledgeRetrievalConfig
 from app.modules.knowledge.service import KnowledgeService
-from app.rag.parse_checkpoint import ParseCheckpoint
-from app.rag.retriever import HybridParentRetriever
-from app.rag.repository import KnowledgeIndexConfig
+from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
+from app.modules.knowledge.retrieval.retriever import HybridParentRetriever
+from app.modules.knowledge.retrieval.repository import KnowledgeIndexConfig
 
 
+# 防止空白用户名、会话标题与库名称通过 HTTP 校验。
 def test_whitespace_only_inputs_rejected_by_schemas():
     with pytest.raises(ValidationError):
         RegisterRequest(username="   ", password="password123")
@@ -30,6 +33,7 @@ def test_whitespace_only_inputs_rejected_by_schemas():
         CreateKnowledgeBaseRequest(name="   ", description="ok")
 
 
+# 非法重叠窗口在建库或确认前被拒绝。
 def test_chunk_overlap_must_be_less_than_chunk_size():
     with pytest.raises(ValidationError):
         KnowledgeRetrievalConfig(
@@ -40,6 +44,7 @@ def test_chunk_overlap_must_be_less_than_chunk_size():
         )
 
 
+# 异常的检查点文件名与页数元数据不应被当成有效解析结果。
 def test_parse_checkpoint_ignores_malformed_filenames_and_pages_txt(tmp_path: Path):
     source = tmp_path / "sample.pdf"
     source.write_bytes(b"%PDF-1.4")
@@ -56,6 +61,7 @@ def test_parse_checkpoint_ignores_malformed_filenames_and_pages_txt(tmp_path: Pa
     assert cp.progress() == (10, 25)
 
 
+# 调用方缺省的选项由主库配置补齐。
 @pytest.mark.asyncio
 async def test_retriever_uses_kb_config_when_flags_unspecified():
     kb_id = uuid4()
@@ -75,14 +81,14 @@ async def test_retriever_uses_kb_config_when_flags_unspecified():
 
     with (
         patch(
-            "app.rag.retriever.ParentChunkRepository.fetch_scoped_configs",
+            "app.modules.knowledge.retrieval.retriever.ParentChunkRepository.fetch_scoped_configs",
             new=AsyncMock(return_value=[KnowledgeIndexConfig(kb_id, {
                 "hybrid_bm25": False, "rerank_enabled": False, "embedding_index_model": "test",
             })]),
         ),
-        patch("app.rag.retriever.get_embedding_store", new=AsyncMock(return_value=fake_store)),
+        patch("app.modules.knowledge.retrieval.retriever.get_embedding_store", new=AsyncMock(return_value=fake_store)),
         patch(
-            "app.rag.retriever.ParentChunkRepository.fetch_enabled_isolated",
+            "app.modules.knowledge.retrieval.retriever.ParentChunkRepository.fetch_enabled_isolated",
             new=AsyncMock(return_value=[fake_parent]),
         ),
     ):
@@ -100,6 +106,7 @@ async def test_retriever_uses_kb_config_when_flags_unspecified():
     assert call_kwargs["fetch_k"] == 60  # max(20 * 3, 12)
 
 
+# FastAPI 校验错误遵循统一错误码与详情字段。
 def test_validation_error_returns_unified_protocol_body():
     client = TestClient(app)
     resp = client.post("/api/auth/register", json={"username": "   ", "password": "123"})
@@ -110,6 +117,7 @@ def test_validation_error_returns_unified_protocol_body():
     assert isinstance(body["detail"], list)
 
 
+# 超过体积限制时返回明确 HTTP 状态并清理不完整文件。
 @pytest.mark.asyncio
 async def test_upload_exceeding_max_size_returns_413(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(settings.rag, "max_upload_size_bytes", 1024)

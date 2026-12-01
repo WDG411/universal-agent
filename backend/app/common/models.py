@@ -1,3 +1,5 @@
+# SQLAlchemy 模型共同使用业务 Schema 和数据库生成的时区时间戳。每个模块定义各自拥有的数据表。
+
 # 导入 datetime 类型注解
 from datetime import datetime
 

@@ -1,4 +1,8 @@
+# 定义后端 Conda 环境。Python 与 pip 由 Conda 提供，应用依赖委托 requirements.txt。
+
+# 沿用现有环境名称，兼容本地启动文档和 IDE 解释器配置。
 name: learn-agent
+# 以定义顺序查找 Conda 软件包。
 channels:
   - defaults
   - conda-forge
@@ -6,4 +10,5 @@ dependencies:
   - python=3.13
   - pip
   - pip:
+      # 应用和测试依赖维护在同一清单中。
       - -r requirements.txt

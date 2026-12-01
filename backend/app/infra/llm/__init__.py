@@ -1,3 +1,5 @@
+# 模型基础设施的公共入口。应用启动加载一次注册表，调用侧按明确的模型 ID 或职责取已注册客户端。
+
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ DEFAULT_MODELS_YAML = APP_ROOT / "config" / "models.yaml"
 model_registry: ModelRegistry = ModelRegistry()
 
 
+# 加载配置项与提供商信息，按 eager 设置决定是否立即创建模型客户端。
 def init_model_registry(
     yaml_path: Path = DEFAULT_MODELS_YAML,
     *,
@@ -26,11 +29,13 @@ def init_model_registry(
     return model_registry.load_yaml(yaml_path, eager=eager)
 
 
+# 允许独立 Notebook 或测试首次使用时补齐初始化。
 def _ensure_registry_loaded() -> None:
     if not model_registry.is_initialized and not model_registry.list_models():
         model_registry.load_yaml(DEFAULT_MODELS_YAML, eager=True)
 
 
+# 对话模型可附带工具绑定、流式设置或回退能力，配置仍由注册表统一管理。
 def get_chat_model(
     model_name: str,
     *,
@@ -50,6 +55,7 @@ def get_chat_model(
     )
 
 
+# 通过职责绑定解析当前模型 ID，调用者无需硬编码提供商名称。
 def get_role_model(
     role: str,
     *,
@@ -69,6 +75,7 @@ def get_role_model(
     )
 
 
+# 使用具体模型生成与索引相容的向量。
 def get_embedding_model(model_name: str) -> Embeddings:
     """按显式传入的向量模型名获取 Embeddings 实例"""
     if not model_name or not model_name.strip():
@@ -77,6 +84,7 @@ def get_embedding_model(model_name: str) -> Embeddings:
     return model_registry.get_embedding(model_name)
 
 
+# 从职责取得向量客户端，保持默认配置的解析入口一致。
 def get_role_embedding(role: str) -> Embeddings:
     """按显式职能名（如 'embedding'）获取 Embeddings 实例"""
     if not role or not role.strip():
@@ -85,6 +93,7 @@ def get_role_embedding(role: str) -> Embeddings:
     return model_registry.get_embedding_by_role(role)
 
 
+# 按已注册型号选择用于检索排序的客户端。
 def get_reranker(model_name: str) -> DashScopeReranker:
     """按显式重排模型名获取 DashScopeReranker 实例"""
     if not model_name or not model_name.strip():
@@ -93,6 +102,7 @@ def get_reranker(model_name: str) -> DashScopeReranker:
     return model_registry.get_reranker(model_name)
 
 
+# 根据职责默认值选择重排模型。
 def get_role_reranker(role: str) -> DashScopeReranker:
     """按显式职能名（如 'rerank'）获取 DashScopeReranker 实例"""
     if not role or not role.strip():

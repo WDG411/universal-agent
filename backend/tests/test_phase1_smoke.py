@@ -1,3 +1,5 @@
+# 覆盖真实 HTTP 生命周期、权限、会话、流式交互与执行记录。可控图替身让 HITL 顺序可重复。
+
 import asyncio
 import sys
 import uuid
@@ -11,22 +13,26 @@ from langgraph.graph import START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
+from psycopg import connect, sql
 import pytest
 
-from app.agents.registry import AgentRegistry, AgentSpec
-from app.agents.serialization import extract_pending_interrupt
-from app.agents.state import AgentRuntimeContext, AgentState
-from app.agents.tools import ask_human
+from app.core.config import settings
+from app.modules.runs.engine.registry import AgentRegistry, AgentSpec
+from app.modules.runs.engine.serialization import extract_pending_interrupt
+from app.modules.runs.engine.state import AgentRuntimeContext, AgentState
+from app.modules.runs.engine.tools import ask_human
 from app.main import app
-from app.modules.chat.exceptions import ThreadBusyError
-from app.modules.chat.schemas import ChatResumeRequest, ChatStreamRequest
-from app.modules.chat.service import ChatService
+from app.modules.runs.exceptions import ThreadBusyError
+from app.modules.runs.concurrency import RunGate
+from app.modules.runs.schemas import ChatResumeRequest, ChatStreamRequest
+from app.modules.runs.service import ChatService
 
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
+# 将工具调用构造成稳定图节点，以真实 interrupt 和恢复路径模拟暂停。
 def _build_hitl_tool_test_graph():
     """直接用通用的 ask_human 工具构建测试图，验证工具内 interrupt() 与 resume 全闭环"""
     def trigger_ask_human(state: AgentState):
@@ -61,6 +67,7 @@ def _build_hitl_tool_test_graph():
     return parent.compile(checkpointer=MemorySaver())
 
 
+# 通过 FastAPI 生命周期初始化存储和图，并注册测试用 HITL 入口。
 @pytest.fixture(scope="module")
 def client():
     with TestClient(app) as test_client:
@@ -76,17 +83,20 @@ def client():
         yield test_client
 
 
+# 确认应用已完成启动，健康探针返回稳定响应。
 def test_health(client: TestClient):
     res = client.get("/health")
     assert res.status_code == 200
     assert res.json() == {"status": "ok"}
 
 
+# 用户级入库通知订阅也必须验证访问令牌。
 def test_knowledge_events_requires_authentication(client: TestClient):
     response = client.get("/api/knowledge/events")
     assert response.status_code == 401
 
 
+# 串起注册登录、会话 CRUD、任务挂起、刷新历史、继续执行与尝试记录。
 def test_auth_and_thread_crud_and_hitl_flow(client: TestClient):
     # 1. 未认证访问应返回 401
     unauth = client.get("/api/chat-thread/list")
@@ -239,12 +249,26 @@ def test_auth_and_thread_crud_and_hitl_flow(client: TestClient):
     calls = [call for item in completed_history["messages"] for call in item["tool_calls"]]
     assert "预算2000内" in calls[0]["output"]
 
+    with connect(settings.db.checkpoint_url) as connection:
+        attempts = connection.execute(
+            sql.SQL(
+                "SELECT operation, status, graph_version, finished_at FROM {}.chat_run_attempts "
+                "WHERE thread_id = %s ORDER BY created_at"
+            ).format(sql.Identifier(settings.db.biz_schema)),
+            (uuid.UUID(thread_id),),
+        ).fetchall()
+    assert [(operation, status) for operation, status, _, _ in attempts] == [
+        ("start", "interrupted"), ("resume", "completed"),
+    ]
+    assert all(version == "orchestrator-1" and finished_at is not None for _, _, version, finished_at in attempts)
+
     # 5. 删除会话
     deleted = client.post("/api/chat-thread/delete", json={"thread_id": thread_id}, headers=headers)
     assert deleted.status_code == 200
     assert deleted.json() == {"ok": True}
 
 
+# 将读取检查点故意阻塞，验证此时已占用执行权并能在取消后释放。
 @pytest.mark.asyncio
 async def test_thread_reserved_before_snapshot_and_released_on_cancellation():
     thread_id = uuid.uuid4()
@@ -260,7 +284,7 @@ async def test_thread_reserved_before_snapshot_and_released_on_cancellation():
     graph.aget_state.side_effect = read_snapshot
     registry = Mock()
     registry.get.return_value.graph = graph
-    service = ChatService(threads, registry, set())
+    service = ChatService(threads, registry, RunGate())
     request = ChatStreamRequest(thread_id=thread_id, message="你好", agent_id="default")
 
     async def prepare():
@@ -282,6 +306,7 @@ async def test_thread_reserved_before_snapshot_and_released_on_cancellation():
     await prepare()
 
 
+# 模拟并行人工输入，分次提交卡片且恢复原轮次挂载与模型设置。
 @pytest.mark.asyncio
 async def test_parallel_questions_resume_one_card_at_a_time():
     models = {"router": "routing-model", "default_chat": "response-model"}
@@ -306,7 +331,7 @@ async def test_parallel_questions_resume_one_card_at_a_time():
     thread = SimpleNamespace(id=uuid.uuid4(), user_id=1, title_source="user")
     threads = AsyncMock()
     threads.require_owned.return_value = thread
-    service = ChatService(threads, registry, set())
+    service = ChatService(threads, registry, RunGate())
     config = {"configurable": {"thread_id": str(thread.id)}}
     original_kb = uuid.uuid4()
     await graph.ainvoke({
@@ -328,7 +353,7 @@ async def test_parallel_questions_resume_one_card_at_a_time():
             events = [event async for event in service.stream_run(selected_graph, owned, prepared)]
         assert events[-1].event == "done"
         status = "interrupted" if remaining else "completed"
-        assert status in events[-1].raw_data
+        assert events[-1].data["status"] == status
 
     snapshot = await graph.aget_state(config)
     assert extract_pending_interrupt(snapshot) is None

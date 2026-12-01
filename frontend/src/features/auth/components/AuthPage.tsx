@@ -1,3 +1,5 @@
+// 登录与注册共享表单。提交失败时继续保留用户输入和可读错误。
+
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, Sparkles } from 'lucide-react';
 import { ApiError } from '@/shared/api/http';
@@ -15,6 +17,7 @@ export function AuthPage() {
 
   const setSession = useAuthStore((state) => state.setSession);
 
+  // 阻止浏览器原生导航。注册成功后复用登录请求获取会话令牌。
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
@@ -25,6 +28,7 @@ export function AuthPage() {
         await registerAccount({ username: username.trim(), password });
       }
       const loginRes = await loginAccount({ username: username.trim(), password });
+      // 将令牌和已核验用户写入会话，由认证路由切换页面。
       setSession(loginRes.access_token, loginRes.user);
     } catch (err) {
       if (err instanceof ApiError) {

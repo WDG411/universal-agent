@@ -1,3 +1,5 @@
+# 验证自动标题的职责绑定、降级文案与异步写回。标题并发发布且手动重命名具备优先权。
+
 import asyncio
 from contextlib import aclosing
 import sys
@@ -11,19 +13,22 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import START, StateGraph
 import pytest
 
-from app.agents.registry import AgentRegistry, AgentSpec
-from app.agents.schemas import ThreadTitleResult
-from app.agents.state import AgentState
-from app.agents.title import generate_thread_title
+from app.modules.runs.engine.registry import AgentRegistry, AgentSpec
+from app.modules.runs.engine.execution import RunExecution
+from app.modules.runs.engine.schemas import ThreadTitleResult
+from app.modules.runs.engine.state import AgentState
+from app.modules.runs.engine.title import generate_thread_title
 from app.main import app
-from app.modules.chat.schemas import ChatStreamRequest
-from app.modules.chat.service import ChatService
+from app.modules.runs.schemas import ChatStreamRequest
+from app.modules.runs.concurrency import RunGate
+from app.modules.runs.service import ChatService
 
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
+# 校验默认标题代理及输出清理，避免标点或超长内容进入侧栏。
 @pytest.mark.asyncio
 async def test_generate_thread_title_uses_router_model_and_cleans_punctuation():
     structured_mock = MagicMock()
@@ -33,20 +38,22 @@ async def test_generate_thread_title_uses_router_model_and_cleans_punctuation():
     router_mock = MagicMock()
     router_mock.with_structured_output.return_value = structured_mock
 
-    with patch("app.agents.title.get_role_model", return_value=router_mock) as mock_get:
+    with patch("app.modules.runs.engine.title.get_role_model", return_value=router_mock) as mock_get:
         title = await generate_thread_title("帮我规划一个杭州周末两日游方案")
 
     mock_get.assert_called_once_with("router", disable_streaming=True)
     assert title == "周末杭州旅行规划"
 
 
+# 模型网络错误时使用首轮问题作为可读回退。
 @pytest.mark.asyncio
 async def test_generate_thread_title_falls_back_when_llm_errors():
-    with patch("app.agents.title.get_role_model", side_effect=RuntimeError("network error")):
+    with patch("app.modules.runs.engine.title.get_role_model", side_effect=RuntimeError("network error")):
         title = await generate_thread_title("请帮我分析一下最近的接口耗时异常原因")
     assert title == "请帮我分析一下最近的接口耗时异常"
 
 
+# 人为阻塞模型正文，检查标题能先通过事件流更新。
 @pytest.mark.asyncio
 async def test_title_is_streamed_while_graph_waits():
     release_reply = asyncio.Event()
@@ -62,21 +69,22 @@ async def test_title_is_streamed_while_graph_waits():
     thread = SimpleNamespace(id=uuid.uuid4(), user_id=1, title_source="default")
     threads = AsyncMock()
     threads.apply_auto_title.return_value = True
-    chat = ChatService(threads, AgentRegistry(), set())
+    chat = ChatService(threads, AgentRegistry(), RunGate())
     request = ChatStreamRequest(thread_id=thread.id, message="帮我规划旅行", agent_id="default")
 
-    with patch("app.modules.chat.service.generate_thread_title", new=AsyncMock(return_value="旅行规划")):
-        async with aclosing(chat.stream_run(graph, thread, request)) as stream:
+    with patch("app.modules.runs.service.generate_thread_title", new=AsyncMock(return_value="旅行规划")):
+        async with aclosing(chat.stream_run(RunExecution(graph, "default"), thread, request)) as stream:
             assert (await anext(stream)).event == "run_start"
             async with asyncio.timeout(2):
                 while (event := await anext(stream)).event != "thread_title":
                     assert event.event not in {"token", "answer", "done"}
-            assert "旅行规划" in event.raw_data
+            assert event.data["title"] == "旅行规划"
             release_reply.set()
             remaining = [event.event async for event in stream]
             assert "answer" in remaining and remaining[-1] == "done"
 
 
+# 对默认标题执行自动命名，后续手动设定的标题保持优先。
 def test_chat_stream_auto_generates_title_for_default_new_thread():
     """验证默认“新会话”首次发消息时会自动通过意图识别节点重命名并落库"""
     def reply_node(state: AgentState):
@@ -112,7 +120,7 @@ def test_chat_stream_auto_generates_title_for_default_new_thread():
         assert created.json()["title"] == "新会话"
 
         with patch(
-            "app.modules.chat.service.generate_thread_title",
+            "app.modules.runs.service.generate_thread_title",
             new=AsyncMock(return_value="周末旅行规划"),
         ):
             res = client.post(
@@ -133,7 +141,7 @@ def test_chat_stream_auto_generates_title_for_default_new_thread():
             headers=headers,
         )
         with patch(
-            "app.modules.chat.service.generate_thread_title",
+            "app.modules.runs.service.generate_thread_title",
             new=AsyncMock(return_value="不应覆盖的标题"),
         ) as mock_gen:
             res2 = client.post(

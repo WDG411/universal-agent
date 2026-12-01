@@ -48,5 +48,6 @@ npm run dev
 ## 文档索引
 
 - 架构与工程规范：[docs/architecture.md](./docs/architecture.md)
+- 目标架构与迁移方案：[docs/redesign.md](./docs/redesign.md)
 - 前后端接口与 SSE / HITL 协议：[docs/protocol.md](./docs/protocol.md)
 - 编码与工程约束：[AGENTS.md](./AGENTS.md)

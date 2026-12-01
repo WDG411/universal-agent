@@ -1,0 +1,19 @@
+# 集中导出图节点和工作流提示词，调用方依据职责选用对应模板。
+
+from .reviewer import REVIEWER_SYSTEM_PROMPT
+from .router import ROUTER_SYSTEM_PROMPT
+from .system import (
+    CHITCHAT_WORKFLOW_PROMPT,
+    KNOWLEDGE_WORKFLOW_PROMPT,
+    TASK_WORKFLOW_PROMPT,
+)
+from .title import TITLE_SYSTEM_PROMPT
+
+__all__ = [
+    "CHITCHAT_WORKFLOW_PROMPT",
+    "KNOWLEDGE_WORKFLOW_PROMPT",
+    "REVIEWER_SYSTEM_PROMPT",
+    "ROUTER_SYSTEM_PROMPT",
+    "TASK_WORKFLOW_PROMPT",
+    "TITLE_SYSTEM_PROMPT",
+]

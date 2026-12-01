@@ -1,3 +1,5 @@
+# 各模块通过统一的异常基类声明错误。HTTP 适配器读取状态码、业务码和可展示信息。
+
 from typing import Any
 
 
@@ -8,6 +10,7 @@ class ApplicationError(Exception):
     code: str = "APPLICATION_ERROR"
     message: str = "服务器内部错误"
 
+    # 允许特定调用覆盖默认文案或错误码，通用状态分类继续由异常子类提供。
     def __init__(
         self,
         message: str | None = None,

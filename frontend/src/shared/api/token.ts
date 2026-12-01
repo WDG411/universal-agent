@@ -1,3 +1,5 @@
+// 封装浏览器令牌读写和全局 401 回调。兼容原有持久化键。
+
 const TOKEN_KEY = 'learn_agent_access_token';
 
 type UnauthorizedHandler = () => void;

@@ -1,3 +1,5 @@
+# 保存子块向量和 BM25 字段，父块正文仍由 PostgreSQL 提供。不同嵌入模型使用独立集合。
+
 from __future__ import annotations
 
 import asyncio
@@ -39,6 +41,7 @@ class MilvusChildStore:
         self._lock = Lock()
         self._vector_store = self._build_vector_store()
 
+    # 初始化稠密向量与内建 BM25 字段。元数据保存用户、库、文档和父块 ID，供查询过滤与回表。
     def _build_vector_store(self) -> Milvus:
         return Milvus(
             embedding_function=get_embedding_model(self._embedding_model),
@@ -55,6 +58,7 @@ class MilvusChildStore:
             auto_id=True,
         )
 
+    # 已有集合可能由其他进程建成。首次使用时重新绑定，之后复用客户端。
     def _ensure_collection_bound_sync(self) -> bool:
         """多进程部署时若其他进程新建了 Collection，自动重新绑定客户端以避免永久空召回"""
         if not self._has_collection_sync():
@@ -73,16 +77,19 @@ class MilvusChildStore:
     def _has_collection_sync(self) -> bool:
         return bool(self._vector_store.client.has_collection(self.collection_name))
 
+    # 在同步 SDK 边界写入子块，空批次直接返回。
     def _add_documents_sync(self, documents: list[Document]) -> list[str | int]:
         if not documents:
             return []
         return list(self._vector_store.add_documents(documents))
 
+    # 按既有索引上的文档或知识库范围清理向量。没有集合时无需创建。
     def _delete_by_expr_sync(self, expr: str) -> None:
         if not self._ensure_collection_bound_sync():
             return
         self._vector_store.delete(expr=expr)
 
+    # 按调用方选择使用混合或纯稠密排名，保留租户表达式过滤。
     def _search_sync(
         self,
         *,
@@ -137,6 +144,7 @@ _stores: dict[str, MilvusChildStore] = {}
 _stores_lock = Lock()
 
 
+# 用嵌入模型确定索引集合并缓存客户端，旧模型延用既有集合名以兼容原向量。
 def _get_model_store(model_name: str) -> MilvusChildStore:
     with _stores_lock:
         store = _stores.get(model_name)
@@ -154,6 +162,7 @@ def _get_model_store(model_name: str) -> MilvusChildStore:
         return store
 
 
+# 准备既有绑定，其他模型的集合可延迟到首次使用。
 def init_milvus_store() -> MilvusChildStore:
     """启动时连接旧集合，按需初始化其他模型的集合。"""
     store = _get_model_store(legacy_embedding_model())
@@ -166,10 +175,12 @@ def init_milvus_store() -> MilvusChildStore:
     return store
 
 
+# 将同步客户端获取操作移到线程，保持异步请求响应能力。
 async def get_embedding_store(model_name: str) -> MilvusChildStore:
     return await asyncio.to_thread(_get_model_store, model_name)
 
 
+# 释放各嵌入模型的 Milvus 连接并清理进程内缓存。
 def close_milvus_store() -> None:
     """应用关闭时释放 Milvus 客户端连接"""
     with _stores_lock:

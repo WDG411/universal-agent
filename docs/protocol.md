@@ -1,6 +1,6 @@
 # 前后端通信协议规范（API & SSE & HITL）
 
-> 本文档为 `learn-agent` 与 `learn-react` 之间通信契约的**单一事实来源**。
+> 本文档为 `agent-react` 前后端通信契约。
 > 任何接口或事件变更必须按 **本文档 → 后端 `schemas` → 前端 `src/protocol/` → 具体实现** 的顺序同步更新。
 
 ---
@@ -71,7 +71,9 @@
 | `POST /api/knowledge/create` | `{ name, description? }` | `KnowledgeBaseItem` | 创建新知识库 |
 | `POST /api/knowledge/update-config` | `{ kb_id, config }` | `KnowledgeBaseItem` | 更新分块、查询策略、混合检索和重排配置 |
 | `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与磁盘文件 |
-| `POST /api/knowledge/upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 保存原文件并提交后台队列（HTTP 202） |
+| `POST /api/knowledge/document-upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 保存原文件，状态为 `uploaded`（HTTP 201） |
+| `POST /api/knowledge/document-recommend-chunking` | `{ doc_id }` | `{ chunking: ChunkingConfig, reason: string }` | 基于待入库文件的元数据和结构统计生成建议 |
+| `POST /api/knowledge/document-ingest` | `{ doc_id, chunking?: ChunkingConfig }` | `KnowledgeDocumentItem` | 确认入库，提交后台队列（HTTP 202） |
 | `POST /api/knowledge/document-retry` | `{ doc_id }` | `KnowledgeDocumentItem` | 使用原文件重试失败任务（HTTP 202） |
 | `POST /api/knowledge/document-toggle` | `{ doc_id, enabled }` | `KnowledgeDocumentItem` | 启用或停用指定文档检索（即时生效） |
 | `POST /api/knowledge/document-delete` | `{ doc_id }` | `{ ok: true }` | 删除指定文档并清理 Milvus 子块与 PG 父块 |
@@ -79,9 +81,11 @@
 
 知识库配置的 `query_strategy` 可选 `single` 或 `multi_query`，旧配置默认 `single`。多查询策略保留原始查询，额外生成最多两条改写或子问题，按父块融合召回，使用原查询重排。召回测试和 Agent 共用该策略。指定多个库时以请求顺序中的第一个可访问库作为检索策略，召回范围仍覆盖所有指定库。未指定库的 Agent 检索沿用最近更新的自有库配置。显式传入的 `top_k` 优先于库配置。
 
-上传使用知识库当前的分块参数与索引向量模型。仅空知识库可以通过更新配置来切换向量模型。已有文档时返回 409。长 PDF 以同一个文档 ID 入库。后端默认每批最多 200 页，并优先按目录书签分批。解析服务拒绝当前批次页数时，后端缩小批次后重试。全部解析成功后合并正文，再执行语义分块。
+上传只保存原文件。旧路径 `POST /api/knowledge/upload` 同样保存为待入库文档。策略推荐由 `chunking_advisor` 角色模型根据文件格式、大小、可读取的 PDF 页数或文本结构计数给出。推荐请求只使用元数据与统计值。建议包含 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap` 和理由。推荐服务不可用时返回 503，文档仍可按默认配置入库。
 
-上传和重试返回 `status: "processing"`，表示任务已提交。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。阶段来自业务表，页数按本地已保存的 PDF 批次计算。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留原文档 ID、上传时的分块设置与已完成的解析批次。待入库或正在入库的文档及其所属知识库删除请求返回 409。
+确认时省略 `chunking` 即使用知识库当前的默认分块设置，传入的策略只应用于该文档。后端保存当次入库配置，向量模型沿用知识库索引。知识库内只有待确认的文档时仍可更改向量模型。富格式文件在确认和重试时校验 MinerU 配置。长 PDF 仍按页范围分批解析，合并后执行语义分块。
+
+确认和重试返回 `status: "processing"`，表示任务已提交。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留文档 ID、确认入库时的设置和已完成批次。状态为 `uploaded` 的文档可以删除，排队或执行中的文档及其知识库删除请求返回 409。
 
 知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`。收到任一事件后读取 `GET /api/knowledge/list` 获取最新快照。断线重连使用相同流程补齐离线期间的状态变化。通知可合并，知识库事件不携带对话 `run_id`。
 
@@ -128,6 +132,8 @@ data: <json_string>
 ```
 
 **对话事件约束**：每条事件的 JSON `data` 均包含 `run_id`（单次执行唯一 ID，前端用于关联流式块与防止会话切换串台）。
+
+当前每次发送或恢复各自分配 `run_id`。服务端在 `chat_run_attempts` 记录尝试、图版本和终态，会话历史继续从既有 Checkpoint 读取。
 
 | `event` | JSON `data` 结构 | 前端处理行为 |
 | :--- | :--- | :--- |

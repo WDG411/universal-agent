@@ -1,5 +1,8 @@
+// TypeScript 工作区聚合配置。应用和 Node 构建配置分别设置各自的环境类型。
+
 {
   "files": [],
+  // tsc -b 从这里按项目引用顺序检查，构建配置也能接受类型检查。
   "references": [
     { "path": "./tsconfig.app.json" },
     { "path": "./tsconfig.node.json" }

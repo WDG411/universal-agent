@@ -1,3 +1,5 @@
+# 覆盖分阶段上传、PDF 检查点、模型建议、Milvus 父子检索与来源传递。部分用例使用真实 PostgreSQL 和向量服务。
+
 import asyncio
 import json
 import sys
@@ -13,7 +15,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 import pytest
 
-from app.agents.schemas import ReviewDecision
+from app.modules.runs.engine.schemas import ReviewDecision
 from app.core.config import settings
 from app.infra.llm import (
     get_embedding_model,
@@ -25,11 +27,12 @@ from app.main import app
 from app.infra.database import close_database, open_session
 from app.modules.knowledge.notifications import KnowledgeNotifications, notify_ingestion_change
 from app.modules.knowledge.router import knowledge_events
-from app.rag import ParentChildSplitter
-from app.rag.exceptions import DocumentParseError
-from app.rag.parsers import parse_document_to_markdown
-from app.rag.query_expansion import QueryExpansion
-from app.rag.parse_checkpoint import ParseCheckpoint, ParsePaused
+from app.modules.knowledge.ingestion.splitter import ParentChildSplitter
+from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation
+from app.modules.knowledge.exceptions import DocumentParseError
+from app.modules.knowledge.ingestion.parsers import parse_document_to_markdown
+from app.modules.knowledge.retrieval.query_expansion import QueryExpansion
+from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint, ParsePaused
 
 
 if sys.platform == "win32":
@@ -41,6 +44,7 @@ class _ToolFakeLLM(FakeMessagesListChatModel):
         return self
 
 
+# 校验 PostgreSQL 通知提交后只唤醒归属用户的 SSE 订阅。
 @pytest.mark.asyncio
 async def test_knowledge_sse_updates_only_the_owner_after_commit():
     notifications = KnowledgeNotifications()
@@ -68,6 +72,7 @@ async def test_knowledge_sse_updates_only_the_owner_after_commit():
         await close_database()
 
 
+# 在测试客户端轮询持久快照以等候异步 Worker。生产页面由通知流触发更新。
 def _wait_for_document(client, headers, kb_id, doc_id):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -81,6 +86,7 @@ def _wait_for_document(client, headers, kb_id, doc_id):
     pytest.fail(f"等待文档 {doc_id} 入库超时")
 
 
+# 覆盖解析上限错误及长输出跳过额外标题整理的保护。
 @pytest.mark.asyncio
 async def test_mineru_page_limit_and_long_document(tmp_path):
     with PdfWriter() as writer:
@@ -88,8 +94,8 @@ async def test_mineru_page_limit_and_long_document(tmp_path):
         writer.write(tmp_path / "book.pdf")
     with (
         patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.rag.parsers.MinerU") as mineru,
-        patch("app.rag.parsers._optimize_markdown_headings") as optimize,
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings") as optimize,
     ):
         result = mineru.return_value.extract.return_value
         result.state = "failed"
@@ -102,6 +108,7 @@ async def test_mineru_page_limit_and_long_document(tmp_path):
         optimize.assert_not_called()
 
 
+# 使用包含目录书签的临时 PDF，检查解析批次和最终正文的原序。
 @pytest.mark.asyncio
 async def test_long_pdf_uses_bookmark_boundary_before_semantic_chunking(tmp_path):
     path = tmp_path / "book.pdf"
@@ -119,8 +126,8 @@ async def test_long_pdf_uses_bookmark_boundary_before_semantic_chunking(tmp_path
 
     with (
         patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.rag.parsers.MINERU_PAGE_LIMIT", 5),
-        patch("app.rag.parsers.MinerU") as mineru,
+        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 5),
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
     ):
         mineru.return_value.extract.side_effect = extract
         markdown = await parse_document_to_markdown(path)
@@ -129,6 +136,7 @@ async def test_long_pdf_uses_bookmark_boundary_before_semantic_chunking(tmp_path
     assert path.is_file()
 
 
+# 上游页数限制时细分对应区间，最终原页内容保持连续。
 @pytest.mark.asyncio
 async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):
     path = tmp_path / "book.pdf"
@@ -149,8 +157,8 @@ async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):
 
     with (
         patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.rag.parsers.MinerU") as mineru,
-        patch("app.rag.parsers._optimize_markdown_headings", side_effect=lambda text: text),
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),
     ):
         mineru.return_value.extract.side_effect = extract
         markdown = await parse_document_to_markdown(path)
@@ -159,6 +167,7 @@ async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):
     assert markdown == "101, 102, 103\n\n104, 105, 106\n\n107"
 
 
+# 验证父章节路径与子块元数据连接，召回可以定位原文。
 def test_parent_child_splitter_preserves_hierarchy_and_metadata():
     """验证父子切分器按 Markdown 标题生成父块，并把章节路径注入子块与标量元数据"""
     sample_md = (
@@ -194,6 +203,7 @@ def test_parent_child_splitter_preserves_hierarchy_and_metadata():
     assert children[0].page_content.startswith("第一章 平台架构 > 1.1 分层原则")
 
 
+# 停机和错误后保留已经确认的短批次，续跑时只重试未处理的原页。
 @pytest.mark.asyncio
 async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):
     source = tmp_path / "book.pdf"
@@ -218,9 +228,9 @@ async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):
 
     with (
         patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.rag.parsers.MINERU_PAGE_LIMIT", 2),
-        patch("app.rag.parsers.MinerU") as mineru,
-        patch("app.rag.parsers._optimize_markdown_headings", side_effect=lambda text: text),
+        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),
     ):
         mineru.return_value.extract.side_effect = extract
         with pytest.raises(ParsePaused):
@@ -235,6 +245,7 @@ async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):
     assert checkpoint.progress() == (5, 5)
 
 
+# 极长标题和无分隔符正文也必须遵守子块硬上限。
 def test_long_heading_and_unbroken_body_fit_chunk_limits():
     parents, children = ParentChildSplitter.split(
         "# " + "题" * 200 + "\n" + "文" * 4000,
@@ -247,6 +258,7 @@ def test_long_heading_and_unbroken_body_fit_chunk_limits():
     assert parents[0].section_path == ["题" * 200]
 
 
+# 获取索引相关模型时要求显式型号或职责。
 def test_embedding_and_reranker_forbid_implicit_default():
     """验证向量与重排模型获取函数强制显式传参，禁止空参回退"""
     with pytest.raises(TypeError):
@@ -259,6 +271,7 @@ def test_embedding_and_reranker_forbid_implicit_default():
         get_role_reranker("   ")
 
 
+# 跟踪上传、确认、部分成功、失败重试和完成，验证同一个文档 ID 与既有批次仍可用。
 def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
     source = tmp_path / "book.pdf"
     with PdfWriter() as writer:
@@ -267,6 +280,11 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
         writer.write(source)
 
     attempts = []
+    defaults = ChunkingConfig(chunk_strategy="parent_child_markdown", child_chunk_size=500, child_chunk_overlap=50)
+    advisor = MagicMock()
+    recommendation_call = advisor.with_structured_output.return_value.ainvoke = AsyncMock(
+        return_value=ChunkingRecommendation(chunking=defaults, reason="页数统计不足以判断章节结构，保留默认参数。"),
+    )
 
     def extract(part, **kwargs):
         with open(part, "rb") as stream:
@@ -277,10 +295,12 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
 
     with (
         patch.object(settings.rag, "mineru_token", "test"),
-        patch("app.rag.parsers.MINERU_PAGE_LIMIT", 2),
-        patch("app.rag.parsers.MinerU") as mineru,
-        patch("app.rag.parsers._optimize_markdown_headings", side_effect=lambda text: text),
-        patch("app.modules.knowledge.ingestion.get_embedding_store", new=AsyncMock(return_value=AsyncMock())),
+        patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),
+        patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,
+        patch("app.modules.knowledge.ingestion.parsers._optimize_markdown_headings", side_effect=lambda text: text),
+        patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor),
+        patch("app.modules.knowledge.ingestion.worker.get_embedding_store", new=AsyncMock(return_value=AsyncMock())),
+        patch("app.modules.knowledge.ingestion.worker.ParentChildSplitter.split", wraps=ParentChildSplitter.split) as split,
         TestClient(app) as client,
     ):
         mineru.return_value.extract.side_effect = extract
@@ -291,11 +311,21 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
         kb_id = client.post("/api/knowledge/create", json={"name": "重试测试"}, headers=headers).json()["kb_id"]
         try:
             response = client.post(
-                "/api/knowledge/upload", data={"kb_id": kb_id},
+                "/api/knowledge/document-upload", data={"kb_id": kb_id},
                 files={"file": ("book.pdf", source.read_bytes(), "application/pdf")}, headers=headers,
             )
-            assert response.status_code == 202
+            assert response.status_code == 201
+            assert response.json()["status"] == "uploaded"
             doc_id = response.json()["doc_id"]
+            recommended = client.post(
+                "/api/knowledge/document-recommend-chunking", json={"doc_id": doc_id}, headers=headers,
+            )
+            assert recommended.status_code == 200
+            profile = json.loads(recommendation_call.await_args.args[0][-1].content)["structure"]
+            assert profile == {"page_count": 3, "has_pdf_outline": False}
+            mineru.assert_not_called()
+            submitted = client.post("/api/knowledge/document-ingest", json={"doc_id": doc_id}, headers=headers)
+            assert submitted.status_code == 202
             failed = _wait_for_document(client, headers, kb_id, doc_id)
             assert (failed["status"], failed["pages_done"], failed["pages_total"]) == ("failed", 2, 3)
             assert "第 3–3 页" in failed["error_message"]
@@ -305,10 +335,13 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):
             ready = _wait_for_document(client, headers, kb_id, doc_id)
             assert ready["status"] == "ready", ready
             assert attempts == [2, 1, 1]
+            split.assert_called_once()
+            assert split.call_args.kwargs["child_chunk_size"] == defaults.child_chunk_size
         finally:
             client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers).raise_for_status()
 
 
+# 真实向量链路覆盖索引、召回、禁用、对话引用和删除。
 def test_live_rag_lifecycle_and_agent_retrieval():
     """端到端集成测试（真实 PostgreSQL + Milvus 3.0 + DashScope Embedding/Rerank）：
     建库 -> MinerU 无 Token 报错校验 -> 上传 MD -> 混合检索与重排 -> 停用/启用切换 -> 对话工具召回 -> 删除清理
@@ -344,16 +377,20 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         indexed_model = created.json()["config"]["embedding_model"]
         alternate = next(model for model in embeddings if model != indexed_model)
 
-        # 3. 验证禁止黑盒降级：当 MINERU_TOKEN 为空时上传 PDF 直接返回 400 MINERU_TOKEN_MISSING
+        # 3. PDF 可以提前上传，确认入库时校验 MinerU 配置。
         with patch.object(settings.rag, "mineru_token", ""):
             pdf_res = client.post(
-                "/api/knowledge/upload",
+                "/api/knowledge/document-upload",
                 data={"kb_id": kb_id},
                 files={"file": ("spec.pdf", b"%PDF-1.4 fake", "application/pdf")},
                 headers=headers,
             )
-            assert pdf_res.status_code == 400
-            assert pdf_res.json()["code"] == "MINERU_TOKEN_MISSING"
+            assert pdf_res.status_code == 201
+            pdf_id = pdf_res.json()["doc_id"]
+            rejected = client.post("/api/knowledge/document-ingest", json={"doc_id": pdf_id}, headers=headers)
+            assert rejected.status_code == 400
+            assert rejected.json()["code"] == "MINERU_TOKEN_MISSING"
+            client.post("/api/knowledge/document-delete", json={"doc_id": pdf_id}, headers=headers).raise_for_status()
 
         # 4. 上传 Markdown 文档 -> 真实切分、DashScope 向量化、写入 Milvus 3.0 与 PG 父块表
         up_res = client.post(
@@ -362,8 +399,13 @@ def test_live_rag_lifecycle_and_agent_retrieval():
             files={"file": ("security_spec.md", sample_markdown, "text/markdown")},
             headers=headers,
         )
-        assert up_res.status_code == 202
-        assert up_res.json()["ingest_stage"] == "queued"
+        assert up_res.status_code == 201
+        assert up_res.json()["status"] == "uploaded"
+        submitted = client.post(
+            "/api/knowledge/document-ingest", json={"doc_id": up_res.json()["doc_id"]}, headers=headers,
+        )
+        assert submitted.status_code == 202
+        assert submitted.json()["ingest_stage"] == "queued"
         doc = _wait_for_document(client, headers, kb_id, up_res.json()["doc_id"])
         assert doc["status"] == "ready", doc
         assert doc["parent_chunks"] == 2
@@ -423,7 +465,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         query_plan = AsyncMock(return_value=QueryExpansion(queries=["审计日志错误码", "AUTH_AUDIT_ALERT"]))
         expansion_model = MagicMock()
         expansion_model.with_structured_output.return_value.ainvoke = query_plan
-        with patch("app.rag.query_expansion.get_role_model", return_value=expansion_model):
+        with patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model):
             expanded = client.post(
                 "/api/knowledge/retrieve",
                 json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id]},
@@ -478,11 +520,11 @@ def test_live_rag_lifecycle_and_agent_retrieval():
 
         # 动态构建绑定了 mock 模型的新主图来跑 HTTP /api/chat/stream 端到端闭环（同时共用真实 Checkpointer + 真实 Milvus/PG 检索）
         with (
-            patch("app.agents.graphs.workflows.get_role_model", return_value=fake_kb_llm),
-            patch("app.agents.reviewer.get_role_model", return_value=router_mock),
-            patch("app.rag.query_expansion.get_role_model", return_value=expansion_model),
+            patch("app.modules.runs.engine.graphs.workflows.get_role_model", return_value=fake_kb_llm),
+            patch("app.modules.runs.engine.reviewer.get_role_model", return_value=router_mock),
+            patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model),
         ):
-            from app.agents.graphs.orchestrator import build_main_graph
+            from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 
             original_graph = spec.graph
             spec.graph = build_main_graph(client.app.state.checkpointer)
@@ -540,13 +582,26 @@ def test_live_rag_lifecycle_and_agent_retrieval():
         assert del_kb.status_code == 200
 
 
-def test_empty_knowledge_base_can_select_embedding_before_upload():
+# 建议只传结构统计，采纳只影响当前文档，向量模型按确认时的库设置。
+def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():
     store = AsyncMock()
     store.search.return_value = []
+    suggestion = ChunkingRecommendation(
+        chunking=ChunkingConfig(
+            chunk_strategy="recursive_character", child_chunk_size=256, child_chunk_overlap=32,
+        ),
+        reason="结构统计可用于选择较短的递归切片。",
+    )
+    advisor = MagicMock()
+    invocation = advisor.with_structured_output.return_value.ainvoke = AsyncMock(
+        side_effect=[TimeoutError(), suggestion],
+    )
     with (
-        patch("app.modules.knowledge.ingestion.get_embedding_store", new=AsyncMock(return_value=store)) as ingest_store,
+        patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor) as get_advisor,
+        patch("app.modules.knowledge.ingestion.worker.get_embedding_store", new=AsyncMock(return_value=store)) as ingest_store,
+        patch("app.modules.knowledge.ingestion.worker.ParentChildSplitter.split", wraps=ParentChildSplitter.split) as split,
         patch("app.modules.knowledge.service.get_embedding_store", new=AsyncMock(return_value=store)) as delete_store,
-        patch("app.rag.retriever.get_embedding_store", new=AsyncMock(return_value=store)) as search_store,
+        patch("app.modules.knowledge.retrieval.retriever.get_embedding_store", new=AsyncMock(return_value=store)) as search_store,
         TestClient(app) as client,
     ):
         creds = {"username": f"rag_models_{uuid.uuid4().hex}", "password": "password123"}
@@ -554,6 +609,16 @@ def test_empty_knowledge_base_can_select_embedding_before_upload():
         token = client.post("/api/auth/login", json=creds).json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
         kb = client.post("/api/knowledge/create", json={"name": "向量模型测试"}, headers=headers).json()
+        upload = client.post(
+            "/api/knowledge/document-upload", data={"kb_id": kb["kb_id"]},
+            files={"file": ("private-name.md", "# 说明\n不传给建议模型的原文。".encode(), "text/markdown")},
+            headers=headers,
+        )
+        assert upload.status_code == 201
+        assert upload.json()["status"] == "uploaded"
+        doc_id = upload.json()["doc_id"]
+        get_advisor.assert_not_called()
+
         catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]
         embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")
         alternate = next(model for model in embeddings if model != kb["config"]["embedding_model"])
@@ -562,16 +627,35 @@ def test_empty_knowledge_base_can_select_embedding_before_upload():
         assert changed.status_code == 200
         assert changed.json()["config"]["embedding_model"] == alternate
 
-        upload = client.post(
-            "/api/knowledge/upload", data={"kb_id": kb["kb_id"]},
-            files={"file": ("manual.md", "# 说明\n自定义向量模型测试。".encode(), "text/markdown")},
-            headers=headers,
-        )
-        assert upload.status_code == 202
-        doc = _wait_for_document(client, headers, kb["kb_id"], upload.json()["doc_id"])
+        advisor_path = "/api/knowledge/document-recommend-chunking"
+        unavailable = client.post(advisor_path, json={"doc_id": doc_id}, headers=headers)
+        assert unavailable.status_code == 503
+        recommendation = client.post(advisor_path, json={"doc_id": doc_id}, headers=headers)
+        assert recommendation.status_code == 200
+        assert recommendation.json() == suggestion.model_dump()
+        payload = invocation.await_args.args[0][-1].content
+        assert json.loads(payload)["structure"]["sample_markdown_headings"] == 1
+        assert "private-name" not in payload and "不传给建议模型的原文" not in payload
+        status = client.get("/api/knowledge/list", headers=headers).json()[0]["documents"][0]
+        assert status["status"] == "uploaded" and status["ingest_stage"] is None
+        ingest_store.assert_not_awaited()
+
+        ingest_path = "/api/knowledge/document-ingest"
+        unsafe = {**suggestion.chunking.model_dump(), "embedding_model": alternate}
+        assert client.post(ingest_path, json={"doc_id": doc_id, "chunking": unsafe}, headers=headers).status_code == 422
+        request = {"doc_id": doc_id, "chunking": suggestion.chunking.model_dump()}
+        submitted = client.post(ingest_path, json=request, headers=headers)
+        assert submitted.status_code == 202
+        doc = _wait_for_document(client, headers, kb["kb_id"], doc_id)
         assert doc["status"] == "ready"
+        assert client.post(ingest_path, json=request, headers=headers).status_code == 202
         ingest_store.assert_awaited_once_with(alternate)
         store.add_documents.assert_awaited_once()
+        split.assert_called_once()
+        assert split.call_args.kwargs["chunk_strategy"] == "recursive_character"
+        assert split.call_args.kwargs["child_chunk_size"] == 256
+        kb_after = client.get("/api/knowledge/list", headers=headers).json()[0]
+        assert kb_after["config"]["child_chunk_size"] == kb["config"]["child_chunk_size"]
 
         result = client.post(
             "/api/knowledge/retrieve", json={"kb_ids": [kb["kb_id"]], "query": "说明"}, headers=headers,

@@ -1,4 +1,7 @@
+# 后端 Web、图编排、检索和测试依赖。由 Conda 环境内的 pip 读取。
+
 # Web & SSE
+# 提供 JSON/RPC 与原生 SSE 响应，Uvicorn 管理 ASGI 服务生命周期。
 fastapi>=0.135.0
 uvicorn>=0.34.0
 pydantic>=2.10.0
@@ -12,12 +15,14 @@ pyjwt>=2.10.0
 pwdlib[argon2]>=0.2.1
 
 # Database & Checkpointer (PostgreSQL)
+# 业务表使用 SQLAlchemy 和 asyncpg，与 LangGraph 的 psycopg 检查点连接分开。
 sqlalchemy[asyncio]>=2.0.38
 asyncpg>=0.30.0
 psycopg[binary,pool]>=3.2.6
 langgraph-checkpoint-postgres>=2.0.19
 
 # Agent & LLM
+# 模型调用、工具绑定和内容适配使用 LangChain，执行与恢复由 LangGraph 管理。
 langchain>=1.0.0
 langchain-core>=1.0.0
 langchain-openai>=1.0.0
@@ -25,6 +30,7 @@ langchain-ollama>=1.0.0
 langchain-text-splitters>=1.0.0
 langchain-milvus>=0.3.0
 pymilvus>=2.5.0
+# 富格式文档交给 MinerU，PDF 批次由 pypdf 在本地规划和生成。
 mineru-open-sdk>=0.2.5
 pypdf>=6,<7
 langgraph>=1.0.0
@@ -32,6 +38,7 @@ langgraph-checkpoint>=2.0.0
 
 # Notebook & Test
 ipykernel>=6.29.0
+# 测试包含纯函数校验、模拟模型工作流与真实存储集成。
 pytest>=8.3.0
 pytest-asyncio>=0.25.0
 httpx>=0.28.0

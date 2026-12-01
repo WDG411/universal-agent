@@ -1,3 +1,5 @@
+// 管理 JSON 与表单请求的认证头、状态和统一错误处理。
+
 import type { ApiErrorBody } from '@/protocol/api';
 import { APP_CONFIG } from '@/shared/config/env';
 import { getAccessToken, notifyUnauthorized } from './token';
@@ -14,6 +16,7 @@ export class ApiError extends Error {
   }
 }
 
+// 仅浏览器存有访问令牌时加入 Authorization。
 function buildHeaders(extra?: HeadersInit): HeadersInit {
   const token = getAccessToken();
   return {
@@ -23,6 +26,7 @@ function buildHeaders(extra?: HeadersInit): HeadersInit {
   };
 }
 
+// 将错误标准化。401 通知全局会话模块清除账号状态。
 async function parseError(response: Response): Promise<ApiError> {
   const body = (await response.json().catch(() => null)) as Partial<ApiErrorBody> | null;
   const message = body?.message ?? `请求失败 (${response.status})`;
@@ -33,6 +37,7 @@ async function parseError(response: Response): Promise<ApiError> {
   return new ApiError(message, response.status, code);
 }
 
+// 查询参数按 URL 编码，AbortSignal 将缓存取消传播到请求。
 export async function httpGet<T>(
   path: string,
   params?: Record<string, string | number | undefined>,
@@ -79,6 +84,7 @@ export async function httpPost<TReq, TRes>(
   return (await response.json()) as TRes;
 }
 
+// 浏览器负责生成 multipart boundary，避免手工 Content-Type 与请求体不一致。
 export async function httpPostForm<TRes>(
   path: string,
   formData: FormData,

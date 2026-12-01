@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "highlight.js/styles/github-dark.css";
 
+/* 提供页面画布、字体、动效与 Markdown 公共排版，正文和来源面板使用各自的排版尺度。 */
+
+/* 定义页面填满视口所需的基础布局、字体和颜色。 */
 @layer base {
   :root {
     --canvas: #fbfbfb;
@@ -51,6 +54,7 @@
   }
 }
 
+/* 为新消息和空状态提供轻微的出现动画。 */
 @keyframes fadeSlideUp {
   from {
     opacity: 0;
@@ -121,6 +125,7 @@
   color: #52525b;
 }
 
+/* 代码长行在块内滚动，保持对话列宽。 */
 .markdown-body pre {
   margin: 0.85rem 0;
   padding: 0.9rem 1rem;
@@ -292,6 +297,7 @@
   line-height: 1.55;
 }
 
+/* 引用面板空间较窄，表格使用紧凑的排版与间距。 */
 .markdown-citation table {
   width: 100%;
   border-collapse: collapse;
