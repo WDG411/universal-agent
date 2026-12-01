@@ -7,8 +7,6 @@ import type { KnowledgeSource } from '@/protocol/events';  // 复用前后端互
 const TOOL_LABELS: Record<string, string> = {  // 计算或保存 TOOL_LABELS。
   ask_human: '向你确认',  // 提供 ask_human 的值或类型约束。
   search_knowledge_base: '查阅知识库',  // 提供 search_knowledge_base 的值或类型约束。
-  get_current_time: '查询当前时间',  // 提供 get_current_time 的值或类型约束。
-  add_numbers: '计算数值',  // 提供 add_numbers 的值或类型约束。
 };  // 结束或衔接当前声明、表达式或组件参数。
 
 interface ToolCallCardProps {  // 定义 ToolCallCardProps 所使用的字段或可选类型。
@@ -29,7 +27,7 @@ export function ToolCallCard({ call, running, waiting, onInspectSource }: ToolCa
         : '已完成'  // 补全当前数据结构或表达式的这一项。
       : waiting ? '等待回复' : running ? '执行中' : '未完成';  // 补全当前数据结构或表达式的这一项。
   const question = isHumanInput && typeof call.args.question === 'string' ? call.args.question : null;  // 计算或保存 question。
-  const detail = !call.is_error && (isHumanInput || call.name === 'add_numbers') ? call.output : null;  // 计算或保存 detail。
+  const detail = !call.is_error && isHumanInput ? call.output : null;  // 计算或保存 detail。
   const Icon = call.is_error ? CircleAlert : finished ? Check : Wrench;  // 计算或保存 Icon。
 
   const summary = (  // 计算或保存 summary。

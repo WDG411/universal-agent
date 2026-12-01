@@ -82,7 +82,7 @@ def build_chitchat_workflow() -> CompiledStateGraph:  # 构建无工具的闲聊
 
 
 def build_normal_workflow() -> CompiledStateGraph:  # 构建完整工具分支。
-    # 完整工具集包括知识检索、人工确认、进度上报以及时间和计算。
+    # 完整工具集包括知识检索、人工确认与进度上报。
     return create_agent(  # 返回组装 agent。
         model=DeferredChatModel(),  # 提供模型客户端。
         tools=get_default_tools(),  # 提供可绑定的工具集合。

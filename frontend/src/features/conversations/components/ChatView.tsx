@@ -28,7 +28,7 @@ interface ChatViewProps extends ComposerOptions {  // 定义 ChatViewProps 所�
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 const ORCHESTRATOR_PROMPTS = [  // 计算或保存 ORCHESTRATOR_PROMPTS。
-  '帮我算一下 128 + 256，并告诉我现在几点',  // 使用这段固定文本、标签或类名。
+  '对比同步阻塞与异步事件循环的适用场景，给出选型建议',  // 使用这段固定文本、标签或类名。
   '帮我规划一个周末两日游方案，先问问我的偏好',  // 使用这段固定文本、标签或类名。
   '检索架构规范库中关于 SSE 事件与 HITL 恢复的约定',  // 使用这段固定文本、标签或类名。
 ];  // 结束或衔接当前声明、表达式或组件参数。

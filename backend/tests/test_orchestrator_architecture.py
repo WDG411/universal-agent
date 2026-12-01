@@ -52,6 +52,14 @@ async def test_compiled_workflow_resolves_default_model_on_every_call():  # 验�
 
 
 # 区分用户不挂载特定库与明确禁止检索的表达。
+def test_default_tools_exclude_legacy_demo_tools():  # 验证默认工具集仅保留核心生产工具。
+    assert {tool.name for tool in get_default_tools()} == {
+        "ask_human",
+        "search_knowledge_base",
+        "report_progress",
+    }
+
+
 def test_rag_intent_distinguishes_attachment_scope_from_opt_out():  # 区分用户不挂载特定库与明确禁止检索的表达。
     assert explicitly_requests_retrieval("测试不挂载具体知识库时，是否会使用RAG，并提供引用")  # 验证判断用户是否明确要求检索满足本用例的预期。
     assert not explicitly_requests_retrieval("不使用 RAG，直接解释连接池")  # 验证反向条件，防止不应发生的行为。

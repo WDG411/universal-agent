@@ -80,11 +80,11 @@ def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子
 
     # 子图内部发出工具调用与结果
     ai_tc = AIMessage(  # 创建 AIMessage 实例，结果存入ai_tc。
-        content="我会先计算。",  # 提供正文内容。
+        content="我会先检索资料。",  # 提供正文内容。
         id="m_tc",  # 为调用传入 id。
-        tool_calls=[{"id": "tc_1", "name": "add_numbers", "args": {"a": 1, "b": 2}}],  # 为调用传入 tool_calls。
+        tool_calls=[{"id": "tc_1", "name": "search_knowledge_base", "args": {"query": "连接池"}}],  # 为调用传入 tool_calls。
     )  # 结束 AIMessage 的参数列表。
-    tool_msg = ToolMessage(content="3", id="tm_1", tool_call_id="tc_1", name="add_numbers")  # 创建 ToolMessage 实例，结果存入tool_msg。
+    tool_msg = ToolMessage(content="未找到匹配资料", id="tm_1", tool_call_id="tc_1", name="search_knowledge_base")  # 创建 ToolMessage 实例，结果存入tool_msg。
 
     sub_events = _decode_events([  # _decode_events 的结果，结果存入sub_events。
         *translator.handle_chunk(("normal:1",), "updates", {"model": {"messages": [ai_tc]}}),  # 展开待处理元素。
