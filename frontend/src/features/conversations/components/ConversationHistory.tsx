@@ -2,16 +2,15 @@
 
 import { useState } from 'react';  // 使用 React 的状态和生命周期能力。
 import { ChevronDown } from 'lucide-react';  // 使用轻量图标表达操作。
-import type { MessageItem } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import type { KnowledgeSource } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';  // 复用统一品牌标识。
 import { ToolCallCard } from '../execution/components/ToolCallCard';  // 引入 ../execution/components/ToolCallCard 提供的能力。
 import { buildTurnCitations, type OrderedCitation } from '../citations';  // 引入 ../citations 提供的能力。
 import type { ThreadChatRuntime } from '../runtime/reducer';  // 引入 ../runtime/reducer 提供的能力。
+import { isAnswer, type ChatTurn } from '../turns';
 import { MarkdownBlock } from './MarkdownBlock';  // 引入 ./MarkdownBlock 提供的能力。
 import { SourceDetailDialog } from './SourceCitations';  // 引入 ./SourceCitations 提供的能力。
 
-type ChatTurn = { id: string; user?: MessageItem; replies: MessageItem[] };  // 声明 ChatTurn 的调用入口及其输入约定。
 function formatElapsed(milliseconds: number) {  // 声明 formatElapsed 的调用入口及其输入约定。
   if (milliseconds < 1000) return '不到 1 秒';  // 仅在当前条件满足时执行后续逻辑。
   const total = Math.floor(milliseconds / 1000);  // 计算或保存 total。
@@ -20,31 +19,17 @@ function formatElapsed(milliseconds: number) {  // 声明 formatElapsed 的调�
   return minutes ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`;  // 以当前分支的结果结束本步骤。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-// 每条用户消息开启一轮，后续助手、进度和工具记录都归属同一轮。
-function groupTurns(messages: MessageItem[]): ChatTurn[] {  // 声明 groupTurns 的调用入口及其输入约定。
-  const turns: ChatTurn[] = [];  // 计算或保存 turns。
-  for (const msg of messages) {  // 补全当前数据结构或表达式的这一项。
-    if (msg.role === 'user') {  // 仅在当前条件满足时执行后续逻辑。
-      turns.push({ id: msg.id, user: msg, replies: [] });  // 执行 turns.push，更新或消费当前数据。
-    } else {  // 前面的条件未满足时处理替代路径。
-      if (turns.length === 0) turns.push({ id: msg.id, replies: [] });  // 仅在当前条件满足时执行后续逻辑。
-      turns.at(-1)?.replies.push(msg);  // 执行 turns.at，更新或消费当前数据。
-    }  // 结束或衔接当前声明、表达式或组件参数。
-  }  // 结束或衔接当前声明、表达式或组件参数。
-  return turns;  // 以当前分支的结果结束本步骤。
-}  // 结束或衔接当前声明、表达式或组件参数。
-
 interface ConversationHistoryProps {  // 定义 ConversationHistoryProps 所使用的字段或可选类型。
   runtime: ThreadChatRuntime;  // 提供 runtime 的值或类型约束。
+  turns: ChatTurn[];
   kbNameMap: Map<string, string>;  // 提供 kbNameMap 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-export function ConversationHistory({ runtime, kbNameMap }: ConversationHistoryProps) {  // 声明 ConversationHistory 的调用入口及其输入约定。
+export function ConversationHistory({ runtime, turns, kbNameMap }: ConversationHistoryProps) {
   const [inspectedSources, setInspectedSources] = useState<{  // 从 Hook 取得并跟踪 inspectedSources。
     items: OrderedCitation[];  // 提供 items 的值或类型约束。
     activeId: string;  // 提供 activeId 的值或类型约束。
   } | null>(null);  // 补全当前数据结构或表达式的这一项。
-  const turns = groupTurns(runtime.messages);  // 计算或保存 turns。
   const isStreaming = runtime.status === 'streaming';  // 计算或保存 isStreaming。
   const isInterrupted = runtime.pendingInterrupt !== null;  // 计算或保存 isInterrupted。
 
@@ -53,7 +38,7 @@ export function ConversationHistory({ runtime, kbNameMap }: ConversationHistoryP
       <div className="space-y-7">{/* 用容器组织本组内容和布局。 */}
         {turns.map((turn, index) => {  // 补全当前数据结构或表达式的这一项。
           const live = index === turns.length - 1 && (isStreaming || isInterrupted);  // 计算或保存 live。
-          const answers = turn.replies.filter((reply) => reply.content.trim() && !reply.tool_calls.length && !reply.progress?.length);  // 计算或保存 answers。
+          const answers = turn.replies.filter(isAnswer);
           // 正文到达前展示实时步骤，一旦正文开始显示便折叠过程。
           const showLiveSteps = live && answers.length === 0;  // 计算或保存 showLiveSteps。
           const elapsed = turn.user?.duration_ms;  // 计算或保存 elapsed。
@@ -76,7 +61,7 @@ export function ConversationHistory({ runtime, kbNameMap }: ConversationHistoryP
           };  // 结束或衔接当前声明、表达式或组件参数。
 
           return (  // 返回当前状态下的组件内容。
-            <div key={turn.id} className="space-y-4">{/* 用容器组织本组内容和布局。 */}
+            <div key={turn.id} data-conversation-turn={turn.user?.id} className="space-y-4">
               {turn.user && (  // 补全当前数据结构或表达式的这一项。
                 <div className="animate-fade-up flex justify-end">{/* 用容器组织本组内容和布局。 */}
                   <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl rounded-br-md border border-blue-200/70 bg-blue-50/85 px-4 py-2.5 text-[14.5px] leading-relaxed text-slate-900 shadow-[0_1px_2px_rgba(37,99,235,0.05)]">{/* 用容器组织本组内容和布局。 */}

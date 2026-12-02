@@ -1,6 +1,6 @@
 // 组合会话标题、历史、人工输入卡片和输入框。运行数据由会话状态仓库提供。
 
-import { useEffect, useRef } from 'react';  // 使用 React 的状态和生命周期能力。
+import { useMemo } from 'react';
 import {  // 导入下方列出的共享依赖。
   ArrowUpRight,  // 补全当前数据结构或表达式的这一项。
   BookOpen,  // 补全当前数据结构或表达式的这一项。
@@ -18,9 +18,12 @@ import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/comp
 import { cn } from '@/shared/lib/cn';  // 引入 @/shared/lib/cn 提供的能力。
 import { EMPTY_THREAD_RUNTIME } from '../runtime/reducer';  // 引入 ../runtime/reducer 提供的能力。
 import { useChatStore } from '../runtime/store';  // 引入 ../runtime/store 提供的能力。
+import { groupTurns, isAnswer } from '../turns';
 import { VoiceControls } from '../voice/VoiceControls';
 import { ChatComposer, type ComposerOptions } from './ChatComposer';  // 引入 ./ChatComposer 提供的能力。
 import { ConversationHistory } from './ConversationHistory';  // 引入 ./ConversationHistory 提供的能力。
+import { ConversationNavigator, type ConversationNavigatorItem } from './ConversationNavigator';
+import { useConversationScroll } from './useConversationScroll';
 
 interface ChatViewProps extends ComposerOptions {  // 定义 ChatViewProps 所使用的字段或可选类型。
   accountId?: number;
@@ -69,8 +72,6 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
   onResumeInterrupt,  // 补全当前数据结构或表达式的这一项。
   onStopStreaming,  // 补全当前数据结构或表达式的这一项。
 }: ChatViewProps) {  // 补全当前数据结构或表达式的这一项。
-  const bottomRef = useRef<HTMLDivElement | null>(null);  // 从 Hook 取得并跟踪 bottomRef。
-
   // 按会话读取运行记录。没有会话时复用稳定的空状态。
   const runtime = useChatStore((state) =>  // 从 Hook 取得并跟踪 runtime。
     threadId ? (state.byThread[threadId] ?? EMPTY_THREAD_RUNTIME) : EMPTY_THREAD_RUNTIME,  // 补全当前数据结构或表达式的这一项。
@@ -79,9 +80,23 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
   // 人工输入卡片在请求处理中禁用，防止重复提交同一个中断。
   const requestActive = useChatStore((state) => Boolean(threadId && state.controllers[threadId]));  // 从 Hook 取得并跟踪 requestActive。
 
-  useEffect(() => {  // 执行 useEffect，更新或消费当前数据。
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });  // 补全当前数据结构或表达式的这一项。
-  }, [runtime.messages, runtime.pendingInterrupt]);  // 补全当前数据结构或表达式的这一项。
+  const turns = useMemo(() => groupTurns(runtime.messages), [runtime.messages]);
+  const navigatorItems = useMemo(() => turns.flatMap<ConversationNavigatorItem>(({ user, replies }) =>
+    user ? [{
+      id: user.id,
+      question: user.content.slice(0, 240),
+      answer: replies.find(isAnswer)?.content.slice(0, 480),
+      bookmarkable: !user.id.startsWith('local-user-'),
+    }] : [],
+  ), [turns]);
+  const showNavigator = navigatorItems.length > 1;
+  const { viewportRef, activeTurnId, onHistoryScroll, navigateToTurn, followLatestReply } =
+    useConversationScroll(threadId, runtime);
+
+  function sendMessage(content: string) {
+    followLatestReply();
+    onSendMessage(content);
+  }
 
   const isStreaming = runtime.status === 'streaming';  // 计算或保存 isStreaming。
   const isInterrupted = runtime.pendingInterrupt !== null;  // 计算或保存 isInterrupted。
@@ -133,53 +148,68 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
         </div>  // 结束 div 对应的界面区域。
       ) : (  // 补全当前数据结构或表达式的这一项。
         <>{/* 将一组 JSX 子项合并，避免额外的 DOM 容器。 */}
-          <div className="flex-1 overflow-y-auto px-5 pt-6 pb-8">{/* 用容器组织本组内容和布局。 */}
-            <div className="mx-auto max-w-3xl">{/* 用容器组织本组内容和布局。 */}
-              {runtime.messages.length === 0 && !isStreaming && (  // 补全当前数据结构或表达式的这一项。
-                <div className="animate-fade-up pt-10 pb-6">{/* 用容器组织本组内容和布局。 */}
-                  <div className="mb-7 flex flex-col items-center text-center">{/* 用容器组织本组内容和布局。 */}
-                    <div className="mb-4 rounded-2xl bg-blue-50/75 p-1.5 ring-1 ring-blue-100">
-                      <BrandLogo size="md" />
-                    </div>
-                    <h3 className="text-xl font-semibold tracking-tight text-slate-950">{/* 渲染 h3 组件或元素。 */}
-                      通用智能体助手{/* 呈现当前控件的可见文本或子项。 */}
-                    </h3>{/* 结束 h3 对应的界面区域。 */}
-                    <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">{/* 呈现说明或提示文本。 */}
-                      支持自动路由编排、按需工具调用、混合知识检索与人工确认介入。{/* 呈现当前控件的可见文本或子项。 */}
-                    </p>{/* 结束 p 对应的界面区域。 */}
-                  </div>{/* 结束 div 对应的界面区域。 */}
+          <div className="relative flex min-h-0 flex-1">
+            <div
+              ref={viewportRef}
+              onScroll={onHistoryScroll}
+              className={cn('min-w-0 flex-1 overflow-y-auto px-5 pt-6 pb-8', showNavigator && 'pl-11')}
+            >
+              <div className="mx-auto max-w-3xl">{/* 用容器组织本组内容和布局。 */}
+                {runtime.messages.length === 0 && !isStreaming && (  // 补全当前数据结构或表达式的这一项。
+                  <div className="animate-fade-up pt-10 pb-6">{/* 用容器组织本组内容和布局。 */}
+                    <div className="mb-7 flex flex-col items-center text-center">{/* 用容器组织本组内容和布局。 */}
+                      <div className="mb-4 rounded-2xl bg-blue-50/75 p-1.5 ring-1 ring-blue-100">
+                        <BrandLogo size="md" />
+                      </div>
+                      <h3 className="text-xl font-semibold tracking-tight text-slate-950">{/* 渲染 h3 组件或元素。 */}
+                        通用智能体助手{/* 呈现当前控件的可见文本或子项。 */}
+                      </h3>{/* 结束 h3 对应的界面区域。 */}
+                      <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">{/* 呈现说明或提示文本。 */}
+                        支持自动路由编排、按需工具调用、混合知识检索与人工确认介入。{/* 呈现当前控件的可见文本或子项。 */}
+                      </p>{/* 结束 p 对应的界面区域。 */}
+                    </div>{/* 结束 div 对应的界面区域。 */}
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">{/* 用容器组织本组内容和布局。 */}
-                    {ORCHESTRATOR_PROMPTS.map(({ icon: Icon, label, text }) => (  // 补全当前数据结构或表达式的这一项。
-                      <button /* 显示可操作按钮。 */
-                        key={text} /* 设置保持列表项在刷新和排序后的身份。 */
-                        type="button" /* 设置声明控件语义或载荷类型。 */
-                        onClick={() => { if (!isInterrupted) onSendMessage(text); }} /* 设置在用户点击时触发动作。 */
-                        className="group flex flex-col justify-between rounded-2xl border border-slate-200/85 bg-white p-4 text-left shadow-[0_2px_8px_rgba(15,23,42,0.03)] transition-all duration-150 hover:-translate-y-0.5 hover:border-blue-300/80 hover:shadow-[0_10px_24px_rgba(37,99,235,0.08)] cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
-                      >{/* 结束或衔接当前声明、表达式或组件参数。 */}
-                        <div>
-                          <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-blue-50 group-hover:text-blue-700">
-                            <Icon className="h-3 w-3" />
-                            {label}
-                          </span>
-                          <span className="block text-xs leading-relaxed text-slate-700 group-hover:text-slate-950">{/* 渲染行内文字或图标。 */}
-                            {text}{/* 将表达式计算的值放入当前界面区域。 */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">{/* 用容器组织本组内容和布局。 */}
+                      {ORCHESTRATOR_PROMPTS.map(({ icon: Icon, label, text }) => (  // 补全当前数据结构或表达式的这一项。
+                        <button /* 显示可操作按钮。 */
+                          key={text} /* 设置保持列表项在刷新和排序后的身份。 */
+                          type="button" /* 设置声明控件语义或载荷类型。 */
+                          onClick={() => { if (!isInterrupted) sendMessage(text); }} /* 设置在用户点击时触发动作。 */
+                          className="group flex flex-col justify-between rounded-2xl border border-slate-200/85 bg-white p-4 text-left shadow-[0_2px_8px_rgba(15,23,42,0.03)] transition-all duration-150 hover:-translate-y-0.5 hover:border-blue-300/80 hover:shadow-[0_10px_24px_rgba(37,99,235,0.08)] cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+                        >{/* 结束或衔接当前声明、表达式或组件参数。 */}
+                          <div>
+                            <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-blue-50 group-hover:text-blue-700">
+                              <Icon className="h-3 w-3" />
+                              {label}
+                            </span>
+                            <span className="block text-xs leading-relaxed text-slate-700 group-hover:text-slate-950">{/* 渲染行内文字或图标。 */}
+                              {text}{/* 将表达式计算的值放入当前界面区域。 */}
+                            </span>{/* 结束 span 对应的界面区域。 */}
+                          </div>
+                          <span className="mt-3.5 flex items-center justify-end text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-blue-600">{/* 渲染行内文字或图标。 */}
+                            <ArrowUpRight className="h-3.5 w-3.5" />{/* 渲染 ArrowUpRight 组件或元素。 */}
                           </span>{/* 结束 span 对应的界面区域。 */}
-                        </div>
-                        <span className="mt-3.5 flex items-center justify-end text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-blue-600">{/* 渲染行内文字或图标。 */}
-                          <ArrowUpRight className="h-3.5 w-3.5" />{/* 渲染 ArrowUpRight 组件或元素。 */}
-                        </span>{/* 结束 span 对应的界面区域。 */}
-                      </button>  // 结束 button 对应的界面区域。
-                    ))}{/* 结束或衔接当前声明、表达式或组件参数。 */}
-                  </div>{/* 结束 div 对应的界面区域。 */}
-                </div>  // 结束 div 对应的界面区域。
-              )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
+                        </button>  // 结束 button 对应的界面区域。
+                      ))}{/* 结束或衔接当前声明、表达式或组件参数。 */}
+                    </div>{/* 结束 div 对应的界面区域。 */}
+                  </div>  // 结束 div 对应的界面区域。
+                )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
 
-              <ConversationHistory key={threadId} runtime={runtime} kbNameMap={kbNameMap} />{/* 渲染 ConversationHistory 组件或元素。 */}
-
-              <div ref={bottomRef} />{/* 用容器组织本组内容和布局。 */}
+                <ConversationHistory key={threadId} runtime={runtime} turns={turns} kbNameMap={kbNameMap} />
+              </div>{/* 结束 div 对应的界面区域。 */}
             </div>{/* 结束 div 对应的界面区域。 */}
-          </div>{/* 结束 div 对应的界面区域。 */}
+            {showNavigator && (
+              <div className="pointer-events-none absolute inset-y-2 left-1 z-10 flex items-center">
+                <ConversationNavigator
+                  items={navigatorItems}
+                  activeId={navigatorItems.some((item) => item.id === activeTurnId) ? activeTurnId : navigatorItems.at(-1)?.id}
+                  onNavigate={navigateToTurn}
+                  threadId={threadId}
+                  accountId={accountId}
+                />
+              </div>
+            )}
+          </div>
 
           <div className="shrink-0 bg-gradient-to-t from-[#f8fafc] via-[#f8fafc] to-transparent px-5 pt-1 pb-5">{/* 用容器组织本组内容和布局。 */}
             <NodeStatusBar activeNode={runtime.activeTasks.at(-1)?.node ?? null} status={runtime.status} />{/* 渲染 NodeStatusBar 组件或元素。 */}
@@ -191,9 +221,10 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
                     key={runtime.pendingInterrupt.interrupt_id} /* 设置保持列表项在刷新和排序后的身份。 */
                     interrupt={runtime.pendingInterrupt} /* 提供 interrupt 的值或类型约束。 */
                     disabled={requestActive} /* 设置当前是否禁止交互。 */
-                    onSubmit={(decision) =>  // 设置用户提交表单时执行保存或发送。
-                      onResumeInterrupt(runtime.pendingInterrupt!.interrupt_id, decision)  // 执行 onResumeInterrupt，更新或消费当前数据。
-                    } /* 结束或衔接当前声明、表达式或组件参数。 */
+                    onSubmit={(decision) => {
+                      followLatestReply();
+                      onResumeInterrupt(runtime.pendingInterrupt!.interrupt_id, decision);
+                    }}
                   />  // 结束或衔接当前声明、表达式或组件参数。
                 )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
               </AnimatePresence>{/* 结束 AnimatePresence 对应的界面区域。 */}
@@ -206,7 +237,7 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
                 onSelectModel={onSelectModel} /* 将 onSelectModel 交给此控件处理交互。 */
                 onToggleKnowledgeBase={onToggleKnowledgeBase} /* 将 onToggleKnowledgeBase 交给此控件处理交互。 */
                 onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace} /* 将 onOpenKnowledgeWorkspace 交给此控件处理交互。 */
-                onSendMessage={onSendMessage} /* 将 onSendMessage 交给此控件处理交互。 */
+                onSendMessage={sendMessage}
                 onStopStreaming={onStopStreaming} /* 将 onStopStreaming 交给此控件处理交互。 */
                 isStreaming={isStreaming} /* 提供 isStreaming 的值或类型约束。 */
                 isInterrupted={isInterrupted} /* 提供 isInterrupted 的值或类型约束。 */
@@ -218,7 +249,7 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
                     completedReply={runtime.completedReply}
                     busy={requestActive || isStreaming || isInterrupted}
                     interrupted={isInterrupted}
-                    onTranscript={onSendMessage}
+                    onTranscript={sendMessage}
                   />
                 )}
               />{/* 结束或衔接当前声明、表达式或组件参数。 */}
