@@ -13,22 +13,11 @@ from app.modules.runs.engine.router import find_latest_user_query  # 引入 find
 from app.modules.runs.engine.schemas import ResponseBranch, ReviewDecision  # 引入供本文件共用的 ResponseBranch、ReviewDecision。
 from app.modules.runs.engine.serialization import extract_message_text, is_internal_message  # 规范化消息的可见文本。
 from app.modules.runs.engine.state import AgentRuntimeContext, AgentState  # 引入供本文件共用的 AgentRuntimeContext、AgentState。
-from app.modules.runs.engine.turn_timing import complete_turn_message  # 引入 complete_turn_message，供下文使用。
+from app.modules.runs.engine.turn_timing import complete_turn_message, latest_assistant_reply
 from app.core.logging import get_logger  # 获取结构化日志器。
 from app.infra.llm import get_chat_model, get_role_model  # 按内部名称解析显式指定的模型，并解析职责绑定的对话模型。
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
-
-
-# 从本轮末尾寻找可审核的助手回复，用户消息划定本轮边界。
-def _find_latest_assistant_reply(messages: list[BaseMessage]) -> AIMessage | None:  # 从本轮末尾寻找可审核的助手回复，用户消息划定本轮边界。
-    """逆序提取本轮回复分支产出的候选消息"""
-    for msg in reversed(messages):  # 逐项处理从末尾向前遍历中的 msg。
-        if isinstance(msg, HumanMessage) and not is_internal_message(msg):  # 仅当条件成立时执行：isinstance 的结果且未满足is_internal_message 的结果。
-            break  # 已取得所需结果，结束当前循环。
-        if isinstance(msg, AIMessage) and not msg.tool_calls:  # 仅当条件成立时执行：isinstance 的结果且未满足msg的 tool_calls。
-            return msg  # 返回msg。
-    return None  # 返回空值。
 
 
 class OutputReviewer:  # 审核候选答案，必要时将它退回同一分支。
@@ -152,7 +141,7 @@ class OutputReviewer:  # 审核候选答案，必要时将它退回同一分支�
             )  # 结束参数声明，进入函数体。
             return self._approve_command(messages, feedback_msg_id)  # 返回_approve_command 的结果。
 
-        candidate_msg = _find_latest_assistant_reply(messages)  # _find_latest_assistant_reply 的结果，结果存入candidate_msg。
+        candidate_msg = latest_assistant_reply(messages)
         candidate_text = extract_message_text(candidate_msg.content).strip() if candidate_msg else ""  # 按当前条件为candidate_text选择对应值。
         if not candidate_text:  # 仅当条件成立时执行：未满足candidate_text。
             return self._approve_command(messages, feedback_msg_id)  # 返回_approve_command 的结果。

@@ -2,7 +2,7 @@
 
 import time  # 读取计时器或系统时钟。
 
-from langchain_core.messages import BaseMessage, HumanMessage  # 识别或构造用户消息。
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from app.modules.runs.engine.serialization import is_internal_message  # 引入 is_internal_message，供下文使用。
 
@@ -13,6 +13,17 @@ def latest_user_message(messages: list[BaseMessage]) -> HumanMessage | None:  # 
         (msg for msg in reversed(messages) if isinstance(msg, HumanMessage) and not is_internal_message(msg)),  # 为返回值组装当前分项。
         None,  # 使用固定值明确本项参数。
     )  # 结束 next 的参数列表。
+
+
+def latest_assistant_reply(messages: list[BaseMessage]) -> AIMessage | None:
+    for message in reversed(messages):
+        if is_internal_message(message):
+            continue
+        if isinstance(message, HumanMessage):
+            break
+        if isinstance(message, AIMessage) and not message.tool_calls:
+            return message
+    return None
 
 
 # 从消息元数据读取已经完成的耗时，旧数据缺失时交给调用侧回退。

@@ -1,6 +1,6 @@
 // 管理消息草稿、键盘提交、知识库挂载和模型配置。运行交给工作区。
 
-import { useState, type KeyboardEvent } from 'react';  // 使用 React 的状态和生命周期能力。
+import { useState, type KeyboardEvent, type ReactNode } from 'react';  // 使用 React 的状态和生命周期能力。
 import { ArrowUp, BookOpen, Square, X } from 'lucide-react';  // 使用轻量图标表达操作。
 import { motion } from 'motion/react';  // 为界面状态转换提供动画。
 import type { KnowledgeBaseItem, ModelRole, ModelSelections } from '@/protocol/api';  // 复用前后端互通的数据契约。
@@ -22,6 +22,7 @@ export interface ComposerOptions {  // 定义 ComposerOptions 所使用的字段
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 interface ChatComposerProps extends ComposerOptions {  // 定义 ChatComposerProps 所使用的字段或可选类型。
+  voiceControls?: ReactNode;
   isStreaming: boolean;  // 提供 isStreaming 的值或类型约束。
   isInterrupted: boolean;  // 提供 isInterrupted 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
@@ -29,7 +30,7 @@ interface ChatComposerProps extends ComposerOptions {  // 定义 ChatComposerPro
 export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输入约定。
   models, attachedEmbeddingModels, embeddingConflict, knowledgeBases, attachedKbIds,  // 补全当前数据结构或表达式的这一项。
   onSelectModel, onToggleKnowledgeBase, onOpenKnowledgeWorkspace, onSendMessage,  // 补全当前数据结构或表达式的这一项。
-  onStopStreaming, isStreaming, isInterrupted,  // 补全当前数据结构或表达式的这一项。
+  onStopStreaming, isStreaming, isInterrupted, voiceControls,  // 补全当前数据结构或表达式的这一项。
 }: ChatComposerProps) {  // 补全当前数据结构或表达式的这一项。
   const [input, setInput] = useState('');  // 从 Hook 取得并跟踪正在编辑的输入值。
   const attachedKbs = knowledgeBases.filter((kb) => attachedKbIds.includes(kb.kb_id));  // 计算或保存 attachedKbs。
@@ -103,6 +104,7 @@ export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输�
           />{/* 结束或衔接当前声明、表达式或组件参数。 */}
         </div>{/* 结束 div 对应的界面区域。 */}
         <div className="flex items-center gap-2">{/* 用容器组织本组内容和布局。 */}
+          {voiceControls}
           <RoleModelSelector /* 渲染 RoleModelSelector 组件或元素。 */
             models={models} /* 提供 models 的值或类型约束。 */
             attachedEmbeddingModels={attachedEmbeddingModels} /* 提供 attachedEmbeddingModels 的值或类型约束。 */

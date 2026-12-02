@@ -162,5 +162,6 @@ export type AgentSseEvent =  // 定义 AgentSseEvent 所使用的字段或可选
         run_id: string;  // 记录本次发送或恢复的执行 ID。
         status: RunEndStatus;  // 记录当前执行或资源状态。
         duration_ms?: number;  // 提供 duration_ms 的值或类型约束。
+        final_message_id?: string;
       };  // 结束或衔接当前声明、表达式或组件参数。
     };  // 结束或衔接当前声明、表达式或组件参数。

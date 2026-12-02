@@ -14,6 +14,7 @@ from app.modules.conversations.router import router as conversations_router  # �
 from app.modules.knowledge.router import router as knowledge_router  # 注册上传、入库、知识库通知和召回接口。
 from app.modules.models.router import router as models_router  # 注册模型目录查询和管理员写入。
 from app.modules.runs.router import router as runs_router  # 注册对话流与 HITL 恢复。
+from app.modules.voice.router import router as voice_router
 
 
 # 轻量存活探针，用于代理和本地启动验证。外部依赖的初始化由应用启动阶段负责。
@@ -27,7 +28,7 @@ def create_app() -> FastAPI:  # 应用工厂供正常启动与测试共用。所
     application = FastAPI(title=settings.app.name, debug=settings.app.debug, lifespan=lifespan)  # 集中定义 API 文档标题、调试模式和应用生命周期。
     configure_http(application)  # 安装跨域、日志与错误处理。
     application.add_api_route("/health", health_check, methods=["GET"], summary="健康检查")  # 注册不要求登录的存活探针。
-    for router in (auth_router, conversations_router, runs_router, knowledge_router, models_router):  # 按业务域挂载所有路由。
+    for router in (auth_router, conversations_router, runs_router, knowledge_router, models_router, voice_router):
         application.include_router(router)  # 把各模块自己的前缀、端点和依赖纳入应用。
     return application  # 将完整 ASGI 实例交给启动入口或测试客户端。
 

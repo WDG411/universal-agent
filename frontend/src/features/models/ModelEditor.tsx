@@ -1,6 +1,6 @@
 // 模型选择现有平台连接，单独编辑上游名称、类型和生成参数。
 
-import { useState, type FormEvent } from 'react';  // 使用 React 的状态和生命周期能力。
+import { useState, type FormEvent, type ReactNode } from 'react';
 import type { ModelCreate, ModelEntry, ModelKind, ModelPlatform, ModelProviderOption, ModelUpdate } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
 import { DialogContent } from '@/shared/components/ui/Dialog';  // 引入 @/shared/components/ui/Dialog 提供的能力。
@@ -13,6 +13,7 @@ interface ModelEditorProps {  // 定义 ModelEditorProps 所使用的字段或�
   platforms: ModelPlatform[];  // 提供 platforms 的值或类型约束。
   pending: boolean;  // 提供 pending 的值或类型约束。
   error?: string;  // 提供 error 的值或类型约束。
+  errorAction?: ReactNode;
   onCancel: () => void;  // 将 onCancel 交给此控件处理交互。
   onCreate: (body: ModelCreate) => void;  // 将 onCreate 交给此控件处理交互。
   onUpdate: (body: ModelUpdate) => void;  // 将 onUpdate 交给此控件处理交互。
@@ -20,8 +21,12 @@ interface ModelEditorProps {  // 定义 ModelEditorProps 所使用的字段或�
 
 const selectClass = 'h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 text-sm';  // 计算或保存 selectClass。
 const fieldClass = 'grid min-w-0 gap-1.5 text-sm font-medium text-zinc-700';  // 计算或保存 fieldClass。
+const upstreamExamples: Partial<Record<ModelKind, string>> = {
+  asr: 'paraformer-realtime-v2',
+  tts: 'cosyvoice-v3.5-flash',
+};
 
-export function ModelEditor({ entry, providers, platforms, pending, error, onCancel, onCreate, onUpdate }: ModelEditorProps) {  // 声明 ModelEditor 的调用入口及其输入约定。
+export function ModelEditor({ entry, providers, platforms, pending, error, errorAction, onCancel, onCreate, onUpdate }: ModelEditorProps) {
   // 字符串草稿允许用户清空数字或地址，提交时再转换为协议值。
   const [platformId, setPlatformId] = useState(entry?.platform_id ?? platforms[0]?.id ?? '');  // 从 Hook 取得并跟踪 platformId。
   const [kind, setKind] = useState<ModelKind>(entry?.kind ?? 'chat');  // 从 Hook 取得并跟踪载荷类型标识。
@@ -74,7 +79,7 @@ export function ModelEditor({ entry, providers, platforms, pending, error, onCan
           </label>{/* 结束 label 对应的界面区域。 */}
           <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
             上游模型名称{/* 呈现当前控件的可见文本或子项。 */}
-            <Input value={upstreamName} required maxLength={180} placeholder="例如 qwen3.5:4b" onChange={(event) => setUpstreamName(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
+            <Input value={upstreamName} required maxLength={180} placeholder={`例如 ${upstreamExamples[kind] ?? 'qwen3.5:4b'}`} onChange={(event) => setUpstreamName(event.target.value)} />
           </label>{/* 结束 label 对应的界面区域。 */}
         </div>{/* 结束 div 对应的界面区域。 */}
         <div className="grid grid-cols-2 gap-3">{/* 用容器组织本组内容和布局。 */}
@@ -122,6 +127,7 @@ export function ModelEditor({ entry, providers, platforms, pending, error, onCan
           启用模型{/* 呈现当前控件的可见文本或子项。 */}
         </label>{/* 结束 label 对应的界面区域。 */}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
+        {errorAction}
         <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">{/* 用容器组织本组内容和布局。 */}
           <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>取消</Button>{/* 渲染 Button 组件或元素。 */}
           <Button type="submit" disabled={pending || !upstreamName.trim() || !platformId}>{pending ? '正在保存…' : '保存模型'}</Button>{/* 渲染 Button 组件或元素。 */}

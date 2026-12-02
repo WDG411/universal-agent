@@ -348,7 +348,7 @@ class ModelRegistry:  # 从目录快照解析并缓存模型客户端。
     def embedding_connection_key(self, model_name: str) -> bytes:  # 声明 embedding_connection_key 入口，具体输入和返回值由签名约束。
         # 密钥轮换需要换客户端，物理索引空间可以继续使用。摘要仅作进程内缓存键。
         provider = self._providers[self._embedding_specs[model_name].provider]  # 设置上游适配器标识。
-        key, url = self._factory._resolve_auth(provider, self._env)  # _resolve_auth 的结果，结果存入(key, url)。
+        key, url = self._factory.resolve_auth(provider, self._env)
         return sha256(f"{url}\0{key}".encode()).digest()  # 返回digest 的结果。
 
     # 从向量规格和提供商配置创建并缓存 Embeddings。

@@ -7,9 +7,10 @@ import type { CatalogRole, ModelEntry, ModelPlatform, ModelRoleBinding } from '@
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';  // 引入 @/shared/components/ui/Dialog 提供的能力。
 import { Input } from '@/shared/components/ui/Input';  // 引入 @/shared/components/ui/Input 提供的能力。
-import { useModelConsole, useModelConsoleAction } from './api';  // 引入 ./api 提供的能力。
+import { referencedVoiceModelIds, useClearLocalVoiceProfiles, useModelConsole, useModelConsoleAction } from './api';
 import { ModelEditor } from './ModelEditor';  // 引入 ./ModelEditor 提供的能力。
 import { PlatformEditor } from './PlatformEditor';  // 引入 ./PlatformEditor 提供的能力。
+import { VoiceReferenceRecovery } from './VoiceReferenceRecovery';
 import { modelKindLabel, modelRoleGroups } from './labels';  // 引入 ./labels 提供的能力。
 
 const tabClass = 'rounded-lg px-3.5 py-1.5 text-sm text-slate-600 transition-all cursor-pointer data-[state=active]:bg-white data-[state=active]:font-medium data-[state=active]:text-blue-700 data-[state=active]:shadow-[0_1px_3px_rgba(15,23,42,0.08)]';  // 计算或保存 tabClass。
@@ -54,6 +55,8 @@ export function ModelSettings() {  // 声明 ModelSettings 的调用入口及其
   const query = useModelConsole();  // 从 Hook 取得并跟踪 query。
   // 加载、错误和结果集中在同一个 mutation，保存期间禁止重复操作。
   const action = useModelConsoleAction();  // 从 Hook 取得并跟踪 action。
+  const voiceCleanup = useClearLocalVoiceProfiles();
+  const dialogPending = action.isPending || voiceCleanup.isPending;
   // 记录三种弹窗及当前操作对象，关闭时销毁旧表单草稿。
   const [editor, setEditor] = useState<Editor | null>(null);  // 从 Hook 取得并跟踪 editor。
   // 搜索只影响当前列表展示，不改目录查询条件或持久化配置。
@@ -74,6 +77,7 @@ export function ModelSettings() {  // 声明 ModelSettings 的调用入口及其
   function open(next: Editor | null) {  // 声明 open 的调用入口及其输入约定。
     // 清除旧请求的错误反馈和成功标志，避免错误提示跨弹窗残留。
     action.reset();  // 执行 action.reset，更新或消费当前数据。
+    voiceCleanup.reset();
     if (next) setNotice('');  // 仅在当前条件满足时执行后续逻辑。
     // 替换编辑目标。编辑表单的 React key 也会随模型 ID 改变。
     setEditor(next);  // 执行 setEditor，更新或消费当前数据。
@@ -82,6 +86,12 @@ export function ModelSettings() {  // 声明 ModelSettings 的调用入口及其
   // 使用服务端给出的引用冲突等业务提示。职责错误显示在页面，表单错误显示在弹窗。
   const error = action.error?.message;  // 计算或保存 error。
   const catalog = query.data;  // 计算或保存 catalog。
+  const targets = referencedVoiceModelIds(action.error).map((id) => ({
+    id, label: models?.find((model) => model.id === id)?.display_name ?? id,
+  }));
+  const voiceRecovery = catalog?.can_manage && targets.length > 0
+    ? <VoiceReferenceRecovery models={targets} cleanup={voiceCleanup} />
+    : undefined;
   // 按 API 提供的展示名渲染供应方，表格行无需重复扫描列表。
 
   return (  // 返回当前状态下的组件内容。
@@ -204,13 +214,14 @@ export function ModelSettings() {  // 声明 ModelSettings 的调用入口及其
       </div>{/* 结束 div 对应的界面区域。 */}
 
       {/* 删除只有二次确认后才提交；后端保护正在使用的默认模型和索引绑定。 */}
-      <DialogRoot open={editor !== null} onOpenChange={(next) => { if (!next && !action.isPending) open(null); }}>{/* 渲染 DialogRoot 组件或元素。 */}
+      <DialogRoot open={editor !== null} onOpenChange={(next) => { if (!next && !dialogPending) open(null); }}>{/* 渲染 DialogRoot 组件或元素。 */}
         {editor?.kind === 'delete' && (  // 补全当前数据结构或表达式的这一项。
           <DialogContent title="删除模型" description={`删除「${editor.item.display_name}」？`}>{/* 渲染 DialogContent 组件或元素。 */}
             {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
+            {voiceRecovery}
             <div className="flex justify-end gap-2">{/* 用容器组织本组内容和布局。 */}
-              <Button variant="outline" disabled={action.isPending} onClick={() => open(null)}>取消</Button>{/* 渲染 Button 组件或元素。 */}
-              <Button className="bg-red-600 text-white hover:bg-red-700" disabled={action.isPending} onClick={() => {  // 渲染 Button 组件或元素。
+              <Button variant="outline" disabled={dialogPending} onClick={() => open(null)}>取消</Button>
+              <Button className="bg-red-600 text-white hover:bg-red-700" disabled={dialogPending} onClick={() => {
                 action.mutate({ kind: 'delete', body: { id: editor.item.id } }, { onSuccess: () => open(null) });  // 执行 action.mutate，更新或消费当前数据。
               }}>删除</Button>{/* 呈现当前控件的可见文本或子项。 */}
             </div>{/* 结束 div 对应的界面区域。 */}
@@ -222,8 +233,9 @@ export function ModelSettings() {  // 声明 ModelSettings 的调用入口及其
             entry={editor.kind === 'edit' ? editor.item : undefined} /* 提供 entry 的值或类型约束。 */
             providers={catalog.providers} /* 提供 providers 的值或类型约束。 */
             platforms={catalog.platforms} /* 提供 platforms 的值或类型约束。 */
-            pending={action.isPending} /* 提供 pending 的值或类型约束。 */
+            pending={dialogPending}
             error={error} /* 提供 error 的值或类型约束。 */
+            errorAction={voiceRecovery}
             onCancel={() => open(null)} /* 将 onCancel 交给此控件处理交互。 */
             onCreate={(body) => action.mutate({ kind: 'create', body }, { onSuccess: () => {  // 将 onCreate 交给此控件处理交互。
               setNotice('已新增模型。');  // 执行 setNotice，更新或消费当前数据。
@@ -251,8 +263,9 @@ export function ModelSettings() {  // 声明 ModelSettings 的调用入口及其
             key={editor.kind === 'platform-edit' ? editor.item.id : 'platform-create'} /* 记录保持列表项在刷新和排序后的身份。 */
             platform={editor.kind === 'platform-edit' ? editor.item : undefined} /* 提供 platform 的值或类型约束。 */
             providers={catalog.providers} /* 提供 providers 的值或类型约束。 */
-            pending={action.isPending} /* 提供 pending 的值或类型约束。 */
+            pending={dialogPending}
             error={error} /* 提供 error 的值或类型约束。 */
+            errorAction={voiceRecovery}
             onCancel={() => open(null)} /* 将 onCancel 交给此控件处理交互。 */
             onCreate={(body) => action.mutate({ kind: 'platform-create', body }, { onSuccess: () => {  // 将 onCreate 交给此控件处理交互。
               setNotice('已新增平台。');  // 执行 setNotice，更新或消费当前数据。

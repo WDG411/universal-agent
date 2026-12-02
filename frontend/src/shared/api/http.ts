@@ -7,12 +7,14 @@ import { authorizedFetch } from './token';  // 引入 ./token 提供的能力。
 export class ApiError extends Error {  // 声明 ApiError 的调用入口及其输入约定。
   readonly status: number;  // 补全当前数据结构或表达式的这一项。
   readonly code: string;  // 补全当前数据结构或表达式的这一项。
+  readonly detail: ApiErrorBody['detail'];
 
-  constructor(message: string, status: number, code = 'API_ERROR') {  // 执行 constructor，更新或消费当前数据。
+  constructor(message: string, status: number, code = 'API_ERROR', detail?: ApiErrorBody['detail']) {
     super(message);  // 执行 super，更新或消费当前数据。
     this.name = 'ApiError';  // 补全当前数据结构或表达式的这一项。
     this.status = status;  // 补全当前数据结构或表达式的这一项。
     this.code = code;  // 补全当前数据结构或表达式的这一项。
+    this.detail = detail;
   }  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -21,7 +23,7 @@ async function parseError(response: Response): Promise<ApiError> {  // 声明 pa
   const body = (await response.json().catch(() => null)) as Partial<ApiErrorBody> | null;  // 计算或保存HTTP 请求正文。
   const message = body?.message ?? `请求失败 (${response.status})`;  // 计算或保存用户发出的本轮消息。
   const code = body?.code ?? 'API_ERROR';  // 计算或保存 code。
-  return new ApiError(message, response.status, code);  // 以当前分支的结果结束本步骤。
+  return new ApiError(message, response.status, code, body?.detail);
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 // 查询参数按 URL 编码，AbortSignal 将缓存取消传播到请求。
@@ -58,6 +60,11 @@ export async function httpPost<TReq, TRes>(  // 声明 httpPost 的调用入口�
   body: TReq,  // 记录HTTP 请求正文。
   signal?: AbortSignal,  // 记录取消请求和停止读流的信号。
 ): Promise<TRes> {  // 补全当前数据结构或表达式的这一项。
+  const response = await httpPostResponse(path, body, signal);
+  return (await response.json()) as TRes;
+}
+
+export async function httpPostResponse<TReq>(path: string, body: TReq, signal?: AbortSignal): Promise<Response> {
   const response = await authorizedFetch(`${APP_CONFIG.apiBase}${path}`, {  // 发起带单飞刷新保护的写请求。
     method: 'POST',  // 提交 RPC 命令。
     headers: { 'Content-Type': 'application/json' },  // RPC 写操作使用 JSON。
@@ -68,7 +75,7 @@ export async function httpPost<TReq, TRes>(  // 声明 httpPost 的调用入口�
   if (!response.ok) {  // 仅在当前条件满足时执行后续逻辑。
     throw await parseError(response);  // 将当前失败向请求或组件的错误边界传递。
   }  // 结束或衔接当前声明、表达式或组件参数。
-  return (await response.json()) as TRes;  // 以当前分支的结果结束本步骤。
+  return response;
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 // 浏览器负责生成 multipart boundary，避免手工 Content-Type 与请求体不一致。

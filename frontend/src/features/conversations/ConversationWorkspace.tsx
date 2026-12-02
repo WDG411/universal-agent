@@ -15,6 +15,7 @@ import { useChatStream } from './runtime/useChatStream';  // 引入 ./runtime/us
 const EMPTY_IDS: string[] = [];  // 计算或保存 EMPTY_IDS。
 
 interface ConversationWorkspaceProps {  // 定义 ConversationWorkspaceProps 所使用的字段或可选类型。
+  accountId?: number;
   threadId?: string;  // 提供 threadId 的值或类型约束。
   threadTitle?: string;  // 提供 threadTitle 的值或类型约束。
   knowledgeBases: KnowledgeBaseItem[];  // 提供 knowledgeBases 的值或类型约束。
@@ -23,7 +24,7 @@ interface ConversationWorkspaceProps {  // 定义 ConversationWorkspaceProps 所
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调用入口及其输入约定。
-  threadId, threadTitle, knowledgeBases, onCreateFirstThread, onOpenKnowledgeWorkspace,  // 补全当前数据结构或表达式的这一项。
+  accountId, threadId, threadTitle, knowledgeBases, onCreateFirstThread, onOpenKnowledgeWorkspace,  // 补全当前数据结构或表达式的这一项。
 }: ConversationWorkspaceProps) {  // 补全当前数据结构或表达式的这一项。
   // 运行结束后通过同一个缓存实例刷新会话、历史和诊断查询。
   const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
@@ -105,6 +106,7 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
   return (  // 返回当前状态下的组件内容。
     <>{/* 将一组 JSX 子项合并，避免额外的 DOM 容器。 */}
     <ChatView /* 渲染 ChatView 组件或元素。 */
+      accountId={accountId}
       threadId={threadId} /* 提供 threadId 的值或类型约束。 */
       threadTitle={threadTitle} /* 提供 threadTitle 的值或类型约束。 */
       models={models} /* 提供 models 的值或类型约束。 */

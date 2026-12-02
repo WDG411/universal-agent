@@ -23,7 +23,7 @@ cd deploy
 docker compose up -d
 ```
 
-PostgreSQL 官方镜像首次初始化数据卷时执行 `deploy/postgres/init/`，创建业务表、模型目录和检查点表。已有数据卷升级时，从仓库根目录显式应用新增的两个幂等脚本。
+PostgreSQL 官方镜像首次初始化数据卷时执行 `deploy/postgres/init/`，创建业务表、模型目录和检查点表。已有数据卷升级时，从仓库根目录按需显式应用新增的幂等脚本。
 
 已有数据卷的升级命令如下。
 
@@ -32,6 +32,9 @@ PostgreSQL 官方镜像首次初始化数据卷时执行 `deploy/postgres/init/`
 Get-Content -Raw -Encoding utf8 deploy/postgres/init/04-ingestion-leases.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 # 创建可撤销会话与刷新令牌轮换记录。
 Get-Content -Raw -Encoding utf8 deploy/postgres/init/05-auth-sessions.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+# 增加语音模型类型和私有音色表。
+Get-Content -Raw -Encoding utf8 deploy/postgres/init/06-speech-models.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+Get-Content -Raw -Encoding utf8 deploy/postgres/init/07-voice-profiles.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
 ### 2. 配置并启动后端（Conda）
@@ -79,6 +82,12 @@ npm run dev
 前端默认运行于 `http://localhost:5173`，通过 Vite 代理将 `/api/*` 转发至后端 `http://127.0.0.1:8000`。
 
 本地同时保留 `learn-agent` 时，请确认端口 8000 上运行的是从本仓库 `backend/` 启动的后端。访问 `http://127.0.0.1:8000/docs` 可检查 `GET /api/meta/models` 的响应结构，新版模型菜单依赖 `role_options` 字段。
+
+### 语音对话
+
+在模型管理中，给现有 DashScope 平台添加语音识别模型 `paraformer-realtime-v2` 和语音合成模型 `cosyvoice-v3.5-flash`，两者使用同一个已配置的百炼平台连接。试用时请在百炼控制台核对这两个模型的可用额度及用完即停状态。
+
+打开会话输入区的语音设置，用约 10–20 秒的本人录音创建音色。音色就绪后可以试听并开始语音对话。浏览器需要麦克风权限，远程部署通过 HTTPS 提供访问。识别文字沿用当前会话的 Agent，最终回复通过复刻音色播报。
 
 ### 前端依赖清单
 

@@ -4,10 +4,26 @@ import path from 'node:path';  // 引入 node:path 提供的能力。
 import tailwindcss from '@tailwindcss/vite';  // 将 Tailwind 样式生成接入 Vite。
 import react from '@vitejs/plugin-react';  // 引入 @vitejs/plugin-react 提供的能力。
 import { defineConfig } from 'vite';  // 引入 vite 提供的能力。
+import { viteStaticCopy } from 'vite-plugin-static-copy';
 
 export default defineConfig({  // 补全当前数据结构或表达式的这一项。
   // React 插件处理 JSX 和热更新，Tailwind 插件根据项目源文件生成样式。
-  plugins: [react(), tailwindcss()],  // 记录装配构建管道的插件。
+  plugins: [
+    react(),
+    tailwindcss(),
+    viteStaticCopy({ targets: [
+      {
+        src: 'node_modules/@ricky0123/vad-web/dist/{silero_vad_v5.onnx,vad.worklet.bundle.min.js}',
+        dest: 'voice',
+        rename: { stripBase: true },
+      },
+      {
+        src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm}',
+        dest: 'voice',
+        rename: { stripBase: true },
+      },
+    ] }),
+  ],
   resolve: {  // 提供 resolve 的值或类型约束。
     // @ 指向前端 src，和 TypeScript paths 使用同一路径。
     alias: {  // 提供 alias 的值或类型约束。

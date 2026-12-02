@@ -1,9 +1,13 @@
 # 验证 SDK 事件到公开事件的翻译。重要规则包括内部输出过滤、工具去重和正式正文发布。
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4  # 生成独立的随机标识。
 
-from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage  # 识别或构造模型消息，并识别或构造工具执行结果。
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, RemoveMessage, ToolMessage
+import pytest
 
+from app.modules.runs.engine.history import CheckpointHistory
 from app.modules.runs.engine.stream import GraphStreamTranslator  # 引入 GraphStreamTranslator，供下文使用。
 
 
@@ -129,3 +133,30 @@ def test_complete_message_sends_body_once_without_token_chunks():  # 模型只�
     ]  # 结束参数声明，进入函数体。
     assert len(emitted) == 1  # 验证统计元素数量等于1。
     assert emitted[0].data["content"] == "请补充问题"  # 验证emitted中指定的项的 data中指定的项等于「请补充问题」。
+
+
+@pytest.mark.asyncio
+async def test_voice_uses_final_answer_from_completed_turn():
+    thread_id = uuid4()
+    translator = GraphStreamTranslator(run_id="voice", thread_id=thread_id)
+    completed_user = HumanMessage(id="user", content="你好", additional_kwargs={"turn_duration_ms": 100})
+    draft = AIMessage(id="draft", content="等待修订的回复")
+    final = AIMessage(id="final", content="最终回复")
+    unfinished_user = HumanMessage(id="next-user", content="继续")
+    unfinished = AIMessage(id="unfinished", content="仍待审核")
+    snapshot = SimpleNamespace(
+        tasks=(), next=(), values={"messages": [completed_user, draft, final], "review_passed": True},
+    )
+    graph = SimpleNamespace(aget_state=AsyncMock(return_value=snapshot))
+    history = CheckpointHistory(SimpleNamespace(graph=graph))
+
+    events = await translator.finalize(graph, {})
+    assert events[-1].data["final_message_id"] == "final"
+    assert await history.get_completed_reply(thread_id, "final") == "最终回复"
+    assert await history.get_completed_reply(thread_id, "draft") is None
+
+    snapshot.values = {"messages": [completed_user, final, unfinished_user, unfinished], "review_passed": False}
+    events = await translator.finalize(graph, {})
+    assert "final_message_id" not in events[-1].data
+    assert await history.get_completed_reply(thread_id, "unfinished") is None
+    assert await history.get_completed_reply(thread_id, "final") == "最终回复"

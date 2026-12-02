@@ -1,8 +1,8 @@
 # PostgreSQL 是目录的事实来源。控制台修改提交后更新运行时；其他 API 进程由 LISTEN/NOTIFY 同步。
 
 import asyncio  # 使用 Python 异步任务与事件循环。
-from collections.abc import Mapping  # 引入 Mapping，供下文使用。
-from dataclasses import asdict  # 引入 asdict，供下文使用。
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 import re  # 用正则匹配文本结构。
 from uuid import UUID, uuid4  # 使用贯穿 API、数据库和检查点的标准标识类型，并生成独立的随机标识。
 from typing import Any  # 引入 Any，供下文使用。
@@ -16,22 +16,44 @@ from app.core.config import load_merged_env, settings  # 引入供本文件共�
 from app.core.exceptions import ApplicationError, ConflictError, ForbiddenError  # 引入供本文件共用的 ApplicationError、ConflictError、ForbiddenError。
 from app.core.logging import get_logger  # 获取结构化日志器。
 from app.infra.database import open_session  # 打开独立的短生命周期会话。
-from app.infra.llm import ModelNotFoundError, ModelRegistry, model_registry  # 引入供本文件共用的 ModelNotFoundError、ModelRegistry、model_registry。
+from app.infra.llm import ModelFactory, ModelNotFoundError, ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使用。
 from app.infra.llm.roles import ROLE_SPECS  # 引入 ROLE_SPECS，供下文使用。
+from app.infra.speech import SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.knowledge.models import IngestionJob, KnowledgeBase  # 引入供本文件共用的 IngestionJob、KnowledgeBase。
+from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
 
 from .credentials import decrypt_key, encrypt_key  # 引入供本文件共用的 decrypt_key、encrypt_key。
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
 from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本文件共用的 CHANGE_CHANNEL、ModelCatalogRepository。
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    ConsoleResponse, ModelCreate, ModelKey, ModelSaveResponse, ModelUpdate, ModelView,  # 补全当前多行表达式的组成项。
+    CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ModelCreate, ModelKey,
+    ModelSaveResponse, ModelUpdate, ModelView,
     PlatformCreate, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,  # 补全当前多行表达式的组成项。
+    SpeechModelKind,
 )  # 结束本组导入项。
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 _KIND_SECTION = {"chat": "models", "embedding": "embeddings", "rerank": "rerankers"}  # 设置_KIND_SECTION。
+_SPEECH_UPSTREAMS: dict[str, frozenset[str]] = {
+    "asr": SUPPORTED_ASR_MODELS,
+    "tts": SUPPORTED_TTS_MODELS,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SpeechModelOption:
+    id: str
+    display_name: str
+    upstream_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class SpeechModelConnection(SpeechModelOption):
+    platform_id: UUID
+    base_url: str
+    api_key: str = field(repr=False)
 
 
 def may_manage_models(user: User) -> bool:  # 声明 may_manage_models 入口，具体输入和返回值由签名约束。
@@ -58,6 +80,22 @@ def _available(platform: ModelPlatform, env: Mapping[str, str]) -> bool:  # 声�
     )  # 结束 bool 的参数列表。
 
 
+def _provider_kinds(provider: str) -> tuple[CatalogModelKind, ...]:
+    kinds = PROVIDERS[provider].kinds
+    if provider == "dashscope":
+        return (*kinds, "asr", "tts")
+    return kinds
+
+
+def _connection_spec(platform: ModelPlatform) -> ProviderSpec:
+    spec = PROVIDERS[platform.provider].spec
+    if platform.base_url is not None:
+        spec = replace(spec, base_url=platform.base_url, api_key_env="")
+    if platform.api_key_ciphertext:
+        spec = replace(spec, api_key=decrypt_key(platform.api_key_ciphertext))
+    return spec
+
+
 def _build_registry(  # 声明 _build_registry 入口，具体输入和返回值由签名约束。
     models: list[ModelEntry], roles: list[RoleBinding], platforms: list[ModelPlatform], *, eager: bool = False,  # 传入启动时是否预建客户端。
 ) -> ModelRegistry:  # 使用ModelRegistry作为当前表达式的输入。
@@ -71,18 +109,14 @@ def _build_registry(  # 声明 _build_registry 入口，具体输入和返回值
     for platform in platforms:  # 逐项处理platforms中的 platform。
         if not _available(platform, env):  # 仅当条件成立时执行：未满足_available 的结果。
             continue  # 结束当前项的处理并检查下一项。
-        connection = asdict(PROVIDERS[platform.provider].spec)  # asdict 的结果，结果存入数据库连接。
-        if platform.base_url is not None:  # 仅当条件成立时执行：上游请求地址不指向空值。
-            connection.update(base_url=platform.base_url, api_key_env="")  # 调用 update 处理当前值。
-        if platform.api_key_ciphertext:  # 仅当条件成立时执行：platform的 api_key_ciphertext。
-            connection["api_key"] = decrypt_key(platform.api_key_ciphertext)  # decrypt_key 的结果，结果存入connection['api_key']。
-        raw["providers"][str(platform.id)] = connection  # 设置raw['providers'][str(platform.id)]。
+        raw["providers"][str(platform.id)] = asdict(_connection_spec(platform))
 
     for entry in models:  # 逐项处理models中的 entry。
         platform_id = str(entry.platform_id)  # 转换为字符串，结果存入platform_id。
-        if not entry.enabled or platform_id not in raw["providers"]:  # 仅当条件成立时执行：未满足是否启用或platform_id不在raw中指定的项。
+        section = _KIND_SECTION.get(entry.kind)
+        if section is None or not entry.enabled or platform_id not in raw["providers"]:
             continue  # 结束当前项的处理并检查下一项。
-        raw[_KIND_SECTION[entry.kind]][entry.id] = {  # 设置raw[_KIND_SECTION[entry.kind]][entry.id]。
+        raw[section][entry.id] = {
             "provider": platform_id,  # 将上游适配器标识加入当前映射。
             "upstream_name": entry.upstream_name,  # 将upstream_name加入当前映射。
             "temperature": entry.temperature,  # 将模型采样温度加入当前映射。
@@ -134,6 +168,46 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         self.session = session  # 设置self.session。
         self.repo = ModelCatalogRepository(session)  # 创建 ModelCatalogRepository 实例，结果存入self.repo。
 
+    async def lock_for_speech(self) -> None:
+        """Hold a shared catalog lock until the caller's short transaction closes."""
+        await self.repo.revision()
+
+    async def list_speech_models(self, kind: SpeechModelKind) -> list[SpeechModelOption]:
+        """List enabled, configured speech models without exposing credentials."""
+        env = load_merged_env()
+        return [
+            SpeechModelOption(model.id, model.display_name, model.upstream_name)
+            for model, platform in await self.repo.speech_models(kind, _SPEECH_UPSTREAMS[kind])
+            if _available(platform, env)
+        ]
+
+    async def resolve_speech_model(
+        self,
+        model_id: str,
+        kind: SpeechModelKind,
+        *,
+        require_enabled: bool = True,
+        lock_catalog: bool = False,
+    ) -> SpeechModelConnection:
+        """Resolve current provider credentials for an authorized speech use case.
+
+        Profile creation may hold a shared catalog lock until its transaction commits.
+        Cleanup of an existing profile may resolve its disabled model.
+        """
+        if lock_catalog:
+            await self.lock_for_speech()
+        rows = await self.repo.speech_models(
+            kind, _SPEECH_UPSTREAMS[kind], model_id=model_id, require_enabled=require_enabled,
+        )
+        if not rows:
+            raise ApplicationError("请选择可用且类型匹配的语音模型", status_code=422, code="INVALID_SPEECH_MODEL")
+        model, platform = rows[0]
+        env = load_merged_env()
+        if not _available(platform, env):
+            raise ApplicationError("语音模型平台缺少可用的凭证", status_code=503, code="SPEECH_MODEL_UNAVAILABLE")
+        api_key, base_url = ModelFactory.resolve_auth(_connection_spec(platform), env)
+        return SpeechModelConnection(model.id, model.display_name, model.upstream_name, platform.id, base_url, api_key)
+
     # 普通用户也能读取非敏感目录。配置写入权限由返回的 can_manage 单独表示。
     async def get_console(self, user: User) -> ConsoleResponse:  # 普通用户也能读取非敏感目录。配置写入权限由返回的 can_manage 单独表示。
         await self.repo.revision()  # 等待revision 的结果完成。
@@ -164,7 +238,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             ],  # 结束 ConsoleResponse 的参数列表。
             providers=[  # 为调用传入 providers。
                 ProviderView(  # 为返回值组装当前分项。
-                    name=name, label=adapter.label, kinds=adapter.kinds,  # 为调用传入 name。
+                    name=name, label=adapter.label, kinds=_provider_kinds(name),
                     configured=_provider_configured(name, env),  # 为调用传入 configured。
                     default_base_url=_default_base_url(name, env) if can_manage else "",  # 为调用传入 default_base_url。
                 )  # 结束 ProviderView 的参数列表。
@@ -198,7 +272,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         # 服务层预检查负责可读提示；并发产生的新外键引用由数据库再兜底。
         except IntegrityError as exc:  # 捕获IntegrityError并进入恢复或响应处理。
             await self.session.rollback()  # 等待回滚当前事务完成。
-            raise ConflictError("模型仍被默认职责或知识库引用，无法完成修改", code="MODEL_IN_USE") from exc  # 抛出创建 ConflictError 实例，交由上层处理。
+            raise ConflictError("模型仍被引用，无法完成修改", code="MODEL_IN_USE") from exc
         # 先提交再替换。运行中的 SDK 引用在当前调用结束前仍可用。
         model_registry.install(version, replacement)  # 调用 install 处理当前值。
 
@@ -217,8 +291,26 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
 
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
     def _check_kind(provider: str, kind: str) -> None:  # 声明 _check_kind 入口，具体输入和返回值由签名约束。
-        if kind not in PROVIDERS[provider].kinds:  # 仅当条件成立时执行：类型标识不在PROVIDERS中指定的项的 kinds。
+        if kind not in _provider_kinds(provider):
             raise ApplicationError("所选平台的提供商不支持此模型类型", status_code=422, code="INVALID_MODEL_PROVIDER")  # 抛出创建 ApplicationError 实例，交由上层处理。
+
+    @staticmethod
+    def _check_speech_upstream(kind: str, upstream_name: str) -> None:
+        supported = _SPEECH_UPSTREAMS.get(kind)
+        if supported is not None and upstream_name not in supported:
+            raise ApplicationError(
+                f"语音模型可选上游名称：{'、'.join(sorted(supported))}",
+                status_code=422,
+                code="UNSUPPORTED_SPEECH_UPSTREAM",
+            )
+
+    async def _check_voice_references(self, model_ids: Iterable[str]) -> None:
+        referenced = await voice_profile_models(self.session, model_ids)
+        if referenced:
+            raise ConflictError(
+                "模型仍被复刻音色引用，请先处理本地音色记录",
+                code="MODEL_IN_USE", detail={"dependency": "voice_profiles", "model_ids": referenced},
+            )
 
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
     def _apply_platform(platform: ModelPlatform, payload: PlatformCreate) -> None:  # 声明 _apply_platform 入口，具体输入和返回值由签名约束。
@@ -288,6 +380,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         self._apply_platform(platform, payload)  # 调用 _apply_platform 处理当前值。
         reindex_count = 0  # 设置reindex_count。
         if (platform.provider, platform.base_url) != previous_connection:  # 仅当条件成立时执行：有序元组不同于previous_connection。
+            await self._check_voice_references(entry.id for entry in attached if entry.kind == "tts")
             reindex_count = await self._reindex([entry for entry in attached if entry.kind == "embedding"])  # 等待_reindex 的结果，结果存入reindex_count。
 
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
@@ -305,6 +398,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         platform = await self._get_platform(payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
         self._check_kind(platform.provider, payload.kind)  # 调用 _check_kind 处理当前值。
+        self._check_speech_upstream(payload.kind, payload.upstream_name)
         # 逻辑 ID 用于业务引用。模型与平台的展示名更新时不影响引用。
         slug = re.sub(r"[^\w./:-]+", "-", payload.upstream_name).strip("-./:")[:140] or "model"  # 设置slug。
         self.session.add(ModelEntry(id=f"{slug}_{uuid4().hex[:16]}", **payload.model_dump()))  # 把当前对象纳入会话或集合。
@@ -315,6 +409,11 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
         platform = await self._get_platform(payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
         self._check_kind(platform.provider, payload.kind)  # 调用 _check_kind 处理当前值。
+        self._check_speech_upstream(payload.kind, payload.upstream_name)
+        if model.kind == "tts" and (model.kind, model.upstream_name, model.platform_id) != (
+            payload.kind, payload.upstream_name, payload.platform_id,
+        ):
+            await self._check_voice_references((model.id,))
         if payload.kind != model.kind or (not payload.enabled and model.enabled):  # 仅当条件成立时执行：类型标识不同于类型标识或未满足是否启用且是否启用。
             # 已挂载的索引和默认职责需要继续使用兼容、已启用的模型。
             await self._check_unused(model.id)  # 等待_check_unused 的结果完成。
@@ -332,9 +431,21 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
         await self._check_unused(model.id)  # 等待_check_unused 的结果完成。
+        if model.kind == "tts":
+            await self._check_voice_references((model.id,))
         # 仅删除目录记录。已引用项先被业务检查或 PostgreSQL 外键拒绝。
         await self.session.delete(model)  # 等待按指定条件移除记录完成。
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+
+    async def clear_local_voice_profiles(self, user: User, payload: ModelKey) -> ClearLocalVoiceProfilesResponse:
+        await self._start_edit(user)
+        model = await self._get(payload.id)
+        if model.kind != "tts":
+            raise ApplicationError("只能清理语音合成模型的音色引用", status_code=422, code="INVALID_SPEECH_MODEL")
+        removed = await clear_local_voice_profiles(self.session, model.id)
+        await self.session.commit()
+        logger.info("管理员清理模型的本地音色记录", user_id=user.id, model_id=payload.id, removed=removed)
+        return ClearLocalVoiceProfilesResponse(removed_voice_profiles=removed)
 
     async def set_role(self, user: User, payload: RoleUpdate) -> None:  # 声明异步 set_role 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。

@@ -107,6 +107,7 @@
 | `POST /api/models/create` | `{ ok }` | 新增模型并关联平台，后端生成内部 ID |
 | `POST /api/models/update` | `{ ok, reindex_documents }` | 修改所属平台、模态和生成参数。向量空间变化时返回已排队文档数 |
 | `POST /api/models/delete` | `{ ok }` | 传 `{ id }` 删除未被引用的模型 |
+| `POST /api/models/clear-local-voice-profiles` | `{ ok: true, removed_voice_profiles }` | 管理员传 `{ id }`，清理指定 TTS 模型的本地音色引用 |
 | `POST /api/models/set-role` | `{ ok }` | 传 `{ role, model_id }` 修改默认职责 |
 
 写入要求管理员权限。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。新建和编辑模型接收 `platform_id`、`upstream_name`、`display_name`、`kind`、`enabled` 及对应模态参数。更新需传内部 `id`。内部 ID 由服务端生成并保持稳定，`model_labels` 用于映射界面标签。
@@ -115,9 +116,30 @@
 
 修改向量服务、模型名称或维度时建立新的索引代际。已就绪文档会用保留的父块重新生成子块和向量。已经被职责或索引引用的模型改类型、停用或删除之前，须解除相应引用。
 
+存在私有音色时，修改其 TTS 模型的上游名称、类型、所属平台，修改平台服务地址或提供商，或者删除模型，返回 `409 MODEL_IN_USE`，`detail` 给出 `{ dependency: "voice_profiles", model_ids }`。用户可删除自己的音色。百炼端无法清理时，管理员也可显式清理指定 TTS 模型的本地音色引用，以恢复目录管理。管理员操作影响该模型下所有账号的音色选择，百炼端的音色需另行核对与清理。
+
 `ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`group`（`graph` / `knowledge`）、`default_model` 和 `models`（模型 ID 数组）。设置页的默认职责也返回 `group`。
 
 `POST /api/chat/stream` 可传 `models`，以职责为键、模型 ID 为值。对话流程支持 `router`（意图）、`chitchat`（闲聊）、`normal`（正常）、`reviewer`（审核）。知识库检索另支持 `query_expansion`、`embedding`、`rerank`。省略的职责沿用服务端或知识库默认值。无效职责或模型返回 422。显式选择向量模型时，所有挂载的知识库须使用该模型，否则返回 409。未挂载时，显式选择将检索范围限制为该模型的知识库。HITL 恢复沿用原轮次的选择。
+
+### 2.6 语音对话（`voice`）
+
+| 方法与路径 | 请求参数 / Body | 响应 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET /api/voice/config` | — | `{ asr_models, tts_models, voices }` | 获取启用的语音模型及当前用户的音色 |
+| `POST /api/voice/transcribe` | `multipart/form-data` 的 `model_id`、`audio` | `{ text }` | 识别一轮语音，空文本表示没有识别结果 |
+| `POST /api/voice/enroll` | `multipart/form-data` 的 `model_id`、`name`、`audio` | `VoiceProfile` | 将本人样本提交百炼创建私有音色 |
+| `POST /api/voice/delete` | `{ voice_id, local_only? }` | `{ ok: true, remote_deleted }` | 删除当前用户的音色。默认先在百炼删除 |
+| `POST /api/voice/preview` | `{ voice_id }` | 流式 `audio/mpeg` | 使用就绪音色播报固定的试听文案 |
+| `POST /api/voice/synthesize` | `{ thread_id, message_id, voice_id }` | 流式 `audio/mpeg` | 朗读用户会话中已完成轮次的最终助手回复 |
+
+模型列表项为 `{ id, label }`。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
+
+`VoiceProfile` 为 `{ id, model_id, name, status }`，状态为 `pending`、`ready` 或 `failed`。音色和会话均按 JWT 用户校验归属，未就绪的音色返回 409。转写与录入均接收 16 kHz 单声道 16 位 PCM WAV。转写最多 45 秒，音色录入 10 至 60 秒。应用持久化私有音色的标识和状态，录入样本、输入录音和合成音频均随请求处理。
+
+音色默认删除时，百炼确认删除或确认音色已不存在后返回 `remote_deleted: true`。百炼端无法确认时返回 `502 VOICE_REMOTE_DELETE_FAILED`，保留本地记录以便重试。显式传 `local_only: true` 可独立移除本地记录，返回 `remote_deleted: false`，音色可能仍留在百炼。
+
+没有可朗读的正文时返回 `422 VOICE_REPLY_EMPTY`。超出合成长度的回复朗读前段，并提示剩余内容见文字回复。预取首帧期间发现会话已撤销时返回 `401 SESSION_REVOKED`。流中途撤销时停止输出音频。
 
 ---
 
@@ -169,7 +191,7 @@ data: <json_string>
 | `interrupt` | `{ run_id, interrupt_id, kind, title, description?, payload }` | 挂起执行并按 `kind` 查前端注册表渲染 HITL 交互卡片 |
 | `state_update` | `{ run_id, next_nodes, values }` | 更新右侧调试抽屉中的 Graph State |
 | `error` | `{ run_id, code, message }` | 展示流内错误提示 |
-| `done` | `{ run_id, status, duration_ms? }` | 结束本次流；`status` 取值：`completed` \| `interrupted` \| `cancelled` \| `error` |
+| `done` | `{ run_id, status, duration_ms?, final_message_id? }` | 结束本次流；`status` 取值：`completed` \| `interrupted` \| `cancelled` \| `error` |
 
 ---
 
@@ -177,6 +199,8 @@ data: <json_string>
 对话历史通过消息和 Checkpoint 恢复工具调用、返回结果与挂起的 HITL 卡片。节点起止用于当前流式状态和调试抽屉。
 模型可调用 `report_progress` 发布简短的用户可读说明。后端从 `updates` 提取该调用并发出 `progress`。历史消息的 `progress` 数组包含 `{ progress_id, text }`，供刷新后回看。进度文案与正文 token 分开归约。
 完成后的 `duration_ms` 为本轮从发送到完成的耗时，含人工等待时间。同一值保存在历史用户消息中。路由与审核模型的输出不会进入正文事件。
+
+`final_message_id` 仅在本轮完成且检查点中的最终助手回复含正文时下发。语音模式以这个字段触发朗读，包括最终完成的 HITL 恢复。审核期间的 `answer` 仍可由 `message_remove` 撤回。
 
 知识库工具的 `sources` 是本次检索命中的来源快照数组。每项包含 `parent_id`、`kb_id`、`doc_id`、`file_name`、`section_path` 和 `content`。回答通过 `[来源](#source-<parent_id>)` 引用本轮来源，前端显示紧凑的编号并提供就近的来源预览。历史消息的 `tool_calls[].sources` 提供相同快照。
 明确要求运行 RAG 或检索知识库时，本轮至少尝试一次检索。传入 `kb_ids` 时检索限定在这些库。为空时检索当前用户拥有的可用知识库。引用取自实际召回结果。

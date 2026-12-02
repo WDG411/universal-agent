@@ -1,0 +1,140 @@
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import pytest
+
+from app.core.exceptions import ApplicationError, ConflictError, ForbiddenError
+from app.modules.auth.models import User
+from app.modules.models import service
+from app.modules.models.credentials import encrypt_key
+from app.modules.models.models import ModelEntry, ModelPlatform
+from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformUpdate
+
+
+def test_speech_models_stay_out_of_llm_catalog(monkeypatch):
+    monkeypatch.setattr(service, "load_merged_env", lambda: {"DASHSCOPE_API_KEY": "fixture-key"})
+    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+
+    def entry(kind: str, upstream_name: str) -> ModelEntry:
+        return ModelEntry(
+            id=upstream_name, catalog_id=uuid4(), platform_id=platform.id, kind=kind,
+            upstream_name=upstream_name, enabled=True, disable_thinking=False,
+        )
+
+    registry = service._build_registry([
+        entry("chat", "qwen-plus"),
+        entry("asr", "paraformer-realtime-v2"),
+        entry("tts", "cosyvoice-v3.5-flash"),
+    ], [], [platform])
+
+    assert registry.list_models() == ["qwen-plus"]
+    assert not registry.list_embeddings()
+    assert not registry.list_rerankers()
+
+
+@pytest.mark.asyncio
+async def test_resolving_speech_model_respects_dashscope_platform_credentials(monkeypatch):
+    env = {"DASHSCOPE_API_KEY": "fixture-default-key", "DASHSCOPE_BASE_URL": "https://default.test/compatible-mode/v1"}
+    monkeypatch.setattr(service, "load_merged_env", lambda: env)
+    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+    model = ModelEntry(id="speech", display_name="Speech", upstream_name="cosyvoice-v3.5-flash")
+    catalog = service.ModelCatalogService(AsyncMock())
+    catalog.repo.speech_models = AsyncMock(return_value=[(model, platform)])
+    catalog.repo.revision = AsyncMock()
+
+    connection = await catalog.resolve_speech_model("speech", "tts", lock_catalog=True)
+    assert connection.base_url == env["DASHSCOPE_BASE_URL"]
+    assert connection.api_key == env["DASHSCOPE_API_KEY"]
+    assert connection.api_key not in repr(connection)
+    catalog.repo.revision.assert_awaited_once()
+
+    platform.base_url = "https://workspace.test/compatible-mode/v1"
+    assert await catalog.list_speech_models("tts") == []
+    with pytest.raises(ApplicationError, match="语音模型平台缺少可用的凭证"):
+        await catalog.resolve_speech_model("speech", "tts")
+
+    platform.api_key_ciphertext = encrypt_key("fixture-workspace-key")
+    connection = await catalog.resolve_speech_model("speech", "tts", require_enabled=False)
+    assert connection.base_url == platform.base_url
+    assert connection.api_key == "fixture-workspace-key"
+    assert catalog.repo.speech_models.await_args.kwargs["require_enabled"] is False
+
+
+@pytest.fixture
+def bound_catalog():
+    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+    model = ModelEntry(
+        id="referenced-tts",
+        display_name="Fixture TTS",
+        upstream_name="cosyvoice-v3.5-flash",
+        kind="tts",
+        platform_id=platform.id,
+        enabled=True,
+    )
+    catalog = service.ModelCatalogService(AsyncMock())
+    catalog.repo.revision = AsyncMock()
+    catalog._get = AsyncMock(return_value=model)
+    catalog._get_platform = AsyncMock(return_value=platform)
+    catalog._check_unused = AsyncMock()
+    catalog._finish_edit = AsyncMock()
+    catalog.session.scalars.return_value = [model]
+    return catalog, model, platform
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["delete", "model_update", "platform_update"])
+async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch, operation):
+    catalog, model, platform = bound_catalog
+    actor = User(id=2, is_admin=True)
+
+    async def referenced(session, model_ids):
+        assert session is catalog.session
+        assert tuple(model_ids) == (model.id,)
+        catalog.repo.revision.assert_awaited_once_with(writable=True)
+        return [model.id]
+
+    monkeypatch.setattr(service, "voice_profile_models", referenced)
+    with pytest.raises(ConflictError) as raised:
+        if operation == "delete":
+            await catalog.delete(actor, ModelKey(id=model.id))
+        elif operation == "model_update":
+            await catalog.update(actor, ModelUpdate(
+                id=model.id, display_name=model.display_name, upstream_name="cosyvoice-v3.5-plus",
+                platform_id=platform.id, kind="tts",
+            ))
+        else:
+            await catalog.update_platform(actor, PlatformUpdate(
+                id=platform.id, name="Fixture platform", provider="dashscope",
+                base_url="https://changed.test/compatible-mode/v1", api_key="fixture-key",
+            ))
+
+    assert raised.value.code == "MODEL_IN_USE"
+    assert raised.value.detail == {"dependency": "voice_profiles", "model_ids": [model.id]}
+    catalog._finish_edit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_admin_recovery_clears_only_the_named_tts_model_under_write_lock(bound_catalog, monkeypatch):
+    catalog, model, _ = bound_catalog
+    owner = User(id=1, is_admin=False)
+    admin = User(id=2, is_admin=True)
+    request = ModelKey(id=model.id)
+
+    async def clear(session, model_id):
+        assert session is catalog.session
+        assert model_id == model.id
+        catalog.repo.revision.assert_awaited_once_with(writable=True)
+        return 3
+
+    monkeypatch.setattr(service, "clear_local_voice_profiles", clear)
+    with pytest.raises(ForbiddenError):
+        await catalog.clear_local_voice_profiles(owner, request)
+    catalog.repo.revision.assert_not_awaited()
+    result = await catalog.clear_local_voice_profiles(admin, request)
+    assert result.ok and result.removed_voice_profiles == 3
+    catalog.session.commit.assert_awaited_once()
+
+    model.kind = "asr"
+    with pytest.raises(ApplicationError) as raised:
+        await catalog.clear_local_voice_profiles(admin, request)
+    assert raised.value.code == "INVALID_SPEECH_MODEL"

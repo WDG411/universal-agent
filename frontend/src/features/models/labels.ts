@@ -3,6 +3,7 @@ import type { ModelKind, ModelRoleGroup } from '@/protocol/api';  // 复用前�
 
 export const modelKindLabel: Record<ModelKind, string> = {  // 补全当前数据结构或表达式的这一项。
   chat: '对话', embedding: '向量', rerank: '重排',  // 提供 chat 的值或类型约束。
+  asr: '语音识别', tts: '语音合成',
 };  // 结束或衔接当前声明、表达式或组件参数。
 
 // 职责和模型来自 API。这里定义两个区域的顺序和标题。

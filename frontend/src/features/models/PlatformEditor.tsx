@@ -1,6 +1,6 @@
 // 平台是 Base URL 和 API Key 的唯一编辑入口。所有关联模型会共享保存后的连接。
 
-import { useState, type FormEvent } from 'react';  // 使用 React 的状态和生命周期能力。
+import { useState, type FormEvent, type ReactNode } from 'react';
 import type { ModelPlatform, ModelProvider, ModelProviderOption, PlatformCreate, PlatformUpdate } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
 import { DialogContent } from '@/shared/components/ui/Dialog';  // 引入 @/shared/components/ui/Dialog 提供的能力。
@@ -11,6 +11,7 @@ interface PlatformEditorProps {  // 定义 PlatformEditorProps 所使用的字�
   providers: ModelProviderOption[];  // 提供 providers 的值或类型约束。
   pending: boolean;  // 提供 pending 的值或类型约束。
   error?: string;  // 提供 error 的值或类型约束。
+  errorAction?: ReactNode;
   onCancel: () => void;  // 将 onCancel 交给此控件处理交互。
   onCreate: (body: PlatformCreate) => void;  // 将 onCreate 交给此控件处理交互。
   onUpdate: (body: PlatformUpdate) => void;  // 将 onUpdate 交给此控件处理交互。
@@ -18,7 +19,7 @@ interface PlatformEditorProps {  // 定义 PlatformEditorProps 所使用的字�
 
 const fieldClass = 'grid gap-1.5 text-sm font-medium text-zinc-700';  // 计算或保存 fieldClass。
 
-export function PlatformEditor({ platform, providers, pending, error, onCancel, onCreate, onUpdate }: PlatformEditorProps) {  // 声明 PlatformEditor 的调用入口及其输入约定。
+export function PlatformEditor({ platform, providers, pending, error, errorAction, onCancel, onCreate, onUpdate }: PlatformEditorProps) {
   const [name, setName] = useState(platform?.name ?? '');  // 从 Hook 取得并跟踪 name。
   const [provider, setProvider] = useState<ModelProvider>(platform?.provider ?? providers[0].name);  // 从 Hook 取得并跟踪上游连接使用的模型提供商。
   const [url, setUrl] = useState(platform?.base_url ?? '');  // 从 Hook 取得并跟踪请求或引用的目标地址。
@@ -75,6 +76,7 @@ export function PlatformEditor({ platform, providers, pending, error, onCancel, 
         {endpointChanged && platform?.has_api_key && <p className="text-xs text-zinc-600">更换连接时，请为新平台重新填写或清除旧密钥。</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
         {platform && <p className="text-xs text-zinc-500">保存会更新该平台下的所有模型。向量连接变更会重新建立索引。</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
+        {errorAction}
         <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">{/* 用容器组织本组内容和布局。 */}
           <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>取消</Button>{/* 渲染 Button 组件或元素。 */}
           <Button type="submit" disabled={pending || !name.trim()}>{pending ? '正在保存…' : '保存平台'}</Button>{/* 渲染 Button 组件或元素。 */}

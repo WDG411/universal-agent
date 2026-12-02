@@ -6,7 +6,7 @@ from uuid import uuid4  # 生成独立的随机标识。
 import jwt  # 引入 jwt，供下文使用。
 import pytest  # 声明测试用例、断言辅助和 fixtures。
 from psycopg import connect  # 引入 connect，供下文使用。
-from psycopg.errors import ForeignKeyViolation, UniqueViolation  # 引入供本文件共用的 ForeignKeyViolation、UniqueViolation。
+from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.exceptions import UnauthorizedError  # 引入 UnauthorizedError，供下文使用。
@@ -67,3 +67,39 @@ def test_legacy_tokens_cannot_authenticate_against_new_user_ids():  # 验证 leg
     with pytest.raises(UnauthorizedError):  # 在受控上下文中raises 的结果，退出时自动清理。
         decode_access_token(old_token)  # 调用 decode_access_token 处理当前值。
     assert decode_access_token(create_access_token(1, "test", uuid4()))["sub"] == "1"  # 验证decode_access_token 的结果中指定的项等于「1」。
+
+
+def test_docker_speech_schema_constraints():
+    with connect(settings.db.checkpoint_url) as db:
+        platform_id = db.execute("SELECT id FROM model_catalog.platforms WHERE provider = 'dashscope' LIMIT 1").fetchone()[0]
+        owner_id = db.execute(
+            "INSERT INTO identity.users (username, password_hash) VALUES (%s, 'test') RETURNING id",
+            (f"speech_schema_{uuid4().hex}",),
+        ).fetchone()[0]
+        model_id = f"tts_{uuid4().hex}"
+        model_sql = """
+            INSERT INTO model_catalog.models (id, display_name, upstream_name, platform_id, kind)
+            VALUES (%s, 'Speech schema test', %s, %s, %s)
+        """
+        db.execute(model_sql, (model_id, "cosyvoice-v3.5-flash", platform_id, "tts"))
+        db.execute(model_sql, (f"asr_{uuid4().hex}", "paraformer-realtime-v2", platform_id, "asr"))
+        with pytest.raises(CheckViolation), db.transaction():
+            db.execute(model_sql, (f"invalid_{uuid4().hex}", "invalid", platform_id, "voice"))
+
+        voice_id = uuid4()
+        insert_voice = """
+            INSERT INTO identity.voice_profiles (id, user_id, model_id, name, upstream_voice_id, status)
+            VALUES (%s, %s, %s, 'Schema voice', 'test-voice', %s)
+        """
+        db.execute(insert_voice, (voice_id, owner_id, model_id, "ready"))
+        with pytest.raises(CheckViolation), db.transaction():
+            db.execute(insert_voice, (uuid4(), owner_id, model_id, "invalid"))
+        with pytest.raises(ForeignKeyViolation), db.transaction():
+            db.execute(insert_voice, (uuid4(), owner_id, f"missing_{uuid4().hex}", "pending"))
+        with pytest.raises(ForeignKeyViolation), db.transaction():
+            db.execute("DELETE FROM model_catalog.models WHERE id = %s", (model_id,))
+
+        db.execute("DELETE FROM identity.users WHERE id = %s", (owner_id,))
+        assert db.execute("SELECT id FROM identity.voice_profiles WHERE id = %s", (voice_id,)).fetchone() is None
+        db.execute("DELETE FROM model_catalog.models WHERE id = %s", (model_id,))
+        db.rollback()

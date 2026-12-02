@@ -7,10 +7,14 @@ from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识
 # 定义 Pydantic 数据对象，并声明模型字段的校验和默认值。
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
 
+from app.common.schemas import OkResponse
+
 # 引入供本文件共用的 CatalogRole、ModelKind、ModelRoleGroup、ModelRoleOptions。
 from app.infra.llm.roles import CatalogRole, ModelKind, ModelRoleGroup, ModelRoleOptions
 
 ProviderName = Literal["ollama", "dashscope", "openai", "deepseek"]  # 设置ProviderName。
+SpeechModelKind = Literal["asr", "tts"]
+CatalogModelKind = ModelKind | SpeechModelKind
 ModelId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180, pattern=r"^[\w./:-]+$")]  # 设置ModelId。
 ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]  # 设置ModelName。
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]  # 设置DisplayName。
@@ -23,7 +27,7 @@ class ModelParameters(BaseModel):  # 定义 ModelParameters 的数据结构与�
     display_name: DisplayName  # 声明界面显示名的类型约束。
     upstream_name: ModelName  # 声明upstream_name的类型约束。
     platform_id: UUID  # 声明platform_id的类型约束。
-    kind: ModelKind  # 声明类型标识的类型约束。
+    kind: CatalogModelKind
     enabled: bool = True  # 设置是否启用并声明其类型。
     temperature: float | None = Field(default=None, ge=0, le=2)  # 为模型采样温度声明字段约束、默认值或环境别名。
     max_tokens: int | None = Field(default=None, gt=0, le=1_000_000)  # 为生成长度的 Token 上限声明字段约束、默认值或环境别名。
@@ -106,10 +110,14 @@ class ModelSaveResponse(BaseModel):  # 定义 ModelSaveResponse 的数据结构�
     reindex_documents: int = 0  # 设置本次排队重建索引的文档数并声明其类型。
 
 
+class ClearLocalVoiceProfilesResponse(OkResponse):
+    removed_voice_profiles: int
+
+
 class ProviderView(BaseModel):  # 定义 ProviderView 的数据结构与行为。
     name: ProviderName  # 声明name的类型约束。
     label: str  # 声明label的类型约束。
-    kinds: tuple[ModelKind, ...]  # 声明kinds的类型约束。
+    kinds: tuple[CatalogModelKind, ...]
     configured: bool  # 声明configured的类型约束。
     default_base_url: str  # 声明default_base_url的类型约束。
 

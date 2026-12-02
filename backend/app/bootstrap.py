@@ -19,7 +19,9 @@ from app.modules.models.service import listen_for_model_changes, refresh_model_c
 from app.modules.runs.concurrency import RunGate  # 创建会话执行权守卫。
 from app.modules.runs.engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph  # 编译可恢复的主图。
+from app.modules.runs.engine.history import CheckpointHistory
 from app.modules.runs.repository import RunAttemptRepository  # 创建运行尝试仓储。
+from app.modules.voice.service import VoiceService
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
@@ -41,6 +43,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
 
         app.state.checkpointer = checkpointer  # 历史查询和对话恢复共享同一套检查点存储。
         app.state.execution = execution  # 向发送与恢复接口提供统一编译后的图入口。
+        app.state.voice = VoiceService(CheckpointHistory(execution).get_completed_reply)
         # 执行权由同一应用内的发送、恢复和删除入口共享，确保它们看到相同的会话占用状态。
         app.state.run_gate = RunGate()  # 在发送、恢复和删除之间协调同一会话的独占执行权。
         app.state.run_attempts = RunAttemptRepository()  # 给每次 SSE 尝试记录独立状态与图版本。

@@ -1,0 +1,140 @@
+from collections.abc import AsyncGenerator
+from typing import Annotated
+
+from anyio import move_on_after
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+
+from app.core.config import settings
+from app.core.exceptions import ApplicationError, UnauthorizedError
+from app.core.logging import get_logger
+from app.infra.redis import enforce_rate_limit
+from app.infra.speech import MAX_ASR_WAV_BYTES, MAX_ENROLL_WAV_BYTES
+from app.modules.auth.deps import get_stream_identity, get_stream_user_id
+from app.modules.auth.sessions import AccessIdentity
+from app.modules.auth.streams import guarded_stream
+from app.modules.models.schemas import ModelId
+
+from .schemas import (
+    SynthesizeRequest, Transcription, VoiceConfig, VoiceDeleteRequest, VoiceDeleteResponse, VoiceProfileItem, VoiceRequest,
+)
+from .service import VoiceService
+
+router = APIRouter(prefix="/api/voice", tags=["语音对话"])
+logger = get_logger(__name__)
+
+
+def _get_service(request: Request) -> VoiceService:
+    return request.app.state.voice
+
+
+Service = Annotated[VoiceService, Depends(_get_service)]
+UserId = Annotated[int, Depends(get_stream_user_id)]
+Identity = Annotated[AccessIdentity, Depends(get_stream_identity)]
+ModelForm = Annotated[ModelId, Form()]
+AudioFile = Annotated[UploadFile, File()]
+
+
+async def _read_audio(file: UploadFile, limit: int) -> bytes:
+    try:
+        if file.size is None or file.size <= limit:
+            audio = await file.read(limit + 1)
+            if len(audio) <= limit:
+                return audio
+        raise ApplicationError("语音文件超过大小限制", status_code=413, code="VOICE_AUDIO_TOO_LARGE")
+    finally:
+        await file.close()
+
+
+async def _limit(operation: str, user_id: int) -> None:
+    await enforce_rate_limit(f"voice-{operation}", str(user_id), settings.redis.runs_per_minute)
+
+
+async def _audio_response(
+    request: Request, identity: AccessIdentity, source: AsyncGenerator[bytes, None],
+) -> StreamingResponse:
+    revoked = False
+
+    def on_revoked() -> None:
+        nonlocal revoked
+        revoked = True
+
+    stream = guarded_stream(source, identity, request.app.state.session_revocations, on_revoked=on_revoked)
+
+    async def close_stream() -> None:
+        with move_on_after(3, shield=True):
+            await stream.aclose()
+
+    try:
+        first = await anext(stream)
+    except StopAsyncIteration as exc:
+        if revoked:
+            raise UnauthorizedError("会话已失效，请重新登录", code="SESSION_REVOKED") from exc
+        raise ApplicationError("未收到语音音频，请重试", status_code=502, code="VOICE_EMPTY_AUDIO") from exc
+    except BaseException:
+        await close_stream()
+        raise
+
+    async def body() -> AsyncGenerator[bytes, None]:
+        try:
+            yield first
+            async for chunk in stream:
+                yield chunk
+        except Exception as exc:
+            logger.warning(
+                "语音流在首帧之后中断",
+                error_code=exc.code if isinstance(exc, ApplicationError) else type(exc).__name__,
+            )
+            raise
+        finally:
+            await close_stream()
+
+    return StreamingResponse(
+        body(), media_type="audio/mpeg", background=BackgroundTask(close_stream),
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/config", response_model=VoiceConfig, summary="获取语音模型与私有音色")
+async def get_voice_config(service: Service, user_id: UserId) -> VoiceConfig:
+    return await service.config(user_id)
+
+
+@router.post("/transcribe", response_model=Transcription, summary="转写用户的一轮语音")
+async def transcribe(
+    service: Service, user_id: UserId, model_id: ModelForm, audio: AudioFile,
+) -> Transcription:
+    await _limit("transcribe", user_id)
+    return await service.transcribe(model_id, await _read_audio(audio, MAX_ASR_WAV_BYTES))
+
+
+@router.post("/enroll", response_model=VoiceProfileItem, summary="创建私有复刻音色")
+async def enroll(
+    service: Service, user_id: UserId, model_id: ModelForm,
+    name: Annotated[str, Form(min_length=1, max_length=80)], audio: AudioFile,
+) -> VoiceProfileItem:
+    await _limit("enroll", user_id)
+    return await service.enroll(user_id, model_id, name, await _read_audio(audio, MAX_ENROLL_WAV_BYTES))
+
+
+@router.post("/delete", response_model=VoiceDeleteResponse, summary="删除私有音色")
+async def delete_voice(service: Service, user_id: UserId, payload: VoiceDeleteRequest) -> VoiceDeleteResponse:
+    return await service.delete(user_id, payload.voice_id, local_only=payload.local_only)
+
+
+@router.post("/preview", response_class=StreamingResponse, summary="试听复刻音色")
+async def preview(
+    request: Request, service: Service, identity: Identity, payload: VoiceRequest,
+) -> StreamingResponse:
+    await _limit("synthesize", identity.user_id)
+    return await _audio_response(request, identity, service.preview(identity.user_id, payload.voice_id))
+
+
+@router.post("/synthesize", response_class=StreamingResponse, summary="朗读已完成的助手回复")
+async def synthesize(
+    request: Request, service: Service, identity: Identity, payload: SynthesizeRequest,
+) -> StreamingResponse:
+    await _limit("synthesize", identity.user_id)
+    source = await service.synthesize(identity.user_id, payload)
+    return await _audio_response(request, identity, source)

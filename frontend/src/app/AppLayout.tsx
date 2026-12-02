@@ -91,6 +91,7 @@ export function AppLayout() {  // 声明 AppLayout 的调用入口及其输入�
         <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />  // 渲染 KnowledgeWorkspace 组件或元素。
       ) : (  // 补全当前数据结构或表达式的这一项。
         <ConversationWorkspace /* 渲染 ConversationWorkspace 组件或元素。 */
+          accountId={user?.id}
           threadId={threadId} /* 提供 threadId 的值或类型约束。 */
           threadTitle={activeThread?.title} /* 提供 threadTitle 的值或类型约束。 */
           knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */

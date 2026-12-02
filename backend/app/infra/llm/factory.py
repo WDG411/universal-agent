@@ -102,7 +102,7 @@ class ModelFactory:  # 定义 ModelFactory 的数据结构与行为。
 
     # 从合并环境中查找规格引用的地址和凭证，模型配置文件只存这些变量名。
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
-    def _resolve_auth(  # 声明 _resolve_auth 入口，具体输入和返回值由签名约束。
+    def resolve_auth(
         provider_spec: ProviderSpec,  # 接收参数 provider_spec，类型由签名约束。
         env: Mapping[str, str],  # 接收参数 env，类型由签名约束。
     ) -> tuple[str, str]:  # 使用str作为当前表达式的输入。
@@ -126,7 +126,7 @@ class ModelFactory:  # 定义 ModelFactory 的数据结构与行为。
         if spec.temperature is not None:  # 仅当条件成立时执行：模型采样温度不指向空值。
             kwargs["temperature"] = spec.temperature  # 设置kwargs['temperature']。
 
-        api_key, base_url = cls._resolve_auth(provider_spec, env)  # _resolve_auth 的结果，结果存入(api_key, base_url)。
+        api_key, base_url = cls.resolve_auth(provider_spec, env)
         if base_url:  # 仅当条件成立时执行：上游请求地址。
             kwargs["base_url"] = base_url  # 设置kwargs['base_url']。
         if api_key:  # 仅当条件成立时执行：上游访问密钥。
@@ -151,7 +151,7 @@ class ModelFactory:  # 定义 ModelFactory 的数据结构与行为。
         provider_spec: ProviderSpec,  # 接收参数 provider_spec，类型由签名约束。
         env: Mapping[str, str],  # 接收参数 env，类型由签名约束。
     ) -> Embeddings:  # 使用Embeddings作为当前表达式的输入。
-        api_key, base_url = cls._resolve_auth(provider_spec, env)  # _resolve_auth 的结果，结果存入(api_key, base_url)。
+        api_key, base_url = cls.resolve_auth(provider_spec, env)
         if provider_spec.model_provider == "ollama":  # 仅当条件成立时执行：provider_spec的 model_provider等于「ollama」。
             kwargs: dict[str, Any] = {  # 设置具名参数并声明其类型。
                 "model": spec.upstream_name or spec.name,  # 将模型客户端加入当前映射。
@@ -187,7 +187,7 @@ class ModelFactory:  # 定义 ModelFactory 的数据结构与行为。
         provider_spec: ProviderSpec,  # 接收参数 provider_spec，类型由签名约束。
         env: Mapping[str, str],  # 接收参数 env，类型由签名约束。
     ) -> DashScopeReranker:  # 使用DashScopeReranker作为当前表达式的输入。
-        api_key, base_url = cls._resolve_auth(provider_spec, env)  # _resolve_auth 的结果，结果存入(api_key, base_url)。
+        api_key, base_url = cls.resolve_auth(provider_spec, env)
         return DashScopeReranker(  # 返回创建 DashScopeReranker 实例。
             model_name=spec.upstream_name or spec.name,  # 提供模型名称。
             api_key=api_key,  # 提供上游访问密钥。

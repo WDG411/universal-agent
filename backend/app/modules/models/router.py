@@ -11,7 +11,8 @@ from app.modules.auth.deps import get_current_user  # 引入 get_current_user，
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    ConsoleResponse, ModelCreate, ModelKey, ModelMetaResponse, ModelSaveResponse, ModelUpdate,  # 补全当前多行表达式的组成项。
+    ClearLocalVoiceProfilesResponse, ConsoleResponse, ModelCreate, ModelKey,
+    ModelMetaResponse, ModelSaveResponse, ModelUpdate,
     PlatformCreate, PlatformKey, PlatformUpdate, RoleUpdate,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
 from .service import ModelCatalogService  # 引入 ModelCatalogService，供下文使用。
@@ -91,6 +92,15 @@ async def delete(  # 按指定条件移除记录。
     # 删除保护放在服务及数据库层，独立于前端确认框。
     await service.delete(user, body)  # 等待按指定条件移除记录完成。
     return OkResponse()  # 返回创建 OkResponse 实例。
+
+
+@router.post("/models/clear-local-voice-profiles", response_model=ClearLocalVoiceProfilesResponse)
+async def clear_local_voice_profiles(
+    body: ModelKey,
+    user: User = Depends(get_current_user),
+    service: ModelCatalogService = Depends(get_service),
+) -> ClearLocalVoiceProfilesResponse:
+    return await service.clear_local_voice_profiles(user, body)
 
 
 @router.post("/models/set-role", response_model=OkResponse)  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。

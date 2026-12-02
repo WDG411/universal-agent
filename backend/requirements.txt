@@ -67,3 +67,5 @@ pytest>=8.3.0
 pytest-asyncio>=0.25.0
 # 支持上游 HTTP 请求和 FastAPI 的 HTTP 测试客户端。
 httpx>=0.28.0
+# 使用异步 WebSocket 直连百炼语音识别与合成接口。
+websockets>=15,<18

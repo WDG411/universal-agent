@@ -1,7 +1,7 @@
 # 跨进程感知登录会话撤销。已经建立的 SSE 通过 sid 独立监听。
 
 import asyncio  # 管理监听、授权检查和有界流转发。
-from collections.abc import AsyncGenerator, Iterator  # 声明连接和订阅产物。
+from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import aclosing, contextmanager  # 释放流与订阅。
 from uuid import UUID  # 使用已签发的会话标识。
 
@@ -73,6 +73,7 @@ async def _wait_for_revocation(identity: AccessIdentity, signal: asyncio.Event) 
 
 async def guarded_stream[T](  # 从开始到关闭都能感知会话撤销。
     source: AsyncGenerator[T, None], identity: AccessIdentity, revocations: SessionRevocations,  # 传入连接来源与已验证身份。
+    *, on_revoked: Callable[[], None] | None = None,
 ) -> AsyncGenerator[T, None]:  # 保留原流的消息协议。
     frames: asyncio.Queue[T] = asyncio.Queue(maxsize=1)  # 对慢客户端保持背压。
 
@@ -84,6 +85,8 @@ async def guarded_stream[T](  # 从开始到关闭都能感知会话撤销。
     with revocations.subscribe(identity.sid) as signal:  # 订阅后复核，覆盖开流前的撤销间隙。
         if not await _is_authorized(identity) or signal.is_set():  # 避免在校验前启动模型或知识库订阅。
             await source.aclose()  # 关闭未开始的源。
+            if on_revoked is not None:
+                on_revoked()
             return  # 首帧尚未发送，安全退出。
         watcher = asyncio.create_task(_wait_for_revocation(identity, signal))  # 独立等待授权失效。
         producer = asyncio.create_task(forward())  # 在稳定任务上下文中运行应用逻辑。
@@ -104,6 +107,8 @@ async def guarded_stream[T](  # 从开始到关闭都能感知会话撤销。
                     receive.cancel()  # 回收未读取消息的协程。
                     await asyncio.gather(receive, return_exceptions=True)  # 消费取消结果。
                 receive = None  # 当前没有遗留读任务。
+            if on_revoked is not None:
+                on_revoked()
         finally:  # 连接断开和授权撤销都回收图和订阅。
             tasks = (producer, watcher) if receive is None else (producer, watcher, receive)  # 收拢仍需关闭的任务。
             for task in tasks:  # 先通知所有子任务退出。

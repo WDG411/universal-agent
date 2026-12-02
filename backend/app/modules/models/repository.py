@@ -30,6 +30,31 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         # 同类型模型按 ID 稳定排序，前端刷新后不会随扫描顺序跳动。
         return list(await self.session.scalars(select(ModelEntry).order_by(ModelEntry.kind, ModelEntry.id)))  # 返回展开为列表。
 
+    async def speech_models(
+        self,
+        kind: str,
+        upstream_names: frozenset[str],
+        *,
+        model_id: str | None = None,
+        require_enabled: bool = True,
+    ) -> list[tuple[ModelEntry, ModelPlatform]]:
+        statement = (
+            select(ModelEntry, ModelPlatform)
+            .join(ModelPlatform, ModelEntry.platform_id == ModelPlatform.id)
+            .where(
+                ModelPlatform.provider == "dashscope",
+                ModelEntry.kind == kind,
+                ModelEntry.upstream_name.in_(upstream_names),
+            )
+            .order_by(ModelEntry.display_name, ModelEntry.id)
+            .execution_options(populate_existing=True)
+        )
+        if model_id is not None:
+            statement = statement.where(ModelEntry.id == model_id)
+        if require_enabled:
+            statement = statement.where(ModelEntry.enabled.is_(True))
+        return [(model, platform) for model, platform in await self.session.execute(statement)]
+
     async def roles(self) -> list[RoleBinding]:  # 声明异步 roles 入口，具体输入和返回值由签名约束。
         # 绑定行独立于展示名，模型重命名后职责关联保持一致。
         return list(await self.session.scalars(select(RoleBinding).order_by(RoleBinding.role)))  # 返回展开为列表。

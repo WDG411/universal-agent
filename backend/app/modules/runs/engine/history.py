@@ -17,7 +17,7 @@ from .serialization import (  # 从 .serialization 引入下面这组依赖。
     is_internal_message,  # 补全当前多行表达式的组成项。
     serialize_state_values,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
-from .turn_timing import turn_duration_ms  # 引入 turn_duration_ms，供下文使用。
+from .turn_timing import latest_assistant_reply, turn_duration_ms
 
 
 # 图被打断时，最新工具消息可能仍留在子图。递归读取并用消息 ID 合并，保持唯一且可回看。
@@ -95,6 +95,22 @@ def _messages_to_items(raw_messages: list[BaseMessage]) -> list[MessageItem]:  #
 class CheckpointHistory:  # 定义 CheckpointHistory 的数据结构与行为。
     def __init__(self, execution: RunExecution) -> None:  # 初始化实例持有的依赖与内部状态。
         self.execution = execution  # 设置self.execution。
+
+    async def get_completed_reply(self, thread_id: UUID, message_id: str) -> str | None:
+        snapshot = await self.execution.graph.aget_state(checkpoint_config(thread_id))
+        values = snapshot.values if snapshot and isinstance(snapshot.values, dict) else {}
+        messages: list[BaseMessage] = values.get("messages") or []
+        turn_end = len(messages)
+        for index in range(turn_end - 1, -1, -1):
+            message = messages[index]
+            if not isinstance(message, HumanMessage) or is_internal_message(message):
+                continue
+            if turn_duration_ms(message) is not None:
+                answer = latest_assistant_reply(messages[index + 1:turn_end])
+                if answer is not None and answer.id == message_id:
+                    return extract_message_text(answer.content).strip() or None
+            turn_end = index
+        return None
 
     # 存在挂起项才额外读取子图快照。正常完成时直接使用主图折叠后的历史。
     async def get_messages(self, thread_id: UUID) -> ThreadMessagesResponse:  # 存在挂起项才额外读取子图快照。正常完成时直接使用主图折叠后的历史。

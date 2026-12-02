@@ -5,7 +5,13 @@ import type { AgentSseEvent, InterruptPayload } from '@/protocol/events';  // �
 
 export type ChatRunStatus = 'idle' | 'streaming' | 'interrupted' | 'error';  // 定义 ChatRunStatus 所使用的字段或可选类型。
 
+export interface CompletedReply {
+  runId: string;
+  messageId: string;
+}
+
 export interface ThreadChatRuntime {  // 定义 ThreadChatRuntime 所使用的字段或可选类型。
+  completedReply?: CompletedReply;
   hydrated: boolean;  // 记录历史快照是否已加载。
   messages: MessageItem[];  // 记录按时间排列的消息。
   status: ChatRunStatus;  // 记录当前执行或资源状态。
@@ -256,7 +262,7 @@ export function applySseEvent(  // 按事件类型归约对话状态，前置校
 
     // 把耗时归入本轮用户消息，归还活跃执行标识，并按终态保留等待或错误。
     case 'done': {  // 写入执行终态和轮次耗时。
-      const { duration_ms } = sseEvent.data;  // 补全当前数据结构或表达式的这一项。
+      const { duration_ms, final_message_id, run_id } = sseEvent.data;
       const userIndex = state.messages.findLastIndex((message) => message.role === 'user');  // 计算或保存 userIndex。
       const messages = duration_ms != null && userIndex >= 0  // 计算或保存按时间排列的消息。
         ? state.messages.map((message, index) => index === userIndex ? { ...message, duration_ms } : message)  // 补全当前数据结构或表达式的这一项。
@@ -271,6 +277,8 @@ export function applySseEvent(  // 按事件类型归约对话状态，前置校
         ...state,  // 展开已有属性，供当前对象或组件复用。
         messages,  // 补全当前数据结构或表达式的这一项。
         status: nextStatus,  // 记录当前执行或资源状态。
+        completedReply: nextStatus === 'idle' && sseEvent.data.status === 'completed' && final_message_id
+          && state.activeRunId === run_id ? { runId: run_id, messageId: final_message_id } : state.completedReply,
         activeTasks: [],  // 记录当前尚未结束的图任务。
         activeRunId: null,  // 记录用来过滤过期 SSE 的执行 ID。
       };  // 结束或衔接当前声明、表达式或组件参数。

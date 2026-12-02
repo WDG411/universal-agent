@@ -138,7 +138,7 @@ export interface ModelMetaResponse {  // 定义 ModelMetaResponse 所使用的�
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 // 模型 ID 只用于引用。连接和模型参数均从设置页管理。
-export type ModelKind = ModelRoleOptions['kind'];  // 定义 ModelKind 所使用的字段或可选类型。
+export type ModelKind = ModelRoleOptions['kind'] | 'asr' | 'tts';
 export type CatalogRole = ModelRole | 'chunking_advisor';  // 定义 CatalogRole 所使用的字段或可选类型。
 export type ModelProvider = 'ollama' | 'dashscope' | 'openai' | 'deepseek';  // 定义 ModelProvider 所使用的字段或可选类型。
 
@@ -187,6 +187,10 @@ export interface ModelSaveResponse extends OkResponse {  // 定义 ModelSaveResp
   reindex_documents?: number;  // 提供 reindex_documents 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
+export interface ClearLocalVoiceProfilesResponse extends OkResponse {
+  removed_voice_profiles: number;
+}
+
 export interface ModelProviderOption {  // 定义 ModelProviderOption 所使用的字段或可选类型。
   name: ModelProvider;  // 提供 name 的值或类型约束。
   label: string;  // 提供 label 的值或类型约束。
@@ -199,7 +203,7 @@ export interface ModelRoleBinding {  // 定义 ModelRoleBinding 所使用的字�
   role: CatalogRole;  // 记录执行职责。
   group: ModelRoleGroup;  // 记录模型的对话流程或知识库分组。
   label: string;  // 提供 label 的值或类型约束。
-  kind: ModelKind;  // 记录载荷类型标识。
+  kind: ModelRoleOptions['kind'];
   model_id: string;  // 记录用于提交和关联的内部模型 ID。
 }  // 结束或衔接当前声明、表达式或组件参数。
 

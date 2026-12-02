@@ -21,10 +21,10 @@ from .serialization import (  # 从 .serialization 引入下面这组依赖。
     knowledge_sources,  # 补全当前多行表达式的组成项。
     serialize_state_values,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
-from .turn_timing import latest_user_message, turn_duration_ms  # 提取最后一条真实用户消息。
+from .turn_timing import latest_assistant_reply, latest_user_message, turn_duration_ms
 from app.core.logging import get_logger  # 获取结构化日志器。
 
-from ..events import RunEvent, RunEventName  # 引入供本文件共用的 RunEvent、RunEventName。
+from ..events import DoneFields, RunEvent, RunEventName
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 _INTERNAL_MODEL_NODES = {"route_node", "review_node"}  # 设置_INTERNAL_MODEL_NODES。
@@ -286,13 +286,18 @@ class GraphStreamTranslator:  # 把 LangGraph 原始输出投影成稳定的浏�
             status=end_status,  # 提供当前状态。
             duration_ms=self._elapsed_ms(),  # 为调用传入 duration_ms。
         )  # 结束参数声明，进入函数体。
-        fields: dict[str, Any] = {"status": end_status}  # 设置fields并声明其类型。
+        fields: DoneFields = {"status": end_status}
         if end_status == "completed":  # 仅当条件成立时执行：end_status等于「completed」。
             values = snapshot.values if snapshot and isinstance(snapshot.values, dict) else {}  # 按当前条件为values选择对应值。
-            user_message = latest_user_message(values.get("messages") or [])  # 提取最后一条真实用户消息，结果存入user_message。
+            messages = values.get("messages") or []
+            user_message = latest_user_message(messages)
             # 优先读取持久化的轮次耗时，使跨 HITL 恢复的多段运行共享一条最终耗时。
             duration = turn_duration_ms(user_message)  # turn_duration_ms 的结果，结果存入duration。
             fields["duration_ms"] = duration if duration is not None else round(self._elapsed_ms())  # 按当前条件为fields['duration_ms']选择对应值。
+            if duration is not None and values.get("review_passed"):
+                answer = latest_assistant_reply(messages)
+                if answer and answer.id and extract_message_text(answer.content).strip():
+                    fields["final_message_id"] = answer.id
         events.append(self._event("done", **fields))  # 把当前项追加到末尾。
         return events  # 返回events。
 

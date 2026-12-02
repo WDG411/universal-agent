@@ -1,12 +1,12 @@
 # agent-react 数据库架构设计
 
-本文描述当前实现。PostgreSQL 包含 **11 张业务表和 3 张检查点表**。检查点结构对应本地安装的 `langgraph-checkpoint-postgres 3.2.1`。Milvus 字段和索引以本地基础集合的只读检查结果为例。
+本文描述当前业务表与 3 张检查点表。检查点结构对应本地安装的 `langgraph-checkpoint-postgres 3.2.1`。Milvus 字段和索引以本地基础集合的只读检查结果为例。
 
 ## 1. 数据存放位置
 
 | 存储 | 职责 | 主要读取方 |
 | --- | --- | --- |
-| PostgreSQL `identity` | 用户、密码哈希与账号状态 | 登录与鉴权 |
+| PostgreSQL `identity` | 用户、密码哈希、登录会话和私有复刻音色 | 登录、鉴权和语音对话 |
 | PostgreSQL `conversation` | 会话归属、标题、SSE 执行尝试 | 导航、运行服务 |
 | PostgreSQL `knowledge` | 库配置、向量模型绑定、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
 | PostgreSQL `model_catalog` | 平台连接、模型参数、职责绑定与目录版本 | 设置控制台和运行时 |
@@ -24,10 +24,12 @@
 ```mermaid
 erDiagram
     users ||--o{ threads : owns
+    users ||--o{ voice_profiles : owns
     threads ||--o{ run_attempts : has
     users ||--o{ bases : owns
     platforms ||--o{ models : provides
     models ||--o{ role_bindings : serves
+    models ||--o{ voice_profiles : synthesizes
     bases ||--o{ documents : contains
     documents ||--o{ ingestion_jobs : queues
     documents ||--o{ parent_chunks : yields
@@ -63,6 +65,10 @@ erDiagram
 `identity.sessions` 管理单次设备登录。字段 `id` 对应 JWT 的 `sid`，`user_id` 指向账号，`created_at` 记录登录时间，`expires_at` 限制整个家族的期限，`revoked_at` 保存撤销时间。
 
 `identity.refresh_tokens` 管理该家族的刷新链。字段 `token_hash` 保存随机凭证摘要，`session_id` 关联登录会话，`issued_at` 记录发放时间，`used_at` 标记旧凭证已消费。Redis 保存带 TTL 的会话缓存与限流依据，PostgreSQL 裁决请求授权。
+
+### 私有复刻音色
+
+`identity.voice_profiles` 使用 UUID `id` 标识音色。每条记录保存 `user_id`、`model_id`、音色名称 `name`、百炼的 `upstream_voice_id`、创建时间 `created_at` 和 `pending / ready / failed` 状态。用户外键用于归属隔离，语音模型外键保护已绑定的配置。语音录入和播报的音频数据随请求处理。
 
 ### 2.2 `conversation.threads` — 会话元数据
 

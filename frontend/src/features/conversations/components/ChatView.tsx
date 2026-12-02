@@ -18,10 +18,12 @@ import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/comp
 import { cn } from '@/shared/lib/cn';  // 引入 @/shared/lib/cn 提供的能力。
 import { EMPTY_THREAD_RUNTIME } from '../runtime/reducer';  // 引入 ../runtime/reducer 提供的能力。
 import { useChatStore } from '../runtime/store';  // 引入 ../runtime/store 提供的能力。
+import { VoiceControls } from '../voice/VoiceControls';
 import { ChatComposer, type ComposerOptions } from './ChatComposer';  // 引入 ./ChatComposer 提供的能力。
 import { ConversationHistory } from './ConversationHistory';  // 引入 ./ConversationHistory 提供的能力。
 
 interface ChatViewProps extends ComposerOptions {  // 定义 ChatViewProps 所使用的字段或可选类型。
+  accountId?: number;
   threadId?: string;  // 提供 threadId 的值或类型约束。
   threadTitle?: string;  // 提供 threadTitle 的值或类型约束。
   isInspectorOpen: boolean;  // 提供 isInspectorOpen 的值或类型约束。
@@ -49,6 +51,7 @@ const ORCHESTRATOR_PROMPTS = [  // 计算或保存 ORCHESTRATOR_PROMPTS。
 ] as const;  // 结束或衔接当前声明、表达式或组件参数。
 
 export function ChatView({  // 声明 ChatView 的调用入口及其输入约定。
+  accountId,
   threadId,  // 补全当前数据结构或表达式的这一项。
   threadTitle,  // 补全当前数据结构或表达式的这一项。
   models,  // 补全当前数据结构或表达式的这一项。
@@ -207,6 +210,17 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
                 onStopStreaming={onStopStreaming} /* 将 onStopStreaming 交给此控件处理交互。 */
                 isStreaming={isStreaming} /* 提供 isStreaming 的值或类型约束。 */
                 isInterrupted={isInterrupted} /* 提供 isInterrupted 的值或类型约束。 */
+                voiceControls={accountId !== undefined && (
+                  <VoiceControls
+                    key={`${accountId}:${threadId}`}
+                    accountId={accountId}
+                    threadId={threadId}
+                    completedReply={runtime.completedReply}
+                    busy={requestActive || isStreaming || isInterrupted}
+                    interrupted={isInterrupted}
+                    onTranscript={onSendMessage}
+                  />
+                )}
               />{/* 结束或衔接当前声明、表达式或组件参数。 */}
             </div>{/* 结束 div 对应的界面区域。 */}
           </div>{/* 结束 div 对应的界面区域。 */}
