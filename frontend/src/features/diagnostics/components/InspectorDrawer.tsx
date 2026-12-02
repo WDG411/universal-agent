@@ -1,6 +1,6 @@
 // 按需查看事件、token 合并内容和服务端图快照。
 
-import { useState } from 'react';  // 使用 React 的状态和生命周期能力。
+import { useId, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';  // 借用无障碍控件基元及其交互语义。
 import {  // 导入下方列出的共享依赖。
   Activity,  // 补全当前数据结构或表达式的这一项。
@@ -15,7 +15,7 @@ import { motion } from 'motion/react';  // 为界面状态转换提供动画。
 import type { ThreadStateResponse } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import { Badge } from '@/shared/components/ui/Badge';  // 引入 @/shared/components/ui/Badge 提供的能力。
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
-import type { RecordedSseEvent } from '../eventLog';  // 引入 ../eventLog 提供的能力。
+import type { DiagnosticTurn, RecordedSseEvent } from '../eventLog';
 import { useInspectorStore } from '../store';  // 引入 ../store 提供的能力。
 
 interface InspectorDrawerProps {  // 定义 InspectorDrawerProps 所使用的字段或可选类型。
@@ -107,6 +107,37 @@ function EventRow({ item }: { item: RecordedSseEvent }) {  // 声明 EventRow �
   );  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
+function TurnEventGroup({ turn, defaultExpanded }: { turn: DiagnosticTurn; defaultExpanded: boolean }) {
+  const [userExpanded, setUserExpanded] = useState<boolean>();
+  const expanded = userExpanded ?? defaultExpanded;
+  const rowsId = useId();
+
+  return (
+    <section className="rounded-xl border border-zinc-200 bg-white">
+      <h3 className={expanded ? 'sticky top-0 z-10' : undefined}>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={rowsId}
+          onClick={() => setUserExpanded(!expanded)}
+          className="group flex w-full cursor-pointer items-center gap-2 rounded-xl border-zinc-200 bg-zinc-50 px-3 py-2.5 text-left text-[13px] leading-5 font-medium text-zinc-900 hover:bg-zinc-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 aria-expanded:rounded-b-none aria-expanded:border-b"
+        >
+          <ChevronRight
+            aria-hidden="true"
+            className="size-4 shrink-0 text-zinc-500 transition-transform group-aria-expanded:rotate-90 motion-reduce:transition-none"
+          />
+          <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">{turn.title}</span>
+        </button>
+      </h3>
+      <div id={rowsId} hidden={!expanded} className="space-y-1.5 p-2">
+        {expanded && turn.rows.map((item) => item.event.event === 'token'
+          ? <TokenRow key={item.id} item={item} />
+          : <EventRow key={item.id} item={item} />)}
+      </div>
+    </section>
+  );
+}
+
 export function InspectorDrawer({  // 声明 InspectorDrawer 的调用入口及其输入约定。
   threadId,  // 补全当前数据结构或表达式的这一项。
   serverState,  // 补全当前数据结构或表达式的这一项。
@@ -116,16 +147,14 @@ export function InspectorDrawer({  // 声明 InspectorDrawer 的调用入口及�
   const [tab, setTab] = useState<'events' | 'state'>('events');  // 从 Hook 取得并跟踪 tab。
   const isOpen = useInspectorStore((s) => s.isOpen);  // 从 Hook 取得并跟踪 isOpen。
   const toggleOpen = useInspectorStore((s) => s.toggleOpen);  // 从 Hook 取得并跟踪 toggleOpen。
-  const eventsByThread = useInspectorStore((s) => s.eventsByThread);  // 从 Hook 取得并跟踪 eventsByThread。
-  const liveStateByThread = useInspectorStore((s) => s.liveStateByThread);  // 从 Hook 取得并跟踪 liveStateByThread。
+  const turns = useInspectorStore((state) => threadId ? state.turnsByThread[threadId] : undefined);
+  const liveState = useInspectorStore((state) => threadId ? state.liveStateByThread[threadId] : undefined);
   const clearThreadEvents = useInspectorStore((s) => s.clearThreadEvents);  // 从 Hook 取得并跟踪 clearThreadEvents。
 
   if (!isOpen) {  // 仅在当前条件满足时执行后续逻辑。
     return null;  // 以当前分支的结果结束本步骤。
   }  // 结束或衔接当前声明、表达式或组件参数。
 
-  const events = threadId ? (eventsByThread[threadId] ?? []) : [];  // 计算或保存 events。
-  const liveState = threadId ? liveStateByThread[threadId] : undefined;  // 计算或保存 liveState。
   // 优先使用主动加载的后端快照，缺少时回退到随 SSE 更新的图状态。
   const displayState = serverState ?? liveState;  // 计算或保存 displayState。
 
@@ -162,7 +191,7 @@ export function InspectorDrawer({  // 声明 InspectorDrawer 的调用入口及�
               className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-zinc-500 transition-all hover:text-zinc-800 data-[state=active]:bg-white data-[state=active]:font-medium data-[state=active]:text-zinc-950 data-[state=active]:shadow-2xs cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
             >{/* 结束或衔接当前声明、表达式或组件参数。 */}
               <Activity className="h-3.5 w-3.5" />{/* 渲染 Activity 组件或元素。 */}
-              <span>SSE ({events.length})</span>{/* 渲染行内文字或图标。 */}
+              <span>SSE</span>
             </Tabs.Trigger>{/* 结束 Tabs.Trigger 对应的界面区域。 */}
             <Tabs.Trigger /* 渲染 Tabs.Trigger 组件或元素。 */
               value="state" /* 设置控件的当前值。 */
@@ -202,14 +231,14 @@ export function InspectorDrawer({  // 声明 InspectorDrawer 的调用入口及�
         <Tabs.Content value="events" className="flex-1 overflow-y-auto p-3.5 text-xs outline-none">{/* 渲染 Tabs.Content 组件或元素。 */}
           {!threadId ? (  // 补全当前数据结构或表达式的这一项。
             <div className="py-10 text-center text-zinc-400">选择或新建会话后查看实时运行数据</div>  // 用容器组织本组内容和布局。
-          ) : events.length === 0 ? (  // 补全当前数据结构或表达式的这一项。
+          ) : !turns?.length ? (
             <div className="py-10 text-center text-zinc-400">暂无 SSE 事件流</div>  // 用容器组织本组内容和布局。
           ) : (  // 补全当前数据结构或表达式的这一项。
-            <div className="space-y-1.5">{/* 用容器组织本组内容和布局。 */}
-              {events.map((item) => item.event.event === 'token'  // 补全当前数据结构或表达式的这一项。
-                ? <TokenRow key={item.id} item={item} />  // 补全当前数据结构或表达式的这一项。
-                : <EventRow key={item.id} item={item} />)}{/* 呈现当前控件的可见文本或子项。 */}
-            </div>  // 结束 div 对应的界面区域。
+            <div key={threadId} className="space-y-2">
+              {turns.map((turn, index) => (
+                <TurnEventGroup key={turn.id} turn={turn} defaultExpanded={index === turns.length - 1} />
+              ))}
+            </div>
           )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
         </Tabs.Content>{/* 结束 Tabs.Content 对应的界面区域。 */}
 

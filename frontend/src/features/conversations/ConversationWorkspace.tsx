@@ -10,7 +10,7 @@ import { threadQueryKeys, useThreadMessages, useThreadState } from './api';  // 
 import { ChatView } from './components/ChatView';  // 引入 ./components/ChatView 提供的能力。
 import { useKnowledgeStore } from './runtime/attachments';  // 引入 ./runtime/attachments 提供的能力。
 import { useChatStore } from './runtime/store';  // 引入 ./runtime/store 提供的能力。
-import { useChatStream } from './runtime/useChatStream';  // 引入 ./runtime/useChatStream 提供的能力。
+import { useChatStream, type ChatStreamContext } from './runtime/useChatStream';
 
 const EMPTY_IDS: string[] = [];  // 计算或保存 EMPTY_IDS。
 
@@ -74,11 +74,11 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
 
   // 标题事件更新会话列表，诊断观察同时接收可记录的运行事件。
   const handleSseEvent = useCallback(  // 从 Hook 取得并跟踪 handleSseEvent。
-    (tid: string, event: AgentSseEvent) => {  // 补全当前数据结构或表达式的这一项。
+    (tid: string, event: AgentSseEvent, context: ChatStreamContext) => {
       if (event.event === 'thread_title' && event.data.thread_id === tid) {  // 仅在当前条件满足时执行后续逻辑。
         void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });  // 补全当前数据结构或表达式的这一项。
       }  // 结束或衔接当前声明、表达式或组件参数。
-      appendInspectorEvent(tid, event);  // 执行 appendInspectorEvent，更新或消费当前数据。
+      appendInspectorEvent(tid, event, context.prompt, context.kind === 'resume' ? context.interruptId : undefined);
     },  // 结束或衔接当前声明、表达式或组件参数。
     [appendInspectorEvent, queryClient],  // 补全当前数据结构或表达式的这一项。
   );  // 结束或衔接当前声明、表达式或组件参数。

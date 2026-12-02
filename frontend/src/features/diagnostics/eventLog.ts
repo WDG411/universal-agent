@@ -15,9 +15,74 @@ export interface RecordedSseEvent {  // 定义 RecordedSseEvent 所使用的字�
   };  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
+export interface DiagnosticTurn {
+  id: string;
+  title: string;
+  rows: RecordedSseEvent[];
+  latestRunId: string;
+  interruptId?: string;
+}
+
 // 为检查器缓存设置有限窗口，防止多轮历史分片持续占用内存。
 const MAX_ROWS = 200;  // 计算或保存 MAX_ROWS。
 const MAX_LIVE_FRAGMENTS = 80;  // 计算或保存 MAX_LIVE_FRAGMENTS。
+const TITLE_LENGTH = 30;
+const titleSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+function turnTitle(prompt?: string): string {
+  const text = prompt?.trim().replace(/\s+/g, ' ');
+  if (!text) return '未记录用户输入';
+
+  let title = '';
+  let length = 0;
+  for (const { segment } of titleSegmenter.segment(text)) {
+    if (length === TITLE_LENGTH) return `${title.trimEnd()}…`;
+    title += segment;
+    length += 1;
+  }
+  return title;
+}
+
+export function appendTurnEvent(
+  turns: DiagnosticTurn[],
+  entry: RecordedSseEvent,
+  prompt?: string,
+  resumedInterruptId?: string,
+): DiagnosticTurn[] {
+  const { event } = entry;
+  const runId = event.data.run_id;
+  let index = turns.findLastIndex((turn) => turn.latestRunId === runId);
+  // 人工恢复是一次新的 SSE 运行，凭中断 ID 找回用户最初提交的轮次。
+  if (index === -1 && resumedInterruptId !== undefined) {
+    index = turns.findLastIndex((turn) => turn.interruptId === resumedInterruptId);
+  }
+
+  const previousTurn = turns[index];
+  const turn: DiagnosticTurn = {
+    id: previousTurn?.id ?? runId,
+    title: previousTurn?.title ?? turnTitle(prompt),
+    latestRunId: runId,
+    interruptId: event.event === 'interrupt' ? event.data.interrupt_id : previousTurn?.interruptId,
+    rows: appendEventRow(previousTurn?.rows ?? [], entry),
+  };
+  if (event.event === 'done' && event.data.status === 'completed') turn.interruptId = undefined;
+
+  const nextTurns = [...turns];
+  nextTurns[index === -1 ? turns.length : index] = turn;
+
+  // 保持每个会话原有的 200 条事件行上限，从最早的轮次开始淘汰。
+  let remaining = MAX_ROWS;
+  for (let turnIndex = nextTurns.length - 1; turnIndex >= 0; turnIndex -= 1) {
+    const item = nextTurns[turnIndex];
+    if (remaining === 0) return nextTurns.slice(turnIndex + 1);
+    if (item.rows.length > remaining) {
+      nextTurns[turnIndex] = { ...item, rows: item.rows.slice(-remaining) };
+      return nextTurns.slice(turnIndex);
+    }
+    remaining -= item.rows.length;
+  }
+  return nextTurns;
+}
 
 // 运行结束时释放独立分片，只保存已拼接的内容和累计数量。
 export function finishTokenBatches(rows: RecordedSseEvent[], runId: string): RecordedSseEvent[] {  // 声明 finishTokenBatches 的调用入口及其输入约定。

@@ -7,11 +7,15 @@ import { ApiError } from '@/shared/api/http';  // 引入 @/shared/api/http 提�
 import { postSseStream } from '@/shared/api/sse';  // 引入 @/shared/api/sse 提供的能力。
 import { useChatStore } from './store';  // 引入 ./store 提供的能力。
 
+export type ChatStreamContext =
+  | { kind: 'message'; prompt: string }
+  | { kind: 'resume'; interruptId: string; prompt?: string };
+
 export interface UseChatStreamOptions {  // 定义 UseChatStreamOptions 所使用的字段或可选类型。
   threadId?: string;  // 提供 threadId 的值或类型约束。
   kbIds?: string[];  // 提供 kbIds 的值或类型约束。
   models: ModelSelections;  // 提供 models 的值或类型约束。
-  onSseEvent?: (threadId: string, event: AgentSseEvent) => void;  // 将 onSseEvent 交给此控件处理交互。
+  onSseEvent?: (threadId: string, event: AgentSseEvent, context: ChatStreamContext) => void;
   onStreamFinished?: (threadId: string, runId?: string) => void;  // 将 onStreamFinished 交给此控件处理交互。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -30,7 +34,7 @@ export function useChatStream({  // 声明 useChatStream 的调用入口及其�
   const abortThread = useChatStore((s) => s.abortThread);  // 从 Hook 取得并跟踪 abortThread。
 
   const runStream = useCallback(  // 从 Hook 取得并跟踪 runStream。
-    async <TReq,>(targetThreadId: string, path: string, body: TReq) => {  // 补全当前数据结构或表达式的这一项。
+    async <TReq,>(targetThreadId: string, path: string, body: TReq, context: ChatStreamContext) => {
       const controller = new AbortController();  // 计算或保存 controller。
       let runId: string | undefined;  // 补全当前数据结构或表达式的这一项。
       setController(targetThreadId, controller);  // 执行 setController，更新或消费当前数据。
@@ -48,7 +52,7 @@ export function useChatStream({  // 声明 useChatStream 的调用入口及其�
             if (event.event === 'run_start') runId = event.data.run_id;  // 仅在当前条件满足时执行后续逻辑。
             // 同一事件驱动会话状态与可选的诊断回调，各自维护对应的展示数据。
             dispatchEvent(targetThreadId, event);  // 执行 dispatchEvent，更新或消费当前数据。
-            onSseEvent?.(targetThreadId, event);  // 补全当前数据结构或表达式的这一项。
+            onSseEvent?.(targetThreadId, event, context);
           },  // 结束或衔接当前声明、表达式或组件参数。
         });  // 结束或衔接当前声明、表达式或组件参数。
       } catch (err) {  // 捕获请求或解析失败并提供界面反馈。
@@ -86,7 +90,7 @@ export function useChatStream({  // 声明 useChatStream 的调用入口及其�
         kb_ids: kbIds,  // 提供 kb_ids 的值或类型约束。
         models,  // 补全当前数据结构或表达式的这一项。
       };  // 结束或衔接当前声明、表达式或组件参数。
-      await runStream(threadId, '/chat/stream', body);  // 等待此异步操作完成再继续。
+      await runStream(threadId, '/chat/stream', body, { kind: 'message', prompt: trimmed });
     },  // 结束或衔接当前声明、表达式或组件参数。
     [kbIds, models, pushUserMessage, runStream, threadId],  // 补全当前数据结构或表达式的这一项。
   );  // 结束或衔接当前声明、表达式或组件参数。
@@ -94,13 +98,20 @@ export function useChatStream({  // 声明 useChatStream 的调用入口及其�
   // 提交中断 ID 和人工决定，实际执行环境由后端按原轮次恢复。
   const resumeInterrupt = useCallback(  // 从 Hook 取得并跟踪 resumeInterrupt。
     async (interruptId: string, decision: ResumeDecision) => {  // 补全当前数据结构或表达式的这一项。
-      if (!threadId || useChatStore.getState().controllers[threadId]) return;  // 仅在当前条件满足时执行后续逻辑。
+      if (!threadId) return;
+      const { controllers, byThread } = useChatStore.getState();
+      if (controllers[threadId]) return;
+      const runtime = byThread[threadId];
+      // 刷新页面后，待恢复轮次的原始提问由历史消息提供。
+      const prompt = runtime?.pendingInterrupt?.interrupt_id === interruptId
+        ? runtime.messages.findLast((message) => message.role === 'user')?.content
+        : undefined;
       const body: ChatResumeRequest = {  // 计算或保存HTTP 请求正文。
         thread_id: threadId,  // 记录服务端会话 ID。
         interrupt_id: interruptId,  // 记录定位待恢复中断的 ID。
         decision,  // 补全当前数据结构或表达式的这一项。
       };  // 结束或衔接当前声明、表达式或组件参数。
-      await runStream(threadId, '/chat/resume', body);  // 等待此异步操作完成再继续。
+      await runStream(threadId, '/chat/resume', body, { kind: 'resume', interruptId, prompt });
     },  // 结束或衔接当前声明、表达式或组件参数。
     [runStream, threadId],  // 补全当前数据结构或表达式的这一项。
   );  // 结束或衔接当前声明、表达式或组件参数。
