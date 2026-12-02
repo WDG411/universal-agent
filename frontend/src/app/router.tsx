@@ -48,7 +48,8 @@ export function AppRouter() {  // 声明 AppRouter 的调用入口及其输入�
           element={isAuthenticated ? <AppLayout /> : <Navigate to="/login" replace />} /* 提供 element 的值或类型约束。 */
         />{/* 结束或衔接当前声明、表达式或组件参数。 */}
         {/* 独立设置路由复用鉴权，进入后无需加载会话列表与知识库连接。 */}
-        <Route path="/settings" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />{/* 渲染 Route 组件或元素。 */}
+        <Route path="/settings" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
+        <Route path="/settings/voice" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="*" element={<Navigate to={isAuthenticated ? '/' : '/login'} replace />} />{/* 渲染 Route 组件或元素。 */}
       </Routes>{/* 结束 Routes 对应的界面区域。 */}
     </BrowserRouter>  // 结束 BrowserRouter 对应的界面区域。

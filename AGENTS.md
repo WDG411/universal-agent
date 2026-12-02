@@ -44,6 +44,7 @@ agent-react/
   - 服务端持久数据走 TanStack Query；实时流态与中断态走 Zustand，并由 `features/conversations/runtime/reducer.ts` 纯函数归约。
   - `src/protocol/` **严禁使用 `any`**，字段与后端保持 `snake_case`。
   - POST-SSE 统一通过 `shared/api/sse.ts`（`fetch + ReadableStream + AbortController`）解析；401 自动清理登录态并跳转登录。
+- 平台、模型、知识库等**导航项和页签**不得在标签后附加装饰性的数字徽标。业务数量在列表、表格或正文中按需展示。
 - **交付门禁**：每次修改前端代码后，必须确保以下两项全部通过：
   1. `npm run lint`（ESLint 无报错）
   2. `npm run build`（`tsc -b && vite build` 无报错）

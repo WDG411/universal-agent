@@ -23,7 +23,6 @@ export type WorkspaceSection = 'chat' | 'knowledge';  // 定义 WorkspaceSection
 interface ThreadSidebarProps {  // 定义 ThreadSidebarProps 所使用的字段或可选类型。
   username: string;  // 提供 username 的值或类型约束。
   activeSection: WorkspaceSection;  // 提供 activeSection 的值或类型约束。
-  knowledgeCount: number;  // 提供 knowledgeCount 的值或类型约束。
   threads: ChatThreadItem[];  // 提供 threads 的值或类型约束。
   activeThreadId?: string;  // 提供 activeThreadId 的值或类型约束。
   isLoading: boolean;  // 提供 isLoading 的值或类型约束。
@@ -39,7 +38,6 @@ interface ThreadSidebarProps {  // 定义 ThreadSidebarProps 所使用的字段�
 export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其输入约定。
   username,  // 补全当前数据结构或表达式的这一项。
   activeSection,  // 补全当前数据结构或表达式的这一项。
-  knowledgeCount = 0,  // 提供 knowledgeCount 的值或类型约束。
   threads = [],  // 提供 threads 的值或类型约束。
   activeThreadId,  // 补全当前数据结构或表达式的这一项。
   isLoading,  // 补全当前数据结构或表达式的这一项。
@@ -120,16 +118,6 @@ export function ThreadSidebar({  // 声明 ThreadSidebar 的调用入口及其�
           >{/* 结束或衔接当前声明、表达式或组件参数。 */}
             <BookOpen className="h-3.5 w-3.5" />{/* 渲染 BookOpen 组件或元素。 */}
             <span>知识库</span>{/* 渲染行内文字或图标。 */}
-            {knowledgeCount > 0 && (  // 补全当前数据结构或表达式的这一项。
-              <span className={cn(
-                'rounded-full px-1.5 text-[10px] font-semibold',
-                activeSection === 'knowledge'
-                  ? 'bg-blue-50 text-blue-600'
-                  : 'bg-slate-300/65 text-slate-700',
-              )}>{/* 渲染行内文字或图标。 */}
-                {knowledgeCount}{/* 将表达式计算的值放入当前界面区域。 */}
-              </span>  // 结束 span 对应的界面区域。
-            )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
           </button>{/* 结束 button 对应的界面区域。 */}
         </div>{/* 结束 div 对应的界面区域。 */}
       </div>{/* 结束 div 对应的界面区域。 */}

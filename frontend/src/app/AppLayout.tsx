@@ -74,7 +74,6 @@ export function AppLayout() {  // 声明 AppLayout 的调用入口及其输入�
       <ThreadSidebar /* 渲染 ThreadSidebar 组件或元素。 */
         username={user?.username ?? '未知用户'} /* 提供 username 的值或类型约束。 */
         activeSection={activeSection} /* 提供 activeSection 的值或类型约束。 */
-        knowledgeCount={knowledgeBases.length} /* 提供 knowledgeCount 的值或类型约束。 */
         threads={threads} /* 提供 threads 的值或类型约束。 */
         activeThreadId={threadId} /* 提供 activeThreadId 的值或类型约束。 */
         isLoading={threadListQuery.isLoading} /* 提供 isLoading 的值或类型约束。 */

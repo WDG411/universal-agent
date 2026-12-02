@@ -66,7 +66,7 @@ python -m app.worker
 
 数据库使用 `identity`、`conversation`、`knowledge`、`model_catalog` 和 `checkpoint`。旧版访问令牌升级后须重新登录。首次部署应用前，先让 Docker 完成数据库初始化。
 
-模型目录通过左下角头像 → 设置 → 模型管理。先在「平台」配置共享的 Base URL 和 API Key，然后在「模型」添加上游名称并选择平台。平台 API Key 只以密文写入 `model_catalog.platforms.api_key_ciphertext`。默认连接未保存平台 Key 时可使用 `.env` 的提供商密钥。部署时可配置 `MODEL_API_KEY_ENCRYPTION_SECRET` 并和数据库一起保管。默认本机开发模式下首位注册账号自动获得权限。生产部署通过受信数据库连接为指定账号设置 `identity.users.is_admin`。模型引用和职责绑定的限制见 [协议文档](./docs/protocol.md#25-模型目录与设置)。
+通过左下角头像 → 设置 → 模型控制台打开配置页。先在「平台」标签页配置共享的 Base URL 和 API Key，然后在「模型」标签页添加上游名称并选择平台。平台 API Key 只以密文写入 `model_catalog.platforms.api_key_ciphertext`。默认连接未保存平台 Key 时可使用 `.env` 的提供商密钥。部署时可配置 `MODEL_API_KEY_ENCRYPTION_SECRET` 并和数据库一起保管。默认本机开发模式下首位注册账号自动获得权限。生产部署通过受信数据库连接为指定账号设置 `identity.users.is_admin`。模型引用和职责绑定的限制见 [协议文档](./docs/protocol.md#25-模型目录与设置)。
 
 ### 3. 启动前端工作台
 
@@ -87,7 +87,7 @@ npm run dev
 
 在模型管理中，给现有 DashScope 平台添加语音识别模型 `paraformer-realtime-v2` 和语音合成模型 `cosyvoice-v3.5-flash`，两者使用同一个已配置的百炼平台连接。试用时请在百炼控制台核对这两个模型的可用额度及用完即停状态。
 
-打开会话输入区的语音设置，用约 10–20 秒的本人录音创建音色。音色就绪后可以试听并开始语音对话。浏览器需要麦克风权限，远程部署通过 HTTPS 提供访问。识别文字沿用当前会话的 Agent，最终回复通过复刻音色播报。
+通过设置侧栏的「语音」打开配置页，选择识别模型，用约 10–20 秒的本人录音创建音色。音色就绪后可先试听，再返回会话开启麦克风。会话输入区的语音设置入口也可直接打开此页。浏览器需要麦克风权限，远程部署通过 HTTPS 提供访问。识别文字沿用当前会话的 Agent，最终回复通过复刻音色播报。
 
 ### 前端依赖清单
 
