@@ -56,3 +56,17 @@ agent-react/
 - **RPC 风格**：所有接口统一 `/api/<模块>/<动作>`（**无 `/v1`**），**仅允许 `GET` 和 `POST`**，禁止 `PUT` / `PATCH` / `DELETE`。
 - **鉴权与归属校验**：业务接口强制 JWT，注册、登录和健康检查公开，刷新与登出使用受保护的会话 Cookie，涉及 `thread_id` / `kb_id` / `doc_id` 的操作必须校验归属权。
 - **契约同步**：修改接口或 SSE 事件时，按 `docs/protocol.md` → `backend/app/modules/*/schemas.py` → `frontend/src/protocol/` 顺序同步更新。
+
+## Agent skills
+
+### Issue tracker
+
+读取、创建或更新工单时，见 [Gitee Issues 工作流](docs/agents/issue-tracker.md)。
+
+### Triage labels
+
+分类或更新工单的分流状态时，见 [分流标签](docs/agents/triage-labels.md)。
+
+### Domain docs
+
+查阅领域术语或架构决策时，见 [单一领域文档布局](docs/agents/domain.md)。
