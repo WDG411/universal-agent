@@ -1,7 +1,7 @@
 // 按会话持有实时运行状态和请求控制器。事件转换由纯 reducer 管理。
 
 import { create } from 'zustand';  // 创建可订阅的界面状态。
-import type { ModelRole, ModelSelections, ThreadMessagesResponse } from '@/protocol/api';  // 复用前后端互通的数据契约。
+import type { ThreadMessagesResponse } from '@/protocol/api';
 import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import {  // 导入下方列出的共享依赖。
   appendOptimisticUserMessage,  // 补全当前数据结构或表达式的这一项。
@@ -14,8 +14,6 @@ import {  // 导入下方列出的共享依赖。
 interface ChatStoreState {  // 定义 ChatStoreState 所使用的字段或可选类型。
   byThread: Record<string, ThreadChatRuntime>;  // 提供 byThread 的值或类型约束。
   controllers: Record<string, AbortController | undefined>;  // 提供 controllers 的值或类型约束。
-  modelSelections: ModelSelections;  // 提供 modelSelections 的值或类型约束。
-  selectModel: (role: ModelRole, model?: string) => void;  // 提供 selectModel 的值或类型约束。
   hydrateThread: (threadId: string, data: ThreadMessagesResponse) => void;  // 提供 hydrateThread 的值或类型约束。
   pushUserMessage: (threadId: string, content: string) => void;  // 提供 pushUserMessage 的值或类型约束。
   dispatchEvent: (threadId: string, event: AgentSseEvent) => void;  // 提供 dispatchEvent 的值或类型约束。
@@ -29,15 +27,6 @@ interface ChatStoreState {  // 定义 ChatStoreState 所使用的字段或可选
 export const useChatStore = create<ChatStoreState>((set, get) => ({  // 补全当前数据结构或表达式的这一项。
   byThread: {},  // 提供 byThread 的值或类型约束。
   controllers: {},  // 提供 controllers 的值或类型约束。
-  modelSelections: {},  // 提供 modelSelections 的值或类型约束。
-
-  // 保存下一轮模型覆盖。选回默认时移除已有选择。
-  selectModel: (role, model) => set((state) => {  // 提供 selectModel 的值或类型约束。
-    const selections = { ...state.modelSelections };  // 计算或保存 selections。
-    if (model) selections[role] = model;  // 仅在当前条件满足时执行后续逻辑。
-    else delete selections[role];  // 补全当前数据结构或表达式的这一项。
-    return { modelSelections: selections };  // 返回这一分支计算出的对象。
-  }),  // 结束或衔接当前声明、表达式或组件参数。
 
   hydrateThread: (threadId, data) =>  // 提供 hydrateThread 的值或类型约束。
     set((state) => ({  // 执行 set，更新或消费当前数据。
@@ -121,6 +110,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({  // 补全�
   // 退出时先中止全部请求，再清空模型草稿和每个会话的运行视图。
   resetAll: () => {  // 提供 resetAll 的值或类型约束。
     Object.values(get().controllers).forEach((ctrl) => ctrl?.abort());  // 执行 Object.values，更新或消费当前数据。
-    set({ byThread: {}, controllers: {}, modelSelections: {} });  // 执行 set，更新或消费当前数据。
+    set({ byThread: {}, controllers: {} });
   },  // 结束或衔接当前声明、表达式或组件参数。
 }));  // 结束或衔接当前声明、表达式或组件参数。

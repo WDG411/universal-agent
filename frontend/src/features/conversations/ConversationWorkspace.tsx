@@ -4,15 +4,18 @@ import { useCallback, useEffect, useMemo } from 'react';  // 使用 React 的状
 import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
 import { InspectorDrawer } from '@/features/diagnostics/components/InspectorDrawer';  // 引入 @/features/diagnostics/components/InspectorDrawer 提供的能力。
 import { finishDiagnosticRun, useDiagnostics } from '@/features/diagnostics/controller';  // 引入 @/features/diagnostics/controller 提供的能力。
-import type { KnowledgeBaseItem } from '@/protocol/api';  // 复用前后端互通的数据契约。
+import { useModelCatalog } from '@/features/models/api';
+import type { KnowledgeBaseItem, ModelSelections } from '@/protocol/api';
 import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { threadQueryKeys, useThreadMessages, useThreadState } from './api';  // 引入 ./api 提供的能力。
 import { ChatView } from './components/ChatView';  // 引入 ./components/ChatView 提供的能力。
 import { useKnowledgeStore } from './runtime/attachments';  // 引入 ./runtime/attachments 提供的能力。
+import { resolveModelSelections, useModelPreferences } from './runtime/modelPreferences';
 import { useChatStore } from './runtime/store';  // 引入 ./runtime/store 提供的能力。
 import { useChatStream, type ChatStreamContext } from './runtime/useChatStream';
 
 const EMPTY_IDS: string[] = [];  // 计算或保存 EMPTY_IDS。
+const EMPTY_MODELS: ModelSelections = {};
 
 interface ConversationWorkspaceProps {  // 定义 ConversationWorkspaceProps 所使用的字段或可选类型。
   accountId?: number;
@@ -28,9 +31,13 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
 }: ConversationWorkspaceProps) {  // 补全当前数据结构或表达式的这一项。
   // 运行结束后通过同一个缓存实例刷新会话、历史和诊断查询。
   const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
-  // 输入框职责选择只作用于新的一轮，恢复保留服务端快照。
-  const modelSelections = useChatStore((s) => s.modelSelections);  // 从 Hook 取得并跟踪 modelSelections。
-  const selectModel = useChatStore((s) => s.selectModel);  // 从 Hook 取得并跟踪 selectModel。
+  const savedModels = useModelPreferences((s) => (
+    accountId === undefined ? EMPTY_MODELS : s.byAccount[accountId] ?? EMPTY_MODELS
+  ));
+  const saveModel = useModelPreferences((s) => s.select);
+  const { data: catalog } = useModelCatalog();
+  // 用最新候选项解析保存的覆盖，停用或删除的模型让该职责回到默认配置。
+  const modelSelections = catalog ? resolveModelSelections(savedModels, catalog.role_options) : savedModels;
   const { isInspectorOpen, toggleInspector, appendInspectorEvent } = useDiagnostics();  // 补全当前数据结构或表达式的这一项。
   // 保存的挂载与最新可访问知识库取交集，避免请求引用已删除的库。
   // 按会话保存挂载，避免切换会话后带上上一页选择。
@@ -109,12 +116,14 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
       accountId={accountId}
       threadId={threadId} /* 提供 threadId 的值或类型约束。 */
       threadTitle={threadTitle} /* 提供 threadTitle 的值或类型约束。 */
-      models={models} /* 提供 models 的值或类型约束。 */
+      models={modelSelections}
       attachedEmbeddingModels={attachedEmbeddingModels} /* 提供 attachedEmbeddingModels 的值或类型约束。 */
       embeddingConflict={embeddingConflict} /* 提供 embeddingConflict 的值或类型约束。 */
       knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */
       attachedKbIds={attachedKbIds} /* 提供 attachedKbIds 的值或类型约束。 */
-      onSelectModel={selectModel} /* 将 onSelectModel 交给此控件处理交互。 */
+      onSelectModel={(role, model) => {
+        if (accountId !== undefined) saveModel(accountId, role, model);
+      }}
       onToggleKnowledgeBase={(kbId) => {  // 将 onToggleKnowledgeBase 交给此控件处理交互。
         if (threadId) {  // 仅在当前条件满足时执行后续逻辑。
           toggleThreadAttachment(threadId, kbId);  // 执行 toggleThreadAttachment，更新或消费当前数据。
