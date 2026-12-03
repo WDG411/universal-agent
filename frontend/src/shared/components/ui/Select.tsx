@@ -16,6 +16,7 @@ interface SelectProps {  // 定义 SelectProps 所使用的字段或可选类型
   options: SelectOption[];  // 记录供用户选择的选项。
   placeholder?: string;  // 提供 placeholder 的值或类型约束。
   disabled?: boolean;  // 记录当前是否禁止交互。
+  ariaLabel?: string;
   className?: string;  // 记录保持组件基础样式并合并局部样式。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -25,11 +26,13 @@ export function Select({  // 声明 Select 的调用入口及其输入约定。
   options,  // 补全当前数据结构或表达式的这一项。
   placeholder = '请选择',  // 提供 placeholder 的值或类型约束。
   disabled,  // 补全当前数据结构或表达式的这一项。
+  ariaLabel,
   className,  // 补全当前数据结构或表达式的这一项。
 }: SelectProps) {  // 补全当前数据结构或表达式的这一项。
   return (  // 返回当前状态下的组件内容。
     <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled}>{/* 渲染 SelectPrimitive.Root 组件或元素。 */}
       <SelectPrimitive.Trigger /* 渲染 SelectPrimitive.Trigger 组件或元素。 */
+        aria-label={ariaLabel}
         className={cn(  // 设置保持组件基础样式并合并局部样式。
           'flex h-9 w-full items-center justify-between rounded-xl border border-slate-200/90 bg-white px-3 text-xs font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.02)] transition-all outline-none hover:border-slate-300 focus:border-blue-500 focus:ring-3 focus:ring-blue-500/12 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer',  // 使用这段固定文本、标签或类名。
           className,  // 补全当前数据结构或表达式的这一项。
