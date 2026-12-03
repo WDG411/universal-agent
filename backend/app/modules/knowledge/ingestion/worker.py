@@ -112,7 +112,7 @@ async def _clean_vectors(store: VectorIndex | None, doc_id: UUID) -> None:
             logger.exception("清理文档未提交向量失败", doc_id=str(doc_id))  # 标记需排查的旧索引数据。
 
 
-async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategies: IngestionStrategies) -> str:
+async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategies: IngestionStrategies, user_id: int) -> str:
     markdown = await asyncio.to_thread(checkpoint.load_markdown)
     if markdown is not None:
         return markdown
@@ -126,7 +126,7 @@ async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategie
     checkpoint.check_stop()
 
     try:
-        markdown = await strategies.normalize_titles(source, raw)
+        markdown = await strategies.normalize_titles(source, raw, user_id)
         if not isinstance(markdown, str) or not markdown.strip():
             raise ValueError("标题整理未返回有效正文")
     except ParsePaused:
@@ -142,7 +142,7 @@ async def _index_document(
     doc: KnowledgeDocument,
     job: IngestionJob,
     stop: Event,
-    refresh_catalog: Callable[[], Awaitable[None]],
+    refresh_catalog: Callable[[int], Awaitable[None]],
     strategies: IngestionStrategies,
 ) -> None:
     source = Path(doc.storage_path)  # 解析与检查点的共享存储路径。
@@ -161,7 +161,8 @@ async def _index_document(
                     parents = await KnowledgeRepository(session).get_parent_chunks_for_reindex(doc.id)  # 恢复已有正文。
                 children = await asyncio.to_thread(strategies.chunker.split_children, parents, **child_parameters)
             else:  # 常规入库可复用已经完成的解析检查点。
-                markdown = await _prepare_markdown(source, checkpoint, strategies)
+                await refresh_catalog(doc.user_id)
+                markdown = await _prepare_markdown(source, checkpoint, strategies, doc.user_id)
                 checkpoint.check_stop()  # 关停时保留刚完成的正文。
                 await _set_indexing(job, doc.user_id)  # 将解析后的阶段推送给页面。
                 parents, children = await asyncio.to_thread(  # 对合并后的原文统一切分。
@@ -184,8 +185,8 @@ async def _index_document(
             generation = await _catalog_id(job)  # 解析完成后先核对是否仍使用目标代际。
             if generation != job.catalog_id:  # 在途文档未包含于管理员的就绪文档重建列表。
                 raise GenerationChanged(generation)  # 自己切到新代际并复用解析结果。
-            await refresh_catalog()  # 同步在独立 Worker 进程中的模型目录。
-            store = await strategies.open_index(job.embedding_model, generation)
+            await refresh_catalog(doc.user_id)  # 同步在独立 Worker 进程中的模型目录。
+            store = await strategies.open_index(job.embedding_model, generation, doc.user_id)
             if store is None:
                 raise GenerationChanged(await _catalog_id(job))
             checkpoint.check_stop()
@@ -236,7 +237,7 @@ async def _heartbeat(connection: AsyncConnection, job: IngestionJob, stop: Event
 
 
 async def _process_next(
-    stop: Event, refresh_catalog: Callable[[], Awaitable[None]], strategies: IngestionStrategies,
+    stop: Event, refresh_catalog: Callable[[int], Awaitable[None]], strategies: IngestionStrategies,
 ) -> bool:
     async with engine.connect() as connection:  # 为文档锁保留连接，长任务期间不打开事务。
         claimed = await claim(connection)  # SKIP LOCKED 在短事务中抢占任务。
@@ -273,7 +274,7 @@ async def _listen_for_jobs(wake: asyncio.Event) -> None:  # 在单独连接上�
 
 
 async def run_ingestion_worker(  # 运行可独立部署的队列消费者。
-    stop: Event, refresh_catalog: Callable[[], Awaitable[None]], *,
+    stop: Event, refresh_catalog: Callable[[int], Awaitable[None]], *,
     strategies: IngestionStrategies, concurrency: int = 2,
 ) -> None:  # 停机后调用方关闭进程基础设施。
     wake = asyncio.Event()  # 多条通知可合并为一次队列检查。

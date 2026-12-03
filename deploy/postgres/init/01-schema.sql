@@ -42,21 +42,24 @@ CREATE INDEX ix_run_attempts_thread_time ON conversation.run_attempts (thread_id
 
 -- 一个平台可提供多个模型，连接地址与加密凭证集中维护。
 CREATE TABLE model_catalog.platforms (  -- 维护多个模型共用的提供商连接和密文凭证。
-    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),  -- 本表主键，由类型和用途决定生成方式。
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id bigint NOT NULL REFERENCES identity.users (id) ON DELETE CASCADE,
     name text NOT NULL CHECK (length(btrim(name)) > 0),  -- 供用户或管理员辨识此资源的名称。
     provider text NOT NULL CHECK (provider IN ('ollama', 'dashscope', 'openai', 'deepseek')),  -- 限定上游客户端使用的协议适配器。
     base_url text,  -- 自定义上游连接地址，空值由提供商选择默认地址。
     api_key_ciphertext bytea,  -- 保存平台密钥的认证加密密文。
-    updated_at timestamptz NOT NULL DEFAULT now()  -- 保留最近修改时刻，用于排序和同步。
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (user_id, id)
 );  -- 结束本表定义并应用列和约束。
 
 CREATE TABLE model_catalog.models (  -- 维护上游模型名称、类型、专属参数与索引代际。
-    id text PRIMARY KEY,  -- 本表主键，由类型和用途决定生成方式。
+    id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    user_id bigint NOT NULL,
     catalog_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),  -- 稳定区分现有索引代际，变更向量空间时刷新。
     display_name text NOT NULL CHECK (length(display_name) > 0),  -- 用于界面显示的模型名称。
     upstream_name text NOT NULL CHECK (length(btrim(upstream_name)) > 0),  -- 实际随 API 请求发送的模型名称。
-    -- 连接配置由平台拥有。仍有模型引用的平台不能删除。
-    platform_id uuid NOT NULL REFERENCES model_catalog.platforms (id),  -- 关联平台并共享连接和密钥，有引用时阻止删除平台。
+    -- 平台和模型必须归同一账号。平台被删除时，模型随之清理。
+    platform_id uuid NOT NULL,
     kind text NOT NULL CHECK (kind IN ('chat', 'embedding', 'rerank')),  -- 区分对话、向量或重排模型。
     enabled boolean NOT NULL DEFAULT true,  -- 控制模型能否调用或文档是否参与检索。
     temperature double precision CHECK (temperature BETWEEN 0 AND 2),  -- 可选的生成采样温度，限制在接受范围内。
@@ -64,7 +67,10 @@ CREATE TABLE model_catalog.models (  -- 维护上游模型名称、类型、专�
     disable_thinking boolean NOT NULL DEFAULT false,  -- 要求支持该参数的模型关闭思考输出。
     dimensions integer CHECK (dimensions > 0),  -- 向量输出的空间维度，只适用于向量模型。
     updated_at timestamptz NOT NULL DEFAULT now(),  -- 保留最近修改时刻，用于排序和同步。
-    UNIQUE (id, kind),  -- 提供职责绑定复合外键引用的唯一键。
+    UNIQUE (user_id, id),
+    UNIQUE (user_id, id, kind),
+    CONSTRAINT models_owner_platform_upstream_key UNIQUE (user_id, platform_id, upstream_name),
+    FOREIGN KEY (user_id, platform_id) REFERENCES model_catalog.platforms (user_id, id) ON DELETE CASCADE,
     CHECK ((kind = 'embedding') = (dimensions IS NOT NULL)),  -- 强制只有向量模型声明输出维度。
     CHECK (kind = 'chat' OR (temperature IS NULL AND max_tokens IS NULL AND NOT disable_thinking))  -- 对话参数只能由聊天模型设置。
 );  -- 结束本表定义并应用列和约束。
@@ -73,30 +79,34 @@ CREATE INDEX ix_models_platform ON model_catalog.models (platform_id);  -- 按 p
 
 -- 一种职责最多绑定一个模型。复合外键校验模型类型。
 CREATE TABLE model_catalog.role_bindings (  -- 指定每种职责的默认模型，并校验绑定模态。
-    role text PRIMARY KEY,  -- 对话或知识库职责的唯一标识。
+    user_id bigint NOT NULL REFERENCES identity.users (id) ON DELETE CASCADE,
+    role text NOT NULL,
     kind text NOT NULL,  -- 区分对话、向量或重排模型。
     model_id text NOT NULL,  -- 关联该职责绑定的内部模型 ID。
-    FOREIGN KEY (model_id, kind) REFERENCES model_catalog.models (id, kind)  -- 同时核对模型身份与模态是否与职责相符。
+    PRIMARY KEY (user_id, role),
+    FOREIGN KEY (user_id, model_id, kind) REFERENCES model_catalog.models (user_id, id, kind) DEFERRABLE INITIALLY DEFERRED
 );  -- 结束本表定义并应用列和约束。
 
 -- 一次目录修改和版本递增在同一事务完成，通知的监听者据此跳过旧快照。
-CREATE TABLE model_catalog.revision (  -- 记录目录快照版本，串行化管理员写操作。
-    singleton boolean PRIMARY KEY CHECK (singleton),  -- 保证目录版本表只有固定的一条记录。
+CREATE TABLE model_catalog.revision (  -- 记录目录快照版本，串行化同一用户的写操作。
+    user_id bigint PRIMARY KEY REFERENCES identity.users (id) ON DELETE CASCADE,
     version bigint NOT NULL DEFAULT 0  -- 保存目录版本或单条图通道的版本。
 );  -- 结束本表定义并应用列和约束。
-INSERT INTO model_catalog.revision (singleton) VALUES (true);  -- 创建目录版本的基准行供应用启动时读取。
 
 CREATE TABLE knowledge.bases (  -- 保存用户知识库及检索、分块的默认设置。
     id uuid PRIMARY KEY,  -- 本表主键，由类型和用途决定生成方式。
     user_id bigint NOT NULL REFERENCES identity.users (id) ON DELETE CASCADE,  -- 资源所有者，用于鉴权隔离与按用户查询。
     name varchar(120) NOT NULL,  -- 供用户或管理员辨识此资源的名称。
     description varchar(500) NOT NULL DEFAULT '',  -- 知识库的可选用途说明。
-    embedding_model text NOT NULL REFERENCES model_catalog.models (id) CHECK (length(embedding_model) > 0),  -- 在库或入库任务中指定用于生成索引的模型。
+    embedding_model text NOT NULL CHECK (length(embedding_model) > 0),  -- 在库或入库任务中指定用于生成索引的模型。
     config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),  -- 保存知识库当前默认配置，根节点须为 JSON 对象。
     created_at timestamptz NOT NULL DEFAULT now(),  -- 保留记录创建时刻，默认取数据库时间。
     updated_at timestamptz NOT NULL DEFAULT now(),  -- 保留最近修改时刻，用于排序和同步。
     -- 供文档组合外键验证知识库 ID 与归属用户始终匹配。
-    UNIQUE (id, user_id)  -- 提供文档归属复合外键引用的唯一键。
+    rerank_model text GENERATED ALWAYS AS (NULLIF(config->>'rerank_model', '')) STORED,
+    UNIQUE (id, user_id),
+    FOREIGN KEY (user_id, embedding_model) REFERENCES model_catalog.models (user_id, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (user_id, rerank_model) REFERENCES model_catalog.models (user_id, id) DEFERRABLE INITIALLY DEFERRED
 );  -- 结束本表定义并应用列和约束。
 CREATE INDEX ix_bases_owner_activity ON knowledge.bases (user_id, updated_at DESC);  -- 加快按所有者及最近活动时间查询列表。
 
@@ -115,6 +125,7 @@ CREATE TABLE knowledge.documents (  -- 保存上传源文件的归属、位置�
     created_at timestamptz NOT NULL DEFAULT now(),  -- 保留记录创建时刻，默认取数据库时间。
     updated_at timestamptz NOT NULL DEFAULT now(),  -- 保留最近修改时刻，用于排序和同步。
     FOREIGN KEY (kb_id, user_id) REFERENCES knowledge.bases (id, user_id) ON DELETE CASCADE,  -- 确保文档和知识库有同一所有者，删除知识库时级联清理文档。
+    UNIQUE (id, user_id),
     CHECK (  -- 开始声明状态和切片计数的组合约束。
         (status = 'ready' AND parent_chunks > 0 AND child_chunks > 0)  -- 就绪文档至少有一个父块和子块。
         OR (status <> 'ready' AND parent_chunks = 0 AND child_chunks = 0)  -- 其余文档清零可用切片计数。
@@ -126,13 +137,16 @@ CREATE INDEX ix_documents_owner_time ON knowledge.documents (user_id, created_at
 -- 每次重试新增一条尝试。部分唯一索引确保一个文档最多有一个活跃任务。
 CREATE TABLE knowledge.ingestion_jobs (  -- 保存每次文档入库或重建的持久化队列记录。
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,  -- 本表主键，由类型和用途决定生成方式。
-    doc_id uuid NOT NULL REFERENCES knowledge.documents (id) ON DELETE CASCADE,  -- 关联任务或父块所属文档，并随文档级联清理。
+    doc_id uuid NOT NULL,
+    user_id bigint NOT NULL,
+    FOREIGN KEY (doc_id, user_id) REFERENCES knowledge.documents (id, user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id, embedding_model) REFERENCES model_catalog.models (user_id, id) DEFERRABLE INITIALLY DEFERRED,
     status varchar(16) NOT NULL DEFAULT 'queued'  -- 声明此对象允许的状态，供业务层转换和筛选。
         CHECK (status IN ('queued', 'parsing', 'indexing', 'succeeded', 'failed')),  -- 限制入库任务状态为 Worker 可消费或已结束的状态。
     chunking jsonb NOT NULL CHECK (jsonb_typeof(chunking) = 'object'),  -- 冻结这次入库使用的分块配置快照。
     -- 只重建向量索引时从既有父块恢复子块，不再执行 OCR。
     reuse_parent_chunks boolean NOT NULL DEFAULT false,  -- 从已保存父块重建向量而跳过原文件解析。
-    embedding_model text NOT NULL REFERENCES model_catalog.models (id) CHECK (length(embedding_model) > 0),  -- 在库或入库任务中指定用于生成索引的模型。
+    embedding_model text NOT NULL CHECK (length(embedding_model) > 0),  -- 在库或入库任务中指定用于生成索引的模型。
     error_message varchar(1000),  -- 记录可展示的本次失败原因。
     queued_at timestamptz NOT NULL DEFAULT now(),  -- 保存队列提交时刻，为消费顺序提供排序键。
     started_at timestamptz,  -- 记录任务开始被 Worker 消费的时刻。

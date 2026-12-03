@@ -25,7 +25,7 @@ class KnowledgeRetrievalConfig(ChunkingConfig):  # 库级默认值与索引配�
     embedding_model: str = Field(min_length=1)  # 为索引向量模型声明字段约束、默认值或环境别名。
     hybrid_bm25: bool = True  # 设置hybrid_bm25并声明其类型。
     rerank_enabled: bool = True  # 设置rerank_enabled并声明其类型。
-    rerank_model: str = Field(min_length=1)  # 为重排模型声明字段约束、默认值或环境别名。
+    rerank_model: str = Field(default="")  # 为重排模型声明字段约束、默认值或环境别名。
     top_k: int = Field(default=4, ge=1, le=20)  # 为最多返回的命中数声明字段约束、默认值或环境别名。
     query_strategy: QueryStrategy = "single"  # 设置query_strategy并声明其类型。
 

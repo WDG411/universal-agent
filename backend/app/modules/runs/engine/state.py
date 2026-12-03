@@ -19,6 +19,7 @@ WorkflowModelDefaults = dict[WorkflowModelRole, str]
 class ModelSelection:
     model_id: str | None = None
     is_override: bool = False
+    user_id: int | None = None
 
 
 # 当前执行可见的用户、知识库范围和覆盖模型。检索回调只在运行时存在。
@@ -36,8 +37,8 @@ class AgentRuntimeContext:  # 注入本轮用户范围、知识检索及模型�
 
     def model_for(self, role: WorkflowModelRole) -> ModelSelection:
         if model_id := self.models.get(role):
-            return ModelSelection(model_id, is_override=True)
-        return ModelSelection(self.default_models.get(role) if self.default_models is not None else None)
+            return ModelSelection(model_id, is_override=True, user_id=self.user_id)
+        return ModelSelection(self.default_models.get(role) if self.default_models is not None else None, user_id=self.user_id)
 
 
 # 与用户消息一起保存的配置。旧检查点允许没有 models 字段。

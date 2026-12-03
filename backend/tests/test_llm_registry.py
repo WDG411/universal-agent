@@ -148,7 +148,7 @@ def test_eager_warmup_instantiates_all_models_and_forbids_implicit_default():  #
     with pytest.raises(TypeError):  # 在受控上下文中raises 的结果，退出时自动清理。
         get_chat_model()  # type: ignore[call-arg]
     with pytest.raises(ValueError):  # 在受控上下文中raises 的结果，退出时自动清理。
-        get_chat_model("   ")  # 按内部名称解析显式指定的模型。
+        get_chat_model("   ", user_id=1)  # 按内部名称解析显式指定的模型。
     with pytest.raises(ValueError):  # 在受控上下文中raises 的结果，退出时自动清理。
-        get_role_model("")  # 解析职责绑定的对话模型。
+        get_role_model("", user_id=1)  # 解析职责绑定的对话模型。
 

@@ -65,15 +65,15 @@ class VoiceService:
     def __init__(self, read_completed_reply: Callable[[UUID, str], Awaitable[str | None]]) -> None:
         self.read_completed_reply = read_completed_reply
 
-    async def _resolve_model(self, model_id: str, kind: SpeechModelKind) -> SpeechModelConnection:
+    async def _resolve_model(self, user_id: int, model_id: str, kind: SpeechModelKind) -> SpeechModelConnection:
         async with open_session() as session:
-            return await ModelCatalogService(session).resolve_speech_model(model_id, kind)
+            return await ModelCatalogService(session).resolve_speech_model(user_id, model_id, kind)
 
     async def config(self, user_id: int) -> VoiceConfig:
         async with open_session() as session:
             catalog = ModelCatalogService(session)
-            asr_models = await catalog.list_speech_models("asr")
-            tts_models = await catalog.list_speech_models("tts")
+            asr_models = await catalog.list_speech_models(user_id, "asr")
+            tts_models = await catalog.list_speech_models(user_id, "tts")
             profiles = await VoiceProfileRepository(session).list_owned(user_id)
 
         await self._refresh_pending(user_id, profiles)
@@ -114,8 +114,8 @@ class VoiceService:
                 await session.commit()
                 profiles[:] = await repo.list_owned(user_id)
 
-    async def transcribe(self, model_id: str, audio: bytes) -> Transcription:
-        model = await self._resolve_model(model_id, "asr")
+    async def transcribe(self, user_id: int, model_id: str, audio: bytes) -> Transcription:
+        model = await self._resolve_model(user_id, model_id, "asr")
         try:
             text = await _provider(model).transcribe(model.upstream_name, audio)
         except SpeechProviderError as exc:
@@ -126,7 +126,7 @@ class VoiceService:
         name = name.strip()
         if not name:
             raise ApplicationError("请输入音色名称", status_code=422, code="INVALID_VOICE_NAME")
-        model = await self._resolve_model(model_id, "tts")
+        model = await self._resolve_model(user_id, model_id, "tts")
         try:
             provider = _provider(model)
             upstream_id = await provider.enroll(model.upstream_name, audio)
@@ -138,7 +138,7 @@ class VoiceService:
             try:
                 async with open_session() as session:
                     current = await ModelCatalogService(session).resolve_speech_model(
-                        model_id, "tts", lock_catalog=True,
+                        user_id, model_id, "tts", lock_catalog=True,
                     )
                     if (current.platform_id, current.upstream_name, current.base_url, current.api_key) != (
                         model.platform_id, model.upstream_name, model.base_url, model.api_key,
@@ -162,14 +162,14 @@ class VoiceService:
     ) -> tuple[VoiceProfile, SpeechModelConnection]:
         async with open_session() as session:
             catalog = ModelCatalogService(session)
-            await catalog.lock_for_speech()
+            await catalog.lock_for_speech(user_id)
             profile = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
             if profile is None:
                 raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
             if for_playback and profile.status != "ready":
                 raise ConflictError("这个音色尚未就绪", code="VOICE_NOT_READY")
             model = await catalog.resolve_speech_model(
-                profile.model_id, "tts", require_enabled=for_playback,
+                user_id, profile.model_id, "tts", require_enabled=for_playback,
             )
         return profile, model
 
@@ -214,7 +214,7 @@ class VoiceService:
             preview = _PREVIEW_TEXT
         else:
             assert target.system_model_id is not None  # PlaybackRequest requires exactly one target.
-            model = await self._resolve_model(target.system_model_id, "tts")
+            model = await self._resolve_model(user_id, target.system_model_id, "tts")
             spec = get_tts_spec(model.upstream_name)
             if spec is None or spec.system_preview is None:
                 raise ApplicationError("请选择可用的系统音色", status_code=422, code="INVALID_SPEECH_MODEL")

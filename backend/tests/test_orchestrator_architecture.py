@@ -46,7 +46,7 @@ async def test_compiled_workflow_resolves_default_model_on_every_call():
         )
         assert result["messages"][-1].content == answer
 
-    assert resolve.call_args_list == [call("chitchat", ModelSelection())] * 2
+    assert resolve.call_args_list == [call("chitchat", ModelSelection(user_id=1))] * 2
 
 
 def test_default_tools_exclude_legacy_demo_tools():
@@ -148,9 +148,9 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
     )
 
     assert resolve.call_args_list == [
-        call("router", ModelSelection(model_id="route-model", is_override=True)),
-        call("normal", ModelSelection(model_id="answer-model", is_override=True)),
-        call("reviewer", ModelSelection(model_id="review-model", is_override=True)),
+        call("router", ModelSelection(model_id="route-model", is_override=True, user_id=1)),
+        call("normal", ModelSelection(model_id="answer-model", is_override=True, user_id=1)),
+        call("reviewer", ModelSelection(model_id="review-model", is_override=True, user_id=1)),
     ]
     assert result["messages"][-1].content == "所选模型的回复"
 
@@ -177,7 +177,7 @@ async def test_default_mode_routes_via_llm_and_reviews_with_single_retry():
 
     route.assert_awaited_once()
     review.assert_awaited_once()
-    assert select.call_args_list == [call("normal", ModelSelection())] * 2
+    assert select.call_args_list == [call("normal", ModelSelection(user_id=1))] * 2
     assert result["response_branch"] == "normal"
     assert result["revision_count"] == 1
     assert result["review_passed"] is True
@@ -203,7 +203,7 @@ async def test_chitchat_has_no_tools_and_still_passes_review():
         context=AgentRuntimeContext(user_id=1, models={"chitchat": "greeting-model"}),
     )
 
-    select.assert_called_once_with("chitchat", ModelSelection(model_id="greeting-model", is_override=True))
+    select.assert_called_once_with("chitchat", ModelSelection(model_id="greeting-model", is_override=True, user_id=1))
     classify.assert_awaited_once()
     evaluate.assert_awaited_once()
     assert result["response_branch"] == "chitchat"
@@ -244,7 +244,7 @@ async def test_normal_branch_resumes_hitl_without_reclassifying():
     route.assert_awaited_once()
     audit.assert_awaited_once()
     assert select.call_args_list == [
-        call("normal", ModelSelection(model_id="chosen-model", is_override=True)),
+        call("normal", ModelSelection(model_id="chosen-model", is_override=True, user_id=1)),
     ] * 2
     assert [event.data["content"] for event in resumed if event.event == "answer"] == ["按简版继续。"]
     assert resumed[-1].data["status"] == "completed"

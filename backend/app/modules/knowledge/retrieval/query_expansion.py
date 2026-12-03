@@ -27,7 +27,7 @@ class QueryExpansion(BaseModel):  # 定义 QueryExpansion 的数据结构与行�
 
 # 限制模型等待时间、查询条数和字符数。清除空项与重复项，同时保留原始查询在首位。
 async def build_retrieval_queries(  # 限制模型等待时间、查询条数和字符数。清除空项与重复项，同时保留原始查询在首位。
-    query: str, strategy: QueryStrategy, *, model_name: str | None = None,  # 传入检索查询。
+    query: str, strategy: QueryStrategy, *, user_id: int, model_name: str | None = None,  # 传入检索查询。
 ) -> list[str]:  # 使用str作为当前表达式的输入。
     queries = [query]  # 设置queries。
     if strategy == "single":  # 仅当条件成立时执行：strategy等于「single」。
@@ -36,8 +36,8 @@ async def build_retrieval_queries(  # 限制模型等待时间、查询条数和
     try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
         async with asyncio.timeout(_EXPANSION_TIMEOUT_SECONDS):  # 在受控上下文中timeout 的结果，退出时自动清理。
             model = (  # 限制模型输出为指定数据结构，结果存入模型客户端。
-                get_chat_model(model_name, with_fallback=False)  # 控制模型请求失败时是否允许改用备用模型。
-                if model_name else get_role_model("query_expansion", disable_streaming=True)  # 控制内部模型结果是否跳过流式输出。
+                get_chat_model(model_name, user_id=user_id, with_fallback=False)  # 控制模型请求失败时是否允许改用备用模型。
+                if model_name else get_role_model("query_expansion", user_id=user_id, disable_streaming=True)  # 控制内部模型结果是否跳过流式输出。
             ).with_structured_output(QueryExpansion)  # 使用QueryExpansion作为当前表达式的输入。
             result = await model.ainvoke(  # 等待异步运行组件并等待结构化结果，结果存入result。
                 [SystemMessage(content=_PROMPT), HumanMessage(content=query)],  # 提供正文内容。

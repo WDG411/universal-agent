@@ -4,7 +4,7 @@ import asyncio  # 使用 Python 异步任务与事件循环。
 import json  # 编解码 JSON 协议与持久化数据。
 import sys  # 读取操作系统标识及模块运行环境。
 import time  # 读取计时器或系统时钟。
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 import uuid  # 引入 uuid，供下文使用。
 from threading import Event  # 引入 Event，供下文使用。
 from types import SimpleNamespace  # 引入 SimpleNamespace，供下文使用。
@@ -131,7 +131,7 @@ async def test_mineru_page_limit_and_long_document(tmp_path):  # 验证 mineru p
         result.markdown = "正文" * 20000  # 设置result.markdown。
         raw = await parse_document_to_markdown(source)
         assert raw == result.markdown
-        assert await normalize_document_headings(source, raw) == raw
+        assert await normalize_document_headings(source, raw, 1) == raw
         optimize.assert_not_called()  # 核对该依赖没有执行。
 
 
@@ -149,11 +149,11 @@ async def test_heading_normalization_preserves_verbatim_content_and_line_endings
         SimpleNamespace(content=unicode_separator.replace("# keep", "## keep")),
     ])
     with patch("app.modules.knowledge.ingestion.titles.get_role_model", return_value=model) as resolve:
-        assert await normalize_document_headings(path, raw_html) == raw_html
+        assert await normalize_document_headings(path, raw_html, 1) == raw_html
         resolve.assert_not_called()
-        assert await normalize_document_headings(path, nested_code) == nested_code
-        assert await normalize_document_headings(path, plain) == plain.replace("### Section", "## Section")
-        assert await normalize_document_headings(path, unicode_separator) == unicode_separator
+        assert await normalize_document_headings(path, nested_code, 1) == nested_code
+        assert await normalize_document_headings(path, plain, 1) == plain.replace("### Section", "## Section")
+        assert await normalize_document_headings(path, unicode_separator, 1) == unicode_separator
 
 
 # 使用包含目录书签的临时 PDF，检查解析批次和最终正文的原序。
@@ -309,9 +309,9 @@ def test_embedding_and_reranker_forbid_implicit_default():  # 获取索引相关
     with pytest.raises(TypeError):  # 在受控上下文中raises 的结果，退出时自动清理。
         get_reranker()  # type: ignore[call-arg]
     with pytest.raises(ValueError):  # 在受控上下文中raises 的结果，退出时自动清理。
-        get_role_embedding("")  # 读取 role_embedding。
+        get_role_embedding("", user_id=1)  # 读取 role_embedding。
     with pytest.raises(ValueError):  # 在受控上下文中raises 的结果，退出时自动清理。
-        get_role_reranker("   ")  # 读取 role_reranker。
+        get_role_reranker("   ", user_id=1)  # 读取 role_reranker。
 
 
 # 跟踪上传、确认、部分成功、失败重试和完成，验证同一个文档 ID 与既有批次仍可用。
@@ -403,10 +403,23 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):  # 跟
             client.post("/api/knowledge/delete", json={"kb_id": kb_id}, headers=headers).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
 
 
+def _register_alternate_embedding(client, headers):
+    catalog = client.get("/api/models/list", headers=headers)
+    catalog.raise_for_status()
+    platform = next(row for row in catalog.json()["platforms"] if row["provider"] == "ollama")
+    client.post("/api/models/create", headers=headers, json={
+        "platform_id": platform["id"],
+        "upstream_name": "fixture-alternate-embedding",
+        "display_name": "Alternate embedding",
+        "kind": "embedding",
+        "dimensions": 1024,
+    }).raise_for_status()
+
+
 # 真实向量链路覆盖索引、召回、禁用、对话引用和删除。
-def test_live_rag_lifecycle_and_agent_retrieval():  # 真实向量链路覆盖索引、召回、禁用、对话引用和删除。
-    """端到端集成测试（真实 PostgreSQL + Milvus 3.0 + DashScope Embedding/Rerank）：
-    建库 -> MinerU 无 Token 报错校验 -> 上传 MD -> 混合检索与重排 -> 停用/启用切换 -> 对话工具召回 -> 删除清理
+def test_live_rag_lifecycle_and_agent_retrieval():
+    """端到端集成测试（真实 PostgreSQL + Milvus 3.0 + Ollama Embedding）：
+    建库 -> MinerU 无 Token 报错校验 -> 上传 MD -> 混合检索 -> 停用/启用切换 -> 对话工具召回 -> 删除清理
     """
     sample_markdown = (  # encode 的结果，结果存入sample_markdown。
         "# 第三章 安全与鉴权规范\n"  # 附加这行文字到当前模板或固定值。
@@ -434,6 +447,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():  # 真实向量链路覆盖�
         )  # 结束 client.post 的参数列表。
         assert created.status_code == 200  # 验证HTTP 状态码等于200。
         kb_id = created.json()["kb_id"]  # 设置知识库 ID。
+        _register_alternate_embedding(client, headers)
         catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]  # 设置catalog。
         embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")  # 读取迭代器中的首个匹配值，结果存入embeddings。
         indexed_model = created.json()["config"]["embedding_model"]  # 设置indexed_model。
@@ -454,7 +468,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():  # 真实向量链路覆盖�
             assert rejected.json()["code"] == "MINERU_TOKEN_MISSING"  # 验证json 的结果中指定的项等于「MINERU_TOKEN_MISSING」。
             client.post("/api/knowledge/document-delete", json={"doc_id": pdf_id}, headers=headers).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
 
-        # 4. 上传 Markdown 文档 -> 真实切分、DashScope 向量化、写入 Milvus 3.0 与 PG 父块表
+        # 4. 上传 Markdown 文档 -> 真实切分、Ollama 向量化、写入 Milvus 3.0 与 PG 父块表
         up_res = client.post(  # post 的结果，结果存入up_res。
             "/api/knowledge/upload",  # 附加这行文字到当前模板或固定值。
             data={"kb_id": kb_id},  # 为调用传入 data。
@@ -480,7 +494,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():  # 真实向量链路覆盖�
         assert rejected_config.status_code == 409  # 验证HTTP 状态码等于409。
         assert rejected_config.json()["code"] == "EMBEDDING_INDEX_CONFLICT"  # 验证json 的结果中指定的项等于「EMBEDDING_INDEX_CONFLICT」。
 
-        # 5. 调用混合检索 + gte-rerank-v2 重排接口验证父块召回
+        # 5. 调用混合检索验证父块召回
         ret_res = client.post(  # post 的结果，结果存入ret_res。
             "/api/knowledge/retrieve",  # 附加这行文字到当前模板或固定值。
             json={"query": "越权访问时告警日志错误码是什么", "kb_ids": [kb_id], "top_k": 2},  # 为调用传入 json。
@@ -684,6 +698,7 @@ def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():  # �
         doc_id = upload.json()["doc_id"]  # 设置文档 ID。
         get_advisor.assert_not_called()  # 核对该依赖没有执行。
 
+        _register_alternate_embedding(client, headers)
         catalog = client.get("/api/meta/models", headers=headers).json()["role_options"]  # 设置catalog。
         embeddings = next(role["models"] for role in catalog if role["kind"] == "embedding")  # 读取迭代器中的首个匹配值，结果存入embeddings。
         alternate = next(model for model in embeddings if model != kb["config"]["embedding_model"])  # 读取迭代器中的首个匹配值，结果存入alternate。
@@ -728,7 +743,7 @@ def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():  # �
             "/api/knowledge/retrieve", json={"kb_ids": [kb["kb_id"]], "query": "说明"}, headers=headers,  # 为调用传入 headers。
         )  # 结束 client.post 的参数列表。
         assert result.status_code == 200  # 验证HTTP 状态码等于200。
-        search_store.assert_awaited_once_with(alternate)  # 核对仅一次异步调用且参数完整匹配。
+        search_store.assert_awaited_once_with(alternate, catalog=ANY)  # 核对仅一次异步调用且参数完整匹配。
 
         assert client.post("/api/knowledge/delete", json={"kb_id": kb["kb_id"]}, headers=headers).status_code == 200  # 验证HTTP 状态码等于200。
-        delete_store.assert_awaited_once_with(alternate)  # 核对仅一次异步调用且参数完整匹配。
+        delete_store.assert_awaited_once_with(alternate, catalog=ANY)  # 核对仅一次异步调用且参数完整匹配。

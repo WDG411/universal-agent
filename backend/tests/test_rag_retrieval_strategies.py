@@ -28,6 +28,7 @@ def _parent(kb_id):  # 声明 _parent 入口，具体输入和返回值由签名
 
 # 注入本次用例的配置、候选和父块数据，隔离 PostgreSQL 与 Milvus。
 def _dependencies(monkeypatch, *, kb_id, search, parents, config):  # 注入本次用例的配置、候选和父块数据，隔离 PostgreSQL 与 Milvus。
+    monkeypatch.setattr(retriever, "get_user_catalog", AsyncMock())
     monkeypatch.setattr(retriever, "get_embedding_store", AsyncMock(return_value=SimpleNamespace(search=search)))  # 调用 setattr 处理当前值。
     read_parents = AsyncMock(side_effect=lambda user_id, ids: [p for p in parents if p.id in ids])  # 创建 AsyncMock 实例，结果存入read_parents。
     read_config = AsyncMock(return_value=[KnowledgeIndexConfig(kb_id, config, "test")])  # 创建 AsyncMock 实例，结果存入read_config。
@@ -45,14 +46,14 @@ async def test_expansion_preserves_original_and_caps_unique_variants(monkeypatch
     ]))  # 结束当前集合。
     get_model = Mock(return_value=Mock(**{"with_structured_output.return_value.ainvoke": invoke}))  # 创建 Mock 实例，结果存入get_model。
     monkeypatch.setattr(query_expansion, "get_role_model", get_model)  # 调用 setattr 处理当前值。
-    assert await query_expansion.build_retrieval_queries("Postgres pool", "single") == ["Postgres pool"]  # 验证等待组装 retrieval_queries等于有序列表。
+    assert await query_expansion.build_retrieval_queries("Postgres pool", "single", user_id=1) == ["Postgres pool"]  # 验证等待组装 retrieval_queries等于有序列表。
     get_model.assert_not_called()  # 核对该依赖没有执行。
-    assert await query_expansion.build_retrieval_queries("Postgres pool", "multi_query") == [  # 验证等待组装 retrieval_queries等于有序列表。
+    assert await query_expansion.build_retrieval_queries("Postgres pool", "multi_query", user_id=1) == [  # 验证等待组装 retrieval_queries等于有序列表。
         "Postgres pool", "连接池超时", "连接池容量",  # 提供当前调用所需的文本或标识。
     ]  # 结束当前集合。
-    get_model.assert_called_once_with("query_expansion", disable_streaming=True)  # 核对仅一次调用且参数完整匹配。
+    get_model.assert_called_once_with("query_expansion", user_id=1, disable_streaming=True)  # 核对仅一次调用且参数完整匹配。
     invoke.side_effect = TimeoutError()  # 创建 TimeoutError 实例，结果存入invoke.side_effect。
-    assert await query_expansion.build_retrieval_queries("Postgres pool", "multi_query") == ["Postgres pool"]  # 验证等待组装 retrieval_queries等于有序列表。
+    assert await query_expansion.build_retrieval_queries("Postgres pool", "multi_query", user_id=1) == ["Postgres pool"]  # 验证等待组装 retrieval_queries等于有序列表。
 
 
 # 在精排之前排除无权限或不可检索的父块，重复子块只计同一名次。
@@ -74,7 +75,7 @@ async def test_fusion_counts_each_parent_once_and_excludes_ineligible_before_rer
     expand = AsyncMock(return_value=["原问题", "改写", "子问题"])  # 创建 AsyncMock 实例，结果存入expand。
     monkeypatch.setattr(retriever, "build_retrieval_queries", expand)  # 调用 setattr 处理当前值。
     rerank = AsyncMock(side_effect=TimeoutError())  # 创建 AsyncMock 实例，结果存入rerank。
-    monkeypatch.setattr(retriever, "get_role_reranker", lambda role: SimpleNamespace(rerank=rerank))  # 调用 setattr 处理当前值。
+    monkeypatch.setattr(retriever, "get_role_reranker", lambda role, *, user_id: SimpleNamespace(rerank=rerank))  # 调用 setattr 处理当前值。
 
     items = await retriever.HybridParentRetriever().retrieve(user_id=7, query="原问题", kb_ids=[kb_id])  # 等待retrieve 的结果，结果存入items。
 
@@ -114,7 +115,8 @@ async def test_retrieval_uses_each_compatible_index_and_can_limit_to_one_embeddi
         model: SimpleNamespace(search=AsyncMock(return_value=[_hit(parent)]))  # 为调用传入 return_value。
         for parent, model in ((first, "embed-a"), (second, "embed-b"))  # 持续消费当前序列的元素。
     }  # 结束参数声明，进入函数体。
-    monkeypatch.setattr(retriever, "get_embedding_store", AsyncMock(side_effect=stores.__getitem__))  # 调用 setattr 处理当前值。
+    monkeypatch.setattr(retriever, "get_user_catalog", AsyncMock())
+    monkeypatch.setattr(retriever, "get_embedding_store", AsyncMock(side_effect=lambda name, *, catalog: stores[name]))  # 调用 setattr 处理当前值。
     monkeypatch.setattr(retriever.ParentChunkRepository, "fetch_scoped_configs", AsyncMock(return_value=indexes))  # 调用 setattr 处理当前值。
     monkeypatch.setattr(  # 调用 setattr 处理当前值。
         retriever.ParentChunkRepository, "fetch_enabled_isolated",  # 使用retriever作为当前表达式的输入。

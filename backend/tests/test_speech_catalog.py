@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.core.exceptions import ApplicationError, ConflictError, ForbiddenError
+from app.core.exceptions import ApplicationError, ConflictError
 from app.modules.auth.models import User
 from app.modules.models import service
 from app.modules.models.credentials import encrypt_key
@@ -13,7 +13,9 @@ from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformDelete, Pl
 
 def test_speech_models_stay_out_of_llm_catalog(monkeypatch):
     monkeypatch.setattr(service, "load_merged_env", lambda: {"DASHSCOPE_API_KEY": "fixture-key"})
-    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+    platform = ModelPlatform(id=uuid4(), user_id=2, provider="dashscope")
+
+    platform.api_key_ciphertext = encrypt_key("fixture-key")
 
     def entry(kind: str, upstream_name: str) -> ModelEntry:
         return ModelEntry(
@@ -34,7 +36,7 @@ def test_speech_models_stay_out_of_llm_catalog(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_bailian_import_skips_existing_and_can_be_repeated():
-    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+    platform = ModelPlatform(id=uuid4(), user_id=2, provider="dashscope")
     session = Mock()
     session.get = AsyncMock(return_value=platform)
     catalog = service.ModelCatalogService(session)
@@ -65,25 +67,29 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
 async def test_resolving_speech_model_respects_dashscope_platform_credentials(monkeypatch):
     env = {"DASHSCOPE_API_KEY": "fixture-default-key", "DASHSCOPE_BASE_URL": "https://default.test/compatible-mode/v1"}
     monkeypatch.setattr(service, "load_merged_env", lambda: env)
-    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+    platform = ModelPlatform(id=uuid4(), user_id=2, provider="dashscope")
     model = ModelEntry(id="speech", display_name="Speech", upstream_name="cosyvoice-v3.5-flash")
     catalog = service.ModelCatalogService(AsyncMock())
     catalog.repo.speech_models = AsyncMock(return_value=[(model, platform)])
     catalog.repo.revision = AsyncMock()
 
-    connection = await catalog.resolve_speech_model("speech", "tts", lock_catalog=True)
-    assert connection.base_url == env["DASHSCOPE_BASE_URL"]
-    assert connection.api_key == env["DASHSCOPE_API_KEY"]
-    assert connection.api_key not in repr(connection)
-    catalog.repo.revision.assert_awaited_once()
-
-    platform.base_url = "https://workspace.test/compatible-mode/v1"
-    assert await catalog.list_speech_models("tts") == []
     with pytest.raises(ApplicationError, match="语音模型平台缺少可用的凭证"):
-        await catalog.resolve_speech_model("speech", "tts")
+        await catalog.resolve_speech_model(2, "speech", "tts")
+    platform.api_key_ciphertext = encrypt_key("fixture-personal-key")
+    connection = await catalog.resolve_speech_model(2, "speech", "tts", lock_catalog=True)
+    assert connection.base_url == env["DASHSCOPE_BASE_URL"]
+    assert connection.api_key == "fixture-personal-key"
+    assert connection.api_key not in repr(connection)
+    catalog.repo.revision.assert_awaited_once_with(2)
+
+    platform.api_key_ciphertext = None
+    platform.base_url = "https://workspace.test/compatible-mode/v1"
+    assert await catalog.list_speech_models(2, "tts") == []
+    with pytest.raises(ApplicationError, match="语音模型平台缺少可用的凭证"):
+        await catalog.resolve_speech_model(2, "speech", "tts")
 
     platform.api_key_ciphertext = encrypt_key("fixture-workspace-key")
-    connection = await catalog.resolve_speech_model("speech", "tts", require_enabled=False)
+    connection = await catalog.resolve_speech_model(2, "speech", "tts", require_enabled=False)
     assert connection.base_url == platform.base_url
     assert connection.api_key == "fixture-workspace-key"
     assert catalog.repo.speech_models.await_args.kwargs["require_enabled"] is False
@@ -91,7 +97,7 @@ async def test_resolving_speech_model_respects_dashscope_platform_credentials(mo
 
 @pytest.fixture
 def bound_catalog():
-    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+    platform = ModelPlatform(id=uuid4(), user_id=2, provider="dashscope")
     model = ModelEntry(
         id="referenced-tts",
         display_name="Fixture TTS",
@@ -119,7 +125,7 @@ async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch,
     async def referenced(session, model_ids):
         assert session is catalog.session
         assert tuple(model_ids) == (model.id,)
-        catalog.repo.revision.assert_awaited_once_with(writable=True)
+        catalog.repo.revision.assert_awaited_once_with(2, writable=True)
         return [model.id]
 
     monkeypatch.setattr(service, "voice_profile_models", referenced)
@@ -146,27 +152,23 @@ async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_admin_recovery_clears_only_the_named_tts_model_under_write_lock(bound_catalog, monkeypatch):
+async def test_owner_recovery_clears_only_the_named_tts_model_under_write_lock(bound_catalog, monkeypatch):
     catalog, model, _ = bound_catalog
-    owner = User(id=1, is_admin=False)
-    admin = User(id=2, is_admin=True)
+    owner = User(id=2, is_admin=False)
     request = ModelKey(id=model.id)
 
     async def clear(session, model_id):
         assert session is catalog.session
         assert model_id == model.id
-        catalog.repo.revision.assert_awaited_once_with(writable=True)
+        catalog.repo.revision.assert_awaited_once_with(2, writable=True)
         return 3
 
     monkeypatch.setattr(service, "clear_local_voice_profiles", clear)
-    with pytest.raises(ForbiddenError):
-        await catalog.clear_local_voice_profiles(owner, request)
-    catalog.repo.revision.assert_not_awaited()
-    result = await catalog.clear_local_voice_profiles(admin, request)
+    result = await catalog.clear_local_voice_profiles(owner, request)
     assert result.ok and result.removed_voice_profiles == 3
     catalog.session.commit.assert_awaited_once()
 
     model.kind = "asr"
     with pytest.raises(ApplicationError) as raised:
-        await catalog.clear_local_voice_profiles(admin, request)
+        await catalog.clear_local_voice_profiles(owner, request)
     assert raised.value.code == "INVALID_SPEECH_MODEL"

@@ -101,31 +101,31 @@
 | :--- | :--- | :--- |
 | `GET /api/meta/models` | `{ loaded_models, roles, role_options, model_labels }` | 获取各职责的可用模型与默认值 |
 | `GET /api/models/list` | `{ can_manage, platforms, models, providers, roles }` | 设置页模型、提供商和权限 |
-| `POST /api/models/platforms/create` | `{ ok }` | 新增共享平台连接 |
-| `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新共享平台，地址或协议变化时安排受影响的向量文档重建 |
+| `POST /api/models/platforms/create` | `{ ok }` | 新增个人平台连接 |
+| `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新个人平台，地址或协议变化时安排受影响的向量文档重建 |
 | `POST /api/models/platforms/delete` | `{ ok }` | 传 `{ id, model_ids }`，一次删除平台及确认框列出的模型 |
-| `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 管理员传 `{ id }`，将已适配的百炼语音模型导入指定 DashScope 平台 |
+| `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 用户传 `{ id }`，将已适配的百炼语音模型导入指定 DashScope 平台 |
 | `POST /api/models/create` | `{ ok }` | 新增模型并关联平台，后端生成内部 ID |
 | `POST /api/models/update` | `{ ok, reindex_documents }` | 修改所属平台、模态和生成参数。向量空间变化时返回已排队文档数 |
 | `POST /api/models/delete` | `{ ok }` | 传 `{ id }` 删除未被引用的模型 |
-| `POST /api/models/clear-local-voice-profiles` | `{ ok: true, removed_voice_profiles }` | 管理员传 `{ id }`，清理指定 TTS 模型的本地音色引用 |
+| `POST /api/models/clear-local-voice-profiles` | `{ ok: true, removed_voice_profiles }` | 传 `{ id }`，清理本人指定 TTS 模型的本地音色引用 |
 | `POST /api/models/set-role` | `{ ok }` | 传 `{ role, model_id }` 修改默认职责 |
 
-写入要求管理员权限。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。新建和编辑模型接收 `platform_id`、`upstream_name`、`display_name`、`kind`、`enabled` 及对应模态参数。更新需传内部 `id`。内部 ID 由服务端生成并保持稳定，`model_labels` 用于映射界面标签。
+目录读写以登录账号为范围，默认职责由各账号自行绑定。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。模型编辑使用稳定的内部 `id`，同一账号在同一平台下的上游名称唯一。新账号获得独立的预设模型与本地 Ollama 默认职责。
 
-`base_url` 为 `null` 时使用提供商默认连接。自定义云端地址需要单独保存平台 API Key。该 Key 供同一平台的所有模型复用。编辑平台时省略 `api_key` 保留，显式传 `null` 清除。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回 `has_api_key`，并且仅向管理员展示 Base URL。
+`base_url` 为 `null` 时使用部署配置或提供商默认地址。云端平台复用该账号保存的 Key。常规账号可使用默认地址及官方 HTTPS 端点，管理员可为自己的平台配置自定义网关。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回所有者配置的 Base URL 与 `has_api_key`。
 
 语音模型导入按平台、模态和上游名称匹配已有条目，保留启用状态、内部 ID 和展示名。新条目默认启用，导入只更新本地模型目录。Sambert 需使用北京地域的百炼连接。
 
-删除平台时，`model_ids` 必须与平台当前关联的模型 ID 集合一致，省略时按空集合处理。列表有变化时返回 `409 MODEL_PLATFORM_MODELS_CHANGED`，客户端重新读取目录供管理员确认。存在默认职责、知识库、入库记录或私有音色引用时返回 `409 MODEL_IN_USE`。删除在一个事务中提交，任何关联模型无法删除时整次操作失败。
+删除平台时，`model_ids` 必须与平台当前关联的模型 ID 集合一致，省略时按空集合处理。列表有变化时返回 `409 MODEL_PLATFORM_MODELS_CHANGED`，客户端重新读取目录供用户确认。存在默认职责、知识库、入库记录或私有音色引用时返回 `409 MODEL_IN_USE`。删除在一个事务中提交，任何关联模型无法删除时整次操作失败。
 
 修改向量服务、模型名称或维度时建立新的索引代际。已就绪文档会用保留的父块重新生成子块和向量。已经被职责或索引引用的模型改类型、停用或删除之前，须解除相应引用。
 
-职责或索引引用导致的 `409 MODEL_IN_USE` 在 `detail` 返回 `{ dependency: "catalog_references", roles, knowledge_bases, ingestion_jobs, other_knowledge_bases, other_ingestion_jobs }`。职责和知识库用名称表示。每条入库记录包含 `file_name`、`knowledge_base` 和 `status`，包含仍引用该模型的历史记录。知识库和文档只向其所有者展示名称，其他账号的引用仅计数。
+职责或索引引用导致的 `409 MODEL_IN_USE` 在 `detail` 返回 `{ dependency: "catalog_references", roles, knowledge_bases, ingestion_jobs }`。职责和知识库用名称表示。每条入库记录包含 `file_name`、`knowledge_base` 和 `status`，包含仍引用该模型的历史记录。知识库和文档只向其所有者展示名称，账号外的条目不进入引用结果。
 
-存在私有音色时，修改其 TTS 模型的上游名称、类型、所属平台，修改平台服务地址或提供商，或者删除模型，返回 `409 MODEL_IN_USE`，`detail` 给出 `{ dependency: "voice_profiles", model_ids }`。用户可删除自己的音色。百炼端无法清理时，管理员也可显式清理指定 TTS 模型的本地音色引用，以恢复目录管理。管理员操作影响该模型下所有账号的音色选择，百炼端的音色需另行核对与清理。
+存在私有音色时，修改其 TTS 模型的上游名称、类型、所属平台，修改平台服务地址或提供商，或者删除模型，返回 `409 MODEL_IN_USE`，`detail` 给出 `{ dependency: "voice_profiles", model_ids }`。用户可删除自己的音色。百炼端无法清理时，用户可显式清理自己的 TTS 模型本地音色引用，以恢复目录管理。清理影响该账号在此模型下保存的音色选择，百炼端的音色需另行核对与清理。
 
-`ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`group`（`graph` / `knowledge`）、`default_model` 和 `models`（模型 ID 数组）。设置页的默认职责也返回 `group`。
+`ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`group`（`graph` / `knowledge`）、`default_model` 和 `models`（模型 ID 数组）。设置页的默认职责也返回 `group`。未绑定的职责使用空字符串。知识库未设置重排时使用空的 `rerank_model`。
 
 `POST /api/chat/stream` 可传 `models`，以职责为键、模型 ID 为值。对话流程支持 `router`（意图）、`chitchat`（闲聊）、`normal`（正常）、`reviewer`（审核）。知识库检索另支持 `query_expansion`、`embedding`、`rerank`。省略的职责沿用服务端或知识库默认值。无效职责或模型返回 422。显式选择向量模型时，所有挂载的知识库须使用该模型，否则返回 409。未挂载时，显式选择将检索范围限制为该模型的知识库。HITL 恢复沿用原轮次的选择。
 

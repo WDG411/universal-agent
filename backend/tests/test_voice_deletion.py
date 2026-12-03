@@ -50,7 +50,7 @@ async def test_remote_confirmation_precedes_local_deletion(deletion):
     assert result.ok and result.remote_deleted
     deletion.catalog.lock_for_speech.assert_awaited_once()
     deletion.catalog.resolve_speech_model.assert_awaited_once_with(
-        "protected-voice-model", "tts", require_enabled=False,
+        deletion.user_id, "protected-voice-model", "tts", require_enabled=False,
     )
     deletion.repo.delete.assert_awaited_once_with(deletion.user_id, deletion.voice_id)
     deletion.session.commit.assert_awaited_once()

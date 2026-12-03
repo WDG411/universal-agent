@@ -146,6 +146,7 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
     ) -> IngestionJob:  # 使用IngestionJob作为当前表达式的输入。
         # 创建不可变的本次入库参数快照，后续只更新阶段、错误和时间。
         job = IngestionJob(  # 创建 IngestionJob 实例，结果存入job。
+            user_id=doc.user_id,
             doc_id=doc.id, chunking=chunking, embedding_model=embedding_model, reuse_parent_chunks=reuse_parent_chunks,  # 冻结执行参数。
             catalog_id=await self.session.scalar(select(ModelEntry.catalog_id).where(ModelEntry.id == embedding_model)),  # 保存入队时的索引代际。
         )  # 结束 IngestionJob 的参数列表。

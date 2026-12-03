@@ -33,7 +33,7 @@ class DocumentParser(Protocol):
     async def __call__(self, file_path: Path, *, checkpoint: ParseCheckpoint) -> str: ...
 
 
-TitleNormalizer = Callable[[Path, str], Awaitable[str]]
+TitleNormalizer = Callable[[Path, str, int], Awaitable[str]]
 
 
 class Chunker(Protocol):
@@ -69,7 +69,7 @@ class VectorIndex(Protocol):
 
 
 # 返回 None 表示当前目录已无法打开请求的代际，由流程重新核对任务目标。
-OpenVectorIndex = Callable[[str, UUID], Awaitable[VectorIndex | None]]
+OpenVectorIndex = Callable[[str, UUID, int], Awaitable[VectorIndex | None]]
 
 
 @dataclass(frozen=True, slots=True)

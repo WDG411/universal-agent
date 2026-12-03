@@ -12,7 +12,8 @@ from langchain_core.documents import Document  # 引入 Document，供下文使�
 
 from app.common.knowledge import RetrievedChunk  # 引入 RetrievedChunk，供下文使用。
 from app.core.logging import get_logger  # 获取结构化日志器。
-from app.infra.llm import get_reranker, get_role_reranker  # 引入供本文件共用的 get_reranker、get_role_reranker。
+from app.infra.llm import ModelRegistry, get_reranker, get_role_reranker  # 引入供本文件共用的 get_reranker、get_role_reranker。
+from app.modules.models.service import get_user_catalog
 from app.infra.milvus import get_embedding_store  # 引入 get_embedding_store，供下文使用。
 
 from .query_expansion import QueryStrategy, build_retrieval_queries  # 引入供本文件共用的 QueryStrategy、build_retrieval_queries。
@@ -82,10 +83,11 @@ class HybridParentRetriever:  # 合并多路召回的父块证据并应用可选
             "multi_query" if (query_strategy or config.get("query_strategy")) == "multi_query" else "single"  # 使用执行配置作为当前表达式的输入。
         )  # 结束参数声明，进入函数体。
 
-        queries = await build_retrieval_queries(query, strategy, model_name=query_model)  # 等待组装 retrieval_queries，结果存入queries。
+        catalog = await get_user_catalog(user_id)
+        queries = await build_retrieval_queries(query, strategy, user_id=user_id, model_name=query_model)  # 等待组装 retrieval_queries，结果存入queries。
         # 子块命中可能重复指向同一父块，预留候选供校验、聚合与重排。
         fetch_k = max(limit * 3, 12)  # max 的结果，结果存入fetch_k。
-        hits = await self._search_indexes(queries, searches, fetch_k, use_hybrid)  # 等待_search_indexes 的结果，结果存入hits。
+        hits = await self._search_indexes(catalog, queries, searches, fetch_k, use_hybrid)  # 等待_search_indexes 的结果，结果存入hits。
         # SQL 复核归属和文档可用状态，过滤已删除或尚未成功入库的向量命中。
         rankings, parents = await self._eligible_rankings(user_id, kb_ids, hits)  # 等待_eligible_rankings 的结果，结果存入(rankings, parents)。
         candidates = fuse_parent_rankings(rankings)  # fuse_parent_rankings 的结果，结果存入candidates。
@@ -93,7 +95,7 @@ class HybridParentRetriever:  # 合并多路召回的父块证据并应用可选
         if len(candidates) < limit and any(len(result) >= fetch_k for result in hits):  # 仅当条件成立时执行：统计元素数量小于limit且any 的结果。
             try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
                 expanded_hits = await self._search_indexes(  # 等待_search_indexes 的结果，结果存入expanded_hits。
-                    queries, searches, min(fetch_k * 2, _MAX_CANDIDATE_WINDOW), use_hybrid,  # 使用固定值明确本项参数。
+                    catalog, queries, searches, min(fetch_k * 2, _MAX_CANDIDATE_WINDOW), use_hybrid,  # 使用固定值明确本项参数。
                 )  # 结束 self._search_indexes 的参数列表。
             except Exception:  # 捕获Exception并进入恢复或响应处理。
                 logger.warning("扩大候选窗口失败，保留首轮召回结果", exc_info=True)  # 记录需要排查的情况。
@@ -105,7 +107,7 @@ class HybridParentRetriever:  # 合并多路召回的父块证据并应用可选
         # 使用原始用户问题对父块候选重排。查询改写扩展召回范围，但不会代替用户的问题。
         if use_rerank and len(candidates) > 1:  # 仅当条件成立时执行：use_rerank且统计元素数量大于1。
             # 等待_rerank 的结果，结果存入candidates。
-            candidates = await self._rerank(query, candidates[:fetch_k], model if isinstance(model, str) else None)
+            candidates = await self._rerank(user_id, query, candidates[:fetch_k], model if isinstance(model, str) else None)
 
         results = []  # 设置results。
         for candidate in candidates[:limit]:  # 逐项处理candidates中指定的项中的 candidate。
@@ -135,10 +137,10 @@ class HybridParentRetriever:  # 合并多路召回的父块证据并应用可选
     # 分别访问各模型对应的集合，再把每组候选交给统一排名逻辑。
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
     async def _search_indexes(  # 声明异步 _search_indexes 入口，具体输入和返回值由签名约束。
-        queries: list[str], searches: list[tuple[str, str]], fetch_k: int, hybrid_bm25: bool,  # 接收参数 fetch_k，类型由签名约束。
+        catalog: ModelRegistry, queries: list[str], searches: list[tuple[str, str]], fetch_k: int, hybrid_bm25: bool,  # 接收参数 fetch_k，类型由签名约束。
     ) -> list[list[tuple[Document, float]]]:  # 使用list作为当前表达式的输入。
         groups = await asyncio.gather(*(  # 等待gather 的结果，结果存入groups。
-            HybridParentRetriever._search_queries(queries, model_name, expr, fetch_k, hybrid_bm25)  # 使用expr作为当前表达式的输入。
+            HybridParentRetriever._search_queries(catalog, queries, model_name, expr, fetch_k, hybrid_bm25)  # 使用expr作为当前表达式的输入。
             for model_name, expr in searches  # 持续消费当前序列的元素。
         ), return_exceptions=True)  # 为调用传入 return_exceptions。
         hits = []  # 设置hits。
@@ -159,9 +161,9 @@ class HybridParentRetriever:  # 合并多路召回的父块证据并应用可选
     # 同一集合并发执行原查询及改写，处理补充查询失败的回退。
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
     async def _search_queries(  # 声明异步 _search_queries 入口，具体输入和返回值由签名约束。
-        queries: list[str], model_name: str, expr: str, fetch_k: int, hybrid_bm25: bool,  # 接收参数 expr，类型由签名约束。
+        catalog: ModelRegistry, queries: list[str], model_name: str, expr: str, fetch_k: int, hybrid_bm25: bool,  # 接收参数 expr，类型由签名约束。
     ) -> list[list[tuple[Document, float]]]:  # 使用list作为当前表达式的输入。
-        store = await get_embedding_store(model_name)  # 等待读取 embedding_store，结果存入store。
+        store = await get_embedding_store(model_name, catalog=catalog)  # 等待读取 embedding_store，结果存入store。
         responses = await asyncio.gather(*(  # 等待gather 的结果，结果存入responses。
             store.search(query=query, expr=expr, fetch_k=fetch_k, hybrid_bm25=hybrid_bm25)  # 为调用传入 expr。
             for query in queries  # 持续消费当前序列的元素。
@@ -198,9 +200,9 @@ class HybridParentRetriever:  # 合并多路召回的父块证据并应用可选
 
     # 以原查询对候选摘录打分，精排异常时保留召回排序。
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
-    async def _rerank(query: str, candidates: list[Candidate], model: str | None) -> list[Candidate]:  # 声明异步 _rerank 入口，具体输入和返回值由签名约束。
+    async def _rerank(user_id: int, query: str, candidates: list[Candidate], model: str | None) -> list[Candidate]:  # 声明异步 _rerank 入口，具体输入和返回值由签名约束。
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            reranker = get_reranker(model) if model else get_role_reranker("rerank")  # 按当前条件为reranker选择对应值。
+            reranker = get_reranker(model, user_id=user_id) if model else get_role_reranker("rerank", user_id=user_id)  # 按当前条件为reranker选择对应值。
             items = await reranker.rerank(  # 等待rerank 的结果，结果存入items。
                 query=query, documents=[candidate.excerpt for candidate in candidates], top_n=len(candidates),  # 提供检索查询。
             )  # 结束 reranker.rerank 的参数列表。

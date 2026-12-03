@@ -28,11 +28,13 @@ def test_docker_schema_and_ingestion_constraints():  # 验证 docker schema and 
             ).fetchone()[0]  # 使用固定值明确本项参数。
             for name in identifiers  # 持续消费当前序列的元素。
         ]  # 上下文全部进入后执行下面的步骤。
+        embedding = db.execute("SELECT model_id FROM model_catalog.role_bindings WHERE user_id = %s AND role = 'embedding'", (owner,)).fetchone()[0]
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")
         kb_id, doc_id = uuid4(), uuid4()  # 设置(kb_id, doc_id)。
         db.execute(  # 调用 execute 处理当前值。
             "INSERT INTO knowledge.bases (id, user_id, name, embedding_model, config) "  # 提供当前调用所需的文本或标识。
-            "VALUES (%s, %s, 'test', 'text-embedding-v4', '{}')",  # 提供当前调用所需的文本或标识。
-            (kb_id, owner),  # 使用知识库 ID作为当前表达式的输入。
+            "VALUES (%s, %s, 'test', %s, '{}')",  # 提供当前调用所需的文本或标识。
+            (kb_id, owner, embedding),  # 使用知识库 ID作为当前表达式的输入。
         )  # 上下文全部进入后执行下面的步骤。
 
         insert_doc = (  # 保存 insert_doc 使用的原始文本模板。
@@ -44,14 +46,27 @@ def test_docker_schema_and_ingestion_constraints():  # 验证 docker schema and 
         db.execute(insert_doc, (doc_id, kb_id, owner, str(doc_id)))  # 调用 execute 处理当前值。
 
         insert_job = (  # 保存 insert_job 使用的原始文本模板。
-            "INSERT INTO knowledge.ingestion_jobs (doc_id, chunking, embedding_model) "  # 附加这行文字到当前模板或固定值。
-            "VALUES (%s, '{}', 'text-embedding-v4')"  # 附加这行文字到当前模板或固定值。
+            "INSERT INTO knowledge.ingestion_jobs (doc_id, user_id, chunking, embedding_model) "  # 附加这行文字到当前模板或固定值。
+            "VALUES (%s, %s, '{}', %s)"  # 附加这行文字到当前模板或固定值。
         )  # 上下文全部进入后执行下面的步骤。
-        db.execute(insert_job, (doc_id,))  # 调用 execute 处理当前值。
+        with pytest.raises(ForeignKeyViolation), db.transaction():
+            db.execute(insert_job, (doc_id, another_user, embedding))
+        other_embedding = db.execute(
+            "SELECT model_id FROM model_catalog.role_bindings WHERE user_id = %s AND role = 'embedding'",
+            (another_user,),
+        ).fetchone()[0]
+        with pytest.raises(ForeignKeyViolation), db.transaction():
+            db.execute(insert_job, (doc_id, owner, other_embedding))
+        with pytest.raises(ForeignKeyViolation), db.transaction():
+            db.execute("UPDATE knowledge.bases SET embedding_model = %s WHERE id = %s", (other_embedding, kb_id))
+        assert other_embedding != embedding
+        db.execute(insert_job, (doc_id, owner, embedding))
         with pytest.raises(UniqueViolation), db.transaction():  # 在受控上下文中raises 的结果，退出时自动清理。
-            db.execute(insert_job, (doc_id,))  # 调用 execute 处理当前值。
+            db.execute(insert_job, (doc_id, owner, embedding))  # 调用 execute 处理当前值。
 
-        db.execute("DELETE FROM identity.users WHERE id = %s", (owner,))  # 调用 execute 处理当前值。
+        db.execute("SET CONSTRAINTS ALL DEFERRED")
+        db.execute("DELETE FROM identity.users WHERE id = %s", (owner,))
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")  # 调用 execute 处理当前值。
         assert db.execute(  # 验证fetchone 的结果等于有序元组。
             "SELECT count(*) FROM knowledge.ingestion_jobs WHERE doc_id = %s", (doc_id,),  # 使用文档 ID作为当前表达式的输入。
         ).fetchone() == (0,)  # 使用固定值明确本项参数。
@@ -71,20 +86,21 @@ def test_legacy_tokens_cannot_authenticate_against_new_user_ids():  # 验证 leg
 
 def test_docker_speech_schema_constraints():
     with connect(settings.db.checkpoint_url) as db:
-        platform_id = db.execute("SELECT id FROM model_catalog.platforms WHERE provider = 'dashscope' LIMIT 1").fetchone()[0]
         owner_id = db.execute(
             "INSERT INTO identity.users (username, password_hash) VALUES (%s, 'test') RETURNING id",
             (f"speech_schema_{uuid4().hex}",),
         ).fetchone()[0]
+        platform_id = db.execute("SELECT id FROM model_catalog.platforms WHERE provider = 'dashscope' AND user_id = %s", (owner_id,)).fetchone()[0]
+        db.execute("SET CONSTRAINTS ALL IMMEDIATE")
         model_id = f"tts_{uuid4().hex}"
         model_sql = """
-            INSERT INTO model_catalog.models (id, display_name, upstream_name, platform_id, kind)
-            VALUES (%s, 'Speech schema test', %s, %s, %s)
+            INSERT INTO model_catalog.models (id, user_id, display_name, upstream_name, platform_id, kind)
+            VALUES (%s, %s, 'Speech schema test', %s, %s, %s)
         """
-        db.execute(model_sql, (model_id, "cosyvoice-v3.5-flash", platform_id, "tts"))
-        db.execute(model_sql, (f"asr_{uuid4().hex}", "paraformer-realtime-v2", platform_id, "asr"))
+        db.execute(model_sql, (model_id, owner_id, "cosyvoice-v3.5-flash", platform_id, "tts"))
+        db.execute(model_sql, (f"asr_{uuid4().hex}", owner_id, "paraformer-realtime-v2", platform_id, "asr"))
         with pytest.raises(CheckViolation), db.transaction():
-            db.execute(model_sql, (f"invalid_{uuid4().hex}", "invalid", platform_id, "voice"))
+            db.execute(model_sql, (f"invalid_{uuid4().hex}", owner_id, "invalid", platform_id, "voice"))
 
         voice_id = uuid4()
         insert_voice = """

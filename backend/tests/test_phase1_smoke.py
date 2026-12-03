@@ -263,7 +263,9 @@ def test_auth_and_thread_crud_and_hitl_flow(client: TestClient):  # 串起注册
 # 将读取检查点故意阻塞，验证此时已占用执行权并能在取消后释放。
 @pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
 # 验证 thread reserved before snapshot and released on cancellation 场景。
-async def test_thread_reserved_before_snapshot_and_released_on_cancellation():
+async def test_thread_reserved_before_snapshot_and_released_on_cancellation(monkeypatch):
+    catalog = SimpleNamespace(list_models=lambda: ["ready"], resolve_role=lambda _: "ready")
+    monkeypatch.setattr("app.modules.runs.service.get_user_catalog", AsyncMock(return_value=catalog))
     thread_id = uuid.uuid4()  # 生成独立的随机标识，结果存入会话 ID。
     snapshot_started = asyncio.Event()  # 创建 Event 实例，结果存入snapshot_started。
     threads = AsyncMock()  # 创建 AsyncMock 实例，结果存入threads。
@@ -299,7 +301,8 @@ async def test_thread_reserved_before_snapshot_and_released_on_cancellation():
 
 # 模拟并行人工输入，分次提交卡片且恢复原轮次挂载与模型设置。
 @pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
-async def test_parallel_questions_resume_one_card_at_a_time():  # 验证 parallel questions resume one card at a time 场景。
+async def test_parallel_questions_resume_one_card_at_a_time(monkeypatch):
+    monkeypatch.setattr("app.modules.runs.service.get_user_catalog", AsyncMock())  # 验证 parallel questions resume one card at a time 场景。
     models = {"router": "routing-model", "normal": "response-model"}  # 设置models。
 
     def ask_budget(state, runtime: Runtime[AgentRuntimeContext]):  # 声明 ask_budget 入口，具体输入和返回值由签名约束。
@@ -349,11 +352,14 @@ async def test_parallel_questions_resume_one_card_at_a_time():  # 验证 paralle
 
 
 @pytest.mark.asyncio
-async def test_human_resume_keeps_default_model_from_turn_start():
+async def test_human_resume_keeps_default_model_from_turn_start(monkeypatch):
+    catalog = SimpleNamespace(list_models=lambda: ["original-model"], resolve_role=lambda _: "original-model")
+    monkeypatch.setattr("app.modules.runs.service.get_user_catalog", AsyncMock(return_value=catalog))
     defaults: WorkflowModelDefaults = {"normal": "original-model"}
     resolved_models = []
 
-    def load_defaults() -> WorkflowModelDefaults:
+    def load_defaults(user_id: int) -> WorkflowModelDefaults:
+        assert user_id == 1
         return defaults
 
     async def ask_and_reply(_state: AgentState, runtime: Runtime[AgentRuntimeContext]):

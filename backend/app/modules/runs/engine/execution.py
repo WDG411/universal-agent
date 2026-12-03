@@ -36,7 +36,7 @@ def checkpoint_config(thread_id: UUID) -> dict:  # 统一生成已有检查点�
 class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点读取。
     graph: CompiledStateGraph  # 声明已编译主图的类型约束。
     graph_version: str = GRAPH_VERSION  # 设置执行图版本并声明其类型。
-    model_defaults: Callable[[], WorkflowModelDefaults] | None = field(default=None, kw_only=True)
+    model_defaults: Callable[[int], WorkflowModelDefaults] | None = field(default=None, kw_only=True)
 
     # 只提取未决中断与原始配置，业务层无需读取 LangGraph 内部状态对象。
     async def checkpoint(self, thread_id: UUID) -> RunCheckpoint:  # 只提取未决中断与原始配置，业务层无需读取 LangGraph 内部状态对象。
@@ -64,7 +64,7 @@ class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点
             if message is None:  # 仅当条件成立时执行：消息正文指向空值。
                 raise ValueError("新对话需要用户消息")  # 抛出创建 ValueError 实例，交由上层处理。
             if context.default_models is None and self.model_defaults is not None:
-                context = replace(context, default_models=dict(self.model_defaults()))
+                context = replace(context, default_models=dict(self.model_defaults(context.user_id)))
             run_context: RunContextSnapshot = {"kb_ids": list(context.kb_ids), "models": dict(context.models)}
             if context.default_models is not None:
                 run_context["default_models"] = dict(context.default_models)

@@ -58,8 +58,6 @@ export function catalogReferences(error: Error | null): CatalogReferences | unde
       if (typeof file_name !== 'string' || typeof knowledge_base !== 'string' || typeof status !== 'string') return [];
       return [{ file_name, knowledge_base, status }];
     }),
-    other_knowledge_bases: typeof detail.other_knowledge_bases === 'number' ? detail.other_knowledge_bases : 0,
-    other_ingestion_jobs: typeof detail.other_ingestion_jobs === 'number' ? detail.other_ingestion_jobs : 0,
   };
 }
 

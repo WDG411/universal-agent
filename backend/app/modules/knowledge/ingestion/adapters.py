@@ -32,9 +32,9 @@ class MilvusVectorIndex:
         ])
 
 
-async def open_vector_index(model_name: str, catalog_id: UUID) -> VectorIndex | None:
+async def open_vector_index(model_name: str, catalog_id: UUID, user_id: int) -> VectorIndex | None:
     # 使用同一份目录快照核对代际并打开集合，避免目录刷新时混用跨代配置。
-    catalog = model_registry.catalog
+    catalog = model_registry.for_user(user_id)
     if catalog.embedding_index_key(model_name) != str(catalog_id):
         return None
     return MilvusVectorIndex(await get_embedding_store(model_name, catalog=catalog))

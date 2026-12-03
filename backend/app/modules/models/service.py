@@ -3,7 +3,8 @@
 import asyncio  # 使用 Python 异步任务与事件循环。
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
-import re  # 用正则匹配文本结构。
+from urllib.parse import urlsplit
+from sqlalchemy import select
 from uuid import UUID, uuid4  # 使用贯穿 API、数据库和检查点的标准标识类型，并生成独立的随机标识。
 from typing import Any  # 引入 Any，供下文使用。
 
@@ -55,35 +56,29 @@ class SpeechModelConnection(SpeechModelOption):
     api_key: str = field(repr=False)
 
 
-def _new_entry(payload: ModelCreate) -> ModelEntry:
-    # Logical IDs remain stable when model labels and connection settings change.
-    slug = re.sub(r"[^\w./:-]+", "-", payload.upstream_name).strip("-./:")[:140] or "model"
-    return ModelEntry(id=f"{slug}_{uuid4().hex[:16]}", **payload.model_dump())
-
-
-def may_manage_models(user: User) -> bool:  # 声明 may_manage_models 入口，具体输入和返回值由签名约束。
-    # 权限由登录后的数据库账户决定，注册请求自身无法提交管理员标记。
-    return user.is_admin  # 返回user的 is_admin。
-
-
-def _provider_configured(name: str, env: Mapping[str, str]) -> bool:  # 声明 _provider_configured 入口，具体输入和返回值由签名约束。
-    # Ollama 没有必需密钥。其他适配器通过环境变量名判断服务端是否已配凭证。
-    key = PROVIDERS[name].spec.api_key_env  # 设置key。
-    return not key or bool(env.get(key, "").strip())  # 返回未满足key或bool 的结果。
-
+def _new_entry(user_id: int, payload: ModelCreate) -> ModelEntry:
+    return ModelEntry(id=str(uuid4()), user_id=user_id, **payload.model_dump())
 
 def _default_base_url(provider: str, env: Mapping[str, str]) -> str:  # 声明 _default_base_url 入口，具体输入和返回值由签名约束。
     spec = PROVIDERS[provider].spec  # 设置spec。
     return env.get(spec.base_url_env, "").strip() or spec.default_base_url  # 返回清理边缘的字符或spec的 default_base_url。
 
 
-def _available(platform: ModelPlatform, env: Mapping[str, str]) -> bool:  # 声明 _available 入口，具体输入和返回值由签名约束。
-    # 自定义地址仅使用该平台的密钥，避免把部署侧环境密钥发送到自定义网关。
-    return bool(  # 返回bool 的结果。
-        platform.api_key_ciphertext or not PROVIDERS[platform.provider].spec.api_key_env  # 为返回值组装当前分项。
-        or (platform.base_url is None and _provider_configured(platform.provider, env))  # 以前述条件或该备选条件决定分支。
-    )  # 结束 bool 的参数列表。
+def _available(platform: ModelPlatform) -> bool:
+    return bool(platform.api_key_ciphertext or not PROVIDERS[platform.provider].spec.api_key_env)
 
+def _check_public_endpoint(provider: str, url: str) -> None:
+    """Custom gateways can access internal services. Ordinary users use provider-owned endpoints."""
+    spec = PROVIDERS[provider].spec
+    if url == spec.default_base_url:
+        return
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    official_workspace = provider == "dashscope" and parts.scheme == "https" and parts.port in (None, 443) and (
+        host == "dashscope-intl.aliyuncs.com" or host.endswith((".cn-beijing.maas.aliyuncs.com", ".ap-southeast-1.maas.aliyuncs.com"))
+    )
+    if not official_workspace:
+        raise ForbiddenError("此平台地址需要管理员配置，可使用提供商默认地址")
 
 def _provider_kinds(provider: str) -> tuple[CatalogModelKind, ...]:
     kinds = PROVIDERS[provider].kinds
@@ -93,9 +88,9 @@ def _provider_kinds(provider: str) -> tuple[CatalogModelKind, ...]:
 
 
 def _connection_spec(platform: ModelPlatform) -> ProviderSpec:
-    spec = PROVIDERS[platform.provider].spec
+    spec = replace(PROVIDERS[platform.provider].spec, api_key_env="")
     if platform.base_url is not None:
-        spec = replace(spec, base_url=platform.base_url, api_key_env="")
+        spec = replace(spec, base_url=platform.base_url)
     if platform.api_key_ciphertext:
         spec = replace(spec, api_key=decrypt_key(platform.api_key_ciphertext))
     return spec
@@ -112,7 +107,7 @@ def _build_registry(  # 声明 _build_registry 入口，具体输入和返回值
         "roles": {role.role: role.model_id for role in roles if role.role in ROLE_SPECS},  # 将roles加入当前映射。
     }  # 结束当前键值映射。
     for platform in platforms:  # 逐项处理platforms中的 platform。
-        if not _available(platform, env):  # 仅当条件成立时执行：未满足_available 的结果。
+        if not _available(platform):  # 仅当条件成立时执行：未满足_available 的结果。
             continue  # 结束当前项的处理并检查下一项。
         raw["providers"][str(platform.id)] = asdict(_connection_spec(platform))
 
@@ -134,19 +129,28 @@ def _build_registry(  # 声明 _build_registry 入口，具体输入和返回值
     return ModelRegistry(env=env).load_config(raw, eager=eager)  # 返回load_config 的结果。
 
 
-async def refresh_model_catalog(*, eager: bool = False) -> None:  # 按数据库版本刷新进程内模型目录。
-    async with open_session() as session:  # 在受控上下文中打开独立的短生命周期会话，退出时自动清理。
-        # 从同一个会话读取版本、目录和绑定，避免拿版本 A 却读到版本 B 的行。
-        repo = ModelCatalogRepository(session)  # 创建 ModelCatalogRepository 实例，结果存入repo。
-        # 共享锁随会话退出而释放。此处不持有跨模型请求或后台任务的事务。
-        version = (await repo.revision()).version  # 设置version。
-        # 只有新版本才读取目录详情并替换客户端集合。
-        if version <= model_registry.version:  # 仅当条件成立时执行：version最多为进程共享的模型目录的 version。
-            return  # 提前退出本步骤并保留既有结果。
-        # 只有持久化版本前进时才重建注册表。启动时 eager 预创建当前可用的客户端。
-        # _build_registry 的结果，结果存入replacement。
-        replacement = _build_registry(await repo.models(), await repo.roles(), await repo.platforms(), eager=eager)
-    model_registry.install(version, replacement)  # 调用 install 处理当前值。
+async def refresh_model_catalog(user_id: int | None = None, *, eager: bool = False) -> None:
+    if user_id is None:
+        async with open_session() as session:
+            owners = list(await session.scalars(select(CatalogRevision.user_id)))
+        for owner in owners:
+            await refresh_model_catalog(owner, eager=eager)
+        return
+
+    async with open_session() as session:
+        repo = ModelCatalogRepository(session)
+        version = (await repo.revision(user_id)).version
+        if version <= model_registry.version(user_id):
+            return
+        replacement = _build_registry(
+            await repo.models(user_id), await repo.roles(user_id), await repo.platforms(user_id), eager=eager,
+        )
+    model_registry.install(user_id, version, replacement)
+
+
+async def get_user_catalog(user_id: int) -> ModelRegistry:
+    await refresh_model_catalog(user_id)
+    return model_registry.for_user(user_id)
 
 
 async def listen_for_model_changes() -> None:  # 订阅模型目录刷新通知。
@@ -160,8 +164,9 @@ async def listen_for_model_changes() -> None:  # 订阅模型目录刷新通知�
                 await connection.execute(f"LISTEN {CHANGE_CHANNEL}")  # 等待execute 的结果完成。
                 await refresh_model_catalog()  # 等待按数据库版本刷新进程内模型目录完成。
                 # 将通知视作失效信号。真实目录数据始终从业务表重新读取。
-                async for _ in connection.notifies():  # 逐项处理notifies 的结果中的 _。
-                    await refresh_model_catalog()  # 等待按数据库版本刷新进程内模型目录完成。
+                async for notification in connection.notifies():
+                    if notification.payload.isdecimal():
+                        await refresh_model_catalog(int(notification.payload))
         except Exception:  # 捕获Exception并进入恢复或响应处理。
             logger.exception("模型目录监听中断")  # 记录异常及调用栈。
         # 连接异常时退避，防止 PostgreSQL 未就绪期间密集重连。
@@ -173,21 +178,21 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         self.session = session  # 设置self.session。
         self.repo = ModelCatalogRepository(session)  # 创建 ModelCatalogRepository 实例，结果存入self.repo。
 
-    async def lock_for_speech(self) -> None:
+    async def lock_for_speech(self, user_id: int) -> None:
         """Hold a shared catalog lock until the caller's short transaction closes."""
-        await self.repo.revision()
+        await self.repo.revision(user_id)
 
-    async def list_speech_models(self, kind: SpeechModelKind) -> list[SpeechModelOption]:
+    async def list_speech_models(self, user_id: int, kind: SpeechModelKind) -> list[SpeechModelOption]:
         """List enabled, configured speech models without exposing credentials."""
-        env = load_merged_env()
         return [
             SpeechModelOption(model.id, model.display_name, model.upstream_name)
-            for model, platform in await self.repo.speech_models(kind, _SPEECH_UPSTREAMS[kind])
-            if _available(platform, env)
+            for model, platform in await self.repo.speech_models(user_id, kind, _SPEECH_UPSTREAMS[kind])
+            if _available(platform)
         ]
 
     async def resolve_speech_model(
         self,
+        user_id: int,
         model_id: str,
         kind: SpeechModelKind,
         *,
@@ -200,97 +205,94 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         Cleanup of an existing profile may resolve its disabled model.
         """
         if lock_catalog:
-            await self.lock_for_speech()
+            await self.lock_for_speech(user_id)
         rows = await self.repo.speech_models(
-            kind, _SPEECH_UPSTREAMS[kind], model_id=model_id, require_enabled=require_enabled,
+            user_id, kind, _SPEECH_UPSTREAMS[kind], model_id=model_id, require_enabled=require_enabled,
         )
         if not rows:
             raise ApplicationError("请选择可用且类型匹配的语音模型", status_code=422, code="INVALID_SPEECH_MODEL")
         model, platform = rows[0]
         env = load_merged_env()
-        if not _available(platform, env):
+        if not _available(platform):
             raise ApplicationError("语音模型平台缺少可用的凭证", status_code=503, code="SPEECH_MODEL_UNAVAILABLE")
         api_key, base_url = ModelFactory.resolve_auth(_connection_spec(platform), env)
         return SpeechModelConnection(model.id, model.display_name, model.upstream_name, platform.id, base_url, api_key)
 
-    # 普通用户也能读取非敏感目录。配置写入权限由返回的 can_manage 单独表示。
-    async def get_console(self, user: User) -> ConsoleResponse:  # 普通用户也能读取非敏感目录。配置写入权限由返回的 can_manage 单独表示。
-        await self.repo.revision()  # 等待revision 的结果完成。
+    async def get_console(self, user: User) -> ConsoleResponse:
+        await self.repo.revision(user.id)  # 等待revision 的结果完成。
         env = load_merged_env()  # load_merged_env 的结果，结果存入env。
-        can_manage = may_manage_models(user)  # may_manage_models 的结果，结果存入can_manage。
-        platforms = {row.id: row for row in await self.repo.platforms()}  # 设置platforms。
-        bindings = {row.role: row.model_id for row in await self.repo.roles()}  # 设置bindings。
+        platforms = {row.id: row for row in await self.repo.platforms(user.id)}  # 设置platforms。
+        bindings = {row.role: row.model_id for row in await self.repo.roles(user.id)}  # 设置bindings。
         return ConsoleResponse(  # 返回创建 ConsoleResponse 实例。
             # 这个标记只影响前端显示。服务端每个写入口都单独校验权限。
-            can_manage=can_manage,  # 为调用传入 can_manage。
+            can_manage=True,
             models=[  # 为调用传入 models。
                 ModelView(  # 为返回值组装当前分项。
                     id=model.id, display_name=model.display_name, upstream_name=model.upstream_name,  # 为调用传入 id。
                     platform_id=model.platform_id, kind=model.kind,  # 提供类型标识。
                     enabled=model.enabled, temperature=model.temperature, max_tokens=model.max_tokens,  # 提供是否启用。
                     disable_thinking=model.disable_thinking, dimensions=model.dimensions,  # 提供向量维数。
-                    available=model.enabled and _available(platforms[model.platform_id], env),  # 提供当前是否可用。
+                    available=model.enabled and _available(platforms[model.platform_id]),  # 提供当前是否可用。
                 )  # 结束 ModelView 的参数列表。
-                for model in await self.repo.models()  # 持续消费当前序列的元素。
+                for model in await self.repo.models(user.id)  # 持续消费当前序列的元素。
             ],  # 结束 ConsoleResponse 的参数列表。
             platforms=[  # 为调用传入 platforms。
                 PlatformView(  # 为返回值组装当前分项。
                     id=platform.id, name=platform.name, provider=platform.provider,  # 为调用传入 id。
-                    base_url=platform.base_url if can_manage else None,  # 提供上游请求地址。
-                    has_api_key=bool(platform.api_key_ciphertext), available=_available(platform, env),  # 提供当前是否可用。
+                    base_url=platform.base_url,  # 提供上游请求地址。
+                    has_api_key=bool(platform.api_key_ciphertext), available=_available(platform),  # 提供当前是否可用。
                 )  # 结束 PlatformView 的参数列表。
                 for platform in platforms.values()  # 持续消费当前序列的元素。
             ],  # 结束 ConsoleResponse 的参数列表。
             providers=[  # 为调用传入 providers。
                 ProviderView(  # 为返回值组装当前分项。
                     name=name, label=adapter.label, kinds=_provider_kinds(name),
-                    configured=_provider_configured(name, env),  # 为调用传入 configured。
-                    default_base_url=_default_base_url(name, env) if can_manage else "",  # 为调用传入 default_base_url。
+                    configured=any(platform.provider == name and _available(platform) for platform in platforms.values()),  # 为调用传入 configured。
+                    default_base_url=_default_base_url(name, env),  # 为调用传入 default_base_url。
                 )  # 结束 ProviderView 的参数列表。
                 # 提供商能力由后端返回，前端复用这份列表可避免添加无法处理的模型类型。
                 for name, adapter in PROVIDERS.items()  # 持续消费当前序列的元素。
             ],  # 结束 ConsoleResponse 的参数列表。
             roles=[  # 为调用传入 roles。
                 # 职责返回顺序与会话配置一致，绑定值取自数据库。
-                RoleView(role=role, label=spec.label, kind=spec.kind, group=spec.group, model_id=bindings[role])  # 提供模型职责。
+                RoleView(role=role, label=spec.label, kind=spec.kind, group=spec.group, model_id=bindings.get(role, ""))  # 提供模型职责。
                 for role, spec in ROLE_SPECS.items()  # 持续消费当前序列的元素。
-                if role in bindings  # 为当前结果应用过滤条件。
             ],  # 结束 ConsoleResponse 的参数列表。
         )  # 结束 ConsoleResponse 的参数列表。
 
     async def _start_edit(self, user: User) -> CatalogRevision:  # 声明异步 _start_edit 入口，具体输入和返回值由签名约束。
-        # 所有写入口都在服务层鉴权，前端仅使用权限位控制交互状态。
-        if not may_manage_models(user):  # 仅当条件成立时执行：未满足may_manage_models 的结果。
-            raise ForbiddenError("只有管理员可以修改全局模型目录")  # 抛出创建 ForbiddenError 实例，交由上层处理。
-        # 在检查引用和修改配置前锁住公共版本行。并发管理员操作按事务顺序生效。
-        return await self.repo.revision(writable=True)  # 返回等待revision 的结果。
+        return await self.repo.revision(user.id, writable=True)
 
     async def _finish_edit(self, revision: CatalogRevision) -> None:  # 声明异步 _finish_edit 入口，具体输入和返回值由签名约束。
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
             # 查询新的快照前刷新写入，以便同时校验约束和解析将要生效的数据。
             await self.session.flush()  # 等待发送挂起的数据库变更以触发约束校验完成。
             # _build_registry 的结果，结果存入replacement。
-            replacement = _build_registry(await self.repo.models(), await self.repo.roles(), await self.repo.platforms())
+            owner = revision.user_id
+            replacement = _build_registry(await self.repo.models(owner), await self.repo.roles(owner), await self.repo.platforms(owner))
             # 增加版本并登记 PostgreSQL 通知。数据库提交时才会把信号交给监听方。
             version = await self.repo.notify_change(revision)  # 等待notify_change 的结果，结果存入version。
             await self.session.commit()  # 等待提交事务并持久化操作完成。
         # 服务层预检查负责可读提示；并发产生的新外键引用由数据库再兜底。
         except IntegrityError as exc:  # 捕获IntegrityError并进入恢复或响应处理。
             await self.session.rollback()  # 等待回滚当前事务完成。
+            constraint = getattr(getattr(exc.orig, "__cause__", None), "constraint_name", None)
+            if constraint == "models_owner_platform_upstream_key":
+                raise ConflictError("该平台已有同名上游模型", code="MODEL_ALREADY_EXISTS") from exc
             raise ConflictError("模型仍被引用，无法完成修改", code="MODEL_IN_USE") from exc
         # 先提交再替换。运行中的 SDK 引用在当前调用结束前仍可用。
-        model_registry.install(version, replacement)  # 调用 install 处理当前值。
+        model_registry.install(owner, version, replacement)  # 调用 install 处理当前值。
 
-    async def _get(self, model_id: str) -> ModelEntry:  # 声明异步 _get 入口，具体输入和返回值由签名约束。
+    async def _get(self, user_id: int, model_id: str) -> ModelEntry:  # 声明异步 _get 入口，具体输入和返回值由签名约束。
         # 按稳定主键读取可编辑的 ORM 对象，状态或名称变更不会改变被引用的 ID。
         model = await self.session.get(ModelEntry, model_id)  # 等待查找指定键并允许按默认值处理缺失，结果存入模型客户端。
-        if model is None:  # 仅当条件成立时执行：模型客户端指向空值。
+        if model is None or model.user_id != user_id:
             raise ModelNotFoundError("模型目录中找不到该条目")  # 抛出创建 ModelNotFoundError 实例，交由上层处理。
         return model  # 返回模型客户端。
 
-    async def _get_platform(self, platform_id: UUID) -> ModelPlatform:  # 声明异步 _get_platform 入口，具体输入和返回值由签名约束。
+    async def _get_platform(self, user_id: int, platform_id: UUID) -> ModelPlatform:  # 声明异步 _get_platform 入口，具体输入和返回值由签名约束。
         platform = await self.session.get(ModelPlatform, platform_id)  # 等待查找指定键并允许按默认值处理缺失，结果存入platform。
-        if platform is None:  # 仅当条件成立时执行：platform指向空值。
+        if platform is None or platform.user_id != user_id:
             raise ApplicationError("指定平台不存在", status_code=404, code="MODEL_PLATFORM_NOT_FOUND")  # 抛出创建 ApplicationError 实例，交由上层处理。
         return platform  # 返回platform。
 
@@ -318,9 +320,11 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             )
 
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
-    def _apply_platform(platform: ModelPlatform, payload: PlatformCreate) -> None:  # 声明 _apply_platform 入口，具体输入和返回值由签名约束。
+    def _apply_platform(user: User, platform: ModelPlatform, payload: PlatformCreate) -> None:  # 声明 _apply_platform 入口，具体输入和返回值由签名约束。
         target_url = str(payload.base_url).rstrip("/") if payload.base_url is not None else None  # 按当前条件为target_url选择对应值。
         # 仅当条件成立时执行：platform的 api_key_ciphertext且「api_key」不在结构化载荷的 model_fields_set且上游适配器标识…。
+        if target_url is not None and not user.is_admin:
+            _check_public_endpoint(payload.provider, target_url)
         if platform.api_key_ciphertext and "api_key" not in payload.model_fields_set and (
             platform.provider != payload.provider or platform.base_url != target_url  # 使用结构化载荷作为当前表达式的输入。
         ):  # 结束参数声明，进入函数体。
@@ -353,42 +357,38 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         return count  # 返回count。
 
     async def _check_unused(self, model_ids: Collection[str], user_id: int) -> None:
-        roles = await self.repo.referenced_roles(model_ids)
+        roles = await self.repo.referenced_roles(model_ids, user_id)
         bases = await self.repo.referenced_knowledge_bases(model_ids, user_id)
         jobs = await self.repo.referenced_ingestion_jobs(model_ids, user_id)
         if not (roles or bases or jobs):
             return
-        visible_bases = [name for name in bases if name is not None]
         visible_jobs = [
             IngestionReference(file_name=file_name, knowledge_base=base_name, status=status)
             for file_name, base_name, status in jobs
-            if file_name is not None and base_name is not None
         ]
         detail = CatalogReferences(
             roles=[ROLE_SPECS[role].label if role in ROLE_SPECS else role for role in roles],
-            knowledge_bases=visible_bases,
+            knowledge_bases=bases,
             ingestion_jobs=visible_jobs,
-            other_knowledge_bases=len(bases) - len(visible_bases),
-            other_ingestion_jobs=len(jobs) - len(visible_jobs),
         )
         raise ConflictError("存在模型引用，请先处理以下条目", code="MODEL_IN_USE", detail=detail.model_dump())
 
     async def create_platform(self, user: User, payload: PlatformCreate) -> None:  # 声明异步 create_platform 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
-        platform = ModelPlatform()  # 创建 ModelPlatform 实例，结果存入platform。
-        self._apply_platform(platform, payload)  # 调用 _apply_platform 处理当前值。
+        platform = ModelPlatform(user_id=user.id)  # 创建 ModelPlatform 实例，结果存入platform。
+        self._apply_platform(user, platform, payload)  # 调用 _apply_platform 处理当前值。
         self.session.add(platform)  # 把当前对象纳入会话或集合。
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
 
     async def update_platform(self, user: User, payload: PlatformUpdate) -> ModelSaveResponse:  # 声明异步 update_platform 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
-        platform = await self._get_platform(payload.id)  # 等待_get_platform 的结果，结果存入platform。
+        platform = await self._get_platform(user.id, payload.id)  # 等待_get_platform 的结果，结果存入platform。
         attached = await self.repo.platform_models(platform.id)
         for entry in attached:  # 逐项处理attached中的 entry。
             self._check_kind(payload.provider, entry.kind)  # 调用 _check_kind 处理当前值。
 
         previous_connection = platform.provider, platform.base_url  # 设置previous_connection。
-        self._apply_platform(platform, payload)  # 调用 _apply_platform 处理当前值。
+        self._apply_platform(user, platform, payload)  # 调用 _apply_platform 处理当前值。
         reindex_count = 0  # 设置reindex_count。
         if (platform.provider, platform.base_url) != previous_connection:  # 仅当条件成立时执行：有序元组不同于previous_connection。
             await self._check_voice_references(entry.id for entry in attached if entry.kind == "tts")
@@ -399,7 +399,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
 
     async def delete_platform(self, user: User, payload: PlatformDelete) -> None:
         revision = await self._start_edit(user)
-        platform = await self._get_platform(payload.id)
+        platform = await self._get_platform(user.id, payload.id)
         attached = await self.repo.platform_models(platform.id)
         model_ids = {model.id for model in attached}
         # Compare under the catalog lock so concurrent edits cannot add unconfirmed models.
@@ -419,22 +419,22 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
 
     async def create(self, user: User, payload: ModelCreate) -> None:  # 声明异步 create 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
-        platform = await self._get_platform(payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
+        platform = await self._get_platform(user.id, payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
         self._check_kind(platform.provider, payload.kind)  # 调用 _check_kind 处理当前值。
         self._check_speech_upstream(payload.kind, payload.upstream_name)
-        self.session.add(_new_entry(payload))
+        self.session.add(_new_entry(user.id, payload))
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
 
     async def import_bailian_speech(self, user: User, payload: PlatformKey) -> ImportBailianSpeechResponse:
         revision = await self._start_edit(user)
-        platform = await self._get_platform(payload.id)
+        platform = await self._get_platform(user.id, payload.id)
         if platform.provider != "dashscope":
             raise ApplicationError("请选择 DashScope 平台", status_code=422, code="INVALID_MODEL_PROVIDER")
         # The catalog lock serializes imports and manual edits. Existing rows,
         # including disabled rows and customized names, keep their stable IDs.
         existing = await self.repo.platform_speech_keys(platform.id)
         entries = [
-            _new_entry(ModelCreate(platform_id=platform.id, kind=kind, upstream_name=name, display_name=name))
+            _new_entry(user.id, ModelCreate(platform_id=platform.id, kind=kind, upstream_name=name, display_name=name))
             for kind, names in BAILIAN_SPEECH_PRESETS.items()
             for name in sorted(names)
             if (kind, name) not in existing
@@ -446,8 +446,8 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
 
     async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:  # 声明异步 update 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
-        model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
-        platform = await self._get_platform(payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
+        model = await self._get(user.id, payload.id)  # 等待_get 的结果，结果存入模型客户端。
+        platform = await self._get_platform(user.id, payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
         self._check_kind(platform.provider, payload.kind)  # 调用 _check_kind 处理当前值。
         self._check_speech_upstream(payload.kind, payload.upstream_name)
         if model.kind == "tts" and (model.kind, model.upstream_name, model.platform_id) != (
@@ -469,7 +469,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
 
     async def delete(self, user: User, payload: ModelKey) -> None:  # 按指定条件移除记录。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
-        model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
+        model = await self._get(user.id, payload.id)  # 等待_get 的结果，结果存入模型客户端。
         await self._check_unused((model.id,), user.id)
         if model.kind == "tts":
             await self._check_voice_references((model.id,))
@@ -479,23 +479,26 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
 
     async def clear_local_voice_profiles(self, user: User, payload: ModelKey) -> ClearLocalVoiceProfilesResponse:
         await self._start_edit(user)
-        model = await self._get(payload.id)
+        model = await self._get(user.id, payload.id)
         if model.kind != "tts":
             raise ApplicationError("只能清理语音合成模型的音色引用", status_code=422, code="INVALID_SPEECH_MODEL")
         removed = await clear_local_voice_profiles(self.session, model.id)
         await self.session.commit()
-        logger.info("管理员清理模型的本地音色记录", user_id=user.id, model_id=payload.id, removed=removed)
+        logger.info("用户清理模型的本地音色记录", user_id=user.id, model_id=payload.id, removed=removed)
         return ClearLocalVoiceProfilesResponse(removed_voice_profiles=removed)
 
     async def set_role(self, user: User, payload: RoleUpdate) -> None:  # 声明异步 set_role 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         # 从已初始化的职责行读取目标模态，避免根据前端表单值推断类型。
-        binding = await self.session.get(RoleBinding, payload.role)  # 等待查找指定键并允许按默认值处理缺失，结果存入binding。
-        model = await self._get(payload.model_id)  # 等待_get 的结果，结果存入模型客户端。
-        platform = await self._get_platform(model.platform_id)  # 等待_get_platform 的结果，结果存入platform。
+        binding = await self.session.get(RoleBinding, {"role": payload.role, "user_id": user.id})  # 等待查找指定键并允许按默认值处理缺失，结果存入binding。
+        model = await self._get(user.id, payload.model_id)  # 等待_get 的结果，结果存入模型客户端。
+        platform = await self._get_platform(user.id, model.platform_id)  # 等待_get_platform 的结果，结果存入platform。
         # 仅当条件成立时执行：binding指向空值或类型标识不同于类型标识或未满足是否启用或未满足_available 的结果。
-        if binding is None or model.kind != binding.kind or not model.enabled or not _available(platform, load_merged_env()):
+        if model.kind != ROLE_SPECS[payload.role].kind or not model.enabled or not _available(platform):
             raise ApplicationError("请为该职责选择可用且类型匹配的模型", status_code=422, code="INVALID_ROLE_MODEL")  # 抛出创建 ApplicationError 实例，交由上层处理。
         # 更新默认绑定供后续请求使用。单轮覆盖仍按会话请求独立解析。
-        binding.model_id = model.id  # 设置binding.model_id。
+        if binding is None:
+            self.session.add(RoleBinding(user_id=user.id, role=payload.role, kind=model.kind, model_id=model.id))
+        else:
+            binding.model_id = model.id
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。

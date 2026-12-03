@@ -66,7 +66,7 @@ async def test_one_intent_call_streams_title_before_reply():
         assert "answer" in remaining and remaining[-1] == "done"
 
     classify.assert_awaited_once()
-    resolve.assert_called_once_with("router", ModelSelection(model_id="intent-model", is_override=True))
+    resolve.assert_called_once_with("router", ModelSelection(model_id="intent-model", is_override=True, user_id=1))
 
 
 def test_router_error_uses_excerpt_and_manual_title_takes_precedence():

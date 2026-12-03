@@ -67,6 +67,12 @@ async def check_database() -> None:  # 只读检查 Docker 已经准备好运行
             "        "))  # 附加这行文字到当前模板或固定值。
         if missing := result.all():  # 仅当条件成立时执行：取得all 的结果并暂存。
             raise RuntimeError(f"PostgreSQL 尚未由 Docker 初始化，缺少表：{', '.join(missing)}")  # 抛出创建 RuntimeError 实例，交由上层处理。
+        scoped = await connection.scalar(text(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = 'model_catalog' AND table_name = 'revision' AND column_name = 'user_id')"
+        ))
+        if not scoped:
+            raise RuntimeError("当前 PostgreSQL 使用共享模型目录结构，请使用初始化 SQL 创建新数据库")
     logger.info("PostgreSQL 业务数据库连接池就绪")  # 记录关键运行进展。
 
 

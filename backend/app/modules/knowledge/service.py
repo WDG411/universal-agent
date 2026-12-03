@@ -14,7 +14,7 @@ from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.exceptions import ApplicationError, ConflictError  # 引入供本文件共用的 ApplicationError、ConflictError。
 from app.core.logging import get_logger  # 获取结构化日志器。
-from app.infra.llm import model_registry  # 引入 model_registry，供下文使用。
+from app.modules.models.service import get_user_catalog  # 引入 model_registry，供下文使用。
 from app.infra.milvus import get_embedding_store  # 引入 get_embedding_store，供下文使用。
 # 引入供本文件共用的 ChunkingConfig、ChunkingRecommendation、recommend_chunking。
 from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation, recommend_chunking
@@ -119,11 +119,15 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         user_id: int,  # 传入账户 ID。
         request: CreateKnowledgeBaseRequest,  # 传入当前请求。
     ) -> KnowledgeBaseItem:  # 使用KnowledgeBaseItem作为当前表达式的输入。
-        rerank_model = model_registry.resolve_role("rerank")  # resolve_role 的结果，结果存入重排模型。
+        catalog = await get_user_catalog(user_id)
+        embedding_model = catalog.list_roles().get("embedding")
+        if embedding_model is None or embedding_model not in catalog.list_embeddings():
+            raise ApplicationError("请先配置可用的默认向量模型", code="MODEL_ROLE_UNAVAILABLE", status_code=422)
+        rerank_model = catalog.list_roles().get("rerank", "")
         defaults = KnowledgeRetrievalConfig(  # 创建 KnowledgeRetrievalConfig 实例，结果存入defaults。
-            embedding_model=model_registry.resolve_role("embedding"),  # 提供索引向量模型。
+            embedding_model=embedding_model,  # 提供索引向量模型。
             rerank_model=rerank_model,  # 提供重排模型。
-            rerank_enabled=rerank_model in model_registry.list_rerankers(),  # 为调用传入 rerank_enabled。
+            rerank_enabled=rerank_model in catalog.list_rerankers(),  # 为调用传入 rerank_enabled。
         )  # 结束 KnowledgeRetrievalConfig 的参数列表。
         kb = await self.repo.create_kb(  # 等待组装 kb，结果存入kb。
             user_id=user_id,  # 提供账户 ID。
@@ -145,9 +149,10 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         if kb is None:  # 仅当条件成立时执行：kb指向空值。
             raise KnowledgeBaseNotFoundError()  # 抛出创建 KnowledgeBaseNotFoundError 实例，交由上层处理。
 
+        catalog = await get_user_catalog(user_id)
         embedding_model = request.config.embedding_model  # 设置索引向量模型。
         if embedding_model != kb.embedding_model:  # 仅当条件成立时执行：索引向量模型不同于索引向量模型。
-            if embedding_model not in model_registry.list_embeddings():  # 仅当条件成立时执行：索引向量模型不在list_embeddings 的结果。
+            if embedding_model not in catalog.list_embeddings():  # 仅当条件成立时执行：索引向量模型不在list_embeddings 的结果。
                 raise ApplicationError(  # 抛出创建 ApplicationError 实例，交由上层处理。
                     f"向量模型 {embedding_model!r} 未加载或不可用", code="INVALID_ROLE_MODEL", status_code=422,  # 提供HTTP 状态码。
                 )  # 结束 ApplicationError 的参数列表。
@@ -156,8 +161,8 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
                     "已有文档的知识库更换向量模型需要重建索引", code="EMBEDDING_INDEX_CONFLICT",  # 为调用传入 code。
                 )  # 结束 ConflictError 的参数列表。
         if (  # 仅当条件成立时执行：执行配置的 rerank_enabled且重排模型不在list_rerankers 的结果。
-            request.config.rerank_enabled  # 使用当前请求作为当前表达式的输入。
-            and request.config.rerank_model not in model_registry.list_rerankers()  # 本条件也必须满足才能进入该分支。
+            (request.config.rerank_enabled or request.config.rerank_model)
+            and request.config.rerank_model not in catalog.list_rerankers()  # 本条件也必须满足才能进入该分支。
         ):  # 结束参数声明，进入函数体。
             raise ApplicationError(  # 抛出创建 ApplicationError 实例，交由上层处理。
                 f"精排模型 '{request.config.rerank_model}' 未加载或不可用",  # 使用当前请求作为当前表达式的输入。
@@ -188,7 +193,7 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         model_name = kb.embedding_model  # 设置模型名称。
         await self.repo.delete_kb(kb)  # 等待delete_kb 的结果完成。
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            store = await get_embedding_store(model_name)  # 等待读取 embedding_store，结果存入store。
+            store = await get_embedding_store(model_name, catalog=await get_user_catalog(user_id))  # 等待读取 embedding_store，结果存入store。
             await store.delete_by_expr(f'kb_id == "{kb_id}"')  # 等待delete_by_expr 的结果完成。
         except Exception:  # noqa: BLE001
             logger.warning("清理已删知识库的 Milvus 向量失败", user_id=user_id, kb_id=str(kb_id), exc_info=True)  # 记录需要排查的情况。
@@ -282,7 +287,8 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         await self.repo.session.rollback()  # 等待回滚当前事务完成。
         if not await asyncio.to_thread(source.is_file):  # 仅当条件成立时执行：未满足等待to_thread 的结果。
             raise ConflictError("原始文件已丢失，请重新上传", code="DOCUMENT_SOURCE_MISSING")  # 抛出创建 ConflictError 实例，交由上层处理。
-        return await recommend_chunking(source, file_type=file_type, size_bytes=size_bytes, defaults=defaults)  # 返回等待recommend_chunking 的结果。
+        await get_user_catalog(user_id)
+        return await recommend_chunking(source, user_id=user_id, file_type=file_type, size_bytes=size_bytes, defaults=defaults)  # 返回等待recommend_chunking 的结果。
 
     # 统一按知识库后文档的顺序锁定，串行化确认和重试对配置与状态的修改。
     async def _lock_document_for_queue(self, user_id: int, doc_id: UUID) -> tuple[KnowledgeBase, KnowledgeDocument]:
@@ -379,7 +385,7 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         await self.repo.delete_document(doc)  # 等待delete_document 的结果完成。
         if job is not None:  # 仅当条件成立时执行：job不指向空值。
             try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-                store = await get_embedding_store(job.embedding_model)  # 等待读取 embedding_store，结果存入store。
+                store = await get_embedding_store(job.embedding_model, catalog=await get_user_catalog(user_id))  # 等待读取 embedding_store，结果存入store。
                 await store.delete_by_expr(f'doc_id == "{doc_id}"')  # 等待delete_by_expr 的结果完成。
             except Exception:  # noqa: BLE001
                 logger.warning("清理已删文档的 Milvus 向量失败", user_id=user_id, doc_id=str(doc_id), exc_info=True)  # 记录需要排查的情况。

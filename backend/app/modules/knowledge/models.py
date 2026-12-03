@@ -62,6 +62,7 @@ class IngestionJob(Base):  # 定义 IngestionJob 的数据结构与行为。
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)  # 为id映射 ORM 字段与数据库列。
     doc_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("knowledge.documents.id", ondelete="CASCADE"))  # 为文档 ID映射 ORM 字段与数据库列。
+    user_id: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[IngestionStatus] = mapped_column(String(16), default="queued")  # 为当前状态映射 ORM 字段与数据库列。
     chunking: Mapped[dict[str, Any]] = mapped_column(JSONB)  # 为本次入库的分块策略映射 ORM 字段与数据库列。
     # 模型修改触发的索引任务沿用父块正文，跳过 OCR。

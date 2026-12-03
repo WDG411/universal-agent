@@ -12,6 +12,8 @@ from app.core.logging import get_logger  # 获取结构化日志器。
 from app.infra.llm.roles import list_model_role_options  # 引入 list_model_role_options，供下文使用。
 from app.modules.conversations.models import ChatThread  # 引入 ChatThread，供下文使用。
 from app.modules.conversations.service import ChatThreadService  # 引入 ChatThreadService，供下文使用。
+from app.modules.models.service import get_user_catalog
+from app.infra.llm.registry import ModelNotFoundError, ModelRegistry
 from app.modules.knowledge.retrieval.repository import ParentChunkRepository  # 引入 ParentChunkRepository，供下文使用。
 
 from .concurrency import RunGate  # 创建会话执行权守卫。
@@ -49,10 +51,10 @@ class ChatService:  # 定义 ChatService 的数据结构与行为。
 
     # 模型目录决定每种职责允许的模型。向量模型覆盖还必须与挂载知识库使用的索引兼容。
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
-    async def _validate_model_selections(user_id: int, request: ChatStreamRequest) -> None:  # 声明异步 _validate_model_selections 入口，具体输入和返回值由签名约束。
+    async def _validate_model_selections(user_id: int, request: ChatStreamRequest, catalog: ModelRegistry) -> None:  # 声明异步 _validate_model_selections 入口，具体输入和返回值由签名约束。
         if not request.models:  # 仅当条件成立时执行：未满足当前请求的 models。
             return  # 提前退出本步骤并保留既有结果。
-        options = {item.role: item.models for item in list_model_role_options()}  # 设置options。
+        options = {item.role: item.models for item in list_model_role_options(catalog)}  # 设置options。
         for role, model in request.models.items():  # 逐项处理items 的结果中的 有序元组。
             if model not in options[role]:  # 仅当条件成立时执行：模型客户端不在options中指定的项。
                 raise ApplicationError(  # 抛出创建 ApplicationError 实例，交由上层处理。
@@ -88,10 +90,20 @@ class ChatService:  # 定义 ChatService 的数据结构与行为。
                     raise InterruptMismatchError()  # 抛出创建 InterruptMismatchError 实例，交由上层处理。
                 # 读取新轮次保存的挂载和覆盖项。恢复请求没有可修改这些值的公开字段。
                 request._run_context = checkpoint.original_context
+                await get_user_catalog(user_id)
             elif pending is not None:  # 仅当条件成立时执行：尚未处理的中断不指向空值。
                 raise ThreadInterruptedError()  # 抛出创建 ThreadInterruptedError 实例，交由上层处理。
             else:  # 处理前述条件未命中的分支。
-                await self._validate_model_selections(user_id, request)  # 等待_validate_model_selections 的结果完成。
+                catalog = await get_user_catalog(user_id)
+                await self._validate_model_selections(user_id, request, catalog)
+                available = catalog.list_models()
+                for role in ("router", "chitchat", "normal", "reviewer"):
+                    try:
+                        selected = request.models.get(role) or catalog.resolve_role(role)
+                    except ModelNotFoundError:
+                        selected = None
+                    if selected not in available:
+                        raise ApplicationError("请在模型控制台配置可用的对话默认模型", code="MODEL_ROLE_UNAVAILABLE", status_code=422)  # 等待_validate_model_selections 的结果完成。
 
             # 在长流开启前用短事务刷新侧栏排序，不把业务连接留给后续推理。
             await self.thread_service.touch_thread(thread)  # 等待touch_thread 的结果完成。

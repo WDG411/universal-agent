@@ -106,7 +106,7 @@ async def transcribe(
     service: Service, user_id: UserId, model_id: ModelForm, audio: AudioFile,
 ) -> Transcription:
     await _limit("transcribe", user_id)
-    return await service.transcribe(model_id, await _read_audio(audio, MAX_ASR_WAV_BYTES))
+    return await service.transcribe(user_id, model_id, await _read_audio(audio, MAX_ASR_WAV_BYTES))
 
 
 @router.post("/enroll", response_model=VoiceProfileItem, summary="创建私有复刻音色")

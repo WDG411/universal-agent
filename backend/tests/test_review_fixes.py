@@ -87,6 +87,7 @@ async def test_retriever_uses_kb_config_when_flags_unspecified():  # 验证 retr
                 "hybrid_bm25": False, "rerank_enabled": False,  # 将hybrid_bm25加入当前映射。
             }, "test")]),  # 提供当前调用所需的文本或标识。
         ),  # 结束 patch 的参数列表。
+        patch("app.modules.knowledge.retrieval.retriever.get_user_catalog", new=AsyncMock()),
         patch("app.modules.knowledge.retrieval.retriever.get_embedding_store", new=AsyncMock(return_value=fake_store)),  # 为调用传入 return_value。
         patch(  # 使用patch作为当前表达式的输入。
             "app.modules.knowledge.retrieval.retriever.ParentChunkRepository.fetch_enabled_isolated",  # 提供当前调用所需的文本或标识。

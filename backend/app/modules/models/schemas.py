@@ -114,8 +114,6 @@ class CatalogReferences(BaseModel):
     roles: list[str]
     knowledge_bases: list[str]
     ingestion_jobs: list[IngestionReference]
-    other_knowledge_bases: int
-    other_ingestion_jobs: int
 
 
 class PlatformView(PlatformParameters):  # 定义 PlatformView 的数据结构与行为。

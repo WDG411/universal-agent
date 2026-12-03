@@ -35,11 +35,11 @@ def voice_api(monkeypatch):
             ).fetchone()[0]
             for _ in range(2)
         ]
-        platform_id = db.execute("SELECT id FROM model_catalog.platforms WHERE provider='dashscope' LIMIT 1").fetchone()[0]
+        platform_id = db.execute("SELECT id FROM model_catalog.platforms WHERE provider='dashscope' AND user_id=%s", (ids.owner,)).fetchone()[0]
         db.execute(
-            """INSERT INTO model_catalog.models (id, display_name, upstream_name, platform_id, kind)
-               VALUES (%s, 'Voice test', 'cosyvoice-v3.5-flash', %s, 'tts')""",
-            (ids.model, platform_id),
+            """INSERT INTO model_catalog.models (id, user_id, display_name, upstream_name, platform_id, kind)
+               VALUES (%s, %s, 'Voice test', 'cosyvoice-v3.5-flash', %s, 'tts')""",
+            (ids.model, ids.owner, platform_id),
         )
         for thread, owner in ((ids.thread, ids.owner), (ids.other_thread, ids.other)):
             db.execute("INSERT INTO conversation.threads (id, user_id) VALUES (%s, %s)", (thread, owner))

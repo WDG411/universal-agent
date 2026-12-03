@@ -186,8 +186,6 @@ export interface CatalogReferences {
   roles: string[];
   knowledge_bases: string[];
   ingestion_jobs: Array<{ file_name: string; knowledge_base: string; status: string }>;
-  other_knowledge_bases: number;
-  other_ingestion_jobs: number;
 }
 
 export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {  // 定义 ModelPlatform 所使用的字段或可选类型。

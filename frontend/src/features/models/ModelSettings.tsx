@@ -55,6 +55,7 @@ function RoleRow({
         disabled={!canManage || pending}
         onChange={(event) => onSave(role.role, event.target.value)}
       >
+        {!role.model_id && <option value="" disabled>选择默认模型</option>}
         {candidates.map((model) => (
           <option key={model.id} value={model.id} disabled={!model.available}>
             {model.display_name}{model.available ? '' : ' · 不可用'}

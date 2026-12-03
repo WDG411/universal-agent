@@ -24,9 +24,10 @@ def test_concurrent_jobs_and_expired_lease_recovery() -> None:  # 验证不同�
             user_id = db.execute(  # 本用例无需校验密码。
                 "INSERT INTO identity.users(username, password_hash) VALUES (%s, 'testing') RETURNING id", (name,),  # 取账号 ID。
             ).fetchone()[0]  # 获取测试用户。
+            embedding = db.execute("SELECT model_id FROM model_catalog.role_bindings WHERE user_id = %s AND role = 'embedding'", (user_id,)).fetchone()[0]
             db.execute(  # 使用部署种子的向量模型。
-                "INSERT INTO knowledge.bases(id,user_id,name,embedding_model,config) VALUES (%s,%s,'test','text-embedding-v4','{}')",  # 插入用例所需的模型绑定。
-                (kb_id, user_id),  # 保存知识库和所有者。
+                "INSERT INTO knowledge.bases(id,user_id,name,embedding_model,config) VALUES (%s,%s,'test',%s,'{}')",  # 插入用例所需的模型绑定。
+                (kb_id, user_id, embedding),  # 保存知识库和所有者。
             )  # 完成测试知识库。
             for doc_id in (first_doc, second_doc):  # 需要两条不同文档的活跃队列记录。
                 db.execute(  # 构造符合状态约束的文档。
@@ -34,8 +35,8 @@ def test_concurrent_jobs_and_expired_lease_recovery() -> None:  # 验证不同�
                     "VALUES (%s,%s,%s,'test.txt','TXT',1,%s,'processing')", (doc_id, kb_id, user_id, str(doc_id)),  # 仅测试队列。
                 )  # 保存原文件占位。
                 db.execute(  # 让首次领取补齐索引代际。
-                    "INSERT INTO knowledge.ingestion_jobs(doc_id, chunking,embedding_model) VALUES (%s,'{}','text-embedding-v4')",  # 使用默认排队状态。
-                    (doc_id,),  # 两条记录按插入顺序领取。
+                    "INSERT INTO knowledge.ingestion_jobs(doc_id, user_id, chunking,embedding_model) VALUES (%s,%s,'{}',%s)",  # 使用默认排队状态。
+                    (doc_id, user_id, embedding),  # 两条记录按插入顺序领取。
                 )  # 保存任务。
 
         async def verify() -> None:  # 独立数据库连接模拟三个消费者。

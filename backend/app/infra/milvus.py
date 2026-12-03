@@ -13,7 +13,7 @@ from pymilvus import DataType, Function, FunctionType  # 引入供本文件共�
 
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.logging import get_logger  # 获取结构化日志器。
-from app.infra.llm import ModelRegistry, model_registry  # 引入 model_registry，供下文使用。
+from app.infra.llm import ModelRegistry  # 引入 model_registry，供下文使用。
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
@@ -151,9 +151,8 @@ def collection_name_for_model(model_name: str, index_key: str) -> str:  # 新索
     return f"{base[:227]}_v3_{suffix}"  # 返回带运行值的文本。
 
 
-def _get_model_store(model_name: str, *, catalog: ModelRegistry | None = None) -> MilvusChildStore:  # 声明 _get_model_store 入口，具体输入和返回值由签名约束。
+def _get_model_store(model_name: str, *, catalog: ModelRegistry) -> MilvusChildStore:  # 声明 _get_model_store 入口，具体输入和返回值由签名约束。
     # 固定同一快照读取索引身份和客户端，即使此时另一个请求正在更新目录。
-    catalog = catalog if catalog is not None else model_registry.catalog  # Worker 可传入已核对代际的目录快照。
     name = collection_name_for_model(model_name, catalog.embedding_index_key(model_name))  # collection_name_for_model 的结果，结果存入name。
     cache_key = (name, catalog.embedding_connection_key(model_name))  # 设置cache_key。
     with _stores_lock:  # 在受控上下文中_stores_lock，退出时自动清理。
@@ -168,25 +167,8 @@ def _get_model_store(model_name: str, *, catalog: ModelRegistry | None = None) -
         return store  # 返回store。
 
 
-# 启动时探测默认模型的向量库连接，各模型的集合由首次写入建立。
-def init_milvus_store() -> MilvusChildStore | None:  # 启动时探测默认模型的向量库连接，各模型的集合由首次写入建立。
-    default = model_registry.resolve_role("embedding")  # resolve_role 的结果，结果存入字段的默认值。
-    if default not in model_registry.list_embeddings():  # 仅当条件成立时执行：字段的默认值不在list_embeddings 的结果。
-        # 凭证未配置时仍允许启动设置页，管理员可以换到可用模型。
-        logger.info("默认向量模型当前不可用", model_name=default)  # 记录关键运行进展。
-        return None  # 返回空值。
-    store = _get_model_store(default)  # _get_model_store 的结果，结果存入store。
-    logger.info(  # 记录关键运行进展。
-        "Milvus 向量存储连接就绪",  # 提供当前调用所需的文本或标识。
-        uri=store.uri,  # 为调用传入 uri。
-        collection=store.collection_name,  # 为调用传入 collection。
-        collection_exists=store._has_collection_sync(),  # 为调用传入 collection_exists。
-    )  # 结束参数声明，进入函数体。
-    return store  # 返回store。
-
-
 # 将同步客户端获取操作移到线程，保持异步请求响应能力。
-async def get_embedding_store(model_name: str, *, catalog: ModelRegistry | None = None) -> MilvusChildStore:  # 将同步客户端获取操作移到线程，保持异步请求响应能力。
+async def get_embedding_store(model_name: str, *, catalog: ModelRegistry) -> MilvusChildStore:  # 将同步客户端获取操作移到线程，保持异步请求响应能力。
     return await asyncio.to_thread(_get_model_store, model_name, catalog=catalog)  # 返回等待to_thread 的结果。
 
 

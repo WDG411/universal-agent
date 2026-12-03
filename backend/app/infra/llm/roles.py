@@ -3,7 +3,7 @@
 from dataclasses import dataclass  # 引入 dataclass，供下文使用。
 from typing import Literal  # 引入 Literal，供下文使用。
 
-from app.infra.llm import model_registry  # 引入 model_registry，供下文使用。
+from app.infra.llm.registry import ModelRegistry  # 引入 model_registry，供下文使用。
 
 ModelRole = Literal["router", "chitchat", "normal", "reviewer", "query_expansion", "embedding", "rerank"]  # 设置ModelRole。
 CatalogRole = ModelRole | Literal["chunking_advisor"]  # 设置CatalogRole。
@@ -42,13 +42,13 @@ class ModelRoleOptions:  # 定义 ModelRoleOptions 的数据结构与行为。
     models: list[str]  # 声明models的类型约束。
 
 
-def list_model_role_options() -> list[ModelRoleOptions]:  # 声明 list_model_role_options 入口，具体输入和返回值由签名约束。
+def list_model_role_options(catalog: ModelRegistry) -> list[ModelRoleOptions]:  # 声明 list_model_role_options 入口，具体输入和返回值由签名约束。
     # 候选项只含已加载的同类型模型，分块建议仅在设置页管理。
-    bindings = model_registry.list_roles()  # list_roles 的结果，结果存入bindings。
+    bindings = catalog.list_roles()  # list_roles 的结果，结果存入bindings。
     pools = {  # 设置pools。
-        "chat": model_registry.list_models(),  # 将chat加入当前映射。
-        "embedding": model_registry.list_embeddings(),  # 将embedding加入当前映射。
-        "rerank": model_registry.list_rerankers(),  # 将rerank加入当前映射。
+        "chat": catalog.list_models(),  # 将chat加入当前映射。
+        "embedding": catalog.list_embeddings(),  # 将embedding加入当前映射。
+        "rerank": catalog.list_rerankers(),  # 将rerank加入当前映射。
     }  # 结束当前键值映射。
     return [  # 返回逐项生成的列表。
         ModelRoleOptions(  # 为返回值组装当前分项。

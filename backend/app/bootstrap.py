@@ -11,7 +11,7 @@ from app.infra.checkpointer import close_checkpointer, init_checkpointer  # 释�
 from app.infra.database import check_database, close_database  # 核对 Docker 已准备的业务表与检查点表，并释放业务数据库连接池。
 from app.infra.redis import close_redis  # 释放 API 的 Redis 连接池。
 from app.infra.llm import get_chat_model, get_role_model, model_registry
-from app.infra.milvus import close_milvus_store, init_milvus_store  # 关闭 Milvus 连接，并初始化 Milvus 连接。
+from app.infra.milvus import close_milvus_store  # 关闭 Milvus 连接。
 from app.modules.auth.streams import SessionRevocations  # 管理已建立 SSE 的授权撤销。
 from app.modules.knowledge.notifications import KnowledgeNotifications  # 建立知识库变更通知协调器。
 from app.modules.knowledge.retrieval.retriever import HybridParentRetriever  # 创建支持多路召回与重排的父块检索器。
@@ -29,18 +29,21 @@ from app.modules.voice.service import VoiceService
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
 
-def _workflow_model_defaults() -> WorkflowModelDefaults:
-    bindings = model_registry.list_roles()
+def _workflow_model_defaults(user_id: int) -> WorkflowModelDefaults:
+    bindings = model_registry.for_user(user_id).list_roles()
     roles: tuple[WorkflowModelRole, ...] = ("router", "chitchat", "normal", "reviewer")
     return {role: bindings[role] for role in roles if role in bindings}
 
 
 def _resolve_agent_model(role: WorkflowModelRole, selection: ModelSelection) -> ChatModel:
+    if selection.user_id is None:
+        raise ValueError("模型选择缺少账号上下文")
     internal = role in ("router", "reviewer")
     if selection.model_id is None:
-        return get_role_model(role, disable_streaming=internal)
+        return get_role_model(role, user_id=selection.user_id, disable_streaming=internal)
     return get_chat_model(
         selection.model_id,
+        user_id=selection.user_id,
         with_fallback=not selection.is_override,
         disable_streaming=internal and not selection.is_override,
     )
@@ -57,7 +60,6 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         await check_database()  # 等待核对 Docker 已准备的业务表与检查点表完成。
         await refresh_model_catalog(eager=True)  # 等待按数据库版本刷新进程内模型目录完成。
         checkpointer = await init_checkpointer()  # 等待连接 LangGraph 检查点存储，结果存入图检查点存储器。
-        init_milvus_store()  # 初始化 Milvus 连接。
         # 编译唯一运行入口，工作流选择留给图中的路由节点。
         strategies = WorkflowStrategies(
             intent=ModelIntentStrategy(_resolve_agent_model),
@@ -79,9 +81,6 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
 
         logger.info(  # 记录关键运行进展。
             "应用初始化完成",  # 提供当前调用所需的文本或标识。
-            loaded_models=model_registry.list_models(),  # 为调用传入 loaded_models。
-            loaded_embeddings=model_registry.list_embeddings(),  # 为调用传入 loaded_embeddings。
-            loaded_rerankers=model_registry.list_rerankers(),  # 为调用传入 loaded_rerankers。
             graph_version=execution.graph_version,  # 提供执行图版本。
         )  # 结束参数声明，进入函数体。
         app.state.knowledge_notifications = KnowledgeNotifications()  # 建立知识库变更通知协调器，结果存入app.state.knowledge_notifications。

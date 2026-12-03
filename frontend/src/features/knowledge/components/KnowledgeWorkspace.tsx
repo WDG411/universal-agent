@@ -240,7 +240,11 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
 
   const roles = modelCatalog.data?.role_options ?? [];  // 计算或保存 roles。
   const labelForModel = (id: string) => modelCatalog.data?.model_labels?.[id] ?? '未命名模型';  // 计算或保存 labelForModel。
-  const rerankModels = roles.find((item) => item.kind === 'rerank')?.models ?? [];  // 计算或保存 rerankModels。
+  const rerankRole = roles.find((item) => item.kind === 'rerank');
+  const rerankModels = rerankRole?.models ?? [];
+  const defaultReranker = rerankRole?.default_model && rerankModels.includes(rerankRole.default_model)
+    ? rerankRole.default_model
+    : rerankModels[0];
   const embeddingModels = roles.find((item) => item.kind === 'embedding')?.models ?? [];  // 计算或保存 embeddingModels。
   const rerankOptions = ensureCurrentOption(  // 计算或保存 rerankOptions。
     rerankModels.map((model) => ({ value: model, label: labelForModel(model) })), activeKb?.config.rerank_model,  // 执行 rerankModels.map，更新或消费当前数据。
@@ -564,9 +568,11 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                       </div>{/* 结束 div 对应的界面区域。 */}
                       <Switch /* 渲染 Switch 组件或元素。 */
                         checked={activeKb.config.rerank_enabled} /* 提供 checked 的值或类型约束。 */
-                        onCheckedChange={(checked) =>  // 将 onCheckedChange 交给此控件处理交互。
-                          handlePatchConfig({ rerank_enabled: checked })  // 执行 handlePatchConfig，更新或消费当前数据。
-                        } /* 结束或衔接当前声明、表达式或组件参数。 */
+                        disabled={updateConfigMutation.isPending || (!activeKb.config.rerank_enabled && !defaultReranker)}
+                        onCheckedChange={(checked) => handlePatchConfig({
+                          rerank_enabled: checked,
+                          rerank_model: checked ? defaultReranker : '',
+                        })}
                       />{/* 结束或衔接当前声明、表达式或组件参数。 */}
                     </div>{/* 结束 div 对应的界面区域。 */}
 

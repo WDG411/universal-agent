@@ -204,17 +204,19 @@ erDiagram
 
 | 表 | 字段 | 类型和作用 |
 | --- | --- | --- |
-| `model_catalog.platforms` | `id` | `uuid` 主键，模型用它引用平台。 |
+| `model_catalog.platforms` | `id` | `uuid` 主键。 |
+| 同上 | `user_id` | `bigint`，平台所属账号。 |
 | 同上 | `name` | `text`，平台名称，可区分同一协议的不同网关或账号。 |
 | 同上 | `provider` | `text`，匹配请求协议与默认连接。 |
 | 同上 | `base_url` | `text`，可空的平台连接覆盖。 |
 | 同上 | `api_key_ciphertext` | `bytea`，可空的认证密文，接口仅返回是否已保存。 |
 | 同上 | `updated_at` | `timestamptz`，平台配置最后修改时间。 |
-| `model_catalog.models` | `id` | `text` 主键，新条目用上游名称和随机后缀生成，改名后保持原值。 |
+| `model_catalog.models` | `id` | `text` 主键，保存随机 UUID，改名和调换平台后保持原值。 |
+| 同上 | `user_id` | `bigint`，模型所属账号。 |
 | 同上 | `catalog_id` | `uuid` 唯一键，参与物理向量集合命名。 |
 | 同上 | `display_name` | `text`，控制台展示名。 |
 | 同上 | `upstream_name` | `text`，实际发给提供商的模型名称。 |
-| 同上 | `platform_id` | `uuid` 外键，指向平台。仍被模型引用的平台无法删除。 |
+| 同上 | `platform_id` | `uuid` 外键，与 `user_id` 共同引用平台。确认删除平台时级联其模型，仍被职责、知识库、入库或音色引用的模型会阻止操作。 |
 | 同上 | `kind` | `text`，对话、向量或重排。 |
 | 同上 | `enabled` | `boolean`，是否进入运行候选。 |
 | 同上 | `temperature` | `double precision`，可空的对话温度。 |
@@ -222,13 +224,13 @@ erDiagram
 | 同上 | `disable_thinking` | `boolean`，对话适配器禁用思考开关。 |
 | 同上 | `dimensions` | `integer`，仅用于向量。修改时分配新的物理索引代际并排队重建。 |
 | 同上 | `updated_at` | `timestamptz`，模型最后更新时刻。 |
-| `model_catalog.role_bindings` | `role` | `text` 主键，程序职责名称。 |
+| `model_catalog.role_bindings` | `user_id`, `role` | 复合主键，每个账号独立绑定应用职责。 |
 | 同上 | `kind` | `text`，允许绑定的模型类型。 |
-| 同上 | `model_id` | `text`，与 `kind` 一起通过外键校验模型。 |
-| `model_catalog.revision` | `singleton` | `boolean` 主键且只允许 `true`，目录读写锁的目标。 |
+| 同上 | `model_id` | `text`，与 `user_id`、`kind` 一起通过外键校验模型。 |
+| `model_catalog.revision` | `user_id` | `bigint` 主键，每个账号一行，作为目录读写锁的目标。 |
 | 同上 | `version` | `bigint`，配置变化时递增，供各进程刷新缓存。 |
 
-Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立平台与模型关系，再由 [默认模型脚本](../deploy/postgres/init/03-default-models.sql) 写入空库初始目录。运行时按平台解析并共享连接，模型自身保留上游名称和生成参数。运行时加载数据库目录，根据保存的模型名、地址及密钥创建客户端。
+Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立平台与模型关系，再由 [默认模型脚本](../deploy/postgres/init/03-default-models.sql) 在注册事务中为每个账号写入独立目录。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型都通过包含 `user_id` 的外键校验归属。平台连接和凭证从当前账号的目录读取。
 
 ## 3. PostgreSQL 图检查点字段字典
 

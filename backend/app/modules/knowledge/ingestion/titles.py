@@ -51,7 +51,7 @@ def _apply_heading_levels(original: str, normalized: str) -> str | None:
     return "".join(line + ending for (_, ending), (line, _) in zip(before, after, strict=True))
 
 
-async def normalize_document_headings(file_path: Path, raw_markdown: str) -> str:
+async def normalize_document_headings(file_path: Path, raw_markdown: str, user_id: int) -> str:
     if file_path.suffix.lower() not in MINERU_EXTENSIONS or len(raw_markdown) > _MAX_NORMALIZE_CHARS:
         return raw_markdown
     # MinerU 可能输出 HTML 表格或注释，保留这类文档的原始 Markdown。
@@ -59,7 +59,7 @@ async def normalize_document_headings(file_path: Path, raw_markdown: str) -> str
     if html or not any(_HEADING.fullmatch(line) for line, _ in _markdown_lines(raw_markdown)):
         return raw_markdown
 
-    model = get_role_model("router", disable_streaming=True)
+    model = get_role_model("router", user_id=user_id, disable_streaming=True)
     response = await model.ainvoke([SystemMessage(content=_PROMPT), HumanMessage(content=raw_markdown)])
     normalized = response.content
     if isinstance(normalized, str):

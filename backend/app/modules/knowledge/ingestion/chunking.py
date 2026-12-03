@@ -79,12 +79,12 @@ def _profile_structure(source: Path, file_type: str) -> dict[str, int | bool]:  
 
 # 限定取样和模型调用的总等待时间。失败返回独立业务错误，用户仍能按默认值提交。
 async def recommend_chunking(  # 限定取样和模型调用的总等待时间。失败返回独立业务错误，用户仍能按默认值提交。
-    source: Path, *, file_type: str, size_bytes: int, defaults: ChunkingConfig,  # 接收参数 source，类型由签名约束。
+    source: Path, *, user_id: int, file_type: str, size_bytes: int, defaults: ChunkingConfig,  # 接收参数 source，类型由签名约束。
 ) -> ChunkingRecommendation:  # 使用ChunkingRecommendation作为当前表达式的输入。
     try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
         async with asyncio.timeout(_RECOMMENDATION_TIMEOUT_SECONDS):  # 在受控上下文中timeout 的结果，退出时自动清理。
             profile = await asyncio.to_thread(_profile_structure, source, file_type)  # 等待to_thread 的结果，结果存入profile。
-            model = get_role_model("chunking_advisor", with_fallback=False).with_structured_output(  # 限制模型输出为指定数据结构，结果存入模型客户端。
+            model = get_role_model("chunking_advisor", user_id=user_id, with_fallback=False).with_structured_output(  # 限制模型输出为指定数据结构，结果存入模型客户端。
                 ChunkingRecommendation,  # 使用ChunkingRecommendation作为当前表达式的输入。
                 method="function_calling",  # 为调用传入 method。
             )  # 结束 get_role_model('chunking_advisor', with_fallback=False).with_structured_output…。
