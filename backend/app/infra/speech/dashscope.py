@@ -7,9 +7,9 @@ import json
 import secrets
 import string
 import struct
-from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Literal
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 import wave
@@ -18,13 +18,16 @@ import httpx
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus, WebSocketException
 
-SUPPORTED_ASR_MODELS = frozenset({"paraformer-realtime-v2"})
-SUPPORTED_TTS_MODELS = frozenset({
-    "cosyvoice-v3.5-flash",
-    "cosyvoice-v3.5-plus",
-    "cosyvoice-v3-flash",
-    "cosyvoice-v3-plus",
-})
+from .registry import (
+    ASRModelFamily,
+    ASRModelSpec,
+    SUPPORTED_ASR_MODELS,
+    SUPPORTED_TTS_MODELS,
+    TTSModelFamily,
+    TTSModelSpec,
+    get_asr_spec,
+    get_tts_spec,
+)
 
 VoiceStatus = Literal["pending", "ready", "failed"]
 
@@ -187,8 +190,79 @@ async def _collect_transcript(socket: ClientConnection, task_id: str) -> str:
                     sentences.append(cleaned)
 
 
+ConnectionFactory = Callable[[], AbstractAsyncContextManager[ClientConnection]]
+
+
+class ASRStrategy(Protocol):
+    async def transcribe(self, spec: ASRModelSpec, pcm: bytes, connect_ws: ConnectionFactory) -> str: ...
+
+
+class TTSStrategy(Protocol):
+    def synthesize(
+        self, spec: TTSModelSpec, voice: str, text: str, connect_ws: ConnectionFactory,
+    ) -> AsyncGenerator[bytes, None]: ...
+
+
+class DuplexWebSocketASRStrategy:
+    """Paraformer duplex WebSocket speech recognition strategy."""
+
+    async def transcribe(self, spec: ASRModelSpec, pcm: bytes, connect_ws: ConnectionFactory) -> str:
+        task_id = str(uuid4())
+        async with connect_ws() as socket:
+            await _start(socket, task_id, task="asr", function="recognition", model=spec.name, parameters={
+                "format": spec.audio_format,
+                "sample_rate": spec.sample_rate,
+            })
+            upload = asyncio.create_task(_upload_pcm(socket, task_id, pcm))
+            transcript = asyncio.create_task(_collect_transcript(socket, task_id))
+            try:
+                async with asyncio.timeout(_ASR_MAX_SECONDS + _RESPONSE_TIMEOUT):
+                    _, text = await asyncio.gather(upload, transcript)
+                    return text
+            finally:
+                upload.cancel()
+                transcript.cancel()
+                await asyncio.gather(upload, transcript, return_exceptions=True)
+
+
+class DuplexWebSocketTTSStrategy:
+    """Duplex WebSocket SpeechSynthesizer strategy shared by CosyVoice and Qwen-Audio-TTS."""
+
+    async def synthesize(
+        self, spec: TTSModelSpec, voice: str, text: str, connect_ws: ConnectionFactory,
+    ) -> AsyncGenerator[bytes, None]:
+        task_id = str(uuid4())
+        async with connect_ws() as socket:
+            await _start(socket, task_id, task="tts", function="SpeechSynthesizer", model=spec.name, parameters={
+                "text_type": "PlainText",
+                "voice": voice,
+                "format": spec.audio_format,
+                "sample_rate": spec.sample_rate,
+                "enable_markdown_filter": spec.enable_markdown_filter,
+            })
+            await _send(socket, task_id, "continue-task", {"input": {"text": text}})
+            await _send(socket, task_id, "finish-task", {"input": {}})
+            while True:
+                result = await _receive(socket, task_id)
+                if isinstance(result, bytes):
+                    if result:
+                        yield result
+                elif result[0] == "task-finished":
+                    return
+
+
+_ASR_STRATEGIES: dict[ASRModelFamily, ASRStrategy] = {
+    "paraformer": DuplexWebSocketASRStrategy(),
+}
+
+_TTS_STRATEGIES: dict[TTSModelFamily, TTSStrategy] = {
+    "cosyvoice": DuplexWebSocketTTSStrategy(),
+    "qwen-audio-tts": DuplexWebSocketTTSStrategy(),
+}
+
+
 class DashScopeSpeech:
-    """The native Paraformer, CosyVoice, and voice-enrollment endpoints for one platform."""
+    """Facade for DashScope ASR, TTS synthesis, and voice-enrollment endpoints."""
 
     def __init__(self, *, base_url: str, api_key: str) -> None:
         try:
@@ -227,24 +301,11 @@ class DashScopeSpeech:
             raise SpeechProviderError("无法连接百炼语音服务或等待响应超时，请重试") from None
 
     async def transcribe(self, model: str, audio: bytes) -> str:
-        if model not in SUPPORTED_ASR_MODELS:
+        spec = get_asr_spec(model)
+        if spec is None or spec.family not in _ASR_STRATEGIES:
             raise SpeechInputError("当前语音识别模型暂不受支持")
         pcm = _read_pcm(audio, min_seconds=0, max_seconds=_ASR_MAX_SECONDS)
-        task_id = str(uuid4())
-        async with self._connection() as socket:
-            await _start(socket, task_id, task="asr", function="recognition", model=model, parameters={
-                "format": "pcm", "sample_rate": _AUDIO_SAMPLE_RATE,
-            })
-            upload = asyncio.create_task(_upload_pcm(socket, task_id, pcm))
-            transcript = asyncio.create_task(_collect_transcript(socket, task_id))
-            try:
-                async with asyncio.timeout(_ASR_MAX_SECONDS + _RESPONSE_TIMEOUT):
-                    _, text = await asyncio.gather(upload, transcript)
-                    return text
-            finally:
-                upload.cancel()
-                transcript.cancel()
-                await asyncio.gather(upload, transcript, return_exceptions=True)
+        return await _ASR_STRATEGIES[spec.family].transcribe(spec, pcm, self._connection)
 
     async def _post_voice(
         self,
@@ -321,7 +382,7 @@ class DashScopeSpeech:
         return None
 
     async def enroll(self, model: str, audio: bytes) -> str:
-        if model not in SUPPORTED_TTS_MODELS:
+        if get_tts_spec(model) is None:
             raise SpeechInputError("当前语音合成模型暂不支持音色复刻")
         pcm = _read_pcm(audio, min_seconds=_ENROLL_MIN_SECONDS, max_seconds=_ENROLL_MAX_SECONDS)
         # Re-encode the validated frames without ancillary chunks or embedded metadata.
@@ -362,25 +423,10 @@ class DashScopeSpeech:
         await self._post_voice({"action": "delete_voice", "voice_id": voice}, ignore_missing=True)
 
     async def synthesize(self, model: str, voice: str, text: str) -> AsyncGenerator[bytes, None]:
-        if model not in SUPPORTED_TTS_MODELS:
+        spec = get_tts_spec(model)
+        if spec is None or spec.family not in _TTS_STRATEGIES:
             raise SpeechInputError("当前语音合成模型暂不受支持")
         if not text.strip() or len(text) > MAX_TTS_TEXT_CHARS:
             raise SpeechInputError(f"请提供一段不超过 {MAX_TTS_TEXT_CHARS} 字的回复用于朗读")
-        task_id = str(uuid4())
-        async with self._connection() as socket:
-            await _start(socket, task_id, task="tts", function="SpeechSynthesizer", model=model, parameters={
-                "text_type": "PlainText",
-                "voice": voice,
-                "format": "mp3",
-                "sample_rate": 24_000,
-                "enable_markdown_filter": True,
-            })
-            await _send(socket, task_id, "continue-task", {"input": {"text": text}})
-            await _send(socket, task_id, "finish-task", {"input": {}})
-            while True:
-                result = await _receive(socket, task_id)
-                if isinstance(result, bytes):
-                    if result:
-                        yield result
-                elif result[0] == "task-finished":
-                    return
+        async for chunk in _TTS_STRATEGIES[spec.family].synthesize(spec, voice, text, self._connection):
+            yield chunk

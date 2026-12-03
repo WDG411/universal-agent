@@ -224,3 +224,43 @@ async def test_websocket_task_failure_reports_quota_without_raw_provider_content
         with pytest.raises(SpeechProviderError, match="免费额度") as failure:
             await adapter.transcribe("paraformer-realtime-v2", _wav(b"\x00\x00"))
         assert "internal upstream" not in str(failure.value)
+
+
+def test_qwen_audio_tts_models_registered_in_speech_catalog():
+    from app.infra.speech import SUPPORTED_TTS_MODELS, get_tts_spec
+
+    assert {"qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus"}.issubset(SUPPORTED_TTS_MODELS)
+    assert "qwen-audio-3.1-tts-next" not in SUPPORTED_TTS_MODELS
+    assert get_tts_spec("qwen-audio-3.1-tts-plus").family == "qwen-audio-tts"
+    assert get_tts_spec("qwen-audio-3.1-tts-flash").family == "qwen-audio-tts"
+
+
+@pytest.mark.parametrize("model", ["qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus"])
+async def test_qwen_audio_tts_synthesizes_and_enrolls_via_registry_strategy(monkeypatch, model: str):
+    async def provider(socket: ServerConnection) -> None:
+        start = json.loads(await socket.recv())
+        task_id = start["header"]["task_id"]
+        assert start["payload"]["model"] == model
+        assert start["payload"]["function"] == "SpeechSynthesizer"
+        assert start["payload"]["parameters"]["voice"] == "qwen-cloned-voice"
+        await _event(socket, task_id, "task-started")
+        await socket.recv()
+        await socket.recv()
+        await socket.send(b"qwen-mp3-chunk")
+        await _event(socket, task_id, "task-finished")
+
+    async with serve(provider, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        adapter = DashScopeSpeech(base_url=f"http://127.0.0.1:{port}", api_key="test-key")
+        chunks = [chunk async for chunk in adapter.synthesize(model, "qwen-cloned-voice", "你好千问")]
+    assert chunks == [b"qwen-mp3-chunk"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["input"]["target_model"] == model
+        return httpx.Response(200, json={"output": {"voice_id": f"{model}-voice"}})
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
+    adapter = DashScopeSpeech(base_url="https://example.test", api_key="test-key")
+    assert await adapter.enroll(model, _wav(b"\x01\x00" * (16_000 * 10))) == f"{model}-voice"
