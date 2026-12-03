@@ -315,7 +315,7 @@ def test_embedding_and_reranker_forbid_implicit_default():  # 获取索引相关
 
 
 # 跟踪上传、确认、部分成功、失败重试和完成，验证同一个文档 ID 与既有批次仍可用。
-def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):  # 跟踪上传、确认、部分成功、失败重试和完成，验证同一个文档 ID 与既有批次仍可用。
+def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path, configure_ollama_catalog):  # 跟踪上传、确认、部分成功、失败重试和完成，验证同一个文档 ID 与既有批次仍可用。
     source = tmp_path / "book.pdf"  # 设置source。
     with PdfWriter() as writer:  # 在受控上下文中创建 PdfWriter 实例，退出时自动清理。
         for _ in range(3):  # 逐项处理range 的结果中的 _。
@@ -356,7 +356,8 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path):  # 跟
         creds = {"username": f"rag_retry_{uuid.uuid4().hex}", "password": "password123"}  # 设置creds。
         client.post("/api/auth/register", json=creds).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
         token = client.post("/api/auth/login", json=creds).json()["access_token"]  # 设置token。
-        headers = {"Authorization": f"Bearer {token}"}  # 设置headers。
+        headers = {"Authorization": f"Bearer {token}"}
+        configure_ollama_catalog(client, headers)
         kb_id = client.post("/api/knowledge/create", json={"name": "重试测试"}, headers=headers).json()["kb_id"]  # 设置知识库 ID。
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
             response = client.post(  # post 的结果，结果存入HTTP 响应。
@@ -417,7 +418,7 @@ def _register_alternate_embedding(client, headers):
 
 
 # 真实向量链路覆盖索引、召回、禁用、对话引用和删除。
-def test_live_rag_lifecycle_and_agent_retrieval():
+def test_live_rag_lifecycle_and_agent_retrieval(configure_ollama_catalog):
     """端到端集成测试（真实 PostgreSQL + Milvus 3.0 + Ollama Embedding）：
     建库 -> MinerU 无 Token 报错校验 -> 上传 MD -> 混合检索 -> 停用/启用切换 -> 对话工具召回 -> 删除清理
     """
@@ -437,7 +438,8 @@ def test_live_rag_lifecycle_and_agent_retrieval():
             "/api/auth/login",  # 附加这行文字到当前模板或固定值。
             json={"username": username, "password": "password123"},  # 为调用传入 json。
         ).json()["access_token"]  # 附加这行文字到当前模板或固定值。
-        headers = {"Authorization": f"Bearer {token}"}  # 设置headers。
+        headers = {"Authorization": f"Bearer {token}"}
+        configure_ollama_catalog(client, headers)
 
         # 2. 创建知识库
         created = client.post(  # post 的结果，结果存入created。
@@ -654,7 +656,7 @@ def test_live_rag_lifecycle_and_agent_retrieval():
 
 
 # 建议只传结构统计，采纳只影响当前文档，向量模型按确认时的库设置。
-def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():  # 建议只传结构统计，采纳只影响当前文档，向量模型按确认时的库设置。
+def test_uploaded_document_can_adopt_recommendation_and_latest_embedding(configure_ollama_catalog):  # 建议只传结构统计，采纳只影响当前文档，向量模型按确认时的库设置。
     store = AsyncMock()  # 创建 AsyncMock 实例，结果存入store。
     store.search.return_value = []  # 设置store.search.return_value。
     suggestion = ChunkingRecommendation(  # 创建 ChunkingRecommendation 实例，结果存入suggestion。
@@ -686,7 +688,8 @@ def test_uploaded_document_can_adopt_recommendation_and_latest_embedding():  # �
         creds = {"username": f"rag_models_{uuid.uuid4().hex}", "password": "password123"}  # 设置creds。
         client.post("/api/auth/register", json=creds).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
         token = client.post("/api/auth/login", json=creds).json()["access_token"]  # 设置token。
-        headers = {"Authorization": f"Bearer {token}"}  # 设置headers。
+        headers = {"Authorization": f"Bearer {token}"}
+        configure_ollama_catalog(client, headers)
         kb = client.post("/api/knowledge/create", json={"name": "向量模型测试"}, headers=headers).json()  # json 的结果，结果存入kb。
         upload = client.post(  # post 的结果，结果存入upload。
             "/api/knowledge/document-upload", data={"kb_id": kb["kb_id"]},  # 为调用传入 data。

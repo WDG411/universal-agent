@@ -13,7 +13,7 @@ from app.core.exceptions import UnauthorizedError  # 引入 UnauthorizedError，
 from app.core.security import create_access_token, decode_access_token  # 引入供本文件共用的 create_access_token、decode_access_token。
 
 
-def test_docker_schema_and_ingestion_constraints():  # 验证 docker schema and ingestion constraints 场景。
+def test_docker_schema_and_ingestion_constraints(insert_embedding_model):  # 验证 docker schema and ingestion constraints 场景。
     with connect(settings.db.checkpoint_url) as db:  # 在受控上下文中connect 的结果，退出时自动清理。
         assert db.execute(  # 验证fetchone 的结果等于有序元组。
             "SELECT to_regclass('checkpoint.checkpoints') IS NOT NULL, "  # 提供当前调用所需的文本或标识。
@@ -28,7 +28,7 @@ def test_docker_schema_and_ingestion_constraints():  # 验证 docker schema and 
             ).fetchone()[0]  # 使用固定值明确本项参数。
             for name in identifiers  # 持续消费当前序列的元素。
         ]  # 上下文全部进入后执行下面的步骤。
-        embedding = db.execute("SELECT model_id FROM model_catalog.role_bindings WHERE user_id = %s AND role = 'embedding'", (owner,)).fetchone()[0]
+        embedding = insert_embedding_model(db, owner)
         db.execute("SET CONSTRAINTS ALL IMMEDIATE")
         kb_id, doc_id = uuid4(), uuid4()  # 设置(kb_id, doc_id)。
         db.execute(  # 调用 execute 处理当前值。
@@ -51,10 +51,7 @@ def test_docker_schema_and_ingestion_constraints():  # 验证 docker schema and 
         )  # 上下文全部进入后执行下面的步骤。
         with pytest.raises(ForeignKeyViolation), db.transaction():
             db.execute(insert_job, (doc_id, another_user, embedding))
-        other_embedding = db.execute(
-            "SELECT model_id FROM model_catalog.role_bindings WHERE user_id = %s AND role = 'embedding'",
-            (another_user,),
-        ).fetchone()[0]
+        other_embedding = insert_embedding_model(db, another_user)
         with pytest.raises(ForeignKeyViolation), db.transaction():
             db.execute(insert_job, (doc_id, owner, other_embedding))
         with pytest.raises(ForeignKeyViolation), db.transaction():
@@ -90,7 +87,10 @@ def test_docker_speech_schema_constraints():
             "INSERT INTO identity.users (username, password_hash) VALUES (%s, 'test') RETURNING id",
             (f"speech_schema_{uuid4().hex}",),
         ).fetchone()[0]
-        platform_id = db.execute("SELECT id FROM model_catalog.platforms WHERE provider = 'dashscope' AND user_id = %s", (owner_id,)).fetchone()[0]
+        platform_id = db.execute(
+            "INSERT INTO model_catalog.platforms (user_id, name, provider) VALUES (%s, 'Fixture', 'dashscope') RETURNING id",
+            (owner_id,),
+        ).fetchone()[0]
         db.execute("SET CONSTRAINTS ALL IMMEDIATE")
         model_id = f"tts_{uuid4().hex}"
         model_sql = """

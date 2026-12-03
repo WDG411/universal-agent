@@ -69,7 +69,7 @@ async def test_one_intent_call_streams_title_before_reply():
     resolve.assert_called_once_with("router", ModelSelection(model_id="intent-model", is_override=True, user_id=1))
 
 
-def test_router_error_uses_excerpt_and_manual_title_takes_precedence():
+def test_router_error_uses_excerpt_and_manual_title_takes_precedence(configure_ollama_catalog):
     def reply_node(_state: AgentState):
         return {"messages": [AIMessage(content="好的，已收到。")]}
 
@@ -87,6 +87,7 @@ def test_router_error_uses_excerpt_and_manual_title_takes_precedence():
         client.post("/api/auth/register", json=login).raise_for_status()
         token = client.post("/api/auth/login", json=login).json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
+        configure_ollama_catalog(client, headers, embedding=False)
 
         created = client.post("/api/chat-thread/create", json={}, headers=headers).json()
         thread_id = created["thread_id"]

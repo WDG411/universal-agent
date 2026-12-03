@@ -230,7 +230,7 @@ erDiagram
 | `model_catalog.revision` | `user_id` | `bigint` 主键，每个账号一行，作为目录读写锁的目标。 |
 | 同上 | `version` | `bigint`，配置变化时递增，供各进程刷新缓存。 |
 
-Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立平台与模型关系，再由 [默认模型脚本](../deploy/postgres/init/03-default-models.sql) 在注册事务中为每个账号写入独立目录。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型都通过包含 `user_id` 的外键校验归属。平台连接和凭证从当前账号的目录读取。
+Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立平台与模型关系，再由 [目录版本脚本](../deploy/postgres/init/03-catalog-revisions.sql) 在注册事务中为账号创建版本记录。平台、模型和职责绑定从空开始，由账号所有者自行添加。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型都通过包含 `user_id` 的外键校验归属。平台连接和凭证从当前账号的目录读取。
 
 ## 3. PostgreSQL 图检查点字段字典
 

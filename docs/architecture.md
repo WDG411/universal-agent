@@ -35,7 +35,7 @@ backend/app/
 - 模型代际按 Milvus 集合隔离。Worker 最终发布时在短事务中再次核对模型代际和租约，代际变更时清理本次旧代际写入并复用解析产物重排。管理员的批量重建覆盖已就绪文档。
 - 登录会话和轮换凭证摘要存于 PostgreSQL。Redis 缓存会话状态并维护登录、对话执行限流。会话撤销通过 PostgreSQL 事务通知 API，已建立的对话和知识库 SSE 随会话撤销关闭。
 - 召回测试和 Agent 工具共用检索器。多查询、父块过滤及 RRF 融合、可选重排依次执行。每个向量模型使用独立 Milvus 集合。历史引用保存检索时的来源快照。
-- 环境使用 Conda。Windows 上用 `python -m app.main` 启动 API，用 `python -m app.worker` 启动独立入库消费者。两个入口都使用 SelectorEventLoop。Docker 首次初始化 PostgreSQL 数据卷时建好业务表、检查点表和个人目录初始化规则，后端启动时只做只读自检。字段和关联见 [数据库设计](database.md)。
+- 环境使用 Conda。Windows 上用 `python -m app.main` 启动 API，用 `python -m app.worker` 启动独立入库消费者。两个入口都使用 SelectorEventLoop。Docker 首次初始化 PostgreSQL 数据卷时建好业务表、检查点表和个人目录版本记录的注册触发器，后端启动时只做只读自检。字段和关联见 [数据库设计](database.md)。
 
 ## 前端
 

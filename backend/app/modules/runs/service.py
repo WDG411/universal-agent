@@ -103,7 +103,7 @@ class ChatService:  # 定义 ChatService 的数据结构与行为。
                     except ModelNotFoundError:
                         selected = None
                     if selected not in available:
-                        raise ApplicationError("请在模型控制台配置可用的对话默认模型", code="MODEL_ROLE_UNAVAILABLE", status_code=422)  # 等待_validate_model_selections 的结果完成。
+                        raise ApplicationError("请在模型控制台设置对话默认模型", code="MODEL_ROLE_UNAVAILABLE", status_code=422)  # 等待_validate_model_selections 的结果完成。
 
             # 在长流开启前用短事务刷新侧栏排序，不把业务连接留给后续推理。
             await self.thread_service.touch_thread(thread)  # 等待touch_thread 的结果完成。

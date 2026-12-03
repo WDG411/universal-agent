@@ -221,7 +221,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     async def get_console(self, user: User) -> ConsoleResponse:
         await self.repo.revision(user.id)  # 等待revision 的结果完成。
         env = load_merged_env()  # load_merged_env 的结果，结果存入env。
-        platforms = {row.id: row for row in await self.repo.platforms(user.id)}  # 设置platforms。
+        platforms = await self.repo.platforms(user.id)
         bindings = {row.role: row.model_id for row in await self.repo.roles(user.id)}  # 设置bindings。
         return ConsoleResponse(  # 返回创建 ConsoleResponse 实例。
             # 这个标记只影响前端显示。服务端每个写入口都单独校验权限。
@@ -232,7 +232,6 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
                     platform_id=model.platform_id, kind=model.kind,  # 提供类型标识。
                     enabled=model.enabled, temperature=model.temperature, max_tokens=model.max_tokens,  # 提供是否启用。
                     disable_thinking=model.disable_thinking, dimensions=model.dimensions,  # 提供向量维数。
-                    available=model.enabled and _available(platforms[model.platform_id]),  # 提供当前是否可用。
                 )  # 结束 ModelView 的参数列表。
                 for model in await self.repo.models(user.id)  # 持续消费当前序列的元素。
             ],  # 结束 ConsoleResponse 的参数列表。
@@ -240,14 +239,14 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
                 PlatformView(  # 为返回值组装当前分项。
                     id=platform.id, name=platform.name, provider=platform.provider,  # 为调用传入 id。
                     base_url=platform.base_url,  # 提供上游请求地址。
-                    has_api_key=bool(platform.api_key_ciphertext), available=_available(platform),  # 提供当前是否可用。
+                    has_api_key=bool(platform.api_key_ciphertext),
                 )  # 结束 PlatformView 的参数列表。
-                for platform in platforms.values()  # 持续消费当前序列的元素。
+                for platform in platforms
             ],  # 结束 ConsoleResponse 的参数列表。
             providers=[  # 为调用传入 providers。
                 ProviderView(  # 为返回值组装当前分项。
                     name=name, label=adapter.label, kinds=_provider_kinds(name),
-                    configured=any(platform.provider == name and _available(platform) for platform in platforms.values()),  # 为调用传入 configured。
+                    requires_api_key=bool(adapter.spec.api_key_env),
                     default_base_url=_default_base_url(name, env),  # 为调用传入 default_base_url。
                 )  # 结束 ProviderView 的参数列表。
                 # 提供商能力由后端返回，前端复用这份列表可避免添加无法处理的模型类型。
@@ -320,7 +319,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             )
 
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
-    def _apply_platform(user: User, platform: ModelPlatform, payload: PlatformCreate) -> None:  # 声明 _apply_platform 入口，具体输入和返回值由签名约束。
+    def _apply_platform(user: User, platform: ModelPlatform, payload: PlatformCreate) -> None:
         target_url = str(payload.base_url).rstrip("/") if payload.base_url is not None else None  # 按当前条件为target_url选择对应值。
         # 仅当条件成立时执行：platform的 api_key_ciphertext且「api_key」不在结构化载荷的 model_fields_set且上游适配器标识…。
         if target_url is not None and not user.is_admin:
@@ -339,10 +338,9 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         if "api_key" in payload.model_fields_set:  # 仅当条件成立时执行：「api_key」属于结构化载荷的 model_fields_set。
             value = payload.api_key.get_secret_value().strip() if payload.api_key is not None else ""  # 按当前条件为value选择对应值。
             platform.api_key_ciphertext = encrypt_key(value) if value else None  # 按当前条件为platform.api_key_ciphertext选择对应值。
-        # 仅当条件成立时执行：target_url且PROVIDERS中指定的项的 spec的 api_key_env且未满足platform的 api_key_ciphe…。
-        if target_url and PROVIDERS[platform.provider].spec.api_key_env and not platform.api_key_ciphertext:
+        if not _available(platform):
             raise ApplicationError(  # 抛出创建 ApplicationError 实例，交由上层处理。
-                "自定义 Base URL 需要单独填写平台 API Key", status_code=422, code="MODEL_API_KEY_REQUIRED",  # 提供HTTP 状态码。
+                "请填写此平台的 API Key", status_code=422, code="MODEL_API_KEY_REQUIRED",  # 提供HTTP 状态码。
             )  # 结束 ApplicationError 的参数列表。
 
     async def _reindex(self, models: list[ModelEntry]) -> int:  # 声明异步 _reindex 入口，具体输入和返回值由签名约束。

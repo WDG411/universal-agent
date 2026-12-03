@@ -64,7 +64,6 @@ class RoleUpdate(BaseModel):  # 定义 RoleUpdate 的数据结构与行为。
 class ModelView(ModelParameters):  # 定义 ModelView 的数据结构与行为。
     model_config = ConfigDict(from_attributes=True)  # 创建 ConfigDict 实例，结果存入Pydantic 的模型行为配置。
     id: ModelId  # 声明id的类型约束。
-    available: bool  # 声明当前是否可用的类型约束。
 
 
 class PlatformParameters(BaseModel):  # 定义 PlatformParameters 的数据结构与行为。
@@ -119,7 +118,6 @@ class CatalogReferences(BaseModel):
 class PlatformView(PlatformParameters):  # 定义 PlatformView 的数据结构与行为。
     id: UUID  # 声明id的类型约束。
     has_api_key: bool  # 声明has_api_key的类型约束。
-    available: bool  # 声明当前是否可用的类型约束。
 
 
 class ModelSaveResponse(BaseModel):  # 定义 ModelSaveResponse 的数据结构与行为。
@@ -139,7 +137,7 @@ class ProviderView(BaseModel):  # 定义 ProviderView 的数据结构与行为�
     name: ProviderName  # 声明name的类型约束。
     label: str  # 声明label的类型约束。
     kinds: tuple[CatalogModelKind, ...]
-    configured: bool  # 声明configured的类型约束。
+    requires_api_key: bool
     default_base_url: str  # 声明default_base_url的类型约束。
 
 

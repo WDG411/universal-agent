@@ -54,19 +54,18 @@ function EntryStatus({ label, color }: { label: string; color: string }) {
 
 const modelTypes = Object.entries(modelKindLabel).map(([value, label]) => ({ value, label }));
 const modelStatuses = {
-  available: { label: '可用', color: 'bg-emerald-500' },
-  unconfigured: { label: '缺少凭证', color: 'bg-amber-500' },
+  enabled: { label: '已启用', color: 'bg-emerald-500' },
   disabled: { label: '已停用', color: 'bg-slate-400' },
 };
 const statusOptions = Object.entries(modelStatuses).map(([value, { label }]) => ({ value, label }));
 
 function modelStatus(model: ModelEntry): keyof typeof modelStatuses {
-  if (model.available) return 'available';
-  return model.enabled ? 'unconfigured' : 'disabled';
+  return model.enabled ? 'enabled' : 'disabled';
 }
 
-export function ModelList({ catalog, onCreate, onEdit, onDelete }: ListActions<ModelEntry> & {
+export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatform }: ListActions<ModelEntry> & {
   catalog: ModelConsoleResponse;
+  onCreatePlatform: () => void;
 }) {
   const platformNames = new Map(catalog.platforms.map(({ id, name }) => [id, name]));
   const platformName = (model: ModelEntry) => platformNames.get(model.platform_id) ?? '未知平台';
@@ -100,8 +99,9 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete }: ListActions<M
       searchText={(model) => [model.display_name, model.upstream_name, platformName(model), modelKindLabel[model.kind]].join(' ')}
       searchPlaceholder="搜索模型、平台或类型"
       action={catalog.can_manage && (
-        <Button size="sm" disabled={!catalog.platforms.length} onClick={onCreate}>
-          <Plus aria-hidden="true" className="size-3.5" /> 新增模型
+        <Button size="sm" onClick={catalog.platforms.length ? onCreate : onCreatePlatform}>
+          <Plus aria-hidden="true" className="size-3.5" />
+          {catalog.platforms.length ? '新增模型' : '新增平台'}
         </Button>
       )}
     />
@@ -129,11 +129,6 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, im
     ) },
     { id: 'provider', header: '提供商', cell: ({ row }) => <span className="whitespace-nowrap">{providerName(row.original)}</span> },
   ];
-  if (catalog.platforms.some((platform) => !platform.available)) {
-    columns.push({ id: 'status', header: '状态', cell: ({ row }) => (
-      !row.original.available && <EntryStatus label="缺少凭证" color="bg-amber-500" />
-    ) });
-  }
   if (catalog.can_manage) {
     columns.push({ id: 'actions', header: '操作', cell: ({ row: { original: platform } }) => (
       <RowActions name={platform.name} onEdit={() => onEdit(platform)} onDelete={() => onDelete(platform)}>

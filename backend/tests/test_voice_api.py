@@ -35,7 +35,10 @@ def voice_api(monkeypatch):
             ).fetchone()[0]
             for _ in range(2)
         ]
-        platform_id = db.execute("SELECT id FROM model_catalog.platforms WHERE provider='dashscope' AND user_id=%s", (ids.owner,)).fetchone()[0]
+        platform_id = db.execute(
+            "INSERT INTO model_catalog.platforms (user_id, name, provider) VALUES (%s, 'Fixture', 'dashscope') RETURNING id",
+            (ids.owner,),
+        ).fetchone()[0]
         db.execute(
             """INSERT INTO model_catalog.models (id, user_id, display_name, upstream_name, platform_id, kind)
                VALUES (%s, %s, 'Voice test', 'cosyvoice-v3.5-flash', %s, 'tts')""",

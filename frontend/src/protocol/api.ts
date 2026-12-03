@@ -163,7 +163,6 @@ export interface ModelUpdate extends ModelCreate {  // 定义 ModelUpdate 所使
 
 export interface ModelEntry extends ModelCreate {  // 定义 ModelEntry 所使用的字段或可选类型。
   id: string;  // 提供 id 的值或类型约束。
-  available: boolean;  // 提供 available 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 export interface PlatformCreate {  // 定义 PlatformCreate 所使用的字段或可选类型。
@@ -191,7 +190,6 @@ export interface CatalogReferences {
 export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {  // 定义 ModelPlatform 所使用的字段或可选类型。
   id: string;  // 提供 id 的值或类型约束。
   has_api_key: boolean;  // 记录平台是否已保存密钥的标记。
-  available: boolean;  // 提供 available 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 export interface ImportBailianSpeechResponse extends OkResponse {
@@ -210,7 +208,7 @@ export interface ModelProviderOption {  // 定义 ModelProviderOption 所使用�
   name: ModelProvider;  // 提供 name 的值或类型约束。
   label: string;  // 提供 label 的值或类型约束。
   kinds: ModelKind[];  // 提供 kinds 的值或类型约束。
-  configured: boolean;  // 提供 configured 的值或类型约束。
+  requires_api_key: boolean;
   default_base_url: string;  // 提供 default_base_url 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 

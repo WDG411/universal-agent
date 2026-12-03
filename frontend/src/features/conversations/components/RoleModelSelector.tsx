@@ -1,5 +1,6 @@
 // 按职责展示后端候选模型。用户选择由工作区带入下一次执行请求。
 
+import { Link, useLocation } from 'react-router-dom';
 import { useState } from 'react';  // 使用 React 的状态和生命周期能力。
 import * as Popover from '@radix-ui/react-popover';  // 借用无障碍控件基元及其交互语义。
 import { ArrowLeft, Check, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';  // 使用轻量图标表达操作。
@@ -22,7 +23,7 @@ const rowClass = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
 function defaultLabel(option: ModelRoleOptions, labelFor: (id: string) => string) {  // 声明 defaultLabel 的调用入口及其输入约定。
   if (option.kind === 'embedding') return '按索引匹配';  // 仅在当前条件满足时执行后续逻辑。
   if (option.kind === 'rerank') return '跟随知识库';  // 仅在当前条件满足时执行后续逻辑。
-  return option.default_model ? labelFor(option.default_model) : '服务端默认';  // 以当前分支的结果结束本步骤。
+  return option.default_model ? labelFor(option.default_model) : '选择模型';  // 以当前分支的结果结束本步骤。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 export function RoleModelSelector({  // 将服务端按职责提供的候选模型渲染成单轮覆盖选择器。
@@ -30,7 +31,8 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
 }: RoleModelSelectorProps) {  // 补全当前数据结构或表达式的这一项。
   const catalog = useModelCatalog();  // 从 Hook 取得并跟踪 catalog。
   const [activeRole, setActiveRole] = useState<ModelRole>();  // 从 Hook 取得并跟踪当前正在配置的模型职责。
-  const roles = catalog.data?.role_options ?? [];  // 计算或保存 roles。
+  const location = useLocation();
+  const roles = catalog.data?.role_options.filter((role) => role.models.length > 0) ?? [];
   // 模型引用始终保存内部 ID，菜单只展示模型名称。
   const labelFor = (id: string) => catalog.data?.model_labels?.[id] ?? '未命名模型';  // 计算或保存 labelFor。
   const active = roles.find((role) => role.role === activeRole);  // 计算或保存 active。
@@ -63,11 +65,15 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
               <span role="status" className="max-w-64 text-zinc-600">{/* 渲染行内文字或图标。 */}
                 {catalog.error instanceof ModelCatalogContractError  // 补全当前数据结构或表达式的这一项。
                   ? catalog.error.message  // 补全当前数据结构或表达式的这一项。
-                  : catalog.isError ? '模型列表加载失败' : '暂无可配置职责'}{/* 呈现当前控件的可见文本或子项。 */}
-              </span>{/* 结束 span 对应的界面区域。 */}
-              <button type="button" className="font-medium text-blue-700" onClick={() => void catalog.refetch()}>{/* 显示可操作按钮。 */}
-                重试{/* 呈现当前控件的可见文本或子项。 */}
-              </button>{/* 结束 button 对应的界面区域。 */}
+                  : catalog.isError ? '模型列表加载失败' : '暂无模型'}
+              </span>
+              {catalog.isError ? (
+                <button type="button" className="font-medium text-blue-700" onClick={() => void catalog.refetch()}>重试</button>
+              ) : (
+                <Link to="/settings?tab=models" state={{ returnTo: location.pathname }} className="font-medium text-blue-700">
+                  模型控制台
+                </Link>
+              )}
             </div>  // 结束 div 对应的界面区域。
           )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
           {roles.length > 0 && (  // 补全当前数据结构或表达式的这一项。

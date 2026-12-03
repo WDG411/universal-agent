@@ -56,7 +56,7 @@ def _platform(client: TestClient, headers: dict, name: str) -> dict:  # 声明 _
 
 
 # 验证 model console shares platform connection and preserves generated id 场景。
-def test_model_console_shares_platform_connection_and_preserves_generated_id():
+def test_model_console_shares_platform_connection_and_preserves_generated_id(configure_ollama_catalog):
     # 使用测试 HTTP 服务校验 SDK 实际发出的路径、Authorization 和上游模型名。
     received = []  # 设置received。
 
@@ -84,7 +84,8 @@ def test_model_console_shares_platform_connection_and_preserves_generated_id():
         member = _login(client, f"model_member_{uuid4().hex[:10]}")  # _login 的结果，结果存入member。
         owner = client.get("/api/auth/me", headers=admin).json()["id"]
         member_before = client.get("/api/meta/models", headers=member).json()["roles"]
-        assert member_before["router"] != client.get("/api/meta/models", headers=admin).json()["roles"]["router"]
+        assert member_before == {}
+        configure_ollama_catalog(client, admin, embedding=False)
         original_role = client.get("/api/meta/models", headers=admin).json()["roles"]["router"]  # 设置original_role。
         platform_body = {  # 设置platform_body。
             "name": first_name, "provider": "openai",  # 将name加入当前映射。
@@ -289,7 +290,7 @@ def test_platform_address_change_enqueues_previously_indexed_document():  # 验�
             client.post('/api/models/platforms/delete', json={'id': platform_id}, headers=admin).raise_for_status()  # 让 HTTP 非成功响应立即导致测试失败。
 
 # 模型更新允许旧索引写入中的任务保留解析结果，只有新代际最终可见。
-def test_model_change_during_vector_write_requeues_cached_document():  # 验证管理员与在途入库的乐观代际交叉。
+def test_model_change_during_vector_write_requeues_cached_document(configure_ollama_catalog):  # 验证管理员与在途入库的乐观代际交叉。
     name = f"generation-{uuid4().hex[:8]}"  # 构造独立的向量平台。
     entered, release = Event(), Event()  # 让旧集合的写入停在可控位置。
     old_store, new_store = AsyncMock(), AsyncMock()  # 模拟物理集合和上游向量调用。
@@ -314,6 +315,7 @@ def test_model_change_during_vector_write_requeues_cached_document():  # 验证�
     )
     with TestClient(app) as client:  # API 与测试线程中的独立 Worker 共用真实 PostgreSQL。
         admin = _admin(client)  # 管理员可更新模型平台。
+        configure_ollama_catalog(client, admin, chat=False)
         platform_body = {"name": name, "provider": "ollama", "base_url": "http://127.0.0.1:11434"}  # 建立独立平台。
         client.post("/api/models/platforms/create", headers=admin, json=platform_body).raise_for_status()  # 保存平台。
         platform_id = _platform(client, admin, name)["id"]  # 取得引用标识。
@@ -356,3 +358,31 @@ def test_model_change_during_vector_write_requeues_cached_document():  # 验证�
             client.post("/api/knowledge/delete", headers=admin, json={"kb_id": kb_id}).raise_for_status()  # 删除文档与任务历史。
         client.post("/api/models/delete", headers=admin, json={"id": model_id}).raise_for_status()  # 删除独立模型。
         client.post("/api/models/platforms/delete", headers=admin, json={"id": platform_id}).raise_for_status()  # 删除测试平台。
+
+def test_new_account_starts_with_an_empty_catalog():
+    with TestClient(app) as client:
+        headers = _login(client, f"empty_catalog_{uuid4().hex[:10]}")
+        catalog = client.get("/api/models/list", headers=headers)
+        catalog.raise_for_status()
+        settings = catalog.json()
+        assert settings["platforms"] == settings["models"] == []
+        assert all(not role["model_id"] for role in settings["roles"])
+        assert next(item for item in settings["providers"] if item["name"] == "dashscope")["requires_api_key"]
+
+        meta = client.get("/api/meta/models", headers=headers).json()
+        assert meta["loaded_models"] == [] and meta["roles"] == {}
+        assert all(not option["models"] for option in meta["role_options"])
+
+        platform = {"name": "My cloud", "provider": "dashscope"}
+        rejected = client.post("/api/models/platforms/create", json=platform, headers=headers)
+        assert (rejected.status_code, rejected.json()["code"]) == (422, "MODEL_API_KEY_REQUIRED")
+        assert client.get("/api/models/list", headers=headers).json()["platforms"] == []
+
+        client.post("/api/models/platforms/create", json={**platform, "api_key": "fixture-key"}, headers=headers).raise_for_status()
+        saved = _platform(client, headers, "My cloud")
+        clear = client.post("/api/models/platforms/update", headers=headers, json={
+            **platform, "id": saved["id"], "api_key": None,
+        })
+        assert (clear.status_code, clear.json()["code"]) == (422, "MODEL_API_KEY_REQUIRED")
+        assert _platform(client, headers, "My cloud")["has_api_key"]
+        assert client.get("/api/models/list", headers=headers).json()["models"] == []

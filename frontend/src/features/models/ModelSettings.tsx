@@ -44,21 +44,20 @@ function RoleRow({
   pending: boolean;
   onSave: (role: CatalogRole, modelId: string) => void;
 }) {
-  // 保留当前绑定以便展示缺凭证的情况，但下拉只允许切到同模态的可用模型。
-  const candidates = models.filter((model) => model.kind === role.kind && (model.available || model.id === role.model_id));
+  const candidates = models.filter((model) => model.kind === role.kind && model.enabled);
   return (
     <label className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5 last:border-b-0">
       <span className="text-sm font-medium text-slate-800">{role.label}</span>
       <select
         className="h-9 w-full max-w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35 disabled:bg-slate-50 disabled:text-slate-500 sm:w-64"
         value={role.model_id}
-        disabled={!canManage || pending}
+        disabled={!canManage || pending || !candidates.length}
         onChange={(event) => onSave(role.role, event.target.value)}
       >
-        {!role.model_id && <option value="" disabled>选择默认模型</option>}
+        {!role.model_id && <option value="" disabled>{candidates.length ? '选择默认模型' : '无此类型模型'}</option>}
         {candidates.map((model) => (
-          <option key={model.id} value={model.id} disabled={!model.available}>
-            {model.display_name}{model.available ? '' : ' · 不可用'}
+          <option key={model.id} value={model.id}>
+            {model.display_name}
           </option>
         ))}
       </select>
@@ -176,6 +175,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
               <ModelList
                 catalog={catalog}
                 onCreate={() => open({ kind: 'create' })}
+                onCreatePlatform={() => open({ kind: 'platform-create' })}
                 onEdit={(item) => open({ kind: 'edit', item })}
                 onDelete={(item) => open({ kind: 'delete', item })}
               />
@@ -183,7 +183,12 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
           </Tabs.Content>
 
           <Tabs.Content value="roles" className="min-h-0 flex-1 space-y-4 overflow-y-auto focus-visible:outline-none">
-            {catalogStatus ?? (catalog && modelRoleGroups.map(({ id, label }) => {
+            {catalogStatus ?? (catalog && (catalog.models.length === 0 ? (
+              <div className={`${cardClass} flex items-center justify-between gap-3 px-5 py-4`}>
+                <p className="text-sm text-slate-600">添加模型后可设置默认职责</p>
+                <Button size="sm" variant="outline" onClick={() => onTabChange('models')}>模型</Button>
+              </div>
+            ) : modelRoleGroups.map(({ id, label }) => {
               const roles = catalog.roles.filter((role) => role.group === id);
               if (!roles.length) return null;
               return (
@@ -205,7 +210,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
                   ))}
                 </section>
               );
-            }))}
+            })))}
           </Tabs.Content>
 
         </Tabs.Root>

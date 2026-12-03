@@ -30,6 +30,10 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
     platform.provider !== provider || (platform.base_url ?? '').replace(/\/$/, '') !== url.trim().replace(/\/$/, '')  // 补全当前数据结构或表达式的这一项。
   );  // 结束或衔接当前声明、表达式或组件参数。
 
+  const requiresKey = option?.requires_api_key === true;
+  const canReuseKey = platform?.has_api_key && !endpointChanged;
+  const needsKey = requiresKey && !canReuseKey;
+
   function submit(event: FormEvent<HTMLFormElement>) {  // 声明 submit 的调用入口及其输入约定。
     event.preventDefault();  // 执行 event.preventDefault，更新或消费当前数据。
     // 空白的密钥字段不发送。用户勾选清除时才提交 null，避免误删正在使用的 Key。
@@ -53,7 +57,7 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
         </label>{/* 结束 label 对应的界面区域。 */}
         <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
           提供商协议{/* 呈现当前控件的可见文本或子项。 */}
-          <select className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 text-sm" value={provider} onChange={(event) => setProvider(event.target.value as ModelProvider)}>{/* 渲染 select 组件或元素。 */}
+          <select className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 text-sm" value={provider} onChange={(event) => { setProvider(event.target.value as ModelProvider); setRemoveKey(false); }}>{/* 渲染 select 组件或元素。 */}
             {providers.map((item) => <option key={item.name} value={item.name}>{item.label}</option>)}{/* 将表达式计算的值放入当前界面区域。 */}
           </select>{/* 结束 select 对应的界面区域。 */}
         </label>{/* 结束 label 对应的界面区域。 */}
@@ -63,23 +67,23 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
         </label>{/* 结束 label 对应的界面区域。 */}
         <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
           API Key{/* 呈现当前控件的可见文本或子项。 */}
-          <Input type="password" value={apiKey} disabled={removeKey} autoComplete="new-password" maxLength={4096} /* 渲染 Input 组件或元素。 */
-            placeholder={platform?.has_api_key ? '已保存，留空沿用' : provider === 'ollama' ? '可选，按服务要求填写' : '填写平台 API Key'} /* 提供 placeholder 的值或类型约束。 */
+          <Input type="password" value={apiKey} required={needsKey} disabled={removeKey} autoComplete="new-password" maxLength={4096} /* 渲染 Input 组件或元素。 */
+            placeholder={canReuseKey ? '留空沿用' : requiresKey ? '填写平台 API Key' : '选填'} /* 提供 placeholder 的值或类型约束。 */
             onChange={(event) => setApiKey(event.target.value)} />{/* 设置输入值变化时更新上层状态。 */}
         </label>{/* 结束 label 对应的界面区域。 */}
-        {platform?.has_api_key && (  // 补全当前数据结构或表达式的这一项。
+        {platform?.has_api_key && !requiresKey && (  // 补全当前数据结构或表达式的这一项。
           <label className="flex items-center gap-2 text-sm text-zinc-700">{/* 标注输入项并关联控件。 */}
             <input type="checkbox" checked={removeKey} onChange={(event) => setRemoveKey(event.target.checked)} />{/* 渲染 input 组件或元素。 */}
             清除已保存的 API Key{/* 呈现当前控件的可见文本或子项。 */}
           </label>  // 结束 label 对应的界面区域。
         )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
-        {endpointChanged && platform?.has_api_key && <p className="text-xs text-zinc-600">更换连接时，请为新平台重新填写或清除旧密钥。</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
+        {endpointChanged && platform?.has_api_key && !requiresKey && <p className="text-xs text-zinc-600">更换连接时，请重新填写或清除 API Key</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
         {platform && <p className="text-xs text-zinc-500">保存会更新该平台下的所有模型。向量连接变更会重新建立索引。</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
         {errorAction}
         <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">{/* 用容器组织本组内容和布局。 */}
           <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>取消</Button>{/* 渲染 Button 组件或元素。 */}
-          <Button type="submit" disabled={pending || !name.trim()}>{pending ? '正在保存…' : '保存平台'}</Button>{/* 渲染 Button 组件或元素。 */}
+          <Button type="submit" disabled={pending || !name.trim() || (needsKey && !apiKey.trim())}>{pending ? '正在保存…' : '保存平台'}</Button>{/* 渲染 Button 组件或元素。 */}
         </div>{/* 结束 div 对应的界面区域。 */}
       </form>{/* 结束 form 对应的界面区域。 */}
     </DialogContent>  // 结束 DialogContent 对应的界面区域。

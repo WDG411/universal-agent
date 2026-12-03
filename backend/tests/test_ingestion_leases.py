@@ -16,7 +16,7 @@ from app.modules.knowledge.ingestion.queue import LeaseLost, claim, renew, requi
 from app.modules.knowledge.models import IngestionJob  # 验证存储的领取凭证。
 
 
-def test_concurrent_jobs_and_expired_lease_recovery() -> None:  # 验证不同文档能并行，同文档回收必须等待锁释放。
+def test_concurrent_jobs_and_expired_lease_recovery(insert_embedding_model) -> None:  # 验证不同文档能并行，同文档回收必须等待锁释放。
     name = f"lease_{uuid4().hex}"  # 测试账号唯一。
     kb_id, first_doc, second_doc = uuid4(), uuid4(), uuid4()  # 两个文档共享同一个知识库。
     with TestClient(app) as client:  # 启动 PostgreSQL 和应用日志配置。
@@ -24,7 +24,7 @@ def test_concurrent_jobs_and_expired_lease_recovery() -> None:  # 验证不同�
             user_id = db.execute(  # 本用例无需校验密码。
                 "INSERT INTO identity.users(username, password_hash) VALUES (%s, 'testing') RETURNING id", (name,),  # 取账号 ID。
             ).fetchone()[0]  # 获取测试用户。
-            embedding = db.execute("SELECT model_id FROM model_catalog.role_bindings WHERE user_id = %s AND role = 'embedding'", (user_id,)).fetchone()[0]
+            embedding = insert_embedding_model(db, user_id)
             db.execute(  # 使用部署种子的向量模型。
                 "INSERT INTO knowledge.bases(id,user_id,name,embedding_model,config) VALUES (%s,%s,'test',%s,'{}')",  # 插入用例所需的模型绑定。
                 (kb_id, user_id, embedding),  # 保存知识库和所有者。

@@ -23,7 +23,7 @@ agent-react/
 - **持久化与异步**：使用 Docker PostgreSQL（业务 Schema 为 `identity`、`conversation`、`knowledge`，LangGraph 使用 `checkpoint`）与 Milvus 3.0；全异步 I/O；Windows 下 `uvicorn` 必须保留 `SelectorEventLoop`。
 - **分层铁律**：
   1. 模块内部遵循 `router -> service -> repository`。跨模块通过公开用例与类型化能力协作，`infra` 与 `core` 保持业务无关。
-  2. 业务表、检查点表和默认模型由 `deploy/postgres/init/` 随 Docker 新数据卷初始化。后端启动只读检查结构并连接存储。
+  2. 业务表和检查点表由 `deploy/postgres/init/` 随 Docker 新数据卷初始化。注册时平台、模型和职责绑定均为空，由用户配置。后端启动只读检查结构并连接存储。
   3. `modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块。运行时依赖由装配层通过上下文注入。
   4. `app/main.py` 负责应用工厂和路由挂载，`app/bootstrap.py` 装配依赖。统一执行图由 `build_main_graph(checkpointer)` 构建。
 - **模型与编排约束**：

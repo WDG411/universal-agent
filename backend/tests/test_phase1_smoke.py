@@ -90,7 +90,7 @@ def test_knowledge_events_requires_authentication(client: TestClient):  # 用户
 
 
 # 串起注册登录、会话 CRUD、任务挂起、刷新历史、继续执行与尝试记录。
-def test_auth_and_thread_crud_and_hitl_flow(client: TestClient):  # 串起注册登录、会话 CRUD、任务挂起、刷新历史、继续执行与尝试记录。
+def test_auth_and_thread_crud_and_hitl_flow(client: TestClient, configure_ollama_catalog):  # 串起注册登录、会话 CRUD、任务挂起、刷新历史、继续执行与尝试记录。
     # 1. 未认证访问应返回 401
     unauth = client.get("/api/chat-thread/list")  # 查找指定键并允许按默认值处理缺失，结果存入unauth。
     assert unauth.status_code == 401  # 验证HTTP 状态码等于401。
@@ -114,6 +114,8 @@ def test_auth_and_thread_crud_and_hitl_flow(client: TestClient):  # 串起注册
     me = client.get("/api/auth/me", headers=headers)  # 查找指定键并允许按默认值处理缺失，结果存入me。
     assert me.status_code == 200  # 验证HTTP 状态码等于200。
     assert me.json()["username"] == username  # 验证json 的结果中指定的项等于username。
+
+    configure_ollama_catalog(client, headers)
 
     # 模型目录保持可用，兼容 Agent 列表已移除。
     assert client.get("/api/meta/agents", headers=headers).status_code == 404  # 验证HTTP 状态码等于404。

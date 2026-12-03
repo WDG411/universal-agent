@@ -66,7 +66,7 @@ python -m app.worker
 
 数据库使用 `identity`、`conversation`、`knowledge`、`model_catalog` 和 `checkpoint`。旧版访问令牌升级后须重新登录。首次部署应用前，先让 Docker 完成数据库初始化。
 
-通过左下角头像 → 设置 → 模型控制台管理个人平台、模型和默认职责。新账号有独立的 Ollama 与 DashScope 预设，本地默认职责使用 Ollama。使用云端模型时，在自己的平台保存 API Key，再选择所需默认职责。平台密钥在 PostgreSQL 中以密文保存。
+通过左下角头像 → 设置 → 模型控制台管理个人平台、模型和默认职责。新账号从空目录开始。先添加平台，再添加模型并按需绑定默认职责。要求认证的平台在保存时填写 API Key。平台密钥在 PostgreSQL 中以密文保存。
 
 从共享目录版本切换时，使用全新 PostgreSQL 数据库执行 `deploy/postgres/init/` 中的初始化脚本。API 与 Worker 指向同一新库，Redis 使用独立的 `REDIS_KEY_PREFIX`、实例或逻辑库，旧浏览器会话需重新登录。
 
