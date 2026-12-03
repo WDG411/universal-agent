@@ -129,7 +129,7 @@ class ClearLocalVoiceProfilesResponse(OkResponse):
     removed_voice_profiles: int
 
 
-class ImportBailianSpeechResponse(OkResponse):
+class ImportBailianResponse(OkResponse):
     added_models: int
 
 

@@ -19,15 +19,16 @@ from app.infra.database import open_session  # 打开独立的短生命周期会
 from app.infra.llm import ModelFactory, ModelNotFoundError, ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使用。
 from app.infra.llm.roles import ROLE_SPECS  # 引入 ROLE_SPECS，供下文使用。
-from app.infra.speech import BAILIAN_SPEECH_PRESETS, SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
+from app.infra.speech import SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
 
+from .bailian_catalog import BAILIAN_MODEL_PRESETS, SPEECH_PRESETS
 from .credentials import decrypt_key, encrypt_key  # 引入供本文件共用的 decrypt_key、encrypt_key。
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
 from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本文件共用的 CHANGE_CHANNEL、ModelCatalogRepository。
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianSpeechResponse, ModelCreate, ModelKey,
+    CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
     ModelSaveResponse, ModelUpdate, ModelView,
     PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,
     SpeechModelKind,
@@ -423,24 +424,31 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         self.session.add(_new_entry(user.id, payload))
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
 
-    async def import_bailian_speech(self, user: User, payload: PlatformKey) -> ImportBailianSpeechResponse:
+    async def import_bailian(
+        self, user: User, payload: PlatformKey, *, speech_only: bool = False,
+    ) -> ImportBailianResponse:
         revision = await self._start_edit(user)
         platform = await self._get_platform(user.id, payload.id)
         if platform.provider != "dashscope":
             raise ApplicationError("请选择 DashScope 平台", status_code=422, code="INVALID_MODEL_PROVIDER")
-        # The catalog lock serializes imports and manual edits. Existing rows,
-        # including disabled rows and customized names, keep their stable IDs.
-        existing = await self.repo.platform_speech_keys(platform.id)
+        # Match the database uniqueness key and keep every existing model configuration.
+        existing = await self.repo.platform_model_names(platform.id)
+        presets = SPEECH_PRESETS if speech_only else BAILIAN_MODEL_PRESETS
         entries = [
-            _new_entry(user.id, ModelCreate(platform_id=platform.id, kind=kind, upstream_name=name, display_name=name))
-            for kind, names in BAILIAN_SPEECH_PRESETS.items()
-            for name in sorted(names)
-            if (kind, name) not in existing
+            _new_entry(user.id, ModelCreate(
+                platform_id=platform.id,
+                kind=preset.kind,
+                upstream_name=preset.upstream_name,
+                display_name=preset.upstream_name,
+                dimensions=preset.dimensions,
+            ))
+            for preset in presets
+            if preset.upstream_name not in existing
         ]
         if entries:
             self.session.add_all(entries)
             await self._finish_edit(revision)
-        return ImportBailianSpeechResponse(added_models=len(entries))
+        return ImportBailianResponse(added_models=len(entries))
 
     async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:  # 声明异步 update 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。

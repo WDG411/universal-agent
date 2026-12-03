@@ -134,7 +134,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, im
       <RowActions name={platform.name} onEdit={() => onEdit(platform)} onDelete={() => onDelete(platform)}>
         {platform.provider === 'dashscope' && (
           <Button variant="outline" size="sm" disabled={importPending} onClick={() => onImport(platform)}>
-            {importPending && importingId === platform.id ? '正在导入…' : '导入百炼语音模型'}
+            {importPending && importingId === platform.id ? '正在导入…' : '导入百炼模型'}
           </Button>
         )}
       </RowActions>

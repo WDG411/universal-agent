@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
 import type {
-  CatalogReferences, CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianSpeechResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
+  CatalogReferences, CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
   ModelSaveResponse, ModelUpdate, PlatformCreate, PlatformDelete, PlatformUpdate,
 } from '@/protocol/api';
 import { voiceConfigKey } from '@/protocol/voice';
@@ -22,11 +22,11 @@ async function refreshCatalog(cache: QueryClient) {
   ]);
 }
 
-export function useImportBailianSpeech() {
+export function useImportBailian() {
   const cache = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => httpPost<{ id: string }, ImportBailianSpeechResponse>(
-      '/models/platforms/import-bailian-speech', { id },
+    mutationFn: (id: string) => httpPost<{ id: string }, ImportBailianResponse>(
+      '/models/platforms/import-bailian', { id },
     ),
     onSuccess: () => refreshCatalog(cache),
   });

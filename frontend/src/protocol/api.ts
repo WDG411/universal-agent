@@ -192,7 +192,7 @@ export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {  // 定
   has_api_key: boolean;  // 记录平台是否已保存密钥的标记。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-export interface ImportBailianSpeechResponse extends OkResponse {
+export interface ImportBailianResponse extends OkResponse {
   added_models: number;
 }
 

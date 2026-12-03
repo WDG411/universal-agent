@@ -8,7 +8,7 @@ import type { CatalogRole, ModelEntry, ModelPlatform, ModelRoleBinding } from '@
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import {
-  catalogReferences, referencedVoiceModelIds, useClearLocalVoiceProfiles, useImportBailianSpeech, useModelConsole, useModelConsoleAction,
+  catalogReferences, referencedVoiceModelIds, useClearLocalVoiceProfiles, useImportBailian, useModelConsole, useModelConsoleAction,
 } from './api';
 import { ModelList, PlatformList } from './CatalogLists';
 import { CatalogReferenceList } from './CatalogReferenceList';
@@ -68,7 +68,7 @@ function RoleRow({
 export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   const query = useModelConsole();
   const action = useModelConsoleAction();
-  const speechImport = useImportBailianSpeech();
+  const bailianImport = useImportBailian();
   const voiceCleanup = useClearLocalVoiceProfiles();
   const dialogPending = action.isPending || voiceCleanup.isPending;
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -90,11 +90,11 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
     toast.success(message);
   }
 
-  function importSpeech(platform: ModelPlatform) {
-    speechImport.mutate(platform.id, {
+  function importBailian(platform: ModelPlatform) {
+    bailianImport.mutate(platform.id, {
       onSuccess: ({ added_models: added }) => {
-        if (added) toast.success(`已导入 ${added} 个语音模型`);
-        else toast.info('已包含全部预设语音模型');
+        if (added) toast.success(`已导入 ${added} 个百炼模型`);
+        else toast.info('已包含全部可导入的百炼模型');
       },
       onError: (error) => toast.error(error.message),
     });
@@ -163,9 +163,9 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
                 onCreate={() => open({ kind: 'platform-create' })}
                 onEdit={(item) => open({ kind: 'platform-edit', item })}
                 onDelete={(item) => open({ kind: 'platform-delete', item })}
-                onImport={importSpeech}
-                importPending={speechImport.isPending}
-                importingId={speechImport.variables}
+                onImport={importBailian}
+                importPending={bailianImport.isPending}
+                importingId={bailianImport.variables}
               />
             ))}
           </Tabs.Content>

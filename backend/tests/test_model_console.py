@@ -386,3 +386,34 @@ def test_new_account_starts_with_an_empty_catalog():
         assert (clear.status_code, clear.json()["code"]) == (422, "MODEL_API_KEY_REQUIRED")
         assert _platform(client, headers, "My cloud")["has_api_key"]
         assert client.get("/api/models/list", headers=headers).json()["models"] == []
+
+
+def test_import_bailian_models_uses_all_supported_kinds_and_keeps_existing_rows():
+    with TestClient(app) as client:
+        owner = _login(client, f"bailian_owner_{uuid4().hex[:10]}")
+        other = _login(client, f"bailian_other_{uuid4().hex[:10]}")
+        client.post("/api/models/platforms/create", headers=owner, json={
+            "name": "Bailian", "provider": "dashscope", "api_key": "fixture-key",
+        }).raise_for_status()
+        platform_id = _platform(client, owner, "Bailian")["id"]
+        client.post("/api/models/create", headers=owner, json={
+            "platform_id": platform_id, "upstream_name": "qwen3.7-plus",
+            "display_name": "My disabled model", "kind": "chat", "enabled": False,
+        }).raise_for_status()
+        before = _entry(client, owner, "qwen3.7-plus")
+        endpoint = "/api/models/platforms/import-bailian"
+
+        assert client.post(endpoint, headers=other, json={"id": platform_id}).status_code == 404
+        imported = client.post(endpoint, headers=owner, json={"id": platform_id})
+        imported.raise_for_status()
+        assert imported.json()["added_models"] == 77
+
+        snapshot = client.get("/api/models/list", headers=owner).json()
+        models = {model["upstream_name"]: model for model in snapshot["models"]}
+        assert len(models) == 78
+        assert {model["kind"] for model in models.values()} == {"chat", "embedding", "rerank", "asr", "tts"}
+        assert models["qwen3.7-text-embedding-flash"]["dimensions"] == 1024
+        assert models["qwen3-rerank"]["kind"] == "rerank"
+        assert models["qwen3.7-plus"] == before
+        assert all(not role["model_id"] for role in snapshot["roles"])
+        assert client.post(endpoint, headers=owner, json={"id": platform_id}).json()["added_models"] == 0

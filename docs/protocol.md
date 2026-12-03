@@ -104,7 +104,8 @@
 | `POST /api/models/platforms/create` | `{ ok }` | 新增个人平台连接 |
 | `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新个人平台，地址或协议变化时安排受影响的向量文档重建 |
 | `POST /api/models/platforms/delete` | `{ ok }` | 传 `{ id, model_ids }`，一次删除平台及确认框列出的模型 |
-| `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 用户传 `{ id }`，将已适配的百炼语音模型导入指定 DashScope 平台 |
+| `POST /api/models/platforms/import-bailian` | `{ ok, added_models }` | 传 `{ id }`，批量导入已接入的百炼模型到指定 DashScope 平台 |
+| `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 语音专用导入 |
 | `POST /api/models/create` | `{ ok }` | 新增模型并关联平台，后端生成内部 ID |
 | `POST /api/models/update` | `{ ok, reindex_documents }` | 修改所属平台、模态和生成参数。向量空间变化时返回已排队文档数 |
 | `POST /api/models/delete` | `{ ok }` | 传 `{ id }` 删除未被引用的模型 |
@@ -115,7 +116,7 @@
 
 `base_url` 为 `null` 时使用部署配置或提供商默认地址。要求认证的提供商在保存平台时必须填写 API Key。提供商元数据通过 `requires_api_key` 声明该要求。常规账号可使用默认地址及官方 HTTPS 端点，管理员可为自己的平台配置自定义网关。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回所有者配置的 Base URL 与 `has_api_key`。
 
-语音模型导入按平台、模态和上游名称匹配已有条目，保留启用状态、内部 ID 和展示名。新条目默认启用，导入只更新本地模型目录。Sambert 需使用北京地域的百炼连接。
+批量导入按平台和上游名称去重，保留已有模型的 ID、类型和配置。新条目默认启用。导入只写入本地模型目录，各账号的实际额度以百炼控制台为准。Sambert 需使用北京地域的百炼连接。
 
 删除平台时，`model_ids` 必须与平台当前关联的模型 ID 集合一致，省略时按空集合处理。列表有变化时返回 `409 MODEL_PLATFORM_MODELS_CHANGED`，客户端重新读取目录供用户确认。存在默认职责、知识库、入库记录或私有音色引用时返回 `409 MODEL_IN_USE`。删除在一个事务中提交，任何关联模型无法删除时整次操作失败。
 
@@ -150,7 +151,7 @@
 
 #### 百炼语音预设
 
-附带的额度导出包含 72 个语音条目。模型控制台的「平台 → 导入百炼语音模型」提供其中 56 项，涵盖 9 个语音识别模型、4 个可复刻音色的合成模型和 43 个 Sambert 系统音色。转写统一接收 16 kHz WAV，8 kHz 模型的采样率由服务端转换。使用 Sambert 播报时，回复语言须与所选音色匹配。
+附带的额度导出包含 72 个语音条目。模型控制台的「平台 → 导入百炼模型」提供其中 56 项，涵盖 9 个语音识别模型、4 个可复刻音色的合成模型和 43 个 Sambert 系统音色。转写统一接收 16 kHz WAV，8 kHz 模型的采样率由服务端转换。使用 Sambert 播报时，回复语言须与所选音色匹配。
 
 | 暂缓或单独处理的条目 | 原因 |
 | :--- | :--- |

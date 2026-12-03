@@ -40,12 +40,9 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
             ModelEntry.platform_id == platform_id, ModelEntry.id.in_(model_ids),
         ))
 
-    async def platform_speech_keys(self, platform_id: UUID) -> set[tuple[str, str]]:
-        keys = select(ModelEntry.kind, ModelEntry.upstream_name).where(
-            ModelEntry.platform_id == platform_id,
-            ModelEntry.kind.in_(("asr", "tts")),
-        )
-        return {(kind, name) for kind, name in await self.session.execute(keys)}
+    async def platform_model_names(self, platform_id: UUID) -> set[str]:
+        names = select(ModelEntry.upstream_name).where(ModelEntry.platform_id == platform_id)
+        return set(await self.session.scalars(names))
 
     async def speech_models(
         self,

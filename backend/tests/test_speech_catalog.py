@@ -41,23 +41,23 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
     session.get = AsyncMock(return_value=platform)
     catalog = service.ModelCatalogService(session)
     catalog.repo.revision = AsyncMock()
-    existing = {("asr", "paraformer-realtime-v2"), ("tts", "cosyvoice-v3.5-flash")}
-    catalog.repo.platform_speech_keys = AsyncMock(side_effect=lambda _: existing)
+    existing = {"paraformer-realtime-v2", "cosyvoice-v3.5-flash"}
+    catalog.repo.platform_model_names = AsyncMock(side_effect=lambda _: existing)
     catalog._finish_edit = AsyncMock()
     actor = User(id=2, is_admin=True)
 
-    response = await catalog.import_bailian_speech(actor, PlatformKey(id=platform.id))
+    response = await catalog.import_bailian(actor, PlatformKey(id=platform.id), speech_only=True)
     inserted = session.add_all.call_args.args[0]
     assert response.added_models == len(inserted) == 54
     keys = {(model.kind, model.upstream_name) for model in inserted}
     assert len(keys) == len(inserted)
-    assert keys.isdisjoint(existing)
+    assert {name for _, name in keys}.isdisjoint(existing)
     assert all(model.enabled and model.platform_id == platform.id for model in inserted)
     assert ("tts", "sambert-zhichu-v1") in keys
     assert ("asr", "qwen3-asr-flash") in keys
 
-    existing.update(keys)
-    response = await catalog.import_bailian_speech(actor, PlatformKey(id=platform.id))
+    existing.update(name for _, name in keys)
+    response = await catalog.import_bailian(actor, PlatformKey(id=platform.id), speech_only=True)
     assert response.added_models == 0
     session.add_all.assert_called_once()
     catalog._finish_edit.assert_awaited_once()
