@@ -52,6 +52,19 @@ function EntryStatus({ label, color }: { label: string; color: string }) {
   );
 }
 
+const modelTypes = Object.entries(modelKindLabel).map(([value, label]) => ({ value, label }));
+const modelStatuses = {
+  available: { label: '可用', color: 'bg-emerald-500' },
+  unconfigured: { label: '缺少凭证', color: 'bg-amber-500' },
+  disabled: { label: '已停用', color: 'bg-slate-400' },
+};
+const statusOptions = Object.entries(modelStatuses).map(([value, { label }]) => ({ value, label }));
+
+function modelStatus(model: ModelEntry): keyof typeof modelStatuses {
+  if (model.available) return 'available';
+  return model.enabled ? 'unconfigured' : 'disabled';
+}
+
 export function ModelList({ catalog, onCreate, onEdit, onDelete }: ListActions<ModelEntry> & {
   catalog: ModelConsoleResponse;
 }) {
@@ -59,13 +72,9 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete }: ListActions<M
   const platformName = (model: ModelEntry) => platformNames.get(model.platform_id) ?? '未知平台';
   const columns: ColumnDef<ModelEntry>[] = [
     { id: 'name', header: '模型', cell: ({ row: { original: model } }) => <EntryName name={model.display_name} detail={model.upstream_name} /> },
-    { id: 'platform', header: '平台', cell: ({ row }) => platformName(row.original) },
-    { id: 'kind', header: '类型', cell: ({ row }) => modelKindLabel[row.original.kind] },
-    { id: 'status', header: '状态', cell: ({ row: { original: model } }) => {
-      if (model.available) return <EntryStatus label="可用" color="bg-emerald-500" />;
-      if (model.enabled) return <EntryStatus label="缺少凭证" color="bg-amber-500" />;
-      return <EntryStatus label="已停用" color="bg-slate-400" />;
-    } },
+    { id: 'platform', header: '平台', cell: ({ row }) => <span className="whitespace-nowrap">{platformName(row.original)}</span> },
+    { id: 'kind', header: '类型', cell: ({ row }) => <span className="whitespace-nowrap">{modelKindLabel[row.original.kind]}</span> },
+    { id: 'status', header: '状态', cell: ({ row }) => <EntryStatus {...modelStatuses[modelStatus(row.original)]} /> },
   ];
   if (catalog.can_manage) {
     columns.push({ id: 'actions', header: '操作', cell: ({ row: { original: model } }) => (
@@ -81,6 +90,10 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete }: ListActions<M
       groupings={[
         { column: 'kind', label: '按类型分组', group: (model) => ({ id: model.kind, label: modelKindLabel[model.kind] }) },
         { column: 'platform', label: '按平台分组', group: (model) => ({ id: model.platform_id, label: platformName(model) }) },
+      ]}
+      filters={[
+        { column: 'kind', label: '类型', options: modelTypes, valueOf: (model) => model.kind },
+        { column: 'status', label: '状态', options: statusOptions, valueOf: modelStatus },
       ]}
       nameOf={(model) => model.display_name}
       searchText={(model) => [model.display_name, model.upstream_name, platformName(model), modelKindLabel[model.kind]].join(' ')}
@@ -102,6 +115,10 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, im
 }) {
   const providers = new Map(catalog.providers.map((provider) => [provider.name, provider]));
   const providerName = (platform: ModelPlatform) => providers.get(platform.provider)?.label ?? platform.provider;
+  const providerOptions = Array.from(
+    new Map(catalog.platforms.map((platform) => [platform.provider, providerName(platform)])),
+    ([value, label]) => ({ value, label }),
+  );
   const endpoint = (platform: ModelPlatform) => catalog.can_manage
     ? platform.base_url ?? providers.get(platform.provider)?.default_base_url
     : undefined;
@@ -109,7 +126,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, im
     { id: 'name', header: '平台', cell: ({ row: { original: platform } }) => (
       <EntryName name={platform.name} detail={endpoint(platform)} />
     ) },
-    { id: 'provider', header: '提供商', cell: ({ row }) => providerName(row.original) },
+    { id: 'provider', header: '提供商', cell: ({ row }) => <span className="whitespace-nowrap">{providerName(row.original)}</span> },
   ];
   if (catalog.platforms.some((platform) => !platform.available)) {
     columns.push({ id: 'status', header: '状态', cell: ({ row }) => (
@@ -135,6 +152,9 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, im
       columns={columns}
       groupings={[
         { column: 'provider', label: '按提供商分组', group: (platform) => ({ id: platform.provider, label: providerName(platform) }) },
+      ]}
+      filters={[
+        { column: 'provider', label: '提供商', options: providerOptions, valueOf: (platform) => platform.provider },
       ]}
       nameOf={(platform) => platform.name}
       searchText={(platform) => [platform.name, providerName(platform), endpoint(platform)].join(' ')}

@@ -117,23 +117,20 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   ) : null;
 
   return (
-    <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#f8fafc]">
-      <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 sm:py-10">
-        <header className="mb-6 flex items-center gap-3.5">
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f8fafc]">
+      <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
+        <header className="mb-3 flex shrink-0 items-center gap-3 sm:mb-4">
           <div
             aria-hidden="true"
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-blue-200/80 bg-blue-50/80 text-blue-600 shadow-[0_2px_8px_rgba(37,99,235,0.08)]"
+            className="grid size-9 shrink-0 place-items-center rounded-lg border border-blue-200/80 bg-blue-50/80 text-blue-600"
           >
             <Boxes className="h-5 w-5" />
           </div>
-          <div className="min-w-0">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-950">模型控制台</h1>
-            <p className="text-xs text-slate-500">管理模型平台连接、可用模型清单与全局默认职责</p>
-          </div>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-950">模型控制台</h1>
         </header>
 
-        <Tabs.Root value={tab} onValueChange={(value) => onTabChange(value as ModelSettingsTab)}>
-          <Tabs.List aria-label="模型控制台分类" className="mb-6 inline-flex flex-wrap gap-1 rounded-xl border border-slate-200/80 bg-slate-100/90 p-1">
+        <Tabs.Root className="flex min-h-0 flex-1 flex-col" value={tab} onValueChange={(value) => onTabChange(value as ModelSettingsTab)}>
+          <Tabs.List aria-label="模型控制台分类" className="mb-3 inline-flex shrink-0 flex-wrap gap-1 self-start rounded-xl border border-slate-200/80 bg-slate-100/90 p-1">
             <Tabs.Trigger value="platforms" className={tabTriggerClass}>
               <Server aria-hidden="true" className="size-3.5" />
               平台
@@ -149,9 +146,9 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
           </Tabs.List>
 
           {catalog && !catalog.can_manage && (
-            <p className="mb-4 text-xs text-slate-500">当前账号可查看配置，只有管理员可修改全局平台、模型与默认职责。</p>
+            <p className="mb-3 shrink-0 text-xs text-slate-500">当前账号仅可查看配置</p>
           )}
-          <Tabs.Content value="platforms" forceMount className="focus-visible:outline-none data-[state=inactive]:hidden">
+          <Tabs.Content value="platforms" forceMount className="flex min-h-0 flex-1 flex-col focus-visible:outline-none data-[state=inactive]:hidden">
             {catalogStatus ?? (catalog && (
               <PlatformList
                 catalog={catalog}
@@ -165,7 +162,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
             ))}
           </Tabs.Content>
 
-          <Tabs.Content value="models" forceMount className="focus-visible:outline-none data-[state=inactive]:hidden">
+          <Tabs.Content value="models" forceMount className="flex min-h-0 flex-1 flex-col focus-visible:outline-none data-[state=inactive]:hidden">
             {catalogStatus ?? (catalog && (
               <ModelList
                 catalog={catalog}
@@ -176,7 +173,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
             ))}
           </Tabs.Content>
 
-          <Tabs.Content value="roles" className="space-y-4 focus-visible:outline-none">
+          <Tabs.Content value="roles" className="min-h-0 flex-1 space-y-4 overflow-y-auto focus-visible:outline-none">
             {catalogStatus ?? (catalog && modelRoleGroups.map(({ id, label }) => {
               const roles = catalog.roles.filter((role) => role.group === id);
               if (!roles.length) return null;
