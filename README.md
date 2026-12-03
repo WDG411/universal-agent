@@ -25,6 +25,12 @@ docker compose up -d
 
 PostgreSQL 官方镜像首次初始化数据卷时执行 `deploy/postgres/init/`，创建业务表、模型目录和检查点表。已有数据卷升级时，从仓库根目录按需显式应用新增的幂等脚本。
 
+升级已有用户模型目录时，在重启 API 和 Worker 前对应用数据库执行 [聊天模型偏好建表脚本](./deploy/postgres/init/08-chat-model-preferences.sql)。使用默认 Compose 配置时可执行
+
+```bash
+docker exec learn-agent-postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/08-chat-model-preferences.sql'
+```
+
 已有数据卷的升级命令如下。
 
 ```powershell

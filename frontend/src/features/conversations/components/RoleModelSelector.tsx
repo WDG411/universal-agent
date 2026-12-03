@@ -14,6 +14,7 @@ interface RoleModelSelectorProps {  // 定义 RoleModelSelectorProps 所使用�
   attachedEmbeddingModels: string[];  // 提供 attachedEmbeddingModels 的值或类型约束。
   embeddingConflict: boolean;  // 提供 embeddingConflict 的值或类型约束。
   inProgress: boolean;  // 提供 inProgress 的值或类型约束。
+  disabled: boolean;
   onChange: (role: ModelRole, model?: string) => void;  // 记录输入值变化时更新上层状态。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -28,6 +29,7 @@ function defaultLabel(option: ModelRoleOptions, labelFor: (id: string) => string
 
 export function RoleModelSelector({  // 将服务端按职责提供的候选模型渲染成单轮覆盖选择器。
   models, attachedEmbeddingModels, embeddingConflict, inProgress, onChange,  // 补全当前数据结构或表达式的这一项。
+  disabled,
 }: RoleModelSelectorProps) {  // 补全当前数据结构或表达式的这一项。
   const catalog = useModelCatalog();  // 从 Hook 取得并跟踪 catalog。
   const [activeRole, setActiveRole] = useState<ModelRole>();  // 从 Hook 取得并跟踪当前正在配置的模型职责。
@@ -113,6 +115,7 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
                   <button /* 显示可操作按钮。 */
                     type="button" /* 设置声明控件语义或载荷类型。 */
                     aria-pressed={!selected} /* 设置向辅助技术公布当前按下状态。 */
+                    disabled={disabled}
                     className={rowClass} /* 设置保持组件基础样式并合并局部样式。 */
                     onClick={() => onChange(active.role)} /* 设置在用户点击时触发动作。 */
                   >{/* 结束或衔接当前声明、表达式或组件参数。 */}
@@ -130,7 +133,7 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
                         key={model} /* 设置保持列表项在刷新和排序后的身份。 */
                         type="button" /* 设置声明控件语义或载荷类型。 */
                         aria-pressed={selected === model} /* 设置向辅助技术公布当前按下状态。 */
-                        disabled={incompatible} /* 设置当前是否禁止交互。 */
+                        disabled={disabled || incompatible}
                         className={rowClass} /* 设置保持组件基础样式并合并局部样式。 */
                         onClick={() => onChange(active.role, model)} /* 设置在用户点击时触发动作。 */
                       >{/* 结束或衔接当前声明、表达式或组件参数。 */}

@@ -2,15 +2,15 @@
 
 import { useCallback, useEffect, useMemo } from 'react';  // 使用 React 的状态和生命周期能力。
 import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import { toast } from 'sonner';
 import { InspectorDrawer } from '@/features/diagnostics/components/InspectorDrawer';  // 引入 @/features/diagnostics/components/InspectorDrawer 提供的能力。
 import { finishDiagnosticRun, useDiagnostics } from '@/features/diagnostics/controller';  // 引入 @/features/diagnostics/controller 提供的能力。
-import { useModelCatalog } from '@/features/models/api';
+import { useModelCatalog, useSetChatModelPreference } from '@/features/models/api';
 import type { KnowledgeBaseItem, ModelSelections } from '@/protocol/api';
 import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { threadQueryKeys, useThreadMessages, useThreadState } from './api';  // 引入 ./api 提供的能力。
 import { ChatView } from './components/ChatView';  // 引入 ./components/ChatView 提供的能力。
 import { useKnowledgeStore } from './runtime/attachments';  // 引入 ./runtime/attachments 提供的能力。
-import { resolveModelSelections, useModelPreferences } from './runtime/modelPreferences';
 import { useChatStore } from './runtime/store';  // 引入 ./runtime/store 提供的能力。
 import { useChatStream, type ChatStreamContext } from './runtime/useChatStream';
 
@@ -31,13 +31,9 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
 }: ConversationWorkspaceProps) {  // 补全当前数据结构或表达式的这一项。
   // 运行结束后通过同一个缓存实例刷新会话、历史和诊断查询。
   const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
-  const savedModels = useModelPreferences((s) => (
-    accountId === undefined ? EMPTY_MODELS : s.byAccount[accountId] ?? EMPTY_MODELS
-  ));
-  const saveModel = useModelPreferences((s) => s.select);
-  const { data: catalog } = useModelCatalog();
-  // 用最新候选项解析保存的覆盖，停用或删除的模型让该职责回到默认配置。
-  const modelSelections = catalog ? resolveModelSelections(savedModels, catalog.role_options) : savedModels;
+  const catalogQuery = useModelCatalog();
+  const { saveModel, isSaving } = useSetChatModelPreference();
+  const modelSelections = catalogQuery.data?.chat_preferences ?? EMPTY_MODELS;
   const { isInspectorOpen, toggleInspector, appendInspectorEvent } = useDiagnostics();  // 补全当前数据结构或表达式的这一项。
   // 保存的挂载与最新可访问知识库取交集，避免请求引用已删除的库。
   // 按会话保存挂载，避免切换会话后带上上一页选择。
@@ -117,12 +113,15 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
       threadId={threadId} /* 提供 threadId 的值或类型约束。 */
       threadTitle={threadTitle} /* 提供 threadTitle 的值或类型约束。 */
       models={modelSelections}
+      modelPreferencesPending={catalogQuery.isPending || isSaving}
       attachedEmbeddingModels={attachedEmbeddingModels} /* 提供 attachedEmbeddingModels 的值或类型约束。 */
       embeddingConflict={embeddingConflict} /* 提供 embeddingConflict 的值或类型约束。 */
       knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */
       attachedKbIds={attachedKbIds} /* 提供 attachedKbIds 的值或类型约束。 */
       onSelectModel={(role, model) => {
-        if (accountId !== undefined) saveModel(accountId, role, model);
+        saveModel({ role, model_id: model ?? null }, {
+          onError: (error) => toast.error(error.message),
+        });
       }}
       onToggleKnowledgeBase={(kbId) => {  // 将 onToggleKnowledgeBase 交给此控件处理交互。
         if (threadId) {  // 仅在当前条件满足时执行后续逻辑。

@@ -99,7 +99,7 @@
 
 | 方法与路径 | 响应核心字段 | 说明 |
 | :--- | :--- | :--- |
-| `GET /api/meta/models` | `{ loaded_models, roles, role_options, model_labels }` | 获取各职责的可用模型与默认值 |
+| `GET /api/meta/models` | `{ loaded_models, roles, role_options, model_labels, chat_preferences }` | 获取各职责的可用模型、默认值及个人聊天模型选择 |
 | `GET /api/models/list` | `{ can_manage, platforms, models, providers, roles }` | 设置页模型、提供商和权限 |
 | `POST /api/models/platforms/create` | `{ ok }` | 新增个人平台连接 |
 | `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新个人平台，地址或协议变化时安排受影响的向量文档重建 |
@@ -111,6 +111,7 @@
 | `POST /api/models/delete` | `{ ok }` | 传 `{ id }` 删除未被引用的模型 |
 | `POST /api/models/clear-local-voice-profiles` | `{ ok: true, removed_voice_profiles }` | 传 `{ id }`，清理本人指定 TTS 模型的本地音色引用 |
 | `POST /api/models/set-role` | `{ ok }` | 传 `{ role, model_id }` 修改默认职责 |
+| `POST /api/models/set-chat-preference` | `{ ok }` | 传 `{ role, model_id }` 保存个人聊天模型，`model_id: null` 恢复默认 |
 
 目录读写以登录账号为范围，默认职责由各账号自行绑定。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。模型编辑使用稳定的内部 `id`，同一账号在同一平台下的上游名称唯一。新账号的个人平台、模型和默认职责绑定均为空。提供商选项与职责定义供用户手动配置。
 
@@ -129,6 +130,8 @@
 `ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`group`（`graph` / `knowledge`）、`default_model` 和 `models`（模型 ID 数组）。设置页的默认职责也返回 `group`。未绑定的职责使用空字符串。知识库未设置重排时使用空的 `rerank_model`。
 
 `POST /api/chat/stream` 可传 `models`，以职责为键、模型 ID 为值。对话流程支持 `router`（意图）、`chitchat`（闲聊）、`normal`（正常）、`reviewer`（审核）。知识库检索另支持 `query_expansion`、`embedding`、`rerank`。省略的职责沿用服务端或知识库默认值。无效职责或模型返回 422。显式选择向量模型时，所有挂载的知识库须使用该模型，否则返回 409。未挂载时，显式选择将检索范围限制为该模型的知识库。HITL 恢复沿用原轮次的选择。
+
+`chat_preferences` 以职责为键、模型 ID 为值，在 PostgreSQL 中按账号保存。修改时校验模型归属、类型和可用状态。读取时仅返回目录中仍可用于该职责的选择。聊天页将这些选择用于发送新消息，恢复人工输入使用原轮次快照。
 
 ### 2.6 语音对话（`voice`）
 

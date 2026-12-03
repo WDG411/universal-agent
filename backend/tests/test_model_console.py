@@ -417,3 +417,51 @@ def test_import_bailian_models_uses_all_supported_kinds_and_keeps_existing_rows(
         assert models["qwen3.7-plus"] == before
         assert all(not role["model_id"] for role in snapshot["roles"])
         assert client.post(endpoint, headers=owner, json={"id": platform_id}).json()["added_models"] == 0
+
+
+def test_chat_model_preferences_persist_per_account_and_clear_with_model(configure_ollama_catalog):
+    with TestClient(app) as client:
+        owner = _login(client, f"chat_prefs_owner_{uuid4().hex[:10]}")
+        other = _login(client, f"chat_prefs_other_{uuid4().hex[:10]}")
+        defaults = configure_ollama_catalog(client, owner)
+        platform_id = _platform(client, owner, "Test Ollama")["id"]
+        body = {"platform_id": platform_id, "upstream_name": "alternate-chat",
+                "display_name": "Alternate chat", "kind": "chat"}
+        client.post("/api/models/create", headers=owner, json=body).raise_for_status()
+        model_id = _entry(client, owner, "alternate-chat")["id"]
+        endpoint = "/api/models/set-chat-preference"
+        meta = "/api/meta/models"
+        preference = {"role": "normal", "model_id": model_id}
+        assert client.post(endpoint, headers=other, json=preference).status_code == 404
+        assert client.post(endpoint, headers=owner, json={**preference, "role": "embedding"}).status_code == 422
+
+        client.post(endpoint, headers=owner, json=preference).raise_for_status()
+        client.post(endpoint, headers=owner, json={"role": "reviewer", "model_id": defaults["chat"]}).raise_for_status()
+
+        owner_meta = client.get(meta, headers=owner).json()
+        assert owner_meta["chat_preferences"] == {"normal": model_id, "reviewer": defaults["chat"]}
+        assert owner_meta["roles"]["normal"] == defaults["chat"]
+        assert client.get(meta, headers=other).json()["chat_preferences"] == {}
+
+        owner_id = client.get("/api/auth/me", headers=owner).json()["id"]
+        with connect(settings.db.checkpoint_url) as db:
+            assert db.execute(
+                "SELECT model_id FROM model_catalog.chat_model_preferences WHERE user_id = %s AND role = 'normal'",
+                (owner_id,),
+            ).fetchone() == (model_id,)
+
+        client.post(endpoint, headers=owner, json={**preference, "model_id": defaults["chat"]}).raise_for_status()
+        assert client.get(meta, headers=owner).json()["chat_preferences"]["normal"] == defaults["chat"]
+        client.post(endpoint, headers=owner, json={**preference, "model_id": None}).raise_for_status()
+        assert client.get(meta, headers=owner).json()["chat_preferences"] == {"reviewer": defaults["chat"]}
+
+        client.post(endpoint, headers=owner, json=preference).raise_for_status()
+        client.post("/api/models/update", headers=owner, json={**body, "id": model_id, "enabled": False}).raise_for_status()
+        assert client.get(meta, headers=owner).json()["chat_preferences"] == {"reviewer": defaults["chat"]}
+        assert client.post(endpoint, headers=owner, json=preference).status_code == 422
+        client.post("/api/models/delete", headers=owner, json={"id": model_id}).raise_for_status()
+        with connect(settings.db.checkpoint_url) as db:
+            assert db.execute(
+                "SELECT 1 FROM model_catalog.chat_model_preferences WHERE user_id = %s AND role = 'normal'",
+                (owner_id,),
+            ).fetchone() is None

@@ -58,6 +58,7 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
   threadId,  // 补全当前数据结构或表达式的这一项。
   threadTitle,  // 补全当前数据结构或表达式的这一项。
   models,  // 补全当前数据结构或表达式的这一项。
+  modelPreferencesPending,
   attachedEmbeddingModels,  // 补全当前数据结构或表达式的这一项。
   embeddingConflict,  // 补全当前数据结构或表达式的这一项。
   knowledgeBases = [],  // 提供 knowledgeBases 的值或类型约束。
@@ -230,6 +231,7 @@ export function ChatView({  // 声明 ChatView 的调用入口及其输入约定
               </AnimatePresence>{/* 结束 AnimatePresence 对应的界面区域。 */}
               <ChatComposer /* 渲染 ChatComposer 组件或元素。 */
                 models={models} /* 提供 models 的值或类型约束。 */
+                modelPreferencesPending={modelPreferencesPending}
                 attachedEmbeddingModels={attachedEmbeddingModels} /* 提供 attachedEmbeddingModels 的值或类型约束。 */
                 embeddingConflict={embeddingConflict} /* 提供 embeddingConflict 的值或类型约束。 */
                 knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */

@@ -62,6 +62,7 @@ async def check_database() -> None:  # 只读检查 Docker 已经准备好运行
             "                ('knowledge.bases'), ('knowledge.documents'), ('knowledge.ingestion_jobs'),\n"  # 确认知识库、上传文件及入库队列表已经创建。
             "                ('knowledge.parent_chunks'), ('model_catalog.platforms'), ('model_catalog.models'),\n"  # 确认父块、模型平台与模型明细表已经创建。
             "                ('model_catalog.role_bindings'), ('model_catalog.revision'),\n"  # 确认默认职责和目录版本表已经创建。
+            "                ('model_catalog.chat_model_preferences'),\n"
             "                ('checkpoint.checkpoints'), ('checkpoint.checkpoint_blobs'), ('checkpoint.checkpoint_writes')\n"  # 确认 LangGraph Saver 使用的三个持久化表已经创建。
             "            ) AS required(name) WHERE to_regclass(name) IS NULL\n"  # 只返回 PostgreSQL 找不到的表名，从而区分完整初始化和空库。
             "        "))  # 附加这行文字到当前模板或固定值。

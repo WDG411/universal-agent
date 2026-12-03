@@ -4,12 +4,13 @@ from collections.abc import Collection
 from uuid import UUID  # 传递固定的索引代际。
 
 from sqlalchemy import delete, or_, select, text  # 构建数据库查询。
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
 from app.modules.knowledge.notifications import notify_ingestion_change, notify_ingestion_queued  # 引入 notify_ingestion_change，供下文使用。
 from app.modules.knowledge.models import IngestionJob, KnowledgeBase, KnowledgeDocument
 
-from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
+from .models import CatalogRevision, ChatModelPreference, ModelEntry, ModelPlatform, RoleBinding
 
 CHANGE_CHANNEL = "model_catalog_changed"  # 设置CHANGE_CHANNEL。
 
@@ -74,6 +75,25 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
     async def roles(self, user_id: int) -> list[RoleBinding]:  # 声明异步 roles 入口，具体输入和返回值由签名约束。
         # 绑定行独立于展示名，模型重命名后职责关联保持一致。
         return list(await self.session.scalars(select(RoleBinding).where(RoleBinding.user_id == user_id).order_by(RoleBinding.role)))  # 返回展开为列表。
+
+    async def chat_preferences(self, user_id: int) -> dict[str, str]:
+        stmt = select(ChatModelPreference.role, ChatModelPreference.model_id).where(
+            ChatModelPreference.user_id == user_id,
+        )
+        return {role: model_id for role, model_id in await self.session.execute(stmt)}
+
+    async def save_chat_preference(self, user_id: int, role: str, model_id: str | None) -> None:
+        preference = ChatModelPreference
+        if model_id is None:
+            await self.session.execute(delete(preference).where(
+                preference.user_id == user_id, preference.role == role,
+            ))
+            return
+        stmt = insert(preference).values(user_id=user_id, role=role, model_id=model_id)
+        await self.session.execute(stmt.on_conflict_do_update(
+            index_elements=[preference.user_id, preference.role],
+            set_={"model_id": stmt.excluded.model_id},
+        ))
 
     async def referenced_roles(self, model_ids: Collection[str], user_id: int) -> list[str]:
         stmt = select(RoleBinding.role).where(RoleBinding.user_id == user_id, RoleBinding.model_id.in_(model_ids)).order_by(RoleBinding.role)

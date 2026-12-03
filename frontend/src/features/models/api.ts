@@ -1,9 +1,10 @@
 // 读取并缓存模型职责目录，检查新版职责字段以识别误连旧后端。
 
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
-  CatalogReferences, CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
-  ModelSaveResponse, ModelUpdate, PlatformCreate, PlatformDelete, PlatformUpdate,
+  CatalogReferences, CatalogRole, ChatModelPreferenceUpdate, ClearLocalVoiceProfilesResponse, ImportBailianResponse,
+  ModelConsoleResponse, ModelCreate, ModelMetaResponse, ModelSaveResponse, ModelUpdate, OkResponse,
+  PlatformCreate, PlatformDelete, PlatformUpdate,
 } from '@/protocol/api';
 import { voiceConfigKey } from '@/protocol/voice';
 import type { JsonValue } from '@/protocol/events';
@@ -11,6 +12,7 @@ import { ApiError, httpGet, httpPost } from '@/shared/api/http';
 
 // 输入框消费轻量的运行时目录。
 const metaQueryKey = ['meta', 'models'] as const;  // 计算或保存 metaQueryKey。
+const chatPreferenceMutationKey = ['models', 'set-chat-preference'] as const;
 // 设置页分开缓存完整模型参数和当前账户的管理权限。
 const consoleQueryKey = ['models', 'console'] as const;  // 计算或保存 consoleQueryKey。
 
@@ -89,6 +91,27 @@ export function useModelCatalog() {  // 声明 useModelCatalog 的调用入口�
     staleTime: 60_000,  // 记录定义缓存数据被视为新鲜的时间。
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
+
+export function useSetChatModelPreference() {
+  const cache = useQueryClient();
+  const isSaving = useIsMutating({ mutationKey: chatPreferenceMutationKey }) > 0;
+  const mutation = useMutation({
+    mutationKey: chatPreferenceMutationKey,
+    mutationFn: (body: ChatModelPreferenceUpdate) =>
+      httpPost<ChatModelPreferenceUpdate, OkResponse>('/models/set-chat-preference', body),
+    onSuccess: (_response, { role, model_id }) => {
+      cache.setQueryData<ModelMetaResponse>(metaQueryKey, (current) => {
+        if (!current) return current;
+        const preferences = { ...current.chat_preferences };
+        if (model_id === null) delete preferences[role];
+        else preferences[role] = model_id;
+        return { ...current, chat_preferences: preferences };
+      });
+      return cache.invalidateQueries({ queryKey: metaQueryKey });
+    },
+  });
+  return { saveModel: mutation.mutate, isSaving };
+}
 
 // 管理页读取完整目录与权限位。编辑完成后同步失效管理页和对话职责缓存。
 export function useModelConsole() {  // 声明 useModelConsole 的调用入口及其输入约定。

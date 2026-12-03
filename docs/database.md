@@ -229,6 +229,8 @@ erDiagram
 | 同上 | `model_id` | `text`，与 `user_id`、`kind` 一起通过外键校验模型。 |
 | `model_catalog.revision` | `user_id` | `bigint` 主键，每个账号一行，作为目录读写锁的目标。 |
 | 同上 | `version` | `bigint`，配置变化时递增，供各进程刷新缓存。 |
+| `model_catalog.chat_model_preferences` | `user_id`, `role` | 复合主键，每个账号每项聊天职责保存一个选择。 |
+| 同上 | `model_id` | 与 `user_id` 共同引用同一账号的模型，模型删除时清理该选择。 |
 
 Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立平台与模型关系，再由 [目录版本脚本](../deploy/postgres/init/03-catalog-revisions.sql) 在注册事务中为账号创建版本记录。平台、模型和职责绑定从空开始，由账号所有者自行添加。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型都通过包含 `user_id` 的外键校验归属。平台连接和凭证从当前账号的目录读取。
 

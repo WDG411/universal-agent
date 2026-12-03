@@ -18,7 +18,7 @@ from app.core.logging import get_logger  # 获取结构化日志器。
 from app.infra.database import open_session  # 打开独立的短生命周期会话。
 from app.infra.llm import ModelFactory, ModelNotFoundError, ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使用。
-from app.infra.llm.roles import ROLE_SPECS  # 引入 ROLE_SPECS，供下文使用。
+from app.infra.llm.roles import ROLE_SPECS, CatalogRole, list_model_role_options
 from app.infra.speech import SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
@@ -29,7 +29,7 @@ from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # �
 from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本文件共用的 CHANGE_CHANNEL、ModelCatalogRepository。
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
     CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
-    ModelSaveResponse, ModelUpdate, ModelView,
+    ChatModelPreferenceUpdate, ModelMetaResponse, ModelSaveResponse, ModelUpdate, ModelView,
     PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,
     SpeechModelKind,
     CatalogReferences, IngestionReference,
@@ -218,6 +218,30 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             raise ApplicationError("语音模型平台缺少可用的凭证", status_code=503, code="SPEECH_MODEL_UNAVAILABLE")
         api_key, base_url = ModelFactory.resolve_auth(_connection_spec(platform), env)
         return SpeechModelConnection(model.id, model.display_name, model.upstream_name, platform.id, base_url, api_key)
+
+    async def get_metadata(self, user_id: int) -> ModelMetaResponse:
+        catalog = await get_user_catalog(user_id)
+        options = list_model_role_options(catalog)
+        saved = await self.repo.chat_preferences(user_id)
+        return ModelMetaResponse(
+            loaded_models=catalog.list_models(),
+            roles=catalog.list_roles(),
+            role_options=options,
+            model_labels={entry.id: entry.display_name for entry in await self.repo.models(user_id)},
+            chat_preferences={
+                option.role: model_id
+                for option in options
+                if (model_id := saved.get(option.role)) is not None and model_id in option.models
+            },
+        )
+
+    async def set_chat_preference(self, user_id: int, payload: ChatModelPreferenceUpdate) -> None:
+        # Validate against the same account's catalog before saving. Catalog edits wait for this transaction.
+        await self.repo.revision(user_id)
+        if payload.model_id is not None:
+            await self._require_role_model(user_id, payload.role, payload.model_id)
+        await self.repo.save_chat_preference(user_id, payload.role, payload.model_id)
+        await self.session.commit()
 
     async def get_console(self, user: User) -> ConsoleResponse:
         await self.repo.revision(user.id)  # 等待revision 的结果完成。
@@ -493,15 +517,17 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         logger.info("用户清理模型的本地音色记录", user_id=user.id, model_id=payload.id, removed=removed)
         return ClearLocalVoiceProfilesResponse(removed_voice_profiles=removed)
 
+    async def _require_role_model(self, user_id: int, role: CatalogRole, model_id: str) -> ModelEntry:
+        model = await self._get(user_id, model_id)
+        platform = await self._get_platform(user_id, model.platform_id)
+        if model.kind != ROLE_SPECS[role].kind or not model.enabled or not _available(platform):
+            raise ApplicationError("请为该职责选择可用且类型匹配的模型", status_code=422, code="INVALID_ROLE_MODEL")
+        return model
+
     async def set_role(self, user: User, payload: RoleUpdate) -> None:  # 声明异步 set_role 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
-        # 从已初始化的职责行读取目标模态，避免根据前端表单值推断类型。
         binding = await self.session.get(RoleBinding, {"role": payload.role, "user_id": user.id})  # 等待查找指定键并允许按默认值处理缺失，结果存入binding。
-        model = await self._get(user.id, payload.model_id)  # 等待_get 的结果，结果存入模型客户端。
-        platform = await self._get_platform(user.id, model.platform_id)  # 等待_get_platform 的结果，结果存入platform。
-        # 仅当条件成立时执行：binding指向空值或类型标识不同于类型标识或未满足是否启用或未满足_available 的结果。
-        if model.kind != ROLE_SPECS[payload.role].kind or not model.enabled or not _available(platform):
-            raise ApplicationError("请为该职责选择可用且类型匹配的模型", status_code=422, code="INVALID_ROLE_MODEL")  # 抛出创建 ApplicationError 实例，交由上层处理。
+        model = await self._require_role_model(user.id, payload.role, payload.model_id)
         # 更新默认绑定供后续请求使用。单轮覆盖仍按会话请求独立解析。
         if binding is None:
             self.session.add(RoleBinding(user_id=user.id, role=payload.role, kind=model.kind, model_id=model.id))

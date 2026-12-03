@@ -10,6 +10,7 @@ import { RoleModelSelector } from './RoleModelSelector';  // 引入 ./RoleModelS
 
 export interface ComposerOptions {  // 定义 ComposerOptions 所使用的字段或可选类型。
   models: ModelSelections;  // 提供 models 的值或类型约束。
+  modelPreferencesPending: boolean;
   attachedEmbeddingModels: string[];  // 提供 attachedEmbeddingModels 的值或类型约束。
   embeddingConflict: boolean;  // 提供 embeddingConflict 的值或类型约束。
   knowledgeBases: KnowledgeBaseItem[];  // 提供 knowledgeBases 的值或类型约束。
@@ -29,6 +30,7 @@ interface ChatComposerProps extends ComposerOptions {  // 定义 ChatComposerPro
 
 export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输入约定。
   models, attachedEmbeddingModels, embeddingConflict, knowledgeBases, attachedKbIds,  // 补全当前数据结构或表达式的这一项。
+  modelPreferencesPending,
   onSelectModel, onToggleKnowledgeBase, onOpenKnowledgeWorkspace, onSendMessage,  // 补全当前数据结构或表达式的这一项。
   onStopStreaming, isStreaming, isInterrupted, voiceControls,  // 补全当前数据结构或表达式的这一项。
 }: ChatComposerProps) {  // 补全当前数据结构或表达式的这一项。
@@ -38,7 +40,7 @@ export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输�
   // 发送有效草稿后清空输入。生成中或等待人工输入时阻止新提交。
   function handleSend() {  // 声明 handleSend 的调用入口及其输入约定。
     const content = input.trim();  // 计算或保存面向用户的正文或流片段。
-    if (content && !isStreaming && !isInterrupted) {  // 仅在当前条件满足时执行后续逻辑。
+    if (content && !isStreaming && !isInterrupted && !modelPreferencesPending) {
       setInput('');  // 执行 setInput，更新或消费当前数据。
       onSendMessage(content);  // 执行 onSendMessage，更新或消费当前数据。
     }  // 结束或衔接当前声明、表达式或组件参数。
@@ -107,6 +109,7 @@ export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输�
           {voiceControls}
           <RoleModelSelector /* 渲染 RoleModelSelector 组件或元素。 */
             models={models} /* 提供 models 的值或类型约束。 */
+            disabled={modelPreferencesPending}
             attachedEmbeddingModels={attachedEmbeddingModels} /* 提供 attachedEmbeddingModels 的值或类型约束。 */
             embeddingConflict={embeddingConflict} /* 提供 embeddingConflict 的值或类型约束。 */
             inProgress={isStreaming || isInterrupted} /* 提供 inProgress 的值或类型约束。 */
@@ -125,7 +128,7 @@ export function ChatComposer({  // 声明 ChatComposer 的调用入口及其输�
             <button /* 显示可操作按钮。 */
               type="button" /* 设置声明控件语义或载荷类型。 */
               onClick={handleSend} /* 设置在用户点击时触发动作。 */
-              disabled={isInterrupted || !input.trim()} /* 设置当前是否禁止交互。 */
+              disabled={isInterrupted || modelPreferencesPending || !input.trim()}
               title="发送" /* 设置用于标题或弹窗的简短名称。 */
               className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-[0_4px_12px_rgba(37,99,235,0.28)] transition-all hover:from-blue-700 hover:to-indigo-700 active:scale-95 disabled:cursor-not-allowed disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 disabled:shadow-none cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
             >{/* 结束或衔接当前声明、表达式或组件参数。 */}

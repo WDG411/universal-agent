@@ -5,17 +5,15 @@ from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标�
 
 from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
 from app.infra.database import get_session  # 取得请求级数据库会话。
-from app.infra.llm.roles import list_model_role_options  # 引入 list_model_role_options，供下文使用。
 from app.modules.auth.deps import get_current_user  # 引入 get_current_user，供下文使用。
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
+    ChatModelPreferenceUpdate, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
     ModelMetaResponse, ModelSaveResponse, ModelUpdate,
     PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, RoleUpdate,
 )  # 结束本组导入项。
-from .service import ModelCatalogService, get_user_catalog  # 引入 ModelCatalogService，供下文使用。
-from .repository import ModelCatalogRepository  # 引入 ModelCatalogRepository，供下文使用。
+from .service import ModelCatalogService
 
 router = APIRouter(prefix="/api", tags=["模型"])  # 创建 APIRouter 实例，结果存入router。
 
@@ -27,16 +25,20 @@ def get_service(session: AsyncSession = Depends(get_session)) -> ModelCatalogSer
 
 @router.get("/meta/models", response_model=ModelMetaResponse, summary="获取按职责分组的模型选项")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
 async def list_models(  # 声明异步 list_models 入口，具体输入和返回值由签名约束。
-    user: User = Depends(get_current_user), session: AsyncSession = Depends(get_session),  # 接收参数 _，类型由签名约束。
-) -> ModelMetaResponse:  # 使用ModelMetaResponse作为当前表达式的输入。
-    # 会话输入框消费可用模型。完整配置由设置页接口返回。
-    catalog = await get_user_catalog(user.id)
-    return ModelMetaResponse(  # 返回创建 ModelMetaResponse 实例。
-        loaded_models=catalog.list_models(),  # 为调用传入 loaded_models。
-        roles=catalog.list_roles(),  # 为调用传入 roles。
-        role_options=list_model_role_options(catalog),  # 为调用传入 role_options。
-        model_labels={entry.id: entry.display_name for entry in await ModelCatalogRepository(session).models(user.id)},  # 为调用传入 model_labels。
-    )  # 结束 ModelMetaResponse 的参数列表。
+    user: User = Depends(get_current_user),
+    service: ModelCatalogService = Depends(get_service),
+) -> ModelMetaResponse:
+    return await service.get_metadata(user.id)
+
+
+@router.post("/models/set-chat-preference", response_model=OkResponse)
+async def set_chat_preference(
+    body: ChatModelPreferenceUpdate,
+    user: User = Depends(get_current_user),
+    service: ModelCatalogService = Depends(get_service),
+) -> OkResponse:
+    await service.set_chat_preference(user.id, body)
+    return OkResponse()
 
 
 @router.get("/models/list", response_model=ConsoleResponse)  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
