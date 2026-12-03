@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Mic, Square, Trash2, Upload, Volume2 } from 'lucide-react';
+import { BookOpen, Mic, RefreshCw, Square, Trash2, Upload, Volume2 } from 'lucide-react';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { Input } from '@/shared/components/ui/Input';
@@ -8,6 +8,7 @@ import {
   deleteVoice, enrollVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
 import { isVoiceAvailable, resolveVoiceSelection, useVoicePreferences } from './preferences';
+import { SAMPLE_READING_SCRIPTS } from './sampleScripts';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSample } from './useVoiceSample';
 
@@ -32,6 +33,8 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const [ttsId, setTtsId] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [deleteId, setDeleteId] = useState<string>();
+  const [scriptIndex, setScriptIndex] = useState(0);
+  const currentScript = SAMPLE_READING_SCRIPTS[scriptIndex] ?? SAMPLE_READING_SCRIPTS[0];
   const ttsModel = config?.tts_models.find(({ id }) => id === ttsId)?.id ?? config?.tts_models[0]?.id;
   const recording = audio.phase === 'recording';
 
@@ -296,6 +299,43 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                   <p role="status" className="text-xs text-emerald-700">{audio.sample ? '样本已准备好' : '正在处理音频…'}</p>
                 )}
                 {audio.error && <p role="alert" className="text-xs text-red-700">{audio.error}</p>}
+              </div>
+            </div>
+
+            <div className="px-5 py-4">
+              <div
+                className={`rounded-xl border p-4 transition-colors ${
+                  recording
+                    ? 'border-blue-300 bg-blue-50/60 shadow-[0_1px_3px_rgba(37,99,235,0.08)]'
+                    : 'border-slate-200/80 bg-slate-50/70'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen aria-hidden="true" className={`size-4 ${recording ? 'text-blue-600' : 'text-slate-500'}`} />
+                    <span className="text-xs font-semibold text-slate-800">
+                      {recording ? '请按自然语速朗读以下参考文本' : '参考朗读文本'}
+                    </span>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-200/80">
+                      {currentScript.label} · {currentScript.durationHint}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={recording}
+                    onClick={() => setScriptIndex((index) => (index + 1) % SAMPLE_READING_SCRIPTS.length)}
+                  >
+                    <RefreshCw aria-hidden="true" className="size-3.5" /> 换一段
+                  </Button>
+                </div>
+                <p className="mt-2.5 text-sm leading-7 text-slate-800 select-text">
+                  {currentScript.text}
+                </p>
+                <p className="mt-2 text-[11px] leading-5 text-slate-500">
+                  建议距离麦克风 20–30 厘米，吐字清晰、语调平稳，避免背景杂音与突然停顿。
+                </p>
               </div>
             </div>
 
