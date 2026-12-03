@@ -8,13 +8,16 @@ from anyio import CancelScope, move_on_after
 from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.database import open_session
-from app.infra.speech import MAX_TTS_TEXT_CHARS, DashScopeSpeech, SpeechInputError, SpeechProviderError
+from app.infra.speech import MAX_TTS_TEXT_CHARS, DashScopeSpeech, SpeechInputError, SpeechProviderError, get_tts_spec
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
 from app.modules.models.service import ModelCatalogService, SpeechModelConnection
 
 from .repository import VoiceProfile, VoiceProfileRepository
-from .schemas import SynthesizeRequest, Transcription, VoiceConfig, VoiceDeleteResponse, VoiceModelOption, VoiceProfileItem, VoiceStatus
+from .schemas import (
+    PlaybackRequest, SynthesizeRequest, Transcription, VoiceConfig, VoiceDeleteResponse,
+    VoiceModelOption, VoiceProfileItem, VoiceStatus,
+)
 
 logger = get_logger(__name__)
 _PREVIEW_TEXT = "你好，我是你的 AI 助手。你可以直接跟我说话，我会用这个音色回答。"
@@ -74,10 +77,19 @@ class VoiceService:
             profiles = await VoiceProfileRepository(session).list_owned(user_id)
 
         await self._refresh_pending(user_id, profiles)
+        enrollment_models: list[VoiceModelOption] = []
+        system_voices: list[VoiceModelOption] = []
+        for model in tts_models:
+            spec = get_tts_spec(model.upstream_name)
+            if spec is None:
+                continue
+            options = system_voices if spec.system_preview is not None else enrollment_models
+            options.append(VoiceModelOption(id=model.id, label=model.display_name))
         return VoiceConfig(
             asr_models=[VoiceModelOption(id=model.id, label=model.display_name) for model in asr_models],
-            tts_models=[VoiceModelOption(id=model.id, label=model.display_name) for model in tts_models],
+            tts_models=enrollment_models,
             voices=[_voice_item(profile) for profile in profiles],
+            system_voices=system_voices,
         )
 
     async def _refresh_pending(self, user_id: int, profiles: list[VoiceProfile]) -> None:
@@ -183,20 +195,33 @@ class VoiceService:
             logger.info("用户移除本地音色记录", user_id=user_id, voice_id=str(voice_id))
         return VoiceDeleteResponse(remote_deleted=not local_only)
 
-    def preview(self, user_id: int, voice_id: UUID) -> AsyncGenerator[bytes, None]:
-        return self._synthesize(user_id, voice_id, _PREVIEW_TEXT)
+    def preview(self, user_id: int, payload: PlaybackRequest) -> AsyncGenerator[bytes, None]:
+        return self._synthesize(user_id, payload)
 
     async def synthesize(self, user_id: int, payload: SynthesizeRequest) -> AsyncGenerator[bytes, None]:
         await ChatThreadService().require_owned(user_id, payload.thread_id)
         content = await self.read_completed_reply(payload.thread_id, payload.message_id)
         if not content:
             raise NotFoundError("这条消息没有已完成的助手回复", code="VOICE_REPLY_NOT_FOUND")
-        return self._synthesize(user_id, payload.voice_id, _spoken_text(content))
+        return self._synthesize(user_id, payload, _spoken_text(content))
 
-    async def _synthesize(self, user_id: int, voice_id: UUID, text: str) -> AsyncGenerator[bytes, None]:
-        profile, model = await self._voice_model(user_id, voice_id, for_playback=True)
+    async def _synthesize(
+        self, user_id: int, target: PlaybackRequest, text: str | None = None,
+    ) -> AsyncGenerator[bytes, None]:
+        if target.voice_id is not None:
+            profile, model = await self._voice_model(user_id, target.voice_id, for_playback=True)
+            upstream_voice = profile.upstream_voice_id
+            preview = _PREVIEW_TEXT
+        else:
+            assert target.system_model_id is not None  # PlaybackRequest requires exactly one target.
+            model = await self._resolve_model(target.system_model_id, "tts")
+            spec = get_tts_spec(model.upstream_name)
+            if spec is None or spec.system_preview is None:
+                raise ApplicationError("请选择可用的系统音色", status_code=422, code="INVALID_SPEECH_MODEL")
+            upstream_voice = None
+            preview = spec.system_preview
         try:
-            stream = _provider(model).synthesize(model.upstream_name, profile.upstream_voice_id, text)
+            stream = _provider(model).synthesize(model.upstream_name, upstream_voice, text if text is not None else preview)
             async with aclosing(stream):
                 async for chunk in stream:
                     yield chunk

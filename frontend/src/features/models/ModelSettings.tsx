@@ -8,7 +8,9 @@ import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { cn } from '@/shared/lib/cn';
-import { referencedVoiceModelIds, useClearLocalVoiceProfiles, useModelConsole, useModelConsoleAction } from './api';
+import {
+  referencedVoiceModelIds, useClearLocalVoiceProfiles, useImportBailianSpeech, useModelConsole, useModelConsoleAction,
+} from './api';
 import { modelKindLabel, modelRoleGroups } from './labels';
 import { ModelEditor } from './ModelEditor';
 import { PlatformEditor } from './PlatformEditor';
@@ -65,6 +67,7 @@ function RoleRow({
 export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   const query = useModelConsole();
   const action = useModelConsoleAction();
+  const speechImport = useImportBailianSpeech();
   const voiceCleanup = useClearLocalVoiceProfiles();
   const dialogPending = action.isPending || voiceCleanup.isPending;
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -182,6 +185,11 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
                     </Button>
                   )}
                 </div>
+                {speechImport.error && (
+                  <p role="alert" className="mb-3.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+                    {speechImport.error.message}
+                  </p>
+                )}
                 <div className={cardClass}>
                   {catalog.platforms.map((platform) => {
                     const adapter = catalog.providers.find((item) => item.name === platform.provider);
@@ -209,6 +217,21 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
                         </div>
                         {catalog.can_manage && (
                           <div className="flex shrink-0 items-center gap-0.5">
+                            {platform.provider === 'dashscope' && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={speechImport.isPending}
+                                onClick={() => {
+                                  setNotice('');
+                                  speechImport.mutate(platform.id, { onSuccess: ({ added_models: added }) => {
+                                    setNotice(added ? `已为 ${platform.name} 导入 ${added} 个语音模型。` : `${platform.name} 已包含全部预设语音模型。`);
+                                  } });
+                                }}
+                              >
+                                {speechImport.isPending && speechImport.variables === platform.id ? '正在导入…' : '导入百炼语音模型'}
+                              </Button>
+                            )}
                             <Button variant="ghost" size="icon" aria-label={`编辑平台 ${platform.name}`} onClick={() => open({ kind: 'platform-edit', item: platform })}>
                               <Pencil aria-hidden="true" className="size-4" />
                             </Button>

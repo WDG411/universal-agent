@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -8,7 +8,7 @@ from app.modules.auth.models import User
 from app.modules.models import service
 from app.modules.models.credentials import encrypt_key
 from app.modules.models.models import ModelEntry, ModelPlatform
-from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformUpdate
+from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformKey, PlatformUpdate
 
 
 def test_speech_models_stay_out_of_llm_catalog(monkeypatch):
@@ -30,6 +30,35 @@ def test_speech_models_stay_out_of_llm_catalog(monkeypatch):
     assert registry.list_models() == ["qwen-plus"]
     assert not registry.list_embeddings()
     assert not registry.list_rerankers()
+
+
+@pytest.mark.asyncio
+async def test_bailian_import_skips_existing_and_can_be_repeated():
+    platform = ModelPlatform(id=uuid4(), provider="dashscope")
+    session = Mock()
+    session.get = AsyncMock(return_value=platform)
+    catalog = service.ModelCatalogService(session)
+    catalog.repo.revision = AsyncMock()
+    existing = {("asr", "paraformer-realtime-v2"), ("tts", "cosyvoice-v3.5-flash")}
+    catalog.repo.platform_speech_keys = AsyncMock(side_effect=lambda _: existing)
+    catalog._finish_edit = AsyncMock()
+    actor = User(id=2, is_admin=True)
+
+    response = await catalog.import_bailian_speech(actor, PlatformKey(id=platform.id))
+    inserted = session.add_all.call_args.args[0]
+    assert response.added_models == len(inserted) == 54
+    keys = {(model.kind, model.upstream_name) for model in inserted}
+    assert len(keys) == len(inserted)
+    assert keys.isdisjoint(existing)
+    assert all(model.enabled and model.platform_id == platform.id for model in inserted)
+    assert ("tts", "sambert-zhichu-v1") in keys
+    assert ("asr", "qwen3-asr-flash") in keys
+
+    existing.update(keys)
+    response = await catalog.import_bailian_speech(actor, PlatformKey(id=platform.id))
+    assert response.added_models == 0
+    session.add_all.assert_called_once()
+    catalog._finish_edit.assert_awaited_once()
 
 
 @pytest.mark.asyncio

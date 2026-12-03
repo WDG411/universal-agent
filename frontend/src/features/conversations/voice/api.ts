@@ -4,7 +4,7 @@ import type {
   VoiceDeleteRequest,
   VoiceDeleteResponse,
   VoiceProfile,
-  VoiceProfileRequest,
+  VoicePlaybackRequest,
   VoiceSynthesisRequest,
   VoiceTranscript,
 } from '@/protocol/voice';
@@ -53,14 +53,14 @@ export async function transcribeSpeech(modelId: string, audio: Blob, signal: Abo
   return (await httpPostForm<VoiceTranscript>('/voice/transcribe', form, signal)).text;
 }
 
-export function previewVoice(voiceId: string, signal: AbortSignal) {
-  return httpPostResponse<VoiceProfileRequest>('/voice/preview', { voice_id: voiceId }, signal);
+export function previewVoice(target: VoicePlaybackRequest, signal: AbortSignal) {
+  return httpPostResponse<VoicePlaybackRequest>('/voice/preview', target, signal);
 }
 
-export function synthesizeReply(threadId: string, messageId: string, voiceId: string, signal: AbortSignal) {
+export function synthesizeReply(threadId: string, messageId: string, target: VoicePlaybackRequest, signal: AbortSignal) {
   return httpPostResponse<VoiceSynthesisRequest>('/voice/synthesize', {
     thread_id: threadId,
     message_id: messageId,
-    voice_id: voiceId,
+    ...target,
   }, signal);
 }

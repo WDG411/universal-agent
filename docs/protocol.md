@@ -104,6 +104,7 @@
 | `POST /api/models/platforms/create` | `{ ok }` | 新增共享平台连接 |
 | `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新共享平台，地址或协议变化时安排受影响的向量文档重建 |
 | `POST /api/models/platforms/delete` | `{ ok }` | 删除未关联模型的平台 |
+| `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 管理员传 `{ id }`，将已适配的百炼语音模型导入指定 DashScope 平台 |
 | `POST /api/models/create` | `{ ok }` | 新增模型并关联平台，后端生成内部 ID |
 | `POST /api/models/update` | `{ ok, reindex_documents }` | 修改所属平台、模态和生成参数。向量空间变化时返回已排队文档数 |
 | `POST /api/models/delete` | `{ ok }` | 传 `{ id }` 删除未被引用的模型 |
@@ -113,6 +114,8 @@
 写入要求管理员权限。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。新建和编辑模型接收 `platform_id`、`upstream_name`、`display_name`、`kind`、`enabled` 及对应模态参数。更新需传内部 `id`。内部 ID 由服务端生成并保持稳定，`model_labels` 用于映射界面标签。
 
 `base_url` 为 `null` 时使用提供商默认连接。自定义云端地址需要单独保存平台 API Key。该 Key 供同一平台的所有模型复用。编辑平台时省略 `api_key` 保留，显式传 `null` 清除。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回 `has_api_key`，并且仅向管理员展示 Base URL。
+
+语音模型导入按平台、模态和上游名称匹配已有条目，保留启用状态、内部 ID 和展示名。新条目默认启用，导入只更新本地模型目录。Sambert 需使用北京地域的百炼连接。
 
 修改向量服务、模型名称或维度时建立新的索引代际。已就绪文档会用保留的父块重新生成子块和向量。已经被职责或索引引用的模型改类型、停用或删除之前，须解除相应引用。
 
@@ -126,20 +129,33 @@
 
 | 方法与路径 | 请求参数 / Body | 响应 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /api/voice/config` | — | `{ asr_models, tts_models, voices }` | 获取启用的语音模型及当前用户的音色 |
+| `GET /api/voice/config` | — | `{ asr_models, tts_models, voices, system_voices }` | 获取启用的语音模型、私有音色和系统音色 |
 | `POST /api/voice/transcribe` | `multipart/form-data` 的 `model_id`、`audio` | `{ text }` | 识别一轮语音，空文本表示没有识别结果 |
 | `POST /api/voice/enroll` | `multipart/form-data` 的 `model_id`、`name`、`audio` | `VoiceProfile` | 将本人样本提交百炼创建私有音色 |
 | `POST /api/voice/delete` | `{ voice_id, local_only? }` | `{ ok: true, remote_deleted }` | 删除当前用户的音色。默认先在百炼删除 |
-| `POST /api/voice/preview` | `{ voice_id }` | 流式 `audio/mpeg` | 使用就绪音色播报固定的试听文案 |
-| `POST /api/voice/synthesize` | `{ thread_id, message_id, voice_id }` | 流式 `audio/mpeg` | 朗读用户会话中已完成轮次的最终助手回复 |
+| `POST /api/voice/preview` | `{ voice_id }` 或 `{ system_model_id }` | 流式 `audio/mpeg` | 使用就绪音色播报试听文案 |
+| `POST /api/voice/synthesize` | `{ thread_id, message_id, voice_id }` 或 `{ thread_id, message_id, system_model_id }` | 流式 `audio/mpeg` | 朗读用户会话中已完成轮次的最终助手回复 |
 
-模型列表项为 `{ id, label }`。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
+模型列表项为 `{ id, label }`。`tts_models` 列出可用于音色复刻的模型，`system_voices` 列出以模型 ID 选择的 Sambert 系统音色，试听文案按音色支持的语种选择。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
 
 `VoiceProfile` 为 `{ id, model_id, name, status }`，状态为 `pending`、`ready` 或 `failed`。音色和会话均按 JWT 用户校验归属，未就绪的音色返回 409。转写与录入均接收 16 kHz 单声道 16 位 PCM WAV。转写最多 45 秒，音色录入 10 至 60 秒。应用持久化私有音色的标识和状态，录入样本、输入录音和合成音频均随请求处理。
 
 音色默认删除时，百炼确认删除或确认音色已不存在后返回 `remote_deleted: true`。百炼端无法确认时返回 `502 VOICE_REMOTE_DELETE_FAILED`，保留本地记录以便重试。显式传 `local_only: true` 可独立移除本地记录，返回 `remote_deleted: false`，音色可能仍留在百炼。
 
 没有可朗读的正文时返回 `422 VOICE_REPLY_EMPTY`。超出合成长度的回复朗读前段，并提示剩余内容见文字回复。预取首帧期间发现会话已撤销时返回 `401 SESSION_REVOKED`。流中途撤销时停止输出音频。
+
+#### 百炼语音预设
+
+附带的额度导出包含 72 个语音条目。模型控制台的「平台 → 导入百炼语音模型」提供其中 56 项，涵盖 9 个语音识别模型、4 个可复刻音色的合成模型和 43 个 Sambert 系统音色。转写统一接收 16 kHz WAV，8 kHz 模型的采样率由服务端转换。使用 Sambert 播报时，回复语言须与所选音色匹配。
+
+| 暂缓或单独处理的条目 | 原因 |
+| :--- | :--- |
+| `fun-asr`、`paraformer-v2`、`paraformer-8k-v2`、`qwen-audio-3.1-asr-flash-filetrans`、`qwen3-asr-flash-filetrans`、`qwen-audio-3.1-captioner` | 需要文件任务生命周期和结果读取，音频标注也有独立的返回结构 |
+| `qwen3-asr-flash-realtime`、`qwen3-tts-flash`、`qwen3-tts-flash-realtime`、`qwen-audio-3.1-tts-next` | 需要单独适配会话事件、音频输出格式或生成参数 |
+| `qwen-audio-3.1-live`、`qwen-audio-3.1-realtime-flash`、`qwen-audio-3.1-realtime-plus`、`qwen3-livetranslate-flash`、`qwen3.8-livetranslate-flash-realtime` | 需要实时对话或翻译流程 |
+| `qwen-voice-enrollment` | 属于音色注册服务。本次支持复刻的 Qwen-Audio-TTS 和 CosyVoice 模型走百炼的 `voice-enrollment` 接口 |
+
+协议参考 [百炼语音识别](https://help.aliyun.com/en/model-studio/real-time-speech-recognition-user-guide)、[短音频同步转写](https://help.aliyun.com/en/model-studio/non-realtime-speech-recognition-user-guide)、[Sambert WebSocket](https://help.aliyun.com/zh/model-studio/sambert-websocket-api)及[音色复刻](https://help.aliyun.com/en/model-studio/voice-clone-design-http-api)。
 
 ---
 

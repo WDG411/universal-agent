@@ -17,7 +17,7 @@ from app.modules.auth.streams import guarded_stream
 from app.modules.models.schemas import ModelId
 
 from .schemas import (
-    SynthesizeRequest, Transcription, VoiceConfig, VoiceDeleteRequest, VoiceDeleteResponse, VoiceProfileItem, VoiceRequest,
+    PlaybackRequest, SynthesizeRequest, Transcription, VoiceConfig, VoiceDeleteRequest, VoiceDeleteResponse, VoiceProfileItem,
 )
 from .service import VoiceService
 
@@ -123,12 +123,12 @@ async def delete_voice(service: Service, user_id: UserId, payload: VoiceDeleteRe
     return await service.delete(user_id, payload.voice_id, local_only=payload.local_only)
 
 
-@router.post("/preview", response_class=StreamingResponse, summary="试听复刻音色")
+@router.post("/preview", response_class=StreamingResponse, summary="试听播报音色")
 async def preview(
-    request: Request, service: Service, identity: Identity, payload: VoiceRequest,
+    request: Request, service: Service, identity: Identity, payload: PlaybackRequest,
 ) -> StreamingResponse:
     await _limit("synthesize", identity.user_id)
-    return await _audio_response(request, identity, service.preview(identity.user_id, payload.voice_id))
+    return await _audio_response(request, identity, service.preview(identity.user_id, payload))
 
 
 @router.post("/synthesize", response_class=StreamingResponse, summary="朗读已完成的助手回复")

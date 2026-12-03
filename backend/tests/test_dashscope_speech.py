@@ -83,6 +83,78 @@ async def test_synthesize_returns_only_binary_frames():
     assert chunks == [b"first chunk", b"second chunk"]
 
 
+@pytest.mark.parametrize("model", ["paraformer-realtime-8k-v2", "fun-asr-flash-8k-realtime"])
+async def test_8khz_models_receive_resampled_pcm(model):
+    async def provider(socket: ServerConnection) -> None:
+        start = json.loads(await socket.recv())
+        task_id = start["header"]["task_id"]
+        assert start["payload"]["model"] == model
+        assert start["payload"]["parameters"] == {"format": "pcm", "sample_rate": 8_000}
+        await _event(socket, task_id, "task-started")
+        assert await socket.recv() == b"\x07\x00" * 5
+        assert json.loads(await socket.recv())["header"]["action"] == "finish-task"
+        await _event(socket, task_id, "task-finished")
+
+    async with serve(provider, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        adapter = DashScopeSpeech(base_url=f"http://127.0.0.1:{port}", api_key="test-key")
+        assert await adapter.transcribe(model, _wav(b"\x07\x00" * 9)) == ""
+
+
+@pytest.mark.parametrize("model", ["qwen-audio-3.1-asr-flash", "fun-asr-flash-2026-06-15", "qwen3-asr-flash"])
+async def test_http_asr_transcribes_the_recording_in_one_request(monkeypatch, model):
+    audio = _wav(b"\x03\x00" * 16_000)
+    compatible = model == "qwen3-asr-flash"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer test-key"
+        body = json.loads(request.content)
+        assert body["model"] == model
+        if compatible:
+            assert request.url.path == "/proxy/compatible-mode/v1/chat/completions"
+            assert body["stream"] is False
+            messages = body["messages"]
+            response = {"choices": [{"message": {"content": " 最终转写 "}}]}
+        else:
+            assert request.url.path == "/proxy/api/v1/services/aigc/multimodal-generation/generation"
+            assert body["parameters"] == {"format": "wav", "sample_rate": "16000"}
+            messages = body["input"]["messages"]
+            response = {"output": {"text": " 最终转写 ", "sentence": {"text": "最后一句"}}}
+        assert messages == [{"role": "user", "content": [{
+            "type": "input_audio", "input_audio": {"data": "data:audio/wav;base64," + base64.b64encode(audio).decode()},
+        }]}]
+        return httpx.Response(200, json=response)
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
+    adapter = DashScopeSpeech(base_url="https://bailian.test/proxy/compatible-mode/v1", api_key="test-key")
+    assert await adapter.transcribe(model, audio) == "最终转写"
+
+
+async def test_sambert_sends_the_whole_text_without_a_private_voice():
+    async def provider(socket: ServerConnection) -> None:
+        start = json.loads(await socket.recv())
+        assert start["header"]["action"] == "run-task"
+        assert start["header"]["streaming"] == "out"
+        task_id = start["header"]["task_id"]
+        assert start["payload"]["input"] == {"text": "Hello"}
+        assert start["payload"]["model"] == "sambert-beth-v1"
+        assert start["payload"]["parameters"] == {"text_type": "PlainText", "format": "mp3", "sample_rate": 16_000}
+        await _event(socket, task_id, "task-started")
+        await socket.send(b"audio")
+        await _event(socket, task_id, "task-finished")
+        await socket.wait_closed()
+        assert [message async for message in socket] == []
+
+    async with serve(provider, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        adapter = DashScopeSpeech(base_url=f"http://127.0.0.1:{port}", api_key="test-key")
+        assert [chunk async for chunk in adapter.synthesize("sambert-beth-v1", None, "Hello")] == [b"audio"]
+        with pytest.raises(SpeechInputError):
+            await adapter.enroll("sambert-beth-v1", b"")
+
+
+
 async def test_enrollment_binds_target_model_and_deletion_is_retryable(monkeypatch):
     pcm = b"\x08\x00" * (16_000 * 10)
     actions: list[str] = []

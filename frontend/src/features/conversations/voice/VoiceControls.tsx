@@ -5,7 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '@/shared/components/ui/Button';
 import type { CompletedReply } from '../runtime/reducer';
 import { isVoiceSelectionError, synthesizeReply, useVoiceConfiguration, voiceConfigurationKey } from './api';
-import { matchesVoiceSelection, resolveVoiceSelection, useVoicePreferences, type VoiceSelection } from './preferences';
+import { matchesVoiceSelection, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget, type VoiceSelection } from './preferences';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSession } from './useVoiceSession';
 
@@ -57,16 +57,21 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
     refreshVoiceConfig();
   }, [refreshVoiceConfig, stopVoice]);
 
-  const playReply = useCallback((messageId: string, profileId: string) => {
-    play('reply:' + profileId, async (signal) => {
+  const playReply = useCallback((messageId: string, playbackId: string) => {
+    const target = voicePlaybackTarget(queryClient.getQueryData(voiceConfigurationKey(accountId)), playbackId);
+    if (!target) {
+      onSelectionUnavailable();
+      return;
+    }
+    play('reply:' + playbackId, async (signal) => {
       try {
-        return await synthesizeReply(threadId, messageId, profileId, signal);
+        return await synthesizeReply(threadId, messageId, target, signal);
       } catch (error) {
         if (!signal.aborted && isVoiceSelectionError(error)) onSelectionUnavailable();
         throw error;
       }
     });
-  }, [onSelectionUnavailable, play, threadId]);
+  }, [accountId, onSelectionUnavailable, play, queryClient, threadId]);
 
   useEffect(() => {
     const expected = activeSelection.current;

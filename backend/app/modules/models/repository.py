@@ -30,6 +30,13 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         # 同类型模型按 ID 稳定排序，前端刷新后不会随扫描顺序跳动。
         return list(await self.session.scalars(select(ModelEntry).order_by(ModelEntry.kind, ModelEntry.id)))  # 返回展开为列表。
 
+    async def platform_speech_keys(self, platform_id: UUID) -> set[tuple[str, str]]:
+        keys = select(ModelEntry.kind, ModelEntry.upstream_name).where(
+            ModelEntry.platform_id == platform_id,
+            ModelEntry.kind.in_(("asr", "tts")),
+        )
+        return {(kind, name) for kind, name in await self.session.execute(keys)}
+
     async def speech_models(
         self,
         kind: str,
