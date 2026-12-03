@@ -3,19 +3,19 @@
 from typing import Literal  # 引入 Literal，供下文使用。
 from uuid import uuid4  # 生成独立的随机标识。
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage  # 识别或构造模型消息，并识别或构造用户消息。
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.constants import END  # 引入 END，供下文使用。
 from langgraph.runtime import Runtime  # 接收节点运行时注入的上下文。
 from langgraph.types import Command  # 返回状态更新、图跳转或恢复指令。
 
-from app.modules.runs.engine.prompts import REVIEWER_SYSTEM_PROMPT  # 引入 REVIEWER_SYSTEM_PROMPT，供下文使用。
-from app.modules.runs.engine.router import find_latest_user_query  # 引入 find_latest_user_query，供下文使用。
-from app.modules.runs.engine.schemas import ResponseBranch, ReviewDecision  # 引入供本文件共用的 ResponseBranch、ReviewDecision。
-from app.modules.runs.engine.serialization import extract_message_text, is_internal_message  # 规范化消息的可见文本。
-from app.modules.runs.engine.state import AgentRuntimeContext, AgentState  # 引入供本文件共用的 AgentRuntimeContext、AgentState。
-from app.modules.runs.engine.turn_timing import complete_turn_message, latest_assistant_reply
 from app.core.logging import get_logger  # 获取结构化日志器。
-from app.infra.llm import get_chat_model, get_role_model  # 按内部名称解析显式指定的模型，并解析职责绑定的对话模型。
+
+from .router import find_latest_user_query
+from .schemas import ResponseBranch, ReviewDecision
+from .serialization import extract_message_text, is_internal_message
+from .state import AgentRuntimeContext, AgentState, ModelSelection
+from .strategies import ReviewStrategy
+from .turn_timing import complete_turn_message, latest_assistant_reply
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
@@ -23,8 +23,9 @@ logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构�
 class OutputReviewer:  # 审核候选答案，必要时将它退回同一分支。
     """审核两个回复分支的候选答案，最多退回原分支修订一次。"""
 
-    def __init__(self, *, max_revisions: int = 1) -> None:  # 初始化实例持有的依赖与内部状态。
-        self.max_revisions = max_revisions  # 设置self.max_revisions。
+    def __init__(self, strategy: ReviewStrategy, *, max_revisions: int = 1) -> None:
+        self._strategy = strategy
+        self.max_revisions = max_revisions
 
     # 提交通过状态与耗时，审核产生的内部消息在结束时清理。
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
@@ -90,42 +91,6 @@ class OutputReviewer:  # 审核候选答案，必要时将它退回同一分支�
             goto=response_branch,  # 为调用传入 goto。
         )  # 结束 Command 的参数列表。
 
-    # 使用当前轮次指定的审核模型或默认角色。结构化输出统一转换为审核决定。
-    @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
-    async def _evaluate_reply(  # 声明异步 _evaluate_reply 入口，具体输入和返回值由签名约束。
-        user_query: str,  # 接收参数 user_query，类型由签名约束。
-        response_branch: ResponseBranch,  # 接收参数 response_branch，类型由签名约束。
-        candidate_text: str,  # 接收参数 candidate_text，类型由签名约束。
-        tool_context: list[str],  # 接收参数 tool_context，类型由签名约束。
-        model_name: str | None = None,  # 传入模型名称。
-    ) -> ReviewDecision:  # 使用ReviewDecision作为当前表达式的输入。
-        """调用审核模型评估候选回答质量，异常时降级放行"""
-        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            chat_model = (  # 按当前条件为chat_model选择对应值。
-                get_chat_model(model_name, with_fallback=False)  # 控制模型请求失败时是否允许改用备用模型。
-                if model_name else get_role_model("reviewer", disable_streaming=True)  # 控制内部模型结果是否跳过流式输出。
-            )  # 结束参数声明，进入函数体。
-            model = chat_model.with_structured_output(ReviewDecision)  # 限制模型输出为指定数据结构，结果存入模型客户端。
-            audit_prompt = (  # 设置audit_prompt。
-                f"【用户问题】\n{user_query}\n\n"  # 使用user_query作为当前表达式的输入。
-                f"【候选回复】\n{candidate_text}"  # 使用candidate_text作为当前表达式的输入。
-            )  # 结束参数声明，进入函数体。
-            if tool_context:  # 仅当条件成立时执行：tool_context。
-                audit_prompt += "\n\n【本轮工具证据与用户补充】\n" + "\n\n".join(tool_context)  # 在原值基础上更新audit_prompt。
-            verdict = await model.ainvoke(  # 等待异步运行组件并等待结构化结果，结果存入verdict。
-                [  # 补充当前集合的这一项。
-                    SystemMessage(content=REVIEWER_SYSTEM_PROMPT),  # 提供正文内容。
-                    HumanMessage(content=audit_prompt),  # 提供正文内容。
-                ],  # 结束当前集合。
-                config={"tags": ["nostream"]},  # 提供执行配置。
-            )  # 结束 model.ainvoke 的参数列表。
-            if isinstance(verdict, ReviewDecision):  # 仅当条件成立时执行：isinstance 的结果。
-                return verdict  # 返回verdict。
-        except Exception:  # noqa: BLE001
-            logger.warning("ReviewNode 调用异常，默认放行候选回复", response_branch=response_branch, exc_info=True)  # 记录需要排查的情况。
-
-        return ReviewDecision(passed=True, comment="回复完整切题")  # 返回创建 ReviewDecision 实例。
-
     # 根据回复分支、候选正文与修订次数决定需要模型审核、重新生成或完成。
     async def __call__(self, state: AgentState, runtime: Runtime[AgentRuntimeContext]) -> Command[Literal["chitchat", "normal", "__end__"]]:
         messages = state.get("messages") or []  # 设置消息序列。
@@ -153,13 +118,21 @@ class OutputReviewer:  # 审核候选答案，必要时将它退回同一分支�
             if isinstance(msg, ToolMessage) and msg.name in {"ask_human", "search_knowledge_base"}:  # 仅当条件成立时执行：isinstance 的结果且msg的 name属于去重集合。
                 tool_context.append(f"{msg.name}: {extract_message_text(msg.content)}")  # 把当前项追加到末尾。
 
-        verdict = await self._evaluate_reply(  # 等待_evaluate_reply 的结果，结果存入verdict。
-            user_query=find_latest_user_query(messages),  # 为调用传入 user_query。
-            response_branch=response_branch,  # 为调用传入 response_branch。
-            candidate_text=candidate_text,  # 为调用传入 candidate_text。
-            tool_context=tool_context[::-1],  # 为调用传入 tool_context。
-            model_name=runtime.context.models.get("reviewer") if runtime.context else None,  # 提供模型名称。
-        )  # 结束 self._evaluate_reply 的参数列表。
+        context = runtime.context
+        verdict: ReviewDecision | None
+        try:
+            verdict = await self._strategy(
+                user_query=find_latest_user_query(messages),
+                response_branch=response_branch,
+                candidate_text=candidate_text,
+                tool_context=tool_context[::-1],
+                model=context.model_for("reviewer") if context else ModelSelection(),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("ReviewNode 调用异常，默认放行候选回复", response_branch=response_branch, exc_info=True)
+            verdict = None
+        if not isinstance(verdict, ReviewDecision):
+            verdict = ReviewDecision(passed=True, comment="回复完整切题")
         if verdict.passed:  # 仅当条件成立时执行：verdict的 passed。
             logger.info(  # 记录关键运行进展。
                 "ReviewNode 审核通过",  # 提供当前调用所需的文本或标识。

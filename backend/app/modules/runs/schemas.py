@@ -5,6 +5,7 @@ from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识
 from pydantic import BaseModel, Field, PrivateAttr  # 定义 Pydantic 数据对象，并声明模型字段的校验和默认值。
 
 from app.modules.runs.engine.schemas import ResumeDecision  # 引入 ResumeDecision，供下文使用。
+from app.modules.runs.engine.state import RunContextSnapshot, WorkflowModelDefaults
 from app.infra.llm.roles import ModelSelections  # 引入 ModelSelections，供下文使用。
 
 
@@ -28,15 +29,16 @@ class ChatResumeRequest(BaseModel):  # 模型覆盖保存在服务端私有属�
     interrupt_id: str = Field(min_length=1)  # 为待恢复中断 ID声明字段约束、默认值或环境别名。
     # 人工选择是恢复请求唯一的执行输入，模型与挂载另从检查点读取。
     decision: ResumeDecision  # 声明结构化决定的类型约束。
-    # 私有属性由服务层回填。它不会出现在客户端输入契约中。
-    _kb_ids: list[UUID] = PrivateAttr(default_factory=list)  # 为_kb_ids保存只在服务端回填的属性。
-    # 读取同一轮次保存的模型选择，防止恢复时被当前输入框草稿覆盖。
-    _models: ModelSelections = PrivateAttr(default_factory=dict)  # 为_models保存只在服务端回填的属性。
+    _run_context: RunContextSnapshot | None = PrivateAttr(default=None)
 
     @property  # 由 property 为下方定义注册运行行为。
     def kb_ids(self) -> list[UUID]:  # 声明 kb_ids 入口，具体输入和返回值由签名约束。
-        return self._kb_ids  # 返回当前实例的 _kb_ids。
+        return [UUID(kb_id) for kb_id in self._run_context["kb_ids"]] if self._run_context else []
 
     @property  # 由 property 为下方定义注册运行行为。
     def models(self) -> ModelSelections:  # 声明 models 入口，具体输入和返回值由签名约束。
-        return self._models  # 返回当前实例的 _models。
+        return self._run_context.get("models", {}) if self._run_context else {}
+
+    @property
+    def default_models(self) -> WorkflowModelDefaults | None:
+        return self._run_context.get("default_models") if self._run_context else None

@@ -19,7 +19,7 @@ import pytest  # 声明测试用例、断言辅助和 fixtures。
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.modules.runs.engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
 from app.modules.runs.engine.serialization import extract_pending_interrupt  # 从持久状态中提取未决的人机交互。
-from app.modules.runs.engine.state import AgentRuntimeContext, AgentState  # 引入供本文件共用的 AgentRuntimeContext、AgentState。
+from app.modules.runs.engine.state import AgentRuntimeContext, AgentState, WorkflowModelDefaults
 from app.modules.runs.engine.tools import ask_human  # 引入 ask_human，供下文使用。
 from app.main import app  # 引入 app，供下文使用。
 from app.modules.runs.exceptions import ThreadBusyError  # 引入 ThreadBusyError，供下文使用。
@@ -243,7 +243,7 @@ def test_auth_and_thread_crud_and_hitl_flow(client: TestClient):  # 串起注册
     assert [(operation, status) for operation, status, _, _ in attempts] == [  # 验证逐项生成的列表等于有序列表。
         ("start", "interrupted"), ("resume", "completed"),  # 提供当前调用所需的文本或标识。
     ]  # 结束当前集合。
-    assert all(version == "orchestrator-2" and finished_at is not None for _, _, version, finished_at in attempts)  # 验证all 的结果满足本用例的预期。
+    assert all(version == "orchestrator-3" and finished_at is not None for _, _, version, finished_at in attempts)
 
     # 5. 删除会话
     deleted = client.post("/api/chat-thread/delete", json={"thread_id": thread_id}, headers=headers)  # post 的结果，结果存入deleted。
@@ -305,6 +305,7 @@ async def test_parallel_questions_resume_one_card_at_a_time():  # 验证 paralle
     def ask_budget(state, runtime: Runtime[AgentRuntimeContext]):  # 声明 ask_budget 入口，具体输入和返回值由签名约束。
         reply = interrupt({"kind": "input", "title": "预算"})  # interrupt 的结果，结果存入reply。
         assert runtime.context.models == models  # 验证运行上下文的 models等于models。
+        assert runtime.context.default_models is None
         return {"messages": [AIMessage(content="预算=" + reply["data"]["text"])]}  # 返回键值映射。
 
     def ask_city(state):  # 声明 ask_city 入口，具体输入和返回值由签名约束。
@@ -345,3 +346,50 @@ async def test_parallel_questions_resume_one_card_at_a_time():  # 验证 paralle
     snapshot = await graph.aget_state(config)  # 等待aget_state 的结果，结果存入snapshot。
     assert extract_pending_interrupt(snapshot) is None  # 验证从持久状态中提取未决的人机交互指向空值。
     assert {m.content for m in snapshot.values["messages"]} == {"预算=100", "城市=杭州"}  # 验证此处表达式的结果等于去重集合。
+
+
+@pytest.mark.asyncio
+async def test_human_resume_keeps_default_model_from_turn_start():
+    defaults: WorkflowModelDefaults = {"normal": "original-model"}
+    resolved_models = []
+
+    def load_defaults() -> WorkflowModelDefaults:
+        return defaults
+
+    async def ask_and_reply(_state: AgentState, runtime: Runtime[AgentRuntimeContext]):
+        selection = runtime.context.model_for("normal")
+        resolved_models.append(selection.model_id)
+        answer = interrupt({"kind": "input", "title": "请补充"})
+        return {"messages": [AIMessage(content=answer["data"]["text"])]}
+
+    builder = StateGraph(AgentState, context_schema=AgentRuntimeContext)
+    builder.add_node("ask_and_reply", ask_and_reply)
+    builder.add_edge(START, "ask_and_reply")
+    execution = RunExecution(builder.compile(checkpointer=MemorySaver()), model_defaults=load_defaults)
+    thread = SimpleNamespace(id=uuid.uuid4(), user_id=1, title_source="user")
+    threads = AsyncMock()
+    threads.require_owned.return_value = thread
+    service = ChatService(threads, execution, RunGate())
+
+    async def run(request: ChatStreamRequest | ChatResumeRequest):
+        async with service.prepare_run(thread.user_id, request) as (graph, owned, prepared):
+            return [event async for event in service.stream_run(graph, owned, prepared)]
+
+    start = ChatStreamRequest(thread_id=thread.id, message="先问我，再回答")
+    events = await run(start)
+    assert events[-1].data["status"] == "interrupted"
+    pending_id = next(event.data["interrupt_id"] for event in events if event.event == "interrupt")
+    defaults["normal"] = "updated-model"
+
+    resume = ChatResumeRequest(
+        thread_id=thread.id,
+        interrupt_id=pending_id,
+        decision={"action": "input", "data": {"text": "继续"}},
+    )
+    events = await run(resume)
+    assert events[-1].data["status"] == "completed"
+    assert resolved_models == ["original-model", "original-model"]
+
+    events = await run(start)
+    assert events[-1].data["status"] == "interrupted"
+    assert resolved_models[-1] == "updated-model"

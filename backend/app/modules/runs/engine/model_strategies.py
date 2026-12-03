@@ -1,0 +1,71 @@
+"""将意图和审核策略适配为 LangChain 结构化调用。"""
+
+from dataclasses import dataclass
+from typing import TypeVar
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import BaseModel
+
+from .prompts import REVIEWER_SYSTEM_PROMPT, ROUTER_SYSTEM_PROMPT
+from .schemas import ResponseBranch, ReviewDecision, RouteDecision
+from .state import ModelSelection
+from .strategies import AgentModelResolver, ChatModel
+
+Decision = TypeVar("Decision", bound=BaseModel)
+
+
+async def _decide(
+    model: ChatModel,
+    schema: type[Decision],
+    system_prompt: str,
+    user_prompt: str,
+) -> Decision:
+    structured = getattr(model, "with_structured_output", None)
+    if not callable(structured):
+        raise TypeError("当前模型不支持结构化判定")
+    decision = await structured(schema).ainvoke(
+        [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
+        config={"tags": ["nostream"]},
+    )
+    if not isinstance(decision, schema):
+        raise ValueError(f"模型未返回有效的 {schema.__name__}")
+    return decision
+
+
+@dataclass(frozen=True, slots=True)
+class ModelIntentStrategy:
+    resolve_model: AgentModelResolver
+
+    async def __call__(
+        self,
+        user_query: str,
+        previous_reply: str,
+        *,
+        needs_title: bool,
+        model: ModelSelection,
+    ) -> RouteDecision:
+        prompt = (
+            f"上一轮答复摘要：{previous_reply or '无'}\n"
+            f"本轮需要标题：{'是' if needs_title else '否'}\n"
+            f"本轮用户输入：{user_query}"
+        )
+        return await _decide(self.resolve_model("router", model), RouteDecision, ROUTER_SYSTEM_PROMPT, prompt)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelReviewStrategy:
+    resolve_model: AgentModelResolver
+
+    async def __call__(
+        self,
+        *,
+        user_query: str,
+        response_branch: ResponseBranch,
+        candidate_text: str,
+        tool_context: list[str],
+        model: ModelSelection,
+    ) -> ReviewDecision:
+        prompt = f"【用户问题】\n{user_query}\n\n【候选回复】\n{candidate_text}"
+        if tool_context:
+            prompt += "\n\n【本轮工具证据与用户补充】\n" + "\n\n".join(tool_context)
+        return await _decide(self.resolve_model("reviewer", model), ReviewDecision, REVIEWER_SYSTEM_PROMPT, prompt)

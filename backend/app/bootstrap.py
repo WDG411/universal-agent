@@ -10,7 +10,7 @@ from app.core.logging import get_logger  # 获取结构化日志器。
 from app.infra.checkpointer import close_checkpointer, init_checkpointer  # 释放图检查点连接池，并连接 LangGraph 检查点存储。
 from app.infra.database import check_database, close_database  # 核对 Docker 已准备的业务表与检查点表，并释放业务数据库连接池。
 from app.infra.redis import close_redis  # 释放 API 的 Redis 连接池。
-from app.infra.llm import model_registry  # 引入 model_registry，供下文使用。
+from app.infra.llm import get_chat_model, get_role_model, model_registry
 from app.infra.milvus import close_milvus_store, init_milvus_store  # 关闭 Milvus 连接，并初始化 Milvus 连接。
 from app.modules.auth.streams import SessionRevocations  # 管理已建立 SSE 的授权撤销。
 from app.modules.knowledge.notifications import KnowledgeNotifications  # 建立知识库变更通知协调器。
@@ -20,10 +20,30 @@ from app.modules.runs.concurrency import RunGate  # 创建会话执行权守卫�
 from app.modules.runs.engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph  # 编译可恢复的主图。
 from app.modules.runs.engine.history import CheckpointHistory
+from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
+from app.modules.runs.engine.state import ModelSelection, WorkflowModelDefaults, WorkflowModelRole
+from app.modules.runs.engine.strategies import ChatModel, WorkflowStrategies
 from app.modules.runs.repository import RunAttemptRepository  # 创建运行尝试仓储。
 from app.modules.voice.service import VoiceService
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
+
+
+def _workflow_model_defaults() -> WorkflowModelDefaults:
+    bindings = model_registry.list_roles()
+    roles: tuple[WorkflowModelRole, ...] = ("router", "chitchat", "normal", "reviewer")
+    return {role: bindings[role] for role in roles if role in bindings}
+
+
+def _resolve_agent_model(role: WorkflowModelRole, selection: ModelSelection) -> ChatModel:
+    internal = role in ("router", "reviewer")
+    if selection.model_id is None:
+        return get_role_model(role, disable_streaming=internal)
+    return get_chat_model(
+        selection.model_id,
+        with_fallback=not selection.is_override,
+        disable_streaming=internal and not selection.is_override,
+    )
 
 
 # 启动完成后开始接收请求。停机时先关闭通知监听，再释放请求所需连接。
@@ -39,7 +59,15 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         checkpointer = await init_checkpointer()  # 等待连接 LangGraph 检查点存储，结果存入图检查点存储器。
         init_milvus_store()  # 初始化 Milvus 连接。
         # 编译唯一运行入口，工作流选择留给图中的路由节点。
-        execution = RunExecution(build_main_graph(checkpointer))  # 包装主图执行和流式翻译能力，结果存入execution。
+        strategies = WorkflowStrategies(
+            intent=ModelIntentStrategy(_resolve_agent_model),
+            reply_model=_resolve_agent_model,
+            review=ModelReviewStrategy(_resolve_agent_model),
+        )
+        execution = RunExecution(
+            build_main_graph(checkpointer, strategies=strategies),
+            model_defaults=_workflow_model_defaults,
+        )
 
         app.state.checkpointer = checkpointer  # 历史查询和对话恢复共享同一套检查点存储。
         app.state.execution = execution  # 向发送与恢复接口提供统一编译后的图入口。

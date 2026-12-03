@@ -1,7 +1,7 @@
 # 区分运行上下文和图状态。依赖与用户范围通过上下文注入，检查点保存可恢复的纯数据。
 
 from dataclasses import dataclass, field  # 引入供本文件共用的 dataclass、field。
-from typing import NotRequired, TypedDict  # 引入供本文件共用的 NotRequired、TypedDict。
+from typing import Literal, NotRequired, TypedDict
 
 from langgraph.graph import MessagesState  # 引入 MessagesState，供下文使用。
 
@@ -9,6 +9,16 @@ from app.common.knowledge import KnowledgeLookup  # 引入 KnowledgeLookup，供
 from app.infra.llm.roles import ModelSelections  # 引入 ModelSelections，供下文使用。
 
 from .schemas import ResponseBranch  # 引入 ResponseBranch，供下文使用。
+
+
+WorkflowModelRole = Literal["router", "chitchat", "normal", "reviewer"]
+WorkflowModelDefaults = dict[WorkflowModelRole, str]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelSelection:
+    model_id: str | None = None
+    is_override: bool = False
 
 
 # 当前执行可见的用户、知识库范围和覆盖模型。检索回调只在运行时存在。
@@ -22,12 +32,19 @@ class AgentRuntimeContext:  # 注入本轮用户范围、知识检索及模型�
     knowledge_lookup: KnowledgeLookup | None = None  # 设置运行时注入的知识库查询能力并声明其类型。
     # 应用层仅在发送且标题来源为默认值时请求自动命名。
     needs_title: bool = False  # 设置是否需要自动命名会话并声明其类型。
+    default_models: WorkflowModelDefaults | None = None
+
+    def model_for(self, role: WorkflowModelRole) -> ModelSelection:
+        if model_id := self.models.get(role):
+            return ModelSelection(model_id, is_override=True)
+        return ModelSelection(self.default_models.get(role) if self.default_models is not None else None)
 
 
 # 与用户消息一起保存的配置。旧检查点允许没有 models 字段。
 class RunContextSnapshot(TypedDict):  # 与用户消息一起保存的配置。旧检查点允许没有 models 字段。
     kb_ids: list[str]  # 声明知识库 ID 列表的类型约束。
     models: NotRequired[ModelSelections]  # 声明models的类型约束。
+    default_models: NotRequired[WorkflowModelDefaults]
 
 
 # 主图消息与路由、审核归约状态。字段由负责的节点写入，便于继续执行。

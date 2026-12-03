@@ -8,19 +8,24 @@ from langgraph.graph.state import CompiledStateGraph  # 引入 CompiledStateGrap
 from app.modules.runs.engine.reviewer import OutputReviewer  # 引入 OutputReviewer，供下文使用。
 from app.modules.runs.engine.router import IntentRouter  # 引入 IntentRouter，供下文使用。
 from app.modules.runs.engine.state import AgentRuntimeContext, AgentState  # 引入供本文件共用的 AgentRuntimeContext、AgentState。
+from app.modules.runs.engine.strategies import WorkflowStrategies
 
 from .workflows import build_chitchat_workflow, build_normal_workflow  # 构建无工具的闲聊分支，并构建完整工具分支。
 
 
-def build_main_graph(checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:  # 编译可恢复的主图。
+def build_main_graph(
+    checkpointer: BaseCheckpointSaver,
+    *,
+    strategies: WorkflowStrategies,
+) -> CompiledStateGraph:
     """START → 意图 → 闲聊或正常 → 审核 → END。"""
     builder = StateGraph(AgentState, context_schema=AgentRuntimeContext)  # 创建 StateGraph 实例，结果存入builder。
 
     # 意图以 Command 指定回复分支，审核可将候选答案退回原分支修订一次。
-    builder.add_node("route_node", IntentRouter())  # 登记一个图节点。
-    builder.add_node("chitchat", build_chitchat_workflow())  # 登记一个图节点。
-    builder.add_node("normal", build_normal_workflow())  # 登记一个图节点。
-    builder.add_node("review_node", OutputReviewer(max_revisions=1))  # 登记一个图节点。
+    builder.add_node("route_node", IntentRouter(strategies.intent))
+    builder.add_node("chitchat", build_chitchat_workflow(strategies.reply_model))
+    builder.add_node("normal", build_normal_workflow(strategies.reply_model))
+    builder.add_node("review_node", OutputReviewer(strategies.review, max_revisions=1))
 
     builder.add_edge(START, "route_node")  # 登记图节点之间的执行边。
     builder.add_edge("chitchat", "review_node")  # 登记图节点之间的执行边。

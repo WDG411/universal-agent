@@ -17,7 +17,9 @@ from langchain_core.messages import AIMessage  # 识别或构造模型消息。
 import pytest  # 声明测试用例、断言辅助和 fixtures。
 
 from app.modules.runs.engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
+from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 from app.modules.runs.engine.schemas import ReviewDecision, RouteDecision  # 引入供本文件共用的 ReviewDecision、RouteDecision。
+from app.modules.runs.engine.strategies import WorkflowStrategies
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.infra.llm import (  # 从 app.infra.llm 引入下面这组依赖。
     get_embedding_model,  # 补全当前多行表达式的组成项。
@@ -539,26 +541,17 @@ def test_live_rag_lifecycle_and_agent_retrieval():  # 真实向量链路覆盖�
                 AIMessage(content="根据《security_spec.md》3.2 章节，越权访问会写入 AUTH_AUDIT_ALERT 日志。", id="kb_final_msg"),  # 为调用传入 id。
             ]  # 结束当前集合。
         )  # 结束 _ToolFakeLLM 的参数列表。
-        reviewer_mock = MagicMock()  # 创建 MagicMock 实例，结果存入reviewer_mock。
-        # 创建 AsyncMock 实例，结果存入reviewer_mock.ainvoke。
-        reviewer_mock.ainvoke = AsyncMock(return_value=ReviewDecision(passed=True, comment="依据准确"))
-        router_mock = MagicMock()  # 创建 MagicMock 实例，结果存入router_mock。
-        router_mock.with_structured_output.return_value = reviewer_mock  # 设置router_mock.with_structured_output.return_value。
-
-        # 动态构建绑定了 mock 模型的新主图来跑 HTTP /api/chat/stream 端到端闭环（同时共用真实 Checkpointer + 真实 Milvus/PG 检索）
-        with (  # 在受控上下文中patch 的结果，退出时自动清理。
-            patch("app.modules.runs.engine.graphs.workflows.get_role_model", return_value=fake_kb_llm),  # 为调用传入 return_value。
-            patch("app.modules.runs.engine.reviewer.get_role_model", return_value=router_mock),  # 为调用传入 return_value。
-            patch("app.modules.runs.engine.router.IntentRouter._classify_intent", new=AsyncMock(  # 为调用传入 new。
-                return_value=RouteDecision(branch="normal", reason="查询知识库")  # 为调用传入 branch。
-            )),  # 结束 AsyncMock 的参数列表。
-            patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model),  # 为调用传入 return_value。
-        ):  # 上下文全部进入后执行下面的步骤。
-            from app.modules.runs.engine.graphs.orchestrator import build_main_graph  # 编译可恢复的主图。
-
+        # 只替换模型策略，继续使用真实检查点和知识库检索。
+        strategies = WorkflowStrategies(
+            intent=AsyncMock(return_value=RouteDecision(branch="normal", reason="查询知识库")),
+            reply_model=lambda _role, _model: fake_kb_llm,
+            review=AsyncMock(return_value=ReviewDecision(passed=True, comment="依据准确")),
+        )
+        with patch("app.modules.knowledge.retrieval.query_expansion.get_role_model", return_value=expansion_model):
             original_execution = client.app.state.execution  # 设置original_execution。
-            # 包装主图执行和流式翻译能力，结果存入client.app.state.execution。
-            client.app.state.execution = RunExecution(build_main_graph(client.app.state.checkpointer))
+            client.app.state.execution = RunExecution(
+                build_main_graph(client.app.state.checkpointer, strategies=strategies),
+            )
             try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
                 stream_res = client.post(  # post 的结果，结果存入stream_res。
                     "/api/chat/stream",  # 附加这行文字到当前模板或固定值。

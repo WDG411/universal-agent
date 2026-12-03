@@ -89,7 +89,7 @@ erDiagram
 | --- | --- | --- | --- |
 | `id` | `uuid` | 主键 | 本次执行尝试的 ID。SSE 使用同一个 UUID 的无连字符形式作为 `run_id`。 |
 | `thread_id` | `uuid` | 必填，外键 → `conversation.threads.id` | 本次发送或恢复所属的会话。 |
-| `graph_version` | `text` | 必填 | 本次使用的图版本，当前代码为 `orchestrator-2`。 |
+| `graph_version` | `text` | 必填 | 本次使用的图版本，当前代码为 `orchestrator-3`。 |
 | `operation` | `varchar(16)` | 必填，CHECK 限定 `start / resume` | 操作类型。应用写入 `start`（新一轮）或 `resume`（恢复）。 |
 | `status` | `varchar(16)` | 必填，CHECK 见下方 | 请求级执行状态。写入时为 `running`，收尾时记录终态。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 尝试记录创建时间，略早于对话流开始派发事件。 |
@@ -292,7 +292,7 @@ Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立
 | `review_passed` | 审核节点是否已放行最终候选。 |
 | `review_comment` | 审核摘要。 |
 | `review_feedback_msg_id` | 图内反馈消息 ID，供下一步定位并清除对应反馈。 |
-| `run_context` | 本轮配置快照，含挂载范围 `kb_ids`、职责模型覆盖字典 `models`。恢复优先沿用它，兼容旧记录缺失 `models` 的情况。模型覆盖可按 `router`、`chitchat`、`normal`、`reviewer`、`query_expansion`、`embedding`、`rerank` 分别指定。 |
+| `run_context` | 本轮配置快照，含挂载范围 `kb_ids`、显式模型覆盖 `models` 和四个对话职责的默认模型 ID `default_models`。恢复沿用此快照，兼容旧记录缺少 `models` 或 `default_models` 的情况。 |
 
 - **HITL**。未决状态从任务中断记录读取，HTTP 层将它转换成 `interrupt_id`、`kind`、`title`、`description`、`payload`。恢复时以该中断 ID 提交人工决定给 LangGraph。数据库没有单独的 HITL 工单表。
 - **执行进度与耗时**。`report_progress` 通过工具调用参数保存在消息历史中。轮次耗时使用用户消息的 `additional_kwargs.turn_started_at`（Unix 秒）和 `turn_duration_ms`（完成后的毫秒数），因此可以覆盖跨 HITL 等待的整轮。运行尝试表只记录单次发送或恢复的开始与结束。实时 SSE 全量事件和逐 token 数据没有独立的回放表。

@@ -1,7 +1,7 @@
 # 将发送或恢复命令转换为 LangGraph 输入。会话 ID 同时用作历史查询与恢复的检查点键。
 
-from collections.abc import AsyncGenerator  # 引入 AsyncGenerator，供下文使用。
-from dataclasses import dataclass  # 引入 dataclass，供下文使用。
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field, replace
 import time  # 读取计时器或系统时钟。
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
@@ -12,11 +12,11 @@ from langgraph.types import Command  # 返回状态更新、图跳转或恢复�
 from ..events import RunEvent  # 引入 RunEvent，供下文使用。
 from .schemas import InterruptPayload, ResumeDecision  # 引入供本文件共用的 InterruptPayload、ResumeDecision。
 from .serialization import extract_pending_interrupt  # 从持久状态中提取未决的人机交互。
-from .state import AgentRuntimeContext, RunContextSnapshot  # 引入供本文件共用的 AgentRuntimeContext、RunContextSnapshot。
+from .state import AgentRuntimeContext, RunContextSnapshot, WorkflowModelDefaults
 from .stream import GraphStreamTranslator  # 引入 GraphStreamTranslator，供下文使用。
 
 # 版本标注统一主图的实现，执行尝试用它区分不同部署版本。
-GRAPH_VERSION = "orchestrator-2"  # 设置GRAPH_VERSION。
+GRAPH_VERSION = "orchestrator-3"
 
 
 # 向应用服务提供判断是否可发送或恢复所需的最小快照。
@@ -36,6 +36,7 @@ def checkpoint_config(thread_id: UUID) -> dict:  # 统一生成已有检查点�
 class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点读取。
     graph: CompiledStateGraph  # 声明已编译主图的类型约束。
     graph_version: str = GRAPH_VERSION  # 设置执行图版本并声明其类型。
+    model_defaults: Callable[[], WorkflowModelDefaults] | None = field(default=None, kw_only=True)
 
     # 只提取未决中断与原始配置，业务层无需读取 LangGraph 内部状态对象。
     async def checkpoint(self, thread_id: UUID) -> RunCheckpoint:  # 只提取未决中断与原始配置，业务层无需读取 LangGraph 内部状态对象。
@@ -62,14 +63,14 @@ class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点
         else:  # 处理前述条件未命中的分支。
             if message is None:  # 仅当条件成立时执行：消息正文指向空值。
                 raise ValueError("新对话需要用户消息")  # 抛出创建 ValueError 实例，交由上层处理。
+            if context.default_models is None and self.model_defaults is not None:
+                context = replace(context, default_models=dict(self.model_defaults()))
+            run_context: RunContextSnapshot = {"kb_ids": list(context.kb_ids), "models": dict(context.models)}
+            if context.default_models is not None:
+                run_context["default_models"] = dict(context.default_models)
             graph_input = {  # 设置graph_input。
                 "messages": [HumanMessage(content=message, additional_kwargs={"turn_started_at": time.time()})],  # 提供正文内容。
-                "run_context": {  # 将run_context加入当前映射。
-                    # 把挂载范围转为可序列化列表。刷新后仍可沿用这一轮的库选择。
-                    "kb_ids": list(context.kb_ids),  # 将知识库 ID 列表加入当前映射。
-                    # 保存本轮的模型覆盖字典，后续页面设置不会改写这个快照。
-                    "models": context.models,  # 将models加入当前映射。
-                },  # 结束当前键值映射。
+                "run_context": run_context,
             }  # 结束当前键值映射。
         # 每次发送或恢复建立自己的事件翻译器和去重状态。
         translator = GraphStreamTranslator(run_id=run_id, thread_id=thread_id)  # 创建 GraphStreamTranslator 实例，结果存入translator。

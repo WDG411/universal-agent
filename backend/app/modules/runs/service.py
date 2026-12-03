@@ -87,12 +87,7 @@ class ChatService:  # 定义 ChatService 的数据结构与行为。
                 if pending.interrupt_id != request.interrupt_id:  # 仅当条件成立时执行：待恢复中断 ID不同于待恢复中断 ID。
                     raise InterruptMismatchError()  # 抛出创建 InterruptMismatchError 实例，交由上层处理。
                 # 读取新轮次保存的挂载和覆盖项。恢复请求没有可修改这些值的公开字段。
-                original_context = checkpoint.original_context  # 设置原轮次的配置快照。
-                # 恢复时以检查点中保存的挂载范围和模型选择为准。
-                if original_context:  # 仅当条件成立时执行：原轮次的配置快照。
-                    # 人工决定之外的挂载和模型选择从检查点恢复。
-                    request._kb_ids = [UUID(kb_id) for kb_id in original_context["kb_ids"]]  # 设置request._kb_ids。
-                    request._models = original_context.get("models", {})  # 查找指定键并允许按默认值处理缺失，结果存入request._models。
+                request._run_context = checkpoint.original_context
             elif pending is not None:  # 仅当条件成立时执行：尚未处理的中断不指向空值。
                 raise ThreadInterruptedError()  # 抛出创建 ThreadInterruptedError 实例，交由上层处理。
             else:  # 处理前述条件未命中的分支。
@@ -165,6 +160,7 @@ class ChatService:  # 定义 ChatService 的数据结构与行为。
                 user_id=thread.user_id,  # 提供账户 ID。
                 kb_ids=tuple(str(kid) for kid in request.kb_ids),  # 提供知识库 ID 列表。
                 models=request.models,  # 为调用传入 models。
+                default_models=None if is_new_message else request.default_models,
                 knowledge_lookup=self.knowledge_lookup,  # 提供运行时注入的知识库查询能力。
                 needs_title=is_new_message and thread.title_source == "default",  # 提供是否需要自动命名会话。
             ),  # 结束 AgentRuntimeContext 的参数列表。
