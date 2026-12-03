@@ -17,20 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection  # 在同一物理连接上�
 from app.core.config import settings  # 提供 PostgreSQL 连接配置。
 from app.core.logging import get_logger  # 记录任务阶段与异常。
 from app.infra.database import engine, open_session  # 长连接只持锁，业务状态使用短事务。
-from app.infra.llm import model_registry  # 读取当前不可变模型目录快照。
-from app.infra.milvus import MilvusChildStore, get_embedding_store  # 固定连接及目标索引集合。
 from app.modules.models.models import ModelEntry  # 最终提交时核对数据库代际。
 
-from ..chunk_models import KnowledgeParentChunk  # 与检索共享父块结构。
 from ..exceptions import DocumentParseError  # 将无可用正文转为用户可读失败。
 from ..models import IngestionJob, KnowledgeBase, KnowledgeDocument  # 持久化文件和入库状态。
 from ..notifications import INGESTION_QUEUE_CHANNEL, notify_ingestion_change, notify_ingestion_queued  # 发布进度和队列通知。
 from ..repository import KnowledgeRepository  # 在一个事务中发布文档与任务状态。
 from .chunking import ChunkingConfig  # 反序列化已确认的分块策略。
 from .parse_checkpoint import ParseCheckpoint, ParsePaused  # 原文解析可恢复并支持协作停机。
-from .parsers import parse_document_to_markdown  # 解析纯文本和富格式文件。
 from .queue import HEARTBEAT_SECONDS, LeaseLost, claim, renew, require_lease, unlock_document  # 领取和校验文档所有权。
-from .splitter import ParentChildSplitter  # 将语义父块映射到子向量。
+from .strategies import IngestionStrategies, ParentChunk, VectorIndex
 
 logger = get_logger(__name__)  # Worker 专用结构化日志。
 _INDEX_BATCH_SIZE = 200  # 限制每次向量请求的数据量。
@@ -86,7 +82,7 @@ async def _finish(  # 只在租约与模型代际均正确时提交终态。
     doc: KnowledgeDocument,  # 领取时取得的文档身份。
     job: IngestionJob,  # 领取凭证和目标代际。
     *,  # 所有结果都通过可读参数传递。
-    parents: list[KnowledgeParentChunk] | None = None,  # 正常完成时提交父块。
+    parents: list[ParentChunk] | None = None,
     child_count: int = 0,  # 写入当前模型集合的子向量数。
     error: Exception | None = None,  # 可展示的失败原因。
 ) -> None:  # 持久化后返回。
@@ -108,21 +104,50 @@ async def _finish(  # 只在租约与模型代际均正确时提交终态。
             )  # 结束终态写入。
 
 
-async def _clean_vectors(store: MilvusChildStore | None, expression: str, doc_id: UUID) -> None:  # 精确清理本次实际打开的 Milvus 集合。
+async def _clean_vectors(store: VectorIndex | None, doc_id: UUID) -> None:
     if store is not None:  # 解析失败时可能还没打开索引。
         try:  # 清理超时不能吞掉入库结论或代际变更。
-            await store.delete_by_expr(expression)  # 删除此文档尚未发布的向量。
+            await store.clear_document(doc_id)
         except Exception:  # 下次重试同代际时仍会先清理。
             logger.exception("清理文档未提交向量失败", doc_id=str(doc_id))  # 标记需排查的旧索引数据。
 
 
-async def _index_document(  # 执行一份文档，模型切换时复用解析和切片输入。
-    doc: KnowledgeDocument, job: IngestionJob, stop: Event, refresh_catalog: Callable[[], Awaitable[None]],  # 持久任务和外部依赖。
-) -> None:  # 终态或重新排队后结束本次领取。
+async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategies: IngestionStrategies) -> str:
+    markdown = await asyncio.to_thread(checkpoint.load_markdown)
+    if markdown is not None:
+        return markdown
+
+    raw = await asyncio.to_thread(checkpoint.load_raw_markdown)
+    if raw is None:
+        raw = await strategies.parse(source, checkpoint=checkpoint)
+        if not raw.strip():
+            raise DocumentParseError("文档解析结果为空")
+        await asyncio.to_thread(checkpoint.save_raw_markdown, raw)
+    checkpoint.check_stop()
+
+    try:
+        markdown = await strategies.normalize_titles(source, raw)
+        if not isinstance(markdown, str) or not markdown.strip():
+            raise ValueError("标题整理未返回有效正文")
+    except ParsePaused:
+        raise
+    except Exception:
+        logger.warning("标题整理失败，使用已保存的解析原文", file_name=source.name, exc_info=True)
+        markdown = raw
+    await asyncio.to_thread(checkpoint.save_markdown, markdown)
+    return markdown
+
+
+async def _index_document(
+    doc: KnowledgeDocument,
+    job: IngestionJob,
+    stop: Event,
+    refresh_catalog: Callable[[], Awaitable[None]],
+    strategies: IngestionStrategies,
+) -> None:
     source = Path(doc.storage_path)  # 解析与检查点的共享存储路径。
     checkpoint = ParseCheckpoint(source, stop, partial(from_thread.run, _publish_progress, doc.user_id))  # 提供协作停止和进度回调。
-    vector_filter = f'doc_id == "{doc.id}"'  # 只删除此文档的向量。
-    store: MilvusChildStore | None = None  # 记录固定代际的目标集合。
+    store: VectorIndex | None = None
     try:  # 管理特殊的挂起、代际变化和租约失效路径。
         try:  # 将实际文档错误映射到对应任务历史。
             checkpoint.check_stop()  # 停机时不开始新解析。
@@ -134,47 +159,55 @@ async def _index_document(  # 执行一份文档，模型切换时复用解析�
             if job.reuse_parent_chunks:  # 模型变更引起的重建优先使用原父块。
                 async with open_session() as session:  # 读取父块后及时归还连接。
                     parents = await KnowledgeRepository(session).get_parent_chunks_for_reindex(doc.id)  # 恢复已有正文。
-                children = await asyncio.to_thread(ParentChildSplitter.split_children, parents, **child_parameters)  # CPU 切分放入线程。
+                children = await asyncio.to_thread(strategies.chunker.split_children, parents, **child_parameters)
             else:  # 常规入库可复用已经完成的解析检查点。
-                markdown = await asyncio.to_thread(checkpoint.load_markdown)  # 读取上次分批结果。
-                if markdown is None:  # 尚未完成整份文档解析。
-                    markdown = await parse_document_to_markdown(source, checkpoint=checkpoint)  # 继续 MinerU 或本地解析。
-                    await asyncio.to_thread(checkpoint.save_markdown, markdown)  # 先持久化，再进入向量化。
+                markdown = await _prepare_markdown(source, checkpoint, strategies)
                 checkpoint.check_stop()  # 关停时保留刚完成的正文。
                 await _set_indexing(job, doc.user_id)  # 将解析后的阶段推送给页面。
                 parents, children = await asyncio.to_thread(  # 对合并后的原文统一切分。
-                    ParentChildSplitter.split, markdown, doc_id=doc.id,  # 向每段写入文档标识。
+                    strategies.chunker.split, markdown, doc_id=doc.id,
                     chunk_strategy=config.chunk_strategy, **child_parameters,  # 应用确认时的分块参数。
                 )  # 完成语义切片。
             if not children:  # 只有可检索内容才允许标记就绪。
                 raise DocumentParseError("文档没有可入库的正文切片")  # 给出用户可读原因。
+            parent_ids = {parent.id for parent in parents}
+            owner = (doc.user_id, doc.kb_id, doc.id)
+            if (
+                len(parent_ids) != len(parents)
+                or any(parent.doc_id != doc.id for parent in parents)
+                or any(
+                    (child.user_id, child.kb_id, child.doc_id) != owner or child.parent_id not in parent_ids
+                    for child in children
+                )
+            ):
+                raise DocumentParseError("分块结果与当前文档或父块归属不匹配")
             generation = await _catalog_id(job)  # 解析完成后先核对是否仍使用目标代际。
             if generation != job.catalog_id:  # 在途文档未包含于管理员的就绪文档重建列表。
                 raise GenerationChanged(generation)  # 自己切到新代际并复用解析结果。
             await refresh_catalog()  # 同步在独立 Worker 进程中的模型目录。
-            catalog = model_registry.catalog  # 捕获不可变快照，客户端与集合使用同一份目录。
-            if catalog.embedding_index_key(job.embedding_model) != str(generation):  # 目录可能在校验后刚切换。
-                raise GenerationChanged(await _catalog_id(job))  # 用已提交代际重新排队。
-            await require_current_lease(job)  # 在第一次外部写入前核对领取。
-            store = await get_embedding_store(job.embedding_model, catalog=catalog)  # 明确固定该代际集合与上游。
-            await store.delete_by_expr(vector_filter)  # 重试时清理该文档的同代际半成品。
+            store = await strategies.open_index(job.embedding_model, generation)
+            if store is None:
+                raise GenerationChanged(await _catalog_id(job))
+            checkpoint.check_stop()
+            await require_current_lease(job)
+            await store.clear_document(doc.id)
             for start in range(0, len(children), _INDEX_BATCH_SIZE):  # 分批限制模型请求体。
                 checkpoint.check_stop()  # 每一批前检查停机或租约失效信号。
                 await require_current_lease(job)  # 陈旧消费者不能继续发出新写入。
-                await store.add_documents(children[start:start + _INDEX_BATCH_SIZE])  # 批量写入已固定集合。
+                await store.write(children[start:start + _INDEX_BATCH_SIZE])
             await _finish(doc, job, parents=parents, child_count=len(children))  # 用短事务确认代际后发布就绪。
         except (GenerationChanged, ParsePaused, LeaseLost):  # 这些是任务控制状态。
             raise  # 交给外层保留检查点并恢复。
         except Exception as error:  # 解析或索引确实失败。
             logger.exception("后台文档入库失败", doc_id=str(doc.id))  # 保留任务与错误的关联。
             await require_current_lease(job)  # 过期 Writer 不清理可能由新 Worker 使用的集合。
-            await _clean_vectors(store, vector_filter, doc.id)  # 清掉本次已完成的部分写入。
+            await _clean_vectors(store, doc.id)
             store = None  # 已清理过的集合无需再次清理。
             await _finish(doc, job, error=error)  # 模型已变更时这里同样会转成重排。
             return  # 失败可由用户重新确认。
     except GenerationChanged as changed:  # 管理员切换可发生在解析或向量写入期间。
         await require_current_lease(job)  # 老 Worker 失去领取后停止清理动作。
-        await _clean_vectors(store, vector_filter, doc.id)  # 只碰已打开的旧集合。
+        await _clean_vectors(store, doc.id)
         await _reschedule(job, doc.user_id, catalog_id=changed.catalog_id)  # 原任务转向当前代际。
         return  # 已保存的 Markdown 留给下一次领取。
     except ParsePaused:  # 主动停机在页或向量批次边界暂停。
@@ -202,7 +235,9 @@ async def _heartbeat(connection: AsyncConnection, job: IngestionJob, stop: Event
         logger.exception("入库租约续期失败", job_id=job.id)  # 关联可回收任务。
 
 
-async def _process_next(stop: Event, refresh_catalog: Callable[[], Awaitable[None]]) -> bool:  # 处理至多一项可领任务。
+async def _process_next(
+    stop: Event, refresh_catalog: Callable[[], Awaitable[None]], strategies: IngestionStrategies,
+) -> bool:
     async with engine.connect() as connection:  # 为文档锁保留连接，长任务期间不打开事务。
         claimed = await claim(connection)  # SKIP LOCKED 在短事务中抢占任务。
         if claimed is None:  # 队列空或全部由其他 Worker 控制。
@@ -211,7 +246,7 @@ async def _process_next(stop: Event, refresh_catalog: Callable[[], Awaitable[Non
         job_stop = Event()  # 每份文档独立停止。
         heartbeat = asyncio.create_task(_heartbeat(connection, job, stop, job_stop))  # 与外部工作并行续租。
         try:  # 即使领取失效也释放原连接上的锁。
-            await _index_document(doc, job, job_stop, refresh_catalog)  # 从解析、切片到最终发布。
+            await _index_document(doc, job, job_stop, refresh_catalog, strategies)
         except LeaseLost:  # 主动中止的旧执行不覆盖数据库状态。
             logger.info("入库任务失去租约", job_id=job.id)  # 等待有效 Worker 恢复。
         finally:  # 所有退出路径都回收心跳和锁。
@@ -238,7 +273,8 @@ async def _listen_for_jobs(wake: asyncio.Event) -> None:  # 在单独连接上�
 
 
 async def run_ingestion_worker(  # 运行可独立部署的队列消费者。
-    stop: Event, refresh_catalog: Callable[[], Awaitable[None]], *, concurrency: int = 2,  # 并发由部署控制。
+    stop: Event, refresh_catalog: Callable[[], Awaitable[None]], *,
+    strategies: IngestionStrategies, concurrency: int = 2,
 ) -> None:  # 停机后调用方关闭进程基础设施。
     wake = asyncio.Event()  # 多条通知可合并为一次队列检查。
     listener = asyncio.create_task(_listen_for_jobs(wake))  # 每个进程共用一条监听连接。
@@ -247,7 +283,7 @@ async def run_ingestion_worker(  # 运行可独立部署的队列消费者。
         while not stop.is_set():  # 停机不再领取新任务。
             wake.clear()  # 先清除历史通知，再查询以避免遗漏新提交。
             try:  # 单条任务异常不会永久停止其他消费者。
-                if await _process_next(stop, refresh_catalog):  # 只要还有任务就继续消费。
+                if await _process_next(stop, refresh_catalog, strategies):
                     continue  # 连续领取时无需等待通知。
             except Exception:  # 短暂数据库和存储故障会自动恢复。
                 logger.exception("领取或处理入库任务失败")  # 保留失败栈。

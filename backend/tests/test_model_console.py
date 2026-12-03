@@ -15,6 +15,9 @@ from psycopg.types.json import Jsonb  # 引入 Jsonb，供下文使用。
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.infra.llm import get_chat_model, model_registry  # 按内部名称解析显式指定的模型。
 from app.main import app  # 引入 app，供下文使用。
+from app.modules.knowledge.ingestion.splitter import ParentChildSplitter
+from app.modules.knowledge.ingestion.strategies import IngestionStrategies
+from app.modules.knowledge.ingestion.titles import normalize_document_headings
 from app.modules.knowledge.ingestion.worker import _process_next  # 引入 _process_next，供下文使用。
 from app.modules.models.service import refresh_model_catalog  # 按数据库版本刷新进程内模型目录。
 
@@ -209,16 +212,19 @@ def test_platform_address_change_enqueues_previously_indexed_document():  # 验�
                 ).fetchall() == [("succeeded", False), ("queued", True)]  # 使用固定值明确本项参数。
 
             # 文件路径故意不存在。重建应走父块切分并保持引用 ID，而不是调用解析器。
-            store = AsyncMock()  # 创建 AsyncMock 实例，结果存入store。
-            with (  # 在受控上下文中patch 的结果，退出时自动清理。
-                patch("app.modules.knowledge.ingestion.worker.get_embedding_store", return_value=store),  # 为调用传入 return_value。
-                patch("app.modules.knowledge.ingestion.worker.parse_document_to_markdown") as parse_document,  # 使用patch作为当前表达式的输入。
-            ):  # 上下文全部进入后执行下面的步骤。
-                assert client.portal is not None  # 验证client的 portal不指向空值。
-                assert client.portal.call(_process_next, Event(), refresh_model_catalog)  # 验证call 的结果满足本用例的预期。
-                parse_document.assert_not_called()  # 核对该依赖没有执行。
-            indexed = store.add_documents.await_args.args[0]  # 设置indexed。
-            assert indexed[0].metadata["parent_id"] == str(parent_id)  # 验证indexed中指定的项的 metadata中指定的项等于转换为字符串。
+            store = AsyncMock()
+            parse_document = AsyncMock()
+            strategies = IngestionStrategies(
+                parse=parse_document,
+                normalize_titles=normalize_document_headings,
+                chunker=ParentChildSplitter(),
+                open_index=AsyncMock(return_value=store),
+            )
+            assert client.portal is not None
+            assert client.portal.call(_process_next, Event(), refresh_model_catalog, strategies)
+            parse_document.assert_not_called()
+            indexed = store.write.await_args.args[0]
+            assert indexed[0].parent_id == parent_id
             with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
                 # 验证fetchone 的结果等于有序元组。
                 assert connection.execute("SELECT status FROM knowledge.documents WHERE id = %s", (doc_id,)).fetchone() == ("ready",)
@@ -239,12 +245,19 @@ def test_model_change_during_vector_write_requeues_cached_document():  # 验证�
         entered.set()  # 允许测试线程更新模型。
         assert await asyncio.to_thread(release.wait, 5)  # 模拟外部 I/O 有界等待。
 
-    async def store_for_generation(model_name, *, catalog):  # 确认 Worker 使用固定目录快照。
-        generations.append(catalog.embedding_index_key(model_name))  # 收集实际向量写入目标。
+    async def store_for_generation(model_name, catalog_id):
+        assert str(catalog_id) == model_registry.embedding_index_key(model_name)
+        generations.append(catalog_id)
         return old_store if len(generations) == 1 else new_store  # 切换后必须打开新目标。
 
-    old_store.add_documents.side_effect = write_old  # 只有第一个向量写入需要等待。
+    old_store.write.side_effect = write_old
     parsed = AsyncMock(return_value="# 测试文档\n这是会被索引的正文。")  # 通过检查点验证只解析一次。
+    strategies = IngestionStrategies(
+        parse=parsed,
+        normalize_titles=normalize_document_headings,
+        chunker=ParentChildSplitter(),
+        open_index=store_for_generation,
+    )
     with TestClient(app) as client:  # API 与测试线程中的独立 Worker 共用真实 PostgreSQL。
         admin = _admin(client)  # 管理员可更新模型平台。
         platform_body = {"name": name, "provider": "ollama", "base_url": "http://127.0.0.1:11434"}  # 建立独立平台。
@@ -264,31 +277,27 @@ def test_model_change_during_vector_write_requeues_cached_document():  # 验证�
         sent.raise_for_status()  # 校验上传完成。
         doc_id = sent.json()["doc_id"]  # 使用上传接口返回的文档 ID。
         client.post("/api/knowledge/document-ingest", headers=admin, json={"doc_id": doc_id}).raise_for_status()  # 进入持久队列。
-        with (  # 保留真实数据库和 Worker，替换外部模型与 Milvus。
-            patch("app.modules.knowledge.ingestion.worker.parse_document_to_markdown", new=parsed),  # 统计解析次数。
-            patch("app.modules.knowledge.ingestion.worker.get_embedding_store", side_effect=store_for_generation),  # 模拟两代集合。
-        ):  # 开始代际竞态测试。
-            first = client.portal.start_task_soon(_process_next, Event(), refresh_model_catalog)  # 异步开始旧代际任务。
-            try:  # 更新完成后无论结果如何都释放旧写入。
-                assert entered.wait(5)  # 证明更新时旧集合正在被写入。
-                changed = client.post(  # 管理员修改向量空间。
-                    "/api/models/platforms/update", headers=admin,  # 使用真实控制台 API。
-                    json={**platform_body, "id": platform_id, "base_url": "http://127.0.0.1:11435"},  # 改用新连接地址。
-                )  # 管理端无需等待长写入。
-                assert changed.status_code == 200 and changed.json()["reindex_documents"] == 0  # 当前文档仍在途。
-            finally:  # 避免测试异常导致后台挂起。
-                release.set()  # 让旧写入到达最终提交检查。
-            assert first.result(5)  # Worker 已处理代际过期分支。
-            assert old_store.delete_by_expr.await_count == 2  # 写前删除旧半成品，发现代际变化后清理本次向量。
-            before = client.get("/api/knowledge/list", headers=admin).json()  # 读取重新排队后的文档。
-            doc = next(item["documents"][0] for item in before if item["kb_id"] == kb_id)  # 只核对本次上传。
-            assert doc["status"] == "processing" and doc["ingest_stage"] == "queued"  # 旧代际从未发布为就绪。
-            assert client.portal.call(_process_next, Event(), refresh_model_catalog)  # 领取刚被重排的文档。
-            parsed.assert_awaited_once()  # 新向量任务复用现有 Markdown。
-            assert len(set(generations)) == 2  # 确实访问了不同物理索引代际。
-            after = client.get("/api/knowledge/list", headers=admin).json()  # 检查持久业务终态。
-            doc = next(item["documents"][0] for item in after if item["kb_id"] == kb_id)  # 定位本次文档。
-            assert doc["status"] == "ready"  # 只有新代际写完才发布。
+        first = client.portal.start_task_soon(_process_next, Event(), refresh_model_catalog, strategies)
+        try:
+            assert entered.wait(5)
+            changed = client.post(
+                "/api/models/platforms/update", headers=admin,
+                json={**platform_body, "id": platform_id, "base_url": "http://127.0.0.1:11435"},
+            )
+            assert changed.status_code == 200 and changed.json()["reindex_documents"] == 0
+        finally:
+            release.set()
+        assert first.result(5)
+        assert old_store.clear_document.await_count == 2
+        before = client.get("/api/knowledge/list", headers=admin).json()
+        doc = next(item["documents"][0] for item in before if item["kb_id"] == kb_id)
+        assert doc["status"] == "processing" and doc["ingest_stage"] == "queued"
+        assert client.portal.call(_process_next, Event(), refresh_model_catalog, strategies)
+        parsed.assert_awaited_once()
+        assert len(set(generations)) == 2
+        after = client.get("/api/knowledge/list", headers=admin).json()
+        doc = next(item["documents"][0] for item in after if item["kb_id"] == kb_id)
+        assert doc["status"] == "ready"
         with patch("app.modules.knowledge.service.get_embedding_store", return_value=new_store):  # 清理时也隔离真实向量服务。
             client.post("/api/knowledge/delete", headers=admin, json={"kb_id": kb_id}).raise_for_status()  # 删除文档与任务历史。
         client.post("/api/models/delete", headers=admin, json={"id": model_id}).raise_for_status()  # 删除独立模型。

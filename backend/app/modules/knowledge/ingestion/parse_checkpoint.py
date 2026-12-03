@@ -86,3 +86,12 @@ class ParseCheckpoint:  # 定义 ParseCheckpoint 的数据结构与行为。
     # 原子保存全部批次合并后的文本。
     def save_markdown(self, markdown: str) -> None:  # 原子保存全部批次合并后的文本。
         self._write("parsed.md", markdown)  # 调用 _write 处理当前值。
+
+    def load_raw_markdown(self) -> str | None:
+        try:
+            return (self.path / "raw.md").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+
+    def save_raw_markdown(self, markdown: str) -> None:
+        self._write("raw.md", markdown)

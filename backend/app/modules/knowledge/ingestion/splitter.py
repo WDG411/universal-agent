@@ -4,14 +4,13 @@ from __future__ import annotations  # 引入 annotations，供下文使用。
 
 from uuid import UUID, uuid4  # 使用贯穿 API、数据库和检查点的标准标识类型，并生成独立的随机标识。
 
-from langchain_core.documents import Document  # 引入 Document，供下文使用。
 from langchain_text_splitters import (  # 从 langchain_text_splitters 引入下面这组依赖。
     MarkdownHeaderTextSplitter,  # 补全当前多行表达式的组成项。
     RecursiveCharacterTextSplitter,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
 
 from ..exceptions import DocumentParseError  # 引入 DocumentParseError，供下文使用。
-from ..chunk_models import KnowledgeParentChunk  # 引入 KnowledgeParentChunk，供下文使用。
+from .strategies import ChildChunk, ParentChunk
 
 MAX_PARENT_CHUNK_CHARS = 2200  # 设置MAX_PARENT_CHUNK_CHARS。
 _SEPARATORS = ["\n\n", "\n", "。", "；", ";", "，", ",", " ", ""]  # 设置_SEPARATORS。
@@ -39,8 +38,7 @@ class ParentChildSplitter:  # 定义 ParentChildSplitter 的数据结构与行�
         chunk_strategy: str,  # 接收参数 chunk_strategy，类型由签名约束。
         child_chunk_size: int,  # 接收参数 child_chunk_size，类型由签名约束。
         child_chunk_overlap: int,  # 接收参数 child_chunk_overlap，类型由签名约束。
-    ) -> tuple[list[KnowledgeParentChunk], list[Document]]:  # 使用list作为当前表达式的输入。
-        """将 Markdown 切分为 `(父语义块 ORM 列表, 子向量块 Document 列表)`"""
+    ) -> tuple[list[ParentChunk], list[ChildChunk]]:
         cleaned = markdown.strip()  # 清理边缘的字符，结果存入cleaned。
         if not cleaned:  # 仅当条件成立时执行：未满足cleaned。
             raise DocumentParseError("文档正文为空，无法切分")  # 抛出创建 DocumentParseError 实例，交由上层处理。
@@ -51,7 +49,7 @@ class ParentChildSplitter:  # 定义 ParentChildSplitter 的数据结构与行�
             raw_parents = cls._split_markdown_parents(cleaned)  # _split_markdown_parents 的结果，结果存入raw_parents。
 
         parents = [  # 设置parents。
-            KnowledgeParentChunk(id=uuid4(), doc_id=doc_id, section_path=path, content=text)  # 为调用传入 id。
+            ParentChunk(id=uuid4(), doc_id=doc_id, section_path=path, content=text)
             for path, text in raw_parents  # 持续消费当前序列的元素。
         ]  # 结束参数声明，进入函数体。
         children = cls.split_children(  # split_children 的结果，结果存入children。
@@ -62,11 +60,11 @@ class ParentChildSplitter:  # 定义 ParentChildSplitter 的数据结构与行�
 
     @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
     def split_children(  # 声明 split_children 入口，具体输入和返回值由签名约束。
-        parents: list[KnowledgeParentChunk], *, user_id: int, kb_id: UUID,  # 传入知识库 ID。
+        parents: list[ParentChunk], *, user_id: int, kb_id: UUID,
         child_chunk_size: int, child_chunk_overlap: int,  # 接收参数 child_chunk_size，类型由签名约束。
-    ) -> list[Document]:  # 使用list作为当前表达式的输入。
+    ) -> list[ChildChunk]:
         # 初次入库与重建索引使用同一个子块切分算法。重建时父块 ID 继续有效。
-        child_chunks: list[Document] = []  # 设置子块列表或数量并声明其类型。
+        child_chunks: list[ChildChunk] = []
         for parent in parents:  # 逐项处理parents中的 parent。
             section_path = parent.section_path  # 设置章节层级。
             header_prefix = f"{' > '.join(section_path)}\n" if section_path else ""  # 按当前条件为header_prefix选择对应值。
@@ -81,20 +79,16 @@ class ParentChildSplitter:  # 定义 ParentChildSplitter 的数据结构与行�
                 separators=_SEPARATORS,  # 为调用传入 separators。
                 keep_separator="end",  # 为调用传入 keep_separator。
             )  # 结束 RecursiveCharacterTextSplitter 的参数列表。
-            sub_docs = child_splitter.create_documents(  # 组装 documents，结果存入sub_docs。
-                [parent.content],  # 使用parent作为当前表达式的输入。
-                metadatas=[  # 为调用传入 metadatas。
-                    {  # 补充当前集合的这一项。
-                        "user_id": int(user_id),  # 将账户 ID加入当前映射。
-                        "kb_id": str(kb_id),  # 将知识库 ID加入当前映射。
-                        "doc_id": str(parent.doc_id),  # 将文档 ID加入当前映射。
-                        "parent_id": str(parent.id),  # 将父块 ID加入当前映射。
-                    }  # 结束当前键值映射。
-                ],  # 结束当前集合。
-            )  # 结束 child_splitter.create_documents 的参数列表。
-            for child in sub_docs:  # 逐项处理sub_docs中的 child。
-                child.page_content = f"{header_prefix}{child.page_content}".strip()  # 清理边缘的字符，结果存入child.page_content。
-                child_chunks.append(child)  # 把当前项追加到末尾。
+            child_chunks.extend(
+                ChildChunk(
+                    content=f"{header_prefix}{text}".strip(),
+                    user_id=user_id,
+                    kb_id=kb_id,
+                    doc_id=parent.doc_id,
+                    parent_id=parent.id,
+                )
+                for text in child_splitter.split_text(parent.content)
+            )
 
         return child_chunks  # 返回子块列表或数量。
 

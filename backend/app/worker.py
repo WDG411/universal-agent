@@ -10,6 +10,11 @@ from app.core.logging import configure_logging  # 初始化独立进程的结构
 from app.infra.database import check_database, close_database  # 校验部署结构并释放连接。
 from app.infra.llm import model_registry  # 关闭此进程持有的模型客户端。
 from app.infra.milvus import close_milvus_store  # 关闭当前 Worker 的向量客户端。
+from app.modules.knowledge.ingestion.adapters import open_vector_index
+from app.modules.knowledge.ingestion.parsers import parse_document_to_markdown
+from app.modules.knowledge.ingestion.splitter import ParentChildSplitter
+from app.modules.knowledge.ingestion.strategies import IngestionStrategies
+from app.modules.knowledge.ingestion.titles import normalize_document_headings
 from app.modules.knowledge.ingestion.worker import run_ingestion_worker  # 执行持久队列消费。
 from app.modules.models.service import refresh_model_catalog  # 在任务绑定向量集合前刷新目录。
 
@@ -26,7 +31,13 @@ async def main() -> None:  # 在单独进程管理队列资源。
     try:  # 运行前先确认数据库初始化完成。
         await check_database()  # 连接并只读验证 Docker 提供的结构。
         await refresh_model_catalog()  # 加载当前模型目录。
-        await run_ingestion_worker(stop, refresh_model_catalog, concurrency=concurrency)  # 启动配置数量的槽位。
+        strategies = IngestionStrategies(
+            parse=parse_document_to_markdown,
+            normalize_titles=normalize_document_headings,
+            chunker=ParentChildSplitter(),
+            open_index=open_vector_index,
+        )
+        await run_ingestion_worker(stop, refresh_model_catalog, strategies=strategies, concurrency=concurrency)
     finally:  # 消费停止后统一释放此进程连接。
         await model_registry.aclose()  # 关闭上游模型客户端。
         close_milvus_store()  # 关闭已用集合的客户端。

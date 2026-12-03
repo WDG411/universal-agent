@@ -7,13 +7,10 @@ from pathlib import Path  # 以结构化路径访问本地存储。
 from tempfile import TemporaryDirectory  # 引入 TemporaryDirectory，供下文使用。
 
 from anyio import to_thread  # 引入 to_thread，供下文使用。
-from langchain_core.messages import HumanMessage, SystemMessage  # 识别或构造用户消息，并向模型传入系统行为约束。
 from mineru import MinerU, PageLimitError  # 引入供本文件共用的 MinerU、PageLimitError。
 from pypdf import PdfReader, PdfWriter  # 引入供本文件共用的 PdfReader、PdfWriter。
 
 from app.core.config import settings  # 引入 settings，供下文使用。
-from app.core.logging import get_logger  # 获取结构化日志器。
-from app.infra.llm import get_role_model  # 解析职责绑定的对话模型。
 
 from ..exceptions import (  # 从 ..exceptions 引入下面这组依赖。
     DocumentParseError,  # 补全当前多行表达式的组成项。
@@ -22,21 +19,10 @@ from ..exceptions import (  # 从 ..exceptions 引入下面这组依赖。
 )  # 结束本组导入项。
 from .parse_checkpoint import ParseCheckpoint, ParsePaused  # 引入供本文件共用的 ParseCheckpoint、ParsePaused。
 
-logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
-
 TEXT_EXTENSIONS: frozenset[str] = frozenset({".md", ".markdown", ".txt"})  # 为TEXT_EXTENSIONS调用 frozenset 处理当前值。
 MINERU_EXTENSIONS: frozenset[str] = frozenset(  # 为MINERU_EXTENSIONS调用 frozenset 处理当前值。
     {".pdf", ".doc", ".docx", ".ppt", ".pptx", ".png", ".jpg", ".jpeg"}  # 附加这行文字到当前模板或固定值。
 )  # 结束 frozenset 的参数列表。
-
-MARKDOWN_OPTIMIZATION_PROMPT = (  # 保存 MARKDOWN_OPTIMIZATION_PROMPT 使用的原始文本模板。
-    "下面这份 Markdown 文档是从复杂版式文档（如 PDF 表格、多栏排版）经 OCR 提取得到的，可能存在标题层级错乱。\n"  # 附加这行文字到当前模板或固定值。
-    "请你在严格保持原文语义与条款数据一字不改的前提下，修正为格式规范的 Markdown：\n"  # 附加这行文字到当前模板或固定值。
-    "1. 标题等级从 `#` 一级标题起逐层递增（`#`、`##`、`###`、`####`），目录或封面标题不参与正文层级。\n"  # 附加这行文字到当前模板或固定值。
-    "2. 去除页眉页脚噪音与无意义空白，保留完整表格和列表内容。\n"  # 附加这行文字到当前模板或固定值。
-    "3. 直接输出整理后的 Markdown 正文，不要附加解释或 ```markdown 代码围栏。"  # 附加这行文字到当前模板或固定值。
-)  # 结束当前多行表达式。
-
 
 # 上传阶段校验可接受格式。确认或重试可以进一步要求解析服务已配置。
 def validate_upload_supported(filename: str, *, require_parser: bool = True) -> str:  # 上传阶段校验可接受格式。确认或重试可以进一步要求解析服务已配置。
@@ -167,20 +153,6 @@ def _extract_with_mineru_sync(  # 在同步线程中使用解析客户端。无�
         client.close()  # 执行 close 步骤。
 
 
-# 结构整理只在适当大小的 OCR 结果上运行，输出用于下一步切块。
-async def _optimize_markdown_headings(raw_markdown: str) -> str:  # 结构整理只在适当大小的 OCR 结果上运行，输出用于下一步切块。
-    """使用内部 router 职能模型规范化 MinerU 输出的 Markdown 标题层级"""
-    model = get_role_model("router", disable_streaming=True)  # 解析职责绑定的对话模型，结果存入模型客户端。
-    response = await model.ainvoke(  # 等待异步运行组件并等待结构化结果，结果存入HTTP 响应。
-        [  # 补充当前集合的这一项。
-            SystemMessage(content=MARKDOWN_OPTIMIZATION_PROMPT),  # 提供正文内容。
-            HumanMessage(content=raw_markdown),  # 提供正文内容。
-        ]  # 结束当前集合。
-    )  # 结束 model.ainvoke 的参数列表。
-    optimized = str(getattr(response, "content", "") or "").strip()  # 清理边缘的字符，结果存入optimized。
-    return optimized or raw_markdown  # 返回optimized或raw_markdown。
-
-
 # 统一解析入口，纯文本直接读取，富格式进入 OCR 分支。
 async def parse_document_to_markdown(  # 统一解析入口，纯文本直接读取，富格式进入 OCR 分支。
     file_path: Path, *, checkpoint: ParseCheckpoint | None = None,  # 接收参数 file_path，类型由签名约束。
@@ -202,12 +174,7 @@ async def parse_document_to_markdown(  # 统一解析入口，纯文本直接读
         if not token:  # 仅当条件成立时执行：未满足token。
             raise MinerUTokenMissingError()  # 抛出创建 MinerUTokenMissingError 实例，交由上层处理。
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            raw_markdown = await to_thread.run_sync(_extract_with_mineru_sync, file_path, token, checkpoint)  # 等待run_sync 的结果，结果存入raw_markdown。
-            # 长文档直接保留 OCR 正文，避免整篇重写受模型输出长度限制而丢失章节。
-            if len(raw_markdown) > 8000:  # 仅当条件成立时执行：统计元素数量大于8000。
-                return raw_markdown  # 返回raw_markdown。
-            logger.info("MinerU 文档解析完成，开始标题层级规整", file_name=file_path.name)  # 记录关键运行进展。
-            return await _optimize_markdown_headings(raw_markdown)  # 返回等待_optimize_markdown_headings 的结果。
+            return await to_thread.run_sync(_extract_with_mineru_sync, file_path, token, checkpoint)
         except (DocumentParseError, ParsePaused):  # 捕获有序元组并进入恢复或响应处理。
             raise  # 保留原异常与调用栈继续向外传播。
         except Exception as exc:  # noqa: BLE001

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标�
 from app.modules.models.models import ModelEntry  # 查询当前索引代际。
 
 from .chunk_models import KnowledgeParentChunk  # 引入 KnowledgeParentChunk，供下文使用。
+from .ingestion.strategies import ParentChunk
 from .retrieval.repository import ParentChunkRepository  # 引入 ParentChunkRepository，供下文使用。
 
 from .models import IngestionJob, KnowledgeBase, KnowledgeDocument  # 使用知识库与入库的持久实体。
@@ -158,9 +159,13 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
         return job  # 返回job。
 
     # 声明异步 get_parent_chunks_for_reindex 入口，具体输入和返回值由签名约束。
-    async def get_parent_chunks_for_reindex(self, doc_id: UUID) -> list[KnowledgeParentChunk]:
-        # 内部 Worker 从已领取任务拿到文档 ID。父块内容和章节仍在原 SQL 表中。
-        return list(await self.session.scalars(select(KnowledgeParentChunk).where(KnowledgeParentChunk.doc_id == doc_id)))  # 返回展开为列表。
+    async def get_parent_chunks_for_reindex(self, doc_id: UUID) -> list[ParentChunk]:
+        stmt = select(KnowledgeParentChunk).where(KnowledgeParentChunk.doc_id == doc_id)
+        rows = await self.session.scalars(stmt)
+        return [
+            ParentChunk(id=row.id, doc_id=row.doc_id, section_path=row.section_path, content=row.content)
+            for row in rows
+        ]
 
     # 在同一业务事务内写父块、更新统计和发布就绪状态。
     async def mark_document_ready(  # 在同一业务事务内写父块、更新统计和发布就绪状态。
@@ -169,11 +174,15 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
         doc: KnowledgeDocument,  # 接收参数 doc，类型由签名约束。
         job: IngestionJob,  # 接收参数 job，类型由签名约束。
         kb: KnowledgeBase,  # 接收参数 kb，类型由签名约束。
-        parent_chunks: list[KnowledgeParentChunk],  # 传入父块列表或数量。
+        parent_chunks: list[ParentChunk],
         child_count: int,  # 接收参数 child_count，类型由签名约束。
     ) -> KnowledgeDocument:  # 使用KnowledgeDocument作为当前表达式的输入。
         if not job.reuse_parent_chunks:  # 仅当条件成立时执行：未满足job的 reuse_parent_chunks。
-            await self.parent_repo.replace_for_document(doc.id, parent_chunks)  # 等待replace_for_document 的结果完成。
+            rows = [
+                KnowledgeParentChunk(id=chunk.id, doc_id=doc.id, section_path=chunk.section_path, content=chunk.content)
+                for chunk in parent_chunks
+            ]
+            await self.parent_repo.replace_for_document(doc.id, rows)
         now = datetime.now(timezone.utc)  # now 的结果，结果存入now。
         # 父块、计数及文档状态一起成功后才能被 PostgreSQL 检索回表使用。
         doc.status = "ready"  # 设置doc.status。
