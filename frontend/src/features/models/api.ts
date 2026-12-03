@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
 import type {
   CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianSpeechResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
-  ModelSaveResponse, ModelUpdate, PlatformCreate, PlatformUpdate,
+  ModelSaveResponse, ModelUpdate, PlatformCreate, PlatformDelete, PlatformUpdate,
 } from '@/protocol/api';
 import { voiceConfigKey } from '@/protocol/voice';
 import { ApiError, httpGet, httpPost } from '@/shared/api/http';
@@ -84,7 +84,7 @@ type ModelAction =  // 声明 ModelAction 的调用入口及其输入约定。
   | { kind: 'role'; body: { role: CatalogRole; model_id: string } }  // 允许这一个类型或状态分支。
   | { kind: 'platform-create'; body: PlatformCreate }  // 允许这一个类型或状态分支。
   | { kind: 'platform-update'; body: PlatformUpdate }  // 允许这一个类型或状态分支。
-  | { kind: 'platform-delete'; body: { id: string } };  // 允许这一个类型或状态分支。
+  | { kind: 'platform-delete'; body: PlatformDelete };
 
 const endpoint: Record<ModelAction['kind'], string> = {  // 计算或保存 endpoint。
   create: 'create', update: 'update', delete: 'delete', role: 'set-role',  // 提供 create 的值或类型约束。
@@ -97,5 +97,10 @@ export function useModelConsoleAction() {  // 声明 useModelConsoleAction 的�
     // 前端通过协议规定的 POST 动作提交。模型操作和职责命令复用同一保存状态。
     mutationFn: ({ kind, body }: ModelAction) => httpPost<typeof body, ModelSaveResponse>(`/models/${endpoint[kind]}`, body),  // 提供 mutationFn 的值或类型约束。
     onSuccess: () => refreshCatalog(cache),
+    onError: async (error, action) => {
+      if (action.kind === 'platform-delete' && error instanceof ApiError && error.code === 'MODEL_PLATFORM_MODELS_CHANGED') {
+        await cache.invalidateQueries({ queryKey: consoleQueryKey });
+      }
+    },
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。

@@ -1,7 +1,7 @@
 # PostgreSQL 是目录的事实来源。控制台修改提交后更新运行时；其他 API 进程由 LISTEN/NOTIFY 同步。
 
 import asyncio  # 使用 Python 异步任务与事件循环。
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 import re  # 用正则匹配文本结构。
 from uuid import UUID, uuid4  # 使用贯穿 API、数据库和检查点的标准标识类型，并生成独立的随机标识。
@@ -30,7 +30,7 @@ from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本�
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
     CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianSpeechResponse, ModelCreate, ModelKey,
     ModelSaveResponse, ModelUpdate, ModelView,
-    PlatformCreate, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,  # 补全当前多行表达式的组成项。
+    PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,
     SpeechModelKind,
 )  # 结束本组导入项。
 
@@ -353,20 +353,19 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             count += await self.repo.queue_reindex(model.id, model.catalog_id)  # 为已就绪文档创建新代际任务。
         return count  # 返回count。
 
-    async def _check_unused(self, model_id: str) -> None:  # 声明异步 _check_unused 入口，具体输入和返回值由签名约束。
-        if await self.session.scalar(select(RoleBinding.role).where(RoleBinding.model_id == model_id).limit(1)):  # 仅当条件成立时执行：等待scalar 的结果。
-            raise ConflictError("请先为使用该模型的职责选择其他默认模型", code="MODEL_IN_USE")  # 抛出创建 ConflictError 实例，交由上层处理。
+    async def _check_unused(self, model_ids: Collection[str]) -> None:
+        if await self.session.scalar(select(RoleBinding.role).where(RoleBinding.model_id.in_(model_ids)).limit(1)):
+            raise ConflictError("请先为引用这些模型的职责更换默认模型", code="MODEL_IN_USE")
         # 向量依赖包括入库快照；已开启重排的库也需要保留其指定模型。
-        # 向量模型有显式外键；库内可选的重排模型在 JSONB 中，所以还需检查当前开关。
-        kb_dependency = select(KnowledgeBase.id).where(or_(  # limit 的结果，结果存入kb_dependency。
-            KnowledgeBase.embedding_model == model_id,  # 使用内部模型 ID作为当前表达式的输入。
-            (KnowledgeBase.config["rerank_model"].astext == model_id)  # 使用内部模型 ID作为当前表达式的输入。
-            & (KnowledgeBase.config["rerank_enabled"].astext == "true"),  # 附加这行文字到当前模板或固定值。
-        )).limit(1)  # 使用固定值明确本项参数。
-        if await self.session.scalar(kb_dependency) or await self.session.scalar(  # 仅当条件成立时执行：等待scalar 的结果或等待scalar 的结果。
-            select(IngestionJob.id).where(IngestionJob.embedding_model == model_id).limit(1)  # 使用固定值明确本项参数。
-        ):  # 结束 self.session.scalar 的参数列表。
-            raise ConflictError("模型仍被知识库或入库记录引用", code="MODEL_IN_USE")  # 抛出创建 ConflictError 实例，交由上层处理。
+        kb_dependency = select(KnowledgeBase.id).where(or_(
+            KnowledgeBase.embedding_model.in_(model_ids),
+            KnowledgeBase.config["rerank_model"].astext.in_(model_ids)
+            & (KnowledgeBase.config["rerank_enabled"].astext == "true"),
+        )).limit(1)
+        if await self.session.scalar(kb_dependency) or await self.session.scalar(
+            select(IngestionJob.id).where(IngestionJob.embedding_model.in_(model_ids)).limit(1)
+        ):
+            raise ConflictError("模型仍被知识库或入库记录引用", code="MODEL_IN_USE")
 
     async def create_platform(self, user: User, payload: PlatformCreate) -> None:  # 声明异步 create_platform 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
@@ -378,7 +377,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     async def update_platform(self, user: User, payload: PlatformUpdate) -> ModelSaveResponse:  # 声明异步 update_platform 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         platform = await self._get_platform(payload.id)  # 等待_get_platform 的结果，结果存入platform。
-        attached = list(await self.session.scalars(select(ModelEntry).where(ModelEntry.platform_id == platform.id)))  # 展开为列表，结果存入attached。
+        attached = await self.repo.platform_models(platform.id)
         for entry in attached:  # 逐项处理attached中的 entry。
             self._check_kind(payload.provider, entry.kind)  # 调用 _check_kind 处理当前值。
 
@@ -392,13 +391,25 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
         return ModelSaveResponse(reindex_documents=reindex_count)  # 返回创建 ModelSaveResponse 实例。
 
-    async def delete_platform(self, user: User, payload: PlatformKey) -> None:  # 声明异步 delete_platform 入口，具体输入和返回值由签名约束。
-        revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
-        platform = await self._get_platform(payload.id)  # 等待_get_platform 的结果，结果存入platform。
-        if await self.session.scalar(select(ModelEntry.id).where(ModelEntry.platform_id == platform.id).limit(1)):  # 仅当条件成立时执行：等待scalar 的结果。
-            raise ConflictError("请先移动或删除平台下的模型", code="MODEL_PLATFORM_IN_USE")  # 抛出创建 ConflictError 实例，交由上层处理。
-        await self.session.delete(platform)  # 等待按指定条件移除记录完成。
-        await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+    async def delete_platform(self, user: User, payload: PlatformDelete) -> None:
+        revision = await self._start_edit(user)
+        platform = await self._get_platform(payload.id)
+        attached = await self.repo.platform_models(platform.id)
+        model_ids = {model.id for model in attached}
+        # Compare under the catalog lock so concurrent edits cannot add unconfirmed models.
+        if model_ids != set(payload.model_ids):
+            raise ConflictError("关联模型列表已变化，请核对后重新确认", code="MODEL_PLATFORM_MODELS_CHANGED")
+        if model_ids:
+            await self._check_unused(model_ids)
+            await self._check_voice_references(model.id for model in attached if model.kind == "tts")
+            try:
+                # Delete the children first while keeping the whole change in one transaction.
+                await self.repo.delete_platform_models(platform.id, model_ids)
+            except IntegrityError as exc:
+                await self.session.rollback()
+                raise ConflictError("模型仍被引用，无法完成删除", code="MODEL_IN_USE") from exc
+        await self.session.delete(platform)
+        await self._finish_edit(revision)
 
     async def create(self, user: User, payload: ModelCreate) -> None:  # 声明异步 create 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
@@ -439,7 +450,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             await self._check_voice_references((model.id,))
         if payload.kind != model.kind or (not payload.enabled and model.enabled):  # 仅当条件成立时执行：类型标识不同于类型标识或未满足是否启用且是否启用。
             # 已挂载的索引和默认职责需要继续使用兼容、已启用的模型。
-            await self._check_unused(model.id)  # 等待_check_unused 的结果完成。
+            await self._check_unused((model.id,))
 
         old_space = (model.upstream_name, model.platform_id, model.dimensions)  # 设置old_space。
         for field, value in payload.model_dump(exclude={"id"}).items():  # 逐项处理items 的结果中的 有序元组。
@@ -453,7 +464,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     async def delete(self, user: User, payload: ModelKey) -> None:  # 按指定条件移除记录。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
-        await self._check_unused(model.id)  # 等待_check_unused 的结果完成。
+        await self._check_unused((model.id,))
         if model.kind == "tts":
             await self._check_voice_references((model.id,))
         # 仅删除目录记录。已引用项先被业务检查或 PostgreSQL 外键拒绝。

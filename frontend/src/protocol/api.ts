@@ -177,6 +177,11 @@ export interface PlatformUpdate extends PlatformCreate {  // 定义 PlatformUpda
   id: string;  // 提供 id 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
+export interface PlatformDelete {
+  id: string;
+  model_ids: string[];
+}
+
 export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {  // 定义 ModelPlatform 所使用的字段或可选类型。
   id: string;  // 提供 id 的值或类型约束。
   has_api_key: boolean;  // 记录平台是否已保存密钥的标记。

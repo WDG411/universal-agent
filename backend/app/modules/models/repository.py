@@ -2,7 +2,7 @@
 
 from uuid import UUID  # 传递固定的索引代际。
 
-from sqlalchemy import select, text  # 构建数据库查询。
+from sqlalchemy import delete, select, text  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
 from app.modules.knowledge.notifications import notify_ingestion_change, notify_ingestion_queued  # 引入 notify_ingestion_change，供下文使用。
@@ -29,6 +29,14 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
     async def models(self) -> list[ModelEntry]:  # 声明异步 models 入口，具体输入和返回值由签名约束。
         # 同类型模型按 ID 稳定排序，前端刷新后不会随扫描顺序跳动。
         return list(await self.session.scalars(select(ModelEntry).order_by(ModelEntry.kind, ModelEntry.id)))  # 返回展开为列表。
+
+    async def platform_models(self, platform_id: UUID) -> list[ModelEntry]:
+        return list(await self.session.scalars(select(ModelEntry).where(ModelEntry.platform_id == platform_id)))
+
+    async def delete_platform_models(self, platform_id: UUID, model_ids: set[str]) -> None:
+        await self.session.execute(delete(ModelEntry).where(
+            ModelEntry.platform_id == platform_id, ModelEntry.id.in_(model_ids),
+        ))
 
     async def platform_speech_keys(self, platform_id: UUID) -> set[tuple[str, str]]:
         keys = select(ModelEntry.kind, ModelEntry.upstream_name).where(

@@ -137,7 +137,12 @@ def test_model_console_shares_platform_connection_and_preserves_generated_id():
                 assert get_chat_model(ident).invoke("test").content == "ready"  # 验证正文内容等于「ready」。
                 assert received[-1][1:] == (f"Bearer {rotated}", name)  # 验证received中指定的项中指定的项等于有序元组。
 
-            assert client.post("/api/models/platforms/delete", json={"id": platform_id}, headers=admin).status_code == 409  # 验证HTTP 状态码等于409。
+            delete_platform = "/api/models/platforms/delete"
+            confirmation = {"id": platform_id, "model_ids": model_ids}
+            for ids in ([], model_ids[:1], [*model_ids, "model-from-another-platform"]):
+                stale = client.post(delete_platform, json={**confirmation, "model_ids": ids}, headers=admin)
+                assert (stale.status_code, stale.json()["code"]) == (409, "MODEL_PLATFORM_MODELS_CHANGED")
+            assert client.post(delete_platform, json=confirmation, headers=member).status_code == 403
             # 验证HTTP 状态码等于422。
             assert client.post("/api/models/set-role", json={"role": "embedding", "model_id": model_id}, headers=admin).status_code == 422
             # 让 HTTP 非成功响应立即导致测试失败。
@@ -145,6 +150,20 @@ def test_model_console_shares_platform_connection_and_preserves_generated_id():
             changed_role = True  # 设置changed_role。
             assert client.get("/api/meta/models", headers=admin).json()["model_labels"][model_id] == "测试模型"  # 验证json 的结果中指定的项中指定的项等于「测试模型」。
             assert client.post("/api/models/delete", json={"id": model_id}, headers=admin).status_code == 409  # 验证HTTP 状态码等于409。
+            blocked = client.post(delete_platform, json=confirmation, headers=admin)
+            assert (blocked.status_code, blocked.json()["code"]) == (409, "MODEL_IN_USE")
+            assert _entry(client, admin, second_name)["id"] == model_ids[1]
+            assert _platform(client, admin, first_name)["id"] == platform_id
+
+            client.post("/api/models/set-role", json={"role": "router", "model_id": original_role}, headers=admin).raise_for_status()
+            changed_role = False
+            client.post(delete_platform, json=confirmation, headers=admin).raise_for_status()
+            catalog = client.get("/api/models/list", headers=admin).json()
+            assert all(entry["id"] != platform_id for entry in catalog["platforms"])
+            assert not set(model_ids).intersection(entry["id"] for entry in catalog["models"])
+            assert not set(model_ids).intersection(model_registry.list_models())
+            model_ids.clear()
+            platform_id = None
         finally:  # 无论任务成功、异常或取消，都执行资源收尾。
             if changed_role:  # 仅当条件成立时执行：changed_role。
                 client.post("/api/models/set-role", json={"role": "router", "model_id": original_role}, headers=admin)  # 调用 post 处理当前值。
@@ -197,6 +216,10 @@ def test_platform_address_change_enqueues_previously_indexed_document():  # 验�
                     "                    (doc_id, status, chunking, embedding_model, started_at, finished_at)\n"  # 为原始成功记录保存分块配置和执行时间。
                     "                    VALUES (%s, 'succeeded', %s, %s, now(), now())\n"  # 写入固定成功状态与用例配置，供后续重建复用。
                     "                ", (doc_id, strategy, ident))  # 使用ident作为当前表达式的输入。
+            blocked = client.post("/api/models/platforms/delete", json={"id": platform_id, "model_ids": [ident]}, headers=admin)
+            assert (blocked.status_code, blocked.json()["code"]) == (409, "MODEL_IN_USE")
+            assert _entry(client, admin, name)["id"] == ident
+
             response = client.post('/api/models/platforms/update', json={  # post 的结果，结果存入HTTP 响应。
                 **platform_body, 'id': platform_id, 'base_url': 'http://127.0.0.1:11435',  # 将附加键值展开到调用或映射中。
             }, headers=admin)  # 为调用传入 headers。

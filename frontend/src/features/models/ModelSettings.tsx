@@ -74,6 +74,9 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   const catalog = query.data;
   const models = catalog?.models;
   const error = action.error?.message;
+  const modelsToDelete = editor?.kind === 'platform-delete'
+    ? models?.filter(({ platform_id }) => platform_id === editor.item.id) ?? []
+    : [];
 
   function open(next: Editor | null) {
     action.reset();
@@ -232,13 +235,37 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
           />
         )}
         {editor?.kind === 'platform-delete' && (
-          <DialogContent title="删除平台" description={`删除「${editor.item.name}」？如仍有关联模型，请先把模型移到其他平台`}>
+          <DialogContent
+            title="删除平台"
+            description={modelsToDelete.length ? `将删除「${editor.item.name}」和下列模型` : `删除「${editor.item.name}」？`}
+            className="max-h-[90dvh] overflow-y-auto"
+          >
+            {modelsToDelete.length > 0 && (
+              <ul
+                aria-label="关联模型"
+                tabIndex={0}
+                className="mb-4 max-h-48 divide-y divide-slate-100 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-slate-50/60 focus-visible:outline-2 focus-visible:outline-blue-400"
+              >
+                {modelsToDelete.map((model) => (
+                  <li key={model.id} className="px-3 py-2 text-sm text-slate-900">
+                    <div className="break-all">{model.display_name}</div>
+                    {model.display_name !== model.upstream_name && (
+                      <div className="mt-0.5 break-all font-mono text-xs text-slate-500">{model.upstream_name}</div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
             {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+            {voiceRecovery}
             <div className="flex justify-end gap-2">
               <Button variant="outline" disabled={dialogPending} onClick={() => open(null)}>取消</Button>
               <Button variant="danger" disabled={dialogPending} onClick={() => {
-                action.mutate({ kind: 'platform-delete', body: { id: editor.item.id } }, { onSuccess: () => showSaved('已删除平台') });
-              }}>删除</Button>
+                action.mutate(
+                  { kind: 'platform-delete', body: { id: editor.item.id, model_ids: modelsToDelete.map(({ id }) => id) } },
+                  { onSuccess: () => showSaved(modelsToDelete.length ? '已删除平台及关联模型' : '已删除平台') },
+                );
+              }}>{action.isPending ? '正在删除…' : '删除'}</Button>
             </div>
           </DialogContent>
         )}

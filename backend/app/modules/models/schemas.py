@@ -99,6 +99,10 @@ class PlatformKey(BaseModel):  # 定义 PlatformKey 的数据结构与行为。
     id: UUID  # 声明id的类型约束。
 
 
+class PlatformDelete(PlatformKey):
+    model_ids: list[ModelId] = Field(default_factory=list)
+
+
 class PlatformView(PlatformParameters):  # 定义 PlatformView 的数据结构与行为。
     id: UUID  # 声明id的类型约束。
     has_api_key: bool  # 声明has_api_key的类型约束。

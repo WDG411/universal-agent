@@ -103,7 +103,7 @@
 | `GET /api/models/list` | `{ can_manage, platforms, models, providers, roles }` | 设置页模型、提供商和权限 |
 | `POST /api/models/platforms/create` | `{ ok }` | 新增共享平台连接 |
 | `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新共享平台，地址或协议变化时安排受影响的向量文档重建 |
-| `POST /api/models/platforms/delete` | `{ ok }` | 删除未关联模型的平台 |
+| `POST /api/models/platforms/delete` | `{ ok }` | 传 `{ id, model_ids }`，一次删除平台及确认框列出的模型 |
 | `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 管理员传 `{ id }`，将已适配的百炼语音模型导入指定 DashScope 平台 |
 | `POST /api/models/create` | `{ ok }` | 新增模型并关联平台，后端生成内部 ID |
 | `POST /api/models/update` | `{ ok, reindex_documents }` | 修改所属平台、模态和生成参数。向量空间变化时返回已排队文档数 |
@@ -116,6 +116,8 @@
 `base_url` 为 `null` 时使用提供商默认连接。自定义云端地址需要单独保存平台 API Key。该 Key 供同一平台的所有模型复用。编辑平台时省略 `api_key` 保留，显式传 `null` 清除。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回 `has_api_key`，并且仅向管理员展示 Base URL。
 
 语音模型导入按平台、模态和上游名称匹配已有条目，保留启用状态、内部 ID 和展示名。新条目默认启用，导入只更新本地模型目录。Sambert 需使用北京地域的百炼连接。
+
+删除平台时，`model_ids` 必须与平台当前关联的模型 ID 集合一致，省略时按空集合处理。列表有变化时返回 `409 MODEL_PLATFORM_MODELS_CHANGED`，客户端重新读取目录供管理员确认。存在默认职责、知识库、入库记录或私有音色引用时返回 `409 MODEL_IN_USE`。删除在一个事务中提交，任何关联模型无法删除时整次操作失败。
 
 修改向量服务、模型名称或维度时建立新的索引代际。已就绪文档会用保留的父块重新生成子块和向量。已经被职责或索引引用的模型改类型、停用或删除之前，须解除相应引用。
 
