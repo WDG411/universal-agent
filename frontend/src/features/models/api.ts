@@ -1,8 +1,8 @@
 // 读取并缓存模型职责目录，检查新版职责字段以识别误连旧后端。
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
 import type {
-  CatalogRole, ClearLocalVoiceProfilesResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
+  CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianSpeechResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
   ModelSaveResponse, ModelUpdate, PlatformCreate, PlatformUpdate,
 } from '@/protocol/api';
 import { voiceConfigKey } from '@/protocol/voice';
@@ -12,6 +12,24 @@ import { ApiError, httpGet, httpPost } from '@/shared/api/http';
 const metaQueryKey = ['meta', 'models'] as const;  // 计算或保存 metaQueryKey。
 // 设置页分开缓存完整模型参数和当前账户的管理权限。
 const consoleQueryKey = ['models', 'console'] as const;  // 计算或保存 consoleQueryKey。
+
+async function refreshCatalog(cache: QueryClient) {
+  await Promise.all([
+    cache.invalidateQueries({ queryKey: consoleQueryKey }),
+    cache.invalidateQueries({ queryKey: metaQueryKey }),
+    cache.invalidateQueries({ queryKey: voiceConfigKey }),
+  ]);
+}
+
+export function useImportBailianSpeech() {
+  const cache = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => httpPost<{ id: string }, ImportBailianSpeechResponse>(
+      '/models/platforms/import-bailian-speech', { id },
+    ),
+    onSuccess: () => refreshCatalog(cache),
+  });
+}
 
 export function referencedVoiceModelIds(error: Error | null): string[] {
   if (!(error instanceof ApiError) || error.status !== 409 || error.code !== 'MODEL_IN_USE') return [];
@@ -78,12 +96,6 @@ export function useModelConsoleAction() {  // 声明 useModelConsoleAction 的�
   return useMutation({  // 以当前分支的结果结束本步骤。
     // 前端通过协议规定的 POST 动作提交。模型操作和职责命令复用同一保存状态。
     mutationFn: ({ kind, body }: ModelAction) => httpPost<typeof body, ModelSaveResponse>(`/models/${endpoint[kind]}`, body),  // 提供 mutationFn 的值或类型约束。
-    onSuccess: async () => {  // 记录在请求成功后更新界面或缓存。
-      await Promise.all([  // 等待此异步操作完成再继续。
-        cache.invalidateQueries({ queryKey: consoleQueryKey }),  // 执行 cache.invalidateQueries，更新或消费当前数据。
-        cache.invalidateQueries({ queryKey: metaQueryKey }),  // 执行 cache.invalidateQueries，更新或消费当前数据。
-        cache.invalidateQueries({ queryKey: voiceConfigKey }),
-      ]);  // 结束或衔接当前声明、表达式或组件参数。
-    },  // 结束或衔接当前声明、表达式或组件参数。
+    onSuccess: () => refreshCatalog(cache),
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。

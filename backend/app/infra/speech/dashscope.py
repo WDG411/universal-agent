@@ -7,9 +7,11 @@ import json
 import secrets
 import string
 import struct
-from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Literal
+from array import array
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
+from sys import byteorder
+from typing import Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 import wave
@@ -18,13 +20,13 @@ import httpx
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus, WebSocketException
 
-SUPPORTED_ASR_MODELS = frozenset({"paraformer-realtime-v2"})
-SUPPORTED_TTS_MODELS = frozenset({
-    "cosyvoice-v3.5-flash",
-    "cosyvoice-v3.5-plus",
-    "cosyvoice-v3-flash",
-    "cosyvoice-v3-plus",
-})
+from .registry import (
+    ASRModelSpec,
+    TTSModelFamily,
+    TTSModelSpec,
+    get_asr_spec,
+    get_tts_spec,
+)
 
 VoiceStatus = Literal["pending", "ready", "failed"]
 
@@ -88,6 +90,31 @@ def _read_pcm(audio: bytes, *, min_seconds: int, max_seconds: int) -> bytes:
     return pcm
 
 
+def _downsample_pcm_8k(pcm: bytes) -> bytes:
+    # Apply a four-tap low-pass filter before decimating by two to reduce aliasing.
+    samples = array("h")
+    samples.frombytes(pcm)
+    if byteorder != "little":
+        samples.byteswap()
+    padded = [samples[0], *samples, samples[-1], samples[-1]]
+    reduced = array("h", (
+        (padded[i] + 3 * padded[i + 1] + 3 * padded[i + 2] + padded[i + 3]) // 8
+        for i in range(0, len(samples), 2)
+    ))
+    if byteorder != "little":
+        reduced.byteswap()
+    return reduced.tobytes()
+
+
+def _wav_data_uri(pcm: bytes) -> str:
+    # Re-encode validated samples so ancillary WAV chunks never leave the app.
+    data = io.BytesIO()
+    with wave.open(data, "wb") as wav:
+        wav.setparams((1, _AUDIO_SAMPLE_BYTES, _AUDIO_SAMPLE_RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return f"data:audio/wav;base64,{base64.b64encode(data.getvalue()).decode('ascii')}"
+
+
 def _provider_failure(code: object, *, status: int | None = None) -> SpeechProviderError:
     if code == "AllocationQuota.FreeTierOnly":
         return SpeechProviderError("百炼免费额度用尽或不可用，请检查当前语音模型的免费额度")
@@ -119,9 +146,10 @@ def _object_field(value: dict[str, object], name: str) -> dict[str, object]:
 
 async def _send(
     socket: ClientConnection, task_id: str, action: str, payload: dict[str, object],
+    *, streaming: Literal["duplex", "out"] = "duplex",
 ) -> None:
     await socket.send(json.dumps({
-        "header": {"action": action, "task_id": task_id, "streaming": "duplex"},
+        "header": {"action": action, "task_id": task_id, "streaming": streaming},
         "payload": payload,
     }, ensure_ascii=False))
 
@@ -148,6 +176,7 @@ async def _start(
     function: str,
     model: str,
     parameters: dict[str, object],
+    text: str | None = None,
 ) -> None:
     await _send(socket, task_id, "run-task", {
         "task_group": "audio",
@@ -155,16 +184,16 @@ async def _start(
         "function": function,
         "model": model,
         "parameters": parameters,
-        "input": {},
-    })
+        "input": {"text": text} if text is not None else {},
+    }, streaming="out" if text is not None else "duplex")
     event = await _receive(socket, task_id)
     if isinstance(event, bytes) or event[0] != "task-started":
         raise SpeechProviderError("百炼语音任务启动失败")
 
 
-async def _upload_pcm(socket: ClientConnection, task_id: str, pcm: bytes) -> None:
-    for offset in range(0, len(pcm), _PCM_CHUNK_BYTES):
-        await socket.send(pcm[offset:offset + _PCM_CHUNK_BYTES])
+async def _upload_pcm(socket: ClientConnection, task_id: str, pcm: bytes, chunk_size: int) -> None:
+    for offset in range(0, len(pcm), chunk_size):
+        await socket.send(pcm[offset:offset + chunk_size])
         # send() may finish synchronously until the buffer fills. Allow recognition events to drain.
         await asyncio.sleep(0)
     await _send(socket, task_id, "finish-task", {"input": {}})
@@ -187,8 +216,92 @@ async def _collect_transcript(socket: ClientConnection, task_id: str) -> str:
                     sentences.append(cleaned)
 
 
+ConnectionFactory = Callable[[], AbstractAsyncContextManager[ClientConnection]]
+
+
+class TTSStrategy(Protocol):
+    def synthesize(
+        self, spec: TTSModelSpec, voice: str | None, text: str, connect_ws: ConnectionFactory,
+    ) -> AsyncGenerator[bytes, None]: ...
+
+
+async def _transcribe_duplex(spec: ASRModelSpec, pcm: bytes, connect_ws: ConnectionFactory) -> str:
+    task_id = str(uuid4())
+    chunk_size = _PCM_CHUNK_BYTES * spec.sample_rate // _AUDIO_SAMPLE_RATE
+    async with connect_ws() as socket:
+        await _start(socket, task_id, task="asr", function="recognition", model=spec.name, parameters={
+            "format": "pcm",
+            "sample_rate": spec.sample_rate,
+        })
+        upload = asyncio.create_task(_upload_pcm(socket, task_id, pcm, chunk_size))
+        transcript = asyncio.create_task(_collect_transcript(socket, task_id))
+        try:
+            async with asyncio.timeout(_ASR_MAX_SECONDS + _RESPONSE_TIMEOUT):
+                _, text = await asyncio.gather(upload, transcript)
+                return text
+        finally:
+            upload.cancel()
+            transcript.cancel()
+            await asyncio.gather(upload, transcript, return_exceptions=True)
+
+
+async def _audio_chunks(socket: ClientConnection, task_id: str) -> AsyncIterator[bytes]:
+    while True:
+        result = await _receive(socket, task_id)
+        if isinstance(result, bytes):
+            if result:
+                yield result
+        elif result[0] == "task-finished":
+            return
+
+
+class DuplexWebSocketTTSStrategy:
+    """Duplex WebSocket SpeechSynthesizer strategy shared by CosyVoice and Qwen-Audio-TTS."""
+
+    async def synthesize(
+        self, spec: TTSModelSpec, voice: str | None, text: str, connect_ws: ConnectionFactory,
+    ) -> AsyncGenerator[bytes, None]:
+        task_id = str(uuid4())
+        async with connect_ws() as socket:
+            await _start(socket, task_id, task="tts", function="SpeechSynthesizer", model=spec.name, parameters={
+                "text_type": "PlainText",
+                "voice": voice,
+                "format": "mp3",
+                "sample_rate": spec.sample_rate,
+                "enable_markdown_filter": True,
+            })
+            await _send(socket, task_id, "continue-task", {"input": {"text": text}})
+            await _send(socket, task_id, "finish-task", {"input": {}})
+            async for chunk in _audio_chunks(socket, task_id):
+                yield chunk
+
+
+class SambertWebSocketTTSStrategy:
+    """Sambert takes the whole text in run-task and streams only its output."""
+
+    async def synthesize(
+        self, spec: TTSModelSpec, voice: str | None, text: str, connect_ws: ConnectionFactory,
+    ) -> AsyncGenerator[bytes, None]:
+        task_id = str(uuid4())
+        async with connect_ws() as socket:
+            await _start(
+                socket, task_id, task="tts", function="SpeechSynthesizer", model=spec.name,
+                parameters={"text_type": "PlainText", "format": "mp3", "sample_rate": spec.sample_rate},
+                text=text,
+            )
+            async for chunk in _audio_chunks(socket, task_id):
+                yield chunk
+
+_duplex_tts = DuplexWebSocketTTSStrategy()
+_TTS_STRATEGIES: dict[TTSModelFamily, TTSStrategy] = {
+    "cosyvoice": _duplex_tts,
+    "qwen-audio-tts": _duplex_tts,
+    "sambert": SambertWebSocketTTSStrategy(),
+}
+
+
 class DashScopeSpeech:
-    """The native Paraformer, CosyVoice, and voice-enrollment endpoints for one platform."""
+    """Facade for DashScope ASR, TTS synthesis, and voice-enrollment endpoints."""
 
     def __init__(self, *, base_url: str, api_key: str) -> None:
         try:
@@ -204,7 +317,8 @@ class DashScopeSpeech:
         if not api_key.strip():
             raise SpeechProviderError("请配置百炼平台的 API Key")
         root_path = url.path.rstrip("/").removesuffix("/compatible-mode/v1").removesuffix("/api/v1")
-        self._voice_url = urlunsplit((url.scheme, url.netloc, f"{root_path}/api/v1/services/audio/tts/customization", "", ""))
+        self._http_root = urlunsplit((url.scheme, url.netloc, root_path, "", ""))
+        self._voice_url = f"{self._http_root}/api/v1/services/audio/tts/customization"
         ws_scheme = "wss" if url.scheme == "https" else "ws"
         self._socket_url = urlunsplit((ws_scheme, url.netloc, f"{root_path}/api-ws/v1/inference", "", ""))
         self._headers = {"Authorization": f"Bearer {api_key.strip()}"}
@@ -227,24 +341,48 @@ class DashScopeSpeech:
             raise SpeechProviderError("无法连接百炼语音服务或等待响应超时，请重试") from None
 
     async def transcribe(self, model: str, audio: bytes) -> str:
-        if model not in SUPPORTED_ASR_MODELS:
+        spec = get_asr_spec(model)
+        if spec is None:
             raise SpeechInputError("当前语音识别模型暂不受支持")
         pcm = _read_pcm(audio, min_seconds=0, max_seconds=_ASR_MAX_SECONDS)
-        task_id = str(uuid4())
-        async with self._connection() as socket:
-            await _start(socket, task_id, task="asr", function="recognition", model=model, parameters={
-                "format": "pcm", "sample_rate": _AUDIO_SAMPLE_RATE,
-            })
-            upload = asyncio.create_task(_upload_pcm(socket, task_id, pcm))
-            transcript = asyncio.create_task(_collect_transcript(socket, task_id))
-            try:
-                async with asyncio.timeout(_ASR_MAX_SECONDS + _RESPONSE_TIMEOUT):
-                    _, text = await asyncio.gather(upload, transcript)
-                    return text
-            finally:
-                upload.cancel()
-                transcript.cancel()
-                await asyncio.gather(upload, transcript, return_exceptions=True)
+        if spec.protocol != "duplex":
+            return await self._transcribe_http(spec, pcm)
+        if spec.sample_rate == 8_000:
+            pcm = _downsample_pcm_8k(pcm)
+        return await _transcribe_duplex(spec, pcm, self._connection)
+
+    async def _transcribe_http(self, spec: ASRModelSpec, pcm: bytes) -> str:
+        messages = [{"role": "user", "content": [
+            {"type": "input_audio", "input_audio": {"data": _wav_data_uri(pcm)}},
+        ]}]
+        compatible = spec.protocol == "compatible-http"
+        body: dict[str, object] = {"model": spec.name}
+        if compatible:
+            url = f"{self._http_root}/compatible-mode/v1/chat/completions"
+            body.update(messages=messages, stream=False)
+        else:
+            url = f"{self._http_root}/api/v1/services/aigc/multimodal-generation/generation"
+            body.update(input={"messages": messages}, parameters={"format": "wav", "sample_rate": "16000"})
+
+        try:
+            async with asyncio.timeout(_RESPONSE_TIMEOUT):
+                async with httpx.AsyncClient(timeout=httpx.Timeout(_RESPONSE_TIMEOUT, connect=_CONNECT_TIMEOUT)) as client:
+                    response = await client.post(url, headers=self._headers, json=body)
+        except (httpx.RequestError, TimeoutError):
+            raise SpeechProviderError("无法连接百炼识别服务或等待响应超时，请重试") from None
+        result = _json_object(response.content)
+        code = result.get("code") or _object_field(result, "error").get("code")
+        if not response.is_success or code:
+            raise _provider_failure(code, status=response.status_code)
+        if compatible:
+            choices = result.get("choices")
+            first = choices[0] if isinstance(choices, list) and choices else None
+            text = _object_field(first, "message").get("content") if isinstance(first, dict) else None
+        else:
+            text = _object_field(result, "output").get("text")
+        if not isinstance(text, str):
+            raise SpeechProviderError("百炼返回了无效的识别结果")
+        return text.strip()
 
     async def _post_voice(
         self,
@@ -321,22 +459,17 @@ class DashScopeSpeech:
         return None
 
     async def enroll(self, model: str, audio: bytes) -> str:
-        if model not in SUPPORTED_TTS_MODELS:
+        spec = get_tts_spec(model)
+        if spec is None or spec.system_preview is not None:
             raise SpeechInputError("当前语音合成模型暂不支持音色复刻")
         pcm = _read_pcm(audio, min_seconds=_ENROLL_MIN_SECONDS, max_seconds=_ENROLL_MAX_SECONDS)
-        # Re-encode the validated frames without ancillary chunks or embedded metadata.
-        data = io.BytesIO()
-        with wave.open(data, "wb") as wav:
-            wav.setparams((1, _AUDIO_SAMPLE_BYTES, _AUDIO_SAMPLE_RATE, 0, "NONE", "not compressed"))
-            wav.writeframes(pcm)
-        encoded = base64.b64encode(data.getvalue()).decode("ascii")
         prefix = "v" + "".join(secrets.choice(_VOICE_PREFIX_ALPHABET) for _ in range(9))
         try:
             output = await self._post_voice({
                 "action": "create_voice",
                 "target_model": model,
                 "prefix": prefix,
-                "audio": f"data:audio/wav;base64,{encoded}",
+                "audio": _wav_data_uri(pcm),
             })
             voice = output.get("voice_id") if output is not None else None
             if isinstance(voice, str) and voice:
@@ -361,26 +494,15 @@ class DashScopeSpeech:
     async def delete_voice(self, voice: str) -> None:
         await self._post_voice({"action": "delete_voice", "voice_id": voice}, ignore_missing=True)
 
-    async def synthesize(self, model: str, voice: str, text: str) -> AsyncGenerator[bytes, None]:
-        if model not in SUPPORTED_TTS_MODELS:
+    async def synthesize(self, model: str, voice: str | None, text: str) -> AsyncGenerator[bytes, None]:
+        spec = get_tts_spec(model)
+        if spec is None:
             raise SpeechInputError("当前语音合成模型暂不受支持")
+        if (voice is None) != (spec.system_preview is not None):
+            raise SpeechInputError("音色类型与语音合成模型不匹配")
         if not text.strip() or len(text) > MAX_TTS_TEXT_CHARS:
             raise SpeechInputError(f"请提供一段不超过 {MAX_TTS_TEXT_CHARS} 字的回复用于朗读")
-        task_id = str(uuid4())
-        async with self._connection() as socket:
-            await _start(socket, task_id, task="tts", function="SpeechSynthesizer", model=model, parameters={
-                "text_type": "PlainText",
-                "voice": voice,
-                "format": "mp3",
-                "sample_rate": 24_000,
-                "enable_markdown_filter": True,
-            })
-            await _send(socket, task_id, "continue-task", {"input": {"text": text}})
-            await _send(socket, task_id, "finish-task", {"input": {}})
-            while True:
-                result = await _receive(socket, task_id)
-                if isinstance(result, bytes):
-                    if result:
-                        yield result
-                elif result[0] == "task-finished":
-                    return
+        stream = _TTS_STRATEGIES[spec.family].synthesize(spec, voice, text, self._connection)
+        async with aclosing(stream):
+            async for chunk in stream:
+                yield chunk

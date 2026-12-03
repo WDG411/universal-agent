@@ -130,6 +130,27 @@ def test_synthesis_handles_markup_and_long_final_reply(voice_api):
     assert result.content.decode("utf-8").startswith("这是审核后的回答。")
 
 
+def test_system_playback_uses_model_and_preserves_thread_ownership(voice_api):
+    voice_api.resolve.return_value = replace(voice_api.connection, upstream_name="sambert-beth-v1")
+    played: list[str] = []
+
+    async def audio(model, voice, text):
+        assert model == "sambert-beth-v1"
+        assert voice is None
+        played.append(text)
+        yield b"audio"
+
+    voice_api.provider.synthesize = audio
+    client, ids = voice_api.client, voice_api.ids
+    target = {"system_model_id": ids.model}
+    reply = {**target, "thread_id": str(ids.thread), "message_id": "reviewed"}
+    assert client.post("/api/voice/preview", json={**target, "voice_id": str(ids.voice)}).status_code == 422
+    assert client.post("/api/voice/preview", json=target).content == b"audio"
+    assert client.post("/api/voice/synthesize", json=reply, headers={"X-Test-Account": "other"}).status_code == 404
+    assert client.post("/api/voice/synthesize", json=reply).content == b"audio"
+    assert played == ["Hello, I am your AI assistant.", voice_api.read_reply.return_value]
+
+
 def test_transcribe_rejects_audio_over_limit_before_resolving_model(voice_api):
     result = voice_api.client.post(
         "/api/voice/transcribe", data={"model_id": voice_api.ids.model},

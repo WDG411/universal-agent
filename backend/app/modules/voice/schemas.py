@@ -1,9 +1,10 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 from app.common.schemas import OkResponse
+from app.modules.models.schemas import ModelId
 
 VoiceStatus = Literal["pending", "ready", "failed"]
 
@@ -24,6 +25,7 @@ class VoiceConfig(BaseModel):
     asr_models: list[VoiceModelOption]
     tts_models: list[VoiceModelOption]
     voices: list[VoiceProfileItem]
+    system_voices: list[VoiceModelOption]
 
 
 class Transcription(BaseModel):
@@ -42,6 +44,17 @@ class VoiceDeleteResponse(OkResponse):
     remote_deleted: bool
 
 
-class SynthesizeRequest(VoiceRequest):
+class PlaybackRequest(BaseModel):
+    voice_id: UUID | None = None
+    system_model_id: ModelId | None = None
+
+    @model_validator(mode="after")
+    def validate_target(self) -> "PlaybackRequest":
+        if (self.voice_id is None) == (self.system_model_id is None):
+            raise ValueError("请选择一个私有音色或系统音色")
+        return self
+
+
+class SynthesizeRequest(PlaybackRequest):
     thread_id: UUID
     message_id: str = Field(min_length=1, max_length=255)

@@ -11,7 +11,7 @@ from app.modules.auth.deps import get_current_user  # 引入 get_current_user，
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    ClearLocalVoiceProfilesResponse, ConsoleResponse, ModelCreate, ModelKey,
+    ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianSpeechResponse, ModelCreate, ModelKey,
     ModelMetaResponse, ModelSaveResponse, ModelUpdate,
     PlatformCreate, PlatformKey, PlatformUpdate, RoleUpdate,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
@@ -67,6 +67,13 @@ async def delete_platform(  # 声明异步 delete_platform 入口，具体输入
 ) -> OkResponse:  # 使用OkResponse作为当前表达式的输入。
     await service.delete_platform(user, body)  # 等待delete_platform 的结果完成。
     return OkResponse()  # 返回创建 OkResponse 实例。
+
+
+@router.post("/models/platforms/import-bailian-speech", response_model=ImportBailianSpeechResponse)
+async def import_bailian_speech(
+    body: PlatformKey, user: User = Depends(get_current_user), service: ModelCatalogService = Depends(get_service),
+) -> ImportBailianSpeechResponse:
+    return await service.import_bailian_speech(user, body)
 
 
 @router.post("/models/create", response_model=OkResponse)  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。

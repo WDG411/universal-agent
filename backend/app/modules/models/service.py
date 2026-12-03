@@ -19,7 +19,7 @@ from app.infra.database import open_session  # 打开独立的短生命周期会
 from app.infra.llm import ModelFactory, ModelNotFoundError, ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使用。
 from app.infra.llm.roles import ROLE_SPECS  # 引入 ROLE_SPECS，供下文使用。
-from app.infra.speech import SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
+from app.infra.speech import BAILIAN_SPEECH_PRESETS, SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.knowledge.models import IngestionJob, KnowledgeBase  # 引入供本文件共用的 IngestionJob、KnowledgeBase。
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
@@ -28,7 +28,7 @@ from .credentials import decrypt_key, encrypt_key  # 引入供本文件共用的
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
 from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本文件共用的 CHANGE_CHANNEL、ModelCatalogRepository。
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ModelCreate, ModelKey,
+    CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianSpeechResponse, ModelCreate, ModelKey,
     ModelSaveResponse, ModelUpdate, ModelView,
     PlatformCreate, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,  # 补全当前多行表达式的组成项。
     SpeechModelKind,
@@ -54,6 +54,12 @@ class SpeechModelConnection(SpeechModelOption):
     platform_id: UUID
     base_url: str
     api_key: str = field(repr=False)
+
+
+def _new_entry(payload: ModelCreate) -> ModelEntry:
+    # Logical IDs remain stable when model labels and connection settings change.
+    slug = re.sub(r"[^\w./:-]+", "-", payload.upstream_name).strip("-./:")[:140] or "model"
+    return ModelEntry(id=f"{slug}_{uuid4().hex[:16]}", **payload.model_dump())
 
 
 def may_manage_models(user: User) -> bool:  # 声明 may_manage_models 入口，具体输入和返回值由签名约束。
@@ -399,10 +405,27 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         platform = await self._get_platform(payload.platform_id)  # 等待_get_platform 的结果，结果存入platform。
         self._check_kind(platform.provider, payload.kind)  # 调用 _check_kind 处理当前值。
         self._check_speech_upstream(payload.kind, payload.upstream_name)
-        # 逻辑 ID 用于业务引用。模型与平台的展示名更新时不影响引用。
-        slug = re.sub(r"[^\w./:-]+", "-", payload.upstream_name).strip("-./:")[:140] or "model"  # 设置slug。
-        self.session.add(ModelEntry(id=f"{slug}_{uuid4().hex[:16]}", **payload.model_dump()))  # 把当前对象纳入会话或集合。
+        self.session.add(_new_entry(payload))
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+
+    async def import_bailian_speech(self, user: User, payload: PlatformKey) -> ImportBailianSpeechResponse:
+        revision = await self._start_edit(user)
+        platform = await self._get_platform(payload.id)
+        if platform.provider != "dashscope":
+            raise ApplicationError("请选择 DashScope 平台", status_code=422, code="INVALID_MODEL_PROVIDER")
+        # The catalog lock serializes imports and manual edits. Existing rows,
+        # including disabled rows and customized names, keep their stable IDs.
+        existing = await self.repo.platform_speech_keys(platform.id)
+        entries = [
+            _new_entry(ModelCreate(platform_id=platform.id, kind=kind, upstream_name=name, display_name=name))
+            for kind, names in BAILIAN_SPEECH_PRESETS.items()
+            for name in sorted(names)
+            if (kind, name) not in existing
+        ]
+        if entries:
+            self.session.add_all(entries)
+            await self._finish_edit(revision)
+        return ImportBailianSpeechResponse(added_models=len(entries))
 
     async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:  # 声明异步 update 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。

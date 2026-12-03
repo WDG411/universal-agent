@@ -16,6 +16,7 @@ export interface VoiceConfiguration {
   asr_models: VoiceModelOption[];
   tts_models: VoiceModelOption[];
   voices: VoiceProfile[];
+  system_voices: VoiceModelOption[];
 }
 
 export interface VoiceProfileRequest {
@@ -31,10 +32,14 @@ export interface VoiceDeleteResponse {
   remote_deleted: boolean;
 }
 
-export interface VoiceSynthesisRequest extends VoiceProfileRequest {
+export type VoicePlaybackRequest =
+  | { voice_id: string; system_model_id?: never }
+  | { system_model_id: string; voice_id?: never };
+
+export type VoiceSynthesisRequest = VoicePlaybackRequest & {
   thread_id: string;
   message_id: string;
-}
+};
 
 export interface VoiceTranscript {
   text: string;

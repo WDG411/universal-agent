@@ -114,6 +114,10 @@ class ClearLocalVoiceProfilesResponse(OkResponse):
     removed_voice_profiles: int
 
 
+class ImportBailianSpeechResponse(OkResponse):
+    added_models: int
+
+
 class ProviderView(BaseModel):  # 定义 ProviderView 的数据结构与行为。
     name: ProviderName  # 声明name的类型约束。
     label: str  # 声明label的类型约束。

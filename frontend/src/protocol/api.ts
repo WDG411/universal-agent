@@ -183,6 +183,10 @@ export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {  // 定
   available: boolean;  // 提供 available 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
+export interface ImportBailianSpeechResponse extends OkResponse {
+  added_models: number;
+}
+
 export interface ModelSaveResponse extends OkResponse {  // 定义 ModelSaveResponse 所使用的字段或可选类型。
   reindex_documents?: number;  // 提供 reindex_documents 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。

@@ -7,7 +7,7 @@ import { Input } from '@/shared/components/ui/Input';
 import {
   deleteVoice, enrollVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
-import { isVoiceAvailable, resolveVoiceSelection, useVoicePreferences } from './preferences';
+import { isVoiceAvailable, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget } from './preferences';
 import { SAMPLE_READING_SCRIPTS } from './sampleScripts';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSample } from './useVoiceSample';
@@ -59,7 +59,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const canEditSample = audio.phase === 'idle' && !createProfile.isPending;
 
   useEffect(() => {
-    if (!playingKey || (config && config.voices.some((voice) => voice.id === playingKey && isVoiceAvailable(voice, config)))) return;
+    if (!playingKey || voicePlaybackTarget(config, playingKey)) return;
     let cancelled = false;
     queueMicrotask(() => { if (!cancelled) stopPlayback(); });
     return () => { cancelled = true; };
@@ -70,10 +70,12 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
       stopPlayback();
       return;
     }
+    const target = voicePlaybackTarget(config, id);
+    if (!target) return;
     unlockPlayback();
     play(id, async (signal) => {
       try {
-        return await previewVoice(id, signal);
+        return await previewVoice(target, signal);
       } catch (error) {
         if (!signal.aborted && isVoiceSelectionError(error)) void refresh();
         throw error;
@@ -103,10 +105,11 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   }
 
   const remoteDeleteFailed = removeProfile.error instanceof ApiError && removeProfile.error.code === 'VOICE_REMOTE_DELETE_FAILED';
+  const systemVoiceId = config.system_voices.find(({ id }) => id === voiceId)?.id;
 
   return (
     <div className="space-y-4">
-      {(!config.asr_models.length || !config.tts_models.length) && (
+      {(!config.asr_models.length || (!config.tts_models.length && !config.system_voices.length)) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200/90 bg-amber-50/80 px-4 py-3">
           <div>
             <h3 className="text-sm font-medium text-amber-950">语音模型未配置完整</h3>
@@ -122,7 +125,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass}>
             <div>
               <label htmlFor="voice-recognition-model" className={titleClass}>语音识别模型</label>
-              <p id="voice-recognition-help" className={helpClass}>用于实时转写聊天中的语音输入。</p>
+              <p id="voice-recognition-help" className={helpClass}>用于转写聊天中的语音输入。</p>
             </div>
             <select
               id="voice-recognition-model"
@@ -140,13 +143,38 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass + ' md:items-start'}>
             <div>
               <h3 id="voice-profiles-title" className={titleClass}>播报音色</h3>
-              <p className={helpClass}>选择助手朗读回复时使用的个人音色。</p>
+              <p className={helpClass}>选择助手朗读回复时使用的系统音色或个人音色。</p>
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 space-y-2">
+              {config.system_voices.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="系统音色"
+                    className={selectClass + ' min-w-0'}
+                    value={systemVoiceId ?? ''}
+                    onChange={(event) => select(accountId, { voiceId: event.target.value })}
+                  >
+                    <option value="" disabled>选择系统音色</option>
+                    {config.system_voices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                  </select>
+                  {systemVoiceId && (
+                    <Button
+                      variant="ghost" size="icon"
+                      aria-label={playingKey === systemVoiceId ? '停止试听系统音色' : '试听系统音色'}
+                      disabled={recording || audio.phase === 'opening'}
+                      onClick={() => togglePreview(systemVoiceId)}
+                    >
+                      {playingKey === systemVoiceId ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
+                    </Button>
+                  )}
+                </div>
+              )}
               {!config.voices.length ? (
-                <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-center text-xs text-slate-500">
-                  尚未创建个人音色，可在下方录制或上传样本创建
-                </p>
+                !config.system_voices.length && (
+                  <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-center text-xs text-slate-500">
+                    尚未创建个人音色，可在下方录制或上传样本创建
+                  </p>
+                )
               ) : (
                 <fieldset className="min-w-0 space-y-2">
                   <legend className="sr-only">选择播报音色</legend>
@@ -246,7 +274,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
       <section className={cardClass} aria-labelledby="voice-enrollment-title">
         <h2 id="voice-enrollment-title" className={cardHeaderClass}>复刻我的声音</h2>
         {!ttsModel ? (
-          <p className="px-5 py-6 text-center text-sm text-slate-500">启用语音合成模型后即可创建个人音色。</p>
+          <p className="px-5 py-6 text-center text-sm text-slate-500">启用支持音色复刻的模型后即可创建个人音色。</p>
         ) : (
           <form className="divide-y divide-slate-100" onSubmit={(event) => { event.preventDefault(); create(); }}>
             <div className={rowClass}>
