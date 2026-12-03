@@ -226,7 +226,7 @@ async def test_websocket_task_failure_reports_quota_without_raw_provider_content
         assert "internal upstream" not in str(failure.value)
 
 
-def test_qwen_audio_tts_models_registered_in_speech_catalog():
+async def test_qwen_audio_tts_models_registered_in_speech_catalog():
     from app.infra.speech import SUPPORTED_TTS_MODELS, get_tts_spec
 
     assert {"qwen-audio-3.1-tts-flash", "qwen-audio-3.1-tts-plus"}.issubset(SUPPORTED_TTS_MODELS)
