@@ -8,7 +8,7 @@ from app.modules.auth.models import User
 from app.modules.models import service
 from app.modules.models.credentials import encrypt_key
 from app.modules.models.models import ModelEntry, ModelPlatform
-from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformKey, PlatformUpdate
+from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformDelete, PlatformKey, PlatformUpdate
 
 
 def test_speech_models_stay_out_of_llm_catalog(monkeypatch):
@@ -111,7 +111,7 @@ def bound_catalog():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["delete", "model_update", "platform_update"])
+@pytest.mark.parametrize("operation", ["delete", "model_update", "platform_update", "platform_delete"])
 async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch, operation):
     catalog, model, platform = bound_catalog
     actor = User(id=2, is_admin=True)
@@ -131,6 +131,8 @@ async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch,
                 id=model.id, display_name=model.display_name, upstream_name="cosyvoice-v3.5-plus",
                 platform_id=platform.id, kind="tts",
             ))
+        elif operation == "platform_delete":
+            await catalog.delete_platform(actor, PlatformDelete(id=platform.id, model_ids=[model.id]))
         else:
             await catalog.update_platform(actor, PlatformUpdate(
                 id=platform.id, name="Fixture platform", provider="dashscope",
@@ -139,6 +141,7 @@ async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch,
 
     assert raised.value.code == "MODEL_IN_USE"
     assert raised.value.detail == {"dependency": "voice_profiles", "model_ids": [model.id]}
+    catalog.session.execute.assert_not_awaited()
     catalog._finish_edit.assert_not_awaited()
 
 
