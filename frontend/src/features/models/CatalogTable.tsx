@@ -10,22 +10,10 @@ import { Select } from '@/shared/components/ui/Select';
 import { cn } from '@/shared/lib/cn';
 import { CatalogColumnFilter, type CatalogFilter } from './CatalogColumnFilter';
 
-interface RowGroup {
-  id: string;
-  label: string;
-}
-
-export interface CatalogGrouping<T> {
-  column: string;
-  label: string;
-  group: (row: T) => RowGroup;
-}
-
 interface CatalogTableProps<T extends { id: string }> {
   label: string;
   data: T[];
   columns: ColumnDef<T>[];
-  groupings: CatalogGrouping<T>[];
   filters: CatalogFilter<T>[];
   nameOf: (row: T) => string;
   searchText: (row: T) => string;
@@ -34,20 +22,8 @@ interface CatalogTableProps<T extends { id: string }> {
 }
 
 const byName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-const ungrouped = { id: '', label: '' };
 const pageSizes = [10, 20, 50, 100].map((size) => ({ value: String(size), label: `${size} 条/页` }));
 const noSelection: string[] = [];
-
-function groupRows<T>(rows: T[], group?: (row: T) => RowGroup) {
-  const sections = new Map<string, { label: string; rows: T[] }>();
-  for (const row of rows) {
-    const { id, label } = group?.(row) ?? ungrouped;
-    const section = sections.get(id);
-    if (section) section.rows.push(row);
-    else sections.set(id, { label, rows: [row] });
-  }
-  return sections;
-}
 
 function CatalogPagination<T>({ table, resetScroll }: { table: Table<T>; resetScroll: () => void }) {
   const { pageIndex, pageSize } = table.getState().pagination;
@@ -115,14 +91,12 @@ function CatalogPagination<T>({ table, resetScroll }: { table: Table<T>; resetSc
 }
 
 export function CatalogTable<T extends { id: string }>({
-  label, data, columns, groupings, filters, nameOf, searchText, searchPlaceholder, action,
+  label, data, columns, filters, nameOf, searchText, searchPlaceholder, action,
 }: CatalogTableProps<T>) {
   const [query, setQuery] = useState('');
-  const [groupBy, setGroupBy] = useState(groupings[0]?.column ?? 'none');
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 });
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const viewport = useRef<HTMLDivElement>(null);
-  const grouping = groupings.find(({ column }) => column === groupBy);
   const filterByColumn = new Map(filters.map((filter) => [filter.column, filter]));
   const needle = query.trim().toLocaleLowerCase();
   const ordered = useMemo(() => {
@@ -131,11 +105,8 @@ export function CatalogTable<T extends { id: string }>({
       (!needle || searchText(row).toLocaleLowerCase().includes(needle))
       && active.every(({ column, valueOf }) => selected[column].includes(valueOf(row)))
     ));
-    matches.sort((a, b) => byName.compare(nameOf(a), nameOf(b)));
-    // Order whole groups before paginating records so each group stays contiguous across pages.
-    const sections = groupRows(matches, grouping?.group);
-    return Array.from(sections.values()).sort((a, b) => byName.compare(a.label, b.label)).flatMap(({ rows }) => rows);
-  }, [data, filters, grouping, nameOf, needle, searchText, selected]);
+    return matches.sort((a, b) => byName.compare(nameOf(a), nameOf(b)));
+  }, [data, filters, nameOf, needle, searchText, selected]);
   const pageIndex = Math.min(pagination.pageIndex, Math.max(0, Math.ceil(ordered.length / pagination.pageSize) - 1));
   if (pageIndex !== pagination.pageIndex) setPagination({ ...pagination, pageIndex });
 
@@ -145,10 +116,7 @@ export function CatalogTable<T extends { id: string }>({
     data: ordered,
     columns,
     getRowId: (row) => row.id,
-    state: {
-      pagination,
-      columnVisibility: grouping && !filterByColumn.has(grouping.column) ? { [grouping.column]: false } : {},
-    },
+    state: { pagination },
     onPaginationChange: setPagination,
     autoResetPageIndex: false,
     getCoreRowModel: getCoreRowModel(),
@@ -165,34 +133,20 @@ export function CatalogTable<T extends { id: string }>({
   }
 
   const pageRows = table.getRowModel().rows;
-  // Repeat the group heading when a page starts part-way through that group.
-  const sections = groupRows(pageRows, grouping && ((row) => grouping.group(row.original)));
   const hasFilters = !!needle || filters.some(({ column }) => selected[column]?.length);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-3 py-2.5 sm:px-4">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <div className="relative min-w-40 flex-1 sm:max-w-72">
-            <Search aria-hidden="true" className="pointer-events-none absolute top-2 left-3 size-4 text-slate-400" />
-            <Input
-              className="h-8 pl-9"
-              aria-label={`搜索${label}`}
-              placeholder={searchPlaceholder}
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                resetPage();
-              }}
-            />
-          </div>
-          <Select
-            ariaLabel={`${label}分组方式`}
-            className="h-8 w-auto min-w-28 gap-2"
-            value={groupBy}
-            options={[...groupings.map(({ column, label }) => ({ value: column, label })), { value: 'none', label: '不分组' }]}
-            onValueChange={(value) => {
-              setGroupBy(value);
+        <div className="relative min-w-40 max-w-72 flex-1">
+          <Search aria-hidden="true" className="pointer-events-none absolute top-2 left-3 size-4 text-slate-400" />
+          <Input
+            className="h-8 pl-9"
+            aria-label={`搜索${label}`}
+            placeholder={searchPlaceholder}
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
               resetPage();
             }}
           />
@@ -241,38 +195,27 @@ export function CatalogTable<T extends { id: string }>({
               </tr>
             ))}
           </thead>
-          {Array.from(sections, ([id, section]) => (
-            <tbody key={id}>
-              {grouping && (
-                <tr>
-                  <th scope="rowgroup" colSpan={table.getVisibleLeafColumns().length} className="bg-slate-50/70 px-4 py-2 text-xs font-semibold text-slate-700">
-                    {section.label}
-                  </th>
-                </tr>
-              )}
-              {section.rows.map((row) => (
-                <tr key={row.id} className="transition-colors hover:bg-slate-50/60">
-                  {row.getVisibleCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className={cn('border-t border-slate-100 px-4 py-2.5', cell.column.id === 'actions' && 'text-right whitespace-nowrap')}
-                    >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          ))}
-          {!pageRows.length && (
-            <tbody>
+          <tbody>
+            {pageRows.map((row) => (
+              <tr key={row.id} className="transition-colors hover:bg-slate-50/60">
+                {row.getVisibleCells().map((cell) => (
+                  <td
+                    key={cell.id}
+                    className={cn('border-t border-slate-100 px-4 py-2.5', cell.column.id === 'actions' && 'text-right whitespace-nowrap')}
+                  >
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </td>
+                ))}
+              </tr>
+            ))}
+            {!pageRows.length && (
               <tr>
                 <td colSpan={table.getVisibleLeafColumns().length} className="px-4 py-9 text-center text-sm text-slate-500">
                   {hasFilters ? `没有匹配的${label}` : `暂无${label}`}
                 </td>
               </tr>
-            </tbody>
-          )}
+            )}
+          </tbody>
         </table>
       </div>
       <CatalogPagination table={table} resetScroll={resetScroll} />

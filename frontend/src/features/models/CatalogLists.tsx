@@ -70,6 +70,10 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete }: ListActions<M
 }) {
   const platformNames = new Map(catalog.platforms.map(({ id, name }) => [id, name]));
   const platformName = (model: ModelEntry) => platformNames.get(model.platform_id) ?? '未知平台';
+  const platformOptions = Array.from(
+    new Map(catalog.models.map((model) => [model.platform_id, platformName(model)])),
+    ([value, label]) => ({ value, label }),
+  );
   const columns: ColumnDef<ModelEntry>[] = [
     { id: 'name', header: '模型', cell: ({ row: { original: model } }) => <EntryName name={model.display_name} detail={model.upstream_name} /> },
     { id: 'platform', header: '平台', cell: ({ row }) => <span className="whitespace-nowrap">{platformName(row.original)}</span> },
@@ -87,11 +91,8 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete }: ListActions<M
       label="模型"
       data={catalog.models}
       columns={columns}
-      groupings={[
-        { column: 'kind', label: '按类型分组', group: (model) => ({ id: model.kind, label: modelKindLabel[model.kind] }) },
-        { column: 'platform', label: '按平台分组', group: (model) => ({ id: model.platform_id, label: platformName(model) }) },
-      ]}
       filters={[
+        { column: 'platform', label: '平台', options: platformOptions, valueOf: (model) => model.platform_id },
         { column: 'kind', label: '类型', options: modelTypes, valueOf: (model) => model.kind },
         { column: 'status', label: '状态', options: statusOptions, valueOf: modelStatus },
       ]}
@@ -150,9 +151,6 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, im
       label="平台"
       data={catalog.platforms}
       columns={columns}
-      groupings={[
-        { column: 'provider', label: '按提供商分组', group: (platform) => ({ id: platform.provider, label: providerName(platform) }) },
-      ]}
       filters={[
         { column: 'provider', label: '提供商', options: providerOptions, valueOf: (platform) => platform.provider },
       ]}
