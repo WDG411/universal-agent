@@ -121,6 +121,8 @@
 
 修改向量服务、模型名称或维度时建立新的索引代际。已就绪文档会用保留的父块重新生成子块和向量。已经被职责或索引引用的模型改类型、停用或删除之前，须解除相应引用。
 
+职责或索引引用导致的 `409 MODEL_IN_USE` 在 `detail` 返回 `{ dependency: "catalog_references", roles, knowledge_bases, ingestion_jobs, other_knowledge_bases, other_ingestion_jobs }`。职责和知识库用名称表示。每条入库记录包含 `file_name`、`knowledge_base` 和 `status`，包含仍引用该模型的历史记录。知识库和文档只向其所有者展示名称，其他账号的引用仅计数。
+
 存在私有音色时，修改其 TTS 模型的上游名称、类型、所属平台，修改平台服务地址或提供商，或者删除模型，返回 `409 MODEL_IN_USE`，`detail` 给出 `{ dependency: "voice_profiles", model_ids }`。用户可删除自己的音色。百炼端无法清理时，管理员也可显式清理指定 TTS 模型的本地音色引用，以恢复目录管理。管理员操作影响该模型下所有账号的音色选择，百炼端的音色需另行核对与清理。
 
 `ModelRoleOptions` 包含 `role`、`label`、`kind`（`chat` / `embedding` / `rerank`）、`group`（`graph` / `knowledge`）、`default_model` 和 `models`（模型 ID 数组）。设置页的默认职责也返回 `group`。

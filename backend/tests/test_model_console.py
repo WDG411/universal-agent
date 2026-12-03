@@ -152,6 +152,7 @@ def test_model_console_shares_platform_connection_and_preserves_generated_id():
             assert client.post("/api/models/delete", json={"id": model_id}, headers=admin).status_code == 409  # 验证HTTP 状态码等于409。
             blocked = client.post(delete_platform, json=confirmation, headers=admin)
             assert (blocked.status_code, blocked.json()["code"]) == (409, "MODEL_IN_USE")
+            assert blocked.json()["detail"]["roles"]
             assert _entry(client, admin, second_name)["id"] == model_ids[1]
             assert _platform(client, admin, first_name)["id"] == platform_id
 
@@ -218,7 +219,24 @@ def test_platform_address_change_enqueues_previously_indexed_document():  # 验�
                     "                ", (doc_id, strategy, ident))  # 使用ident作为当前表达式的输入。
             blocked = client.post("/api/models/platforms/delete", json={"id": platform_id, "model_ids": [ident]}, headers=admin)
             assert (blocked.status_code, blocked.json()["code"]) == (409, "MODEL_IN_USE")
+            detail = blocked.json()["detail"]
+            assert detail["knowledge_bases"] == ["test"]
+            assert detail["ingestion_jobs"] == [{"file_name": "test.txt", "knowledge_base": "test", "status": "succeeded"}]
             assert _entry(client, admin, name)["id"] == ident
+            own = client.post("/api/models/delete", json={"id": ident}, headers=admin)
+            assert own.status_code == 409 and own.json()["detail"] == detail
+
+            other_admin = _admin(client)
+            other_id = client.get("/api/auth/me", headers=other_admin).json()["id"]
+            try:
+                blocked = client.post("/api/models/delete", json={"id": ident}, headers=other_admin)
+                assert blocked.status_code == 409
+                hidden = blocked.json()["detail"]
+                assert hidden["knowledge_bases"] == hidden["ingestion_jobs"] == []
+                assert hidden["other_knowledge_bases"] == hidden["other_ingestion_jobs"] == 1
+            finally:
+                with connect(settings.db.checkpoint_url) as connection:
+                    connection.execute("DELETE FROM identity.users WHERE id = %s", (other_id,))
 
             response = client.post('/api/models/platforms/update', json={  # post 的结果，结果存入HTTP 响应。
                 **platform_body, 'id': platform_id, 'base_url': 'http://127.0.0.1:11435',  # 将附加键值展开到调用或映射中。

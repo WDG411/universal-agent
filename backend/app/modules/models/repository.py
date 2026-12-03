@@ -1,11 +1,13 @@
 # 一次目录修改持有版本行的锁。模型、角色绑定和版本号在同一个 PostgreSQL 事务内提交。
 
+from collections.abc import Collection
 from uuid import UUID  # 传递固定的索引代际。
 
-from sqlalchemy import delete, select, text  # 构建数据库查询。
+from sqlalchemy import case, delete, or_, select, text  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
 from app.modules.knowledge.notifications import notify_ingestion_change, notify_ingestion_queued  # 引入 notify_ingestion_change，供下文使用。
+from app.modules.knowledge.models import IngestionJob, KnowledgeBase, KnowledgeDocument
 
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
 
@@ -73,6 +75,38 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
     async def roles(self) -> list[RoleBinding]:  # 声明异步 roles 入口，具体输入和返回值由签名约束。
         # 绑定行独立于展示名，模型重命名后职责关联保持一致。
         return list(await self.session.scalars(select(RoleBinding).order_by(RoleBinding.role)))  # 返回展开为列表。
+
+    async def referenced_roles(self, model_ids: Collection[str]) -> list[str]:
+        stmt = select(RoleBinding.role).where(RoleBinding.model_id.in_(model_ids)).order_by(RoleBinding.role)
+        return list(await self.session.scalars(stmt))
+
+    async def referenced_knowledge_bases(self, model_ids: Collection[str], user_id: int) -> list[str | None]:
+        # The catalog is global. Knowledge names are visible only to their owner.
+        visible_name = case((KnowledgeBase.user_id == user_id, KnowledgeBase.name))
+        stmt = select(visible_name).where(or_(
+            KnowledgeBase.embedding_model.in_(model_ids),
+            KnowledgeBase.config["rerank_model"].astext.in_(model_ids)
+            & (KnowledgeBase.config["rerank_enabled"].astext == "true"),
+        )).order_by(visible_name, KnowledgeBase.id)
+        return list(await self.session.scalars(stmt))
+
+    async def referenced_ingestion_jobs(
+        self, model_ids: Collection[str], user_id: int,
+    ) -> list[tuple[str | None, str | None, str]]:
+        owned = KnowledgeDocument.user_id == user_id
+        stmt = (
+            select(
+                case((owned, KnowledgeDocument.file_name)),
+                case((owned, KnowledgeBase.name)),
+                IngestionJob.status,
+            )
+            .select_from(IngestionJob)
+            .join(KnowledgeDocument, IngestionJob.doc_id == KnowledgeDocument.id)
+            .join(KnowledgeBase, KnowledgeDocument.kb_id == KnowledgeBase.id)
+            .where(IngestionJob.embedding_model.in_(model_ids))
+            .order_by(IngestionJob.id.desc())
+        )
+        return [(file_name, base_name, status) for file_name, base_name, status in await self.session.execute(stmt)]
 
     async def queue_reindex(self, model_id: str, catalog_id: UUID) -> int:  # 声明异步 queue_reindex 入口，具体输入和返回值由签名约束。
         # 只重建已就绪的索引。保留最近一次成功入库的分块策略，新尝试使用同一个逻辑模型 ID。

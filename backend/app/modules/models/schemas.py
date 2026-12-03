@@ -103,6 +103,21 @@ class PlatformDelete(PlatformKey):
     model_ids: list[ModelId] = Field(default_factory=list)
 
 
+class IngestionReference(BaseModel):
+    file_name: str
+    knowledge_base: str
+    status: str
+
+
+class CatalogReferences(BaseModel):
+    dependency: Literal["catalog_references"] = "catalog_references"
+    roles: list[str]
+    knowledge_bases: list[str]
+    ingestion_jobs: list[IngestionReference]
+    other_knowledge_bases: int
+    other_ingestion_jobs: int
+
+
 class PlatformView(PlatformParameters):  # 定义 PlatformView 的数据结构与行为。
     id: UUID  # 声明id的类型约束。
     has_api_key: bool  # 声明has_api_key的类型约束。

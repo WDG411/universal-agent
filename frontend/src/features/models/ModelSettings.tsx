@@ -8,9 +8,10 @@ import type { CatalogRole, ModelEntry, ModelPlatform, ModelRoleBinding } from '@
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import {
-  referencedVoiceModelIds, useClearLocalVoiceProfiles, useImportBailianSpeech, useModelConsole, useModelConsoleAction,
+  catalogReferences, referencedVoiceModelIds, useClearLocalVoiceProfiles, useImportBailianSpeech, useModelConsole, useModelConsoleAction,
 } from './api';
 import { ModelList, PlatformList } from './CatalogLists';
+import { CatalogReferenceList } from './CatalogReferenceList';
 import { modelRoleGroups } from './labels';
 import { ModelEditor } from './ModelEditor';
 import { PlatformEditor } from './PlatformEditor';
@@ -105,6 +106,10 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   const voiceRecovery = catalog?.can_manage && targets.length > 0
     ? <VoiceReferenceRecovery models={targets} cleanup={voiceCleanup} />
     : undefined;
+  const references = catalogReferences(action.error);
+  const deleteFeedback = references
+    ? <CatalogReferenceList references={references} />
+    : error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>;
 
   const catalogStatus = !catalog ? (
     query.isPending ? (
@@ -207,8 +212,8 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
 
       <DialogRoot open={editor !== null} onOpenChange={(next) => { if (!next && !dialogPending) open(null); }}>
         {editor?.kind === 'delete' && (
-          <DialogContent title="删除模型" description={`删除「${editor.item.display_name}」？`}>
-            {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+          <DialogContent title="删除模型" description={`删除「${editor.item.display_name}」？`} className="max-h-[90dvh] overflow-y-auto">
+            {deleteFeedback}
             {voiceRecovery}
             <div className="flex justify-end gap-2">
               <Button variant="outline" disabled={dialogPending} onClick={() => open(null)}>取消</Button>
@@ -256,7 +261,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
                 ))}
               </ul>
             )}
-            {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
+            {deleteFeedback}
             {voiceRecovery}
             <div className="flex justify-end gap-2">
               <Button variant="outline" disabled={dialogPending} onClick={() => open(null)}>取消</Button>

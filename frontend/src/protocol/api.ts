@@ -182,6 +182,14 @@ export interface PlatformDelete {
   model_ids: string[];
 }
 
+export interface CatalogReferences {
+  roles: string[];
+  knowledge_bases: string[];
+  ingestion_jobs: Array<{ file_name: string; knowledge_base: string; status: string }>;
+  other_knowledge_bases: number;
+  other_ingestion_jobs: number;
+}
+
 export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {  // 定义 ModelPlatform 所使用的字段或可选类型。
   id: string;  // 提供 id 的值或类型约束。
   has_api_key: boolean;  // 记录平台是否已保存密钥的标记。

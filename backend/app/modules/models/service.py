@@ -8,7 +8,6 @@ from uuid import UUID, uuid4  # 使用贯穿 API、数据库和检查点的标�
 from typing import Any  # 引入 Any，供下文使用。
 
 from psycopg import AsyncConnection  # 引入 AsyncConnection，供下文使用。
-from sqlalchemy import or_, select  # 构建数据库查询。
 from sqlalchemy.exc import IntegrityError  # 引入 IntegrityError，供下文使用。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
@@ -21,7 +20,6 @@ from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使
 from app.infra.llm.roles import ROLE_SPECS  # 引入 ROLE_SPECS，供下文使用。
 from app.infra.speech import BAILIAN_SPEECH_PRESETS, SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
 from app.modules.auth.models import User  # 引入 User，供下文使用。
-from app.modules.knowledge.models import IngestionJob, KnowledgeBase  # 引入供本文件共用的 IngestionJob、KnowledgeBase。
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
 
 from .credentials import decrypt_key, encrypt_key  # 引入供本文件共用的 decrypt_key、encrypt_key。
@@ -32,6 +30,7 @@ from .schemas import (  # 从 .schemas 引入下面这组依赖。
     ModelSaveResponse, ModelUpdate, ModelView,
     PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,
     SpeechModelKind,
+    CatalogReferences, IngestionReference,
 )  # 结束本组导入项。
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
@@ -353,19 +352,26 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             count += await self.repo.queue_reindex(model.id, model.catalog_id)  # 为已就绪文档创建新代际任务。
         return count  # 返回count。
 
-    async def _check_unused(self, model_ids: Collection[str]) -> None:
-        if await self.session.scalar(select(RoleBinding.role).where(RoleBinding.model_id.in_(model_ids)).limit(1)):
-            raise ConflictError("请先为引用这些模型的职责更换默认模型", code="MODEL_IN_USE")
-        # 向量依赖包括入库快照；已开启重排的库也需要保留其指定模型。
-        kb_dependency = select(KnowledgeBase.id).where(or_(
-            KnowledgeBase.embedding_model.in_(model_ids),
-            KnowledgeBase.config["rerank_model"].astext.in_(model_ids)
-            & (KnowledgeBase.config["rerank_enabled"].astext == "true"),
-        )).limit(1)
-        if await self.session.scalar(kb_dependency) or await self.session.scalar(
-            select(IngestionJob.id).where(IngestionJob.embedding_model.in_(model_ids)).limit(1)
-        ):
-            raise ConflictError("模型仍被知识库或入库记录引用", code="MODEL_IN_USE")
+    async def _check_unused(self, model_ids: Collection[str], user_id: int) -> None:
+        roles = await self.repo.referenced_roles(model_ids)
+        bases = await self.repo.referenced_knowledge_bases(model_ids, user_id)
+        jobs = await self.repo.referenced_ingestion_jobs(model_ids, user_id)
+        if not (roles or bases or jobs):
+            return
+        visible_bases = [name for name in bases if name is not None]
+        visible_jobs = [
+            IngestionReference(file_name=file_name, knowledge_base=base_name, status=status)
+            for file_name, base_name, status in jobs
+            if file_name is not None and base_name is not None
+        ]
+        detail = CatalogReferences(
+            roles=[ROLE_SPECS[role].label if role in ROLE_SPECS else role for role in roles],
+            knowledge_bases=visible_bases,
+            ingestion_jobs=visible_jobs,
+            other_knowledge_bases=len(bases) - len(visible_bases),
+            other_ingestion_jobs=len(jobs) - len(visible_jobs),
+        )
+        raise ConflictError("存在模型引用，请先处理以下条目", code="MODEL_IN_USE", detail=detail.model_dump())
 
     async def create_platform(self, user: User, payload: PlatformCreate) -> None:  # 声明异步 create_platform 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
@@ -400,7 +406,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         if model_ids != set(payload.model_ids):
             raise ConflictError("关联模型列表已变化，请核对后重新确认", code="MODEL_PLATFORM_MODELS_CHANGED")
         if model_ids:
-            await self._check_unused(model_ids)
+            await self._check_unused(model_ids, user.id)
             await self._check_voice_references(model.id for model in attached if model.kind == "tts")
             try:
                 # Delete the children first while keeping the whole change in one transaction.
@@ -450,7 +456,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             await self._check_voice_references((model.id,))
         if payload.kind != model.kind or (not payload.enabled and model.enabled):  # 仅当条件成立时执行：类型标识不同于类型标识或未满足是否启用且是否启用。
             # 已挂载的索引和默认职责需要继续使用兼容、已启用的模型。
-            await self._check_unused((model.id,))
+            await self._check_unused((model.id,), user.id)
 
         old_space = (model.upstream_name, model.platform_id, model.dimensions)  # 设置old_space。
         for field, value in payload.model_dump(exclude={"id"}).items():  # 逐项处理items 的结果中的 有序元组。
@@ -464,7 +470,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     async def delete(self, user: User, payload: ModelKey) -> None:  # 按指定条件移除记录。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         model = await self._get(payload.id)  # 等待_get 的结果，结果存入模型客户端。
-        await self._check_unused((model.id,))
+        await self._check_unused((model.id,), user.id)
         if model.kind == "tts":
             await self._check_voice_references((model.id,))
         # 仅删除目录记录。已引用项先被业务检查或 PostgreSQL 外键拒绝。

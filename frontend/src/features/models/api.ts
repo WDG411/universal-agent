@@ -2,10 +2,11 @@
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
 import type {
-  CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianSpeechResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
+  CatalogReferences, CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianSpeechResponse, ModelConsoleResponse, ModelCreate, ModelMetaResponse,
   ModelSaveResponse, ModelUpdate, PlatformCreate, PlatformDelete, PlatformUpdate,
 } from '@/protocol/api';
 import { voiceConfigKey } from '@/protocol/voice';
+import type { JsonValue } from '@/protocol/events';
 import { ApiError, httpGet, httpPost } from '@/shared/api/http';
 
 // 输入框消费轻量的运行时目录。
@@ -37,6 +38,29 @@ export function referencedVoiceModelIds(error: Error | null): string[] {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail) || detail.dependency !== 'voice_profiles'
     || !Array.isArray(detail.model_ids)) return [];
   return detail.model_ids.filter((id): id is string => typeof id === 'string');
+}
+
+function referenceNames(value: JsonValue | undefined): string[] {
+  return Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string') : [];
+}
+
+export function catalogReferences(error: Error | null): CatalogReferences | undefined {
+  if (!(error instanceof ApiError) || error.code !== 'MODEL_IN_USE') return;
+  const { detail } = error;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail) || detail.dependency !== 'catalog_references') return;
+  const jobs = Array.isArray(detail.ingestion_jobs) ? detail.ingestion_jobs : [];
+  return {
+    roles: referenceNames(detail.roles),
+    knowledge_bases: referenceNames(detail.knowledge_bases),
+    ingestion_jobs: jobs.flatMap((job) => {
+      if (!job || typeof job !== 'object' || Array.isArray(job)) return [];
+      const { file_name, knowledge_base, status } = job;
+      if (typeof file_name !== 'string' || typeof knowledge_base !== 'string' || typeof status !== 'string') return [];
+      return [{ file_name, knowledge_base, status }];
+    }),
+    other_knowledge_bases: typeof detail.other_knowledge_bases === 'number' ? detail.other_knowledge_bases : 0,
+    other_ingestion_jobs: typeof detail.other_ingestion_jobs === 'number' ? detail.other_ingestion_jobs : 0,
+  };
 }
 
 export function useClearLocalVoiceProfiles() {
