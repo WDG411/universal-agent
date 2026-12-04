@@ -5,7 +5,8 @@ import { Check, Copy, Eye, EyeOff } from 'lucide-react';
 import type { ModelPlatform, ModelProvider, ModelProviderOption, PlatformCreate, PlatformUpdate } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
 import { DialogContent } from '@/shared/components/ui/Dialog';  // 引入 @/shared/components/ui/Dialog 提供的能力。
-import { Input } from '@/shared/components/ui/Input';  // 引入 @/shared/components/ui/Input 提供的能力。
+import { Input } from '@/shared/components/ui/Input';
+import { Select } from '@/shared/components/ui/Select';  // 引入 @/shared/components/ui/Input 提供的能力。
 
 interface PlatformEditorProps {  // 定义 PlatformEditorProps 所使用的字段或可选类型。
   platform?: ModelPlatform;  // 提供 platform 的值或类型约束。
@@ -61,12 +62,15 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
           平台名称{/* 呈现当前控件的可见文本或子项。 */}
           <Input required value={name} maxLength={120} placeholder="例如自建模型网关" onChange={(event) => setName(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
         </label>{/* 结束 label 对应的界面区域。 */}
-        <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
-          提供商协议{/* 呈现当前控件的可见文本或子项。 */}
-          <select className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 text-sm" value={provider} onChange={(event) => { setProvider(event.target.value as ModelProvider); setRemoveKey(false); }}>{/* 渲染 select 组件或元素。 */}
-            {providers.map((item) => <option key={item.name} value={item.name}>{item.label}</option>)}{/* 将表达式计算的值放入当前界面区域。 */}
-          </select>{/* 结束 select 对应的界面区域。 */}
-        </label>{/* 结束 label 对应的界面区域。 */}
+        <div className={fieldClass}>
+          <span>提供商协议</span>
+          <Select
+            ariaLabel="提供商协议"
+            value={provider}
+            options={providers.map((item) => ({ value: item.name, label: item.label }))}
+            onValueChange={(value) => { setProvider(value as ModelProvider); setRemoveKey(false); }}
+          />
+        </div>
         <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
           Base URL{/* 呈现当前控件的可见文本或子项。 */}
           <Input type="url" value={url} maxLength={2083} placeholder={option?.default_base_url || '留空使用默认地址'} onChange={(event) => setUrl(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
