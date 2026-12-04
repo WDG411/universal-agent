@@ -30,8 +30,6 @@ function CatalogPagination<T>({ table, resetScroll }: { table: Table<T>; resetSc
   const current = pageIndex + 1;
   const last = table.getPageCount();
   const total = table.getRowCount();
-  const firstRow = pageIndex * pageSize + 1;
-  const lastRow = Math.min(firstRow + pageSize - 1, total);
   const windowStart = Math.max(2, Math.min(current - 1, last - 3));
   const pages = last <= 7
     ? Array.from({ length: last }, (_, i) => i + 1)
@@ -45,7 +43,7 @@ function CatalogPagination<T>({ table, resetScroll }: { table: Table<T>; resetSc
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-slate-200 bg-white px-2.5 py-2 sm:px-4">
       <span className="text-xs tabular-nums whitespace-nowrap text-slate-600" aria-live="polite">
-        {total ? `${firstRow}–${lastRow} / 共 ${total} 条` : '共 0 条'}
+        {`共 ${total} 条`}
       </span>
       <nav aria-label="列表分页" className="ml-auto flex items-center gap-1">
         <Button variant="outline" size="icon" className="size-7 sm:size-8" aria-label="上一页" disabled={!table.getCanPreviousPage()} onClick={() => go(current - 1)}>
