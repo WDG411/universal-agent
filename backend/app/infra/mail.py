@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
+from app.infra.analytics import record_metric
 from app.infra.redis import get_redis
 from app.modules.console.models import SystemMailAccount
 from app.modules.models.credentials import decrypt_key
@@ -198,6 +199,7 @@ async def dispatch_mail_from_pool(
             account.last_error = None
             account.updated_at = account.last_used_at
             await session.commit()
+            await record_metric("mail_sent")
             logger.info("邮件发送成功", mail_account=account.name, to_email=to_email)
             return account.name
         except Exception as exc:
@@ -206,6 +208,7 @@ async def dispatch_mail_from_pool(
             account.last_error = err_text
             account.updated_at = datetime.now(timezone.utc)
             await session.commit()
+            await record_metric("mail_failed")
             logger.warning("发信邮箱发送失败，尝试切换下一个", mail_account=account.name, error=err_text)
 
     raise ApplicationError(
