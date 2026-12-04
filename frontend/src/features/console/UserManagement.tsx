@@ -1,28 +1,28 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Lock, LogOut, Shield, ShieldCheck, UserCheck, UserX } from 'lucide-react';
+import { Eye, EyeOff, Lock, LogOut, Pencil, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
-import type { ConsoleUserItem } from '@/protocol/api';
+import type { ConsoleUserItem, ConsoleUserStatus } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
+import { Input } from '@/shared/components/ui/Input';
+import { Select } from '@/shared/components/ui/Select';
 import { cn } from '@/shared/lib/cn';
 import {
   useConsoleRoles,
   useConsoleUsers,
   useRevokeConsoleUserSessions,
-  useSetConsoleUserRoles,
-  useSetConsoleUserStatus,
+  useUpdateConsoleUser,
 } from './api';
 
-type PendingAction =
-  | { kind: 'status'; user: ConsoleUserItem; nextStatus: 'active' | 'disabled' }
-  | { kind: 'revoke'; user: ConsoleUserItem }
-  | { kind: 'roles'; user: ConsoleUserItem };
+type ModalState =
+  | { kind: 'edit'; user: ConsoleUserItem }
+  | { kind: 'revoke'; user: ConsoleUserItem };
 
 const DEFAULT_ROLE_LABELS: Record<string, string> = {
   admin: '管理员',
@@ -34,18 +34,15 @@ const USER_STATUSES = {
   disabled: { label: '已禁用', dot: 'bg-[#DC2626]', text: 'text-[#B91C1C]' },
 } as const;
 
+const STATUS_OPTIONS = [
+  { value: 'active', label: '正常' },
+  { value: 'disabled', label: '已禁用' },
+];
+
 const byText = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
-function formatDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+function userPrimaryRole(user: ConsoleUserItem): string {
+  return user.role || user.roles[0] || 'user';
 }
 
 export function UserManagement() {
@@ -56,12 +53,15 @@ export function UserManagement() {
 
   const usersQuery = useConsoleUsers();
   const rolesQuery = useConsoleRoles({ enabled: canReadRoles || canAssignRoles });
-  const setStatusMutation = useSetConsoleUserStatus();
+  const updateUserMutation = useUpdateConsoleUser();
   const revokeMutation = useRevokeConsoleUserSessions();
-  const setRolesMutation = useSetConsoleUserRoles();
 
-  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
-  const [draftRoles, setDraftRoles] = useState<string[]>([]);
+  const [modal, setModal] = useState<ModalState | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [roleCode, setRoleCode] = useState('user');
+  const [status, setStatus] = useState<ConsoleUserStatus>('active');
 
   const roleNameMap = useMemo(() => {
     const map = new Map<string, string>(Object.entries(DEFAULT_ROLE_LABELS));
@@ -71,16 +71,15 @@ export function UserManagement() {
     return map;
   }, [rolesQuery.data]);
 
-  const roleFilterOptions = useMemo(() => {
+  const roleOptions = useMemo(() => {
     const seen = new Map<string, string>();
     for (const role of rolesQuery.data ?? []) {
       seen.set(role.code, role.name);
     }
     for (const user of usersQuery.data ?? []) {
-      for (const code of user.roles) {
-        if (!seen.has(code)) {
-          seen.set(code, roleNameMap.get(code) ?? code);
-        }
+      const code = userPrimaryRole(user);
+      if (!seen.has(code)) {
+        seen.set(code, roleNameMap.get(code) ?? code);
       }
     }
     return Array.from(seen.entries()).map(([value, label]) => ({ value, label }));
@@ -89,30 +88,29 @@ export function UserManagement() {
   const filters = useMemo<TableColumnFilter<ConsoleUserItem>[]>(
     () => [
       {
-        column: 'roles',
+        column: 'role',
         label: '角色',
-        options: roleFilterOptions,
-        valuesOf: (row) => row.roles,
+        options: roleOptions,
+        valueOf: (row) => userPrimaryRole(row),
       },
       {
         column: 'status',
         label: '状态',
-        options: [
-          { value: 'active', label: '正常' },
-          { value: 'disabled', label: '已禁用' },
-        ],
+        options: STATUS_OPTIONS,
         valueOf: (row) => row.status,
       },
     ],
-    [roleFilterOptions],
+    [roleOptions],
   );
 
-  const openRoleDialog = useCallback((user: ConsoleUserItem) => {
-    setDraftRoles(user.roles);
-    setPendingAction({ kind: 'roles', user });
+  const openEditModal = useCallback((user: ConsoleUserItem) => {
+    setUsername(user.username);
+    setPassword('');
+    setShowPassword(false);
+    setRoleCode(userPrimaryRole(user));
+    setStatus(user.status);
+    setModal({ kind: 'edit', user });
   }, []);
-
-  const showActions = canWrite || canAssignRoles;
 
   const columns = useMemo<ColumnDef<ConsoleUserItem, unknown>[]>(() => {
     const cols: ColumnDef<ConsoleUserItem, unknown>[] = [
@@ -122,7 +120,7 @@ export function UserManagement() {
         accessorKey: 'username',
         enableSorting: true,
         sortingFn: (a, b) => byText.compare(a.original.username, b.original.username),
-        meta: { widthClass: 'w-[20%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[34%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const isSelf = row.original.id === currentUser?.id;
           return (
@@ -138,34 +136,32 @@ export function UserManagement() {
         },
       },
       {
-        id: 'roles',
+        id: 'role',
         header: '角色',
         enableSorting: false,
-        meta: { widthClass: 'w-[24%]' } satisfies DataTableColumnMeta,
-        cell: ({ row }) => (
-          <div className="flex flex-wrap items-center justify-center gap-1">
-            {row.original.roles.map((code) => (
-              <span
-                key={code}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
-                  code === 'admin'
-                    ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                    : 'bg-[#F1F5F9] text-[#475569]',
-                )}
-              >
-                {code === 'admin' && <ShieldCheck aria-hidden="true" className="size-3" />}
-                {roleNameMap.get(code) ?? code}
-              </span>
-            ))}
-          </div>
-        ),
+        meta: { widthClass: 'w-[26%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => {
+          const code = userPrimaryRole(row.original);
+          return (
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap',
+                code === 'admin'
+                  ? 'bg-[#DBEAFE] text-[#1D4ED8]'
+                  : 'bg-[#F1F5F9] text-[#475569]',
+              )}
+            >
+              {code === 'admin' && <ShieldCheck aria-hidden="true" className="size-3.5" />}
+              {roleNameMap.get(code) ?? code}
+            </span>
+          );
+        },
       },
       {
         id: 'status',
         header: '状态',
         enableSorting: false,
-        meta: { widthClass: 'w-[12%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[20%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const meta = USER_STATUSES[row.original.status];
           return (
@@ -176,100 +172,39 @@ export function UserManagement() {
           );
         },
       },
-      {
-        id: 'active_sessions',
-        header: '活跃会话',
-        accessorKey: 'active_sessions',
-        enableSorting: true,
-        meta: { widthClass: 'w-[12%]' } satisfies DataTableColumnMeta,
-        cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#475569]">{row.original.active_sessions}</span>
-        ),
-      },
-      {
-        id: 'created_at',
-        header: '注册时间',
-        accessorKey: 'created_at',
-        enableSorting: true,
-        meta: { widthClass: 'w-[16%]' } satisfies DataTableColumnMeta,
-        cell: ({ row }) => (
-          <span className="font-mono text-xs whitespace-nowrap text-[#64748B]">
-            {formatDate(row.original.created_at)}
-          </span>
-        ),
-      },
     ];
 
-    if (showActions) {
+    if (canWrite) {
       cols.push({
         id: 'actions',
         header: '操作',
         enableSorting: false,
-        meta: { widthClass: 'w-[16%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[20%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const item = row.original;
-          const isSelf = item.id === currentUser?.id;
           return (
             <div className="flex items-center justify-center gap-1">
-              {canAssignRoles && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8"
-                  aria-label={`分配角色 ${item.username}`}
-                  title="分配角色"
-                  onClick={() => openRoleDialog(item)}
-                >
-                  <Shield aria-hidden="true" className="size-3.5" />
-                </Button>
-              )}
-              {canWrite && (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className={cn(
-                      'size-8',
-                      item.status === 'active'
-                        ? 'hover:text-[#DC2626]'
-                        : 'hover:text-[#059669]',
-                    )}
-                    disabled={isSelf && item.status === 'active'}
-                    aria-label={item.status === 'active' ? `禁用 ${item.username}` : `启用 ${item.username}`}
-                    title={
-                      isSelf && item.status === 'active'
-                        ? '不能禁用当前登录账号'
-                        : item.status === 'active'
-                          ? '禁用账号'
-                          : '启用账号'
-                    }
-                    onClick={() =>
-                      setPendingAction({
-                        kind: 'status',
-                        user: item,
-                        nextStatus: item.status === 'active' ? 'disabled' : 'active',
-                      })
-                    }
-                  >
-                    {item.status === 'active' ? (
-                      <UserX aria-hidden="true" className="size-3.5" />
-                    ) : (
-                      <UserCheck aria-hidden="true" className="size-3.5" />
-                    )}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 hover:text-[#B45309]"
-                    disabled={item.active_sessions === 0}
-                    aria-label={`强制下线 ${item.username}`}
-                    title={item.active_sessions === 0 ? '当前无活跃会话' : '强制下线所有会话'}
-                    onClick={() => setPendingAction({ kind: 'revoke', user: item })}
-                  >
-                    <LogOut aria-hidden="true" className="size-3.5" />
-                  </Button>
-                </>
-              )}
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8"
+                aria-label={`编辑用户 ${item.username}`}
+                title="编辑用户"
+                onClick={() => openEditModal(item)}
+              >
+                <Pencil aria-hidden="true" className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8 hover:text-[#B45309]"
+                disabled={item.active_sessions === 0}
+                aria-label={`强制下线 ${item.username}`}
+                title={item.active_sessions === 0 ? '当前无活跃会话' : '强制下线所有会话'}
+                onClick={() => setModal({ kind: 'revoke', user: item })}
+              >
+                <LogOut aria-hidden="true" className="size-3.5" />
+              </Button>
             </div>
           );
         },
@@ -277,65 +212,59 @@ export function UserManagement() {
     }
 
     return cols;
-  }, [canAssignRoles, canWrite, currentUser?.id, openRoleDialog, roleNameMap, showActions]);
+  }, [canWrite, currentUser?.id, openEditModal, roleNameMap]);
 
-  const actionBusy =
-    setStatusMutation.isPending || revokeMutation.isPending || setRolesMutation.isPending;
+  const busy = updateUserMutation.isPending || revokeMutation.isPending;
 
-  function confirmAction() {
-    if (!pendingAction) return;
-    if (pendingAction.kind === 'status') {
-      const { user, nextStatus } = pendingAction;
-      setStatusMutation.mutate(
-        { user_id: user.id, status: nextStatus },
-        {
-          onSuccess: () => {
-            setPendingAction(null);
-            toast.success(nextStatus === 'disabled' ? `已禁用账号 ${user.username}` : `已启用账号 ${user.username}`);
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '更新账号状态失败');
-          },
-        },
-      );
+  function handleEditSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (modal?.kind !== 'edit') return;
+    const trimmedName = username.trim();
+    if (trimmedName.length < 2) {
+      toast.error('用户名至少需要 2 个字符');
+      return;
+    }
+    if (password && password.length < 6) {
+      toast.error('新密码长度不能少于 6 位');
       return;
     }
 
-    if (pendingAction.kind === 'revoke') {
-      const { user } = pendingAction;
-      revokeMutation.mutate(
-        { user_id: user.id },
-        {
-          onSuccess: ({ revoked_sessions }) => {
-            setPendingAction(null);
-            toast.success(
-              revoked_sessions > 0
-                ? `已强制下线 ${user.username}（撤销 ${revoked_sessions} 个会话）`
-                : `${user.username} 当前无活跃会话`,
-            );
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '强制下线失败');
-          },
-        },
-      );
-      return;
-    }
-
-    const { user } = pendingAction;
-    if (draftRoles.length === 0) {
-      toast.error('请至少保留一个角色');
-      return;
-    }
-    setRolesMutation.mutate(
-      { user_id: user.id, role_codes: draftRoles },
+    updateUserMutation.mutate(
+      {
+        user_id: modal.user.id,
+        username: trimmedName,
+        role_code: roleCode,
+        status,
+        password: password || null,
+      },
       {
         onSuccess: () => {
-          setPendingAction(null);
-          toast.success(`已更新 ${user.username} 的角色`);
+          setModal(null);
+          toast.success(`已保存用户 ${trimmedName} 的信息`);
         },
         onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '分配角色失败');
+          toast.error(err instanceof ApiError ? err.message : '保存用户信息失败');
+        },
+      },
+    );
+  }
+
+  function handleConfirmRevoke() {
+    if (modal?.kind !== 'revoke') return;
+    const { user } = modal;
+    revokeMutation.mutate(
+      { user_id: user.id },
+      {
+        onSuccess: ({ revoked_sessions }) => {
+          setModal(null);
+          toast.success(
+            revoked_sessions > 0
+              ? `已强制下线 ${user.username}（撤销 ${revoked_sessions} 个会话）`
+              : `${user.username} 当前无活跃会话`,
+          );
+        },
+        onError: (err) => {
+          toast.error(err instanceof ApiError ? err.message : '强制下线失败');
         },
       },
     );
@@ -343,7 +272,10 @@ export function UserManagement() {
 
   const getRowId = useCallback((row: ConsoleUserItem) => String(row.id), []);
   const searchText = useCallback(
-    (row: ConsoleUserItem) => `${row.username} ${row.roles.map((r) => roleNameMap.get(r) ?? r).join(' ')}`,
+    (row: ConsoleUserItem) => {
+      const code = userPrimaryRole(row);
+      return `${row.username} ${roleNameMap.get(code) ?? code}`;
+    },
     [roleNameMap],
   );
 
@@ -364,7 +296,8 @@ export function UserManagement() {
     );
   }
 
-  const availableRoles = rolesQuery.data ?? [];
+  const editingSelf = modal?.kind === 'edit' && modal.user.id === currentUser?.id;
+  const selfAdminLocked = editingSelf && userPrimaryRole(modal.user) === 'admin';
 
   return (
     <>
@@ -378,113 +311,124 @@ export function UserManagement() {
         searchPlaceholder="搜索用户名或角色"
       />
 
-      <DialogRoot open={Boolean(pendingAction)} onOpenChange={(open) => !open && !actionBusy && setPendingAction(null)}>
-        {pendingAction?.kind === 'roles' ? (
+      <DialogRoot open={Boolean(modal)} onOpenChange={(open) => !open && !busy && setModal(null)}>
+        {modal?.kind === 'edit' ? (
           <DialogContent
-            title={`分配角色 · ${pendingAction.user.username}`}
-            description="角色变更立即生效，用户下次请求将按新权限校验。"
+            title={`编辑用户 · ${modal.user.username}`}
+            description="修改后立即生效；若将状态改为已禁用，会自动撤销该用户的在线会话。"
             className="max-w-md"
           >
-            <div className="space-y-4">
-              {rolesQuery.isPending ? (
-                <p className="py-6 text-center text-xs text-[#64748B]">正在加载角色列表…</p>
-              ) : (
-                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                  {availableRoles.map((role) => {
-                    const checked = draftRoles.includes(role.code);
-                    const lockedSelfAdmin =
-                      pendingAction.user.id === currentUser?.id && role.code === 'admin' && checked;
-                    return (
-                      <label
-                        key={role.code}
-                        className={cn(
-                          'flex items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors',
-                          checked
-                            ? 'border-[#BFDBFE] bg-[#EFF6FF]/60'
-                            : 'border-[#E2E8F0] bg-white hover:bg-[#F8FAFC]',
-                          lockedSelfAdmin ? 'cursor-not-allowed opacity-80' : 'cursor-pointer',
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          className="mt-0.5 size-3.5 accent-[#1D4ED8]"
-                          checked={checked}
-                          disabled={lockedSelfAdmin}
-                          onChange={(event) => {
-                            const nextChecked = event.target.checked;
-                            setDraftRoles((prev) =>
-                              nextChecked ? [...prev, role.code] : prev.filter((c) => c !== role.code),
-                            );
-                          }}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[13px] font-medium text-[#0F172A]">{role.name}</span>
-                            <span className="font-mono text-[11px] text-[#64748B]">{role.code}</span>
-                            {role.is_system && (
-                              <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#475569]">
-                                内置
-                              </span>
-                            )}
-                            {lockedSelfAdmin && (
-                              <span className="inline-flex items-center gap-0.5 text-[10px] text-[#1D4ED8]">
-                                <Lock aria-hidden="true" className="size-2.5" />
-                                当前账号不可移除
-                              </span>
-                            )}
-                          </div>
-                          {role.description && (
-                            <p className="mt-0.5 text-xs text-[#64748B]">{role.description}</p>
-                          )}
-                        </div>
-                      </label>
-                    );
-                  })}
+            <form className="space-y-4" onSubmit={handleEditSubmit}>
+              <div className="space-y-1.5">
+                <label htmlFor="edit-user-username" className="text-xs font-medium text-[#334155]">
+                  用户名
+                </label>
+                <Input
+                  id="edit-user-username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  maxLength={80}
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edit-user-password" className="text-xs font-medium text-[#334155]">
+                  登录密码
+                </label>
+                <div className="relative flex items-center">
+                  <Input
+                    id="edit-user-password"
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••（留空则保持原密码不变）"
+                    autoComplete="new-password"
+                    maxLength={128}
+                    className="pr-9"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                  >
+                    {showPassword ? (
+                      <EyeOff aria-hidden="true" className="size-3.5" />
+                    ) : (
+                      <Eye aria-hidden="true" className="size-3.5" />
+                    )}
+                  </button>
                 </div>
-              )}
+                <p className="text-[11px] text-[#64748B]">
+                  服务端仅保存不可逆哈希，输入新密码（至少 6 位）即可直接重置。
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#334155]">角色</span>
+                    {selfAdminLocked && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#1D4ED8]">
+                        <Lock aria-hidden="true" className="size-2.5" />
+                        不可降权自身
+                      </span>
+                    )}
+                  </div>
+                  <Select
+                    ariaLabel="角色"
+                    value={roleCode}
+                    disabled={!canAssignRoles || selfAdminLocked}
+                    onValueChange={setRoleCode}
+                    options={roleOptions}
+                    className="h-9 w-full rounded-lg text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#334155]">账号状态</span>
+                    {editingSelf && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-[#64748B]">
+                        <Lock aria-hidden="true" className="size-2.5" />
+                        不可禁用自身
+                      </span>
+                    )}
+                  </div>
+                  <Select
+                    ariaLabel="账号状态"
+                    value={status}
+                    disabled={editingSelf}
+                    onValueChange={(value) => setStatus(value as ConsoleUserStatus)}
+                    options={STATUS_OPTIONS}
+                    className="h-9 w-full rounded-lg text-xs"
+                  />
+                </div>
+              </div>
 
               <div className="flex justify-end gap-2 pt-2">
-                <Button variant="ghost" disabled={actionBusy} onClick={() => setPendingAction(null)}>
+                <Button type="button" variant="ghost" disabled={busy} onClick={() => setModal(null)}>
                   取消
                 </Button>
-                <Button disabled={actionBusy || draftRoles.length === 0} onClick={confirmAction}>
-                  {actionBusy ? '保存中…' : '保存角色'}
+                <Button type="submit" disabled={busy}>
+                  {busy ? '保存中…' : '保存修改'}
                 </Button>
               </div>
-            </div>
+            </form>
           </DialogContent>
-        ) : pendingAction ? (
+        ) : modal?.kind === 'revoke' ? (
           <DialogContent
-            title={
-              pendingAction.kind === 'revoke'
-                ? `强制下线 ${pendingAction.user.username}？`
-                : pendingAction.nextStatus === 'disabled'
-                  ? `禁用账号 ${pendingAction.user.username}？`
-                  : `启用账号 ${pendingAction.user.username}？`
-            }
-            description={
-              pendingAction.kind === 'revoke'
-                ? '将立即撤销该用户全部活跃登录会话，已打开的对话流也会中断。'
-                : pendingAction.nextStatus === 'disabled'
-                  ? '禁用后将立即撤销该用户所有在线会话，并阻止其再次登录。'
-                  : '启用后该用户可重新登录并使用工作台。'
-            }
+            title={`强制下线 ${modal.user.username}？`}
+            description="将立即撤销该用户全部活跃登录会话，已打开的对话流也会中断。"
             className="max-w-md"
           >
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" disabled={actionBusy} onClick={() => setPendingAction(null)}>
+              <Button variant="ghost" disabled={busy} onClick={() => setModal(null)}>
                 取消
               </Button>
-              <Button
-                variant={
-                  pendingAction.kind === 'revoke' || pendingAction.nextStatus === 'disabled'
-                    ? 'danger'
-                    : 'primary'
-                }
-                disabled={actionBusy}
-                onClick={confirmAction}
-              >
-                {actionBusy ? '处理中…' : '确认'}
+              <Button variant="danger" disabled={busy} onClick={handleConfirmRevoke}>
+                {busy ? '处理中…' : '确认下线'}
               </Button>
             </div>
           </DialogContent>

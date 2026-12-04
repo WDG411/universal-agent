@@ -17,9 +17,20 @@ class ConsoleUserItem(BaseModel):
     id: int
     username: str
     status: UserStatus
+    role: str
     roles: list[str]
     active_sessions: int
     created_at: datetime
+
+
+class UpdateUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: int = Field(gt=0)
+    username: str = Field(min_length=2, max_length=80)
+    role_code: str = Field(min_length=2, max_length=40)
+    status: UserStatus
+    password: str | None = Field(default=None, min_length=6, max_length=128)
 
 
 class SetUserStatusRequest(BaseModel):

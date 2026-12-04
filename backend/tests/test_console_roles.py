@@ -8,6 +8,7 @@ import pytest
 
 from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.auth.models import Role, User
+from app.modules.console.repository import pick_primary_role
 from app.modules.console.schemas import (
     ConsoleUserItem,
     CreateRoleRequest,
@@ -53,7 +54,7 @@ class FakeRoleRepo:
             2: _make_user(2, "alice"),
         }
         self.user_roles: dict[int, list[str]] = {
-            1: ["admin", "user"],
+            1: ["admin"],
             2: ["user"],
         }
 
@@ -109,17 +110,20 @@ class FakeRoleRepo:
         return sum(1 for roles in self.user_roles.values() if role_code in roles)
 
     async def set_user_roles(self, user_id: int, role_codes: list[str]) -> None:
-        self.user_roles[user_id] = sorted(set(role_codes))
+        primary = pick_primary_role(role_codes)
+        self.user_roles[user_id] = [primary]
 
     async def get_user_item(self, user_id: int) -> ConsoleUserItem | None:
         user = self.users.get(user_id)
         if user is None:
             return None
+        primary = pick_primary_role(self.user_roles.get(user_id, []))
         return ConsoleUserItem(
             id=user.id,
             username=user.username,
             status="active",
-            roles=list(self.user_roles.get(user_id, [])),
+            role=primary,
+            roles=[primary],
             active_sessions=0,
             created_at=datetime.now(timezone.utc),
         )
@@ -194,27 +198,25 @@ async def test_forbids_deleting_system_role_and_stripping_admin_core_permissions
 
 
 @pytest.mark.asyncio
-async def test_set_user_roles_protects_self_and_last_admin():
+async def test_set_user_roles_enforces_single_role_and_protects_admin():
     svc, repo = _service()
     actor = _make_user(1, "admin")
 
-    # 禁止移除自己身上的 admin
     with pytest.raises(ConflictError) as exc:
         await svc.set_user_roles(actor, SetUserRolesRequest(user_id=1, role_codes=["user"]))
     assert exc.value.code == "CANNOT_REVOKE_OWN_ADMIN"
 
-    # 允许给 alice 分配 ops + user
+    # 单角色归一：即使传入多个角色也只保留单一主角色
     updated = await svc.set_user_roles(actor, SetUserRolesRequest(user_id=2, role_codes=["user", "ops"]))
-    assert updated.roles == ["ops", "user"]
+    assert updated.role == "ops"
+    assert updated.roles == ["ops"]
 
-    # 如果只有一个 admin，哪怕别人操作也禁止移除最后一个 admin
     other_actor = _make_user(99, "super")
     with pytest.raises(ConflictError) as exc2:
         await svc.set_user_roles(other_actor, SetUserRolesRequest(user_id=1, role_codes=["user"]))
     assert exc2.value.code == "LAST_ADMIN_REQUIRED"
 
-    # 传入不存在的角色报 404
     with pytest.raises(NotFoundError) as exc3:
         await svc.set_user_roles(actor, SetUserRolesRequest(user_id=2, role_codes=["ghost"]))
     assert exc3.value.code == "ROLE_NOT_FOUND"
-    assert repo.user_roles[2] == ["ops", "user"]
+    assert repo.user_roles[2] == ["ops"]

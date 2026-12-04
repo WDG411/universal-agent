@@ -14,12 +14,25 @@ from .models import SystemAnnouncement, SystemSetting
 from .schemas import ConsoleUserItem, RoleItem, UserStatus
 
 
+def pick_primary_role(role_codes: list[str]) -> str:
+    """将用户角色列表归一为单一主角色（兼容历史多角色记录：优先 admin，其次非 user）。"""
+    if "admin" in role_codes:
+        return "admin"
+    for code in role_codes:
+        if code != "user":
+            return code
+    return role_codes[0] if role_codes else "user"
+
+
 class ConsoleRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
     async def get_user(self, user_id: int) -> User | None:
         return await self.session.get(User, user_id)
+
+    async def get_user_by_username(self, username: str) -> User | None:
+        return await self.session.scalar(select(User).where(User.username == username))
 
     async def list_users(self) -> list[ConsoleUserItem]:
         users = list((await self.session.scalars(select(User).order_by(User.id.asc()))).all())
@@ -51,17 +64,21 @@ class ConsoleRepository:
         ).all()
         sessions_by_user = {uid: int(count) for uid, count in session_rows}
 
-        return [
-            ConsoleUserItem(
-                id=u.id,
-                username=u.username,
-                status="disabled" if u.status == "disabled" else "active",
-                roles=roles_by_user.get(u.id, []),
-                active_sessions=sessions_by_user.get(u.id, 0),
-                created_at=u.created_at,
+        items: list[ConsoleUserItem] = []
+        for u in users:
+            primary = pick_primary_role(roles_by_user.get(u.id, []))
+            items.append(
+                ConsoleUserItem(
+                    id=u.id,
+                    username=u.username,
+                    status="disabled" if u.status == "disabled" else "active",
+                    role=primary,
+                    roles=[primary],
+                    active_sessions=sessions_by_user.get(u.id, 0),
+                    created_at=u.created_at,
+                )
             )
-            for u in users
-        ]
+        return items
 
     async def get_user_item(self, user_id: int) -> ConsoleUserItem | None:
         user = await self.get_user(user_id)
@@ -76,6 +93,7 @@ class ConsoleRepository:
                 )
             ).all()
         )
+        primary = pick_primary_role(roles)
         active_sessions = int(
             await self.session.scalar(
                 select(func.count(LoginSession.id)).where(
@@ -90,7 +108,8 @@ class ConsoleRepository:
             id=user.id,
             username=user.username,
             status="disabled" if user.status == "disabled" else "active",
-            roles=roles,
+            role=primary,
+            roles=[primary],
             active_sessions=active_sessions,
             created_at=user.created_at,
         )
@@ -117,6 +136,28 @@ class ConsoleRepository:
                 {"channel": REVOCATION_CHANNEL, "sid": str(login_session.id)},
             )
         return revoked_ids
+
+    async def update_user(
+        self,
+        user: User,
+        *,
+        username: str,
+        status: UserStatus,
+        role_code: str,
+        password_hash: str | None = None,
+    ) -> int:
+        user.username = username
+        user.status = status
+        if password_hash is not None:
+            user.password_hash = password_hash
+        user.updated_at = datetime.now(timezone.utc)
+        await self.session.execute(delete(UserRole).where(UserRole.user_id == user.id))
+        self.session.add(UserRole(user_id=user.id, role_code=role_code))
+        revoked_ids = await self._revoke_active_sessions_in_tx(user.id) if status == "disabled" else []
+        await self.session.commit()
+        for sid in revoked_ids:
+            await cache_session(sid, revoked=True)
+        return len(revoked_ids)
 
     async def set_user_status(self, user: User, status: UserStatus) -> int:
         user.status = status
@@ -281,9 +322,9 @@ class ConsoleRepository:
         )
 
     async def set_user_roles(self, user_id: int, role_codes: list[str]) -> None:
+        primary = pick_primary_role(role_codes)
         await self.session.execute(delete(UserRole).where(UserRole.user_id == user_id))
-        for code in sorted(set(role_codes)):
-            self.session.add(UserRole(user_id=user_id, role_code=code))
+        self.session.add(UserRole(user_id=user_id, role_code=primary))
         await self.session.commit()
 
     # -------------------------------------------------------------------------

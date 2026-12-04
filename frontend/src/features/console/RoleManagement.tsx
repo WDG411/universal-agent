@@ -1,10 +1,10 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Lock, Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
-import type { PermissionItem, RoleItem } from '@/protocol/api';
+import type { RoleItem } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
@@ -19,6 +19,7 @@ import {
   useDeleteRole,
   useUpdateRole,
 } from './api';
+import { PermissionTree } from './PermissionTree';
 
 type EditorState =
   | { kind: 'create' }
@@ -33,7 +34,6 @@ const ADMIN_CORE_PERMISSIONS = new Set<string>([
   PERMISSIONS.CONSOLE_ROLES_WRITE,
 ]);
 
-const GROUP_ORDER = ['控制台入口', '用户管理', '角色管理', '接口管理', '公告管理', '系统治理'];
 const byText = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
 export function RoleManagement() {
@@ -53,23 +53,6 @@ export function RoleManagement() {
   const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
 
   const busy = createMutation.isPending || updateMutation.isPending || deleteMutation.isPending;
-
-  const groupedPermissions = useMemo(() => {
-    const groups = new Map<string, PermissionItem[]>();
-    for (const perm of permsQuery.data ?? []) {
-      const list = groups.get(perm.group) ?? [];
-      list.push(perm);
-      groups.set(perm.group, list);
-    }
-    return Array.from(groups.entries()).sort(([a], [b]) => {
-      const ia = GROUP_ORDER.indexOf(a);
-      const ib = GROUP_ORDER.indexOf(b);
-      if (ia !== -1 && ib !== -1) return ia - ib;
-      if (ia !== -1) return -1;
-      if (ib !== -1) return 1;
-      return byText.compare(a, b);
-    });
-  }, [permsQuery.data]);
 
   const openCreate = useCallback(() => {
     setCode('');
@@ -216,22 +199,6 @@ export function RoleManagement() {
     return cols;
   }, [canWrite, openEdit]);
 
-  function togglePerm(permCode: string, checked: boolean) {
-    setSelectedPerms((prev) =>
-      checked ? Array.from(new Set([...prev, permCode])) : prev.filter((c) => c !== permCode),
-    );
-  }
-
-  function toggleGroup(items: PermissionItem[], checked: boolean, isAdminRole: boolean) {
-    const codes = items.map((item) => item.code);
-    setSelectedPerms((prev) => {
-      if (checked) {
-        return Array.from(new Set([...prev, ...codes]));
-      }
-      return prev.filter((c) => !codes.includes(c) || (isAdminRole && ADMIN_CORE_PERMISSIONS.has(c)));
-    });
-  }
-
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedCode = code.trim();
@@ -357,8 +324,8 @@ export function RoleManagement() {
         ) : editor ? (
           <DialogContent
             title={editor.kind === 'create' ? '新建角色' : `编辑角色 · ${editor.role.name}`}
-            description="勾选权限点后，拥有此角色的用户将自动获得对应菜单与接口权限。"
-            className="max-w-xl"
+            description="在权限树中勾选模块或细粒度权限点，保存后立即对关联用户生效。"
+            className="max-w-lg"
           >
             <form className="space-y-4" onSubmit={handleSubmit}>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -405,66 +372,15 @@ export function RoleManagement() {
                 />
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[#334155]">权限点配置</span>
-                  <span className="text-[11px] text-[#64748B]">已选 {selectedPerms.length} 项</span>
-                </div>
+              <PermissionTree
+                key={editor.kind === 'edit' ? editor.role.code : 'create'}
+                permissions={permsQuery.data ?? []}
+                selected={selectedPerms}
+                lockedCodes={isEditingAdmin ? ADMIN_CORE_PERMISSIONS : undefined}
+                onChange={setSelectedPerms}
+              />
 
-                <div className="max-h-64 space-y-2.5 overflow-y-auto rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                  {groupedPermissions.map(([group, items]) => {
-                    const allChecked = items.every((item) => selectedPerms.includes(item.code));
-                    return (
-                      <div key={group} className="rounded-lg border border-[#E2E8F0] bg-white p-2.5">
-                        <div className="mb-2 flex items-center justify-between border-b border-[#F1F5F9] pb-1.5">
-                          <span className="text-xs font-semibold text-[#0F172A]">{group}</span>
-                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#475569]">
-                            <input
-                              type="checkbox"
-                              className="size-3.5 accent-[#1D4ED8]"
-                              checked={allChecked}
-                              onChange={(e) => toggleGroup(items, e.target.checked, isEditingAdmin)}
-                            />
-                            全选
-                          </label>
-                        </div>
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                          {items.map((perm) => {
-                            const checked = selectedPerms.includes(perm.code);
-                            const locked = isEditingAdmin && ADMIN_CORE_PERMISSIONS.has(perm.code);
-                            return (
-                              <label
-                                key={perm.code}
-                                className={cn(
-                                  'flex items-start gap-2 rounded-md px-2 py-1.5 text-xs transition-colors',
-                                  locked ? 'cursor-not-allowed bg-[#F8FAFC] opacity-80' : 'cursor-pointer hover:bg-[#F8FAFC]',
-                                )}
-                              >
-                                <input
-                                  type="checkbox"
-                                  className="mt-0.5 size-3.5 shrink-0 accent-[#1D4ED8]"
-                                  checked={checked}
-                                  disabled={locked}
-                                  onChange={(e) => togglePerm(perm.code, e.target.checked)}
-                                />
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1 font-medium text-[#0F172A]">
-                                    <span className="truncate">{perm.description || perm.code}</span>
-                                    {locked && <Lock aria-hidden="true" className="size-2.5 shrink-0 text-[#1D4ED8]" />}
-                                  </div>
-                                  <div className="truncate font-mono text-[10px] text-[#64748B]">{perm.code}</div>
-                                </div>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex justify-end gap-2 pt-1">
                 <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditor(null)}>
                   取消
                 </Button>
