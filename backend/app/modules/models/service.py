@@ -453,11 +453,17 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
                 base_url=platform.base_url or _default_base_url("dashscope", env),
                 api_key=decrypt_key(platform.api_key_ciphertext),
             )
-            remote_models, authorized_ids = await asyncio.gather(
+            remote_models, authorized_ids, compatible_ids = await asyncio.gather(
                 client.fetch_models(),
                 client.fetch_authorized_model_ids(),
+                client.fetch_compatible_model_ids(),
             )
-            candidates = discover_bailian_presets(remote_models, authorized_ids, speech_only=speech_only)
+            candidates = discover_bailian_presets(
+                remote_models,
+                authorized_ids,
+                compatible_chat_ids=compatible_ids,
+                speech_only=speech_only,
+            )
         else:
             presets = SPEECH_PRESETS if speech_only else BAILIAN_MODEL_PRESETS
             candidates = [(preset, preset.upstream_name) for preset in presets]

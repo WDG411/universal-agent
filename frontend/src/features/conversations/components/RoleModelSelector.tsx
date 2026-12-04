@@ -3,7 +3,7 @@
 import { Link, useLocation } from 'react-router-dom';
 import { useState } from 'react';  // 使用 React 的状态和生命周期能力。
 import * as Popover from '@radix-ui/react-popover';  // 借用无障碍控件基元及其交互语义。
-import { ArrowLeft, Check, ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react';  // 使用轻量图标表达操作。
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Search, SlidersHorizontal } from 'lucide-react';  // 使用轻量图标表达操作。
 import { ModelCatalogContractError, useModelCatalog } from '@/features/models/api';  // 引入 @/features/models/api 提供的能力。
 import { modelRoleGroups } from '@/features/models/labels';  // 引入 @/features/models/labels 提供的能力。
 import type { ModelRole, ModelRoleOptions, ModelSelections } from '@/protocol/api';  // 复用前后端互通的数据契约。
@@ -33,15 +33,27 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
 }: RoleModelSelectorProps) {  // 补全当前数据结构或表达式的这一项。
   const catalog = useModelCatalog();  // 从 Hook 取得并跟踪 catalog。
   const [activeRole, setActiveRole] = useState<ModelRole>();  // 从 Hook 取得并跟踪当前正在配置的模型职责。
+  const [query, setQuery] = useState('');
   const location = useLocation();
   const roles = catalog.data?.role_options.filter((role) => role.models.length > 0) ?? [];
   // 模型引用始终保存内部 ID，菜单只展示模型名称。
   const labelFor = (id: string) => catalog.data?.model_labels?.[id] ?? '未命名模型';  // 计算或保存 labelFor。
   const active = roles.find((role) => role.role === activeRole);  // 计算或保存 active。
   const selected = active && models[active.role];  // 计算或保存 selected。
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredModels = active
+    ? (normalizedQuery
+      ? active.models.filter((id) => labelFor(id).toLowerCase().includes(normalizedQuery))
+      : active.models)
+    : [];
+
+  function selectRole(role: ModelRole | undefined) {
+    setActiveRole(role);
+    setQuery('');
+  }
 
   return (  // 返回当前状态下的组件内容。
-    <Popover.Root onOpenChange={(open) => { if (!open) setActiveRole(undefined); }}>{/* 渲染 Popover.Root 组件或元素。 */}
+    <Popover.Root onOpenChange={(open) => { if (!open) selectRole(undefined); }}>{/* 渲染 Popover.Root 组件或元素。 */}
       <Popover.Trigger asChild>{/* 渲染 Popover.Trigger 组件或元素。 */}
         <button /* 显示可操作按钮。 */
           type="button" /* 设置声明控件语义或载荷类型。 */
@@ -58,9 +70,9 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
           side="top" /* 提供 side 的值或类型约束。 */
           align="end" /* 提供 align 的值或类型约束。 */
           sideOffset={8} /* 提供 sideOffset 的值或类型约束。 */
-          className="z-50 w-max max-w-[calc(100vw-1rem)] overflow-auto rounded-xl border border-zinc-200 bg-white p-1.5 text-xs shadow-lg outline-none [max-height:var(--radix-popover-content-available-height)]" /* 记录保持组件基础样式并合并局部样式。 */
+          className="z-50 flex w-max max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white p-1.5 text-xs shadow-lg outline-none [max-height:min(28rem,var(--radix-popover-content-available-height))]" /* 左右两栏独立滚动，外层固定可视高度。 */
         >{/* 结束或衔接当前声明、表达式或组件参数。 */}
-          {inProgress && <p className="px-2.5 pt-1.5 pb-1 text-zinc-500">变更将在下一条消息生效</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
+          {inProgress && <p className="shrink-0 px-2.5 pt-1.5 pb-1 text-zinc-500">变更将在下一条消息生效</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
           {catalog.isPending && <p role="status" className="p-2.5 text-zinc-500">正在加载模型…</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
           {!catalog.isPending && !roles.length && (  // 补全当前数据结构或表达式的这一项。
             <div className="flex items-center gap-3 p-2.5">{/* 用容器组织本组内容和布局。 */}
@@ -79,8 +91,8 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
             </div>  // 结束 div 对应的界面区域。
           )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
           {roles.length > 0 && (  // 补全当前数据结构或表达式的这一项。
-            <div className="flex">{/* 用容器组织本组内容和布局。 */}
-              <div className={cn('w-64 max-w-full shrink-0', active && 'hidden sm:block')}>{/* 用容器组织本组内容和布局。 */}
+            <div className="flex min-h-0 flex-1">{/* 用容器组织本组内容和布局。 */}
+              <div className={cn('w-64 max-w-full shrink-0 overflow-y-auto overscroll-contain', active && 'hidden sm:block sm:pr-1')}>{/* 左栏职责列表独立滚动。 */}
                 {modelRoleGroups.map(({ id, label }) => {  // 补全当前数据结构或表达式的这一项。
                   // 只展示目录中属于这个分组的职责，仍以各职责返回的候选项为准。
                   const options = roles.filter((role) => role.group === id);  // 计算或保存供用户选择的选项。
@@ -94,7 +106,7 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
                           type="button" /* 设置声明控件语义或载荷类型。 */
                           aria-pressed={activeRole === role.role} /* 设置向辅助技术公布当前按下状态。 */
                           className={cn(rowClass, activeRole === role.role && 'bg-zinc-100')} /* 设置保持组件基础样式并合并局部样式。 */
-                          onClick={() => setActiveRole(role.role)} /* 设置在用户点击时触发动作。 */
+                          onClick={() => selectRole(role.role)} /* 设置在用户点击时触发动作。 */
                         >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                           <span className="shrink-0 font-medium text-zinc-900">{role.label}</span>{/* 渲染行内文字或图标。 */}
                           <span className="ml-auto truncate text-zinc-500">{models[role.role] ? labelFor(models[role.role]!) : defaultLabel(role, labelFor)}</span>{/* 渲染行内文字或图标。 */}
@@ -106,32 +118,53 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
                 })}{/* 结束或衔接当前声明、表达式或组件参数。 */}
               </div>{/* 结束 div 对应的界面区域。 */}
               {active && (  // 补全当前数据结构或表达式的这一项。
-                <div className="w-64 max-w-full shrink-0 sm:ml-1.5 sm:border-l sm:border-zinc-100 sm:pl-1.5">{/* 用容器组织本组内容和布局。 */}
-                  <h3 className="hidden px-2.5 py-1.5 font-medium text-zinc-500 sm:block">{active.label}</h3>{/* 渲染 h3 组件或元素。 */}
-                  <button type="button" className={cn(rowClass, 'sm:hidden')} onClick={() => setActiveRole(undefined)}>{/* 显示可操作按钮。 */}
-                    <ArrowLeft className="h-3.5 w-3.5" />{/* 渲染 ArrowLeft 组件或元素。 */}
-                    {active.label}{/* 将表达式计算的值放入当前界面区域。 */}
-                  </button>{/* 结束 button 对应的界面区域。 */}
-                  {active.models.map((model) => {  // 补全当前数据结构或表达式的这一项。
-                    // 挂载范围存在不同向量模型时，禁用无法覆盖整组索引的候选项。
-                    const incompatible = active.kind === 'embedding' &&  // 计算或保存 incompatible。
-                      attachedEmbeddingModels.some((attached) => attached !== model);  // 执行 attachedEmbeddingModels.some，更新或消费当前数据。
-                    return (  // 返回当前状态下的组件内容。
-                      <button /* 显示可操作按钮。 */
-                        key={model} /* 设置保持列表项在刷新和排序后的身份。 */
-                        type="button" /* 设置声明控件语义或载荷类型。 */
-                        aria-pressed={selected === model} /* 设置向辅助技术公布当前按下状态。 */
-                        disabled={disabled || incompatible}
-                        className={rowClass} /* 设置保持组件基础样式并合并局部样式。 */
-                        onClick={() => { if (selected !== model) onChange(active.role, model); }} /* 设置在用户点击时触发动作。 */
-                      >{/* 结束或衔接当前声明、表达式或组件参数。 */}
-                        <span className="min-w-0 flex-1 truncate" title={labelFor(model)}>{labelFor(model)}</span>{/* 渲染行内文字或图标。 */}
-                        {selected === model && <Check className="h-3.5 w-3.5 shrink-0 text-blue-700" />}{/* 仅在相应状态成立时显示这部分内容。 */}
-                      </button>  // 结束 button 对应的界面区域。
-                    );  // 结束或衔接当前声明、表达式或组件参数。
-                  })}{/* 结束或衔接当前声明、表达式或组件参数。 */}
+                <div className="flex min-h-0 w-64 max-w-full shrink-0 flex-col sm:ml-1.5 sm:border-l sm:border-zinc-100 sm:pl-1.5">{/* 右栏候选模型独立滚动，标题与搜索框固定顶部。 */}
+                  <div className="shrink-0">
+                    <h3 className="hidden px-2.5 py-1.5 font-medium text-zinc-500 sm:block">{active.label}</h3>{/* 渲染 h3 组件或元素。 */}
+                    <button type="button" className={cn(rowClass, 'sm:hidden')} onClick={() => selectRole(undefined)}>{/* 显示可操作按钮。 */}
+                      <ArrowLeft className="h-3.5 w-3.5" />{/* 渲染 ArrowLeft 组件或元素。 */}
+                      {active.label}{/* 将表达式计算的值放入当前界面区域。 */}
+                    </button>{/* 结束 button 对应的界面区域。 */}
+                    {active.models.length > 8 && (
+                      <div className="relative mb-1 px-1">
+                        <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                        <input
+                          type="search"
+                          value={query}
+                          onChange={(e) => setQuery(e.target.value)}
+                          placeholder="搜索模型…"
+                          aria-label="搜索候选模型"
+                          className="w-full rounded-lg border border-zinc-200 bg-zinc-50 py-1.5 pr-2 pl-7 text-xs text-zinc-900 outline-none placeholder:text-zinc-400 focus:border-blue-500 focus:bg-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                    {filteredModels.length === 0 ? (
+                      <p className="px-2.5 py-4 text-center text-zinc-400">无匹配模型</p>
+                    ) : (
+                      filteredModels.map((model) => {  // 补全当前数据结构或表达式的这一项。
+                        // 挂载范围存在不同向量模型时，禁用无法覆盖整组索引的候选项。
+                        const incompatible = active.kind === 'embedding' &&  // 计算或保存 incompatible。
+                          attachedEmbeddingModels.some((attached) => attached !== model);  // 执行 attachedEmbeddingModels.some，更新或消费当前数据。
+                        return (  // 返回当前状态下的组件内容。
+                          <button /* 显示可操作按钮。 */
+                            key={model} /* 设置保持列表项在刷新和排序后的身份。 */
+                            type="button" /* 设置声明控件语义或载荷类型。 */
+                            aria-pressed={selected === model} /* 设置向辅助技术公布当前按下状态。 */
+                            disabled={disabled || incompatible}
+                            className={rowClass} /* 设置保持组件基础样式并合并局部样式。 */
+                            onClick={() => { if (selected !== model) onChange(active.role, model); }} /* 设置在用户点击时触发动作。 */
+                          >{/* 结束或衔接当前声明、表达式或组件参数。 */}
+                            <span className="min-w-0 flex-1 truncate" title={labelFor(model)}>{labelFor(model)}</span>{/* 渲染行内文字或图标。 */}
+                            {selected === model && <Check className="h-3.5 w-3.5 shrink-0 text-blue-700" />}{/* 仅在相应状态成立时显示这部分内容。 */}
+                          </button>  // 结束 button 对应的界面区域。
+                        );  // 结束或衔接当前声明、表达式或组件参数。
+                      })
+                    )}
+                  </div>
                   {active.kind === 'embedding' && (  // 补全当前数据结构或表达式的这一项。
-                    <p className="px-2.5 pt-1.5 pb-2 leading-relaxed text-zinc-500">{/* 呈现说明或提示文本。 */}
+                    <p className="shrink-0 border-t border-zinc-100 px-2.5 pt-1.5 pb-1 leading-relaxed text-zinc-500">{/* 呈现说明或提示文本。 */}
                       {embeddingConflict && '已选模型与挂载索引不兼容，此会话按索引匹配。'}{/* 仅在相应状态成立时显示这部分内容。 */}
                       {!embeddingConflict && (attachedEmbeddingModels.length  // 补全当前数据结构或表达式的这一项。
                         ? '只能选与全部挂载索引兼容的模型。'  // 补全当前数据结构或表达式的这一项。
@@ -139,7 +172,7 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
                     </p>  // 结束 p 对应的界面区域。
                   )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
                   {active.kind === 'rerank' && (  // 补全当前数据结构或表达式的这一项。
-                    <p className="px-2.5 pt-1.5 pb-2 text-zinc-500">知识库启用重排时使用。</p>  // 呈现说明或提示文本。
+                    <p className="shrink-0 border-t border-zinc-100 px-2.5 pt-1.5 pb-1 text-zinc-500">知识库启用重排时使用。</p>  // 呈现说明或提示文本。
                   )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
                 </div>  // 结束 div 对应的界面区域。
               )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
