@@ -19,7 +19,7 @@ _RATE = (  # 原子计算额度并为新窗口设置过期。
 )  # 结束 Lua 脚本。
 
 
-def _redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
+def get_redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
     global _client  # 当前进程共享客户端。
     if _client is None:  # 上一个应用生命周期可能已经关闭连接。
         _client = Redis.from_url(  # 基础设施故障时保持等待有界。
@@ -34,14 +34,14 @@ def _session_key(sid: UUID) -> str:  # 定位一个完整登录会话的缓存�
 
 async def session_cache(sid: UUID) -> str | None:  # 缓存只能加速授权判断。
     try:  # Redis 重启或键过期都可回源。
-        return await _redis().get(_session_key(sid))  # 读取 active、revoked 或空。
+        return await get_redis().get(_session_key(sid))  # 读取 active、revoked 或空。
     except RedisError:  # PostgreSQL 仍提供权威记录。
         return None  # 按缓存未命中处理。
 
 
 async def cache_session(sid: UUID, *, revoked: bool) -> None:  # 回填会话或覆盖为已撤销。
     try:  # 有效态回填不得覆盖并发写入的撤销标记。
-        await _redis().set(  # 状态和有效期一次写入。
+        await get_redis().set(  # 状态和有效期一次写入。
             _session_key(sid), "revoked" if revoked else "active",  # 记录会话状态。
             ex=settings.jwt.expire_minutes * 60 if revoked else 30, nx=not revoked,  # 撤销覆盖最长 JWT 生命周期。
         )  # 完成缓存写入。
@@ -53,14 +53,14 @@ async def enforce_rate_limit(scope: str, subject: str, limit: int) -> None:  # �
     digest = sha256(subject.encode()).hexdigest()  # 主体做摘要，限制键空间长度。
     key = f"{settings.redis.key_prefix}:limit:{scope}:{digest}"  # 每个操作独享额度。
     try:  # Redis 任一节点的连接异常应被映射为业务错误。
-        count = await _redis().eval(_RATE, 1, key)  # 原子获取计数。
+        count = await get_redis().eval(_RATE, 1, key)  # 原子获取计数。
     except RedisError as exc:  # 保证限流故障时昂贵操作不会无限量放行。
         raise ApplicationError("请求保护服务暂不可用", code="RATE_LIMIT_UNAVAILABLE", status_code=503) from exc  # 客户端可稍后重试。
     if count > limit:  # 超过当前窗口额度。
         raise ApplicationError("请求过于频繁，请稍后重试", code="RATE_LIMITED", status_code=429)  # 停止进入密码校验或模型运行。
 
 
-async def close_redis() -> None:  # 清理当前 API 进程的 Redis 连接。
+async def closeget_redis() -> None:  # 清理当前 API 进程的 Redis 连接。
     global _client  # 下次 API 生命周期重新创建连接池。
     client, _client = _client, None  # 先清理复用入口。
     if client is not None:  # 已处理的请求可能没有用到 Redis。

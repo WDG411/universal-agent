@@ -81,7 +81,7 @@ async def delete_thread(  # 声明异步 delete_thread 入口，具体输入和�
     service: ChatThreadService = Depends(get_thread_meta_service),  # 接收参数 service，类型由签名约束。
 ) -> OkResponse:  # 使用OkResponse作为当前表达式的输入。
     thread = await service.require_owned(current_user.id, payload.thread_id)  # 等待require_owned 的结果，结果存入会话记录。
-    with request.app.state.run_gate.reserve(thread.id):  # 在受控上下文中reserve 的结果，退出时自动清理。
+    async with request.app.state.run_gate.reserve(thread.id):  # 在受控上下文中reserve 的结果，退出时自动清理。
         # 先清理检查点再删除业务会话：若检查点删除中断，会话仍可安全重试，不留孤儿快照。
         await request.app.state.checkpointer.adelete_thread(str(thread.id))
         await service.delete_thread(thread)

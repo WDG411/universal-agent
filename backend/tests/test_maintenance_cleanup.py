@@ -146,7 +146,6 @@ async def test_cleanup_orphan_checkpoints_deletes_all_three_tables(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_delete_thread_deletes_checkpoint_before_thread_row():
-    from contextlib import contextmanager
     from app.modules.conversations.router import delete_thread
 
     order: list[str] = []
@@ -154,8 +153,8 @@ async def test_delete_thread_deletes_checkpoint_before_thread_row():
     thread = SimpleNamespace(id=tid, user_id=1)
 
     class FakeGate:
-        @contextmanager
-        def reserve(self, thread_id):
+        @asynccontextmanager
+        async def reserve(self, thread_id):
             assert thread_id == tid
             yield
 

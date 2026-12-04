@@ -78,7 +78,7 @@ class ChatService:  # 定义 ChatService 的数据结构与行为。
         thread = await self.thread_service.require_owned(user_id, request.thread_id)  # 等待require_owned 的结果，结果存入会话记录。
         # 执行版本由服务端装配，客户端命令只携带用户输入及获准覆盖的模型。
         execution = self.execution  # 设置execution。
-        with self.gate.reserve(thread.id):  # 在受控上下文中reserve 的结果，退出时自动清理。
+        async with self.gate.reserve(thread.id):  # 在受控上下文中reserve 的结果，退出时自动清理。
             checkpoint = await execution.checkpoint(thread.id)  # 等待checkpoint 的结果，结果存入checkpoint。
             # 以 LangGraph 持久快照为恢复依据。关闭前端连接也可能留有等待节点。
             pending = checkpoint.pending_interrupt  # 设置尚未处理的中断。

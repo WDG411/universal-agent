@@ -18,7 +18,7 @@ from app.modules.auth.streams import SessionRevocations  # 管理已建立 SSE �
 from app.modules.knowledge.notifications import KnowledgeNotifications  # 建立知识库变更通知协调器。
 from app.modules.knowledge.retrieval.retriever import HybridParentRetriever  # 创建支持多路召回与重排的父块检索器。
 from app.modules.models.service import listen_for_model_changes, refresh_model_catalog  # 订阅模型目录刷新通知，并按数据库版本刷新进程内模型目录。
-from app.modules.runs.concurrency import RunGate  # 创建会话执行权守卫。
+from app.modules.runs.concurrency import RedisRunGateBackend, RunGate  # 创建会话执行权守卫。
 from app.modules.runs.engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph  # 编译可恢复的主图。
 from app.modules.runs.engine.history import CheckpointHistory
@@ -77,7 +77,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         app.state.execution = execution  # 向发送与恢复接口提供统一编译后的图入口。
         app.state.voice = VoiceService(CheckpointHistory(execution).get_completed_reply)
         # 执行权由同一应用内的发送、恢复和删除入口共享，确保它们看到相同的会话占用状态。
-        app.state.run_gate = RunGate()  # 在发送、恢复和删除之间协调同一会话的独占执行权。
+        app.state.run_gate = RunGate(RedisRunGateBackend())  # 跨进程协调同一会话的独占执行权。
         app.state.run_attempts = RunAttemptRepository()  # 给每次 SSE 尝试记录独立状态与图版本。
         await app.state.run_attempts.recover_stale_running()
         app.state.knowledge_retriever = HybridParentRetriever()  # 让聊天工具与召回测试共用同一检索实现。
