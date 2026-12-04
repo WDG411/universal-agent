@@ -2,10 +2,11 @@
 """Parameterized Gitee remote MCP CLI helper (stdlib-only).
 
 Supports:
+  - work-start: create/switch to a working branch from base without raw git shell commands
   - list-pulls / list-issues
   - issue-create
-  - pr-ship (optional push via transient HTTP Basic header -> idempotent create/reuse PR -> verify base -> merge -> auto-prune remote source branch -> optional safe local base sync)
-  - release-main (dev -> main release without pruning dev)
+  - pr-ship: unified release pipeline (optional branch -> stage -> commit -> push -> create/reuse PR -> verify base -> merge -> prune remote branch -> safe local base sync), accepting CLI flags or --spec-file JSON manifest
+  - release-main: dev -> main release without pruning dev
 """
 
 from __future__ import annotations
@@ -49,6 +50,68 @@ def git_output(*args: str, env: dict[str, str] | None = None) -> str:
     if proc.returncode != 0:
         raise McpError(f"git {' '.join(args)} 执行失败: {proc.stderr.strip()}")
     return proc.stdout.strip()
+
+
+def ensure_branch(branch: str, *, base: str = "dev") -> str:
+    """Create or switch to target feature branch; preserves uncommitted worktree edits."""
+    target = branch.strip()
+    if not target:
+        raise McpError("分支名不能为空")
+    current = git_output("rev-parse", "--abbrev-ref", "HEAD")
+    if current == target:
+        return target
+    exists = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{target}"],
+        capture_output=True,
+        check=False,
+    ).returncode == 0
+    if exists:
+        git_output("checkout", target)
+        print(f"BRANCH_SWITCHED: {target}")
+    else:
+        git_output("checkout", "-b", target)
+        print(f"BRANCH_CREATED: {target} (from {current or base})")
+    return target
+
+
+def stage_and_commit(
+    *,
+    stage_paths: list[str] | None,
+    stage_all: bool,
+    message: str,
+) -> bool:
+    """Stage specified paths (or all changes) and commit if worktree has staged diffs."""
+    commit_msg = message.strip()
+    if not commit_msg:
+        raise McpError("提交说明 (--message) 不能为空")
+
+    dirty = git_output("status", "--porcelain")
+    if not dirty:
+        print("COMMIT_SKIPPED: 工作区已干净")
+        return False
+
+    paths = [p.strip() for p in (stage_paths or []) if p and p.strip()]
+    use_all = stage_all or not paths or any(p.upper() in {"ALL", "*"} for p in paths)
+    if use_all:
+        git_output("add", "-A")
+        print("STAGED: ALL")
+    else:
+        git_output("add", "--", *paths)
+        print(f"STAGED: {', '.join(paths)}")
+
+    staged_diff = subprocess.run(
+        ["git", "diff", "--cached", "--quiet"],
+        capture_output=True,
+        check=False,
+    ).returncode
+    if staged_diff == 0:
+        print("COMMIT_SKIPPED: 暂存区无变更")
+        return False
+
+    git_output("commit", "-m", commit_msg)
+    short_sha = git_output("rev-parse", "--short", "HEAD")
+    print(f"COMMITTED: {short_sha} | {commit_msg}")
+    return True
 
 
 def git_push_with_token(owner: str, repo: str, branch: str) -> None:
@@ -109,10 +172,10 @@ def resolve_repo(args: argparse.Namespace) -> tuple[str, str]:
     return args.owner or owner, args.repo or repo
 
 
-def read_body(args: argparse.Namespace) -> str:
+def read_body(args: argparse.Namespace, fallback: str = "") -> str:
     if getattr(args, "body_file", None):
         return Path(args.body_file).read_text(encoding="utf-8")
-    return getattr(args, "body", "") or ""
+    return getattr(args, "body", "") or fallback
 
 
 def mcp_call(tool_name: str, arguments: dict[str, Any], *, req_id: int = 1) -> Any:
@@ -165,6 +228,15 @@ def mcp_call(tool_name: str, arguments: dict[str, Any], *, req_id: int = 1) -> A
         except json.JSONDecodeError:
             return text
     return text
+
+
+def cmd_work_start(args: argparse.Namespace) -> int:
+    if args.sync:
+        git_output("fetch", "origin", args.from_base)
+        git_output("checkout", args.from_base)
+        git_output("merge", "--ff-only", f"origin/{args.from_base}")
+    ensure_branch(args.branch, base=args.from_base)
+    return 0
 
 
 def cmd_list_pulls(args: argparse.Namespace) -> int:
@@ -241,15 +313,15 @@ def _ship_pr(
     dry_run: bool,
 ) -> int:
     if not title.strip():
-        raise McpError("--title 不能为空")
+        raise McpError("--title 或 --message 不能为空")
     if head == base:
         raise McpError(f"源分支与目标分支相同 ({head})，拒绝操作")
     if base == "main" and not allow_main:
         raise McpError("安全护栏：禁止默认合并到 main 分支，如确认发布上线请显式使用 release-main 或 --allow-main")
-    if not skip_dirty_check:
+    if not skip_dirty_check and not dry_run:
         dirty = git_output("status", "--porcelain")
         if dirty:
-            raise McpError("工作区存在未提交改动，请先提交后再提 PR：\n" + dirty)
+            raise McpError("工作区存在未提交改动，请传入 --message 自动提交或先提交后再提 PR：\n" + dirty)
 
     create_params: dict[str, Any] = {
         "owner": owner,
@@ -331,25 +403,73 @@ def _ship_pr(
     return 0
 
 
+def _load_spec(spec_file: str | None) -> dict[str, Any]:
+    if not spec_file:
+        return {}
+    raw = Path(spec_file).read_text(encoding="utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise McpError("--spec-file 内容必须是 JSON 对象")
+    return data
+
+
 def cmd_pr_ship(args: argparse.Namespace) -> int:
+    spec = _load_spec(args.spec_file)
     owner, repo = resolve_repo(args)
-    head = args.head or git_output("rev-parse", "--abbrev-ref", "HEAD")
+
+    base = args.base if args.base is not None else str(spec.get("base") or "dev")
+    branch = args.branch or spec.get("branch")
+    message = args.message or spec.get("message") or ""
+    stage_paths = args.stage if args.stage else spec.get("stage")
+    if isinstance(stage_paths, str):
+        stage_paths = [stage_paths]
+    stage_all = bool(args.stage_all or spec.get("stage_all"))
+    dry_run = bool(args.dry_run or spec.get("dry_run"))
+
+    if branch and not dry_run:
+        ensure_branch(str(branch), base=base)
+
+    if message and not dry_run:
+        stage_and_commit(
+            stage_paths=stage_paths if isinstance(stage_paths, list) else None,
+            stage_all=stage_all,
+            message=str(message),
+        )
+
+    head = args.head or spec.get("head") or (str(branch) if branch else git_output("rev-parse", "--abbrev-ref", "HEAD"))
+    title = args.title or spec.get("title") or str(message)
+    body_fallback = ""
+    if spec.get("body_file"):
+        body_fallback = Path(str(spec["body_file"])).read_text(encoding="utf-8")
+    elif spec.get("body"):
+        body_fallback = str(spec["body"])
+    body = read_body(args, fallback=body_fallback)
+
+    issue = args.issue if args.issue is not None else spec.get("issue")
+    merge_method = args.merge_method or str(spec.get("merge_method") or "merge")
+    no_merge = bool(args.no_merge or spec.get("no_merge"))
+    keep_branch = bool(args.keep_branch or spec.get("keep_branch"))
+    allow_main = bool(args.allow_main or spec.get("allow_main"))
+    skip_dirty_check = bool(args.skip_dirty_check or spec.get("skip_dirty_check"))
+    push = bool(args.push or spec.get("push"))
+    sync_base = bool(args.sync_base or spec.get("sync_base"))
+
     return _ship_pr(
         owner=owner,
         repo=repo,
-        head=head,
-        base=args.base,
-        title=args.title,
-        body=read_body(args),
-        issue=args.issue,
-        merge_method=args.merge_method,
-        no_merge=args.no_merge,
-        prune_source_branch=not args.keep_branch,
-        allow_main=args.allow_main,
-        skip_dirty_check=args.skip_dirty_check,
-        push=args.push,
-        sync_base=args.sync_base,
-        dry_run=args.dry_run,
+        head=str(head),
+        base=base,
+        title=str(title),
+        body=body,
+        issue=str(issue) if issue else None,
+        merge_method=merge_method,
+        no_merge=no_merge,
+        prune_source_branch=not keep_branch,
+        allow_main=allow_main,
+        skip_dirty_check=skip_dirty_check,
+        push=push,
+        sync_base=sync_base,
+        dry_run=dry_run,
     )
 
 
@@ -380,6 +500,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", help="仓库名称（默认从 git origin 自动解析）")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_ws = sub.add_parser("work-start", help="切出或切换工作分支（免去命令行直接写 git checkout）")
+    p_ws.add_argument("--branch", required=True, help="目标工作分支名（如 feat/xxx）")
+    p_ws.add_argument("--from", dest="from_base", default="dev", help="基准分支（默认 dev）")
+    p_ws.add_argument("--sync", action="store_true", help="切出前先快进同步基准分支")
+    p_ws.set_defaults(func=cmd_work_start)
+
     p_lp = sub.add_parser("list-pulls", help="列出 PR")
     p_lp.add_argument("--state", default="open", choices=["open", "closed", "merged", "all"])
     p_lp.set_defaults(func=cmd_list_pulls)
@@ -396,14 +522,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_ic.add_argument("--dry-run", action="store_true")
     p_ic.set_defaults(func=cmd_issue_create)
 
-    p_ps = sub.add_parser("pr-ship", help="推送（可选）、幂等创建 PR、复核并合并（默认自动删除远端源分支）")
-    p_ps.add_argument("--title", required=True)
+    p_ps = sub.add_parser("pr-ship", help="一站式切分支/暂存/提交/推送/提 PR/合并/删远端分支/同步本地基准分支")
+    p_ps.add_argument("--spec-file", help="JSON 协议清单文件路径（推荐，避免命令行拼接复杂参数与 git 关键字）")
+    p_ps.add_argument("--branch", help="可选：提交前自动创建或切换到指定工作分支")
+    p_ps.add_argument("--stage", action="append", help="指定要暂存的文件/目录（可多次传；传 ALL 表示全部暂存）")
+    p_ps.add_argument("--stage-all", action="store_true", help="暂存全部工作区改动")
+    p_ps.add_argument("-m", "--message", help="提交说明；传入后自动执行暂存并提交，未传 --title 时自动复用为 PR 标题")
+    p_ps.add_argument("--title", help="PR 标题（省略时自动复用 --message）")
     p_ps.add_argument("--body", default="")
     p_ps.add_argument("--body-file")
-    p_ps.add_argument("--head", help="源分支（默认当前 git 分支）")
-    p_ps.add_argument("--base", default="dev", help="目标分支（默认 dev）")
+    p_ps.add_argument("--head", help="源分支（默认当前分支或 --branch）")
+    p_ps.add_argument("--base", default=None, help="目标分支（默认 dev）")
     p_ps.add_argument("--issue", help="关联 Gitee Issue 编号")
-    p_ps.add_argument("--merge-method", default="merge", choices=["merge", "squash", "rebase"])
+    p_ps.add_argument("--merge-method", default=None, choices=["merge", "squash", "rebase"])
     p_ps.add_argument("--no-merge", action="store_true", help="仅创建 PR 不合并")
     p_ps.add_argument("--keep-branch", action="store_true", help="合并后保留远端源分支")
     p_ps.add_argument("--push", action="store_true", help="提交 PR 前通过瞬时 HTTP 认证头自动推送源分支")
@@ -421,7 +552,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("--no-merge", action="store_true")
     p_rm.add_argument("--dry-run", action="store_true")
     p_rm.set_defaults(func=cmd_release_main)
-
     return parser
 
 
