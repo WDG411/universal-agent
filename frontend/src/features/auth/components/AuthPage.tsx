@@ -91,7 +91,7 @@ export function AuthPage() {
         <div className="flex items-center gap-3">
           <BrandLogo size="xs" />
           <span className="font-headline text-[15px] font-semibold tracking-tight text-[#0F172A]">
-            Learn Agent
+            Universal Agent
           </span>
         </div>
       </header>
@@ -109,7 +109,7 @@ export function AuthPage() {
             <div className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
               <img
                 src={authShowcaseImg}
-                alt="Learn Agent 多模型与知识库协同工作台"
+                alt="Universal Agent 多模型与知识库协同工作台"
                 className="aspect-[4/3] w-full object-cover"
               />
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-white px-4 py-3">
@@ -139,7 +139,7 @@ export function AuthPage() {
           <div className="flex flex-col justify-center bg-white p-6 sm:p-10 lg:col-span-5">
             <div className="mb-6">
               <h1 className="font-headline text-2xl font-semibold tracking-tight text-[#0F172A]">
-                {mode === 'login' ? '登录 Learn Agent' : '创建 Learn Agent 账号'}
+                {mode === 'login' ? '登录 Universal Agent' : '创建 Universal Agent 账号'}
               </h1>
               <p className="mt-1.5 text-[13px] text-[#475569]">
                 {mode === 'login'
@@ -328,7 +328,7 @@ export function AuthPage() {
       </main>
 
       <footer className="px-6 py-4 text-center text-[13px] text-[#475569]">
-        Learn Agent · 安全、私密的个人智能体工作台
+        Universal Agent · 安全、私密的个人智能体工作台
       </footer>
     </div>
   );

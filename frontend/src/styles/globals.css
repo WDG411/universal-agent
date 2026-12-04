@@ -346,7 +346,7 @@
   color: #27272a;  /* 设置当前区块的前景文字色。 */
 }  /* 结束当前样式规则或层。 */
 
-/* Learn Agent Studio 亮色控制台矩阵设计令牌与环境背景 */
+/* Universal Agent 亮色控制台矩阵设计令牌与环境背景 */
 .font-headline {
   font-family: 'Outfit', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
