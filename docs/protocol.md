@@ -48,6 +48,12 @@
 | `POST /api/console/users/revoke-sessions` | `{ user_id }` | `{ ok: true, revoked_sessions }` | 强制注销指定用户的全部活跃登录会话（需 `system:settings:write`） |
 | `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单 |
 | `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `system:settings:write`） |
+| `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，按更新时间倒序） |
+| `POST /api/console/announcements/create` | `{ title, content, level, published }` | `AnnouncementItem` | 新建系统公告（需 `system:settings:write`） |
+| `POST /api/console/announcements/update` | `{ id, title, content, level, published }` | `AnnouncementItem` | 更新系统公告内容与级别（需 `system:settings:write`） |
+| `POST /api/console/announcements/toggle` | `{ id, published }` | `AnnouncementItem` | 切换系统公告发布/下线状态（需 `system:settings:write`） |
+| `POST /api/console/announcements/delete` | `{ id }` | `{ ok: true }` | 删除系统公告（需 `system:settings:write`） |
+| `GET /api/announcements/active` | Header JWT（任意登录用户） | `AnnouncementItem[]` | 获取当前已发布的有效系统公告，供工作台顶部横幅展示 |
 
 注册接口默认仅分配普通用户角色（`user`）；管理员角色（`admin`）仅通过数据库向 `identity.user_roles` 手动写入，权限变更在服务端即时生效，不固化在 JWT 中。
 

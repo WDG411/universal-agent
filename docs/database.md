@@ -10,7 +10,7 @@
 | PostgreSQL `conversation` | 会话归属、标题、SSE 执行尝试 | 导航、运行服务 |
 | PostgreSQL `knowledge` | 库配置、向量模型绑定、用户级解析设置（加密 MinerU Token）、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
 | PostgreSQL `model_catalog` | 平台连接、模型参数、职责绑定与目录版本 | 设置控制台和运行时 |
-| PostgreSQL `system` | 全局系统治理配置（`system.settings`） | 管理员控制台与公开鉴权开关 |
+| PostgreSQL `system` | 全局系统治理配置（`system.settings`）与系统公告（`system.announcements`） | 管理员控制台、公开鉴权开关与工作台顶部公告横幅 |
 | PostgreSQL `checkpoint` | LangGraph 快照与任务待写记录，承载对话消息、执行过程、未决 HITL 和来源快照 | LangGraph 继续执行、历史与诊断接口 |
 | Milvus | 子块正文、稠密向量、BM25 稀疏向量、用于归属过滤及回表的标量字段 | RAG 检索器 |
 | 原文件目录 | 上传的原文件、解析中间结果及长 PDF 页数进度 | MinerU 入库流程、失败重试、文档列表进度 |

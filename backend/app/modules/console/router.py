@@ -5,10 +5,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import OkResponse
 from app.infra.database import get_session
-from app.modules.auth.deps import require_permission
+from app.modules.auth.deps import get_current_user, require_permission
 from app.modules.auth.models import User
 
 from .schemas import (
+    AnnouncementItem,
+    CreateAnnouncementRequest,
+    DeleteAnnouncementRequest,
+    ToggleAnnouncementRequest,
+    UpdateAnnouncementRequest,
     ManagedApiItem,
     ToggleManagedApiRequest,
     ConsoleUserItem,
@@ -73,3 +78,58 @@ async def toggle_managed_api(
     service: ConsoleService = Depends(get_console_service),
 ) -> ManagedApiItem:
     return await service.toggle_managed_api(actor, request)
+
+
+@router.get("/announcements", response_model=list[AnnouncementItem], summary="获取全部系统公告")
+async def list_announcements(
+    service: ConsoleService = Depends(get_console_service),
+) -> list[AnnouncementItem]:
+    return await service.list_announcements(published_only=False)
+
+
+@router.post("/announcements/create", response_model=AnnouncementItem, summary="新建系统公告")
+async def create_announcement(
+    request: CreateAnnouncementRequest,
+    actor: User = Depends(require_permission("system:settings:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> AnnouncementItem:
+    return await service.create_announcement(actor, request)
+
+
+@router.post("/announcements/update", response_model=AnnouncementItem, summary="更新系统公告")
+async def update_announcement(
+    request: UpdateAnnouncementRequest,
+    actor: User = Depends(require_permission("system:settings:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> AnnouncementItem:
+    return await service.update_announcement(actor, request)
+
+
+@router.post("/announcements/toggle", response_model=AnnouncementItem, summary="切换系统公告上下线状态")
+async def toggle_announcement(
+    request: ToggleAnnouncementRequest,
+    actor: User = Depends(require_permission("system:settings:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> AnnouncementItem:
+    return await service.toggle_announcement(actor, request)
+
+
+@router.post("/announcements/delete", response_model=OkResponse, summary="删除系统公告")
+async def delete_announcement(
+    request: DeleteAnnouncementRequest,
+    actor: User = Depends(require_permission("system:settings:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> OkResponse:
+    await service.delete_announcement(actor, request)
+    return OkResponse()
+
+
+announcements_router = APIRouter(prefix="/api/announcements", tags=["系统公告"])
+
+
+@announcements_router.get("/active", response_model=list[AnnouncementItem], summary="获取当前已发布的有效公告")
+async def list_active_announcements(
+    _user: User = Depends(get_current_user),
+    service: ConsoleService = Depends(get_console_service),
+) -> list[AnnouncementItem]:
+    return await service.list_announcements(published_only=True)

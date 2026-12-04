@@ -8,6 +8,11 @@ from app.modules.auth.models import User
 
 from .repository import ConsoleRepository, REGISTRATION_ENABLED_KEY, get_system_setting, upsert_system_setting
 from .schemas import (
+    AnnouncementItem,
+    CreateAnnouncementRequest,
+    DeleteAnnouncementRequest,
+    ToggleAnnouncementRequest,
+    UpdateAnnouncementRequest,
     ManagedApiItem,
     ToggleManagedApiRequest,
     ConsoleUserItem,
@@ -107,3 +112,47 @@ class ConsoleService:
             enabled=bool(record.value),
             updated_at=record.updated_at,
         )
+
+    async def list_announcements(self, *, published_only: bool = False) -> list[AnnouncementItem]:
+        rows = await self.repo.list_announcements(published_only=published_only)
+        return [AnnouncementItem.model_validate(row) for row in rows]
+
+    async def create_announcement(self, actor: User, request: CreateAnnouncementRequest) -> AnnouncementItem:
+        record = await self.repo.create_announcement(
+            title=request.title,
+            content=request.content,
+            level=request.level,
+            published=request.published,
+            created_by=actor.id,
+        )
+        logger.info("管理员新建公告", actor_id=actor.id, announcement_id=str(record.id), published=record.published)
+        return AnnouncementItem.model_validate(record)
+
+    async def update_announcement(self, actor: User, request: UpdateAnnouncementRequest) -> AnnouncementItem:
+        record = await self.repo.get_announcement(request.id)
+        if record is None:
+            raise NotFoundError("公告不存在", code="ANNOUNCEMENT_NOT_FOUND")
+        updated = await self.repo.update_announcement(
+            record,
+            title=request.title,
+            content=request.content,
+            level=request.level,
+            published=request.published,
+        )
+        logger.info("管理员更新公告", actor_id=actor.id, announcement_id=str(updated.id))
+        return AnnouncementItem.model_validate(updated)
+
+    async def toggle_announcement(self, actor: User, request: ToggleAnnouncementRequest) -> AnnouncementItem:
+        record = await self.repo.get_announcement(request.id)
+        if record is None:
+            raise NotFoundError("公告不存在", code="ANNOUNCEMENT_NOT_FOUND")
+        updated = await self.repo.toggle_announcement(record, request.published)
+        logger.info("管理员切换公告发布状态", actor_id=actor.id, announcement_id=str(updated.id), published=updated.published)
+        return AnnouncementItem.model_validate(updated)
+
+    async def delete_announcement(self, actor: User, request: DeleteAnnouncementRequest) -> None:
+        record = await self.repo.get_announcement(request.id)
+        if record is None:
+            raise NotFoundError("公告不存在", code="ANNOUNCEMENT_NOT_FOUND")
+        await self.repo.delete_announcement(record)
+        logger.info("管理员删除公告", actor_id=actor.id, announcement_id=str(request.id))
