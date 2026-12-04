@@ -127,7 +127,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
 
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f8fafc]">
-      <div className="mx-auto flex min-h-0 w-full max-w-7xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
+      <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
         <Tabs.Root className="flex min-h-0 flex-1 flex-col" value={tab} onValueChange={(value) => onTabChange(value as ModelSettingsTab)}>
           <Tabs.List aria-label="模型控制台分类" className="mb-3 inline-flex shrink-0 flex-wrap gap-1 self-start rounded-full bg-[#F1F5F9] p-1">
             <Tabs.Trigger value="platforms" className={tabTriggerClass}>

@@ -3,18 +3,17 @@ import {
   flexRender, getCoreRowModel, getPaginationRowModel, useReactTable,
   type ColumnDef, type Table,
 } from '@tanstack/react-table';
-import { ChevronLeft, ChevronRight, Rows2, Rows3, Search } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
 import { Button } from '@/shared/components/ui/Button';
 import { Select } from '@/shared/components/ui/Select';
 import { cn } from '@/shared/lib/cn';
 import { CatalogColumnFilter, type CatalogFilter } from './CatalogColumnFilter';
 
-type TableDensity = 'compact' | 'comfortable';
-
 interface CatalogTableProps<T extends { id: string }> {
   label: string;
   data: T[];
   columns: ColumnDef<T>[];
+  columnWidths?: Record<string, string>;
   filters: CatalogFilter<T>[];
   nameOf: (row: T) => string;
   searchText: (row: T) => string;
@@ -42,7 +41,7 @@ function CatalogPagination<T>({ table, resetScroll }: { table: Table<T>; resetSc
   }
 
   return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#E2E8F0] bg-white px-3 py-2 sm:px-4">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#E2E8F0] bg-white px-4 py-2.5">
       <span className="font-mono text-xs tabular-nums whitespace-nowrap text-[#475569]" aria-live="polite">
         {`共 ${total} 条`}
       </span>
@@ -90,10 +89,9 @@ function CatalogPagination<T>({ table, resetScroll }: { table: Table<T>; resetSc
 }
 
 export function CatalogTable<T extends { id: string }>({
-  label, data, columns, filters, nameOf, searchText, searchPlaceholder, action,
+  label, data, columns, columnWidths, filters, nameOf, searchText, searchPlaceholder, action,
 }: CatalogTableProps<T>) {
   const [query, setQuery] = useState('');
-  const [density, setDensity] = useState<TableDensity>('compact');
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 });
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const viewport = useRef<HTMLDivElement>(null);
@@ -133,11 +131,10 @@ export function CatalogTable<T extends { id: string }>({
 
   const pageRows = table.getRowModel().rows;
   const hasFilters = !!needle || filters.some(({ column }) => selected[column]?.length);
-  const compact = density === 'compact';
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-3 py-2.5 sm:px-4">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3">
         <label className="relative flex min-w-44 max-w-72 flex-1 items-center">
           <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
           <input
@@ -149,45 +146,10 @@ export function CatalogTable<T extends { id: string }>({
               setQuery(event.target.value);
               resetPage();
             }}
-            className="h-8 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+            className="h-9 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
           />
         </label>
-
-        <div className="flex items-center gap-2">
-          <div
-            role="group"
-            aria-label="表格密度"
-            className="inline-flex items-center rounded-full bg-[#F1F5F9] p-0.5 text-[11px] font-medium"
-          >
-            <button
-              type="button"
-              aria-pressed={compact}
-              onClick={() => setDensity('compact')}
-              title="紧凑行高"
-              className={cn(
-                'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 transition-colors',
-                compact ? 'bg-white text-[#1D4ED8] shadow-xs' : 'text-[#475569] hover:text-[#0F172A]',
-              )}
-            >
-              <Rows3 className="size-3" />
-              <span>紧凑</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={!compact}
-              onClick={() => setDensity('comfortable')}
-              title="标准行高"
-              className={cn(
-                'inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 transition-colors',
-                !compact ? 'bg-white text-[#1D4ED8] shadow-xs' : 'text-[#475569] hover:text-[#0F172A]',
-              )}
-            >
-              <Rows2 className="size-3" />
-              <span>标准</span>
-            </button>
-          </div>
-          {action}
-        </div>
+        {action}
       </div>
 
       <div
@@ -199,12 +161,9 @@ export function CatalogTable<T extends { id: string }>({
       >
         <table
           aria-label={`${label}列表`}
-          className={cn(
-            'w-full min-w-[34rem] border-separate border-spacing-0 text-left',
-            compact ? 'text-xs' : 'text-[13px]',
-          )}
+          className="w-full min-w-[36rem] table-fixed border-separate border-spacing-0 text-left text-[13px]"
         >
-          <thead className="sticky top-0 z-10 bg-[#F1F5F9]/85 text-[11px] text-[#475569] backdrop-blur-xs">
+          <thead className="sticky top-0 z-10 bg-[#F1F5F9]/85 text-xs text-[#475569] backdrop-blur-xs">
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={headerGroup.id}>
                 {headerGroup.headers.map((header) => {
@@ -214,9 +173,9 @@ export function CatalogTable<T extends { id: string }>({
                       key={header.id}
                       scope="col"
                       className={cn(
-                        'border-b border-[#E2E8F0] px-4 font-medium whitespace-nowrap',
-                        compact ? 'h-8' : 'h-10',
-                        header.id === 'actions' && 'w-px text-right',
+                        'h-10 border-b border-[#E2E8F0] px-5 font-medium whitespace-nowrap',
+                        columnWidths?.[header.id],
+                        header.id === 'actions' && 'text-right',
                       )}
                     >
                       <div className={cn('flex items-center gap-1.5', header.id === 'actions' && 'justify-end')}>
@@ -246,8 +205,8 @@ export function CatalogTable<T extends { id: string }>({
                   <td
                     key={cell.id}
                     className={cn(
-                      'border-t border-[#E2E8F0]/75 px-4',
-                      compact ? 'py-1.5' : 'py-2.5',
+                      'border-t border-[#E2E8F0]/75 px-5 py-3',
+                      columnWidths?.[cell.column.id],
                       cell.column.id === 'actions' && 'text-right whitespace-nowrap',
                     )}
                   >
@@ -258,7 +217,7 @@ export function CatalogTable<T extends { id: string }>({
             ))}
             {!pageRows.length && (
               <tr>
-                <td colSpan={table.getVisibleLeafColumns().length} className="px-4 py-9 text-center text-xs text-[#64748B]">
+                <td colSpan={table.getVisibleLeafColumns().length} className="px-5 py-10 text-center text-xs text-[#64748B]">
                   {hasFilters ? `没有匹配的${label}` : `暂无${label}`}
                 </td>
               </tr>
