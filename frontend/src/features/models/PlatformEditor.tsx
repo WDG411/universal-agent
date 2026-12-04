@@ -1,6 +1,7 @@
 // 平台是 Base URL 和 API Key 的唯一编辑入口。所有关联模型会共享保存后的连接。
 
 import { useState, type FormEvent, type ReactNode } from 'react';
+import { Check, Copy, Eye, EyeOff } from 'lucide-react';
 import type { ModelPlatform, ModelProvider, ModelProviderOption, PlatformCreate, PlatformUpdate } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
 import { DialogContent } from '@/shared/components/ui/Dialog';  // 引入 @/shared/components/ui/Dialog 提供的能力。
@@ -23,7 +24,10 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
   const [name, setName] = useState(platform?.name ?? '');  // 从 Hook 取得并跟踪 name。
   const [provider, setProvider] = useState<ModelProvider>(platform?.provider ?? providers[0].name);  // 从 Hook 取得并跟踪上游连接使用的模型提供商。
   const [url, setUrl] = useState(platform?.base_url ?? '');  // 从 Hook 取得并跟踪请求或引用的目标地址。
-  const [apiKey, setApiKey] = useState('');  // 从 Hook 取得并跟踪 apiKey。
+  const savedKey = platform?.api_key ?? '';
+  const [apiKey, setApiKey] = useState(savedKey);
+  const [showKey, setShowKey] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [removeKey, setRemoveKey] = useState(false);  // 从 Hook 取得并跟踪 removeKey。
   const option = providers.find((item) => item.name === provider);  // 计算或保存 option。
   const endpointChanged = platform && (  // 计算或保存 endpointChanged。
@@ -37,10 +41,12 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
   function submit(event: FormEvent<HTMLFormElement>) {  // 声明 submit 的调用入口及其输入约定。
     event.preventDefault();  // 执行 event.preventDefault，更新或消费当前数据。
     // 空白的密钥字段不发送。用户勾选清除时才提交 null，避免误删正在使用的 Key。
-    const body: PlatformCreate = {  // 计算或保存HTTP 请求正文。
-      name: name.trim(), provider, base_url: url.trim() || null,  // 提供 name 的值或类型约束。
-      ...(removeKey ? { api_key: null } : apiKey.trim() ? { api_key: apiKey.trim() } : {}),  // 展开已有属性，供当前对象或组件复用。
-    };  // 结束或衔接当前声明、表达式或组件参数。
+    const trimmedKey = apiKey.trim();
+    const keyChanged = !platform || trimmedKey !== savedKey || Boolean(endpointChanged);
+    const body: PlatformCreate = {
+      name: name.trim(), provider, base_url: url.trim() || null,
+      ...(removeKey ? { api_key: null } : keyChanged && trimmedKey ? { api_key: trimmedKey } : {}),
+    };
     if (platform) {  // 仅在当前条件满足时执行后续逻辑。
       onUpdate({ ...body, id: platform.id });  // 执行 onUpdate，更新或消费当前数据。
     } else {  // 前面的条件未满足时处理替代路径。
@@ -65,12 +71,46 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
           Base URL{/* 呈现当前控件的可见文本或子项。 */}
           <Input type="url" value={url} maxLength={2083} placeholder={option?.default_base_url || '留空使用默认地址'} onChange={(event) => setUrl(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
         </label>{/* 结束 label 对应的界面区域。 */}
-        <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
-          API Key{/* 呈现当前控件的可见文本或子项。 */}
-          <Input type="password" value={apiKey} required={needsKey} disabled={removeKey} autoComplete="new-password" maxLength={4096} /* 渲染 Input 组件或元素。 */
-            placeholder={canReuseKey ? '留空沿用' : requiresKey ? '填写平台 API Key' : '选填'} /* 提供 placeholder 的值或类型约束。 */
-            onChange={(event) => setApiKey(event.target.value)} />{/* 设置输入值变化时更新上层状态。 */}
-        </label>{/* 结束 label 对应的界面区域。 */}
+        <label className={fieldClass}>
+          API Key
+          <div className="flex items-center gap-1.5">
+            <Input
+              type={showKey ? 'text' : 'password'}
+              value={apiKey}
+              required={needsKey}
+              disabled={removeKey}
+              autoComplete="new-password"
+              maxLength={4096}
+              className="font-mono"
+              placeholder={canReuseKey ? '留空沿用' : requiresKey ? '填写平台 API Key' : '选填'}
+              onChange={(event) => setApiKey(event.target.value)}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
+              disabled={!apiKey || removeKey}
+              onClick={() => setShowKey((prev) => !prev)}
+            >
+              {showKey ? <EyeOff aria-hidden="true" className="size-4" /> : <Eye aria-hidden="true" className="size-4" />}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="复制 API Key"
+              disabled={!apiKey || removeKey}
+              onClick={() => {
+                void navigator.clipboard?.writeText(apiKey);
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              }}
+            >
+              {copied ? <Check aria-hidden="true" className="size-4 text-emerald-600" /> : <Copy aria-hidden="true" className="size-4" />}
+            </Button>
+          </div>
+        </label>
         {platform?.has_api_key && !requiresKey && (  // 补全当前数据结构或表达式的这一项。
           <label className="flex items-center gap-2 text-sm text-zinc-700">{/* 标注输入项并关联控件。 */}
             <input type="checkbox" checked={removeKey} onChange={(event) => setRemoveKey(event.target.checked)} />{/* 渲染 input 组件或元素。 */}

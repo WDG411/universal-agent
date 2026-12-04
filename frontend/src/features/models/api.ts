@@ -2,7 +2,7 @@
 
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
-  CatalogReferences, CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianResponse,
+  BailianPlatformQuotasResponse, CatalogReferences, CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianResponse,
   ModelConsoleResponse, ModelCreate, ModelMetaResponse, ModelSaveResponse, ModelUpdate,
   PlatformCreate, PlatformDelete, PlatformUpdate,
 } from '@/protocol/api';
@@ -152,3 +152,9 @@ export function useModelConsoleAction() {  // 声明 useModelConsoleAction 的�
     },
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
+
+export function useBailianQuotas() {
+  return useMutation({
+    mutationFn: (id: string) => httpPost<{ id: string }, BailianPlatformQuotasResponse>('/models/platforms/quotas', { id }),
+  });
+}

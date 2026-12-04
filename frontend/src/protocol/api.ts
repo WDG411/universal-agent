@@ -190,7 +190,37 @@ export interface CatalogReferences {
 export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {  // 定义 ModelPlatform 所使用的字段或可选类型。
   id: string;  // 提供 id 的值或类型约束。
   has_api_key: boolean;  // 记录平台是否已保存密钥的标记。
+  api_key?: string | null;  // 回显当前账号已保存的平台密钥。
 }  // 结束或衔接当前声明、表达式或组件参数。
+
+export interface BailianPriceView {
+  type: string;
+  price: string;
+  price_unit: string;
+  price_name: string;
+  range_name: string;
+}
+
+export interface BailianModelQuotaView {
+  model: string;
+  name: string;
+  context_window?: number | null;
+  max_input_tokens?: number | null;
+  max_output_tokens?: number | null;
+  request_limit?: number | null;
+  request_limit_period?: number | null;
+  usage_limit?: number | null;
+  usage_limit_field?: string | null;
+  usage_limit_period?: number | null;
+  workspace_request_limit?: number | null;
+  workspace_usage_limit?: number | null;
+  prices: BailianPriceView[];
+}
+
+export interface BailianPlatformQuotasResponse extends OkResponse {
+  platform_id: string;
+  models: BailianModelQuotaView[];
+}
 
 export interface ImportBailianResponse extends OkResponse {
   added_models: number;
