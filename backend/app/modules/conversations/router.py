@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标�
 
 from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
 from app.infra.database import get_session  # 取得请求级数据库会话。
+from app.infra.idempotency import optional_idempotency_key, run_idempotent
 from app.modules.auth.deps import get_current_user, get_stream_user_id  # 引入供本文件共用的 get_current_user、get_stream_user_id。
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.runs.engine.history import CheckpointHistory  # 引入 CheckpointHistory，供下文使用。
@@ -59,8 +60,15 @@ async def create_thread(  # 声明异步 create_thread 入口，具体输入和�
     request: CreateThreadRequest,  # 传入当前请求。
     current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
     service: ChatThreadService = Depends(get_thread_meta_service),  # 接收参数 service，类型由签名约束。
+    idempotency_key: str | None = Depends(optional_idempotency_key),
 ) -> ChatThreadItem:  # 使用ChatThreadItem作为当前表达式的输入。
-    return await service.create_thread(current_user.id, request)  # 返回等待组装 thread。
+    return await run_idempotent(
+        scope="chat-thread-create",
+        actor_id=current_user.id,
+        key=idempotency_key,
+        response_model=ChatThreadItem,
+        action=lambda: service.create_thread(current_user.id, request),
+    )
 
 
 @router.post("/rename", response_model=ChatThreadItem, summary="重命名会话")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。

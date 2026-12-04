@@ -1,10 +1,11 @@
-# Redis 提供可重建的会话缓存、热点业务缓存（RBAC/公告/系统配置/百炼配额）与跨进程限流。
+# Redis 提供可重建的会话缓存、热点业务缓存（RBAC/公告/系统配置/百炼配额）、滑动窗口限流与幂等键支持。
 
 from collections.abc import Sequence
 from hashlib import sha256  # 限流键无需暴露用户名。
 import json
+import time
 from typing import Any
-from uuid import UUID  # 会话缓存以 sid 定位。
+from uuid import UUID, uuid4  # 会话缓存以 sid 定位；滑动窗口成员用随机后缀防碰撞。
 
 from redis.asyncio import Redis  # 异步连接 Redis。
 from redis.exceptions import RedisError  # 区分基础设施故障。
@@ -15,11 +16,22 @@ from app.core.logging import get_logger  # 记录缓存降级。
 
 logger = get_logger(__name__)  # Redis 基础设施日志。
 _client: Redis | None = None  # 每个 API 进程共用一组连接。
-_RATE = (  # 原子计算额度并为新窗口设置过期。
-    "local n = redis.call('INCR', KEYS[1]); "  # 递增次数。
-    "if n == 1 then redis.call('EXPIRE', KEYS[1], 60) end; "  # 仅首次设置一分钟窗口。
-    "return n"  # 返回窗口内的请求数。
-)  # 结束 Lua 脚本。
+
+# 基于 ZSET 的原子滑动窗口限流 Lua 脚本：
+# 1. 清除窗口外过期记录；2. 统计当前窗口内请求数；3. 超限时直接拒绝且不污染窗口；4. 放行时写入当前毫秒时间戳并续期。
+_SLIDING_WINDOW_RATE = (
+    "local key = KEYS[1]; "
+    "local now_ms = tonumber(ARGV[1]); "
+    "local window_ms = tonumber(ARGV[2]); "
+    "local limit = tonumber(ARGV[3]); "
+    "local member = ARGV[4]; "
+    "redis.call('ZREMRANGEBYSCORE', key, '-inf', now_ms - window_ms); "
+    "local count = redis.call('ZCARD', key); "
+    "if count >= limit then return {0, count} end; "
+    "redis.call('ZADD', key, now_ms, member); "
+    "redis.call('PEXPIRE', key, window_ms); "
+    "return {1, count + 1}"
+)
 
 # 业务热点缓存 TTL（秒）；Redis 故障时均自动回源 PostgreSQL/上游。
 RBAC_CACHE_TTL_SECONDS = 300
@@ -60,6 +72,11 @@ def system_setting_key(key: str) -> str:
 
 def bailian_quotas_key(platform_id: UUID) -> str:
     return cache_key("bailian", "quotas", platform_id)
+
+
+def idempotency_cache_key(scope: str, actor_id: object, raw_key: str) -> str:
+    digest = sha256(raw_key.encode()).hexdigest()
+    return cache_key("idempotency", scope, actor_id, digest)
 
 
 async def cache_get_json(key: str) -> Any | None:
@@ -139,14 +156,23 @@ async def cache_session(sid: UUID, *, revoked: bool) -> None:  # 回填会话或
         logger.debug("Redis 会话缓存写入降级", session_id=str(sid))  # 日志不包含令牌。
 
 
-async def enforce_rate_limit(scope: str, subject: str, limit: int) -> None:  # 检查共享的一分钟配额。
+async def enforce_rate_limit(
+    scope: str, subject: str, limit: int, *, window_seconds: int = 60,
+) -> None:
+    """基于 Redis ZSET 的原子滑动窗口限流，消除固定窗口跨分钟边界突发问题。"""
     digest = sha256(subject.encode()).hexdigest()  # 主体做摘要，限制键空间长度。
-    key = f"{settings.redis.key_prefix}:limit:{scope}:{digest}"  # 每个操作独享额度。
+    key = f"{settings.redis.key_prefix}:limit:sw:{scope}:{digest}"  # 每个操作独享滑动窗口。
+    now_ms = int(time.time() * 1000)
+    window_ms = max(1, window_seconds) * 1000
+    member = f"{now_ms}:{uuid4().hex[:12]}"
     try:  # Redis 任一节点的连接异常应被映射为业务错误。
-        count = await get_redis().eval(_RATE, 1, key)  # 原子获取计数。
+        result = await get_redis().eval(
+            _SLIDING_WINDOW_RATE, 1, key, str(now_ms), str(window_ms), str(limit), member,
+        )
     except RedisError as exc:  # 保证限流故障时昂贵操作不会无限量放行。
         raise ApplicationError("请求保护服务暂不可用", code="RATE_LIMIT_UNAVAILABLE", status_code=503) from exc  # 客户端可稍后重试。
-    if count > limit:  # 超过当前窗口额度。
+    allowed = int(result[0]) if isinstance(result, (list, tuple)) and result else int(result <= limit)
+    if not allowed:  # 超过滑动窗口额度。
         raise ApplicationError("请求过于频繁，请稍后重试", code="RATE_LIMITED", status_code=429)  # 停止进入密码校验或模型运行。
 
 
