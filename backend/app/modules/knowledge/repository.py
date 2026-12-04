@@ -1,3 +1,4 @@
+from .models import KnowledgeUserSettings
 # 管理知识库与文档的 SQL 读写边界。业务层负责选定操作范围，仓储负责提交状态与触发通知。
 
 from datetime import datetime, timezone  # 读取或表示带时间信息的业务值。
@@ -230,3 +231,25 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
     async def delete_kb(self, kb: KnowledgeBase) -> None:  # 声明异步 delete_kb 入口，具体输入和返回值由签名约束。
         await self.session.delete(kb)  # 等待按指定条件移除记录完成。
         await self.session.commit()  # 等待提交事务并持久化操作完成。
+
+
+    async def get_user_settings(self, user_id: int) -> KnowledgeUserSettings | None:
+        return await self.session.get(KnowledgeUserSettings, user_id)
+
+    async def save_mineru_token(self, user_id: int, ciphertext: bytes | None) -> KnowledgeUserSettings:
+        now = datetime.now(timezone.utc)
+        record = await self.session.get(KnowledgeUserSettings, user_id)
+        if record is None:
+            record = KnowledgeUserSettings(
+                user_id=user_id,
+                mineru_token_ciphertext=ciphertext,
+                created_at=now,
+                updated_at=now,
+            )
+            self.session.add(record)
+        else:
+            record.mineru_token_ciphertext = ciphertext
+            record.updated_at = now
+        await self.session.commit()
+        await self.session.refresh(record)
+        return record

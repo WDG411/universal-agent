@@ -5,7 +5,7 @@ from datetime import datetime  # 读取或表示带时间信息的业务值。
 from typing import Any, Literal  # 引入供本文件共用的 Any、Literal。
 
 # 引入供本文件共用的 BigInteger、Boolean、DateTime、ForeignKey。
-from sqlalchemy import BigInteger, Boolean, Computed, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, Computed, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Integer, LargeBinary, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 from sqlalchemy.orm import Mapped, mapped_column  # 映射 ORM 字段与数据库列。
 
@@ -105,3 +105,15 @@ class IngestionJob(Base):  # 定义 IngestionJob 的数据结构与行为。
     queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())  # 为queued_at映射 ORM 字段与数据库列。
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 为started_at映射 ORM 字段与数据库列。
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # 为finished_at映射 ORM 字段与数据库列。
+
+
+class KnowledgeUserSettings(TimestampMixin, Base):
+    """用户级知识库解析设置（个人 MinerU Token 密文）。"""
+
+    __tablename__ = "user_settings"
+    __table_args__ = {"schema": "knowledge"}
+
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("identity.users.id", ondelete="CASCADE"), primary_key=True,
+    )
+    mineru_token_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)

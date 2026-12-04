@@ -1,6 +1,7 @@
 # 独立消费文档入库队列，延续原文件、解析检查点和父块写入协议。
 
-import asyncio  # 并发消费、等待通知和后台续租。
+import asyncio
+import inspect  # 并发消费、等待通知和后台续租。
 from collections.abc import Awaitable, Callable  # 类型化传入的模型目录刷新能力。
 from contextlib import suppress  # 消费停机时的正常取消。
 from functools import partial  # 将文档所有者绑定到解析回调。
@@ -17,10 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection  # 在同一物理连接上�
 from app.core.config import settings  # 提供 PostgreSQL 连接配置。
 from app.core.logging import get_logger  # 记录任务阶段与异常。
 from app.infra.database import engine, open_session  # 长连接只持锁，业务状态使用短事务。
+from app.modules.models.credentials import decrypt_key
 from app.modules.models.models import ModelEntry  # 最终提交时核对数据库代际。
 
 from ..exceptions import DocumentParseError  # 将无可用正文转为用户可读失败。
-from ..models import IngestionJob, KnowledgeBase, KnowledgeDocument  # 持久化文件和入库状态。
+from ..models import IngestionJob, KnowledgeBase, KnowledgeDocument, KnowledgeUserSettings  # 持久化文件和入库状态。
 from ..notifications import INGESTION_QUEUE_CHANNEL, notify_ingestion_change, notify_ingestion_queued  # 发布进度和队列通知。
 from ..repository import KnowledgeRepository  # 在一个事务中发布文档与任务状态。
 from .chunking import ChunkingConfig  # 反序列化已确认的分块策略。
@@ -112,6 +114,17 @@ async def _clean_vectors(store: VectorIndex | None, doc_id: UUID) -> None:
             logger.exception("清理文档未提交向量失败", doc_id=str(doc_id))  # 标记需排查的旧索引数据。
 
 
+
+
+async def _resolve_user_mineru_token(user_id: int) -> str:
+    """优先读取用户加密保存的 MinerU Token，未配置时回退到服务端环境变量。"""
+    async with open_session() as session:
+        record = await session.get(KnowledgeUserSettings, user_id)
+        if record is not None and record.mineru_token_ciphertext:
+            return decrypt_key(record.mineru_token_ciphertext).strip()
+    return settings.rag.mineru_token.strip()
+
+
 async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategies: IngestionStrategies, user_id: int) -> str:
     markdown = await asyncio.to_thread(checkpoint.load_markdown)
     if markdown is not None:
@@ -119,7 +132,12 @@ async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategie
 
     raw = await asyncio.to_thread(checkpoint.load_raw_markdown)
     if raw is None:
-        raw = await strategies.parse(source, checkpoint=checkpoint)
+        parse_params = inspect.signature(strategies.parse).parameters
+        if "mineru_token" in parse_params:
+            mineru_token = await _resolve_user_mineru_token(user_id)
+            raw = await strategies.parse(source, checkpoint=checkpoint, mineru_token=mineru_token)
+        else:
+            raw = await strategies.parse(source, checkpoint=checkpoint)
         if not raw.strip():
             raise DocumentParseError("文档解析结果为空")
         await asyncio.to_thread(checkpoint.save_raw_markdown, raw)

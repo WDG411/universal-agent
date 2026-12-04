@@ -25,13 +25,16 @@ MINERU_EXTENSIONS: frozenset[str] = frozenset(  # 为MINERU_EXTENSIONS调用 fro
 )  # 结束 frozenset 的参数列表。
 
 # 上传阶段校验可接受格式。确认或重试可以进一步要求解析服务已配置。
-def validate_upload_supported(filename: str, *, require_parser: bool = True) -> str:  # 上传阶段校验可接受格式。确认或重试可以进一步要求解析服务已配置。
-    """校验支持的格式，并按需检查 MinerU 配置。"""
+def validate_upload_supported(
+    filename: str, *, require_parser: bool = True, mineru_token: str | None = None,
+) -> str:  # 上传阶段校验可接受格式。确认或重试可以进一步要求解析服务已配置。
+    """校验支持的格式，并按需检查用户或服务端 MinerU Token 配置。"""
     ext = Path(filename).suffix.lower()  # lower 的结果，结果存入ext。
     if ext in TEXT_EXTENSIONS:  # 仅当条件成立时执行：ext属于TEXT_EXTENSIONS。
         return ext.lstrip(".").upper()  # 返回upper 的结果。
     if ext in MINERU_EXTENSIONS:  # 仅当条件成立时执行：ext属于MINERU_EXTENSIONS。
-        if require_parser and not settings.rag.mineru_token.strip():  # 仅当条件成立时执行：require_parser且未满足清理边缘的字符。
+        effective_token = (mineru_token if mineru_token is not None else settings.rag.mineru_token).strip()
+        if require_parser and not effective_token:
             raise MinerUTokenMissingError()  # 抛出创建 MinerUTokenMissingError 实例，交由上层处理。
         return ext.lstrip(".").upper()  # 返回upper 的结果。
     raise UnsupportedDocumentTypeError(f"暂不支持 '{ext or '未知'}' 格式文档")  # 抛出创建 UnsupportedDocumentTypeError 实例，交由上层处理。
@@ -155,7 +158,7 @@ def _extract_with_mineru_sync(  # 在同步线程中使用解析客户端。无�
 
 # 统一解析入口，纯文本直接读取，富格式进入 OCR 分支。
 async def parse_document_to_markdown(  # 统一解析入口，纯文本直接读取，富格式进入 OCR 分支。
-    file_path: Path, *, checkpoint: ParseCheckpoint | None = None,  # 接收参数 file_path，类型由签名约束。
+    file_path: Path, *, checkpoint: ParseCheckpoint | None = None, mineru_token: str | None = None,
 ) -> str:  # 使用str作为当前表达式的输入。
     """将上传文档解析为 Markdown 文本：纯文本直接按 UTF-8 读取，富格式文档唯一使用 MinerU"""
     ext = file_path.suffix.lower()  # lower 的结果，结果存入ext。
@@ -170,7 +173,7 @@ async def parse_document_to_markdown(  # 统一解析入口，纯文本直接读
         return content  # 返回正文内容。
 
     if ext in MINERU_EXTENSIONS:  # 仅当条件成立时执行：ext属于MINERU_EXTENSIONS。
-        token = settings.rag.mineru_token.strip()  # 清理边缘的字符，结果存入token。
+        token = (mineru_token if mineru_token is not None else settings.rag.mineru_token).strip()
         if not token:  # 仅当条件成立时执行：未满足token。
             raise MinerUTokenMissingError()  # 抛出创建 MinerUTokenMissingError 实例，交由上层处理。
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。

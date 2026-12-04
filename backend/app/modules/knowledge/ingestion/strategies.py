@@ -30,7 +30,7 @@ class ChildChunk:
 
 
 class DocumentParser(Protocol):
-    async def __call__(self, file_path: Path, *, checkpoint: ParseCheckpoint) -> str: ...
+    async def __call__(self, file_path: Path, *, checkpoint: ParseCheckpoint, mineru_token: str | None = None) -> str: ...
 
 
 TitleNormalizer = Callable[[Path, str, int], Awaitable[str]]
