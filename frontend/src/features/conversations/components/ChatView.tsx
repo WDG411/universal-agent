@@ -144,8 +144,7 @@ export function ChatView({
         <div
           className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-12"
           style={{
-            backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(148,163,184,0.18) 1px, transparent 0)',
-            backgroundSize: '24px 24px',
+            backgroundImage: 'radial-gradient(ellipse 65% 40% at 50% 0%, rgba(29,78,216,0.06), transparent 72%)',
           }}
         >
           <div className="animate-fade-up w-full max-w-2xl">
@@ -184,7 +183,7 @@ export function ChatView({
               <button
                 type="button"
                 onClick={onCreateFirstThread}
-                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300 hover:shadow-[0_6px_20px_rgba(15,23,42,0.06)]"
+                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4 text-left transition-all hover:border-[#1D4ED8]/45 hover:shadow-[0_8px_24px_rgba(29,78,216,0.08)]"
               >
                 <div>
                   <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-[#1D4ED8] group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
@@ -204,11 +203,11 @@ export function ChatView({
               <button
                 type="button"
                 onClick={onOpenKnowledgeWorkspace}
-                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300 hover:shadow-[0_6px_20px_rgba(15,23,42,0.06)]"
+                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4 text-left transition-all hover:border-[#1D4ED8]/45 hover:shadow-[0_8px_24px_rgba(29,78,216,0.08)]"
               >
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-[#1D4ED8] group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
+                    <span className="grid size-8 place-items-center rounded-lg bg-[#CCFBF1] text-[#0F766E]">
                       <Database className="size-4" />
                     </span>
                     <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
@@ -229,10 +228,10 @@ export function ChatView({
               <button
                 type="button"
                 onClick={() => navigate('/settings', { state: { returnTo: location.pathname } })}
-                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300 hover:shadow-[0_6px_20px_rgba(15,23,42,0.06)]"
+                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4 text-left transition-all hover:border-[#1D4ED8]/45 hover:shadow-[0_8px_24px_rgba(29,78,216,0.08)]"
               >
                 <div>
-                  <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-[#1D4ED8] group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
+                  <span className="grid size-8 place-items-center rounded-lg bg-[#EEF2FF] text-[#4338CA]">
                     <Boxes className="size-4" />
                   </span>
                   <h3 className="mt-3 text-sm font-semibold text-slate-900">模型与解析设置</h3>
@@ -275,7 +274,7 @@ export function ChatView({
                           key={text}
                           type="button"
                           onClick={() => { if (!isInterrupted) sendMessage(text); }}
-                          className="group flex cursor-pointer flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-slate-300 hover:shadow-[0_6px_18px_rgba(15,23,42,0.06)]"
+                          className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4 text-left transition-all duration-150 hover:border-[#1D4ED8]/45 hover:shadow-[0_8px_24px_rgba(29,78,216,0.08)]"
                         >
                           <div>
                             <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
