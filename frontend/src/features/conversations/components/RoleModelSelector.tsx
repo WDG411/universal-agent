@@ -15,7 +15,7 @@ interface RoleModelSelectorProps {  // 定义 RoleModelSelectorProps 所使用�
   embeddingConflict: boolean;  // 提供 embeddingConflict 的值或类型约束。
   inProgress: boolean;  // 提供 inProgress 的值或类型约束。
   disabled: boolean;
-  onChange: (role: ModelRole, model?: string) => void;  // 记录输入值变化时更新上层状态。
+  onChange: (role: ModelRole, model: string) => void;  // 记录输入值变化时更新上层状态。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 const rowClass = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left outline-none hover:bg-zinc-100 focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-45';  // 计算或保存 rowClass。
@@ -112,18 +112,6 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
                     <ArrowLeft className="h-3.5 w-3.5" />{/* 渲染 ArrowLeft 组件或元素。 */}
                     {active.label}{/* 将表达式计算的值放入当前界面区域。 */}
                   </button>{/* 结束 button 对应的界面区域。 */}
-                  <button /* 显示可操作按钮。 */
-                    type="button" /* 设置声明控件语义或载荷类型。 */
-                    aria-pressed={!selected} /* 设置向辅助技术公布当前按下状态。 */
-                    disabled={disabled}
-                    className={rowClass} /* 设置保持组件基础样式并合并局部样式。 */
-                    onClick={() => onChange(active.role)} /* 设置在用户点击时触发动作。 */
-                  >{/* 结束或衔接当前声明、表达式或组件参数。 */}
-                    <span className="flex-1">{/* 渲染行内文字或图标。 */}
-                      使用默认 <span className="text-zinc-500">· {defaultLabel(active, labelFor)}</span>{/* 呈现当前控件的可见文本或子项。 */}
-                    </span>{/* 结束 span 对应的界面区域。 */}
-                    {!selected && <Check className="h-3.5 w-3.5 shrink-0 text-blue-700" />}{/* 仅在相应状态成立时显示这部分内容。 */}
-                  </button>{/* 结束 button 对应的界面区域。 */}
                   {active.models.map((model) => {  // 补全当前数据结构或表达式的这一项。
                     // 挂载范围存在不同向量模型时，禁用无法覆盖整组索引的候选项。
                     const incompatible = active.kind === 'embedding' &&  // 计算或保存 incompatible。
@@ -135,7 +123,7 @@ export function RoleModelSelector({  // 将服务端按职责提供的候选模�
                         aria-pressed={selected === model} /* 设置向辅助技术公布当前按下状态。 */
                         disabled={disabled || incompatible}
                         className={rowClass} /* 设置保持组件基础样式并合并局部样式。 */
-                        onClick={() => onChange(active.role, model)} /* 设置在用户点击时触发动作。 */
+                        onClick={() => { if (selected !== model) onChange(active.role, model); }} /* 设置在用户点击时触发动作。 */
                       >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                         <span className="min-w-0 flex-1 truncate" title={labelFor(model)}>{labelFor(model)}</span>{/* 渲染行内文字或图标。 */}
                         {selected === model && <Check className="h-3.5 w-3.5 shrink-0 text-blue-700" />}{/* 仅在相应状态成立时显示这部分内容。 */}

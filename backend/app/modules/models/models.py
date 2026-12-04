@@ -76,20 +76,6 @@ class RoleBinding(Base):  # 定义 RoleBinding 的数据结构与行为。
     model_id: Mapped[str] = mapped_column(Text)  # 为内部模型 ID映射 ORM 字段与数据库列。
 
 
-class ChatModelPreference(Base):
-    __tablename__ = "chat_model_preferences"
-    __table_args__ = (
-        ForeignKeyConstraint(
-            ("user_id", "model_id"), ("model_catalog.models.user_id", "model_catalog.models.id"),
-            ondelete="CASCADE",
-        ),
-        {"schema": "model_catalog"},
-    )
-
-    user_id: Mapped[int] = mapped_column(ForeignKey("identity.users.id", ondelete="CASCADE"), primary_key=True)
-    role: Mapped[str] = mapped_column(Text, primary_key=True)
-    model_id: Mapped[str] = mapped_column(Text)
-
 
 class CatalogRevision(Base):  # 定义 CatalogRevision 的数据结构与行为。
     __tablename__ = "revision"  # 设置__tablename__。

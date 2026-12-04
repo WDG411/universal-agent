@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数�
 import { toast } from 'sonner';
 import { InspectorDrawer } from '@/features/diagnostics/components/InspectorDrawer';  // 引入 @/features/diagnostics/components/InspectorDrawer 提供的能力。
 import { finishDiagnosticRun, useDiagnostics } from '@/features/diagnostics/controller';  // 引入 @/features/diagnostics/controller 提供的能力。
-import { useModelCatalog, useSetChatModelPreference } from '@/features/models/api';
+import { useModelCatalog, useSetRoleBinding } from '@/features/models/api';
 import type { KnowledgeBaseItem, ModelSelections } from '@/protocol/api';
 import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { threadQueryKeys, useThreadMessages, useThreadState } from './api';  // 引入 ./api 提供的能力。
@@ -32,8 +32,16 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
   // 运行结束后通过同一个缓存实例刷新会话、历史和诊断查询。
   const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
   const catalogQuery = useModelCatalog();
-  const { saveModel, isSaving } = useSetChatModelPreference();
-  const modelSelections = catalogQuery.data?.chat_preferences ?? EMPTY_MODELS;
+  const { saveRole, isSaving } = useSetRoleBinding();
+  const modelSelections = useMemo<ModelSelections>(() => {
+    const options = catalogQuery.data?.role_options;
+    if (!options) return EMPTY_MODELS;
+    const selections: ModelSelections = {};
+    for (const option of options) {
+      if (option.default_model) selections[option.role] = option.default_model;
+    }
+    return selections;
+  }, [catalogQuery.data?.role_options]);
   const { isInspectorOpen, toggleInspector, appendInspectorEvent } = useDiagnostics();  // 补全当前数据结构或表达式的这一项。
   // 保存的挂载与最新可访问知识库取交集，避免请求引用已删除的库。
   // 按会话保存挂载，避免切换会话后带上上一页选择。
@@ -119,7 +127,7 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
       knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */
       attachedKbIds={attachedKbIds} /* 提供 attachedKbIds 的值或类型约束。 */
       onSelectModel={(role, model) => {
-        saveModel({ role, model_id: model ?? null }, {
+        saveRole({ role, model_id: model }, {
           onError: (error) => toast.error(error.message),
         });
       }}
