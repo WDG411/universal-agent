@@ -136,7 +136,6 @@ class KnowledgeSettingsResponse(BaseModel):
 
     has_mineru_token: bool
     mineru_token: str | None = None
-    uses_server_fallback: bool = False
     updated_at: datetime | None = None
 
 

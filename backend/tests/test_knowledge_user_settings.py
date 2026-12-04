@@ -16,7 +16,6 @@ from app.modules.models.credentials import encrypt_key
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch):
     monkeypatch.setattr(settings.model_credentials, "secret", "test-independent-encryption-secret")
-    monkeypatch.setattr(settings.rag, "mineru_token", "")
 
 
 @pytest.mark.asyncio
@@ -46,7 +45,6 @@ async def test_knowledge_settings_encrypts_echoes_and_clears_user_mineru_token()
     initial = await svc.get_settings(10)
     assert initial.has_mineru_token is False
     assert initial.mineru_token is None
-    assert initial.uses_server_fallback is False
 
     # 保存个人 Token 后应以密文存库，并对本人回显明文
     saved = await svc.update_settings(10, UpdateKnowledgeSettingsRequest(mineru_token="  mineru-user-token-xyz  "))

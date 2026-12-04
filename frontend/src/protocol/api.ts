@@ -363,7 +363,6 @@ export interface RetrievedChunkItem {  // 定义 RetrievedChunkItem 所使用的
 export interface KnowledgeSettingsResponse {
   has_mineru_token: boolean;
   mineru_token: string | null;
-  uses_server_fallback: boolean;
   updated_at: string | null;
 }
 

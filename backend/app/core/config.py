@@ -119,13 +119,12 @@ class LoggingSettings(EnvSettings):  # 定义 LoggingSettings 的数据结构与
 
 
 class RAGSettings(EnvSettings):  # 定义 RAGSettings 的数据结构与行为。
-    """RAG 知识库、Milvus 向量库与 MinerU 文档解析配置"""
+    """RAG 知识库与 Milvus 向量库配置（MinerU Token 由各账号在控制台自行配置）"""
 
     milvus_host: str = Field(alias="MILVUS_HOST", default="127.0.0.1")  # 为milvus_host声明字段约束、默认值或环境别名。
     milvus_port: int = Field(alias="MILVUS_PORT", default=19530)  # 为milvus_port声明字段约束、默认值或环境别名。
     milvus_collection: str = Field(alias="MILVUS_COLLECTION", default="agent_react_chunks")  # 向量集合前缀。
     ingestion_concurrency: int = Field(alias="INGESTION_CONCURRENCY", default=2, ge=1, le=16)  # 限制每个独立 Worker 的并行文档数。
-    mineru_token: str = Field(alias="MINERU_TOKEN", default="")  # 为mineru_token声明字段约束、默认值或环境别名。
     storage_dir: str = Field(alias="KNOWLEDGE_STORAGE_DIR", default="data/knowledge")  # 为storage_dir声明字段约束、默认值或环境别名。
     # 为max_upload_size_bytes声明字段约束、默认值或环境别名。
     max_upload_size_bytes: int = Field(alias="MAX_UPLOAD_SIZE_BYTES", default=100 * 1024 * 1024, ge=1024)
