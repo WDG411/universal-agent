@@ -124,6 +124,8 @@ class ConsoleService:
         if request.password:
             password_hash = await to_thread.run_sync(hash_password, request.password)
 
+        # 重置其他用户密码时自动撤销其全部在线登录会话，防止旧凭证继续使用
+        revoke_on_reset = bool(password_hash and target.id != actor.id)
         revoked = await self.repo.update_user(
             target,
             username=next_username,
@@ -131,6 +133,7 @@ class ConsoleService:
             status=request.status,
             role_code=request.role_code,
             password_hash=password_hash,
+            revoke_sessions=revoke_on_reset,
         )
         logger.info(
             "管理员编辑用户信息",

@@ -63,7 +63,7 @@ async def test_disable_user_updates_status_and_revokes_sessions():
 
 
 @pytest.mark.asyncio
-async def test_update_user_edits_profile_email_single_role_and_optional_password():
+async def test_update_user_resets_password_and_revokes_other_user_login_sessions():
     service = ConsoleService(Mock())
     target = User(id=2, username="alice", email="alice@example.com", password_hash="old-hash", status="active")
     now = datetime.now(timezone.utc)
@@ -72,7 +72,7 @@ async def test_update_user_edits_profile_email_single_role_and_optional_password
     service.repo.get_user_by_email = AsyncMock(return_value=None)
     service.repo.existing_role_codes = AsyncMock(return_value={"ops"})
     service.repo.get_user_roles = AsyncMock(return_value=["user"])
-    service.repo.update_user = AsyncMock(return_value=0)
+    service.repo.update_user = AsyncMock(return_value=1)
     service.repo.get_user_item = AsyncMock(
         return_value=ConsoleUserItem(
             id=2,
@@ -103,6 +103,7 @@ async def test_update_user_edits_profile_email_single_role_and_optional_password
     call_kwargs = service.repo.update_user.await_args.kwargs
     assert call_kwargs["email"] == "alice_new@example.com"
     assert call_kwargs["password_hash"] and call_kwargs["password_hash"] != "newpassword123"
+    assert call_kwargs["revoke_sessions"] is True
 
 
 @pytest.mark.asyncio
