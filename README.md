@@ -82,43 +82,6 @@ npm run dev
 
 通过设置侧栏的 **语音**（`/settings/voice`）打开配置页，选择识别模型，选择系统音色或用约 10–20 秒的本人录音创建私有复刻音色。音色就绪后可先试听，再返回会话开启麦克风。会话输入区的语音入口也可直接打开此页。浏览器需要麦克风权限，远程部署通过 HTTPS 提供访问。识别文字沿用当前会话的 Agent，最终回复通过所选音色播报。
 
-### 前端依赖清单
-
-`frontend/package.json` 由 npm 按标准 JSON 读取，安装时根据 `frontend/package-lock.json` 复现确定的依赖图。
-
-| 字段 | 用途 |
-| --- | --- |
-| `name` | npm 项目标识 |
-| `private` | 禁用意外发布 |
-| `version` | 前端包版本 |
-| `type` | 以 ES module 解释项目的 JavaScript 配置 |
-| `scripts.dev` | 运行开发服务器及 API 代理 |
-| `scripts.build` | 先检查 TypeScript，再生成 Vite 产物 |
-| `scripts.lint` | 静态检查前端源码 |
-| `scripts.preview` | 在本机检查已构建的页面 |
-| `dependencies` | 浏览器运行和样式生成所需的依赖 |
-| `devDependencies` | 类型检查、静态检查和打包所需的开发依赖 |
-
-| 运行或构建依赖 | 用途 |
-| --- | --- |
-| `react`、`react-dom` | 组件、渲染和浏览器挂载 |
-| `react-router-dom` | 登录、工作区与设置页（`/settings`、`/settings/knowledge`、`/settings/voice`）导航 |
-| `zustand` | 会话运行状态、挂载项及其他本地状态 |
-| `@tanstack/react-query` | 管理会话、知识库、语音与模型目录的服务端查询 |
-| `@tanstack/react-table` | 模型与平台控制台的数据排序、分页与表格渲染 |
-| `@radix-ui/react-dialog`、`@radix-ui/react-popover` | 弹窗与列筛选浮层的焦点、键盘操作及可访问语义 |
-| `@radix-ui/react-select`、`@radix-ui/react-switch`、`@radix-ui/react-tabs` | 全站统一的自定义下拉选择、开关和选项卡 |
-| `@ricky0123/vad-web`、`onnxruntime-web` | 浏览器端人声活动检测（VAD）与语音端点切分 |
-| `lucide-react`、`motion`、`sonner` | 操作图标、界面动画和反馈通知 |
-| `react-dropzone` | 从文件对话框或拖放动作接收上传 |
-| `react-markdown`、`remark-gfm` | 显示 Markdown、表格和任务列表 |
-| `highlight.js`、`rehype-highlight` | 识别并着色 Markdown 代码块 |
-| `tailwindcss`、`@tailwindcss/vite` | 为应用生成样式并接入 Vite 构建 |
-| `clsx`、`tailwind-merge` | 按条件组合类名并去掉冲突的 Tailwind 类 |
-| `typescript`、`@types/node`、`@types/react`、`@types/react-dom` | 检查 Node 构建配置和 React 应用类型 |
-| `vite`、`@vitejs/plugin-react`、`vite-plugin-static-copy` | 开发代理、生产打包、React 热更新与 VAD/ONNX 静态资源拷贝 |
-| `eslint`、`@eslint/js`、`typescript-eslint`、`globals` | 分析 JavaScript 和 TypeScript 代码 |
-| `eslint-plugin-react-hooks`、`eslint-plugin-react-refresh` | 检查 Hooks 和热更新约束 |
 
 ## 文档索引
 
