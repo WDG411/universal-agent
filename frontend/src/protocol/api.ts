@@ -502,3 +502,87 @@ export interface UpdateUserRequest {
 export interface ConsoleUserItem {
   role?: string;
 }
+
+export interface SendEmailCodeRequest {
+  email: string;
+}
+
+export interface SendEmailCodeResponse {
+  ok: boolean;
+  cooldown_seconds: number;
+}
+
+export interface RegisterRequest {
+  email: string;
+  email_code: string;
+}
+
+export interface UserInfo {
+  email: string;
+}
+
+export interface ConsoleUserItem {
+  email: string;
+}
+
+export interface UpdateUserRequest {
+  email: string;
+}
+
+export interface MailAccountItem {
+  id: string;
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+  last_used_at?: string | null;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateMailAccountRequest {
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  password: string;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface UpdateMailAccountRequest {
+  id: string;
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  password?: string | null;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface ToggleMailAccountRequest {
+  id: string;
+  enabled: boolean;
+}
+
+export interface DeleteMailAccountRequest {
+  id: string;
+}
+
+export interface TestMailAccountRequest {
+  id: string;
+  to_email: string;
+}

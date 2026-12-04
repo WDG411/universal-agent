@@ -1,12 +1,13 @@
 // 控制台独立于会话侧栏。左侧按用户权限动态过滤控制台菜单，右侧渲染当前管理模块。
 
-import { ArrowLeft, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
+import { ArrowLeft, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
 import { Navigate, NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import { cn } from '@/shared/lib/cn';
 import { AnnouncementManagement } from './AnnouncementManagement';
 import { ApiManagement } from './ApiManagement';
+import { MailManagement } from './MailManagement';
 import { RoleManagement } from './RoleManagement';
 import { UserManagement } from './UserManagement';
 
@@ -14,6 +15,7 @@ const SECTIONS = [
   { key: 'users', to: '/console', label: '用户管理', icon: Users, permission: PERMISSIONS.CONSOLE_USERS_READ },
   { key: 'roles', to: '/console/roles', label: '角色管理', icon: Shield, permission: PERMISSIONS.CONSOLE_ROLES_READ },
   { key: 'apis', to: '/console/apis', label: '接口管理', icon: Plug, permission: PERMISSIONS.CONSOLE_APIS_READ },
+  { key: 'mail', to: '/console/mail', label: '邮箱管理', icon: Mail, permission: PERMISSIONS.CONSOLE_MAIL_READ },
   {
     key: 'announcements',
     to: '/console/announcements',
@@ -29,6 +31,7 @@ export function ConsolePage() {
   const user = useAuthStore((s) => s.user);
   const isRolesPage = Boolean(useMatch('/console/roles'));
   const isApisPage = Boolean(useMatch('/console/apis'));
+  const isMailPage = Boolean(useMatch('/console/mail'));
   const isAnnouncementsPage = Boolean(useMatch('/console/announcements'));
   const state = location.state as { returnTo?: string } | null;
   const returnTo = state?.returnTo ?? '/';
@@ -38,9 +41,11 @@ export function ConsolePage() {
     ? 'roles'
     : isApisPage
       ? 'apis'
-      : isAnnouncementsPage
-        ? 'announcements'
-        : 'users';
+      : isMailPage
+        ? 'mail'
+        : isAnnouncementsPage
+          ? 'announcements'
+          : 'users';
   const currentAllowed = allowedSections.some((section) => section.key === currentKey);
 
   if (!currentAllowed && allowedSections.length > 0) {
@@ -103,6 +108,8 @@ export function ConsolePage() {
           <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
             {isRolesPage ? (
               <RoleManagement />
+            ) : isMailPage ? (
+              <MailManagement />
             ) : isAnnouncementsPage ? (
               <AnnouncementManagement />
             ) : (

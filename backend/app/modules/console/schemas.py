@@ -16,6 +16,7 @@ class ConsoleUserItem(BaseModel):
 
     id: int
     username: str
+    email: str
     status: UserStatus
     role: str
     roles: list[str]
@@ -28,6 +29,7 @@ class UpdateUserRequest(BaseModel):
 
     user_id: int = Field(gt=0)
     username: str = Field(min_length=2, max_length=80)
+    email: str = Field(min_length=5, max_length=255)
     role_code: str = Field(min_length=2, max_length=40)
     status: UserStatus
     password: str | None = Field(default=None, min_length=6, max_length=128)
@@ -157,3 +159,73 @@ class DeleteAnnouncementRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: UUID
+
+
+class MailAccountItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    smtp_host: str
+    smtp_port: int
+    use_tls: bool
+    username: str
+    from_email: str
+    from_name: str
+    enabled: bool
+    priority: int
+    last_used_at: datetime | None = None
+    last_error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateMailAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    smtp_host: str = Field(min_length=1, max_length=255)
+    smtp_port: int = Field(ge=1, le=65535)
+    use_tls: bool = True
+    username: str = Field(min_length=1, max_length=255)
+    password: str = Field(min_length=1, max_length=512)
+    from_email: str = Field(min_length=5, max_length=255)
+    from_name: str = Field(default="Universal Agent", min_length=1, max_length=120)
+    enabled: bool = True
+    priority: int = Field(default=100, ge=0, le=10000)
+
+
+class UpdateMailAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    name: str = Field(min_length=1, max_length=80)
+    smtp_host: str = Field(min_length=1, max_length=255)
+    smtp_port: int = Field(ge=1, le=65535)
+    use_tls: bool = True
+    username: str = Field(min_length=1, max_length=255)
+    password: str | None = Field(default=None, min_length=1, max_length=512)
+    from_email: str = Field(min_length=5, max_length=255)
+    from_name: str = Field(default="Universal Agent", min_length=1, max_length=120)
+    enabled: bool = True
+    priority: int = Field(default=100, ge=0, le=10000)
+
+
+class ToggleMailAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    enabled: bool
+
+
+class DeleteMailAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+
+
+class TestMailAccountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    to_email: str = Field(min_length=5, max_length=255)

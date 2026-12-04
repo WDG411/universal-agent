@@ -12,9 +12,12 @@ from .schemas import (
     AnnouncementItem,
     ConsoleUserItem,
     CreateAnnouncementRequest,
+    CreateMailAccountRequest,
     CreateRoleRequest,
     DeleteAnnouncementRequest,
+    DeleteMailAccountRequest,
     DeleteRoleRequest,
+    MailAccountItem,
     ManagedApiItem,
     PermissionItem,
     RevokeSessionsResponse,
@@ -22,9 +25,12 @@ from .schemas import (
     RoleItem,
     SetUserRolesRequest,
     SetUserStatusRequest,
+    TestMailAccountRequest,
     ToggleAnnouncementRequest,
+    ToggleMailAccountRequest,
     ToggleManagedApiRequest,
     UpdateAnnouncementRequest,
+    UpdateMailAccountRequest,
     UpdateRoleRequest,
     UpdateUserRequest,
 )
@@ -63,7 +69,7 @@ async def list_users(
     return await service.list_users()
 
 
-@router.post("/users/update", response_model=ConsoleUserItem, summary="编辑用户资料、单一角色、状态与密码")
+@router.post("/users/update", response_model=ConsoleUserItem, summary="编辑用户资料、邮箱、单一角色、状态与密码")
 async def update_user(
     request: UpdateUserRequest,
     actor: User = Depends(require_permission("console:users:write")),
@@ -234,6 +240,69 @@ async def delete_announcement(
 ) -> OkResponse:
     await service.delete_announcement(actor, request)
     return OkResponse()
+
+
+# -----------------------------------------------------------------------------
+# 发信邮箱池管理
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/mail-accounts",
+    response_model=list[MailAccountItem],
+    dependencies=[Depends(require_permission("console:mail:read"))],
+    summary="获取发信邮箱池清单",
+)
+async def list_mail_accounts(
+    service: ConsoleService = Depends(get_console_service),
+) -> list[MailAccountItem]:
+    return await service.list_mail_accounts()
+
+
+@router.post("/mail-accounts/create", response_model=MailAccountItem, summary="新增发信邮箱")
+async def create_mail_account(
+    request: CreateMailAccountRequest,
+    actor: User = Depends(require_permission("console:mail:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> MailAccountItem:
+    return await service.create_mail_account(actor, request)
+
+
+@router.post("/mail-accounts/update", response_model=MailAccountItem, summary="更新发信邮箱配置")
+async def update_mail_account(
+    request: UpdateMailAccountRequest,
+    actor: User = Depends(require_permission("console:mail:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> MailAccountItem:
+    return await service.update_mail_account(actor, request)
+
+
+@router.post("/mail-accounts/toggle", response_model=MailAccountItem, summary="启用或停用发信邮箱")
+async def toggle_mail_account(
+    request: ToggleMailAccountRequest,
+    actor: User = Depends(require_permission("console:mail:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> MailAccountItem:
+    return await service.toggle_mail_account(actor, request)
+
+
+@router.post("/mail-accounts/delete", response_model=OkResponse, summary="删除发信邮箱")
+async def delete_mail_account(
+    request: DeleteMailAccountRequest,
+    actor: User = Depends(require_permission("console:mail:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> OkResponse:
+    await service.delete_mail_account(actor, request)
+    return OkResponse()
+
+
+@router.post("/mail-accounts/test", response_model=MailAccountItem, summary="使用指定发信邮箱发送测试邮件")
+async def test_mail_account(
+    request: TestMailAccountRequest,
+    actor: User = Depends(require_permission("console:mail:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> MailAccountItem:
+    return await service.test_mail_account(actor, request)
 
 
 announcements_router = APIRouter(prefix="/api/announcements", tags=["系统公告"])

@@ -58,6 +58,7 @@ export function UserManagement() {
 
   const [modal, setModal] = useState<ModalState | null>(null);
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [roleCode, setRoleCode] = useState('user');
@@ -105,6 +106,7 @@ export function UserManagement() {
 
   const openEditModal = useCallback((user: ConsoleUserItem) => {
     setUsername(user.username);
+    setEmail(user.email);
     setPassword('');
     setShowPassword(false);
     setRoleCode(userPrimaryRole(user));
@@ -120,7 +122,7 @@ export function UserManagement() {
         accessorKey: 'username',
         enableSorting: true,
         sortingFn: (a, b) => byText.compare(a.original.username, b.original.username),
-        meta: { widthClass: 'w-[34%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[22%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const isSelf = row.original.id === currentUser?.id;
           return (
@@ -136,10 +138,20 @@ export function UserManagement() {
         },
       },
       {
+        id: 'email',
+        header: '邮箱',
+        accessorKey: 'email',
+        enableSorting: false,
+        meta: { widthClass: 'w-[28%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-[#475569]">{row.original.email}</span>
+        ),
+      },
+      {
         id: 'role',
         header: '角色',
         enableSorting: false,
-        meta: { widthClass: 'w-[26%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[18%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const code = userPrimaryRole(row.original);
           return (
@@ -161,7 +173,7 @@ export function UserManagement() {
         id: 'status',
         header: '状态',
         enableSorting: false,
-        meta: { widthClass: 'w-[20%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[16%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const meta = USER_STATUSES[row.original.status];
           return (
@@ -179,7 +191,7 @@ export function UserManagement() {
         id: 'actions',
         header: '操作',
         enableSorting: false,
-        meta: { widthClass: 'w-[20%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[16%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const item = row.original;
           return (
@@ -220,8 +232,13 @@ export function UserManagement() {
     event.preventDefault();
     if (modal?.kind !== 'edit') return;
     const trimmedName = username.trim();
+    const trimmedEmail = email.trim().toLowerCase();
     if (trimmedName.length < 2) {
       toast.error('用户名至少需要 2 个字符');
+      return;
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail)) {
+      toast.error('请输入正确的邮箱地址');
       return;
     }
     if (password && password.length < 6) {
@@ -233,6 +250,7 @@ export function UserManagement() {
       {
         user_id: modal.user.id,
         username: trimmedName,
+        email: trimmedEmail,
         role_code: roleCode,
         status,
         password: password || null,
@@ -274,7 +292,7 @@ export function UserManagement() {
   const searchText = useCallback(
     (row: ConsoleUserItem) => {
       const code = userPrimaryRole(row);
-      return `${row.username} ${roleNameMap.get(code) ?? code}`;
+      return `${row.username} ${row.email} ${roleNameMap.get(code) ?? code}`;
     },
     [roleNameMap],
   );
@@ -308,7 +326,7 @@ export function UserManagement() {
         getRowId={getRowId}
         filters={filters}
         searchText={searchText}
-        searchPlaceholder="搜索用户名或角色"
+        searchPlaceholder="搜索用户名、邮箱或角色"
       />
 
       <DialogRoot open={Boolean(modal)} onOpenChange={(open) => !open && !busy && setModal(null)}>
@@ -328,6 +346,20 @@ export function UserManagement() {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   maxLength={80}
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edit-user-email" className="text-xs font-medium text-[#334155]">
+                  邮箱
+                </label>
+                <Input
+                  id="edit-user-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  maxLength={255}
                   required
                 />
               </div>

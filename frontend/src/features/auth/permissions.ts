@@ -11,6 +11,8 @@ export const PERMISSIONS = {
   CONSOLE_APIS_WRITE: 'console:apis:write',
   CONSOLE_ANNOUNCEMENTS_READ: 'console:announcements:read',
   CONSOLE_ANNOUNCEMENTS_WRITE: 'console:announcements:write',
+  CONSOLE_MAIL_READ: 'console:mail:read',
+  CONSOLE_MAIL_WRITE: 'console:mail:write',
   SYSTEM_SETTINGS_WRITE: 'system:settings:write',
 } as const;
 

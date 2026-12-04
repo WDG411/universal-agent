@@ -10,7 +10,7 @@ interface PermissionTreeProps {
   onChange: (next: string[]) => void;
 }
 
-const GROUP_ORDER = ['控制台入口', '用户管理', '角色管理', '接口管理', '公告管理', '系统治理'];
+const GROUP_ORDER = ['控制台入口', '用户管理', '角色管理', '接口管理', '邮箱管理', '公告管理', '系统治理'];
 const byText = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
 function TreeCheckbox({

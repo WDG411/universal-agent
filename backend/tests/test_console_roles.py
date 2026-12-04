@@ -21,7 +21,7 @@ from app.modules.console.service import ADMIN_CORE_PERMISSIONS, ConsoleService
 
 
 def _make_user(user_id: int, username: str) -> User:
-    return User(id=user_id, username=username, password_hash="hash", status="active")
+    return User(id=user_id, username=username, email=f"{username}@example.com", password_hash="hash", status="active")
 
 
 class FakeRoleRepo:
@@ -38,6 +38,8 @@ class FakeRoleRepo:
             "console:apis:write",
             "console:announcements:read",
             "console:announcements:write",
+            "console:mail:read",
+            "console:mail:write",
         }
         self.roles: dict[str, Role] = {
             "admin": Role(code="admin", name="管理员", description="内置管理员", is_system=True, created_at=now),
@@ -121,6 +123,7 @@ class FakeRoleRepo:
         return ConsoleUserItem(
             id=user.id,
             username=user.username,
+            email=user.email,
             status="active",
             role=primary,
             roles=[primary],
@@ -206,7 +209,6 @@ async def test_set_user_roles_enforces_single_role_and_protects_admin():
         await svc.set_user_roles(actor, SetUserRolesRequest(user_id=1, role_codes=["user"]))
     assert exc.value.code == "CANNOT_REVOKE_OWN_ADMIN"
 
-    # 单角色归一：即使传入多个角色也只保留单一主角色
     updated = await svc.set_user_roles(actor, SetUserRolesRequest(user_id=2, role_codes=["user", "ops"]))
     assert updated.role == "ops"
     assert updated.roles == ["ops"]
