@@ -3,20 +3,28 @@ import type {
   AnnouncementItem,
   ConsoleUserItem,
   CreateAnnouncementRequest,
+  CreateRoleRequest,
   DeleteAnnouncementRequest,
+  DeleteRoleRequest,
   ManagedApiItem,
   OkResponse,
+  PermissionItem,
   RevokeSessionsResponse,
   RevokeUserSessionsRequest,
+  RoleItem,
+  SetUserRolesRequest,
   SetUserStatusRequest,
   ToggleAnnouncementRequest,
   ToggleManagedApiRequest,
   UpdateAnnouncementRequest,
+  UpdateRoleRequest,
 } from '@/protocol/api';
 import { httpGet, httpPost } from '@/shared/api/http';
 
 export const consoleQueryKeys = {
   users: ['console', 'users'] as const,
+  roles: ['console', 'roles'] as const,
+  permissions: ['console', 'permissions'] as const,
   apis: ['console', 'apis'] as const,
   announcements: ['console', 'announcements'] as const,
   activeAnnouncements: ['announcements', 'active'] as const,
@@ -49,6 +57,71 @@ export function useRevokeConsoleUserSessions() {
     mutationFn: (body: RevokeUserSessionsRequest) =>
       httpPost<RevokeUserSessionsRequest, RevokeSessionsResponse>('/console/users/revoke-sessions', body),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
+    },
+  });
+}
+
+export function useSetConsoleUserRoles() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SetUserRolesRequest) =>
+      httpPost<SetUserRolesRequest, ConsoleUserItem>('/console/users/set-roles', body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
+    },
+  });
+}
+
+export function useConsoleRoles(options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: consoleQueryKeys.roles,
+    queryFn: () => httpGet<RoleItem[]>('/console/roles'),
+    enabled: options?.enabled ?? true,
+  });
+}
+
+export function useConsolePermissions(options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: consoleQueryKeys.permissions,
+    queryFn: () => httpGet<PermissionItem[]>('/console/permissions'),
+    enabled: options?.enabled ?? true,
+  });
+}
+
+export function useCreateRole() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateRoleRequest) =>
+      httpPost<CreateRoleRequest, RoleItem>('/console/roles/create', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
+    },
+  });
+}
+
+export function useUpdateRole() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateRoleRequest) =>
+      httpPost<UpdateRoleRequest, RoleItem>('/console/roles/update', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
+    },
+  });
+}
+
+export function useDeleteRole() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: DeleteRoleRequest) =>
+      httpPost<DeleteRoleRequest, OkResponse>('/console/roles/delete', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
     },
   });

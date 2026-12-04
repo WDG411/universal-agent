@@ -1,14 +1,14 @@
 # 系统控制台请求与响应模型。
 
 from datetime import datetime
-from uuid import UUID
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.common.schemas import OkResponse
 
 UserStatus = Literal["active", "disabled"]
+AnnouncementLevel = Literal["info", "warning", "important"]
 
 
 class ConsoleUserItem(BaseModel):
@@ -17,8 +17,8 @@ class ConsoleUserItem(BaseModel):
     id: int
     username: str
     status: UserStatus
-    roles: list[str] = Field(default_factory=list)
-    active_sessions: int = 0
+    roles: list[str]
+    active_sessions: int
     created_at: datetime
 
 
@@ -35,8 +35,56 @@ class RevokeUserSessionsRequest(BaseModel):
     user_id: int = Field(gt=0)
 
 
-class RevokeSessionsResponse(OkResponse):
-    revoked_sessions: int = 0
+class RevokeSessionsResponse(BaseModel):
+    ok: bool = True
+    revoked_sessions: int
+
+
+class SetUserRolesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: int = Field(gt=0)
+    role_codes: list[str] = Field(min_length=1, max_length=20)
+
+
+class PermissionItem(BaseModel):
+    code: str
+    group: str
+    description: str
+
+
+class RoleItem(BaseModel):
+    code: str
+    name: str
+    description: str
+    is_system: bool
+    permissions: list[str]
+    user_count: int
+    created_at: datetime
+
+
+class CreateRoleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9_-]{1,39}$")
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=255)
+    permissions: list[str] = Field(default_factory=list, max_length=64)
+
+
+class UpdateRoleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=2, max_length=40)
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=255)
+    permissions: list[str] = Field(default_factory=list, max_length=64)
+
+
+class DeleteRoleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=2, max_length=40)
 
 
 class ManagedApiItem(BaseModel):
@@ -54,9 +102,6 @@ class ToggleManagedApiRequest(BaseModel):
 
     key: str = Field(min_length=1, max_length=80)
     enabled: bool
-
-
-AnnouncementLevel = Literal["info", "warning", "important"]
 
 
 class AnnouncementItem(BaseModel):

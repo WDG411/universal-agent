@@ -1,25 +1,51 @@
-// 控制台独立于会话侧栏。左侧集中放控制台菜单，右侧渲染当前管理模块。
+// 控制台独立于会话侧栏。左侧按用户权限动态过滤控制台菜单，右侧渲染当前管理模块。
 
-import { ArrowLeft, Megaphone, Plug, Users } from 'lucide-react';
-import { NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
+import { ArrowLeft, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
+import { Navigate, NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
+import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
+import { useAuthStore } from '@/features/auth/store';
 import { cn } from '@/shared/lib/cn';
 import { AnnouncementManagement } from './AnnouncementManagement';
 import { ApiManagement } from './ApiManagement';
+import { RoleManagement } from './RoleManagement';
 import { UserManagement } from './UserManagement';
 
-const sections = [
-  { to: '/console', label: '用户管理', icon: Users },
-  { to: '/console/apis', label: '接口管理', icon: Plug },
-  { to: '/console/announcements', label: '公告管理', icon: Megaphone },
-];
+const SECTIONS = [
+  { key: 'users', to: '/console', label: '用户管理', icon: Users, permission: PERMISSIONS.CONSOLE_USERS_READ },
+  { key: 'roles', to: '/console/roles', label: '角色管理', icon: Shield, permission: PERMISSIONS.CONSOLE_ROLES_READ },
+  { key: 'apis', to: '/console/apis', label: '接口管理', icon: Plug, permission: PERMISSIONS.CONSOLE_APIS_READ },
+  {
+    key: 'announcements',
+    to: '/console/announcements',
+    label: '公告管理',
+    icon: Megaphone,
+    permission: PERMISSIONS.CONSOLE_ANNOUNCEMENTS_READ,
+  },
+] as const;
 
 export function ConsolePage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const user = useAuthStore((s) => s.user);
+  const isRolesPage = Boolean(useMatch('/console/roles'));
   const isApisPage = Boolean(useMatch('/console/apis'));
   const isAnnouncementsPage = Boolean(useMatch('/console/announcements'));
   const state = location.state as { returnTo?: string } | null;
   const returnTo = state?.returnTo ?? '/';
+
+  const allowedSections = SECTIONS.filter((section) => hasPermission(user, section.permission));
+  const currentKey = isRolesPage
+    ? 'roles'
+    : isApisPage
+      ? 'apis'
+      : isAnnouncementsPage
+        ? 'announcements'
+        : 'users';
+  const currentAllowed = allowedSections.some((section) => section.key === currentKey);
+
+  if (!currentAllowed && allowedSections.length > 0) {
+    return <Navigate to={allowedSections[0].to} replace state={location.state} />;
+  }
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#F8FAFC] sm:flex-row">
@@ -37,7 +63,7 @@ export function ConsolePage() {
         </button>
 
         <nav aria-label="控制台菜单" className="flex flex-wrap gap-1 sm:flex-col">
-          {sections.map(({ to, label, icon: Icon }) => (
+          {allowedSections.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
@@ -58,22 +84,30 @@ export function ConsolePage() {
         </nav>
       </aside>
 
-      {isApisPage ? (
+      {allowedSections.length === 0 ? (
+        <main className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-[#F8FAFC] p-6">
+          <div className="flex max-w-sm flex-col items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-6 py-8 text-center">
+            <ShieldAlert aria-hidden="true" className="size-8 text-[#94A3B8]" />
+            <p className="text-sm font-medium text-[#0F172A]">暂无可访问的管理模块</p>
+            <p className="text-xs text-[#64748B]">当前账号尚未分配控制台子模块读权限，请联系管理员配置角色权限。</p>
+          </div>
+        </main>
+      ) : isApisPage ? (
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
           <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
             <ApiManagement />
           </div>
         </main>
-      ) : isAnnouncementsPage ? (
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]">
-          <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
-            <AnnouncementManagement />
-          </div>
-        </main>
       ) : (
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]">
           <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
-            <UserManagement />
+            {isRolesPage ? (
+              <RoleManagement />
+            ) : isAnnouncementsPage ? (
+              <AnnouncementManagement />
+            ) : (
+              <UserManagement />
+            )}
           </div>
         </main>
       )}

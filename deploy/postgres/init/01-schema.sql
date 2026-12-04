@@ -54,10 +54,28 @@ INSERT INTO identity.roles (code, name, description, is_system) VALUES
 
 INSERT INTO identity.permissions (code, description) VALUES
     ('console:access', '访问系统管理控制台'),
+    ('console:users:read', '查看全站用户列表与会话概况'),
+    ('console:users:write', '启用/禁用用户账号与强制下线会话'),
+    ('console:users:assign_roles', '为用户分配或收回角色'),
+    ('console:roles:read', '查看角色清单与权限矩阵'),
+    ('console:roles:write', '新建、编辑、删除自定义角色及权限绑定'),
+    ('console:apis:read', '查看受控接口开关清单'),
+    ('console:apis:write', '切换受控接口开放状态'),
+    ('console:announcements:read', '查看全部系统公告（含草稿）'),
+    ('console:announcements:write', '新建、编辑、发布/下线与删除系统公告'),
     ('system:settings:write', '修改全局服务治理设置');
 
 INSERT INTO identity.role_permissions (role_code, permission_code) VALUES
     ('admin', 'console:access'),
+    ('admin', 'console:users:read'),
+    ('admin', 'console:users:write'),
+    ('admin', 'console:users:assign_roles'),
+    ('admin', 'console:roles:read'),
+    ('admin', 'console:roles:write'),
+    ('admin', 'console:apis:read'),
+    ('admin', 'console:apis:write'),
+    ('admin', 'console:announcements:read'),
+    ('admin', 'console:announcements:write'),
     ('admin', 'system:settings:write');
 
 CREATE TABLE identity.sessions (

@@ -2,6 +2,15 @@ import type { UserInfo } from '@/protocol/api';
 
 export const PERMISSIONS = {
   CONSOLE_ACCESS: 'console:access',
+  CONSOLE_USERS_READ: 'console:users:read',
+  CONSOLE_USERS_WRITE: 'console:users:write',
+  CONSOLE_USERS_ASSIGN_ROLES: 'console:users:assign_roles',
+  CONSOLE_ROLES_READ: 'console:roles:read',
+  CONSOLE_ROLES_WRITE: 'console:roles:write',
+  CONSOLE_APIS_READ: 'console:apis:read',
+  CONSOLE_APIS_WRITE: 'console:apis:write',
+  CONSOLE_ANNOUNCEMENTS_READ: 'console:announcements:read',
+  CONSOLE_ANNOUNCEMENTS_WRITE: 'console:announcements:write',
   SYSTEM_SETTINGS_WRITE: 'system:settings:write',
 } as const;
 

@@ -451,3 +451,42 @@ export interface ToggleAnnouncementRequest {
 export interface DeleteAnnouncementRequest {
   id: string;
 }
+
+export interface SetUserRolesRequest {
+  user_id: number;
+  role_codes: string[];
+}
+
+export interface PermissionItem {
+  code: string;
+  group: string;
+  description: string;
+}
+
+export interface RoleItem {
+  code: string;
+  name: string;
+  description: string;
+  is_system: boolean;
+  permissions: string[];
+  user_count: number;
+  created_at: string;
+}
+
+export interface CreateRoleRequest {
+  code: string;
+  name: string;
+  description: string;
+  permissions: string[];
+}
+
+export interface UpdateRoleRequest {
+  code: string;
+  name: string;
+  description: string;
+  permissions: string[];
+}
+
+export interface DeleteRoleRequest {
+  code: string;
+}

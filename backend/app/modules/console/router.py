@@ -1,4 +1,4 @@
-# 系统管理控制台路由：统一校验 console:access 权限，写操作额外要求 system:settings:write。
+# 系统管理控制台路由：统一校验 console:access 入口权限，并按模块细粒度校验读/写权限。
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,16 +10,22 @@ from app.modules.auth.models import User
 
 from .schemas import (
     AnnouncementItem,
-    CreateAnnouncementRequest,
-    DeleteAnnouncementRequest,
-    ToggleAnnouncementRequest,
-    UpdateAnnouncementRequest,
-    ManagedApiItem,
-    ToggleManagedApiRequest,
     ConsoleUserItem,
+    CreateAnnouncementRequest,
+    CreateRoleRequest,
+    DeleteAnnouncementRequest,
+    DeleteRoleRequest,
+    ManagedApiItem,
+    PermissionItem,
     RevokeSessionsResponse,
     RevokeUserSessionsRequest,
+    RoleItem,
+    SetUserRolesRequest,
     SetUserStatusRequest,
+    ToggleAnnouncementRequest,
+    ToggleManagedApiRequest,
+    UpdateAnnouncementRequest,
+    UpdateRoleRequest,
 )
 from .service import ConsoleService
 
@@ -39,7 +45,17 @@ async def console_status() -> OkResponse:
     return OkResponse()
 
 
-@router.get("/users", response_model=list[ConsoleUserItem], summary="获取全站用户清单")
+# -----------------------------------------------------------------------------
+# 用户管理
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/users",
+    response_model=list[ConsoleUserItem],
+    dependencies=[Depends(require_permission("console:users:read"))],
+    summary="获取全站用户清单",
+)
 async def list_users(
     service: ConsoleService = Depends(get_console_service),
 ) -> list[ConsoleUserItem]:
@@ -49,7 +65,7 @@ async def list_users(
 @router.post("/users/set-status", response_model=ConsoleUserItem, summary="启用或禁用指定账号")
 async def set_user_status(
     request: SetUserStatusRequest,
-    actor: User = Depends(require_permission("system:settings:write")),
+    actor: User = Depends(require_permission("console:users:write")),
     service: ConsoleService = Depends(get_console_service),
 ) -> ConsoleUserItem:
     return await service.set_user_status(actor, request)
@@ -58,13 +74,89 @@ async def set_user_status(
 @router.post("/users/revoke-sessions", response_model=RevokeSessionsResponse, summary="强制注销指定用户全部登录会话")
 async def revoke_user_sessions(
     request: RevokeUserSessionsRequest,
-    actor: User = Depends(require_permission("system:settings:write")),
+    actor: User = Depends(require_permission("console:users:write")),
     service: ConsoleService = Depends(get_console_service),
 ) -> RevokeSessionsResponse:
     return await service.revoke_user_sessions(actor, request)
 
 
-@router.get("/apis", response_model=list[ManagedApiItem], summary="获取受控接口开关清单")
+@router.post("/users/set-roles", response_model=ConsoleUserItem, summary="更新指定用户的角色集合")
+async def set_user_roles(
+    request: SetUserRolesRequest,
+    actor: User = Depends(require_permission("console:users:assign_roles")),
+    service: ConsoleService = Depends(get_console_service),
+) -> ConsoleUserItem:
+    return await service.set_user_roles(actor, request)
+
+
+# -----------------------------------------------------------------------------
+# RBAC 角色与权限管理
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/permissions",
+    response_model=list[PermissionItem],
+    dependencies=[Depends(require_permission("console:roles:read"))],
+    summary="获取系统全部权限点清单",
+)
+async def list_permissions(
+    service: ConsoleService = Depends(get_console_service),
+) -> list[PermissionItem]:
+    return await service.list_permissions()
+
+
+@router.get(
+    "/roles",
+    response_model=list[RoleItem],
+    dependencies=[Depends(require_permission("console:roles:read"))],
+    summary="获取系统角色与权限绑定清单",
+)
+async def list_roles(
+    service: ConsoleService = Depends(get_console_service),
+) -> list[RoleItem]:
+    return await service.list_roles()
+
+
+@router.post("/roles/create", response_model=RoleItem, summary="新建自定义角色")
+async def create_role(
+    request: CreateRoleRequest,
+    actor: User = Depends(require_permission("console:roles:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> RoleItem:
+    return await service.create_role(actor, request)
+
+
+@router.post("/roles/update", response_model=RoleItem, summary="更新角色信息与权限绑定")
+async def update_role(
+    request: UpdateRoleRequest,
+    actor: User = Depends(require_permission("console:roles:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> RoleItem:
+    return await service.update_role(actor, request)
+
+
+@router.post("/roles/delete", response_model=OkResponse, summary="删除自定义角色")
+async def delete_role(
+    request: DeleteRoleRequest,
+    actor: User = Depends(require_permission("console:roles:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> OkResponse:
+    await service.delete_role(actor, request)
+    return OkResponse()
+
+
+# -----------------------------------------------------------------------------
+# 受控接口管理
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/apis",
+    response_model=list[ManagedApiItem],
+    dependencies=[Depends(require_permission("console:apis:read"))],
+    summary="获取受控接口开关清单",
+)
 async def list_managed_apis(
     service: ConsoleService = Depends(get_console_service),
 ) -> list[ManagedApiItem]:
@@ -74,13 +166,23 @@ async def list_managed_apis(
 @router.post("/apis/toggle", response_model=ManagedApiItem, summary="切换受控接口开放状态")
 async def toggle_managed_api(
     request: ToggleManagedApiRequest,
-    actor: User = Depends(require_permission("system:settings:write")),
+    actor: User = Depends(require_permission("console:apis:write")),
     service: ConsoleService = Depends(get_console_service),
 ) -> ManagedApiItem:
     return await service.toggle_managed_api(actor, request)
 
 
-@router.get("/announcements", response_model=list[AnnouncementItem], summary="获取全部系统公告")
+# -----------------------------------------------------------------------------
+# 系统公告管理
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/announcements",
+    response_model=list[AnnouncementItem],
+    dependencies=[Depends(require_permission("console:announcements:read"))],
+    summary="获取全部系统公告",
+)
 async def list_announcements(
     service: ConsoleService = Depends(get_console_service),
 ) -> list[AnnouncementItem]:
@@ -90,7 +192,7 @@ async def list_announcements(
 @router.post("/announcements/create", response_model=AnnouncementItem, summary="新建系统公告")
 async def create_announcement(
     request: CreateAnnouncementRequest,
-    actor: User = Depends(require_permission("system:settings:write")),
+    actor: User = Depends(require_permission("console:announcements:write")),
     service: ConsoleService = Depends(get_console_service),
 ) -> AnnouncementItem:
     return await service.create_announcement(actor, request)
@@ -99,7 +201,7 @@ async def create_announcement(
 @router.post("/announcements/update", response_model=AnnouncementItem, summary="更新系统公告")
 async def update_announcement(
     request: UpdateAnnouncementRequest,
-    actor: User = Depends(require_permission("system:settings:write")),
+    actor: User = Depends(require_permission("console:announcements:write")),
     service: ConsoleService = Depends(get_console_service),
 ) -> AnnouncementItem:
     return await service.update_announcement(actor, request)
@@ -108,7 +210,7 @@ async def update_announcement(
 @router.post("/announcements/toggle", response_model=AnnouncementItem, summary="切换系统公告上下线状态")
 async def toggle_announcement(
     request: ToggleAnnouncementRequest,
-    actor: User = Depends(require_permission("system:settings:write")),
+    actor: User = Depends(require_permission("console:announcements:write")),
     service: ConsoleService = Depends(get_console_service),
 ) -> AnnouncementItem:
     return await service.toggle_announcement(actor, request)
@@ -117,7 +219,7 @@ async def toggle_announcement(
 @router.post("/announcements/delete", response_model=OkResponse, summary="删除系统公告")
 async def delete_announcement(
     request: DeleteAnnouncementRequest,
-    actor: User = Depends(require_permission("system:settings:write")),
+    actor: User = Depends(require_permission("console:announcements:write")),
     service: ConsoleService = Depends(get_console_service),
 ) -> OkResponse:
     await service.delete_announcement(actor, request)
