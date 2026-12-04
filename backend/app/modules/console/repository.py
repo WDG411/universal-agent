@@ -6,7 +6,17 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.infra.redis import cache_session
+from app.infra.redis import (
+    SYSTEM_SETTING_CACHE_TTL_SECONDS,
+    active_announcements_key,
+    cache_delete,
+    cache_get_json,
+    cache_session,
+    cache_set_json,
+    rbac_role_perms_key,
+    rbac_user_roles_key,
+    system_setting_key,
+)
 from app.modules.auth.models import LoginSession, Permission, Role, RolePermission, User, UserRole
 from app.modules.auth.sessions import REVOCATION_CHANNEL
 
@@ -164,6 +174,7 @@ class ConsoleRepository:
         should_revoke = status == "disabled" or revoke_sessions
         revoked_ids = await self._revoke_active_sessions_in_tx(user.id) if should_revoke else []
         await self.session.commit()
+        await cache_delete(rbac_user_roles_key(user.id))
         for sid in revoked_ids:
             await cache_session(sid, revoked=True)
         return len(revoked_ids)
@@ -290,6 +301,7 @@ class ConsoleRepository:
         for perm_code in sorted(set(permissions)):
             self.session.add(RolePermission(role_code=code, permission_code=perm_code))
         await self.session.commit()
+        await cache_delete(rbac_role_perms_key(code))
         item = await self.get_role_item(code)
         assert item is not None
         return item
@@ -303,13 +315,16 @@ class ConsoleRepository:
         for perm_code in sorted(set(permissions)):
             self.session.add(RolePermission(role_code=role.code, permission_code=perm_code))
         await self.session.commit()
+        await cache_delete(rbac_role_perms_key(role.code))
         item = await self.get_role_item(role.code)
         assert item is not None
         return item
 
     async def delete_role(self, role: Role) -> None:
+        role_code = role.code
         await self.session.delete(role)
         await self.session.commit()
+        await cache_delete(rbac_role_perms_key(role_code))
 
     async def get_user_roles(self, user_id: int) -> list[str]:
         return list(
@@ -335,6 +350,7 @@ class ConsoleRepository:
         await self.session.execute(delete(UserRole).where(UserRole.user_id == user_id))
         self.session.add(UserRole(user_id=user_id, role_code=primary))
         await self.session.commit()
+        await cache_delete(rbac_user_roles_key(user_id))
 
     # -------------------------------------------------------------------------
     # 系统公告
@@ -366,6 +382,7 @@ class ConsoleRepository:
         self.session.add(record)
         await self.session.commit()
         await self.session.refresh(record)
+        await cache_delete(active_announcements_key())
         return record
 
     async def update_announcement(
@@ -378,6 +395,7 @@ class ConsoleRepository:
         record.updated_at = datetime.now(timezone.utc)
         await self.session.commit()
         await self.session.refresh(record)
+        await cache_delete(active_announcements_key())
         return record
 
     async def toggle_announcement(self, record: SystemAnnouncement, published: bool) -> SystemAnnouncement:
@@ -385,11 +403,13 @@ class ConsoleRepository:
         record.updated_at = datetime.now(timezone.utc)
         await self.session.commit()
         await self.session.refresh(record)
+        await cache_delete(active_announcements_key())
         return record
 
     async def delete_announcement(self, record: SystemAnnouncement) -> None:
         await self.session.delete(record)
         await self.session.commit()
+        await cache_delete(active_announcements_key())
 
     # -------------------------------------------------------------------------
     # 发信邮箱池（system.mail_accounts）
@@ -486,11 +506,16 @@ REGISTRATION_ENABLED_KEY = "registration_enabled"
 
 
 async def is_registration_enabled(session: AsyncSession) -> bool:
-    """查询系统注册接口开关；未配置时默认开放。"""
+    """查询系统注册接口开关（带 Redis 缓存）；未配置时默认开放。"""
+    cache_k = system_setting_key(REGISTRATION_ENABLED_KEY)
+    cached = await cache_get_json(cache_k)
+    if isinstance(cached, dict) and "value" in cached:
+        return bool(cached["value"])
+
     record = await session.get(SystemSetting, REGISTRATION_ENABLED_KEY)
-    if record is None:
-        return True
-    return bool(record.value)
+    enabled = True if record is None else bool(record.value)
+    await cache_set_json(cache_k, {"value": enabled}, ttl_seconds=SYSTEM_SETTING_CACHE_TTL_SECONDS)
+    return enabled
 
 
 async def get_system_setting(session: AsyncSession, key: str) -> SystemSetting | None:
@@ -509,4 +534,5 @@ async def upsert_system_setting(session: AsyncSession, key: str, value: object, 
         record.updated_by = updated_by
     await session.commit()
     await session.refresh(record)
+    await cache_delete(system_setting_key(key))
     return record

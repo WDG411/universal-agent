@@ -5,6 +5,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
+from app.infra.redis import (
+    RBAC_CACHE_TTL_SECONDS,
+    cache_delete,
+    cache_get_json,
+    cache_mget_json,
+    cache_set_json,
+    rbac_role_perms_key,
+    rbac_user_roles_key,
+)
 
 from .exceptions import UsernameAlreadyExistsError
 from .models import RolePermission, User, UserRole
@@ -12,24 +21,65 @@ from .models import RolePermission, User, UserRole
 DEFAULT_USER_ROLE = "user"
 
 
-async def load_user_access(session: AsyncSession, user: User) -> User:
-    """从数据库实时加载用户的角色与权限点集合并附加到 User 实例。"""
+async def _load_user_roles(session: AsyncSession, user_id: int) -> tuple[str, ...]:
+    """优先从 Redis 读取用户角色列表；未命中或异常时回源 PostgreSQL 并回填缓存。"""
+    key = rbac_user_roles_key(user_id)
+    cached = await cache_get_json(key)
+    if isinstance(cached, list) and all(isinstance(item, str) for item in cached):
+        return tuple(cached)
+
     role_rows = await session.scalars(
         select(UserRole.role_code)
-        .where(UserRole.user_id == user.id)
+        .where(UserRole.user_id == user_id)
         .order_by(UserRole.role_code)
     )
     roles = tuple(role_rows.all())
-    if roles:
-        perm_rows = await session.scalars(
-            select(RolePermission.permission_code)
-            .where(RolePermission.role_code.in_(roles))
-            .distinct()
-            .order_by(RolePermission.permission_code)
-        )
-        permissions = tuple(perm_rows.all())
-    else:
-        permissions = ()
+    await cache_set_json(key, list(roles), ttl_seconds=RBAC_CACHE_TTL_SECONDS)
+    return roles
+
+
+async def _load_roles_permissions(session: AsyncSession, roles: tuple[str, ...]) -> tuple[str, ...]:
+    """按角色维度批量读取 Redis 权限缓存，未命中的角色一次性回源 PostgreSQL 并分别回填。"""
+    if not roles:
+        return ()
+
+    keys = [rbac_role_perms_key(role_code) for role_code in roles]
+    cached_values = await cache_mget_json(keys)
+
+    perm_set: set[str] = set()
+    missing_roles: list[str] = []
+    for role_code, cached in zip(roles, cached_values, strict=True):
+        if isinstance(cached, list) and all(isinstance(item, str) for item in cached):
+            perm_set.update(cached)
+        else:
+            missing_roles.append(role_code)
+
+    if missing_roles:
+        rows = (
+            await session.execute(
+                select(RolePermission.role_code, RolePermission.permission_code)
+                .where(RolePermission.role_code.in_(missing_roles))
+                .order_by(RolePermission.permission_code)
+            )
+        ).all()
+        by_role: dict[str, list[str]] = {role_code: [] for role_code in missing_roles}
+        for role_code, perm_code in rows:
+            by_role[role_code].append(perm_code)
+            perm_set.add(perm_code)
+        for role_code, perm_list in by_role.items():
+            await cache_set_json(
+                rbac_role_perms_key(role_code),
+                perm_list,
+                ttl_seconds=RBAC_CACHE_TTL_SECONDS,
+            )
+
+    return tuple(sorted(perm_set))
+
+
+async def load_user_access(session: AsyncSession, user: User) -> User:
+    """加载用户的角色与权限点集合并附加到 User 实例（两层解耦 Redis 缓存，故障自动回源）。"""
+    roles = await _load_user_roles(session, user.id)
+    permissions = await _load_roles_permissions(session, roles)
     user.set_access(roles, permissions)
     return user
 
@@ -65,5 +115,6 @@ class AuthRepository:
                 raise ConflictError("该邮箱已被注册", code="EMAIL_ALREADY_EXISTS") from exc
             raise UsernameAlreadyExistsError() from exc
         await self.session.refresh(user)
+        await cache_delete(rbac_user_roles_key(user.id))
         user.set_access((DEFAULT_USER_ROLE,), ())
         return user

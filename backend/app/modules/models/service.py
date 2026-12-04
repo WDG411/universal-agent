@@ -19,6 +19,13 @@ from app.infra.database import open_session  # 打开独立的短生命周期会
 from app.infra.llm import ModelFactory, ModelNotFoundError, ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS  # 引入 PROVIDERS，供下文使用。
 from app.infra.llm.roles import ROLE_SPECS, CatalogRole, list_model_role_options
+from app.infra.redis import (
+    BAILIAN_QUOTAS_CACHE_TTL_SECONDS,
+    bailian_quotas_key,
+    cache_delete,
+    cache_get_json,
+    cache_set_json,
+)
 from app.infra.speech import SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
@@ -31,7 +38,7 @@ from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本�
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
     BailianModelQuotaView, BailianPlatformQuotasResponse, BailianPriceView, CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
     ModelMetaResponse, ModelSaveResponse, ModelUpdate, ModelView,
-    PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,
+    PlatformCreate, PlatformDelete, PlatformKey, PlatformQuotaQuery, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,
     SpeechModelKind,
     CatalogReferences, IngestionReference,
 )  # 结束本组导入项。
@@ -406,12 +413,14 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             reindex_count = await self._reindex([entry for entry in attached if entry.kind == "embedding"])  # 等待_reindex 的结果，结果存入reindex_count。
 
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+        await cache_delete(bailian_quotas_key(platform.id))
         return ModelSaveResponse(reindex_documents=reindex_count)  # 返回创建 ModelSaveResponse 实例。
 
     async def delete_platform(self, user: User, payload: PlatformDelete) -> None:
         revision = await self._start_edit(user)
         platform = await self._get_platform(user.id, payload.id)
-        attached = await self.repo.platform_models(platform.id, user.id)
+        platform_id = platform.id
+        attached = await self.repo.platform_models(platform_id, user.id)
         model_ids = {model.id for model in attached}
         # Compare under the catalog lock so concurrent edits cannot add unconfirmed models.
         if model_ids != set(payload.model_ids):
@@ -421,12 +430,13 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             await self._check_voice_references(user.id, (model.id for model in attached if model.kind == "tts"))
             try:
                 # Delete the children first while keeping the whole change in one transaction.
-                await self.repo.delete_platform_models(platform.id, user.id, model_ids)
+                await self.repo.delete_platform_models(platform_id, user.id, model_ids)
             except IntegrityError as exc:
                 await self.session.rollback()
                 raise ConflictError("模型仍被引用，无法完成删除", code="MODEL_IN_USE") from exc
         await self.session.delete(platform)
         await self._finish_edit(revision)
+        await cache_delete(bailian_quotas_key(platform_id))
 
     async def create(self, user: User, payload: ModelCreate) -> None:  # 声明异步 create 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
@@ -435,6 +445,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         self._check_speech_upstream(payload.kind, payload.upstream_name)
         self.session.add(_new_entry(user.id, payload))
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+        await cache_delete(bailian_quotas_key(platform.id))
 
     async def import_bailian(
         self, user: User, payload: PlatformKey, *, speech_only: bool = False,
@@ -480,14 +491,28 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         if entries:
             self.session.add_all(entries)
             await self._finish_edit(revision)
+            await cache_delete(bailian_quotas_key(platform.id))
         return ImportBailianResponse(added_models=len(entries))
 
-    async def get_bailian_quotas(self, user: User, payload: PlatformKey) -> BailianPlatformQuotasResponse:
+    async def get_bailian_quotas(
+        self, user: User, payload: PlatformKey | PlatformQuotaQuery,
+    ) -> BailianPlatformQuotasResponse:
         platform = await self._get_platform(user.id, payload.id)
         if platform.provider != "dashscope":
             raise ApplicationError("仅 DashScope 平台支持查询限流与定价信息", status_code=422, code="INVALID_MODEL_PROVIDER")
         if not platform.api_key_ciphertext:
             raise ApplicationError("请先为该百炼平台配置 API Key", status_code=422, code="MODEL_KEY_REQUIRED")
+
+        cache_k = bailian_quotas_key(platform.id)
+        force_refresh = bool(getattr(payload, "force_refresh", False))
+        if not force_refresh:
+            cached = await cache_get_json(cache_k)
+            if isinstance(cached, dict):
+                try:
+                    return BailianPlatformQuotasResponse.model_validate(cached)
+                except Exception:
+                    pass
+
         env = load_merged_env()
         client = BailianCatalogClient(
             base_url=platform.base_url or _default_base_url("dashscope", env),
@@ -527,7 +552,13 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
                     for price in (remote.prices if remote else ())
                 ],
             ))
-        return BailianPlatformQuotasResponse(platform_id=platform.id, models=items)
+        response = BailianPlatformQuotasResponse(platform_id=platform.id, models=items)
+        await cache_set_json(
+            cache_k,
+            response.model_dump(mode="json"),
+            ttl_seconds=BAILIAN_QUOTAS_CACHE_TTL_SECONDS,
+        )
+        return response
 
     async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:  # 声明异步 update 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
@@ -543,6 +574,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             # 已挂载的索引和默认职责需要继续使用兼容、已启用的模型。
             await self._check_unused((model.id,), user.id)
 
+        old_platform_id = model.platform_id
         old_space = (model.upstream_name, model.platform_id, model.dimensions)  # 设置old_space。
         for field, value in payload.model_dump(exclude={"id"}).items():  # 逐项处理items 的结果中的 有序元组。
             setattr(model, field, value)  # 调用 setattr 处理当前值。
@@ -550,17 +582,20 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         reindex_count = await self._reindex([model]) if model.kind == "embedding" and old_space != new_space else 0  # 按当前条件为reindex_count选择对应值。
 
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+        await cache_delete(bailian_quotas_key(old_platform_id), bailian_quotas_key(platform.id))
         return ModelSaveResponse(reindex_documents=reindex_count)  # 返回创建 ModelSaveResponse 实例。
 
     async def delete(self, user: User, payload: ModelKey) -> None:  # 按指定条件移除记录。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         model = await self._get(user.id, payload.id)  # 等待_get 的结果，结果存入模型客户端。
+        platform_id = model.platform_id
         await self._check_unused((model.id,), user.id)
         if model.kind == "tts":
             await self._check_voice_references(user.id, (model.id,))
         # 仅删除目录记录。已引用项先被业务检查或 PostgreSQL 外键拒绝。
         await self.session.delete(model)  # 等待按指定条件移除记录完成。
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
+        await cache_delete(bailian_quotas_key(platform_id))
 
     async def clear_local_voice_profiles(self, user: User, payload: ModelKey) -> ClearLocalVoiceProfilesResponse:
         await self._start_edit(user)
