@@ -18,6 +18,7 @@ _MAX_PAGES = 20
 _PAGE_SIZE = 100
 _PERMISSION_PAGE_SIZE = 200
 _TIMEOUT = httpx.Timeout(20.0, connect=8.0)
+_FIRST_PARTY_INFERENCE_PROVIDER = "aliyun-bailian"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +43,7 @@ class BailianRemoteModel:
     prices: tuple[BailianPriceEntry, ...]
     equivalent_snapshot: str | None
     offline_time: str | None
+    inference_provider: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +105,7 @@ def _parse_model(item: dict[str, object]) -> BailianRemoteModel | None:
         model=model_id.strip(),
         name=str(item.get("name") or model_id).strip(),
         provider=str(item.get("provider") or "").strip(),
+        inference_provider=str(item.get("inference_provider") or "").strip(),
         capabilities=tuple(str(c) for c in caps) if isinstance(caps, list) else (),
         features=tuple(str(f) for f in feats) if isinstance(feats, list) else (),
         context_window=_as_int(info.get("context_window")),
@@ -146,7 +149,7 @@ def classify_bailian_model(remote: BailianRemoteModel) -> BailianModelPreset | N
     if "TR" in caps:
         if "rerank" in lower:
             return BailianModelPreset(model_id, "rerank")
-        if "embedding" in lower:
+        if "embedding" in lower and "-async-" not in lower:
             return BailianModelPreset(model_id, "embedding", 1024)
         return None
 
@@ -162,9 +165,10 @@ def discover_bailian_presets(
     models: list[BailianRemoteModel],
     authorized_ids: set[str],
     *,
+    compatible_chat_ids: set[str] | None = None,
     speech_only: bool = False,
 ) -> list[tuple[BailianModelPreset, str]]:
-    """筛选并去重百炼可用模型：优先保留稳定别名，过滤重复日期快照与下线模型。"""
+    """筛选并去重百炼可用模型：优先保留百炼自营稳定别名，过滤第三方未开通商品、不可兼容对话模型与重复快照。"""
     all_ids = {m.model for m in models}
     discovered: list[tuple[BailianModelPreset, str]] = []
     seen: set[str] = set()
@@ -176,6 +180,9 @@ def discover_bailian_presets(
             continue
         if remote.offline_time:
             continue
+        # 排除第三方云市场推理提供商模型（需单独开通商品，直接调用会返回 400 The product is not activated）。
+        if remote.inference_provider and remote.inference_provider != _FIRST_PARTY_INFERENCE_PROVIDER:
+            continue
         # 若存在不带日期后缀的稳定别名，跳过对应的日期快照，避免列表冗余。
         base_alias = _DATE_SNAPSHOT_SUFFIX.sub("", remote.model)
         if base_alias != remote.model and base_alias in all_ids:
@@ -185,6 +192,9 @@ def discover_bailian_presets(
         if preset is None:
             continue
         if speech_only and preset.kind not in ("asr", "tts"):
+            continue
+        # 对话模型统一走 OpenAI compatible-mode 网关；若能拉到兼容清单，排除网关未暴露的模型（如 decision-model）。
+        if preset.kind == "chat" and compatible_chat_ids and remote.model not in compatible_chat_ids:
             continue
         seen.add(remote.model)
         discovered.append((preset, remote.name or remote.model))
@@ -269,6 +279,26 @@ class BailianCatalogClient:
                 if not rows or len(authorized) >= total:
                     break
         return authorized
+
+    async def fetch_compatible_model_ids(self) -> set[str]:
+        """查询 OpenAI 兼容网关实际暴露的模型 ID；端点不可用时返回空集合以便降级。"""
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            try:
+                response = await client.get(f"{self._root}/compatible-mode/v1/models", headers=self._headers)
+            except httpx.RequestError:
+                return set()
+        if not response.is_success:
+            return set()
+        try:
+            data = response.json()
+        except ValueError:
+            return set()
+        rows = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), list) else []
+        return {
+            mid.strip()
+            for row in rows
+            if isinstance(row, dict) and isinstance(mid := row.get("id"), str) and mid.strip()
+        }
 
     async def fetch_limits(self) -> dict[str, BailianModelLimit]:
         limits: dict[str, BailianModelLimit] = {}
