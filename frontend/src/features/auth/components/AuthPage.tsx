@@ -1,17 +1,15 @@
-// 登录与注册认证页（对齐 Stitch 亮色控制台矩阵设计）。提交失败时保留输入并给出可读提示。
+// 登录与注册认证页（严格对齐亮色控制台矩阵设计稿）。提交失败时保留输入并给出可读提示。
 
 import { useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowRight,
-  Database,
   Eye,
   EyeOff,
-  GitBranch,
   Loader2,
-  ShieldCheck,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import authShowcaseImg from '@/assets/auth-showcase.jpg';
 import { ApiError } from '@/shared/api/http';
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';
 import { cn } from '@/shared/lib/cn';
@@ -90,13 +88,12 @@ export function AuthPage() {
     <div className="slate-ambient-bg flex min-h-full w-full flex-col justify-between text-[#0F172A] antialiased">
       {/* 顶部导航条 */}
       <header className="flex h-14 w-full shrink-0 items-center justify-between border-b border-[#E2E8F0]/75 bg-white/80 px-6 backdrop-blur-md lg:px-12">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-3">
           <BrandLogo size="xs" />
           <span className="font-headline text-[15px] font-semibold tracking-tight text-[#0F172A]">
             Learn Agent
           </span>
         </div>
-
       </header>
 
       {/* 居中分屏矩阵卡片 */}
@@ -104,63 +101,18 @@ export function AuthPage() {
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.28, ease: [0.2, 0, 0, 1] }}
+          transition={{ duration: 0.24, ease: [0.2, 0, 0, 1] }}
           className="grid w-full max-w-5xl grid-cols-1 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_20px_60px_rgba(15,23,42,0.06)] lg:grid-cols-12"
         >
           {/* 左侧：产品展示矩阵 (7 cols) */}
-          <div className="flex flex-col justify-between border-b border-[#E2E8F0] bg-[#F1F5F9]/55 p-6 sm:p-8 lg:col-span-7 lg:border-r lg:border-b-0">
+          <div className="flex flex-col justify-between border-b border-[#E2E8F0] bg-[#F1F5F9]/50 p-6 sm:p-8 lg:col-span-7 lg:border-r lg:border-b-0">
             <div className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-              {/* 矢量工作台示意图（免外链、高清自适应） */}
-              <div className="relative bg-gradient-to-br from-[#F8FAFC] via-[#EFF6FF]/60 to-[#CCFBF1]/35 p-6">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white/95 px-4 py-3 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
-                    <div className="flex items-center gap-3">
-                      <span className="grid size-8 place-items-center rounded-lg bg-[#DBEAFE] text-[#1D4ED8]">
-                        <GitBranch className="size-4" />
-                      </span>
-                      <div>
-                        <p className="text-xs font-semibold text-[#0F172A]">LangGraph 多职责路由编排</p>
-                        <p className="font-mono text-[11px] text-[#475569]">route_node → normal.model → review_node</p>
-                      </div>
-                    </div>
-                    <span className="rounded-full bg-[#DBEAFE] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[#1D4ED8]">
-                      orchestrator-3
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white/95 px-4 py-3 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
-                    <div className="flex items-center gap-3">
-                      <span className="grid size-8 place-items-center rounded-lg bg-[#CCFBF1] text-[#0F766E]">
-                        <Database className="size-4" />
-                      </span>
-                      <div>
-                        <p className="text-xs font-semibold text-[#0F172A]">父子分块混合检索与精排</p>
-                        <p className="font-mono text-[11px] text-[#475569]">Dense + BM25 · MinerU OCR · Milvus</p>
-                      </div>
-                    </div>
-                    <span className="rounded-full bg-[#CCFBF1] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[#115E59]">
-                      Hybrid RAG
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white/95 px-4 py-3 shadow-[0_2px_10px_rgba(15,23,42,0.04)]">
-                    <div className="flex items-center gap-3">
-                      <span className="grid size-8 place-items-center rounded-lg bg-[#EEF2FF] text-[#4338CA]">
-                        <ShieldCheck className="size-4" />
-                      </span>
-                      <div>
-                        <p className="text-xs font-semibold text-[#0F172A]">检查点挂起与人工确认恢复</p>
-                        <p className="font-mono text-[11px] text-[#475569]">PostgreSQL Checkpointer · Redis Lock</p>
-                      </div>
-                    </div>
-                    <span className="rounded-full bg-[#F1F5F9] px-2.5 py-0.5 font-mono text-[10px] font-medium text-[#475569]">
-                      HITL Ready
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-white px-5 py-3.5">
+              <img
+                src={authShowcaseImg}
+                alt="Learn Agent 多模型与知识库协同工作台"
+                className="aspect-[4/3] w-full object-cover"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-white px-4 py-3">
                 <div>
                   <p className="text-[11px] font-medium text-[#1D4ED8]">一站式智能体空间</p>
                   <h2 className="font-headline mt-0.5 text-[15px] font-semibold text-[#0F172A]">
@@ -174,10 +126,10 @@ export function AuthPage() {
               {CAPABILITY_CARDS.map((card) => (
                 <div
                   key={card.label}
-                  className="rounded-xl border border-[#E2E8F0] bg-white p-3.5"
+                  className="rounded-lg border border-[#E2E8F0] bg-white p-3"
                 >
                   <div className="text-[11px] font-medium text-[#475569]">{card.label}</div>
-                  <div className={cn('mt-1 text-xs font-semibold', card.tone)}>{card.value}</div>
+                  <div className={cn('mt-1 text-xs font-medium', card.tone)}>{card.value}</div>
                 </div>
               ))}
             </div>
@@ -229,7 +181,7 @@ export function AuthPage() {
               })}
             </div>
 
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <form onSubmit={handleSubmit} className="flex flex-col gap-5">
               <div>
                 <label
                   htmlFor="auth-username"
@@ -242,12 +194,12 @@ export function AuthPage() {
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="输入你的用户名（至少 2 个字符）"
+                  placeholder="输入你的用户名"
                   required
                   minLength={2}
                   autoFocus
                   autoComplete="username"
-                  className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F1F5F9]/45 px-3.5 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+                  className="h-11 w-full rounded-lg border border-[#E2E8F0] bg-[#F1F5F9]/40 px-3.5 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
                 />
               </div>
 
@@ -268,15 +220,15 @@ export function AuthPage() {
                     required
                     minLength={mode === 'register' ? 6 : 1}
                     autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                    className="h-11 w-full rounded-xl border border-[#E2E8F0] bg-[#F1F5F9]/45 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+                    className="h-11 w-full rounded-lg border border-[#E2E8F0] bg-[#F1F5F9]/40 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
                   />
                   <button
                     type="button"
                     aria-label={showPassword ? '隐藏密码' : '显示密码'}
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded-full p-1.5 text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#1D4ED8]"
+                    className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-[#475569] transition-colors hover:text-[#1D4ED8]"
                   >
-                    {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    {showPassword ? <EyeOff className="size-4.5" /> : <Eye className="size-4.5" />}
                   </button>
                 </div>
               </div>
@@ -309,7 +261,7 @@ export function AuthPage() {
                           minLength={6}
                           autoComplete="new-password"
                           className={cn(
-                            'h-11 w-full rounded-xl border bg-[#F1F5F9]/45 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
+                            'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
                             passwordMismatch
                               ? 'border-[#DC2626] focus:border-[#DC2626] focus:ring-[#DC2626]/20'
                               : 'border-[#E2E8F0] focus:border-[#1D4ED8] focus:ring-[#1D4ED8]/20',
@@ -319,12 +271,12 @@ export function AuthPage() {
                           type="button"
                           aria-label={showConfirmPassword ? '隐藏确认密码' : '显示确认密码'}
                           onClick={() => setShowConfirmPassword((prev) => !prev)}
-                          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer rounded-full p-1.5 text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#1D4ED8]"
+                          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-[#475569] transition-colors hover:text-[#1D4ED8]"
                         >
                           {showConfirmPassword ? (
-                            <EyeOff className="size-4" />
+                            <EyeOff className="size-4.5" />
                           ) : (
-                            <Eye className="size-4" />
+                            <Eye className="size-4.5" />
                           )}
                         </button>
                       </div>
@@ -356,7 +308,7 @@ export function AuthPage() {
               <button
                 type="submit"
                 disabled={submitting || passwordMismatch}
-                className="group mt-2 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#1D4ED8] text-[13px] font-medium text-white transition-colors duration-150 hover:bg-[#2563EB] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                className="group mt-2 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#1D4ED8] text-[13px] font-medium text-white transition-colors hover:bg-[#2563EB] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
               >
                 {submitting ? (
                   <>
