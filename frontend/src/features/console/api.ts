@@ -15,8 +15,6 @@ import type {
   RevokeSessionsResponse,
   RevokeUserSessionsRequest,
   RoleItem,
-  SetUserRolesRequest,
-  SetUserStatusRequest,
   TestMailAccountRequest,
   ToggleAnnouncementRequest,
   ToggleMailAccountRequest,
@@ -60,20 +58,6 @@ export function useUpdateConsoleUser() {
   });
 }
 
-export function useSetConsoleUserStatus() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (body: SetUserStatusRequest) =>
-      httpPost<SetUserStatusRequest, ConsoleUserItem>('/console/users/set-status', body),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
-        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
-    },
-  });
-}
-
 export function useRevokeConsoleUserSessions() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -81,21 +65,6 @@ export function useRevokeConsoleUserSessions() {
       httpPost<RevokeUserSessionsRequest, RevokeSessionsResponse>('/console/users/revoke-sessions', body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
-    },
-  });
-}
-
-export function useSetConsoleUserRoles() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (body: SetUserRolesRequest) =>
-      httpPost<SetUserRolesRequest, ConsoleUserItem>('/console/users/set-roles', body),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
-        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
-      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
     },
   });
 }
