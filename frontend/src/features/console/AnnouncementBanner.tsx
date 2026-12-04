@@ -42,7 +42,7 @@ export function AnnouncementBanner() {
   }
 
   return (
-    <div className="flex shrink-0 flex-col gap-1.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2">
+    <div className="flex shrink-0 flex-col gap-1.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 sm:px-4">
       {visible.map((item) => {
         const key = `${item.id}:${item.updated_at}`;
         return (
@@ -50,14 +50,16 @@ export function AnnouncementBanner() {
             key={item.id}
             role="status"
             className={cn(
-              'flex items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-xs',
+              'flex items-start justify-between gap-2.5 rounded-lg border px-3 py-1.5 text-xs sm:items-center sm:gap-3',
               BANNER_STYLE[item.level],
             )}
           >
-            <div className="flex min-w-0 items-center gap-2">
-              <Megaphone aria-hidden="true" className="size-3.5 shrink-0" />
-              <span className="shrink-0 font-semibold">{item.title}</span>
-              <span className="truncate opacity-90">{item.content}</span>
+            <div className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
+              <Megaphone aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 sm:mt-0" />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+                <span className="shrink-0 font-semibold">{item.title}</span>
+                <span className="line-clamp-2 opacity-90 sm:truncate">{item.content}</span>
+              </div>
             </div>
             <button
               type="button"

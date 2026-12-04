@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { Filter } from 'lucide-react';
-import { Button } from './Button';
 import { cn } from '@/shared/lib/cn';
+import { Button } from './Button';
 
 export interface ColumnFilterOption {
   value: string;
@@ -54,8 +54,9 @@ export function ColumnFilter({ label, options, selected, onChange }: {
         <Popover.Content
           align="center"
           sideOffset={6}
+          collisionPadding={12}
           aria-label={`筛选${label}`}
-          className="z-50 w-44 rounded-xl border border-slate-200 bg-white p-2 text-left shadow-lg outline-none"
+          className="z-50 w-44 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-200 bg-white p-2 text-left shadow-lg outline-none"
         >
           <fieldset className="max-h-56 space-y-0.5 overflow-y-auto">
             <legend className="sr-only">{label}</legend>

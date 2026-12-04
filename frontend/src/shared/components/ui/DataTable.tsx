@@ -68,7 +68,7 @@ export function DataTable<T>({
   searchText,
   searchPlaceholder,
   action,
-  minTableWidthClass = 'min-w-[600px]',
+  minTableWidthClass = 'min-w-[560px]',
 }: DataTableProps<T>) {
   const [query, setQuery] = useState('');
   const [selectedFilters, setSelectedFilters] = useState<Record<string, string[]>>({});
@@ -118,10 +118,10 @@ export function DataTable<T>({
   const pageItems = buildPageNumbers(currentPage, pageCount);
 
   return (
-    <div className="flex min-h-[480px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-      {/* 固定顶部工具栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-4 py-3">
-        <label className="relative flex min-w-44 max-w-72 flex-1 items-center">
+    <div className="flex min-h-[340px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:min-h-[480px]">
+      {/* 固定顶部工具栏：移动端自适应收缩与换行 */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 py-2.5 sm:px-4 sm:py-3">
+        <label className="relative flex min-w-0 flex-1 items-center sm:max-w-72">
           <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
           <input
             type="search"
@@ -132,11 +132,11 @@ export function DataTable<T>({
             className="h-9 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
           />
         </label>
-        {action}
+        {action && <div className="shrink-0">{action}</div>}
       </div>
 
-      {/* 中间滚动区：表头粘性固定，支持列排序与表头下拉过滤 */}
-      <div className="relative min-h-[320px] flex-1 overflow-auto">
+      {/* 中间滚动区：表头粘性固定，支持列排序、表头过滤与移动端平滑横向滚动 */}
+      <div className="relative min-h-[240px] flex-1 overflow-auto overscroll-x-contain sm:min-h-[320px]">
         <table className={cn('w-full border-collapse text-center', minTableWidthClass)}>
           <colgroup>
             {table.getAllLeafColumns().map((column) => {
@@ -157,7 +157,7 @@ export function DataTable<T>({
                     <th
                       key={header.id}
                       scope="col"
-                      className="relative h-11 px-4 text-center text-xs font-semibold whitespace-nowrap text-[#475569] select-none not-last:after:absolute not-last:after:top-1/2 not-last:after:right-0 not-last:after:h-3.5 not-last:after:w-px not-last:after:-translate-y-1/2 not-last:after:bg-[#CBD5E1] not-last:after:content-['']"
+                      className="relative h-10 px-2.5 text-center text-xs font-semibold whitespace-nowrap text-[#475569] select-none not-last:after:absolute not-last:after:top-1/2 not-last:after:right-0 not-last:after:h-3.5 not-last:after:w-px not-last:after:-translate-y-1/2 not-last:after:bg-[#CBD5E1] not-last:after:content-[''] sm:h-11 sm:px-4"
                     >
                       <div className="inline-flex items-center justify-center gap-1">
                         {canSort ? (
@@ -202,7 +202,7 @@ export function DataTable<T>({
                   className="border-b border-[#F1F5F9] bg-white transition-colors hover:bg-[#F8FAFC]"
                 >
                   {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id} className="px-4 py-3 text-center align-middle">
+                    <td key={cell.id} className="px-2.5 py-2.5 text-center align-middle sm:px-4 sm:py-3">
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>
                   ))}
@@ -210,7 +210,7 @@ export function DataTable<T>({
               ))
             ) : (
               <tr>
-                <td colSpan={columns.length} className="py-24 text-center align-middle">
+                <td colSpan={columns.length} className="py-16 text-center align-middle sm:py-24">
                   <div className="flex flex-col items-center justify-center gap-2 text-[#94A3B8]">
                     <Inbox aria-hidden="true" className="size-8 stroke-[1.5]" />
                     <span className="text-xs font-medium">
@@ -224,8 +224,8 @@ export function DataTable<T>({
         </table>
       </div>
 
-      {/* 固定底部分页栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-white px-4 py-2.5 text-xs text-[#64748B]">
+      {/* 固定底部分页栏：移动端自动切换紧凑页码 */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#64748B] sm:px-4 sm:py-2.5">
         <span>共 {totalCount} 条</span>
 
         {totalCount > 0 && (
@@ -240,9 +240,13 @@ export function DataTable<T>({
               <ChevronLeft aria-hidden="true" className="size-3.5" />
             </button>
 
+            <span className="px-1.5 font-mono text-xs text-[#334155] sm:hidden">
+              {currentPage + 1} / {pageCount}
+            </span>
+
             {pageItems.map((item, index) => (
               item === 'ellipsis' ? (
-                <span key={`ellipsis-${index}`} className="px-1 text-[#94A3B8]">…</span>
+                <span key={`ellipsis-${index}`} className="hidden px-1 text-[#94A3B8] sm:inline">…</span>
               ) : (
                 <button
                   key={item}
@@ -250,7 +254,7 @@ export function DataTable<T>({
                   onClick={() => table.setPageIndex(item)}
                   aria-current={item === currentPage ? 'page' : undefined}
                   className={cn(
-                    'inline-flex h-7 min-w-7 cursor-pointer items-center justify-center rounded-md border px-2 text-xs transition-colors',
+                    'hidden h-7 min-w-7 cursor-pointer items-center justify-center rounded-md border px-2 text-xs transition-colors sm:inline-flex',
                     item === currentPage
                       ? 'border-[#1D4ED8] bg-[#EFF6FF] font-semibold text-[#1D4ED8]'
                       : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#CBD5E1] hover:bg-[#F8FAFC]',
@@ -276,7 +280,7 @@ export function DataTable<T>({
               value={String(pagination.pageSize)}
               onValueChange={(value) => setPagination({ pageIndex: 0, pageSize: Number(value) })}
               options={PAGE_SIZES.map((size) => ({ value: String(size), label: `${size} 条/页` }))}
-              className="ml-1 h-7 w-24 rounded-md px-2 text-xs font-normal text-[#475569]"
+              className="ml-0.5 h-7 w-22 rounded-md px-2 text-xs font-normal text-[#475569] sm:ml-1 sm:w-24"
             />
           </div>
         )}
