@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import OkResponse
 from app.infra.database import get_session
+from app.infra.idempotency import optional_idempotency_key, run_idempotent
 from app.modules.auth.deps import get_current_user, require_permission
 from app.modules.auth.models import User
 
@@ -139,8 +140,15 @@ async def create_role(
     request: CreateRoleRequest,
     actor: User = Depends(require_permission("console:roles:write")),
     service: ConsoleService = Depends(get_console_service),
+    idempotency_key: str | None = Depends(optional_idempotency_key),
 ) -> RoleItem:
-    return await service.create_role(actor, request)
+    return await run_idempotent(
+        scope="console-role-create",
+        actor_id=actor.id,
+        key=idempotency_key,
+        response_model=RoleItem,
+        action=lambda: service.create_role(actor, request),
+    )
 
 
 @router.post("/roles/update", response_model=RoleItem, summary="更新角色信息与权限绑定")
@@ -210,8 +218,15 @@ async def create_announcement(
     request: CreateAnnouncementRequest,
     actor: User = Depends(require_permission("console:announcements:write")),
     service: ConsoleService = Depends(get_console_service),
+    idempotency_key: str | None = Depends(optional_idempotency_key),
 ) -> AnnouncementItem:
-    return await service.create_announcement(actor, request)
+    return await run_idempotent(
+        scope="console-announcement-create",
+        actor_id=actor.id,
+        key=idempotency_key,
+        response_model=AnnouncementItem,
+        action=lambda: service.create_announcement(actor, request),
+    )
 
 
 @router.post("/announcements/update", response_model=AnnouncementItem, summary="更新系统公告")
@@ -264,8 +279,15 @@ async def create_mail_account(
     request: CreateMailAccountRequest,
     actor: User = Depends(require_permission("console:mail:write")),
     service: ConsoleService = Depends(get_console_service),
+    idempotency_key: str | None = Depends(optional_idempotency_key),
 ) -> MailAccountItem:
-    return await service.create_mail_account(actor, request)
+    return await run_idempotent(
+        scope="console-mail-create",
+        actor_id=actor.id,
+        key=idempotency_key,
+        response_model=MailAccountItem,
+        action=lambda: service.create_mail_account(actor, request),
+    )
 
 
 @router.post("/mail-accounts/update", response_model=MailAccountItem, summary="更新发信邮箱配置")

@@ -104,6 +104,7 @@ class RedisSettings(EnvSettings):  # 配置认证缓存与分布式限流。
     key_prefix: str = Field(alias="REDIS_KEY_PREFIX", default="agent-react")  # 不同环境可分别使用键空间。
     login_per_minute: int = Field(alias="LOGIN_ATTEMPTS_PER_MINUTE", default=10, ge=1)  # 同一来源和账号的登录次数。
     runs_per_minute: int = Field(alias="CHAT_RUNS_PER_MINUTE", default=30, ge=1)  # 对话启动与恢复共用账户额度。
+    uploads_per_minute: int = Field(alias="KNOWLEDGE_UPLOADS_PER_MINUTE", default=20, ge=1)  # 知识库文档每分钟上传次数。
 
 
 class ModelCredentialsSettings(EnvSettings):  # 定义 ModelCredentialsSettings 的数据结构与行为。
