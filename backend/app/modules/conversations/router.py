@@ -82,10 +82,9 @@ async def delete_thread(  # 声明异步 delete_thread 入口，具体输入和�
 ) -> OkResponse:  # 使用OkResponse作为当前表达式的输入。
     thread = await service.require_owned(current_user.id, payload.thread_id)  # 等待require_owned 的结果，结果存入会话记录。
     with request.app.state.run_gate.reserve(thread.id):  # 在受控上下文中reserve 的结果，退出时自动清理。
-        # 先删除业务会话及 PostgreSQL 外键关联的尝试记录。
-        await service.delete_thread(thread)  # 等待delete_thread 的结果完成。
-        # Saver 用会话字符串清理检查点、通道和待写记录，保留自己的迁移表。
-        await request.app.state.checkpointer.adelete_thread(str(thread.id))  # 等待adelete_thread 的结果完成。
+        # 先清理检查点再删除业务会话：若检查点删除中断，会话仍可安全重试，不留孤儿快照。
+        await request.app.state.checkpointer.adelete_thread(str(thread.id))
+        await service.delete_thread(thread)
     return OkResponse()  # 返回创建 OkResponse 实例。
 
 

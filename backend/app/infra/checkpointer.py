@@ -5,7 +5,10 @@ from psycopg.rows import dict_row  # 引入 dict_row，供下文使用。
 from psycopg_pool import AsyncConnectionPool  # 引入 AsyncConnectionPool，供下文使用。
 
 from app.core.config import settings  # 引入 settings，供下文使用。
+from sqlalchemy import text
+
 from app.core.logging import get_logger  # 获取结构化日志器。
+from app.infra.database import open_session
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
@@ -45,3 +48,39 @@ async def close_checkpointer() -> None:  # 待使用检查点的操作收尾后�
         await _checkpoint_pool.close()  # 等待close 的结果完成。
         _checkpoint_pool = None  # 设置_checkpoint_pool。
         logger.info("LangGraph Checkpointer 连接池已关闭")  # 记录关键运行进展。
+
+
+async def cleanup_orphan_checkpoints(*, batch_size: int = 200) -> int:
+    """分批清理已无对应 conversation.threads 记录的孤儿检查点数据。"""
+    async with open_session() as session:
+        orphan_ids = list(await session.scalars(text("""
+            SELECT thread_id FROM (
+                SELECT DISTINCT thread_id FROM checkpoint.checkpoints
+                UNION
+                SELECT DISTINCT thread_id FROM checkpoint.checkpoint_blobs
+                UNION
+                SELECT DISTINCT thread_id FROM checkpoint.checkpoint_writes
+            ) AS all_threads
+            WHERE NOT EXISTS (
+                SELECT 1 FROM conversation.threads AS t
+                WHERE t.id::text = all_threads.thread_id
+            )
+            LIMIT :batch_size
+        """), {"batch_size": batch_size}))
+        if not orphan_ids:
+            return 0
+        await session.execute(
+            text("DELETE FROM checkpoint.checkpoint_writes WHERE thread_id = ANY(:ids)"),
+            {"ids": orphan_ids},
+        )
+        await session.execute(
+            text("DELETE FROM checkpoint.checkpoint_blobs WHERE thread_id = ANY(:ids)"),
+            {"ids": orphan_ids},
+        )
+        await session.execute(
+            text("DELETE FROM checkpoint.checkpoints WHERE thread_id = ANY(:ids)"),
+            {"ids": orphan_ids},
+        )
+        await session.commit()
+    logger.info("已清理孤儿检查点会话", count=len(orphan_ids))
+    return len(orphan_ids)
