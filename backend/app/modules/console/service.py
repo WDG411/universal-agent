@@ -6,8 +6,10 @@ from app.core.exceptions import ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.modules.auth.models import User
 
-from .repository import ConsoleRepository
+from .repository import ConsoleRepository, REGISTRATION_ENABLED_KEY, get_system_setting, upsert_system_setting
 from .schemas import (
+    ManagedApiItem,
+    ToggleManagedApiRequest,
     ConsoleUserItem,
     RevokeSessionsResponse,
     RevokeUserSessionsRequest,
@@ -57,3 +59,51 @@ class ConsoleService:
             revoked_sessions=revoked,
         )
         return RevokeSessionsResponse(revoked_sessions=revoked)
+
+
+    _MANAGED_APIS = (
+        {
+            "key": REGISTRATION_ENABLED_KEY,
+            "method": "POST",
+            "path": "/api/auth/register",
+            "name": "用户注册接口",
+            "description": "关闭后禁止新账号注册，登录页自动隐藏创建账号入口，已注册用户不受影响。",
+            "default": True,
+        },
+    )
+
+    async def list_managed_apis(self) -> list[ManagedApiItem]:
+        items: list[ManagedApiItem] = []
+        for meta in self._MANAGED_APIS:
+            record = await get_system_setting(self.repo.session, meta["key"])
+            enabled = bool(record.value) if record is not None else bool(meta["default"])
+            items.append(
+                ManagedApiItem(
+                    key=meta["key"],
+                    method=meta["method"],
+                    path=meta["path"],
+                    name=meta["name"],
+                    description=meta["description"],
+                    enabled=enabled,
+                    updated_at=record.updated_at if record is not None else None,
+                )
+            )
+        return items
+
+    async def toggle_managed_api(self, actor: User, request: ToggleManagedApiRequest) -> ManagedApiItem:
+        meta = next((item for item in self._MANAGED_APIS if item["key"] == request.key), None)
+        if meta is None:
+            raise NotFoundError("受控接口配置不存在", code="MANAGED_API_NOT_FOUND")
+        record = await upsert_system_setting(
+            self.repo.session, request.key, bool(request.enabled), updated_by=actor.id,
+        )
+        logger.info("管理员切换系统接口开关", actor_id=actor.id, key=request.key, enabled=request.enabled)
+        return ManagedApiItem(
+            key=meta["key"],
+            method=meta["method"],
+            path=meta["path"],
+            name=meta["name"],
+            description=meta["description"],
+            enabled=bool(record.value),
+            updated_at=record.updated_at,
+        )

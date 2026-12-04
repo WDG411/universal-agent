@@ -40,3 +40,7 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserInfo
+
+
+class RegistrationStatusResponse(BaseModel):
+    registration_enabled: bool

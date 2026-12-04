@@ -32,6 +32,7 @@
 | `POST /api/auth/refresh` | HttpOnly Cookie `agent_refresh` | 与登录相同 | 轮换刷新凭证并换发 JWT |
 | `POST /api/auth/logout` | Cookie `agent_refresh` | `{ ok: true }` | 撤销当前登录会话，清除 Cookie，并通知已开 SSE |
 | `GET /api/auth/me` | Header JWT | `{ id, username, roles, permissions }` | 获取当前登录用户及实时 RBAC 角色与权限码 |
+| `GET /api/auth/registration-status` | — | `{ registration_enabled }` | 公开查询当前是否开放新用户注册 |
 
 访问令牌包含 `sid`。业务接口查验 PostgreSQL 的账号与会话状态，Redis 命中已撤销状态时可提前拒绝。刷新 Cookie 的路径为 `/api/auth`，使用 `HttpOnly`、`SameSite=Strict` 以及部署环境的 `Secure` 设置。Cookie 认证检查浏览器来源。发现已用刷新凭证被重放时撤销该家族，返回 401 `REFRESH_REUSED`。统一请求层合并并行 401 的刷新请求，成功后仅重试原请求一次。会话撤销会关闭已建立的知识库和对话 SSE，通知漏送时由周期性回源兜底。
 
@@ -45,6 +46,8 @@
 | `GET /api/console/users` | Header JWT | `ConsoleUserItem[]` | 获取全站用户清单（角色、状态、活跃会话数与注册时间） |
 | `POST /api/console/users/set-status` | `{ user_id, status }` | `ConsoleUserItem` | 启用或禁用账号（需 `system:settings:write`；禁止禁用自己；禁用时撤销所有在线会话） |
 | `POST /api/console/users/revoke-sessions` | `{ user_id }` | `{ ok: true, revoked_sessions }` | 强制注销指定用户的全部活跃登录会话（需 `system:settings:write`） |
+| `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单 |
+| `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `system:settings:write`） |
 
 注册接口默认仅分配普通用户角色（`user`）；管理员角色（`admin`）仅通过数据库向 `identity.user_roles` 手动写入，权限变更在服务端即时生效，不固化在 JWT 中。
 

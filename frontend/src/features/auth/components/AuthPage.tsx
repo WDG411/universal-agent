@@ -1,6 +1,7 @@
 // 登录与注册认证页（严格对齐亮色控制台矩阵设计稿）。提交失败时保留输入并给出可读提示。
 
 import { useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowRight,
@@ -13,7 +14,7 @@ import authShowcaseImg from '@/assets/auth-showcase.jpg';
 import { ApiError } from '@/shared/api/http';
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';
 import { cn } from '@/shared/lib/cn';
-import { loginAccount, registerAccount } from '../api';
+import { fetchRegistrationStatus, loginAccount, registerAccount } from '../api';
 import { useAuthStore } from '../store';
 
 type AuthMode = 'login' | 'register';
@@ -26,6 +27,12 @@ const CAPABILITY_CARDS = [
 
 export function AuthPage() {
   const [mode, setMode] = useState<AuthMode>('login');
+  const registrationQuery = useQuery({
+    queryKey: ['auth', 'registration-status'],
+    queryFn: fetchRegistrationStatus,
+  });
+  const registrationEnabled = registrationQuery.data?.registration_enabled ?? true;
+  const effectiveMode: AuthMode = registrationEnabled ? mode : 'login';
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -37,7 +44,7 @@ export function AuthPage() {
   const setSession = useAuthStore((state) => state.setSession);
 
   const passwordMismatch =
-    mode === 'register' && confirmPassword.length > 0 && password !== confirmPassword;
+    effectiveMode === 'register' && confirmPassword.length > 0 && password !== confirmPassword;
 
   function switchMode(nextMode: AuthMode) {
     if (nextMode === mode) return;
@@ -55,7 +62,7 @@ export function AuthPage() {
       setError('用户名长度不能少于 2 个字符');
       return;
     }
-    if (mode === 'register') {
+    if (effectiveMode === 'register') {
       if (password.length < 6) {
         setError('密码长度不能少于 6 位');
         return;
@@ -68,7 +75,7 @@ export function AuthPage() {
 
     setSubmitting(true);
     try {
-      if (mode === 'register') {
+      if (effectiveMode === 'register') {
         await registerAccount({ username: trimmedUsername, password });
       }
       const loginRes = await loginAccount({ username: trimmedUsername, password });
@@ -139,23 +146,24 @@ export function AuthPage() {
           <div className="flex flex-col justify-center bg-white p-6 sm:p-10 lg:col-span-5">
             <div className="mb-6">
               <h1 className="font-headline text-2xl font-semibold tracking-tight text-[#0F172A]">
-                {mode === 'login' ? '登录 Universal Agent' : '创建 Universal Agent 账号'}
+                {effectiveMode === 'login' ? '登录 Universal Agent' : '创建 Universal Agent 账号'}
               </h1>
               <p className="mt-1.5 text-[13px] text-[#475569]">
-                {mode === 'login'
+                {effectiveMode === 'login'
                   ? '使用你的账号继续访问个人工作台'
                   : '注册后即可管理你的模型配置与私有文档'}
               </p>
             </div>
 
-            {/* 滑动胶囊 Tab 切换 */}
+            {/* 滑动胶囊 Tab 切换（关闭注册时隐藏创建账号入口） */}
+            {registrationEnabled ? (
             <div
               role="tablist"
               aria-label="认证模式切换"
               className="relative mb-6 grid grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1"
             >
               {(['login', 'register'] as const).map((item) => {
-                const active = mode === item;
+                const active = effectiveMode === item;
                 return (
                   <button
                     key={item}
@@ -180,6 +188,11 @@ export function AuthPage() {
                 );
               })}
             </div>
+            ) : (
+              <p className="mb-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs text-[#475569]">
+                当前已关闭新用户注册，请使用已有账号登录。
+              </p>
+            )}
 
             <form onSubmit={handleSubmit} className="flex flex-col gap-5">
               <div>
@@ -216,10 +229,10 @@ export function AuthPage() {
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={mode === 'register' ? '请设置至少 6 位登录密码' : '输入密码'}
+                    placeholder={effectiveMode === 'register' ? '请设置至少 6 位登录密码' : '输入密码'}
                     required
-                    minLength={mode === 'register' ? 6 : 1}
-                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    minLength={effectiveMode === 'register' ? 6 : 1}
+                    autoComplete={effectiveMode === 'register' ? 'new-password' : 'current-password'}
                     className="h-11 w-full rounded-lg border border-[#E2E8F0] bg-[#F1F5F9]/40 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
                   />
                   <button
@@ -234,7 +247,7 @@ export function AuthPage() {
               </div>
 
               <AnimatePresence initial={false}>
-                {mode === 'register' && (
+                {effectiveMode === 'register' && (
                   <motion.div
                     key="confirm-password"
                     initial={{ opacity: 0, height: 0 }}
@@ -257,7 +270,7 @@ export function AuthPage() {
                           value={confirmPassword}
                           onChange={(e) => setConfirmPassword(e.target.value)}
                           placeholder="请再次输入密码（至少 6 位）"
-                          required={mode === 'register'}
+                          required={effectiveMode === 'register'}
                           minLength={6}
                           autoComplete="new-password"
                           className={cn(
@@ -313,11 +326,11 @@ export function AuthPage() {
                 {submitting ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    <span>{mode === 'login' ? '正在验证登录…' : '正在创建账号…'}</span>
+                    <span>{effectiveMode === 'login' ? '正在验证登录…' : '正在创建账号…'}</span>
                   </>
                 ) : (
                   <>
-                    <span>{mode === 'login' ? '下一步' : '创建账号'}</span>
+                    <span>{effectiveMode === 'login' ? '下一步' : '创建账号'}</span>
                     <ArrowRight className="size-4 transition-transform duration-150 group-hover:translate-x-0.5" />
                   </>
                 )}
