@@ -5,6 +5,7 @@ CREATE SCHEMA identity;       -- 账户、登录会话、刷新令牌与私有�
 CREATE SCHEMA conversation;   -- 会话元数据与执行尝试记录
 CREATE SCHEMA model_catalog;  -- 个人平台连接、模型参数、职责绑定与目录版本
 CREATE SCHEMA knowledge;      -- 知识库、用户级解析设置、文档、入库队列与父块
+CREATE SCHEMA system;         -- 全局系统治理配置与公告
 
 -- =============================================================================
 -- 1. 身份与会话（identity）
@@ -278,5 +279,20 @@ CREATE TABLE knowledge.parent_chunks (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_parent_chunks_doc ON knowledge.parent_chunks (doc_id);
+
+
+-- =============================================================================
+-- 6. 系统治理配置（system）
+-- =============================================================================
+
+CREATE TABLE system.settings (
+    key varchar(80) PRIMARY KEY,
+    value jsonb NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    updated_by bigint REFERENCES identity.users (id) ON DELETE SET NULL
+);
+
+INSERT INTO system.settings (key, value) VALUES
+    ('registration_enabled', 'true'::jsonb);
 
 COMMIT;

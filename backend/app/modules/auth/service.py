@@ -3,7 +3,9 @@
 from anyio import CapacityLimiter, to_thread  # 引入供本文件共用的 CapacityLimiter、to_thread。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
-from app.core.logging import get_logger  # 获取结构化日志器。
+from app.core.exceptions import ForbiddenError
+from app.core.logging import get_logger
+from app.modules.console.repository import is_registration_enabled  # 获取结构化日志器。
 from app.core.security import hash_password, verify_password  # 负责账号口令，签发交给会话服务。
 
 from .exceptions import InvalidCredentialsError, UsernameAlreadyExistsError  # 引入供本文件共用的 InvalidCredentialsError、UsernameAlreadyExistsError。
@@ -33,8 +35,10 @@ class AuthService:  # 定义 AuthService 的数据结构与行为。
         self.repo = AuthRepository(session)  # 创建 AuthRepository 实例，结果存入self.repo。
 
     # 核验用户名可用后哈希并落库，返回公开账号字段。
-    async def register(self, request: RegisterRequest) -> UserInfo:  # 核验用户名可用后哈希并落库，返回公开账号字段。
-        """注册新用户：查重 → Argon2 哈希 → 落库返回安全视图"""
+    async def register(self, request: RegisterRequest) -> UserInfo:
+        """注册新用户：校验注册开关 → 查重 → Argon2 哈希 → 落库返回安全视图"""
+        if not await is_registration_enabled(self.repo.session):
+            raise ForbiddenError("当前已关闭新用户注册", code="REGISTRATION_DISABLED")
         username = request.username.strip()  # 清理边缘的字符，结果存入username。
         existing = await self.repo.get_by_username(username)  # 等待读取 by_username，结果存入existing。
         if existing is not None:  # 仅当条件成立时执行：existing不指向空值。

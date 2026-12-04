@@ -396,3 +396,22 @@ export interface RevokeSessionsResponse {
   ok: boolean;
   revoked_sessions: number;
 }
+
+export interface ManagedApiItem {
+  key: string;
+  method: 'GET' | 'POST';
+  path: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  updated_at?: string | null;
+}
+
+export interface ToggleManagedApiRequest {
+  key: string;
+  enabled: boolean;
+}
+
+export interface RegistrationStatusResponse {
+  registration_enabled: boolean;
+}

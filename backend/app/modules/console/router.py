@@ -9,6 +9,8 @@ from app.modules.auth.deps import require_permission
 from app.modules.auth.models import User
 
 from .schemas import (
+    ManagedApiItem,
+    ToggleManagedApiRequest,
     ConsoleUserItem,
     RevokeSessionsResponse,
     RevokeUserSessionsRequest,
@@ -55,3 +57,19 @@ async def revoke_user_sessions(
     service: ConsoleService = Depends(get_console_service),
 ) -> RevokeSessionsResponse:
     return await service.revoke_user_sessions(actor, request)
+
+
+@router.get("/apis", response_model=list[ManagedApiItem], summary="获取受控接口开关清单")
+async def list_managed_apis(
+    service: ConsoleService = Depends(get_console_service),
+) -> list[ManagedApiItem]:
+    return await service.list_managed_apis()
+
+
+@router.post("/apis/toggle", response_model=ManagedApiItem, summary="切换受控接口开放状态")
+async def toggle_managed_api(
+    request: ToggleManagedApiRequest,
+    actor: User = Depends(require_permission("system:settings:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> ManagedApiItem:
+    return await service.toggle_managed_api(actor, request)

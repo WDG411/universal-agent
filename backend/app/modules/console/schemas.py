@@ -36,3 +36,20 @@ class RevokeUserSessionsRequest(BaseModel):
 
 class RevokeSessionsResponse(OkResponse):
     revoked_sessions: int = 0
+
+
+class ManagedApiItem(BaseModel):
+    key: str
+    method: Literal["GET", "POST"]
+    path: str
+    name: str
+    description: str
+    enabled: bool
+    updated_at: datetime | None = None
+
+
+class ToggleManagedApiRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=80)
+    enabled: bool

@@ -13,7 +13,8 @@ from app.infra.redis import enforce_rate_limit  # 密码校验前检查共享额
 
 from .deps import get_current_user  # 普通 Bearer 鉴权。
 from .models import User  # 公开响应转换前的账号实体。
-from .schemas import LoginRequest, LoginResponse, RegisterRequest, UserInfo  # 认证请求和响应协议。
+from .schemas import LoginRequest, LoginResponse, RegisterRequest, RegistrationStatusResponse, UserInfo
+from app.modules.console.repository import is_registration_enabled  # 认证请求和响应协议。
 from .service import AuthService  # 复用密码和账号流程。
 from .sessions import IssuedSession  # 写入认证 Cookie 所需凭证。
 
@@ -46,6 +47,11 @@ def _set_refresh(response: Response, issued: IssuedSession) -> LoginResponse:  #
         httponly=True, secure=_secure_cookie(), samesite="strict",  # 限制脚本读取和跨站携带。
     )  # 结束 Cookie 设置。
     return issued.response  # JSON 仅包含短期 JWT 和用户字段。
+
+
+@router.get("/registration-status", response_model=RegistrationStatusResponse, summary="查询是否开放新用户注册")
+async def registration_status(session: AsyncSession = Depends(get_session)) -> RegistrationStatusResponse:
+    return RegistrationStatusResponse(registration_enabled=await is_registration_enabled(session))
 
 
 @router.post("/register", response_model=UserInfo, summary="注册新用户")  # 公开创建账户接口。

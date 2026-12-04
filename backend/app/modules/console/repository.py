@@ -10,6 +10,7 @@ from app.infra.redis import cache_session
 from app.modules.auth.models import LoginSession, User, UserRole
 from app.modules.auth.sessions import REVOCATION_CHANNEL
 
+from .models import SystemSetting
 from .schemas import ConsoleUserItem, UserStatus
 
 
@@ -132,3 +133,33 @@ class ConsoleRepository:
         for sid in revoked_ids:
             await cache_session(sid, revoked=True)
         return len(revoked_ids)
+
+
+REGISTRATION_ENABLED_KEY = "registration_enabled"
+
+
+async def is_registration_enabled(session: AsyncSession) -> bool:
+    """查询系统注册接口开关；未配置时默认开放。"""
+    record = await session.get(SystemSetting, REGISTRATION_ENABLED_KEY)
+    if record is None:
+        return True
+    return bool(record.value)
+
+
+async def get_system_setting(session: AsyncSession, key: str) -> SystemSetting | None:
+    return await session.get(SystemSetting, key)
+
+
+async def upsert_system_setting(session: AsyncSession, key: str, value: object, *, updated_by: int) -> SystemSetting:
+    now = datetime.now(timezone.utc)
+    record = await session.get(SystemSetting, key)
+    if record is None:
+        record = SystemSetting(key=key, value=value, updated_at=now, updated_by=updated_by)
+        session.add(record)
+    else:
+        record.value = value
+        record.updated_at = now
+        record.updated_by = updated_by
+    await session.commit()
+    await session.refresh(record)
+    return record

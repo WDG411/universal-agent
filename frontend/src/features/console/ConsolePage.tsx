@@ -3,6 +3,7 @@
 import { ArrowLeft, Megaphone, Plug, Users } from 'lucide-react';
 import { NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { cn } from '@/shared/lib/cn';
+import { ApiManagement } from './ApiManagement';
 import { UserManagement } from './UserManagement';
 
 const sections = [
@@ -56,7 +57,13 @@ export function ConsolePage() {
         </nav>
       </aside>
 
-      {isApisPage || isAnnouncementsPage ? (
+      {isApisPage ? (
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
+          <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
+            <ApiManagement />
+          </div>
+        </main>
+      ) : isAnnouncementsPage ? (
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
           <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8" />
         </main>
