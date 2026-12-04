@@ -20,7 +20,7 @@ function RowActions({ name, onEdit, onDelete, children }: {
   children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-end gap-1.5">
+    <div className="flex items-center justify-center gap-1.5">
       {children}
       <Button variant="ghost" size="icon" className="size-8" aria-label={`编辑 ${name}`} onClick={onEdit}>
         <Pencil aria-hidden="true" className="size-3.5" />
@@ -34,7 +34,7 @@ function RowActions({ name, onEdit, onDelete, children }: {
 
 function EntryStatus({ label, color, textTone }: { label: string; color: string; textTone: string }) {
   return (
-    <span className={cn('inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap', textTone)}>
+    <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap', textTone)}>
       <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', color)} />
       {label}
     </span>
@@ -71,6 +71,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       title: '模型',
       dataIndex: 'display_name',
       key: 'name',
+      align: 'center',
       sorter: (a, b) => byName.compare(a.display_name, b.display_name),
       render: (name: string) => (
         <span className="font-mono text-[13px] font-medium text-[#0F172A]">{name}</span>
@@ -79,7 +80,8 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
     {
       title: '平台',
       key: 'platform',
-      width: 140,
+      width: 150,
+      align: 'center',
       filters: platformFilters,
       onFilter: (value, record) => record.platform_id === value,
       render: (_, record) => <span className="text-[13px] text-[#0F172A]">{platformName(record)}</span>,
@@ -89,6 +91,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       dataIndex: 'kind',
       key: 'kind',
       width: 130,
+      align: 'center',
       filters: typeFilters,
       onFilter: (value, record) => record.kind === value,
       render: (kind: ModelEntry['kind']) => <span className="text-[13px] text-[#475569]">{modelKindLabel[kind]}</span>,
@@ -97,6 +100,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       title: '状态',
       key: 'status',
       width: 120,
+      align: 'center',
       filters: statusFilters,
       onFilter: (value, record) => modelStatus(record) === value,
       render: (_, record) => <EntryStatus {...modelStatuses[modelStatus(record)]} />,
@@ -107,8 +111,8 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
     columns.push({
       title: '操作',
       key: 'actions',
-      width: 110,
-      align: 'right',
+      width: 120,
+      align: 'center',
       render: (_, model) => (
         <RowActions name={model.display_name} onEdit={() => onEdit(model)} onDelete={() => onDelete(model)} />
       ),
@@ -156,6 +160,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
       title: '平台',
       dataIndex: 'name',
       key: 'name',
+      align: 'center',
       sorter: (a, b) => byName.compare(a.name, b.name),
       render: (name: string) => <span className="text-[13px] font-medium text-[#0F172A]">{name}</span>,
     },
@@ -163,6 +168,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
       title: '提供商',
       key: 'provider',
       width: 220,
+      align: 'center',
       filters: providerFilters,
       onFilter: (value, record) => record.provider === value,
       render: (_, record) => <span className="text-[13px] text-[#0F172A]">{providerName(record)}</span>,
@@ -174,7 +180,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
       title: '操作',
       key: 'actions',
       width: 340,
-      align: 'right',
+      align: 'center',
       render: (_, platform) => (
         <RowActions name={platform.name} onEdit={() => onEdit(platform)} onDelete={() => onDelete(platform)}>
           {platform.provider === 'dashscope' && platform.has_api_key && (

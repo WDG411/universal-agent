@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ConfigProvider, Table, type TableProps } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { Search } from 'lucide-react';
@@ -14,6 +14,9 @@ interface CatalogTableProps<T extends { id: string }> {
 }
 
 const byName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+const MIN_BODY_HEIGHT = 320;
+const FALLBACK_HEADER_HEIGHT = 47;
+const FALLBACK_PAGINATION_HEIGHT = 56;
 
 const antdTheme = {
   token: {
@@ -47,6 +50,9 @@ export function CatalogTable<T extends { id: string }>({
   action,
 }: CatalogTableProps<T>) {
   const [query, setQuery] = useState('');
+  const [scrollY, setScrollY] = useState(MIN_BODY_HEIGHT);
+  const [visibleCount, setVisibleCount] = useState<number | null>(null);
+  const tableWrapRef = useRef<HTMLDivElement>(null);
   const needle = query.trim().toLocaleLowerCase();
 
   const dataSource = useMemo(() => {
@@ -56,9 +62,37 @@ export function CatalogTable<T extends { id: string }>({
     return matches.sort((a, b) => byName.compare(nameOf(a), nameOf(b)));
   }, [data, nameOf, needle, searchText]);
 
+  const centeredColumns = useMemo(
+    () => columns.map((column) => ({ align: 'center' as const, ...column })),
+    [columns],
+  );
+
+  useEffect(() => {
+    setVisibleCount(null);
+  }, [dataSource]);
+
+  const effectiveCount = visibleCount ?? dataSource.length;
+
+  useEffect(() => {
+    const el = tableWrapRef.current;
+    if (!el) return;
+
+    const updateHeight = () => {
+      const headerHeight = el.querySelector<HTMLElement>('.ant-table-thead')?.offsetHeight || FALLBACK_HEADER_HEIGHT;
+      const paginationHeight = el.querySelector<HTMLElement>('.ant-table-pagination')?.offsetHeight || FALLBACK_PAGINATION_HEIGHT;
+      const available = Math.floor(el.clientHeight - headerHeight - paginationHeight);
+      setScrollY(Math.max(MIN_BODY_HEIGHT, available));
+    };
+
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [effectiveCount]);
+
   return (
     <ConfigProvider locale={zhCN} theme={antdTheme}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
+      <div className="flex min-h-[480px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3">
           <label className="relative flex min-w-44 max-w-72 flex-1 items-center">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
@@ -74,22 +108,30 @@ export function CatalogTable<T extends { id: string }>({
           {action}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div ref={tableWrapRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Table<T>
+            className="catalog-antd-table min-h-0 flex-1"
             rowKey="id"
             size="middle"
-            columns={columns}
+            columns={centeredColumns}
             dataSource={dataSource}
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: 'max-content', y: scrollY }}
             locale={{ emptyText: needle ? `没有匹配的${label}` : `暂无${label}` }}
+            onChange={(_pagination, _filters, _sorter, extra) => {
+              setVisibleCount(extra.currentDataSource.length);
+            }}
             pagination={{
               defaultPageSize: 20,
               showSizeChanger: true,
               pageSizeOptions: ['10', '20', '50', '100'],
               showTotal: (total) => `共 ${total} 条`,
-              style: { margin: '12px 16px' },
             }}
           />
+          {effectiveCount === 0 && (
+            <div className="flex shrink-0 items-center justify-between border-t border-[#E2E8F0] bg-white px-4 py-3 text-xs text-[#64748B]">
+              <span>共 0 条</span>
+            </div>
+          )}
         </div>
       </div>
     </ConfigProvider>
