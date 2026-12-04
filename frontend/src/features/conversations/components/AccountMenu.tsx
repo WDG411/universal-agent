@@ -1,7 +1,7 @@
 // 菜单由 Radix 管理焦点、Escape 和外部点击。回调由工作台决定去设置还是退出。
 
 import * as Popover from '@radix-ui/react-popover';
-import { ChevronUp, LogOut, Settings2 } from 'lucide-react';
+import { LogOut, Settings, SlidersHorizontal } from 'lucide-react';
 
 interface AccountMenuProps {
   // 没有上传头像时，以用户名的首个字符作为可识别的本地头像。
@@ -14,51 +14,57 @@ export function AccountMenu({ username, onSettings, onLogout }: AccountMenuProps
   const initial = Array.from(username.trim())[0]?.toUpperCase() ?? '?';
   return (
     <Popover.Root>
-      {/* 头像和用户名都位于同一个可聚焦按钮内，整块区域都打开菜单。 */}
       <Popover.Trigger asChild>
         <button
           type="button"
-          aria-label={`打开 ${username} 的账户菜单`}
-          className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition hover:bg-slate-200/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35 cursor-pointer"
+          aria-label={`打开 ${username} 的账户与通用菜单`}
+          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-[#F1F5F9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
         >
-          <span
-            aria-hidden="true"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-blue-600 to-indigo-600 text-xs font-semibold text-white shadow-[0_2px_8px_rgba(37,99,235,0.28)]"
-          >
-            {initial}
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="font-headline grid size-8 shrink-0 place-items-center rounded-full bg-[#DBEAFE] text-xs font-semibold text-[#1D4ED8]"
+            >
+              {initial}
+            </span>
+            <span className="min-w-0 truncate text-xs font-medium text-[#0F172A]">{username}</span>
           </span>
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-800">{username}</span>
-          <ChevronUp aria-hidden="true" className="h-4 w-4 text-slate-400" />
+          <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-[#475569] transition-colors hover:bg-[#E2E8F0]/60 hover:text-[#0F172A]">
+            <Settings aria-hidden="true" className="size-4" />
+          </span>
         </button>
       </Popover.Trigger>
-      {/* Portal 避免受侧栏滚动和裁剪影响。菜单从底部账户按钮向上展开。 */}
       <Popover.Portal>
         <Popover.Content
           side="top"
           align="start"
           sideOffset={8}
-          aria-label="账户菜单"
-          className="z-50 w-56 rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-[0_14px_36px_rgba(15,23,42,0.12)]"
+          aria-label="账户与通用菜单"
+          className="z-50 w-56 rounded-2xl border border-[#E2E8F0]/80 bg-white/95 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.10)] backdrop-blur-md"
         >
           <Popover.Close asChild>
             <button
               type="button"
               onClick={onSettings}
-              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 focus-visible:bg-slate-100 cursor-pointer"
+              className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium text-[#0F172A] transition-colors duration-150 hover:bg-[#DBEAFE]/70 hover:text-[#1D4ED8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
             >
-              <Settings2 aria-hidden="true" className="h-4 w-4 text-slate-500" />
-              <span>工作台设置</span>
+              <span className="flex items-center gap-3">
+                <SlidersHorizontal aria-hidden="true" className="size-4" />
+                <span>通用</span>
+              </span>
             </button>
           </Popover.Close>
-          <div className="my-1 border-t border-slate-100" />
+          <div className="mx-1.5 my-1.5 border-t border-[#E2E8F0]/70" role="separator" />
           <Popover.Close asChild>
             <button
               type="button"
               onClick={onLogout}
-              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-red-600 transition-colors hover:bg-red-50 focus-visible:bg-red-50 cursor-pointer"
+              className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium text-[#DC2626] transition-colors duration-150 hover:bg-[#FEE2E2]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]/30"
             >
-              <LogOut aria-hidden="true" className="h-4 w-4 text-red-500" />
-              <span>退出登录</span>
+              <span className="flex items-center gap-3">
+                <LogOut aria-hidden="true" className="size-4" />
+                <span>退出登录</span>
+              </span>
             </button>
           </Popover.Close>
         </Popover.Content>

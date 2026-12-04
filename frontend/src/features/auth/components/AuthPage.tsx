@@ -96,10 +96,7 @@ export function AuthPage() {
             Learn Agent
           </span>
         </div>
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569]">
-          <span className="size-1.5 rounded-full bg-[#059669]" />
-          安全会话连接
-        </span>
+
       </header>
 
       {/* 居中分屏矩阵卡片 */}
@@ -368,7 +365,7 @@ export function AuthPage() {
                   </>
                 ) : (
                   <>
-                    <span>{mode === 'login' ? '登录并进入' : '创建账号'}</span>
+                    <span>{mode === 'login' ? '下一步' : '创建账号'}</span>
                     <ArrowRight className="size-4 transition-transform duration-150 group-hover:translate-x-0.5" />
                   </>
                 )}
