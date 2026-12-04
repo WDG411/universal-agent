@@ -74,56 +74,64 @@ export function ThreadSidebar({
   }
 
   return (
-    <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-slate-200/85 bg-[#f8fafc]">
+    <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-[#E2E8F0] bg-[#F8FAFC]">
       {/* 品牌顶栏 */}
-      <div className="flex h-14 shrink-0 items-center justify-between px-4">
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-4">
         <div className="flex items-center gap-2.5">
           <BrandLogo size="xs" />
-          <div className="flex items-center gap-1.5">
-            <span className="text-sm font-semibold tracking-tight text-slate-950">Learn Agent</span>
-            <span className="rounded border border-slate-200/90 bg-white px-1.5 py-0.5 font-mono text-[9px] font-medium text-slate-500">
-              Studio
-            </span>
-          </div>
+          <span className="font-headline text-[15px] font-semibold tracking-tight text-[#0F172A]">
+            Learn Agent
+          </span>
         </div>
       </div>
 
-      {/* 主操作：新建会话 */}
-      <div className="px-3 pb-2.5">
+      {/* 主操作：开启新对话（胶囊主按钮） */}
+      <div className="p-3">
         <button
           type="button"
           onClick={onCreateThread}
-          className="flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-slate-950 px-3 text-xs font-medium text-white shadow-[0_1px_2px_rgba(15,23,42,0.12)] transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30"
+          className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#1D4ED8] px-4 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-[#2563EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
         >
-          <Plus className="size-3.5" />
+          <Plus className="size-4" />
           <span>开启新对话</span>
         </button>
       </div>
 
-      {/* 一级工作区导航切换：对话 / 知识库 */}
+      {/* 一级工作区滑动胶囊切换：对话 / 知识库 */}
       <div className="px-3 pb-3">
-        <div className="grid grid-cols-2 rounded-lg border border-slate-200/80 bg-slate-100/80 p-0.5 text-xs font-medium">
+        <div
+          role="tablist"
+          aria-label="工作区切换"
+          className="relative grid grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-white shadow-sm transition-transform duration-200 ease-out',
+              activeSection === 'knowledge' && 'translate-x-full',
+            )}
+          />
           <button
+            role="tab"
             type="button"
+            aria-selected={activeSection === 'chat'}
             onClick={() => onSelectSection('chat')}
             className={cn(
-              'flex cursor-pointer items-center justify-center gap-1.5 rounded-md py-1.5 transition-all',
-              activeSection === 'chat'
-                ? 'bg-white text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.08)]'
-                : 'text-slate-500 hover:text-slate-900',
+              'relative z-10 flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
+              activeSection === 'chat' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
             )}
           >
             <MessageSquare className="size-3.5" />
             <span>对话</span>
           </button>
           <button
+            role="tab"
             type="button"
+            aria-selected={activeSection === 'knowledge'}
             onClick={() => onSelectSection('knowledge')}
             className={cn(
-              'flex cursor-pointer items-center justify-center gap-1.5 rounded-md py-1.5 transition-all',
-              activeSection === 'knowledge'
-                ? 'bg-white text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.08)]'
-                : 'text-slate-500 hover:text-slate-900',
+              'relative z-10 flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
+              activeSection === 'knowledge' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
             )}
           >
             <BookOpen className="size-3.5" />
@@ -132,46 +140,44 @@ export function ThreadSidebar({
         </div>
       </div>
 
-      {/* 历史会话标题与搜索 */}
-      <div className="flex items-center justify-between px-4 pt-1 pb-1.5">
-        <span className="text-[11px] font-medium text-slate-400">历史会话</span>
-        {threads.length > 0 && (
-          <span className="font-mono text-[10px] text-slate-400">{threads.length}</span>
-        )}
+      {/* 历史会话标题与筛选 */}
+      <div className="flex items-center justify-between px-4 pb-2">
+        <span className="text-[11px] font-medium text-[#475569]">历史会话</span>
+        <span className="font-mono text-[11px] text-[#475569] tabular-nums">{threads.length}</span>
       </div>
 
-      {threads.length > 5 && (
+      {threads.length > 0 && (
         <div className="px-3 pb-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400" />
+          <label className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="筛选历史会话…"
               aria-label="筛选历史会话"
-              className="h-8 w-full rounded-lg border border-slate-200/90 bg-white pr-2.5 pl-8 text-xs text-slate-800 outline-none placeholder:text-slate-400 focus:border-slate-400"
+              className="h-8 w-full rounded-full border-0 bg-[#F1F5F9] pr-3 pl-8.5 text-[13px] text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25"
             />
-          </div>
+          </label>
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-2.5 pb-3">
+      <nav aria-label="历史会话列表" className="flex-1 overflow-y-auto px-2 pb-3">
         {isLoading && (
           <div className="space-y-1.5 px-1 py-2">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-8 animate-pulse rounded-lg bg-slate-200/60" />
+              <div key={i} className="h-8 animate-pulse rounded-xl bg-[#E2E8F0]/60" />
             ))}
           </div>
         )}
 
         {!isLoading && visibleThreads.length === 0 && (
-          <div className="px-3 py-8 text-center text-xs text-slate-400">
+          <div className="px-3 py-8 text-center text-xs text-[#64748B]">
             {normalizedQuery ? '未找到匹配会话' : '暂无会话记录'}
           </div>
         )}
 
-        <ul className="space-y-0.5">
+        <ul className="flex flex-col gap-1">
           {visibleThreads.map((thread) => {
             const isActive = activeSection === 'chat' && thread.thread_id === activeThreadId;
             const isEditing = editingId === thread.thread_id;
@@ -180,14 +186,14 @@ export function ThreadSidebar({
               <li
                 key={thread.thread_id}
                 className={cn(
-                  'group relative flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors',
+                  'group flex items-center rounded-xl transition-colors duration-150',
                   isActive
-                    ? 'bg-white font-medium text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-slate-200/90'
-                    : 'text-slate-600 hover:bg-slate-200/55 hover:text-slate-950',
+                    ? 'bg-[#DBEAFE] text-[#0F172A]'
+                    : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
                 )}
               >
                 {isEditing ? (
-                  <div className="flex flex-1 items-center gap-1">
+                  <div className="flex flex-1 items-center gap-1 px-2 py-1">
                     <Input
                       value={editingTitle}
                       onChange={(e) => setEditingTitle(e.target.value)}
@@ -221,37 +227,39 @@ export function ThreadSidebar({
                     <button
                       type="button"
                       onClick={() => onSelectThread(thread.thread_id)}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left focus:outline-none"
                     >
                       <MessageSquare
                         className={cn(
-                          'size-3.5 shrink-0 transition-colors',
-                          isActive ? 'text-slate-900' : 'text-slate-400 group-hover:text-slate-600',
+                          'size-3.5 shrink-0',
+                          isActive ? 'text-[#1D4ED8]' : 'text-[#64748B]',
                         )}
                       />
-                      <span className="truncate">{thread.title}</span>
+                      <span
+                        className={cn(
+                          'truncate text-[13px]',
+                          isActive ? 'font-medium text-[#0F172A]' : 'font-normal',
+                        )}
+                      >
+                        {thread.title}
+                      </span>
                     </button>
-                    <div
-                      className={cn(
-                        'hidden items-center gap-0.5 pl-1 group-hover:flex',
-                        isActive ? 'bg-white' : 'bg-slate-200/55',
-                      )}
-                    >
+                    <div className="flex shrink-0 items-center gap-0.5 pr-1.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
                       <button
                         type="button"
                         title="重命名"
                         onClick={() => startEdit(thread)}
-                        className="cursor-pointer rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[#475569] hover:bg-white hover:text-[#1D4ED8]"
                       >
-                        <Pencil className="h-3 w-3" />
+                        <Pencil className="size-3" />
                       </button>
                       <button
                         type="button"
                         title="删除"
                         onClick={() => setPendingDeleteThread(thread)}
-                        className="cursor-pointer rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
+                        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[#475569] hover:bg-white hover:text-[#DC2626]"
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="size-3" />
                       </button>
                     </div>
                   </>
@@ -260,9 +268,9 @@ export function ThreadSidebar({
             );
           })}
         </ul>
-      </div>
+      </nav>
 
-      <div className="border-t border-slate-200/80 p-3">
+      <div className="border-t border-[#E2E8F0] p-3">
         <AccountMenu username={username} onSettings={onOpenSettings} onLogout={onLogout} />
       </div>
 
@@ -286,7 +294,7 @@ export function ThreadSidebar({
             </Button>
             <Button
               size="sm"
-              className="bg-red-600 text-white hover:bg-red-700"
+              variant="danger"
               onClick={() => {
                 if (!pendingDeleteThread) return;
                 const targetId = pendingDeleteThread.thread_id;

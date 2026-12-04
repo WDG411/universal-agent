@@ -397,24 +397,24 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
               value={tab} /* 设置控件的当前值。 */
               onValueChange={(v) => setTab(v as 'documents' | 'settings' | 'retrieve')} /* 将 onValueChange 交给此控件处理交互。 */
             >{/* 结束或衔接当前声明、表达式或组件参数。 */}
-              <Tabs.List className="mb-5 inline-flex rounded-xl bg-zinc-200/60 p-1 text-xs font-medium">{/* 渲染 Tabs.List 组件或元素。 */}
+              <Tabs.List className="mb-5 inline-flex gap-1 rounded-full bg-[#F1F5F9] p-1 text-xs font-medium">{/* 渲染 Tabs.List 组件或元素。 */}
                 <Tabs.Trigger /* 渲染 Tabs.Trigger 组件或元素。 */
                   value="documents" /* 设置控件的当前值。 */
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-zinc-600 transition-all data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-2xs cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[#475569] transition-all hover:text-[#0F172A] data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm" /* 记录保持组件基础样式并合并局部样式。 */
                 >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                   <Layers className="h-3.5 w-3.5" />{/* 渲染 Layers 组件或元素。 */}
                   <span>文档与切片 ({activeDocs.length})</span>{/* 渲染行内文字或图标。 */}
                 </Tabs.Trigger>{/* 结束 Tabs.Trigger 对应的界面区域。 */}
                 <Tabs.Trigger /* 渲染 Tabs.Trigger 组件或元素。 */
                   value="settings" /* 设置控件的当前值。 */
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-zinc-600 transition-all data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-2xs cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[#475569] transition-all hover:text-[#0F172A] data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm" /* 记录保持组件基础样式并合并局部样式。 */
                 >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                   <Settings2 className="h-3.5 w-3.5" />{/* 渲染 Settings2 组件或元素。 */}
                   <span>检索策略</span>{/* 渲染行内文字或图标。 */}
                 </Tabs.Trigger>{/* 结束 Tabs.Trigger 对应的界面区域。 */}
                 <Tabs.Trigger /* 渲染 Tabs.Trigger 组件或元素。 */
                   value="retrieve" /* 设置控件的当前值。 */
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-zinc-600 transition-all data-[state=active]:bg-white data-[state=active]:text-zinc-950 data-[state=active]:shadow-2xs cursor-pointer" /* 记录保持组件基础样式并合并局部样式。 */
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[#475569] transition-all hover:text-[#0F172A] data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm" /* 记录保持组件基础样式并合并局部样式。 */
                 >{/* 结束或衔接当前声明、表达式或组件参数。 */}
                   <FlaskConical className="h-3.5 w-3.5" />{/* 渲染 FlaskConical 组件或元素。 */}
                   <span>召回测试</span>{/* 渲染行内文字或图标。 */}

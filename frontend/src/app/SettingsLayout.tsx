@@ -67,8 +67,8 @@ export function SettingsLayout() {
               className={({ isActive }) => cn(
                 'flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
                 isActive
-                  ? 'bg-blue-50 text-blue-700 ring-1 ring-blue-200/80 hover:bg-blue-100/70'
-                  : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-950',
+                  ? 'bg-[#DBEAFE] text-[#1D4ED8]'
+                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
               )}
             >
               <Icon aria-hidden="true" className="size-4 shrink-0" />
@@ -81,7 +81,7 @@ export function SettingsLayout() {
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#f8fafc]">
           <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 sm:py-10">
             <header className="mb-6 flex items-center gap-3.5">
-              <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-blue-200/80 bg-blue-50/80 text-blue-600">
+              <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-[#DBEAFE] bg-[#DBEAFE] text-[#1D4ED8]">
                 <Database aria-hidden="true" className="size-5" />
               </div>
               <h1 className="text-xl font-semibold tracking-tight text-slate-950">知识库</h1>
@@ -93,7 +93,7 @@ export function SettingsLayout() {
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#f8fafc]">
           <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 sm:py-10">
             <header className="mb-6 flex items-center gap-3.5">
-              <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-blue-200/80 bg-blue-50/80 text-blue-600">
+              <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-[#DBEAFE] bg-[#DBEAFE] text-[#1D4ED8]">
                 <Mic aria-hidden="true" className="size-5" />
               </div>
               <h1 className="text-xl font-semibold tracking-tight text-slate-950">语音</h1>

@@ -26,7 +26,7 @@ interface ModelSettingsProps {
 }
 
 const tabTriggerClass =
-  'inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm text-slate-600 transition-all hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35 data-[state=active]:bg-white data-[state=active]:font-medium data-[state=active]:text-blue-700 data-[state=active]:shadow-[0_1px_3px_rgba(15,23,42,0.08)]';
+  'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-[#475569] transition-all hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm';
 
 const cardClass = 'overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]';
 
@@ -131,7 +131,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
         <header className="mb-3 flex shrink-0 items-center gap-3 sm:mb-4">
           <div
             aria-hidden="true"
-            className="grid size-9 shrink-0 place-items-center rounded-lg border border-blue-200/80 bg-blue-50/80 text-blue-600"
+            className="grid size-9 shrink-0 place-items-center rounded-lg border border-[#DBEAFE] bg-[#DBEAFE] text-[#1D4ED8]"
           >
             <Boxes className="h-5 w-5" />
           </div>
@@ -139,7 +139,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
         </header>
 
         <Tabs.Root className="flex min-h-0 flex-1 flex-col" value={tab} onValueChange={(value) => onTabChange(value as ModelSettingsTab)}>
-          <Tabs.List aria-label="模型控制台分类" className="mb-3 inline-flex shrink-0 flex-wrap gap-1 self-start rounded-xl border border-slate-200/80 bg-slate-100/90 p-1">
+          <Tabs.List aria-label="模型控制台分类" className="mb-3 inline-flex shrink-0 flex-wrap gap-1 self-start rounded-full bg-[#F1F5F9] p-1">
             <Tabs.Trigger value="platforms" className={tabTriggerClass}>
               <Server aria-hidden="true" className="size-3.5" />
               平台
