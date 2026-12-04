@@ -60,7 +60,7 @@ async def enforce_rate_limit(scope: str, subject: str, limit: int) -> None:  # �
         raise ApplicationError("请求过于频繁，请稍后重试", code="RATE_LIMITED", status_code=429)  # 停止进入密码校验或模型运行。
 
 
-async def closeget_redis() -> None:  # 清理当前 API 进程的 Redis 连接。
+async def close_redis() -> None:  # 清理当前 API 进程的 Redis 连接。
     global _client  # 下次 API 生命周期重新创建连接池。
     client, _client = _client, None  # 先清理复用入口。
     if client is not None:  # 已处理的请求可能没有用到 Redis。
