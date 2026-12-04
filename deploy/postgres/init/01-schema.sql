@@ -14,11 +14,50 @@ CREATE TABLE identity.users (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     username varchar(80) NOT NULL UNIQUE,
     password_hash varchar(255) NOT NULL,
-    is_admin boolean NOT NULL DEFAULT false,
     status varchar(30) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE identity.roles (
+    code varchar(40) PRIMARY KEY,
+    name varchar(80) NOT NULL,
+    description varchar(255) NOT NULL DEFAULT '',
+    is_system boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE identity.permissions (
+    code varchar(80) PRIMARY KEY,
+    description varchar(255) NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE identity.role_permissions (
+    role_code varchar(40) NOT NULL REFERENCES identity.roles (code) ON DELETE CASCADE,
+    permission_code varchar(80) NOT NULL REFERENCES identity.permissions (code) ON DELETE CASCADE,
+    PRIMARY KEY (role_code, permission_code)
+);
+
+CREATE TABLE identity.user_roles (
+    user_id bigint NOT NULL REFERENCES identity.users (id) ON DELETE CASCADE,
+    role_code varchar(40) NOT NULL REFERENCES identity.roles (code) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, role_code)
+);
+CREATE INDEX ix_user_roles_role ON identity.user_roles (role_code);
+
+INSERT INTO identity.roles (code, name, description, is_system) VALUES
+    ('admin', '管理员', '系统管理与服务治理角色（仅通过数据库手动分配）', true),
+    ('user', '普通用户', '默认注册角色，可使用对话、知识库与个人设置', true);
+
+INSERT INTO identity.permissions (code, description) VALUES
+    ('console:access', '访问系统管理控制台'),
+    ('system:settings:write', '修改全局服务治理设置');
+
+INSERT INTO identity.role_permissions (role_code, permission_code) VALUES
+    ('admin', 'console:access'),
+    ('admin', 'system:settings:write');
 
 CREATE TABLE identity.sessions (
     id uuid PRIMARY KEY,

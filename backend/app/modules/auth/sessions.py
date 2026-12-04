@@ -16,7 +16,8 @@ from app.infra.database import open_session
 from app.core.security import create_access_token  # 签发带 sid 的 JWT。
 from app.infra.redis import cache_session, session_cache  # 同步缓存和持久状态。
 
-from .models import LoginSession, RefreshCredential, User  # 使用认证域持久实体。
+from .models import LoginSession, RefreshCredential, User
+from .repository import load_user_access
 from .schemas import LoginResponse, UserInfo  # 只投影公开响应。
 
 REVOCATION_CHANNEL = "auth_session_revoked"  # 随撤销事务提交通知所有 API 进程。
@@ -51,9 +52,11 @@ async def authorized_user(db: AsyncSession, identity: AccessIdentity) -> User | 
             LoginSession.expires_at > func.now(),  # 校验会话绝对期限。
         )  # 完成授权筛选。
     )  # PostgreSQL 始终裁决有效身份。
-    if user is not None and cached is None:  # Redis 丢失快照时按需回填。
-        await cache_session(identity.sid, revoked=False)  # NX 避免覆盖已写入的撤销。
-    return user  # 保持现有接口的账户模型。
+    if user is not None:
+        await load_user_access(db, user)
+        if cached is None:
+            await cache_session(identity.sid, revoked=False)
+    return user
 
 
 class AuthSessions:  # 管理独立认证命令的事务。
@@ -103,9 +106,10 @@ class AuthSessions:  # 管理独立认证命令的事务。
     async def _issue(self, user: User, state: LoginSession) -> IssuedSession:  # 落库之后再发放凭证。
         refresh = token_urlsafe(48)  # 随机生成新令牌。
         self.db.add(RefreshCredential(token_hash=_digest(refresh), session_id=state.id))  # 仅保存令牌摘要。
-        await self.db.commit()  # 旧凭证消费和新凭证创建一起生效。
-        await cache_session(state.id, revoked=False)  # 只回填缺失的有效状态。
-        response = LoginResponse(  # 保持公开响应与现有客户端兼容。
+        await self.db.commit()
+        await load_user_access(self.db, user)
+        await cache_session(state.id, revoked=False)
+        response = LoginResponse(
             access_token=create_access_token(user.id, user.username, state.id),  # 签发短期 JWT。
             user=UserInfo.model_validate(user),  # 隐藏账号私密字段。
         )  # 完成登录响应。

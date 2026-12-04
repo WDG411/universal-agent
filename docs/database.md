@@ -60,9 +60,15 @@ erDiagram
 | `username` | `varchar(80)` | 必填，唯一 | 登录用户名。注册和登录都会去掉首尾空白，数据库唯一约束防止并发重复注册。 |
 | `password_hash` | `varchar(255)` | 必填 | Argon2 密码哈希，用于登录校验。 |
 | `status` | `varchar(30)` | 必填，默认 `active`，CHECK 限定 `active / disabled` | 账号状态。登录与 JWT 鉴权均要求值为 `active`。 |
-| `is_admin` | `boolean` | 必填，默认 `false` | 模型目录管理权限。本机开发的首位注册用户可自动获得。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 账号创建时间。 |
 | `updated_at` | `timestamptz` | 必填，默认当前时间 | 账号记录最后更新时间。 |
+
+### RBAC 角色与权限表
+
+- `identity.roles`：内置系统角色（`admin`、`user`），主键 `code`。
+- `identity.permissions`：权限点定义（如 `console:access`、`system:settings:write`），主键 `code`。
+- `identity.role_permissions`：角色与权限点多对多关联（`admin` 绑定系统管理权限，`user` 无管理权限）。
+- `identity.user_roles`：用户与角色多对多关联（外键级联删除）；注册默认仅写入 `user`，管理员通过数据库手动插入 `('user_id', 'admin')` 赋予。
 
 ### 登录会话与刷新凭证
 

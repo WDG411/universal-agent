@@ -173,7 +173,7 @@ async def test_console_echoes_platform_api_key_for_owner():
     catalog.repo.models = AsyncMock(return_value=[])
     catalog.repo.roles = AsyncMock(return_value=[])
 
-    console = await catalog.get_console(User(id=2, is_admin=False))
+    console = await catalog.get_console(User(id=2))
     assert len(console.platforms) == 1
     assert console.platforms[0].has_api_key is True
     assert console.platforms[0].api_key == "sk-owner-secret-key"

@@ -32,6 +32,7 @@ interface ThreadSidebarProps {
   onCreateThread: () => void;
   onRenameThread: (threadId: string, title: string) => void;
   onDeleteThread: (threadId: string) => void;
+  onOpenConsole?: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
 }
@@ -47,6 +48,7 @@ export function ThreadSidebar({
   onCreateThread,
   onRenameThread,
   onDeleteThread,
+  onOpenConsole,
   onOpenSettings,
   onLogout,
 }: ThreadSidebarProps) {
@@ -271,7 +273,7 @@ export function ThreadSidebar({
       </nav>
 
       <div className="border-t border-[#E2E8F0] p-3">
-        <AccountMenu username={username} onSettings={onOpenSettings} onLogout={onLogout} />
+        <AccountMenu username={username} onConsole={onOpenConsole} onSettings={onOpenSettings} onLogout={onLogout} />
       </div>
 
       <DialogRoot

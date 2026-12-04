@@ -50,7 +50,7 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
     existing = {"paraformer-realtime-v2", "cosyvoice-v3.5-flash"}
     catalog.repo.platform_model_names = AsyncMock(side_effect=lambda _: existing)
     catalog._finish_edit = AsyncMock()
-    actor = User(id=2, is_admin=True)
+    actor = User(id=2)
 
     response = await catalog.import_bailian(actor, PlatformKey(id=platform.id), speech_only=True)
     inserted = session.add_all.call_args.args[0]
@@ -126,7 +126,7 @@ def bound_catalog():
 @pytest.mark.parametrize("operation", ["delete", "model_update", "platform_update", "platform_delete"])
 async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch, operation):
     catalog, model, platform = bound_catalog
-    actor = User(id=2, is_admin=True)
+    actor = User(id=2)
 
     async def referenced(session, user_id, model_ids):
         assert session is catalog.session
@@ -161,7 +161,7 @@ async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch,
 @pytest.mark.asyncio
 async def test_owner_recovery_clears_only_the_named_tts_model_under_write_lock(bound_catalog, monkeypatch):
     catalog, model, _ = bound_catalog
-    owner = User(id=2, is_admin=False)
+    owner = User(id=2)
     request = ModelKey(id=model.id)
 
     async def clear(session, user_id, model_id):

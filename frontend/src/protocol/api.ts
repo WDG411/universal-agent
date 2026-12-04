@@ -12,10 +12,12 @@ export interface OkResponse {  // 定义 OkResponse 所使用的字段或可选�
   ok: boolean;  // 提供 ok 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-export interface UserInfo {  // 定义 UserInfo 所使用的字段或可选类型。
-  id: number;  // 提供 id 的值或类型约束。
-  username: string;  // 提供 username 的值或类型约束。
-  created_at?: string | null;  // 记录资源创建时间。
+export interface UserInfo {
+  id: number;
+  username: string;
+  roles: string[];
+  permissions: string[];
+  created_at?: string | null;
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 export interface RegisterRequest {  // 定义 RegisterRequest 所使用的字段或可选类型。

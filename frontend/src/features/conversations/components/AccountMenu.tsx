@@ -1,16 +1,16 @@
-// 菜单由 Radix 管理焦点、Escape 和外部点击。回调由工作台决定去设置还是退出。
+// 菜单由 Radix 管理焦点、Escape 和外部点击。回调由工作台决定去控制台、通用设置还是退出。
 
 import * as Popover from '@radix-ui/react-popover';
-import { LogOut, Settings, SlidersHorizontal } from 'lucide-react';
+import { LogOut, Settings, Shield, SlidersHorizontal } from 'lucide-react';
 
 interface AccountMenuProps {
-  // 没有上传头像时，以用户名的首个字符作为可识别的本地头像。
   username: string;
+  onConsole?: () => void;
   onSettings: () => void;
   onLogout: () => void;
 }
 
-export function AccountMenu({ username, onSettings, onLogout }: AccountMenuProps) {
+export function AccountMenu({ username, onConsole, onSettings, onLogout }: AccountMenuProps) {
   const initial = Array.from(username.trim())[0]?.toUpperCase() ?? '?';
   return (
     <Popover.Root>
@@ -42,6 +42,20 @@ export function AccountMenu({ username, onSettings, onLogout }: AccountMenuProps
           aria-label="账户与通用菜单"
           className="z-50 w-56 rounded-2xl border border-[#E2E8F0]/80 bg-white/95 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.10)] backdrop-blur-md"
         >
+          {onConsole && (
+            <Popover.Close asChild>
+              <button
+                type="button"
+                onClick={onConsole}
+                className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium text-[#0F172A] transition-colors duration-150 hover:bg-[#DBEAFE]/70 hover:text-[#1D4ED8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
+              >
+                <span className="flex items-center gap-3">
+                  <Shield aria-hidden="true" className="size-4" />
+                  <span>控制台</span>
+                </span>
+              </button>
+            </Popover.Close>
+          )}
           <Popover.Close asChild>
             <button
               type="button"
