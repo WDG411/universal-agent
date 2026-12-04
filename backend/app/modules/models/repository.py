@@ -32,12 +32,14 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         # 同类型模型按 ID 稳定排序，前端刷新后不会随扫描顺序跳动。
         return list(await self.session.scalars(select(ModelEntry).where(ModelEntry.user_id == user_id).order_by(ModelEntry.kind, ModelEntry.id)))  # 返回展开为列表。
 
-    async def platform_models(self, platform_id: UUID) -> list[ModelEntry]:
-        return list(await self.session.scalars(select(ModelEntry).where(ModelEntry.platform_id == platform_id)))
+    async def platform_models(self, platform_id: UUID, user_id: int) -> list[ModelEntry]:
+        return list(await self.session.scalars(
+            select(ModelEntry).where(ModelEntry.platform_id == platform_id, ModelEntry.user_id == user_id)
+        ))
 
-    async def delete_platform_models(self, platform_id: UUID, model_ids: set[str]) -> None:
+    async def delete_platform_models(self, platform_id: UUID, user_id: int, model_ids: set[str]) -> None:
         await self.session.execute(delete(ModelEntry).where(
-            ModelEntry.platform_id == platform_id, ModelEntry.id.in_(model_ids),
+            ModelEntry.platform_id == platform_id, ModelEntry.user_id == user_id, ModelEntry.id.in_(model_ids),
         ))
 
     async def platform_model_names(self, platform_id: UUID) -> set[str]:
@@ -82,7 +84,7 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
     async def referenced_knowledge_bases(self, model_ids: Collection[str], user_id: int) -> list[str]:
         stmt = select(KnowledgeBase.name).where(KnowledgeBase.user_id == user_id, or_(
             KnowledgeBase.embedding_model.in_(model_ids),
-            KnowledgeBase.config["rerank_model"].astext.in_(model_ids),
+            KnowledgeBase.rerank_model.in_(model_ids),
         )).order_by(KnowledgeBase.name, KnowledgeBase.id)
         return list(await self.session.scalars(stmt))
 

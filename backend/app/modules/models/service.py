@@ -320,8 +320,8 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
                 code="UNSUPPORTED_SPEECH_UPSTREAM",
             )
 
-    async def _check_voice_references(self, model_ids: Iterable[str]) -> None:
-        referenced = await voice_profile_models(self.session, model_ids)
+    async def _check_voice_references(self, user_id: int, model_ids: Iterable[str]) -> None:
+        referenced = await voice_profile_models(self.session, user_id, model_ids)
         if referenced:
             raise ConflictError(
                 "模型仍被复刻音色引用，请先处理本地音色记录",
@@ -391,7 +391,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     async def update_platform(self, user: User, payload: PlatformUpdate) -> ModelSaveResponse:  # 声明异步 update_platform 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。
         platform = await self._get_platform(user.id, payload.id)  # 等待_get_platform 的结果，结果存入platform。
-        attached = await self.repo.platform_models(platform.id)
+        attached = await self.repo.platform_models(platform.id, user.id)
         for entry in attached:  # 逐项处理attached中的 entry。
             self._check_kind(payload.provider, entry.kind)  # 调用 _check_kind 处理当前值。
 
@@ -399,7 +399,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         self._apply_platform(user, platform, payload)  # 调用 _apply_platform 处理当前值。
         reindex_count = 0  # 设置reindex_count。
         if (platform.provider, platform.base_url) != previous_connection:  # 仅当条件成立时执行：有序元组不同于previous_connection。
-            await self._check_voice_references(entry.id for entry in attached if entry.kind == "tts")
+            await self._check_voice_references(user.id, (entry.id for entry in attached if entry.kind == "tts"))
             reindex_count = await self._reindex([entry for entry in attached if entry.kind == "embedding"])  # 等待_reindex 的结果，结果存入reindex_count。
 
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
@@ -408,17 +408,17 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     async def delete_platform(self, user: User, payload: PlatformDelete) -> None:
         revision = await self._start_edit(user)
         platform = await self._get_platform(user.id, payload.id)
-        attached = await self.repo.platform_models(platform.id)
+        attached = await self.repo.platform_models(platform.id, user.id)
         model_ids = {model.id for model in attached}
         # Compare under the catalog lock so concurrent edits cannot add unconfirmed models.
         if model_ids != set(payload.model_ids):
             raise ConflictError("关联模型列表已变化，请核对后重新确认", code="MODEL_PLATFORM_MODELS_CHANGED")
         if model_ids:
             await self._check_unused(model_ids, user.id)
-            await self._check_voice_references(model.id for model in attached if model.kind == "tts")
+            await self._check_voice_references(user.id, (model.id for model in attached if model.kind == "tts"))
             try:
                 # Delete the children first while keeping the whole change in one transaction.
-                await self.repo.delete_platform_models(platform.id, model_ids)
+                await self.repo.delete_platform_models(platform.id, user.id, model_ids)
             except IntegrityError as exc:
                 await self.session.rollback()
                 raise ConflictError("模型仍被引用，无法完成删除", code="MODEL_IN_USE") from exc
@@ -468,7 +468,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         if model.kind == "tts" and (model.kind, model.upstream_name, model.platform_id) != (
             payload.kind, payload.upstream_name, payload.platform_id,
         ):
-            await self._check_voice_references((model.id,))
+            await self._check_voice_references(user.id, (model.id,))
         if payload.kind != model.kind or (not payload.enabled and model.enabled):  # 仅当条件成立时执行：类型标识不同于类型标识或未满足是否启用且是否启用。
             # 已挂载的索引和默认职责需要继续使用兼容、已启用的模型。
             await self._check_unused((model.id,), user.id)
@@ -487,7 +487,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         model = await self._get(user.id, payload.id)  # 等待_get 的结果，结果存入模型客户端。
         await self._check_unused((model.id,), user.id)
         if model.kind == "tts":
-            await self._check_voice_references((model.id,))
+            await self._check_voice_references(user.id, (model.id,))
         # 仅删除目录记录。已引用项先被业务检查或 PostgreSQL 外键拒绝。
         await self.session.delete(model)  # 等待按指定条件移除记录完成。
         await self._finish_edit(revision)  # 等待_finish_edit 的结果完成。
@@ -497,7 +497,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
         model = await self._get(user.id, payload.id)
         if model.kind != "tts":
             raise ApplicationError("只能清理语音合成模型的音色引用", status_code=422, code="INVALID_SPEECH_MODEL")
-        removed = await clear_local_voice_profiles(self.session, model.id)
+        removed = await clear_local_voice_profiles(self.session, user.id, model.id)
         await self.session.commit()
         logger.info("用户清理模型的本地音色记录", user_id=user.id, model_id=payload.id, removed=removed)
         return ClearLocalVoiceProfilesResponse(removed_voice_profiles=removed)
