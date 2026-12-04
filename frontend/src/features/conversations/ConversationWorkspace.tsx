@@ -67,9 +67,8 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
   const embeddingConflict = Boolean(  // 计算或保存 embeddingConflict。
     selectedEmbedding && attachedEmbeddingModels.some((name) => name !== selectedEmbedding),  // 补全当前数据结构或表达式的这一项。
   );  // 结束或衔接当前声明、表达式或组件参数。
-  // 复制草稿供本次调用使用，修整不兼容配置时不会清掉用户保存的偏好。
-  const models = { ...modelSelections };  // 计算或保存 models。
-  if (embeddingConflict) delete models.embedding;  // 仅在当前条件满足时执行后续逻辑。
+  // 对话职责变更已直接写入服务端默认绑定；发送请求只携带显式单轮覆盖，让服务端解析最新默认职责并保留正常检索范围。
+  const models = EMPTY_MODELS;
 
   // 读取可回放的用户历史。独立诊断快照只在检查器打开时主动查询。
   // 对话和诊断只用会话 ID 定位同一个执行图的状态。

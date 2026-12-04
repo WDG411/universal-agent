@@ -38,3 +38,19 @@ async def open_vector_index(model_name: str, catalog_id: UUID, user_id: int) -> 
     if catalog.embedding_index_key(model_name) != str(catalog_id):
         return None
     return MilvusVectorIndex(await get_embedding_store(model_name, catalog=catalog))
+
+
+def adapt_document_parser(parser):
+    """在装配边界将不接收 mineru_token 的旧解析函数适配为标准 DocumentParser 协议。"""
+    import inspect
+    params = inspect.signature(parser).parameters
+    accepts_token = "mineru_token" in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    if accepts_token:
+        return parser
+
+    async def _wrapped(file_path, *, checkpoint, mineru_token=None):
+        return await parser(file_path, checkpoint=checkpoint)
+
+    return _wrapped

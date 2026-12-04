@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Check,
   Code2,
@@ -20,20 +20,15 @@ export function KnowledgeSettings() {
   const update = useUpdateKnowledgeSettings();
   const data = query.data;
 
-  const [token, setToken] = useState('');
-  const [dirty, setDirty] = useState(false);
+  // 未编辑时直接展示服务端回显值，避免在 useEffect 中同步派生状态。
+  const [draft, setDraft] = useState<string | null>(null);
   const [reveal, setReveal] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data && !dirty) {
-      setToken(data.mineru_token ?? '');
-    }
-  }, [data, dirty]);
-
-  const trimmed = token.trim();
   const savedToken = data?.mineru_token ?? '';
+  const token = draft ?? savedToken;
+  const trimmed = token.trim();
   const hasChanges = trimmed !== savedToken;
   const configured = Boolean(data?.has_mineru_token);
 
@@ -43,8 +38,7 @@ export function KnowledgeSettings() {
       { mineru_token: trimmed },
       {
         onSuccess: (next) => {
-          setToken(next.mineru_token ?? '');
-          setDirty(false);
+          setDraft(null);
           setNotice(next.has_mineru_token ? '已加密保存个人 MinerU Token' : '已清除个人 MinerU Token');
         },
       },
@@ -57,8 +51,7 @@ export function KnowledgeSettings() {
       { mineru_token: '' },
       {
         onSuccess: () => {
-          setToken('');
-          setDirty(false);
+          setDraft(null);
           setReveal(false);
           setNotice('已清除个人 MinerU Token');
         },
@@ -89,7 +82,6 @@ export function KnowledgeSettings() {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* MinerU 开放平台 Token 卡片 */}
       <div className="flex flex-col gap-4 rounded-xl border border-[#E2E8F0] bg-white p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">
@@ -116,8 +108,7 @@ export function KnowledgeSettings() {
               type={reveal ? 'text' : 'password'}
               value={token}
               onChange={(e) => {
-                setToken(e.target.value);
-                setDirty(true);
+                setDraft(e.target.value);
                 setNotice(null);
               }}
               placeholder="请输入你的 MinerU API Token"
@@ -185,7 +176,6 @@ export function KnowledgeSettings() {
         </div>
       </div>
 
-      {/* 双列解析方式对比 */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <section className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-white p-6">
           <div className="flex items-center justify-between gap-2">

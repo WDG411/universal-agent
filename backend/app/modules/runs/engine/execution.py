@@ -21,9 +21,10 @@ GRAPH_VERSION = "orchestrator-3"
 
 # 向应用服务提供判断是否可发送或恢复所需的最小快照。
 @dataclass(frozen=True, slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
-class RunCheckpoint:  # 定义 RunCheckpoint 的数据结构与行为。
-    pending_interrupt: InterruptPayload | None  # 声明pending_interrupt的类型约束。
-    original_context: RunContextSnapshot | None  # 声明原轮次的配置快照的类型约束。
+class RunCheckpoint:
+    pending_interrupt: InterruptPayload | None
+    original_context: RunContextSnapshot | None
+    response_branch: str | None = None
 
 
 # 统一生成已有检查点键，避免历史查询和继续执行使用不同的命名规则。
@@ -43,7 +44,7 @@ class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点
         # 恢复前查询持久化图状态。未决中断不能通过上一次 SSE 是否断开来推断。
         snapshot = await self.graph.aget_state(checkpoint_config(thread_id))  # 等待aget_state 的结果，结果存入snapshot。
         values = (snapshot.values or {}) if snapshot else {}  # 按当前条件为values选择对应值。
-        return RunCheckpoint(extract_pending_interrupt(snapshot), values.get("run_context"))  # 返回创建 RunCheckpoint 实例。
+        return RunCheckpoint(extract_pending_interrupt(snapshot), values.get("run_context"), values.get("response_branch"))  # 返回创建 RunCheckpoint 实例。
 
     # 新轮次记录用户消息和配置，恢复时按中断 ID 构造 Command。两条路径共用同一个翻译器。
     def events(  # 新轮次记录用户消息和配置，恢复时按中断 ID 构造 Command。两条路径共用同一个翻译器。

@@ -1,6 +1,6 @@
 // 装配知识库导航、上传入库与库级策略配置，提供独立的召回测试入口。
 
-import { useCallback, useState, type FormEvent } from 'react';  // 使用 React 的状态和生命周期能力。
+import { useCallback, useState, type FormEvent , useRef} from 'react';  // 使用 React 的状态和生命周期能力。
 import * as Tabs from '@radix-ui/react-tabs';  // 借用无障碍控件基元及其交互语义。
 import { useDropzone } from 'react-dropzone';  // 处理拖入文件和选择文件的输入交互。
 import {  // 导入下方列出的共享依赖。
@@ -208,21 +208,45 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
     }  // 结束或衔接当前声明、表达式或组件参数。
   }  // 结束或衔接当前声明、表达式或组件参数。
 
-  // 用当前库配置与局部更新合成完整写入请求。
-  function handlePatchConfig(patch: Partial<KnowledgeBaseItem['config']>) {  // 声明 handlePatchConfig 的调用入口及其输入约定。
-    if (!activeKb) return;  // 仅在当前条件满足时执行后续逻辑。
-    updateConfigMutation.mutate(  // 执行 updateConfigMutation.mutate，更新或消费当前数据。
-      {  // 结束或衔接当前声明、表达式或组件参数。
-        kb_id: activeKb.kb_id,  // 记录知识库 ID。
-        config: { ...activeKb.config, ...patch },  // 提供 config 的值或类型约束。
-      },  // 结束或衔接当前声明、表达式或组件参数。
-      {  // 结束或衔接当前声明、表达式或组件参数。
-        onError: (err) => {  // 记录在失败时输出可恢复的提示。
-          toast.error(err instanceof ApiError ? err.message : '更新检索配置失败');  // 执行 toast.error，更新或消费当前数据。
-        },  // 结束或衔接当前声明、表达式或组件参数。
-      },  // 结束或衔接当前声明、表达式或组件参数。
-    );  // 结束或衔接当前声明、表达式或组件参数。
-  }  // 结束或衔接当前声明、表达式或组件参数。
+  const latestConfigDraftRef = useRef<Record<string, KnowledgeBaseItem['config']>>({});
+  const configQueueRef = useRef<Record<string, Promise<void>>>({});
+
+  // 按知识库串行合并连续局部改动，避免第二次修改基于旧快照覆盖前一次提交。
+  function handlePatchConfig(patch: Partial<KnowledgeBaseItem['config']>) {
+    if (!activeKb) return;
+    const kbId = activeKb.kb_id;
+    const baseConfig = latestConfigDraftRef.current[kbId] ?? activeKb.config;
+    const mergedConfig = { ...baseConfig, ...patch };
+    latestConfigDraftRef.current[kbId] = mergedConfig;
+
+    const prev = configQueueRef.current[kbId] ?? Promise.resolve();
+    const next = prev
+      .catch(() => undefined)
+      .then(async () => {
+        const updated = await updateConfigMutation.mutateAsync({
+          kb_id: kbId,
+          config: mergedConfig,
+        });
+        if (latestConfigDraftRef.current[kbId] === mergedConfig) {
+          latestConfigDraftRef.current[kbId] = updated.config;
+        }
+      })
+      .catch((err: unknown) => {
+        if (latestConfigDraftRef.current[kbId] === mergedConfig) {
+          delete latestConfigDraftRef.current[kbId];
+        }
+        toast.error(err instanceof ApiError ? err.message : '更新检索配置失败');
+      })
+      .finally(() => {
+        if (configQueueRef.current[kbId] === next) {
+          delete configQueueRef.current[kbId];
+          if (latestConfigDraftRef.current[kbId] === mergedConfig) {
+            delete latestConfigDraftRef.current[kbId];
+          }
+        }
+      });
+    configQueueRef.current[kbId] = next;
+  }
 
   // 在指定的当前库上执行召回测试，展示服务端排序及匹配来源。
   async function handleRetrieveTest() {  // 声明 handleRetrieveTest 的调用入口及其输入约定。

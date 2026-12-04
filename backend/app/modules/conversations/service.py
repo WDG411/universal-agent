@@ -1,3 +1,5 @@
+from typing import Any
+from collections.abc import Awaitable, Callable
 # 会话业务负责所有权、标题和活跃度。是否需要持久数据库会话取决于调用入口。
 
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
@@ -95,3 +97,27 @@ class ChatThreadService:  # 定义 ChatThreadService 的数据结构与行为。
     async def delete_thread(self, thread: ChatThread) -> None:  # 持久化删除已经过上层归属检查的会话。
         await self._require_repo().delete(thread)  # 等待按指定条件移除记录完成。
         logger.info("删除会话", user_id=thread.user_id, thread_id=str(thread.id))  # 记录关键运行进展。
+
+    async def delete_thread_with_checkpoints(
+        self,
+        user_id: int,
+        thread_id: UUID,
+        *,
+        gate: Any,
+        delete_checkpoints: Callable[[str], Awaitable[None]],
+    ) -> None:
+        """持锁先提交业务会话删除，再清理图检查点；若检查点清理暂遇异常，由后台孤儿检查点维护任务重试回收。"""
+        thread = await self.require_owned(user_id, thread_id)
+        async with gate.reserve(thread.id) as lease:
+            if hasattr(lease, "ensure_valid"):
+                lease.ensure_valid()
+            await self.delete_thread(thread)
+            try:
+                await delete_checkpoints(str(thread.id))
+            except Exception:
+                logger.warning(
+                    "会话已删除，但清理图检查点失败，将由孤儿检查点维护任务重试",
+                    user_id=user_id,
+                    thread_id=str(thread.id),
+                    exc_info=True,
+                )

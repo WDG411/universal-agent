@@ -6,7 +6,7 @@ from uuid import UUID  # 传递固定的索引代际。
 from sqlalchemy import delete, or_, select, text  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
-from app.modules.knowledge.notifications import notify_ingestion_change, notify_ingestion_queued  # 引入 notify_ingestion_change，供下文使用。
+from app.modules.knowledge.repository import KnowledgeRepository  # 引入 notify_ingestion_change，供下文使用。
 from app.modules.knowledge.models import IngestionJob, KnowledgeBase, KnowledgeDocument
 
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
@@ -101,39 +101,9 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         )
         return [(file_name, base_name, status) for file_name, base_name, status in await self.session.execute(stmt)]
 
-    async def queue_reindex(self, model_id: str, catalog_id: UUID) -> int:  # 声明异步 queue_reindex 入口，具体输入和返回值由签名约束。
-        # 只重建已就绪的索引。保留最近一次成功入库的分块策略，新尝试使用同一个逻辑模型 ID。
-        # 等待execute 的结果，结果存入result。
-        result = await self.session.execute(text(
-            "\n"  # 保留 SQL 文本边界。
-            "            WITH ready AS (\n"  # 先锁定并收集受向量配置变更影响的文档。
-            "                SELECT d.id, d.user_id, prior.chunking\n"  # 保留文档所有者和原入库分块策略，分别用于通知和重建。
-            "                FROM knowledge.documents AS d\n"  # 从上传文档中筛选需要重建的记录。
-            "                JOIN knowledge.bases AS kb ON kb.id = d.kb_id\n"  # 按关联的知识库确定该文档使用的向量模型。
-            "                JOIN LATERAL (\n"  # 按当前文档逐个查询最近一次成功入库的分块配置。
-            "                    SELECT chunking FROM knowledge.ingestion_jobs\n"  # 从原任务历史读取分块快照。
-            "                    WHERE doc_id = d.id AND status = 'succeeded'\n"  # 限制为成功记录，避免采用失败或未提交的分块配置。
-            "                    ORDER BY id DESC LIMIT 1\n"  # 按尝试 ID 倒序取最后一次成功结果。
-            "                ) AS prior ON true\n"  # 把这个文档自己的分块快照连回待重建记录。
-            "                WHERE kb.embedding_model = :model_id AND d.status = 'ready'\n"  # 只处理使用指定模型且当前可正常检索的文档。
-            "                FOR UPDATE OF d\n"  # 锁定文档行，保护状态切换和入队操作。
-            "            ), reset AS (\n"  # 接着批量更新选中记录的入库状态。
-            "                UPDATE knowledge.documents AS d\n"  # 将更新目标定位到原上传文档。
-            "                SET status = 'processing', parent_chunks = 0, child_chunks = 0, updated_at = now()\n"  # 切回处理中并重置已就绪切片计数。
-            "                FROM ready WHERE d.id = ready.id\n"  # 把更新限定在已被上一步筛选和加锁的文档。
-            "                RETURNING d.id, d.user_id, ready.chunking\n"  # 把文档 ID 和原分块策略传给下一步。
-            "            ), jobs AS (\n"  # 在同一个 SQL 操作中创建实际队列记录。
-            "                INSERT INTO knowledge.ingestion_jobs (doc_id, user_id, chunking, embedding_model, reuse_parent_chunks, catalog_id)\n"  # 声明重建任务要写入的文档、分块策略、模型和复用标志。
-            "                SELECT id, user_id, chunking, :model_id, true, :catalog_id FROM reset RETURNING doc_id\n"  # 用原父块与配置重建向量，并返回已入队的文档 ID。
-            "            )\n"  # 结束队列写入步骤。
-            "            SELECT ready.user_id FROM jobs JOIN ready ON ready.id = jobs.doc_id\n"  # 以入队成功文档的所有者名单为结果，用于提交时发进度通知。
-            "        "), {"model_id": model_id, "catalog_id": catalog_id})  # 使用内部模型 ID作为当前表达式的输入。
-        user_ids = list(result.scalars())  # 取得本次成功入队的文档拥有者。
-        if user_ids:  # 有重建任务时唤醒消费者。
-            await notify_ingestion_queued(self.session)  # 唤醒随模型切换事务一起提交。
-        for user_id in set(user_ids):  # 逐项处理设置标志或创建去重集合中的 账户 ID。
-            await notify_ingestion_change(self.session, user_id)  # 等待notify_ingestion_change 的结果完成。
-        return len(user_ids)  # 返回统计元素数量。
+    async def queue_reindex(self, model_id: str, catalog_id: UUID) -> int:
+        # 复用知识库仓储在同一数据库事务内完成文档状态切换、重建入队与通知。
+        return await KnowledgeRepository(self.session).queue_reindex_for_model(model_id, catalog_id)
 
     async def notify_change(self, revision: CatalogRevision) -> int:  # 声明异步 notify_change 入口，具体输入和返回值由签名约束。
         # PostgreSQL 在事务成功提交后才向其他进程送出通知。

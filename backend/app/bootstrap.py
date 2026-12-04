@@ -78,7 +78,6 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         # 执行权由同一应用内的发送、恢复和删除入口共享，确保它们看到相同的会话占用状态。
         app.state.run_gate = RunGate(RedisRunGateBackend())  # 跨进程协调同一会话的独占执行权。
         app.state.run_attempts = RunAttemptRepository()  # 给每次 SSE 尝试记录独立状态与图版本。
-        await app.state.run_attempts.recover_stale_running()
         app.state.knowledge_retriever = HybridParentRetriever()  # 让聊天工具与召回测试共用同一检索实现。
 
         logger.info(  # 记录关键运行进展。
@@ -94,7 +93,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         maintenance = PeriodicMaintenanceRunner([
             MaintenanceJob("orphan_checkpoints", cleanup_orphan_checkpoints),
             MaintenanceJob("expired_sessions", cleanup_expired_sessions),
-            MaintenanceJob("stale_run_attempts", app.state.run_attempts.recover_stale_running),
+            MaintenanceJob("stale_run_attempts", lambda: app.state.run_attempts.recover_stale_running(is_thread_active=app.state.run_gate.is_active)),
             MaintenanceJob("retired_model_registries", model_registry.drain_retired),
         ])
         maintenance_task = asyncio.create_task(maintenance.run_forever())
