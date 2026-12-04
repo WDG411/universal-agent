@@ -47,7 +47,7 @@ def _resolve_agent_model(role: WorkflowModelRole, selection: ModelSelection) -> 
         selection.model_id,
         user_id=selection.user_id,
         with_fallback=not selection.is_override,
-        disable_streaming=internal and not selection.is_override,
+        disable_streaming=internal,
     )
 
 

@@ -119,6 +119,7 @@ class CatalogReferences(BaseModel):
 class PlatformView(PlatformParameters):  # 定义 PlatformView 的数据结构与行为。
     id: UUID  # 声明id的类型约束。
     has_api_key: bool  # 声明has_api_key的类型约束。
+    api_key: str | None = None  # 向当前账号所有者回显已保存的平台 API Key。
 
 
 class ModelSaveResponse(BaseModel):  # 定义 ModelSaveResponse 的数据结构与行为。
@@ -132,6 +133,35 @@ class ClearLocalVoiceProfilesResponse(OkResponse):
 
 class ImportBailianResponse(OkResponse):
     added_models: int
+
+
+class BailianPriceView(BaseModel):
+    type: str
+    price: str
+    price_unit: str
+    price_name: str
+    range_name: str
+
+
+class BailianModelQuotaView(BaseModel):
+    model: str
+    name: str
+    context_window: int | None = None
+    max_input_tokens: int | None = None
+    max_output_tokens: int | None = None
+    request_limit: int | None = None
+    request_limit_period: int | None = None
+    usage_limit: int | None = None
+    usage_limit_field: str | None = None
+    usage_limit_period: int | None = None
+    workspace_request_limit: int | None = None
+    workspace_usage_limit: int | None = None
+    prices: list[BailianPriceView] = Field(default_factory=list)
+
+
+class BailianPlatformQuotasResponse(OkResponse):
+    platform_id: UUID
+    models: list[BailianModelQuotaView]
 
 
 class ProviderView(BaseModel):  # 定义 ProviderView 的数据结构与行为。

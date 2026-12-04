@@ -9,7 +9,7 @@ from app.modules.auth.deps import get_current_user  # 引入 get_current_user，
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
+    BailianPlatformQuotasResponse, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
     ModelMetaResponse, ModelSaveResponse, ModelUpdate,
     PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, RoleUpdate,
 )  # 结束本组导入项。
@@ -74,6 +74,13 @@ async def import_bailian_speech(
     body: PlatformKey, user: User = Depends(get_current_user), service: ModelCatalogService = Depends(get_service),
 ) -> ImportBailianResponse:
     return await service.import_bailian(user, body, speech_only=True)
+
+
+@router.post("/models/platforms/quotas", response_model=BailianPlatformQuotasResponse)
+async def platform_quotas(
+    body: PlatformKey, user: User = Depends(get_current_user), service: ModelCatalogService = Depends(get_service),
+) -> BailianPlatformQuotasResponse:
+    return await service.get_bailian_quotas(user, body)
 
 
 @router.post("/models/create", response_model=OkResponse)  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
