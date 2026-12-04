@@ -5,7 +5,7 @@ CREATE SCHEMA identity;       -- 账户、登录会话、刷新令牌与私有�
 CREATE SCHEMA conversation;   -- 会话元数据与执行尝试记录
 CREATE SCHEMA model_catalog;  -- 个人平台连接、模型参数、职责绑定与目录版本
 CREATE SCHEMA knowledge;      -- 知识库、用户级解析设置、文档、入库队列与父块
-CREATE SCHEMA system;         -- 全局系统治理配置、公告、发信邮箱池与运行指标
+CREATE SCHEMA system;         -- 全局系统治理配置、公告、发信邮箱池、运行指标与迁移版本
 
 -- =============================================================================
 -- 1. 身份与会话（identity）
@@ -367,6 +367,13 @@ CREATE TABLE system.daily_metrics (
     api_requests integer NOT NULL DEFAULT 0 CHECK (api_requests >= 0),
     extra jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(extra) = 'object'),
     updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+
+CREATE TABLE system.schema_migrations (
+    version varchar(120) PRIMARY KEY,
+    checksum varchar(64) NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT now()
 );
 
 COMMIT;
