@@ -6,7 +6,13 @@ import pytest
 from app.core.exceptions import ApplicationError, ConflictError
 from app.modules.auth.models import User
 from app.modules.models import service
+from app.core.config import settings
 from app.modules.models.credentials import encrypt_key
+
+
+@pytest.fixture(autouse=True)
+def _encryption_secret(monkeypatch):
+    monkeypatch.setattr(settings.model_credentials, 'secret', 'test-independent-encryption-secret')
 from app.modules.models.models import ModelEntry, ModelPlatform
 from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformDelete, PlatformKey, PlatformUpdate
 
