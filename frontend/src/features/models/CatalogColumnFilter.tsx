@@ -42,27 +42,27 @@ export function CatalogColumnFilter({ label, options, selected, onChange }: {
           aria-label={`筛选${label}`}
           title={selected.length ? `已筛选${label}` : `筛选${label}`}
           className={cn(
-            'size-7 shrink-0 text-slate-400 hover:bg-slate-200/60 hover:text-slate-800',
+            'size-6 shrink-0 rounded text-slate-400 hover:bg-slate-200/60 hover:text-slate-800',
             (open || selected.length > 0) && 'bg-blue-50 text-blue-700',
           )}
         >
-          <Filter aria-hidden="true" className="size-3.5" />
+          <Filter aria-hidden="true" className="size-3" />
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
-          align="start"
+          align="center"
           sideOffset={6}
           aria-label={`筛选${label}`}
-          className="z-50 w-44 rounded-xl border border-slate-200 bg-white p-2 shadow-lg outline-none"
+          className="z-50 w-44 rounded-xl border border-slate-200 bg-white p-2 text-left shadow-lg outline-none"
         >
           <fieldset className="max-h-56 space-y-0.5 overflow-y-auto">
             <legend className="sr-only">{label}</legend>
             {options.map((option) => (
-              <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-slate-700 hover:bg-slate-50">
+              <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50">
                 <input
                   type="checkbox"
-                  className="size-4 accent-blue-600"
+                  className="size-3.5 accent-blue-600"
                   checked={draft.includes(option.value)}
                   onChange={(event) => {
                     const checked = event.target.checked;

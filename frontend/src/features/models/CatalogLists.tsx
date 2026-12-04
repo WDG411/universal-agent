@@ -4,7 +4,8 @@ import { Gauge, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { ModelConsoleResponse, ModelEntry, ModelPlatform } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
-import { CatalogTable } from './CatalogTable';
+import type { CatalogFilter } from './CatalogColumnFilter';
+import { CatalogTable, type CatalogColumnMeta } from './CatalogTable';
 import { modelKindLabel } from './labels';
 
 interface ListActions<T> {
@@ -20,7 +21,7 @@ function RowActions({ name, onEdit, onDelete, children }: {
   children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-end gap-1.5">
+    <div className="flex items-center justify-center gap-1.5">
       {children}
       <Button variant="ghost" size="icon" className="size-8" aria-label={`编辑 ${name}`} onClick={onEdit}>
         <Pencil aria-hidden="true" className="size-3.5" />
@@ -32,48 +33,20 @@ function RowActions({ name, onEdit, onDelete, children }: {
   );
 }
 
-function EntryName({ name, mono = false }: { name: string; mono?: boolean }) {
-  return (
-    <div
-      className={cn(
-        'truncate font-medium text-[#0F172A]',
-        mono && 'font-mono text-[13px]',
-      )}
-      title={name}
-    >
-      {name}
-    </div>
-  );
-}
-
 function EntryStatus({ label, color, textTone }: { label: string; color: string; textTone: string }) {
   return (
-    <span className={cn('inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap', textTone)}>
+    <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap', textTone)}>
       <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', color)} />
       {label}
     </span>
   );
 }
 
-const modelTypes = Object.entries(modelKindLabel).map(([value, label]) => ({ value, label }));
+const byName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+
 const modelStatuses = {
   enabled: { label: '已启用', color: 'bg-[#059669]', textTone: 'text-[#0F766E]' },
   disabled: { label: '已停用', color: 'bg-slate-400', textTone: 'text-[#64748B]' },
-};
-const statusOptions = Object.entries(modelStatuses).map(([value, { label }]) => ({ value, label }));
-
-const MODEL_COLUMN_WIDTHS: Record<string, string> = {
-  name: 'w-[38%]',
-  platform: 'w-[18%]',
-  kind: 'w-[16%]',
-  status: 'w-[14%]',
-  actions: 'w-[14%]',
-};
-
-const PLATFORM_COLUMN_WIDTHS: Record<string, string> = {
-  name: 'w-[30%]',
-  provider: 'w-[28%]',
-  actions: 'w-[42%]',
 };
 
 function modelStatus(model: ModelEntry): keyof typeof modelStatuses {
@@ -86,20 +59,69 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
 }) {
   const platformNames = new Map(catalog.platforms.map(({ id, name }) => [id, name]));
   const platformName = (model: ModelEntry) => platformNames.get(model.platform_id) ?? '未知平台';
+
   const platformOptions = Array.from(
     new Map(catalog.models.map((model) => [model.platform_id, platformName(model)])),
     ([value, label]) => ({ value, label }),
   );
-  const columns: ColumnDef<ModelEntry>[] = [
-    { id: 'name', header: '模型', cell: ({ row: { original: model } }) => <EntryName name={model.display_name} mono /> },
-    { id: 'platform', header: '平台', cell: ({ row }) => <span className="truncate whitespace-nowrap text-[#0F172A]">{platformName(row.original)}</span> },
-    { id: 'kind', header: '类型', cell: ({ row }) => <span className="whitespace-nowrap text-[#475569]">{modelKindLabel[row.original.kind]}</span> },
-    { id: 'status', header: '状态', cell: ({ row }) => <EntryStatus {...modelStatuses[modelStatus(row.original)]} /> },
+  const typeOptions = Object.entries(modelKindLabel).map(([value, label]) => ({ value, label }));
+  const statusOptions = Object.entries(modelStatuses).map(([value, { label }]) => ({ value, label }));
+
+  const filters: CatalogFilter<ModelEntry>[] = [
+    { column: 'platform', label: '平台', options: platformOptions, valueOf: (row) => row.platform_id },
+    { column: 'kind', label: '类型', options: typeOptions, valueOf: (row) => row.kind },
+    { column: 'status', label: '状态', options: statusOptions, valueOf: (row) => modelStatus(row) },
   ];
+
+  const columns: ColumnDef<ModelEntry, unknown>[] = [
+    {
+      id: 'name',
+      header: '模型',
+      accessorKey: 'display_name',
+      enableSorting: true,
+      sortingFn: (a, b) => byName.compare(a.original.display_name, b.original.display_name),
+      meta: { widthClass: 'w-[34%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => (
+        <span className="font-mono text-[13px] font-medium text-[#0F172A]">{row.original.display_name}</span>
+      ),
+    },
+    {
+      id: 'platform',
+      header: '平台',
+      enableSorting: false,
+      meta: { widthClass: 'w-[18%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] text-[#0F172A]">{platformName(row.original)}</span>,
+    },
+    {
+      id: 'kind',
+      header: '类型',
+      enableSorting: false,
+      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] text-[#475569]">{modelKindLabel[row.original.kind]}</span>,
+    },
+    {
+      id: 'status',
+      header: '状态',
+      enableSorting: false,
+      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <EntryStatus {...modelStatuses[modelStatus(row.original)]} />,
+    },
+  ];
+
   if (catalog.can_manage) {
-    columns.push({ id: 'actions', header: '操作', cell: ({ row: { original: model } }) => (
-      <RowActions name={model.display_name} onEdit={() => onEdit(model)} onDelete={() => onDelete(model)} />
-    ) });
+    columns.push({
+      id: 'actions',
+      header: '操作',
+      enableSorting: false,
+      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => (
+        <RowActions
+          name={row.original.display_name}
+          onEdit={() => onEdit(row.original)}
+          onDelete={() => onDelete(row.original)}
+        />
+      ),
+    });
   }
 
   return (
@@ -107,12 +129,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       label="模型"
       data={catalog.models}
       columns={columns}
-      columnWidths={MODEL_COLUMN_WIDTHS}
-      filters={[
-        { column: 'platform', label: '平台', options: platformOptions, valueOf: (model) => model.platform_id },
-        { column: 'kind', label: '类型', options: modelTypes, valueOf: (model) => model.kind },
-        { column: 'status', label: '状态', options: statusOptions, valueOf: modelStatus },
-      ]}
+      filters={filters}
       nameOf={(model) => model.display_name}
       searchText={(model) => [model.display_name, model.upstream_name, platformName(model), modelKindLabel[model.kind]].join(' ')}
       searchPlaceholder="搜索模型、平台或类型"
@@ -135,32 +152,63 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
 }) {
   const providers = new Map(catalog.providers.map((provider) => [provider.name, provider]));
   const providerName = (platform: ModelPlatform) => providers.get(platform.provider)?.label ?? platform.provider;
+  const endpoint = (platform: ModelPlatform) => catalog.can_manage
+    ? platform.base_url ?? providers.get(platform.provider)?.default_base_url
+    : undefined;
+
   const providerOptions = Array.from(
     new Map(catalog.platforms.map((platform) => [platform.provider, providerName(platform)])),
     ([value, label]) => ({ value, label }),
   );
-  const endpoint = (platform: ModelPlatform) => catalog.can_manage
-    ? platform.base_url ?? providers.get(platform.provider)?.default_base_url
-    : undefined;
-  const columns: ColumnDef<ModelPlatform>[] = [
-    { id: 'name', header: '平台', cell: ({ row: { original: platform } }) => <EntryName name={platform.name} /> },
-    { id: 'provider', header: '提供商', cell: ({ row }) => <span className="whitespace-nowrap text-[#0F172A]">{providerName(row.original)}</span> },
+
+  const filters: CatalogFilter<ModelPlatform>[] = [
+    { column: 'provider', label: '提供商', options: providerOptions, valueOf: (row) => row.provider },
   ];
+
+  const columns: ColumnDef<ModelPlatform, unknown>[] = [
+    {
+      id: 'name',
+      header: '平台',
+      accessorKey: 'name',
+      enableSorting: true,
+      sortingFn: (a, b) => byName.compare(a.original.name, b.original.name),
+      meta: { widthClass: 'w-[30%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] font-medium text-[#0F172A]">{row.original.name}</span>,
+    },
+    {
+      id: 'provider',
+      header: '提供商',
+      enableSorting: false,
+      meta: { widthClass: 'w-[25%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] text-[#0F172A]">{providerName(row.original)}</span>,
+    },
+  ];
+
   if (catalog.can_manage) {
-    columns.push({ id: 'actions', header: '操作', cell: ({ row: { original: platform } }) => (
-      <RowActions name={platform.name} onEdit={() => onEdit(platform)} onDelete={() => onDelete(platform)}>
-        {platform.provider === 'dashscope' && platform.has_api_key && (
-          <Button variant="outline" size="sm" onClick={() => onViewQuotas(platform)}>
-            <Gauge aria-hidden="true" className="size-3.5" /> 限流与定价
-          </Button>
-        )}
-        {platform.provider === 'dashscope' && (
-          <Button variant="outline" size="sm" disabled={importPending} onClick={() => onImport(platform)}>
-            {importPending && importingId === platform.id ? '正在同步…' : '同步百炼模型'}
-          </Button>
-        )}
-      </RowActions>
-    ) });
+    columns.push({
+      id: 'actions',
+      header: '操作',
+      enableSorting: false,
+      meta: { widthClass: 'w-[45%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => (
+        <RowActions
+          name={row.original.name}
+          onEdit={() => onEdit(row.original)}
+          onDelete={() => onDelete(row.original)}
+        >
+          {row.original.provider === 'dashscope' && row.original.has_api_key && (
+            <Button variant="outline" size="sm" onClick={() => onViewQuotas(row.original)}>
+              <Gauge aria-hidden="true" className="size-3.5" /> 限流与定价
+            </Button>
+          )}
+          {row.original.provider === 'dashscope' && (
+            <Button variant="outline" size="sm" disabled={importPending} onClick={() => onImport(row.original)}>
+              {importPending && importingId === row.original.id ? '正在同步…' : '同步百炼模型'}
+            </Button>
+          )}
+        </RowActions>
+      ),
+    });
   }
 
   return (
@@ -168,10 +216,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
       label="平台"
       data={catalog.platforms}
       columns={columns}
-      columnWidths={PLATFORM_COLUMN_WIDTHS}
-      filters={[
-        { column: 'provider', label: '提供商', options: providerOptions, valueOf: (platform) => platform.provider },
-      ]}
+      filters={filters}
       nameOf={(platform) => platform.name}
       searchText={(platform) => [platform.name, providerName(platform), endpoint(platform) ?? ''].join(' ')}
       searchPlaceholder="搜索平台或提供商"
