@@ -26,6 +26,7 @@ from .schemas import (
     ToggleManagedApiRequest,
     UpdateAnnouncementRequest,
     UpdateRoleRequest,
+    UpdateUserRequest,
 )
 from .service import ConsoleService
 
@@ -62,6 +63,15 @@ async def list_users(
     return await service.list_users()
 
 
+@router.post("/users/update", response_model=ConsoleUserItem, summary="编辑用户资料、单一角色、状态与密码")
+async def update_user(
+    request: UpdateUserRequest,
+    actor: User = Depends(require_permission("console:users:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> ConsoleUserItem:
+    return await service.update_user(actor, request)
+
+
 @router.post("/users/set-status", response_model=ConsoleUserItem, summary="启用或禁用指定账号")
 async def set_user_status(
     request: SetUserStatusRequest,
@@ -80,7 +90,7 @@ async def revoke_user_sessions(
     return await service.revoke_user_sessions(actor, request)
 
 
-@router.post("/users/set-roles", response_model=ConsoleUserItem, summary="更新指定用户的角色集合")
+@router.post("/users/set-roles", response_model=ConsoleUserItem, summary="更新指定用户的角色")
 async def set_user_roles(
     request: SetUserRolesRequest,
     actor: User = Depends(require_permission("console:users:assign_roles")),

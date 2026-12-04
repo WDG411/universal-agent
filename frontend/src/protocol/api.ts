@@ -490,3 +490,15 @@ export interface UpdateRoleRequest {
 export interface DeleteRoleRequest {
   code: string;
 }
+
+export interface UpdateUserRequest {
+  user_id: number;
+  username: string;
+  role_code: string;
+  status: ConsoleUserStatus;
+  password?: string | null;
+}
+
+export interface ConsoleUserItem {
+  role?: string;
+}

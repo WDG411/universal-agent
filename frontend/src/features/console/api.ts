@@ -18,6 +18,7 @@ import type {
   ToggleManagedApiRequest,
   UpdateAnnouncementRequest,
   UpdateRoleRequest,
+  UpdateUserRequest,
 } from '@/protocol/api';
 import { httpGet, httpPost } from '@/shared/api/http';
 
@@ -34,6 +35,21 @@ export function useConsoleUsers() {
   return useQuery({
     queryKey: consoleQueryKeys.users,
     queryFn: () => httpGet<ConsoleUserItem[]>('/console/users'),
+  });
+}
+
+export function useUpdateConsoleUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateUserRequest) =>
+      httpPost<UpdateUserRequest, ConsoleUserItem>('/console/users/update', body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
+    },
   });
 }
 
