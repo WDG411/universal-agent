@@ -7,6 +7,7 @@ from fastapi import FastAPI  # 声明 ASGI 应用或使用其依赖注入。
 
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.logging import get_logger  # 获取结构化日志器。
+from app.infra.analytics import flush_daily_metrics_to_db
 from app.infra.checkpointer import cleanup_orphan_checkpoints, close_checkpointer, init_checkpointer  # 释放图检查点连接池，并连接 LangGraph 检查点存储。
 from app.infra.maintenance import MaintenanceJob, PeriodicMaintenanceRunner
 from app.infra.database import check_database, close_database  # 核对 Docker 已准备的业务表与检查点表，并释放业务数据库连接池。
@@ -95,6 +96,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
             MaintenanceJob("expired_sessions", cleanup_expired_sessions),
             MaintenanceJob("stale_run_attempts", lambda: app.state.run_attempts.recover_stale_running(is_thread_active=app.state.run_gate.is_active)),
             MaintenanceJob("retired_model_registries", model_registry.drain_retired),
+            MaintenanceJob("daily_metrics_flush", flush_daily_metrics_to_db),
         ])
         maintenance_task = asyncio.create_task(maintenance.run_forever())
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
@@ -112,4 +114,3 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         await close_checkpointer()  # 等待释放图检查点连接池完成。
         await close_redis()  # 关闭认证缓存和限流连接池。
         await close_database()  # 等待释放业务数据库连接池完成。
-

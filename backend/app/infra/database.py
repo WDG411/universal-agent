@@ -60,7 +60,7 @@ async def check_database() -> None:  # 只读检查 Docker 已经准备好运行
             "                ('conversation.threads'), ('conversation.run_attempts'),\n"
             "                ('knowledge.bases'), ('knowledge.documents'), ('knowledge.ingestion_jobs'),\n"
             "                ('knowledge.parent_chunks'), ('knowledge.user_settings'), ('model_catalog.platforms'), ('model_catalog.models'),\n"
-            "                ('model_catalog.role_bindings'), ('model_catalog.revision'), ('system.settings'), ('system.announcements'), ('system.mail_accounts'),\n"
+            "                ('model_catalog.role_bindings'), ('model_catalog.revision'), ('system.settings'), ('system.announcements'), ('system.mail_accounts'), ('system.daily_metrics'),\n"
             "                ('checkpoint.checkpoints'), ('checkpoint.checkpoint_blobs'), ('checkpoint.checkpoint_writes')\n"
             "            ) AS required(name) WHERE to_regclass(name) IS NULL\n"
             "        "))

@@ -1,10 +1,10 @@
-# 系统治理 ORM 模型（位于 system Schema）：保存全局键值配置、系统公告与发信邮箱池。
+# 系统治理 ORM 模型（位于 system Schema）：保存全局键值配置、系统公告、发信邮箱池与日维度运行指标。
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text, Uuid, func
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, LargeBinary, String, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -59,4 +59,24 @@ class SystemMailAccount(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SystemDailyMetric(Base):
+    """系统日维度运行指标持久化表（system.daily_metrics）：配合 Redis 实时计数沉淀长期趋势数据。"""
+
+    __tablename__ = "daily_metrics"
+    __table_args__ = {"schema": "system"}
+
+    metric_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    active_users: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    new_users: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    chat_runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    chat_runs_completed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    chat_runs_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    documents_uploaded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    mail_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    mail_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    api_requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    extra: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

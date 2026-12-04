@@ -1,6 +1,6 @@
 # 系统管理控制台路由：统一校验 console:access 入口权限，并按模块细粒度校验读/写权限。
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import OkResponse
@@ -9,6 +9,7 @@ from app.infra.idempotency import optional_idempotency_key, run_idempotent
 from app.modules.auth.deps import get_current_user, require_permission
 from app.modules.auth.models import User
 
+from .analytics import AnalyticsOverviewResponse, ConsoleAnalyticsService
 from .schemas import (
     AnnouncementItem,
     ConsoleUserItem,
@@ -48,9 +49,32 @@ def get_console_service(session: AsyncSession = Depends(get_session)) -> Console
     return ConsoleService(session)
 
 
+def get_analytics_service(session: AsyncSession = Depends(get_session)) -> ConsoleAnalyticsService:
+    return ConsoleAnalyticsService(session)
+
+
 @router.get("/status", response_model=OkResponse, summary="校验管理员控制台访问权限")
 async def console_status() -> OkResponse:
     return OkResponse()
+
+
+# -----------------------------------------------------------------------------
+# 数据大屏（PG 长期聚合表 + Redis 实时指标）
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/analytics/overview",
+    response_model=AnalyticsOverviewResponse,
+    dependencies=[Depends(require_permission("console:analytics:read"))],
+    summary="获取系统数据大屏总览与日维度趋势",
+)
+async def get_analytics_overview(
+    days: int = Query(default=14, ge=7, le=30, description="统计天数（支持 7 / 14 / 30）"),
+    force_refresh: bool = Query(default=False, description="是否绕过短时缓存并同步当日实时快照"),
+    service: ConsoleAnalyticsService = Depends(get_analytics_service),
+) -> AnalyticsOverviewResponse:
+    return await service.get_overview(days=days, force_refresh=force_refresh)
 
 
 # -----------------------------------------------------------------------------
