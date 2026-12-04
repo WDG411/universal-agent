@@ -53,16 +53,19 @@ export function AppRouter() {  // 声明 AppRouter 的调用入口及其输入�
         <Route path="/settings" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/knowledge" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/voice" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
-        <Route
-          path="/console"
-          element={
-            !isAuthenticated
-              ? <Navigate to="/login" replace />
-              : hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
-                ? <ConsolePage />
-                : <Navigate to="/" replace />
-          }
-        />
+        {['/console', '/console/apis', '/console/announcements'].map((consolePath) => (
+          <Route
+            key={consolePath}
+            path={consolePath}
+            element={
+              !isAuthenticated
+                ? <Navigate to="/login" replace />
+                : hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
+                  ? <ConsolePage />
+                  : <Navigate to="/" replace />
+            }
+          />
+        ))}
         <Route path="*" element={<Navigate to={isAuthenticated ? '/' : '/login'} replace />} />{/* 渲染 Route 组件或元素。 */}
       </Routes>{/* 结束 Routes 对应的界面区域。 */}
     </BrowserRouter>  // 结束 BrowserRouter 对应的界面区域。

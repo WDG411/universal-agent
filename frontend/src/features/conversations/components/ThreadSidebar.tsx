@@ -82,7 +82,7 @@ export function ThreadSidebar({
         <div className="flex items-center gap-2.5">
           <BrandLogo size="xs" />
           <span className="font-headline text-[15px] font-semibold tracking-tight text-[#0F172A]">
-            Learn Agent
+            Universal Agent
           </span>
         </div>
       </div>

@@ -1,5 +1,14 @@
-import { ArrowLeft, Shield } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
+// 控制台独立于会话侧栏。左侧集中放控制台菜单，右侧留空供后续服务治理页面接入。
+
+import { ArrowLeft, Megaphone, Plug, Users } from 'lucide-react';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { cn } from '@/shared/lib/cn';
+
+const sections = [
+  { to: '/console', label: '用户管理', icon: Users },
+  { to: '/console/apis', label: '接口管理', icon: Plug },
+  { to: '/console/announcements', label: '公告管理', icon: Megaphone },
+];
 
 export function ConsolePage() {
   const navigate = useNavigate();
@@ -22,10 +31,26 @@ export function ConsolePage() {
           返回工作台
         </button>
 
-        <div className="flex items-center gap-2.5 rounded-lg bg-[#DBEAFE] px-3 py-2 text-[13px] font-medium text-[#1D4ED8]">
-          <Shield aria-hidden="true" className="size-4 shrink-0" />
-          <span>控制台</span>
-        </div>
+        <nav aria-label="控制台菜单" className="flex flex-wrap gap-1 sm:flex-col">
+          {sections.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end
+              replace
+              state={location.state}
+              className={({ isActive }) => cn(
+                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30',
+                isActive
+                  ? 'bg-[#DBEAFE] text-[#1D4ED8]'
+                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
+              )}
+            >
+              <Icon aria-hidden="true" className="size-4 shrink-0" />
+              {label}
+            </NavLink>
+          ))}
+        </nav>
       </aside>
 
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
