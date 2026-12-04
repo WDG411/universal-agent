@@ -1,17 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  AnnouncementItem,
   ConsoleUserItem,
+  CreateAnnouncementRequest,
+  DeleteAnnouncementRequest,
   ManagedApiItem,
-  ToggleManagedApiRequest,
+  OkResponse,
   RevokeSessionsResponse,
   RevokeUserSessionsRequest,
   SetUserStatusRequest,
+  ToggleAnnouncementRequest,
+  ToggleManagedApiRequest,
+  UpdateAnnouncementRequest,
 } from '@/protocol/api';
 import { httpGet, httpPost } from '@/shared/api/http';
 
 export const consoleQueryKeys = {
   users: ['console', 'users'] as const,
   apis: ['console', 'apis'] as const,
+  announcements: ['console', 'announcements'] as const,
+  activeAnnouncements: ['announcements', 'active'] as const,
 };
 
 export function useConsoleUsers() {
@@ -63,6 +71,72 @@ export function useToggleConsoleApi() {
         prev ? prev.map((item) => (item.key === updated.key ? updated : item)) : prev,
       );
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.apis });
+    },
+  });
+}
+
+export function useConsoleAnnouncements() {
+  return useQuery({
+    queryKey: consoleQueryKeys.announcements,
+    queryFn: () => httpGet<AnnouncementItem[]>('/console/announcements'),
+  });
+}
+
+export function useActiveAnnouncements() {
+  return useQuery({
+    queryKey: consoleQueryKeys.activeAnnouncements,
+    queryFn: () => httpGet<AnnouncementItem[]>('/announcements/active'),
+    staleTime: 60_000,
+  });
+}
+
+export function useCreateAnnouncement() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateAnnouncementRequest) =>
+      httpPost<CreateAnnouncementRequest, AnnouncementItem>('/console/announcements/create', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.announcements });
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.activeAnnouncements });
+    },
+  });
+}
+
+export function useUpdateAnnouncement() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateAnnouncementRequest) =>
+      httpPost<UpdateAnnouncementRequest, AnnouncementItem>('/console/announcements/update', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.announcements });
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.activeAnnouncements });
+    },
+  });
+}
+
+export function useToggleAnnouncement() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ToggleAnnouncementRequest) =>
+      httpPost<ToggleAnnouncementRequest, AnnouncementItem>('/console/announcements/toggle', body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<AnnouncementItem[]>(consoleQueryKeys.announcements, (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.announcements });
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.activeAnnouncements });
+    },
+  });
+}
+
+export function useDeleteAnnouncement() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: DeleteAnnouncementRequest) =>
+      httpPost<DeleteAnnouncementRequest, OkResponse>('/console/announcements/delete', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.announcements });
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.activeAnnouncements });
     },
   });
 }

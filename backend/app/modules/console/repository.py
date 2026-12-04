@@ -10,7 +10,7 @@ from app.infra.redis import cache_session
 from app.modules.auth.models import LoginSession, User, UserRole
 from app.modules.auth.sessions import REVOCATION_CHANNEL
 
-from .models import SystemSetting
+from .models import SystemAnnouncement, SystemSetting
 from .schemas import ConsoleUserItem, UserStatus
 
 
@@ -126,6 +126,57 @@ class ConsoleRepository:
         for sid in revoked_ids:
             await cache_session(sid, revoked=True)
         return len(revoked_ids)
+
+    async def list_announcements(self, *, published_only: bool = False) -> list[SystemAnnouncement]:
+        stmt = select(SystemAnnouncement)
+        if published_only:
+            stmt = stmt.where(SystemAnnouncement.published.is_(True))
+        stmt = stmt.order_by(SystemAnnouncement.updated_at.desc())
+        return list((await self.session.scalars(stmt)).all())
+
+    async def get_announcement(self, announcement_id: UUID) -> SystemAnnouncement | None:
+        return await self.session.get(SystemAnnouncement, announcement_id)
+
+    async def create_announcement(
+        self, *, title: str, content: str, level: str, published: bool, created_by: int,
+    ) -> SystemAnnouncement:
+        now = datetime.now(timezone.utc)
+        record = SystemAnnouncement(
+            title=title.strip(),
+            content=content.strip(),
+            level=level,
+            published=published,
+            created_by=created_by,
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(record)
+        await self.session.commit()
+        await self.session.refresh(record)
+        return record
+
+    async def update_announcement(
+        self, record: SystemAnnouncement, *, title: str, content: str, level: str, published: bool,
+    ) -> SystemAnnouncement:
+        record.title = title.strip()
+        record.content = content.strip()
+        record.level = level
+        record.published = published
+        record.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+        await self.session.refresh(record)
+        return record
+
+    async def toggle_announcement(self, record: SystemAnnouncement, published: bool) -> SystemAnnouncement:
+        record.published = published
+        record.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+        await self.session.refresh(record)
+        return record
+
+    async def delete_announcement(self, record: SystemAnnouncement) -> None:
+        await self.session.delete(record)
+        await self.session.commit()
 
     async def revoke_user_sessions(self, user_id: int) -> int:
         revoked_ids = await self._revoke_active_sessions_in_tx(user_id)

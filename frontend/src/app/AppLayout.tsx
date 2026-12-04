@@ -5,6 +5,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';  // 匹�
 import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';  // 引入 @/features/auth/store 提供的能力。
+import { AnnouncementBanner } from '@/features/console/AnnouncementBanner';
 import { ConversationWorkspace } from '@/features/conversations/ConversationWorkspace';  // 引入 @/features/conversations/ConversationWorkspace 提供的能力。
 import { useCreateThread, useDeleteThread, useRenameThread, useThreadList } from '@/features/conversations/api';  // 引入 @/features/conversations/api 提供的能力。
 import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/components/ThreadSidebar';  // 引入 @/features/conversations/components/ThreadSidebar 提供的能力。
@@ -92,18 +93,23 @@ export function AppLayout() {  // 声明 AppLayout 的调用入口及其输入�
         onLogout={handleLogout} /* 将 onLogout 交给此控件处理交互。 */
       />{/* 结束或衔接当前声明、表达式或组件参数。 */}
 
-      {activeSection === 'knowledge' ? (  // 补全当前数据结构或表达式的这一项。
-        <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />  // 渲染 KnowledgeWorkspace 组件或元素。
-      ) : (  // 补全当前数据结构或表达式的这一项。
-        <ConversationWorkspace /* 渲染 ConversationWorkspace 组件或元素。 */
-          accountId={user?.id}
-          threadId={threadId} /* 提供 threadId 的值或类型约束。 */
-          threadTitle={activeThread?.title} /* 提供 threadTitle 的值或类型约束。 */
-          knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */
-          onCreateFirstThread={() => void handleCreateThread()} /* 将 onCreateFirstThread 交给此控件处理交互。 */
-          onOpenKnowledgeWorkspace={() => navigate('/knowledge')} /* 将 onOpenKnowledgeWorkspace 交给此控件处理交互。 */
-        />  // 结束或衔接当前声明、表达式或组件参数。
-      )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <AnnouncementBanner />
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          {activeSection === 'knowledge' ? (  // 补全当前数据结构或表达式的这一项。
+            <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />  // 渲染 KnowledgeWorkspace 组件或元素。
+          ) : (  // 补全当前数据结构或表达式的这一项。
+            <ConversationWorkspace /* 渲染 ConversationWorkspace 组件或元素。 */
+              accountId={user?.id}
+              threadId={threadId} /* 提供 threadId 的值或类型约束。 */
+              threadTitle={activeThread?.title} /* 提供 threadTitle 的值或类型约束。 */
+              knowledgeBases={knowledgeBases} /* 提供 knowledgeBases 的值或类型约束。 */
+              onCreateFirstThread={() => void handleCreateThread()} /* 将 onCreateFirstThread 交给此控件处理交互。 */
+              onOpenKnowledgeWorkspace={() => navigate('/knowledge')} /* 将 onOpenKnowledgeWorkspace 交给此控件处理交互。 */
+            />  // 结束或衔接当前声明、表达式或组件参数。
+          )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
+        </div>
+      </div>
     </div>  // 结束 div 对应的界面区域。
   );  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。

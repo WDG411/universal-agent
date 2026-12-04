@@ -295,4 +295,17 @@ CREATE TABLE system.settings (
 INSERT INTO system.settings (key, value) VALUES
     ('registration_enabled', 'true'::jsonb);
 
+
+CREATE TABLE system.announcements (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    title varchar(120) NOT NULL CHECK (length(btrim(title)) > 0),
+    content text NOT NULL CHECK (length(btrim(content)) > 0),
+    level varchar(16) NOT NULL DEFAULT 'info' CHECK (level IN ('info', 'warning', 'important')),
+    published boolean NOT NULL DEFAULT false,
+    created_by bigint REFERENCES identity.users (id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ix_announcements_published_updated ON system.announcements (published, updated_at DESC);
+
 COMMIT;

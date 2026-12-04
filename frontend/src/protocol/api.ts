@@ -415,3 +415,39 @@ export interface ToggleManagedApiRequest {
 export interface RegistrationStatusResponse {
   registration_enabled: boolean;
 }
+
+export type AnnouncementLevel = 'info' | 'warning' | 'important';
+
+export interface AnnouncementItem {
+  id: string;
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateAnnouncementRequest {
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
+}
+
+export interface UpdateAnnouncementRequest {
+  id: string;
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
+}
+
+export interface ToggleAnnouncementRequest {
+  id: string;
+  published: boolean;
+}
+
+export interface DeleteAnnouncementRequest {
+  id: string;
+}
