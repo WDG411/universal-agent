@@ -9,7 +9,6 @@ import {
   Layers,
   Loader2,
   Plus,
-  Search,
   Settings2,
   Trash2,
   UploadCloud,
@@ -18,7 +17,6 @@ import { toast } from 'sonner';
 import { useModelCatalog } from '@/features/models/api';
 import type { ChunkStrategy, KnowledgeBaseItem, KnowledgeDocumentItem } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
-import { Badge } from '@/shared/components/ui/Badge';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot, DialogTrigger } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
@@ -30,12 +28,12 @@ import {
   useDeleteKnowledgeBase,
   useDeleteKnowledgeDocument,
   useKnowledgeBaseList,
-  useRetrievePreview,
   useUpdateKnowledgeConfig,
   useUploadKnowledgeDocument,
 } from '../api';
 import { DocumentIngestDialog } from './DocumentIngestDialog';
 import { KnowledgeDocumentList } from './KnowledgeDocumentList';
+import { KnowledgeRetrievePanel } from './KnowledgeRetrievePanel';
 
 const CHUNK_STRATEGY_OPTIONS = [
   {
@@ -79,7 +77,6 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
   const deleteKbMutation = useDeleteKnowledgeBase();
   const uploadDocMutation = useUploadKnowledgeDocument();
   const deleteDocMutation = useDeleteKnowledgeDocument();
-  const retrievePreviewMutation = useRetrievePreview();
 
   const knowledgeBases: KnowledgeBaseItem[] = Array.isArray(kbListQuery.data)
     ? kbListQuery.data
@@ -90,7 +87,6 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [tab, setTab] = useState<'documents' | 'settings' | 'retrieve'>('documents');
-  const [retrieveQuery, setRetrieveQuery] = useState('');
   const [chunkDraft, setChunkDraft] = useState<ChunkDraft>();
   const [topKDraft, setTopKDraft] = useState<{ kbId: string; value: string }>();
   const [pendingDeleteKb, setPendingDeleteKb] = useState<KnowledgeBaseItem | null>(null);
@@ -241,19 +237,6 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
         }
       });
     configQueueRef.current[kbId] = next;
-  }
-
-  async function handleRetrieveTest() {
-    if (!activeKb || !retrieveQuery.trim()) return;
-    try {
-      await retrievePreviewMutation.mutateAsync({
-        query: retrieveQuery.trim(),
-        kb_ids: [activeKb.kb_id],
-        top_k: activeKb.config.top_k,
-      });
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '召回测试失败');
-    }
   }
 
   const roles = modelCatalog.data?.role_options ?? [];
@@ -647,71 +630,12 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                 </div>
               </Tabs.Content>
 
-              <Tabs.Content value="retrieve" className="space-y-4 outline-none">
-                <div className="rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-2xs sm:p-5">
-                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                    <Input
-                      value={retrieveQuery}
-                      onChange={(e) => setRetrieveQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing) return;
-                        if (e.key === 'Enter') {
-                          void handleRetrieveTest();
-                        }
-                      }}
-                      placeholder="输入问题，按当前知识库策略检索"
-                      className="flex-1"
-                    />
-                    <Button
-                      size="sm"
-                      disabled={!retrieveQuery.trim() || retrievePreviewMutation.isPending}
-                      onClick={() => void handleRetrieveTest()}
-                      className="h-9 shrink-0 px-4"
-                    >
-                      {retrievePreviewMutation.isPending ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Search className="h-3.5 w-3.5" />
-                      )}
-                      <span>执行检索</span>
-                    </Button>
-                  </div>
-                </div>
-
-                {retrievePreviewMutation.data && (
-                  <div className="space-y-3">
-                    {retrievePreviewMutation.data.length === 0 ? (
-                      <div className="rounded-2xl border border-zinc-200/80 bg-white py-10 text-center text-xs text-zinc-400">
-                        未在当前启用的文档中检索到匹配父块
-                      </div>
-                    ) : (
-                      retrievePreviewMutation.data.map((chunk, idx) => (
-                        <div
-                          key={chunk.parent_id}
-                          className="rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-2xs"
-                        >
-                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <Badge tone="blue">#{idx + 1}</Badge>
-                              <span className="font-semibold text-zinc-900">{chunk.file_name}</span>
-                              {(chunk.section_path ?? []).length > 0 && (
-                                <span className="text-[11px] text-zinc-500">
-                                  {(chunk.section_path ?? []).join(' > ')}
-                                </span>
-                              )}
-                            </div>
-                            <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700">
-                              score: {chunk.score.toFixed(4)}
-                            </span>
-                          </div>
-                          <p className="text-xs leading-relaxed whitespace-pre-wrap text-zinc-700">
-                            {chunk.content}
-                          </p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
+              <Tabs.Content value="retrieve" className="outline-none">
+                <KnowledgeRetrievePanel
+                  key={activeKb.kb_id}
+                  kbId={activeKb.kb_id}
+                  topK={activeKb.config.top_k}
+                />
               </Tabs.Content>
             </Tabs.Root>
           </div>
