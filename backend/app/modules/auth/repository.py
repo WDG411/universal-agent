@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import ConflictError
+
 from .exceptions import UsernameAlreadyExistsError
 from .models import RolePermission, User, UserRole
 
@@ -43,9 +45,14 @@ class AuthRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def create_user(self, username: str, password_hash: str) -> User:
+    async def get_by_email(self, email: str) -> User | None:
+        stmt = select(User).where(User.email == email)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def create_user(self, username: str, email: str, password_hash: str) -> User:
         """写入新用户记录并默认分配普通用户角色（user）；并发触发唯一约束冲突时回滚并抛出 409。"""
-        user = User(username=username, password_hash=password_hash)
+        user = User(username=username, email=email, password_hash=password_hash)
         self.session.add(user)
         try:
             await self.session.flush()
@@ -53,6 +60,9 @@ class AuthRepository:
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
+            err_msg = str(exc.orig).lower() if exc.orig else ""
+            if "email" in err_msg:
+                raise ConflictError("该邮箱已被注册", code="EMAIL_ALREADY_EXISTS") from exc
             raise UsernameAlreadyExistsError() from exc
         await self.session.refresh(user)
         user.set_access((DEFAULT_USER_ROLE,), ())

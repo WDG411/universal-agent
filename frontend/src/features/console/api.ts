@@ -3,9 +3,12 @@ import type {
   AnnouncementItem,
   ConsoleUserItem,
   CreateAnnouncementRequest,
+  CreateMailAccountRequest,
   CreateRoleRequest,
   DeleteAnnouncementRequest,
+  DeleteMailAccountRequest,
   DeleteRoleRequest,
+  MailAccountItem,
   ManagedApiItem,
   OkResponse,
   PermissionItem,
@@ -14,9 +17,12 @@ import type {
   RoleItem,
   SetUserRolesRequest,
   SetUserStatusRequest,
+  TestMailAccountRequest,
   ToggleAnnouncementRequest,
+  ToggleMailAccountRequest,
   ToggleManagedApiRequest,
   UpdateAnnouncementRequest,
+  UpdateMailAccountRequest,
   UpdateRoleRequest,
   UpdateUserRequest,
 } from '@/protocol/api';
@@ -29,6 +35,7 @@ export const consoleQueryKeys = {
   apis: ['console', 'apis'] as const,
   announcements: ['console', 'announcements'] as const,
   activeAnnouncements: ['announcements', 'active'] as const,
+  mailAccounts: ['console', 'mail-accounts'] as const,
 };
 
 export function useConsoleUsers() {
@@ -226,6 +233,71 @@ export function useDeleteAnnouncement() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.announcements });
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.activeAnnouncements });
+    },
+  });
+}
+
+export function useConsoleMailAccounts() {
+  return useQuery({
+    queryKey: consoleQueryKeys.mailAccounts,
+    queryFn: () => httpGet<MailAccountItem[]>('/console/mail-accounts'),
+  });
+}
+
+export function useCreateMailAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: CreateMailAccountRequest) =>
+      httpPost<CreateMailAccountRequest, MailAccountItem>('/console/mail-accounts/create', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
+    },
+  });
+}
+
+export function useUpdateMailAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateMailAccountRequest) =>
+      httpPost<UpdateMailAccountRequest, MailAccountItem>('/console/mail-accounts/update', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
+    },
+  });
+}
+
+export function useToggleMailAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ToggleMailAccountRequest) =>
+      httpPost<ToggleMailAccountRequest, MailAccountItem>('/console/mail-accounts/toggle', body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<MailAccountItem[]>(consoleQueryKeys.mailAccounts, (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
+    },
+  });
+}
+
+export function useDeleteMailAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: DeleteMailAccountRequest) =>
+      httpPost<DeleteMailAccountRequest, OkResponse>('/console/mail-accounts/delete', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
+    },
+  });
+}
+
+export function useTestMailAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: TestMailAccountRequest) =>
+      httpPost<TestMailAccountRequest, MailAccountItem>('/console/mail-accounts/test', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
     },
   });
 }

@@ -20,8 +20,8 @@ from app.modules.console.service import ConsoleService
 
 
 def _actor() -> User:
-    u = User(id=1, username="admin", password_hash="hash", status="active")
-    u.set_access(("admin",), ("console:access", "system:settings:write"))
+    u = User(id=1, username="admin", email="admin@example.com", password_hash="hash", status="active")
+    u.set_access(("admin",), ("console:access", "console:apis:read", "console:apis:write"))
     return u
 
 
@@ -49,7 +49,14 @@ async def test_register_returns_403_when_registration_disabled(monkeypatch):
     monkeypatch.setattr(auth_service_mod, "is_registration_enabled", AsyncMock(return_value=False))
     svc = AuthService(Mock())
     with pytest.raises(ForbiddenError) as exc:
-        await svc.register(RegisterRequest(username="newuser", password="password123"))
+        await svc.register(
+            RegisterRequest(
+                username="newuser",
+                email="newuser@example.com",
+                email_code="123456",
+                password="password123",
+            ),
+        )
     assert exc.value.status_code == 403
     assert exc.value.code == "REGISTRATION_DISABLED"
 

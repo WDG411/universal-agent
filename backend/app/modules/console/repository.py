@@ -1,4 +1,4 @@
-# 系统控制台数据访问层：查询与变更用户、RBAC 角色权限、受控接口与系统公告。
+# 系统控制台数据访问层：查询与变更用户、RBAC 角色权限、受控接口、系统公告与发信邮箱池。
 
 from datetime import datetime, timezone
 from uuid import UUID
@@ -10,7 +10,7 @@ from app.infra.redis import cache_session
 from app.modules.auth.models import LoginSession, Permission, Role, RolePermission, User, UserRole
 from app.modules.auth.sessions import REVOCATION_CHANNEL
 
-from .models import SystemAnnouncement, SystemSetting
+from .models import SystemAnnouncement, SystemMailAccount, SystemSetting
 from .schemas import ConsoleUserItem, RoleItem, UserStatus
 
 
@@ -33,6 +33,9 @@ class ConsoleRepository:
 
     async def get_user_by_username(self, username: str) -> User | None:
         return await self.session.scalar(select(User).where(User.username == username))
+
+    async def get_user_by_email(self, email: str) -> User | None:
+        return await self.session.scalar(select(User).where(User.email == email))
 
     async def list_users(self) -> list[ConsoleUserItem]:
         users = list((await self.session.scalars(select(User).order_by(User.id.asc()))).all())
@@ -71,6 +74,7 @@ class ConsoleRepository:
                 ConsoleUserItem(
                     id=u.id,
                     username=u.username,
+                    email=u.email,
                     status="disabled" if u.status == "disabled" else "active",
                     role=primary,
                     roles=[primary],
@@ -107,6 +111,7 @@ class ConsoleRepository:
         return ConsoleUserItem(
             id=user.id,
             username=user.username,
+            email=user.email,
             status="disabled" if user.status == "disabled" else "active",
             role=primary,
             roles=[primary],
@@ -142,11 +147,13 @@ class ConsoleRepository:
         user: User,
         *,
         username: str,
+        email: str,
         status: UserStatus,
         role_code: str,
         password_hash: str | None = None,
     ) -> int:
         user.username = username
+        user.email = email
         user.status = status
         if password_hash is not None:
             user.password_hash = password_hash
@@ -379,6 +386,96 @@ class ConsoleRepository:
         return record
 
     async def delete_announcement(self, record: SystemAnnouncement) -> None:
+        await self.session.delete(record)
+        await self.session.commit()
+
+    # -------------------------------------------------------------------------
+    # 发信邮箱池（system.mail_accounts）
+    # -------------------------------------------------------------------------
+
+    async def list_mail_accounts(self) -> list[SystemMailAccount]:
+        stmt = select(SystemMailAccount).order_by(
+            SystemMailAccount.priority.asc(),
+            SystemMailAccount.created_at.asc(),
+        )
+        return list((await self.session.scalars(stmt)).all())
+
+    async def get_mail_account(self, account_id: UUID) -> SystemMailAccount | None:
+        return await self.session.get(SystemMailAccount, account_id)
+
+    async def create_mail_account(
+        self,
+        *,
+        name: str,
+        smtp_host: str,
+        smtp_port: int,
+        use_tls: bool,
+        username: str,
+        password_ciphertext: bytes,
+        from_email: str,
+        from_name: str,
+        enabled: bool,
+        priority: int,
+    ) -> SystemMailAccount:
+        now = datetime.now(timezone.utc)
+        record = SystemMailAccount(
+            name=name.strip(),
+            smtp_host=smtp_host.strip(),
+            smtp_port=smtp_port,
+            use_tls=use_tls,
+            username=username.strip(),
+            password_ciphertext=password_ciphertext,
+            from_email=from_email,
+            from_name=from_name.strip(),
+            enabled=enabled,
+            priority=priority,
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(record)
+        await self.session.commit()
+        await self.session.refresh(record)
+        return record
+
+    async def update_mail_account(
+        self,
+        record: SystemMailAccount,
+        *,
+        name: str,
+        smtp_host: str,
+        smtp_port: int,
+        use_tls: bool,
+        username: str,
+        password_ciphertext: bytes | None,
+        from_email: str,
+        from_name: str,
+        enabled: bool,
+        priority: int,
+    ) -> SystemMailAccount:
+        record.name = name.strip()
+        record.smtp_host = smtp_host.strip()
+        record.smtp_port = smtp_port
+        record.use_tls = use_tls
+        record.username = username.strip()
+        if password_ciphertext is not None:
+            record.password_ciphertext = password_ciphertext
+        record.from_email = from_email
+        record.from_name = from_name.strip()
+        record.enabled = enabled
+        record.priority = priority
+        record.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+        await self.session.refresh(record)
+        return record
+
+    async def toggle_mail_account(self, record: SystemMailAccount, enabled: bool) -> SystemMailAccount:
+        record.enabled = enabled
+        record.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+        await self.session.refresh(record)
+        return record
+
+    async def delete_mail_account(self, record: SystemMailAccount) -> None:
         await self.session.delete(record)
         await self.session.commit()
 

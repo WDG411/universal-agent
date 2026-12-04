@@ -14,7 +14,7 @@ from app.modules.auth.schemas import UserInfo
 
 
 def _make_user(username: str, roles: tuple[str, ...], permissions: tuple[str, ...]) -> User:
-    user = User(id=1, username=username, password_hash="hash", status="active")
+    user = User(id=1, username=username, email=f"{username}@example.com", password_hash="hash", status="active")
     user.set_access(roles, permissions)
     return user
 
@@ -48,6 +48,7 @@ async def test_require_role_allows_matching_role_and_forbids_others():
 def test_user_info_serializes_roles_and_permissions():
     admin = _make_user("admin", ("admin",), ("console:access", "system:settings:write"))
     info = UserInfo.model_validate(admin)
+    assert info.email == "admin@example.com"
     assert info.roles == ["admin"]
     assert info.permissions == ["console:access", "system:settings:write"]
 
@@ -71,7 +72,8 @@ async def test_create_user_always_assigns_default_user_role():
         async def refresh(self, _obj):
             return None
 
-    user = await AuthRepository(FakeSession()).create_user("newbie", "hashed")  # type: ignore[arg-type]
+    user = await AuthRepository(FakeSession()).create_user("newbie", "newbie@example.com", "hashed")  # type: ignore[arg-type]
+    assert user.email == "newbie@example.com"
     assert user.roles == [DEFAULT_USER_ROLE]
     assert user.permissions == []
     role_rows = [obj for obj in added if isinstance(obj, UserRole)]
@@ -80,15 +82,17 @@ async def test_create_user_always_assigns_default_user_role():
     assert role_rows[0].role_code == "user"
 
 
-def test_schema_sql_defines_clean_rbac_tables_without_is_admin():
+def test_schema_sql_defines_clean_rbac_and_mail_pool_tables():
     sql = (Path(__file__).resolve().parents[2] / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
     assert "is_admin" not in sql
     for expected in (
+        "email varchar(255) NOT NULL UNIQUE",
         "CREATE TABLE identity.roles",
         "CREATE TABLE identity.permissions",
         "CREATE TABLE identity.role_permissions",
         "CREATE TABLE identity.user_roles",
-        "'console:access'",
-        "('admin', 'console:access')",
+        "CREATE TABLE system.mail_accounts",
+        "'console:mail:read'",
+        "'console:mail:write'",
     ):
         assert expected in sql

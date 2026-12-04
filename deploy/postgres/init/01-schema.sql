@@ -5,7 +5,7 @@ CREATE SCHEMA identity;       -- 账户、登录会话、刷新令牌与私有�
 CREATE SCHEMA conversation;   -- 会话元数据与执行尝试记录
 CREATE SCHEMA model_catalog;  -- 个人平台连接、模型参数、职责绑定与目录版本
 CREATE SCHEMA knowledge;      -- 知识库、用户级解析设置、文档、入库队列与父块
-CREATE SCHEMA system;         -- 全局系统治理配置与公告
+CREATE SCHEMA system;         -- 全局系统治理配置、公告与发信邮箱池
 
 -- =============================================================================
 -- 1. 身份与会话（identity）
@@ -14,6 +14,7 @@ CREATE SCHEMA system;         -- 全局系统治理配置与公告
 CREATE TABLE identity.users (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     username varchar(80) NOT NULL UNIQUE,
+    email varchar(255) NOT NULL UNIQUE,
     password_hash varchar(255) NOT NULL,
     status varchar(30) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -63,6 +64,8 @@ INSERT INTO identity.permissions (code, description) VALUES
     ('console:apis:write', '切换受控接口开放状态'),
     ('console:announcements:read', '查看全部系统公告（含草稿）'),
     ('console:announcements:write', '新建、编辑、发布/下线与删除系统公告'),
+    ('console:mail:read', '查看发信邮箱池配置'),
+    ('console:mail:write', '新建、编辑、启停、测试与删除发信邮箱'),
     ('system:settings:write', '修改全局服务治理设置');
 
 INSERT INTO identity.role_permissions (role_code, permission_code) VALUES
@@ -76,6 +79,8 @@ INSERT INTO identity.role_permissions (role_code, permission_code) VALUES
     ('admin', 'console:apis:write'),
     ('admin', 'console:announcements:read'),
     ('admin', 'console:announcements:write'),
+    ('admin', 'console:mail:read'),
+    ('admin', 'console:mail:write'),
     ('admin', 'system:settings:write');
 
 CREATE TABLE identity.sessions (
@@ -325,5 +330,25 @@ CREATE TABLE system.announcements (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_announcements_published_updated ON system.announcements (published, updated_at DESC);
+
+
+CREATE TABLE system.mail_accounts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name varchar(80) NOT NULL CHECK (length(btrim(name)) > 0),
+    smtp_host varchar(255) NOT NULL CHECK (length(btrim(smtp_host)) > 0),
+    smtp_port integer NOT NULL CHECK (smtp_port BETWEEN 1 AND 65535),
+    use_tls boolean NOT NULL DEFAULT true,
+    username varchar(255) NOT NULL CHECK (length(btrim(username)) > 0),
+    password_ciphertext bytea NOT NULL,
+    from_email varchar(255) NOT NULL CHECK (length(btrim(from_email)) > 0),
+    from_name varchar(120) NOT NULL DEFAULT 'Universal Agent',
+    enabled boolean NOT NULL DEFAULT true,
+    priority integer NOT NULL DEFAULT 100 CHECK (priority BETWEEN 0 AND 10000),
+    last_used_at timestamptz,
+    last_error varchar(500),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ix_mail_accounts_dispatch ON system.mail_accounts (enabled, priority ASC, last_used_at ASC NULLS FIRST);
 
 COMMIT;

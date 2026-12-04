@@ -52,32 +52,31 @@ async def open_session() -> AsyncGenerator[AsyncSession, None]:  # 打开独立�
 async def check_database() -> None:  # 只读检查 Docker 已经准备好运行所需的表。
     """在接受请求前验证数据库连接和初始化结构。"""
     async with engine.connect() as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
-        # 等待scalars 的结果，结果存入result。
         result = await connection.scalars(text(
-            "\n"  # 保留 SQL 文本边界。
-            "            SELECT name FROM (VALUES\n"  # 从表名清单选择需要回报的关系。
-            "                ('identity.users'), ('identity.roles'), ('identity.permissions'), ('identity.role_permissions'), ('identity.user_roles'), ('identity.sessions'), ('identity.refresh_tokens'),\n"  # 检查鉴权和刷新凭证表。
+            "\n"
+            "            SELECT name FROM (VALUES\n"
+            "                ('identity.users'), ('identity.roles'), ('identity.permissions'), ('identity.role_permissions'), ('identity.user_roles'), ('identity.sessions'), ('identity.refresh_tokens'),\n"
             "                ('identity.voice_profiles'),\n"
-            "                ('conversation.threads'), ('conversation.run_attempts'),\n"  # 确保账户、会话及执行尝试表已经存在。
-            "                ('knowledge.bases'), ('knowledge.documents'), ('knowledge.ingestion_jobs'),\n"  # 确认知识库、上传文件及入库队列表已经创建。
-            "                ('knowledge.parent_chunks'), ('knowledge.user_settings'), ('model_catalog.platforms'), ('model_catalog.models'),\n"  # 确认父块、模型平台与模型明细表已经创建。
-            "                ('model_catalog.role_bindings'), ('model_catalog.revision'), ('system.settings'), ('system.announcements'),\n"  # 确认默认职责和目录版本表已经创建。
-            "                ('checkpoint.checkpoints'), ('checkpoint.checkpoint_blobs'), ('checkpoint.checkpoint_writes')\n"  # 确认 LangGraph Saver 使用的三个持久化表已经创建。
-            "            ) AS required(name) WHERE to_regclass(name) IS NULL\n"  # 只返回 PostgreSQL 找不到的表名，从而区分完整初始化和空库。
-            "        "))  # 附加这行文字到当前模板或固定值。
-        if missing := result.all():  # 仅当条件成立时执行：取得all 的结果并暂存。
-            raise RuntimeError(f"PostgreSQL 尚未由 Docker 初始化，缺少表：{', '.join(missing)}")  # 抛出创建 RuntimeError 实例，交由上层处理。
+            "                ('conversation.threads'), ('conversation.run_attempts'),\n"
+            "                ('knowledge.bases'), ('knowledge.documents'), ('knowledge.ingestion_jobs'),\n"
+            "                ('knowledge.parent_chunks'), ('knowledge.user_settings'), ('model_catalog.platforms'), ('model_catalog.models'),\n"
+            "                ('model_catalog.role_bindings'), ('model_catalog.revision'), ('system.settings'), ('system.announcements'), ('system.mail_accounts'),\n"
+            "                ('checkpoint.checkpoints'), ('checkpoint.checkpoint_blobs'), ('checkpoint.checkpoint_writes')\n"
+            "            ) AS required(name) WHERE to_regclass(name) IS NULL\n"
+            "        "))
+        if missing := result.all():
+            raise RuntimeError(f"PostgreSQL 尚未由 Docker 初始化，缺少表：{', '.join(missing)}")
         scoped = await connection.scalar(text(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
             "WHERE table_schema = 'model_catalog' AND table_name = 'revision' AND column_name = 'user_id')"
         ))
         if not scoped:
             raise RuntimeError("当前 PostgreSQL 使用共享模型目录结构，请使用初始化 SQL 创建新数据库")
-    logger.info("PostgreSQL 业务数据库连接池就绪")  # 记录关键运行进展。
+    logger.info("PostgreSQL 业务数据库连接池就绪")
 
 
 # 关闭业务连接池，释放空闲连接和事件循环资源。
-async def close_database() -> None:  # 关闭业务连接池，释放空闲连接和事件循环资源。
+async def close_database() -> None:
     """应用关闭时释放数据库连接池"""
-    await engine.dispose()  # 等待dispose 的结果完成。
-    logger.info("PostgreSQL 业务数据库连接池已关闭")  # 记录关键运行进展。
+    await engine.dispose()
+    logger.info("PostgreSQL 业务数据库连接池已关闭")

@@ -6,12 +6,28 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 TrimmedUsername = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=80)]
+TrimmedEmail = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=255)]
+
+
+class SendEmailCodeRequest(BaseModel):
+    """发送注册邮箱验证码请求体"""
+
+    email: TrimmedEmail
+
+
+class SendEmailCodeResponse(BaseModel):
+    """发送注册邮箱验证码响应体"""
+
+    ok: bool = True
+    cooldown_seconds: int = 60
 
 
 class RegisterRequest(BaseModel):
     """用户注册请求体"""
 
     username: TrimmedUsername
+    email: TrimmedEmail
+    email_code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     password: str = Field(min_length=6, max_length=128)
 
 
@@ -29,6 +45,7 @@ class UserInfo(BaseModel):
 
     id: int
     username: str
+    email: str
     roles: list[str] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
     created_at: datetime | None = None
