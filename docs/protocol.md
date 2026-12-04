@@ -84,12 +84,14 @@
 | `POST /api/knowledge/document-toggle` | `{ doc_id, enabled }` | `KnowledgeDocumentItem` | 启用或停用指定文档检索（即时生效） |
 | `POST /api/knowledge/document-delete` | `{ doc_id }` | `{ ok: true }` | 删除指定文档并清理 Milvus 子块与 PG 父块 |
 | `POST /api/knowledge/retrieve` | `{ query, kb_ids, top_k? }` | `RetrievedChunkItem[]` | 查询扩展、混合召回与重排预览 |
+| `GET /api/knowledge/settings` | — | `{ has_mineru_token, mineru_token, updated_at }` | 获取当前账号的知识库解析设置（向本人回显已保存的 MinerU Token） |
+| `POST /api/knowledge/settings` | `{ mineru_token }` | `{ has_mineru_token, mineru_token, updated_at }` | 保存或更新当前账号的个人 MinerU Token；传空字符串清除 |
 
 知识库配置的 `query_strategy` 可选 `single` 或 `multi_query`，旧配置默认 `single`。多查询策略保留原始查询，额外生成最多两条改写或子问题，按父块融合召回，使用原查询重排。召回测试和 Agent 共用该策略。指定多个库时以请求顺序中的第一个可访问库作为检索策略，召回范围仍覆盖所有指定库。未指定库的 Agent 检索沿用最近更新的自有库配置。显式传入的 `top_k` 优先于库配置。
 
 上传只保存原文件。旧路径 `POST /api/knowledge/upload` 同样保存为待入库文档。策略推荐由 `chunking_advisor` 角色模型根据文件格式、大小、可读取的 PDF 页数或文本结构计数给出。推荐请求只使用元数据与统计值。建议包含 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap` 和理由。推荐服务不可用时返回 503，文档仍可按默认配置入库。
 
-确认时省略 `chunking` 即使用知识库当前的默认分块设置，传入的策略只应用于该文档。后端保存当次入库配置，向量模型沿用知识库索引。知识库内只有待确认的文档时仍可更改向量模型。富格式文件在确认和重试时校验 MinerU 配置。长 PDF 仍按页范围分批解析，合并后执行语义分块。
+确认时省略 `chunking` 即使用知识库当前的默认分块设置，传入的策略只应用于该文档。后端保存当次入库配置，向量模型沿用知识库索引。知识库内只有待确认的文档时仍可更改向量模型。富格式文件（PDF / Office / 图片）在确认和重试时严格校验当前账号已在 `knowledge.user_settings` 中配置个人 MinerU Token，服务端不提供公共兜底。长 PDF 仍按页范围分批解析，合并后执行语义分块。
 
 确认和重试返回 `status: "processing"`，表示任务已提交给独立 Worker。Worker 使用 PostgreSQL 通知唤醒和租约回收。在途文档遇到向量代际切换时回到 `queued`，继续复用原解析检查点。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留文档 ID、确认入库时的设置和已完成批次。状态为 `uploaded` 的文档可以删除，排队或执行中的文档及其知识库删除请求返回 409。
 
@@ -104,8 +106,9 @@
 | `POST /api/models/platforms/create` | `{ ok }` | 新增个人平台连接 |
 | `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新个人平台，地址或协议变化时安排受影响的向量文档重建 |
 | `POST /api/models/platforms/delete` | `{ ok }` | 传 `{ id, model_ids }`，一次删除平台及确认框列出的模型 |
-| `POST /api/models/platforms/import-bailian` | `{ ok, added_models }` | 传 `{ id }`，批量导入已接入的百炼模型到指定 DashScope 平台 |
-| `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 语音专用导入 |
+| `POST /api/models/platforms/import-bailian` | `{ ok, added_models }` | 传 `{ id }`，动态同步百炼兼容模型到指定 DashScope 平台（自动过滤三方未开通模型与非兼容模型） |
+| `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 传 `{ id }`，批量导入百炼语音识别与合成预设模型 |
+| `POST /api/models/platforms/quotas` | `{ ok, platform_id, models }` | 传 `{ id }`，查询指定 DashScope 平台（须已保存 API Key）下各模型的实时限流与定价信息 |
 | `POST /api/models/create` | `{ ok }` | 新增模型并关联平台，后端生成内部 ID |
 | `POST /api/models/update` | `{ ok, reindex_documents }` | 修改所属平台、模态和生成参数。向量空间变化时返回已排队文档数 |
 | `POST /api/models/delete` | `{ ok }` | 传 `{ id }` 删除未被引用的模型 |
@@ -116,7 +119,7 @@
 
 `base_url` 为 `null` 时使用部署配置或提供商默认地址。要求认证的提供商在保存平台时必须填写 API Key。提供商元数据通过 `requires_api_key` 声明该要求。常规账号可使用默认地址及官方 HTTPS 端点，管理员可为自己的平台配置自定义网关。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回所有者配置的 Base URL 与 `has_api_key`。
 
-批量导入按平台和上游名称去重，保留已有模型的 ID、类型和配置。新条目默认启用。导入只写入本地模型目录，各账号的实际额度以百炼控制台为准。Sambert 需使用北京地域的百炼连接。
+批量导入按平台和上游名称去重，保留已有模型的 ID、类型和配置；新条目默认启用且 `display_name` 默认与 `upstream_name` 一致。导入只写入本地模型目录，各账号的实际额度以百炼控制台为准。Sambert 需使用北京地域的百炼连接。
 
 删除平台时，`model_ids` 必须与平台当前关联的模型 ID 集合一致，省略时按空集合处理。列表有变化时返回 `409 MODEL_PLATFORM_MODELS_CHANGED`，客户端重新读取目录供用户确认。存在默认职责、知识库、入库记录或私有音色引用时返回 `409 MODEL_IN_USE`。删除在一个事务中提交，任何关联模型无法删除时整次操作失败。
 
