@@ -1,12 +1,15 @@
-// 调度发送、HITL 恢复和停止。通过当前控制器实例隔离旧连接回调，并识别缺少 done 帧的提前 EOF。
+// 调度发送、HITL 恢复和停止。支持基于 Last-Event-ID 的弱网 SSE 自动断线续传，并隔离旧连接回调。
 
 import { useCallback } from 'react';
 import type { ChatResumeRequest, ChatStreamRequest, ModelSelections } from '@/protocol/api';
 import { decodeAgentSseEvent, type AgentSseEvent, type ResumeDecision } from '@/protocol/events';
 import { ApiError } from '@/shared/api/http';
-import { postSseStream } from '@/shared/api/sse';
+import { postSseStream, resumeSseStream, type SseFrame } from '@/shared/api/sse';
 import { SessionChangedError } from '@/shared/api/token';
 import { useChatStore } from './store';
+
+const MAX_RECONNECT_ATTEMPTS = 3;
+const RECONNECT_BACKOFF_MS = [800, 1600, 2400] as const;
 
 export type ChatStreamContext =
   | { kind: 'message'; prompt: string }
@@ -18,6 +21,24 @@ export interface UseChatStreamOptions {
   models: ModelSelections;
   onSseEvent?: (threadId: string, event: AgentSseEvent, context: ChatStreamContext) => void;
   onStreamFinished?: (threadId: string, runId?: string) => void;
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function useChatStream({
@@ -38,28 +59,77 @@ export function useChatStream({
     async <TReq,>(targetThreadId: string, path: string, body: TReq, context: ChatStreamContext) => {
       const controller = new AbortController();
       let runId: string | undefined;
+      let lastEventId: string | undefined;
       let receivedDone = false;
       setController(targetThreadId, controller);
       // 仅当前控制器拥有写入资格；切换账号、重发或停止后，旧连接的迟到回调全部忽略。
       const isCurrent = () => useChatStore.getState().controllers[targetThreadId] === controller;
 
-      try {
-        await postSseStream({
-          path,
-          body,
-          signal: controller.signal,
-          onFrame: ({ event: rawEvent, data: rawData }) => {
-            if (!isCurrent()) return;
-            const decoded = decodeAgentSseEvent(rawEvent, rawData);
-            if (!decoded) return;
-            if (decoded.event === 'run_start') runId = decoded.data.run_id;
-            if (decoded.event === 'done') receivedDone = true;
-            dispatchEvent(targetThreadId, decoded);
-            onSseEvent?.(targetThreadId, decoded, context);
-          },
-        });
+      const handleFrame = ({ id, event: rawEvent, data: rawData }: SseFrame) => {
+        if (!isCurrent()) return;
+        if (id) lastEventId = id;
+        const decoded = decodeAgentSseEvent(rawEvent, rawData);
+        if (!decoded) return;
+        if (decoded.event === 'run_start') runId = decoded.data.run_id;
+        if (decoded.event === 'done') receivedDone = true;
+        dispatchEvent(targetThreadId, decoded);
+        onSseEvent?.(targetThreadId, decoded, context);
+      };
 
-        // 流正常 EOF 但未收到 done 终态帧时，主动转入异常终态，避免会话永久停留在 streaming。
+      const attemptReconnect = async (): Promise<boolean> => {
+        if (!runId || !lastEventId || controller.signal.aborted || !isCurrent()) {
+          return false;
+        }
+        for (let attempt = 0; attempt < MAX_RECONNECT_ATTEMPTS; attempt += 1) {
+          if (receivedDone || controller.signal.aborted || !isCurrent()) {
+            return receivedDone;
+          }
+          try {
+            await sleepWithAbort(RECONNECT_BACKOFF_MS[attempt] ?? 2000, controller.signal);
+            await resumeSseStream({
+              path: `/chat/runs/${encodeURIComponent(runId)}/events`,
+              lastEventId,
+              signal: controller.signal,
+              onFrame: handleFrame,
+            });
+            if (receivedDone) return true;
+          } catch (err) {
+            if (controller.signal.aborted || !isCurrent() || err instanceof SessionChangedError) {
+              throw err;
+            }
+            if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+              return false;
+            }
+          }
+        }
+        return receivedDone;
+      };
+
+      try {
+        try {
+          await postSseStream({
+            path,
+            body,
+            signal: controller.signal,
+            onFrame: handleFrame,
+          });
+        } catch (err) {
+          if (!isCurrent() || err instanceof SessionChangedError || controller.signal.aborted) {
+            throw err;
+          }
+          // 仅在网络层断开且已拿到 runId + lastEventId 时尝试自动续传；业务 4xx 错误直接透出。
+          if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+            throw err;
+          }
+          const recovered = await attemptReconnect();
+          if (!recovered) throw err;
+        }
+
+        // 流正常 EOF 但未收到 done 终态帧时，先尝试基于 Redis Stream 续传补拉剩余分片。
+        if (isCurrent() && !receivedDone && !controller.signal.aborted) {
+          await attemptReconnect();
+        }
+
         if (isCurrent() && !receivedDone) {
           if (controller.signal.aborted) {
             markCancelled(targetThreadId);
