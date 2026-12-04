@@ -30,7 +30,6 @@ async def main() -> None:  # 在单独进程管理队列资源。
         signal.signal(name, lambda *_: stop.set())  # 在安全批次边界暂停任务。
     try:  # 运行前先确认数据库初始化完成。
         await check_database()  # 连接并只读验证 Docker 提供的结构。
-        await refresh_model_catalog()  # 加载当前模型目录。
         strategies = IngestionStrategies(
             parse=parse_document_to_markdown,
             normalize_titles=normalize_document_headings,

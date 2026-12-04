@@ -17,7 +17,7 @@ from app.modules.auth.sessions import cleanup_expired_sessions
 from app.modules.auth.streams import SessionRevocations  # 管理已建立 SSE 的授权撤销。
 from app.modules.knowledge.notifications import KnowledgeNotifications  # 建立知识库变更通知协调器。
 from app.modules.knowledge.retrieval.retriever import HybridParentRetriever  # 创建支持多路召回与重排的父块检索器。
-from app.modules.models.service import listen_for_model_changes, refresh_model_catalog  # 订阅模型目录刷新通知，并按数据库版本刷新进程内模型目录。
+from app.modules.models.service import listen_for_model_changes  # 订阅模型目录刷新通知，按需刷新已缓存账号目录。
 from app.modules.runs.concurrency import RedisRunGateBackend, RunGate  # 创建会话执行权守卫。
 from app.modules.runs.engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph  # 编译可恢复的主图。
@@ -60,7 +60,6 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
     try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
         # Docker 已准备业务表和检查点表。应用先自检，再从数据库加载模型目录。
         await check_database()  # 等待核对 Docker 已准备的业务表与检查点表完成。
-        await refresh_model_catalog(eager=True)  # 等待按数据库版本刷新进程内模型目录完成。
         checkpointer = await init_checkpointer()  # 等待连接 LangGraph 检查点存储，结果存入图检查点存储器。
         # 编译唯一运行入口，工作流选择留给图中的路由节点。
         strategies = WorkflowStrategies(
@@ -96,6 +95,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
             MaintenanceJob("orphan_checkpoints", cleanup_orphan_checkpoints),
             MaintenanceJob("expired_sessions", cleanup_expired_sessions),
             MaintenanceJob("stale_run_attempts", app.state.run_attempts.recover_stale_running),
+            MaintenanceJob("retired_model_registries", model_registry.drain_retired),
         ])
         maintenance_task = asyncio.create_task(maintenance.run_forever())
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。

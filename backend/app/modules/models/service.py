@@ -132,10 +132,10 @@ def _build_registry(  # 声明 _build_registry 入口，具体输入和返回值
 
 async def refresh_model_catalog(user_id: int | None = None, *, eager: bool = False) -> None:
     if user_id is None:
-        async with open_session() as session:
-            owners = list(await session.scalars(select(CatalogRevision.user_id)))
-        for owner in owners:
+        # 仅刷新当前进程已缓存的账号，避免全表扫描与冷用户预加载。
+        for owner in model_registry.cached_user_ids():
             await refresh_model_catalog(owner, eager=eager)
+        await model_registry.drain_retired()
         return
 
     async with open_session() as session:
@@ -147,6 +147,7 @@ async def refresh_model_catalog(user_id: int | None = None, *, eager: bool = Fal
             await repo.models(user_id), await repo.roles(user_id), await repo.platforms(user_id), eager=eager,
         )
     model_registry.install(user_id, version, replacement)
+    await model_registry.drain_retired()
 
 
 async def get_user_catalog(user_id: int) -> ModelRegistry:
@@ -167,7 +168,9 @@ async def listen_for_model_changes() -> None:  # 订阅模型目录刷新通知�
                 # 将通知视作失效信号。真实目录数据始终从业务表重新读取。
                 async for notification in connection.notifies():
                     if notification.payload.isdecimal():
-                        await refresh_model_catalog(int(notification.payload))
+                        owner = int(notification.payload)
+                        if model_registry.is_cached(owner):
+                            await refresh_model_catalog(owner)
         except Exception:  # 捕获Exception并进入恢复或响应处理。
             logger.exception("模型目录监听中断")  # 记录异常及调用栈。
         # 连接异常时退避，防止 PostgreSQL 未就绪期间密集重连。
