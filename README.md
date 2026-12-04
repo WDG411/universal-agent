@@ -9,7 +9,7 @@ agent-react/
 ├── backend/    # 后端服务（FastAPI + LangGraph 编排 + RAG 检索 + 语音对话 + 异步入库 Worker）
 ├── frontend/   # 前端工作台（React 19 + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table）
 ├── deploy/     # 容器化部署编排（PostgreSQL 16 + Milvus 3.0 + MinIO + Etcd + Attu + Redis）
-└── docs/       # 架构规范、数据库字典、前后端通信协议与演进方案
+└── docs/       # 架构规范、数据库字典与前后端通信协议
 ```
 
 ## 快速启动
@@ -23,21 +23,7 @@ cd deploy
 docker compose up -d
 ```
 
-PostgreSQL 官方镜像首次初始化数据卷时按顺序执行 `deploy/postgres/init/01`–`09`，创建业务表、模型目录、检查点表与索引。已有数据卷升级时，从仓库根目录按需显式应用新增的幂等脚本：
-
-```powershell
-# 04：增加入库任务租约和索引代际。
-Get-Content -Raw -Encoding utf8 deploy/postgres/init/04-ingestion-leases.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-# 05：创建可撤销会话与刷新令牌轮换记录。
-Get-Content -Raw -Encoding utf8 deploy/postgres/init/05-auth-sessions.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-# 06–07：增加语音模型类型（asr / tts）和私有音色表。
-Get-Content -Raw -Encoding utf8 deploy/postgres/init/06-speech-models.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-Get-Content -Raw -Encoding utf8 deploy/postgres/init/07-voice-profiles.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-# 08：补充多租户目录外键校验与过期会话清理复合索引。
-Get-Content -Raw -Encoding utf8 deploy/postgres/init/08-review-indexes.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-# 09：创建用户级知识库解析设置表（knowledge.user_settings，保存个人加密 MinerU Token）。
-Get-Content -Raw -Encoding utf8 deploy/postgres/init/09-knowledge-parser-settings.sql | docker compose -f deploy/docker-compose.yml exec -T postgres sh -ec 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-```
+PostgreSQL 官方镜像首次初始化数据卷时自动执行 `deploy/postgres/init/` 下的两个基线脚本（`01-schema.sql` 业务表与索引、`02-checkpoint.sql` LangGraph 检查点表），开箱即用。
 
 ### 2. 配置并启动后端（Conda）
 
@@ -66,7 +52,7 @@ conda activate learn-agent
 python -m app.worker
 ```
 
-数据库使用 `identity`、`conversation`、`knowledge`、`model_catalog` 和 `checkpoint`。旧版访问令牌升级后须重新登录。首次部署应用前，先让 Docker 完成数据库初始化。
+数据库包含 `identity`、`conversation`、`model_catalog`、`knowledge` 和 `checkpoint` 五个 Schema。首次启动后端前先运行 Docker 完成初始化。
 
 #### 个人凭证与设置说明（无服务端公共兜底）
 
@@ -75,7 +61,6 @@ python -m app.worker
 - **模型平台与默认职责**：通过左下角头像 → **通用** → **模型控制台**（`/settings`）管理个人平台、模型和默认职责。新账号从空目录开始，先添加平台（要求认证的平台须填写 API Key），再手动添加或点击「同步百炼模型」导入模型，并按需绑定默认职责。DashScope 平台支持在列表中查看实时「限流与定价」。
 - **富格式文档解析（MinerU）**：通过左下角头像 → **通用** → **知识库**（`/settings/knowledge`）配置个人 MinerU API Token，用于 PDF / Office / 图片等富版式文档的高精度解析。未配置个人 Token 时，富格式文档入库会明确提示去设置页配置。
 
-从共享目录版本切换时，使用全新 PostgreSQL 数据库执行 `deploy/postgres/init/` 中的初始化脚本。API 与 Worker 指向同一新库，Redis 使用独立的 `REDIS_KEY_PREFIX`、实例或逻辑库，旧浏览器会话需重新登录。
 
 ### 3. 启动前端工作台
 
@@ -90,7 +75,6 @@ npm run dev
 
 前端默认运行于 `http://localhost:5173`，通过 Vite 代理将 `/api/*` 转发至后端 `http://127.0.0.1:8000`。
 
-本地同时保留旧版 `learn-agent` 时，请确认端口 8000 上运行的是从本仓库 `backend/` 启动的后端。访问 `http://127.0.0.1:8000/docs` 可检查 `GET /api/meta/models` 的响应结构，新版模型菜单依赖 `role_options` 字段。
 
 ### 语音对话
 
@@ -140,6 +124,5 @@ npm run dev
 
 - 架构与工程规范：[docs/architecture.md](./docs/architecture.md)
 - 数据库架构与字段字典：[docs/database.md](./docs/database.md)
-- 目标架构与迁移方案：[docs/redesign.md](./docs/redesign.md)
 - 前后端接口与 SSE / HITL 协议：[docs/protocol.md](./docs/protocol.md)
 - 编码与工程约束：[AGENTS.md](./AGENTS.md)

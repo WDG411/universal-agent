@@ -11,7 +11,7 @@
 agent-react/
 ├── backend/    # FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 + Redis + RAG + 语音
 ├── frontend/   # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table
-├── deploy/     # Docker Compose 与 PostgreSQL 初始化 SQL（01–09）
+├── deploy/     # Docker Compose 与 PostgreSQL 初始化 SQL（`01-schema.sql`、`02-checkpoint.sql`）
 └── docs/       # 架构蓝图（architecture.md）、数据库字典（database.md）与接口/SSE/HITL 契约（protocol.md）
 ```
 

@@ -87,9 +87,9 @@
 | `GET /api/knowledge/settings` | — | `{ has_mineru_token, mineru_token, updated_at }` | 获取当前账号的知识库解析设置（向本人回显已保存的 MinerU Token） |
 | `POST /api/knowledge/settings` | `{ mineru_token }` | `{ has_mineru_token, mineru_token, updated_at }` | 保存或更新当前账号的个人 MinerU Token；传空字符串清除 |
 
-知识库配置的 `query_strategy` 可选 `single` 或 `multi_query`，旧配置默认 `single`。多查询策略保留原始查询，额外生成最多两条改写或子问题，按父块融合召回，使用原查询重排。召回测试和 Agent 共用该策略。指定多个库时以请求顺序中的第一个可访问库作为检索策略，召回范围仍覆盖所有指定库。未指定库的 Agent 检索沿用最近更新的自有库配置。显式传入的 `top_k` 优先于库配置。
+知识库配置的 `query_strategy` 可选 `single` 或 `multi_query`，默认 `single`。多查询策略保留原始查询，额外生成最多两条改写或子问题，按父块融合召回，使用原查询重排。召回测试和 Agent 共用该策略。指定多个库时以请求顺序中的第一个可访问库作为检索策略，召回范围仍覆盖所有指定库。未指定库的 Agent 检索沿用最近更新的自有库配置。显式传入的 `top_k` 优先于库配置。
 
-上传只保存原文件。旧路径 `POST /api/knowledge/upload` 同样保存为待入库文档。策略推荐由 `chunking_advisor` 角色模型根据文件格式、大小、可读取的 PDF 页数或文本结构计数给出。推荐请求只使用元数据与统计值。建议包含 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap` 和理由。推荐服务不可用时返回 503，文档仍可按默认配置入库。
+上传只保存原文件。策略推荐由 `chunking_advisor` 角色模型根据文件格式、大小、可读取的 PDF 页数或文本结构计数给出。推荐请求只使用元数据与统计值。建议包含 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap` 和理由。推荐服务不可用时返回 503，文档仍可按默认配置入库。
 
 确认时省略 `chunking` 即使用知识库当前的默认分块设置，传入的策略只应用于该文档。后端保存当次入库配置，向量模型沿用知识库索引。知识库内只有待确认的文档时仍可更改向量模型。富格式文件（PDF / Office / 图片）在确认和重试时严格校验当前账号已在 `knowledge.user_settings` 中配置个人 MinerU Token，服务端不提供公共兜底。长 PDF 仍按页范围分批解析，合并后执行语义分块。
 
@@ -244,5 +244,5 @@ data: <json_string>
 4. **人工决策恢复**：
    - 用户在卡片中操作后，前端调用 `POST /api/chat/resume` 传入 `thread_id`、`interrupt_id` 与 `decision`。
    - 后端校验 `interrupt_id` 有效后，按中断 ID 构造 `Command(resume={interrupt_id: decision})` 恢复同一 `thread_id` 的图执行，并继续以标准 SSE 流向前端推送后续事件（支持多轮连续中断）。
-   - 恢复沿用原轮次的知识库范围、单轮模型覆盖及已记录的对话职责默认模型 ID。默认绑定的修改应用于新轮次。旧检查点缺少默认模型快照时，恢复时读取当前绑定。
+   - 恢复沿用原轮次的知识库范围、单轮模型覆盖及已记录的对话职责默认模型 ID。默认绑定的修改应用于新轮次。
    - 恢复需要原轮次的回复模型仍可用。如果该模型已停用或删除，恢复会报模型不可用。修改默认绑定只影响新轮次。

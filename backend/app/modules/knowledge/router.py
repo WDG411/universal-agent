@@ -97,7 +97,6 @@ async def delete_knowledge_base(  # 声明异步 delete_knowledge_base 入口，
 
 
 # 接收 multipart 文件并保存待确认文档，Worker 尚不能领取。
-@router.post("/upload", response_model=KnowledgeDocumentItem, status_code=201, include_in_schema=False)  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
 @router.post("/document-upload", response_model=KnowledgeDocumentItem, status_code=201, summary="上传待入库文档")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
 async def upload_document(  # 声明异步 upload_document 入口，具体输入和返回值由签名约束。
     kb_id: UUID = Form(..., description="目标知识库 ID"),  # 传入知识库 ID。

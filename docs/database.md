@@ -175,7 +175,7 @@ erDiagram
 | `started_at` | `timestamptz` | 排队时可空 | 首次开始处理的时间。进程停机回到排队时保留原值。 |
 | `finished_at` | `timestamptz` | 仅终态必填 | 这次尝试完成或失败的时间。 |
 
-入库领取使用 `lease_token` 确认 Worker 所有权，`lease_until` 保存数据库侧到期时间。索引写入目标由 `catalog_id` 标识。旧任务在首次领取时补齐该字段。在途模型切换可重新排队同一任务并更新目标代际。
+入库领取使用 `lease_token` 确认 Worker 所有权，`lease_until` 保存数据库侧到期时间。索引写入目标由 `catalog_id` 标识。在途模型切换可重新排队同一任务并更新目标代际。
 
 ### 2.7 `knowledge.parent_chunks` — RAG 父语义块
 
@@ -189,7 +189,7 @@ erDiagram
 
 ### 2.8 `knowledge.user_settings` — 用户级知识库解析设置
 
-由 [09-knowledge-parser-settings.sql](../deploy/postgres/init/09-knowledge-parser-settings.sql) 创建，用于多租户隔离保存各账号的个人 MinerU API Token，服务端不再提供公共 `MINERU_TOKEN` 环境变量兜底。
+用于多租户隔离保存各账号的个人 MinerU API Token，服务端不提供公共 `MINERU_TOKEN` 环境变量兜底。
 
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
@@ -214,15 +214,15 @@ erDiagram
 | `ux_ingestion_jobs_active_doc` | `(doc_id)`，只覆盖活跃任务，唯一 | 阻止为同一文档重复排队。 |
 | `ix_ingestion_jobs_fifo` | `(queued_at, id)`，只覆盖活跃任务 | 根据确认入队顺序领取，崩溃后未结束任务仍可领取。 |
 | `ix_parent_chunks_doc` | `(doc_id)` | 按文档替换或级联删除父块。 |
-| `ix_sessions_owner` | `(user_id)` | 查询与撤销用户登录会话（`05-auth-sessions.sql`）。 |
-| `ix_sessions_expires_at` | `(expires_at)` | 定期清理过期会话（`08-review-indexes.sql`）。 |
-| `ix_refresh_tokens_session` | `(session_id)` | 按会话查找与撤销刷新令牌链（`05-auth-sessions.sql`）。 |
-| `ix_voice_profiles_owner` / `ix_voice_profiles_model` | `(user_id)` / `(model_id)` | 列出账号音色与校验 TTS 模型引用（`07-voice-profiles.sql`）。 |
+| `ix_sessions_owner` | `(user_id)` | 查询与撤销用户登录会话。 |
+| `ix_sessions_expires_at` | `(expires_at)` | 定期清理过期会话。 |
+| `ix_refresh_tokens_session` | `(session_id)` | 按会话查找与撤销刷新令牌链。 |
+| `ix_voice_profiles_owner` / `ix_voice_profiles_model` | `(user_id)` / `(model_id)` | 列出账号音色与校验 TTS 模型引用。 |
 | `ix_models_platform` | `(platform_id)` | 按平台级联列出或删除关联模型。 |
-| `ix_role_bindings_owner_model` | `(user_id, model_id)` | 多租户维度校验默认职责引用（`08-review-indexes.sql`）。 |
-| `ix_bases_owner_embedding_model` / `ix_bases_owner_rerank_model` | `(user_id, embedding_model)` / `(user_id, rerank_model)` | 多租户维度校验知识库向量/重排模型引用（`08-review-indexes.sql`）。 |
-| `ix_ingestion_jobs_lease` | `(lease_until)` | 回收超时租约任务（`04-ingestion-leases.sql`）。 |
-| `ix_ingestion_jobs_owner_embedding_history` | `(user_id, embedding_model, id DESC)` | 多租户维度查询历史入库任务对向量模型的引用（`08-review-indexes.sql`）。 |
+| `ix_role_bindings_owner_model` | `(user_id, model_id)` | 多租户维度校验默认职责引用。 |
+| `ix_bases_owner_embedding_model` / `ix_bases_owner_rerank_model` | `(user_id, embedding_model)` / `(user_id, rerank_model)` | 多租户维度校验知识库向量/重排模型引用。 |
+| `ix_ingestion_jobs_lease` | `(lease_until)` | 回收超时租约任务。 |
+| `ix_ingestion_jobs_owner_embedding_history` | `(user_id, embedding_model, id DESC)` | 多租户维度查询历史入库任务对向量模型的引用。 |
 
 ### 2.10 模型目录字段
 
@@ -254,7 +254,7 @@ erDiagram
 | `model_catalog.revision` | `user_id` | `bigint` 主键，每个账号一行，作为目录读写锁的目标。 |
 | 同上 | `version` | `bigint`，配置变化时递增，供各进程刷新缓存。 |
 
-Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立平台与模型关系，再由 [目录版本脚本](../deploy/postgres/init/03-catalog-revisions.sql) 在注册事务中为账号创建版本记录。平台、模型和职责绑定从空开始，由账号所有者自行添加。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型都通过包含 `user_id` 的外键校验归属。平台连接和凭证从当前账号的目录读取。
+Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建立平台、模型与注册触发器（新账号注册时自动创建 `model_catalog.revision` 记录）。平台、模型和职责绑定从空开始，由账号所有者自行添加。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型都通过包含 `user_id` 的外键校验归属。平台连接和凭证从当前账号的目录读取。
 
 ## 3. PostgreSQL 图检查点字段字典
 
@@ -318,7 +318,7 @@ Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立
 | `review_passed` | 审核节点是否已放行最终候选。 |
 | `review_comment` | 审核摘要。 |
 | `review_feedback_msg_id` | 图内反馈消息 ID，供下一步定位并清除对应反馈。 |
-| `run_context` | 本轮配置快照，含挂载范围 `kb_ids`、显式模型覆盖 `models` 和四个对话职责的默认模型 ID `default_models`。恢复沿用此快照，兼容旧记录缺少 `models` 或 `default_models` 的情况。 |
+| `run_context` | 本轮配置快照，含挂载范围 `kb_ids`、显式模型覆盖 `models` 和四个对话职责的默认模型 ID `default_models`。HITL 恢复沿用此快照。 |
 
 - **HITL**。未决状态从任务中断记录读取，HTTP 层将它转换成 `interrupt_id`、`kind`、`title`、`description`、`payload`。恢复时以该中断 ID 提交人工决定给 LangGraph。数据库没有单独的 HITL 工单表。
 - **执行进度与耗时**。`report_progress` 通过工具调用参数保存在消息历史中。轮次耗时使用用户消息的 `additional_kwargs.turn_started_at`（Unix 秒）和 `turn_duration_ms`（完成后的毫秒数），因此可以覆盖跨 HITL 等待的整轮。运行尝试表只记录单次发送或恢复的开始与结束。实时 SSE 全量事件和逐 token 数据没有独立的回放表。
@@ -326,7 +326,7 @@ Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立
 
 ## 4. Milvus 子块集合字段字典
 
-按嵌入模型区分集合。每个集合名采用 `MILVUS_COLLECTION` 的前缀、`_v3_` 和模型行身份派生的哈希后缀。同名模型删除后重建会进入新的向量空间。旧命名的集合不参与这套索引。
+按嵌入模型区分集合。每个集合名采用 `MILVUS_COLLECTION` 的前缀、`_v3_` 和模型行身份派生的哈希后缀。同名模型删除后重建会进入新的向量空间。
 
 | 字段 | Milvus 类型 | 作用 |
 | --- | --- | --- |

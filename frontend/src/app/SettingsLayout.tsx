@@ -1,7 +1,7 @@
 // 设置独立于会话侧栏。左侧集中放设置菜单，右侧渲染当前设置页面。
 
 import { ArrowLeft, Boxes, Database, Mic } from 'lucide-react';
-import { Navigate, NavLink, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
+import { NavLink, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuthStore } from '@/features/auth/store';
 import { VoiceSettings } from '@/features/conversations/voice/VoiceSettings';
 import { KnowledgeSettings } from '@/features/knowledge/KnowledgeSettings';
@@ -31,13 +31,6 @@ export function SettingsLayout() {
     if (nextTab === 'platforms') nextParams.delete('tab');
     else nextParams.set('tab', nextTab);
     setParams(nextParams, { replace: true, state: location.state, preventScrollReset: true });
-  }
-
-  if (!isVoicePage && selected === 'voice') {
-    return <Navigate to="/settings/voice" replace state={location.state} />;
-  }
-  if (!isKnowledgePage && selected === 'knowledge') {
-    return <Navigate to="/settings/knowledge" replace state={location.state} />;
   }
 
   return (
