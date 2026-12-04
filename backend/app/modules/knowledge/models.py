@@ -5,7 +5,7 @@ from datetime import datetime  # 读取或表示带时间信息的业务值。
 from typing import Any, Literal  # 引入供本文件共用的 Any、Literal。
 
 # 引入供本文件共用的 BigInteger、Boolean、DateTime、ForeignKey。
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, Computed, DateTime, ForeignKey, ForeignKeyConstraint, Identity, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 from sqlalchemy.orm import Mapped, mapped_column  # 映射 ORM 字段与数据库列。
 
@@ -20,7 +20,21 @@ class KnowledgeBase(TimestampMixin, Base):  # 定义 KnowledgeBase 的数据结�
     """拥有一套有效检索配置和一个确定的 Milvus 向量模型。"""
 
     __tablename__ = "bases"  # 设置__tablename__。
-    __table_args__ = {"schema": "knowledge"}  # 设置__table_args__。
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("user_id", "embedding_model"),
+            ("model_catalog.models.user_id", "model_catalog.models.id"),
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        ForeignKeyConstraint(
+            ("user_id", "rerank_model"),
+            ("model_catalog.models.user_id", "model_catalog.models.id"),
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        {"schema": "knowledge"},
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)  # 为id映射 ORM 字段与数据库列。
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("identity.users.id", ondelete="CASCADE"))  # 为账户 ID映射 ORM 字段与数据库列。
@@ -28,6 +42,9 @@ class KnowledgeBase(TimestampMixin, Base):  # 定义 KnowledgeBase 的数据结�
     description: Mapped[str] = mapped_column(String(500), default="")  # 为可读约束说明映射 ORM 字段与数据库列。
     embedding_model: Mapped[str] = mapped_column(Text)  # 为索引向量模型映射 ORM 字段与数据库列。
     config: Mapped[dict[str, Any]] = mapped_column(JSONB)  # 为执行配置映射 ORM 字段与数据库列。
+    rerank_model: Mapped[str | None] = mapped_column(
+        Text, Computed("NULLIF(config->>'rerank_model', '')", persisted=True),
+    )
 
 
 class KnowledgeDocument(TimestampMixin, Base):  # 定义 KnowledgeDocument 的数据结构与行为。
@@ -58,10 +75,23 @@ class IngestionJob(Base):  # 定义 IngestionJob 的数据结构与行为。
     """一次确认入库或主动重试，分块参数和向量模型在入队时固定。"""
 
     __tablename__ = "ingestion_jobs"  # 设置__tablename__。
-    __table_args__ = {"schema": "knowledge"}  # 设置__table_args__。
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("doc_id", "user_id"),
+            ("knowledge.documents.id", "knowledge.documents.user_id"),
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ("user_id", "embedding_model"),
+            ("model_catalog.models.user_id", "model_catalog.models.id"),
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        {"schema": "knowledge"},
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)  # 为id映射 ORM 字段与数据库列。
-    doc_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("knowledge.documents.id", ondelete="CASCADE"))  # 为文档 ID映射 ORM 字段与数据库列。
+    doc_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True))  # 为文档 ID映射 ORM 字段与数据库列。
     user_id: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[IngestionStatus] = mapped_column(String(16), default="queued")  # 为当前状态映射 ORM 字段与数据库列。
     chunking: Mapped[dict[str, Any]] = mapped_column(JSONB)  # 为本次入库的分块策略映射 ORM 字段与数据库列。

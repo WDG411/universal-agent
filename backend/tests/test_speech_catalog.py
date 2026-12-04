@@ -122,8 +122,9 @@ async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch,
     catalog, model, platform = bound_catalog
     actor = User(id=2, is_admin=True)
 
-    async def referenced(session, model_ids):
+    async def referenced(session, user_id, model_ids):
         assert session is catalog.session
+        assert user_id == actor.id
         assert tuple(model_ids) == (model.id,)
         catalog.repo.revision.assert_awaited_once_with(2, writable=True)
         return [model.id]
@@ -157,8 +158,9 @@ async def test_owner_recovery_clears_only_the_named_tts_model_under_write_lock(b
     owner = User(id=2, is_admin=False)
     request = ModelKey(id=model.id)
 
-    async def clear(session, model_id):
+    async def clear(session, user_id, model_id):
         assert session is catalog.session
+        assert user_id == owner.id
         assert model_id == model.id
         catalog.repo.revision.assert_awaited_once_with(2, writable=True)
         return 3

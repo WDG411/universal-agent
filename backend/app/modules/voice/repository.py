@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, delete, func, select, update
+from sqlalchemy import DateTime, ForeignKey, ForeignKeyConstraint, String, Text, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -12,11 +12,19 @@ from .schemas import VoiceStatus
 
 class VoiceProfile(Base):
     __tablename__ = "voice_profiles"
-    __table_args__ = {"schema": "identity"}
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("user_id", "model_id"),
+            ("model_catalog.models.user_id", "model_catalog.models.id"),
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        {"schema": "identity"},
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("identity.users.id", ondelete="CASCADE"))
-    model_id: Mapped[str] = mapped_column(Text, ForeignKey("model_catalog.models.id", ondelete="RESTRICT"))
+    model_id: Mapped[str] = mapped_column(Text)
     name: Mapped[str] = mapped_column(String(80))
     upstream_voice_id: Mapped[str] = mapped_column(Text)
     status: Mapped[VoiceStatus] = mapped_column(String(16))
