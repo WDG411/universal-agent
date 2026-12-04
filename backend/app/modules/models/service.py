@@ -467,7 +467,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
                 platform_id=platform.id,
                 kind=preset.kind,
                 upstream_name=preset.upstream_name,
-                display_name=display_name[:120],
+                display_name=preset.upstream_name,
                 dimensions=preset.dimensions,
             ))
             for preset, display_name in candidates
