@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
-import type { TableColumnsType } from 'antd';
+import type { ColumnDef } from '@tanstack/react-table';
 import { Gauge, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { ModelConsoleResponse, ModelEntry, ModelPlatform } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
-import { CatalogTable } from './CatalogTable';
+import type { CatalogFilter } from './CatalogColumnFilter';
+import { CatalogTable, type CatalogColumnMeta } from './CatalogTable';
 import { modelKindLabel } from './labels';
 
 interface ListActions<T> {
@@ -59,62 +60,66 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
   const platformNames = new Map(catalog.platforms.map(({ id, name }) => [id, name]));
   const platformName = (model: ModelEntry) => platformNames.get(model.platform_id) ?? '未知平台';
 
-  const platformFilters = Array.from(
+  const platformOptions = Array.from(
     new Map(catalog.models.map((model) => [model.platform_id, platformName(model)])),
-    ([value, text]) => ({ text, value }),
+    ([value, label]) => ({ value, label }),
   );
-  const typeFilters = Object.entries(modelKindLabel).map(([value, text]) => ({ text, value }));
-  const statusFilters = Object.entries(modelStatuses).map(([value, { label }]) => ({ text: label, value }));
+  const typeOptions = Object.entries(modelKindLabel).map(([value, label]) => ({ value, label }));
+  const statusOptions = Object.entries(modelStatuses).map(([value, { label }]) => ({ value, label }));
 
-  const columns: TableColumnsType<ModelEntry> = [
+  const filters: CatalogFilter<ModelEntry>[] = [
+    { column: 'platform', label: '平台', options: platformOptions, valueOf: (row) => row.platform_id },
+    { column: 'kind', label: '类型', options: typeOptions, valueOf: (row) => row.kind },
+    { column: 'status', label: '状态', options: statusOptions, valueOf: (row) => modelStatus(row) },
+  ];
+
+  const columns: ColumnDef<ModelEntry, unknown>[] = [
     {
-      title: '模型',
-      dataIndex: 'display_name',
-      key: 'name',
-      align: 'center',
-      sorter: (a, b) => byName.compare(a.display_name, b.display_name),
-      render: (name: string) => (
-        <span className="font-mono text-[13px] font-medium text-[#0F172A]">{name}</span>
+      id: 'name',
+      header: '模型',
+      accessorKey: 'display_name',
+      enableSorting: true,
+      sortingFn: (a, b) => byName.compare(a.original.display_name, b.original.display_name),
+      meta: { widthClass: 'w-[34%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => (
+        <span className="font-mono text-[13px] font-medium text-[#0F172A]">{row.original.display_name}</span>
       ),
     },
     {
-      title: '平台',
-      key: 'platform',
-      width: 150,
-      align: 'center',
-      filters: platformFilters,
-      onFilter: (value, record) => record.platform_id === value,
-      render: (_, record) => <span className="text-[13px] text-[#0F172A]">{platformName(record)}</span>,
+      id: 'platform',
+      header: '平台',
+      enableSorting: false,
+      meta: { widthClass: 'w-[18%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] text-[#0F172A]">{platformName(row.original)}</span>,
     },
     {
-      title: '类型',
-      dataIndex: 'kind',
-      key: 'kind',
-      width: 130,
-      align: 'center',
-      filters: typeFilters,
-      onFilter: (value, record) => record.kind === value,
-      render: (kind: ModelEntry['kind']) => <span className="text-[13px] text-[#475569]">{modelKindLabel[kind]}</span>,
+      id: 'kind',
+      header: '类型',
+      enableSorting: false,
+      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] text-[#475569]">{modelKindLabel[row.original.kind]}</span>,
     },
     {
-      title: '状态',
-      key: 'status',
-      width: 120,
-      align: 'center',
-      filters: statusFilters,
-      onFilter: (value, record) => modelStatus(record) === value,
-      render: (_, record) => <EntryStatus {...modelStatuses[modelStatus(record)]} />,
+      id: 'status',
+      header: '状态',
+      enableSorting: false,
+      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <EntryStatus {...modelStatuses[modelStatus(row.original)]} />,
     },
   ];
 
   if (catalog.can_manage) {
     columns.push({
-      title: '操作',
-      key: 'actions',
-      width: 120,
-      align: 'center',
-      render: (_, model) => (
-        <RowActions name={model.display_name} onEdit={() => onEdit(model)} onDelete={() => onDelete(model)} />
+      id: 'actions',
+      header: '操作',
+      enableSorting: false,
+      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => (
+        <RowActions
+          name={row.original.display_name}
+          onEdit={() => onEdit(row.original)}
+          onDelete={() => onDelete(row.original)}
+        />
       ),
     });
   }
@@ -124,6 +129,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       label="模型"
       data={catalog.models}
       columns={columns}
+      filters={filters}
       nameOf={(model) => model.display_name}
       searchText={(model) => [model.display_name, model.upstream_name, platformName(model), modelKindLabel[model.kind]].join(' ')}
       searchPlaceholder="搜索模型、平台或类型"
@@ -150,47 +156,54 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
     ? platform.base_url ?? providers.get(platform.provider)?.default_base_url
     : undefined;
 
-  const providerFilters = Array.from(
+  const providerOptions = Array.from(
     new Map(catalog.platforms.map((platform) => [platform.provider, providerName(platform)])),
-    ([value, text]) => ({ text, value }),
+    ([value, label]) => ({ value, label }),
   );
 
-  const columns: TableColumnsType<ModelPlatform> = [
+  const filters: CatalogFilter<ModelPlatform>[] = [
+    { column: 'provider', label: '提供商', options: providerOptions, valueOf: (row) => row.provider },
+  ];
+
+  const columns: ColumnDef<ModelPlatform, unknown>[] = [
     {
-      title: '平台',
-      dataIndex: 'name',
-      key: 'name',
-      align: 'center',
-      sorter: (a, b) => byName.compare(a.name, b.name),
-      render: (name: string) => <span className="text-[13px] font-medium text-[#0F172A]">{name}</span>,
+      id: 'name',
+      header: '平台',
+      accessorKey: 'name',
+      enableSorting: true,
+      sortingFn: (a, b) => byName.compare(a.original.name, b.original.name),
+      meta: { widthClass: 'w-[30%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] font-medium text-[#0F172A]">{row.original.name}</span>,
     },
     {
-      title: '提供商',
-      key: 'provider',
-      width: 220,
-      align: 'center',
-      filters: providerFilters,
-      onFilter: (value, record) => record.provider === value,
-      render: (_, record) => <span className="text-[13px] text-[#0F172A]">{providerName(record)}</span>,
+      id: 'provider',
+      header: '提供商',
+      enableSorting: false,
+      meta: { widthClass: 'w-[25%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <span className="text-[13px] text-[#0F172A]">{providerName(row.original)}</span>,
     },
   ];
 
   if (catalog.can_manage) {
     columns.push({
-      title: '操作',
-      key: 'actions',
-      width: 340,
-      align: 'center',
-      render: (_, platform) => (
-        <RowActions name={platform.name} onEdit={() => onEdit(platform)} onDelete={() => onDelete(platform)}>
-          {platform.provider === 'dashscope' && platform.has_api_key && (
-            <Button variant="outline" size="sm" onClick={() => onViewQuotas(platform)}>
+      id: 'actions',
+      header: '操作',
+      enableSorting: false,
+      meta: { widthClass: 'w-[45%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => (
+        <RowActions
+          name={row.original.name}
+          onEdit={() => onEdit(row.original)}
+          onDelete={() => onDelete(row.original)}
+        >
+          {row.original.provider === 'dashscope' && row.original.has_api_key && (
+            <Button variant="outline" size="sm" onClick={() => onViewQuotas(row.original)}>
               <Gauge aria-hidden="true" className="size-3.5" /> 限流与定价
             </Button>
           )}
-          {platform.provider === 'dashscope' && (
-            <Button variant="outline" size="sm" disabled={importPending} onClick={() => onImport(platform)}>
-              {importPending && importingId === platform.id ? '正在同步…' : '同步百炼模型'}
+          {row.original.provider === 'dashscope' && (
+            <Button variant="outline" size="sm" disabled={importPending} onClick={() => onImport(row.original)}>
+              {importPending && importingId === row.original.id ? '正在同步…' : '同步百炼模型'}
             </Button>
           )}
         </RowActions>
@@ -203,6 +216,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
       label="平台"
       data={catalog.platforms}
       columns={columns}
+      filters={filters}
       nameOf={(platform) => platform.name}
       searchText={(platform) => [platform.name, providerName(platform), endpoint(platform) ?? ''].join(' ')}
       searchPlaceholder="搜索平台或提供商"
