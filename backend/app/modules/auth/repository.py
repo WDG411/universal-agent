@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
+from app.infra.analytics import record_metric
 from app.infra.redis import (
     RBAC_CACHE_TTL_SECONDS,
     cache_delete,
@@ -116,5 +117,6 @@ class AuthRepository:
             raise UsernameAlreadyExistsError() from exc
         await self.session.refresh(user)
         await cache_delete(rbac_user_roles_key(user.id))
+        await record_metric("new_users")
         user.set_access((DEFAULT_USER_ROLE,), ())
         return user

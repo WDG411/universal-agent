@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base
 from app.core.logging import get_logger
+from app.infra.analytics import record_metric
 from app.infra.database import open_session
 
 logger = get_logger(__name__)
@@ -51,16 +52,24 @@ class RunAttemptRepository:
                 status="running",
             ))
             await session.commit()
+        await record_metric("chat_runs")
 
     # 仅更新仍处于运行状态的记录，让重复收尾保持幂等并保留第一次写入的终态。
     async def finish(self, run_id: UUID, status: RunAttemptStatus) -> None:
         async with open_session() as session:
-            await session.execute(
+            result = await session.execute(
                 update(RunAttempt)
                 .where(RunAttempt.id == run_id, RunAttempt.status == "running")
                 .values(status=status, finished_at=func.now())
+                .returning(RunAttempt.id)
             )
+            updated = result.first() is not None
             await session.commit()
+        if updated:
+            if status == "completed":
+                await record_metric("chat_runs_completed")
+            elif status == "error":
+                await record_metric("chat_runs_failed")
 
     async def recover_stale_running(
         self,

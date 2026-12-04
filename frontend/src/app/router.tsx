@@ -51,7 +51,7 @@ export function AppRouter() {
         <Route path="/settings" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/knowledge" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/voice" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
-        {['/console', '/console/roles', '/console/apis', '/console/mail', '/console/announcements'].map((consolePath) => (
+        {['/console', '/console/analytics', '/console/roles', '/console/apis', '/console/mail', '/console/announcements'].map((consolePath) => (
           <Route
             key={consolePath}
             path={consolePath}

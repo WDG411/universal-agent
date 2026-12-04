@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import decode_access_token
+from app.infra.analytics import record_user_activity
 from app.infra.database import get_session
 
 from .models import User
@@ -39,7 +40,9 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
     session: AsyncSession = Depends(get_session),
 ) -> User:
-    return await _verify(session, _decode(credentials))
+    user = await _verify(session, _decode(credentials))
+    await record_user_activity(user.id)
+    return user
 
 
 def require_permission(permission_code: str) -> Callable[..., Coroutine[Any, Any, User]]:
@@ -68,6 +71,7 @@ async def get_stream_identity(
 ) -> AccessIdentity:
     identity = _decode(credentials)
     await _verify(session, identity)
+    await record_user_activity(identity.user_id)
     return identity
 
 

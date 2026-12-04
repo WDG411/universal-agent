@@ -5,7 +5,7 @@ CREATE SCHEMA identity;       -- 账户、登录会话、刷新令牌与私有�
 CREATE SCHEMA conversation;   -- 会话元数据与执行尝试记录
 CREATE SCHEMA model_catalog;  -- 个人平台连接、模型参数、职责绑定与目录版本
 CREATE SCHEMA knowledge;      -- 知识库、用户级解析设置、文档、入库队列与父块
-CREATE SCHEMA system;         -- 全局系统治理配置、公告与发信邮箱池
+CREATE SCHEMA system;         -- 全局系统治理配置、公告、发信邮箱池与运行指标
 
 -- =============================================================================
 -- 1. 身份与会话（identity）
@@ -55,6 +55,7 @@ INSERT INTO identity.roles (code, name, description, is_system) VALUES
 
 INSERT INTO identity.permissions (code, description) VALUES
     ('console:access', '访问系统管理控制台'),
+    ('console:analytics:read', '查看系统数据大屏与运行统计'),
     ('console:users:read', '查看全站用户列表与会话概况'),
     ('console:users:write', '启用/禁用用户账号与强制下线会话'),
     ('console:users:assign_roles', '为用户分配或收回角色'),
@@ -70,6 +71,7 @@ INSERT INTO identity.permissions (code, description) VALUES
 
 INSERT INTO identity.role_permissions (role_code, permission_code) VALUES
     ('admin', 'console:access'),
+    ('admin', 'console:analytics:read'),
     ('admin', 'console:users:read'),
     ('admin', 'console:users:write'),
     ('admin', 'console:users:assign_roles'),
@@ -350,5 +352,21 @@ CREATE TABLE system.mail_accounts (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_mail_accounts_dispatch ON system.mail_accounts (enabled, priority ASC, last_used_at ASC NULLS FIRST);
+
+
+CREATE TABLE system.daily_metrics (
+    metric_date date PRIMARY KEY,
+    active_users integer NOT NULL DEFAULT 0 CHECK (active_users >= 0),
+    new_users integer NOT NULL DEFAULT 0 CHECK (new_users >= 0),
+    chat_runs integer NOT NULL DEFAULT 0 CHECK (chat_runs >= 0),
+    chat_runs_completed integer NOT NULL DEFAULT 0 CHECK (chat_runs_completed >= 0),
+    chat_runs_failed integer NOT NULL DEFAULT 0 CHECK (chat_runs_failed >= 0),
+    documents_uploaded integer NOT NULL DEFAULT 0 CHECK (documents_uploaded >= 0),
+    mail_sent integer NOT NULL DEFAULT 0 CHECK (mail_sent >= 0),
+    mail_failed integer NOT NULL DEFAULT 0 CHECK (mail_failed >= 0),
+    api_requests integer NOT NULL DEFAULT 0 CHECK (api_requests >= 0),
+    extra jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(extra) = 'object'),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
 
 COMMIT;

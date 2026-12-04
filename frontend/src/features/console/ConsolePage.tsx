@@ -1,10 +1,11 @@
 // 控制台独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，按权限动态过滤。
 
-import { ArrowLeft, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
+import { ArrowLeft, BarChart3, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
 import { Navigate, NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import { cn } from '@/shared/lib/cn';
+import { AnalyticsDashboard } from './AnalyticsDashboard';
 import { AnnouncementManagement } from './AnnouncementManagement';
 import { ApiManagement } from './ApiManagement';
 import { MailManagement } from './MailManagement';
@@ -12,6 +13,7 @@ import { RoleManagement } from './RoleManagement';
 import { UserManagement } from './UserManagement';
 
 const SECTIONS = [
+  { key: 'analytics', to: '/console/analytics', label: '数据大屏', icon: BarChart3, permission: PERMISSIONS.CONSOLE_ANALYTICS_READ },
   { key: 'users', to: '/console', label: '用户管理', icon: Users, permission: PERMISSIONS.CONSOLE_USERS_READ },
   { key: 'roles', to: '/console/roles', label: '角色管理', icon: Shield, permission: PERMISSIONS.CONSOLE_ROLES_READ },
   { key: 'apis', to: '/console/apis', label: '接口管理', icon: Plug, permission: PERMISSIONS.CONSOLE_APIS_READ },
@@ -29,6 +31,7 @@ export function ConsolePage() {
   const navigate = useNavigate();
   const location = useLocation();
   const user = useAuthStore((s) => s.user);
+  const isAnalyticsPage = Boolean(useMatch('/console/analytics'));
   const isRolesPage = Boolean(useMatch('/console/roles'));
   const isApisPage = Boolean(useMatch('/console/apis'));
   const isMailPage = Boolean(useMatch('/console/mail'));
@@ -37,15 +40,17 @@ export function ConsolePage() {
   const returnTo = state?.returnTo ?? '/';
 
   const allowedSections = SECTIONS.filter((section) => hasPermission(user, section.permission));
-  const currentKey = isRolesPage
-    ? 'roles'
-    : isApisPage
-      ? 'apis'
-      : isMailPage
-        ? 'mail'
-        : isAnnouncementsPage
-          ? 'announcements'
-          : 'users';
+  const currentKey = isAnalyticsPage
+    ? 'analytics'
+    : isRolesPage
+      ? 'roles'
+      : isApisPage
+        ? 'apis'
+        : isMailPage
+          ? 'mail'
+          : isAnnouncementsPage
+            ? 'announcements'
+            : 'users';
   const currentAllowed = allowedSections.some((section) => section.key === currentKey);
 
   if (!currentAllowed && allowedSections.length > 0) {
@@ -101,6 +106,12 @@ export function ConsolePage() {
             <ShieldAlert aria-hidden="true" className="size-8 text-[#94A3B8]" />
             <p className="text-sm font-medium text-[#0F172A]">暂无可访问的管理模块</p>
             <p className="text-xs text-[#64748B]">当前账号尚未分配控制台子模块读权限，请联系管理员配置角色权限。</p>
+          </div>
+        </main>
+      ) : isAnalyticsPage ? (
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
+          <div className="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-7 lg:px-8">
+            <AnalyticsDashboard />
           </div>
         </main>
       ) : isApisPage ? (

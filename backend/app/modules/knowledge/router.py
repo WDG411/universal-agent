@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标�
 
 from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
 from app.core.config import settings
+from app.infra.analytics import record_metric
 from app.infra.database import get_session  # 取得请求级数据库会话。
 from app.infra.idempotency import optional_idempotency_key, run_idempotent
 from app.infra.redis import enforce_rate_limit
@@ -116,12 +117,18 @@ async def upload_document(  # 声明异步 upload_document 入口，具体输入
     idempotency_key: str | None = Depends(optional_idempotency_key),
 ) -> KnowledgeDocumentItem:  # 使用KnowledgeDocumentItem作为当前表达式的输入。
     await enforce_rate_limit("knowledge-upload", str(current_user.id), settings.redis.uploads_per_minute)
+
+    async def _do_upload() -> KnowledgeDocumentItem:
+        item = await service.upload_document(current_user.id, kb_id, file)
+        await record_metric("documents_uploaded")
+        return item
+
     return await run_idempotent(
         scope="knowledge-upload",
         actor_id=current_user.id,
         key=idempotency_key,
         response_model=KnowledgeDocumentItem,
-        action=lambda: service.upload_document(current_user.id, kb_id, file),
+        action=_do_upload,
     )
 
 
