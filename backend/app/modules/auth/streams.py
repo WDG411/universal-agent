@@ -3,6 +3,7 @@
 import asyncio  # 管理监听、授权检查和有界流转发。
 from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import aclosing, contextmanager  # 释放流与订阅。
+from typing import TypeVar
 from uuid import UUID  # 使用已签发的会话标识。
 
 from anyio import move_on_after  # 保证取消后仍可在有界时间内回收子任务。
@@ -16,6 +17,7 @@ from .sessions import AccessIdentity, REVOCATION_CHANNEL, authorized_user  # 和
 
 logger = get_logger(__name__)  # SSE 撤销监听日志。
 _RECHECK_SECONDS = 10  # 通知丢失、会话自然到期或账号禁用时从持久库兜底。
+T = TypeVar("T")
 
 
 class SessionRevocations:  # 每个 API 进程持有自己的 sid 到连接映射。
@@ -71,7 +73,7 @@ async def _wait_for_revocation(identity: AccessIdentity, signal: asyncio.Event) 
                 return  # 停止转发。
 
 
-async def guarded_stream[T](  # 从开始到关闭都能感知会话撤销。
+async def guarded_stream(  # 从开始到关闭都能感知会话撤销。
     source: AsyncGenerator[T, None], identity: AccessIdentity, revocations: SessionRevocations,  # 传入连接来源与已验证身份。
     *, on_revoked: Callable[[], None] | None = None,
 ) -> AsyncGenerator[T, None]:  # 保留原流的消息协议。

@@ -13,11 +13,13 @@ import {
   Users,
   Zap,
 } from 'lucide-react';
+import { StatusDonutChart } from '@/shared/components/charts/StatusDonutChart';
+import { TrendAreaChart, type TrendSeriesConfig } from '@/shared/components/charts/TrendAreaChart';
 import { cn } from '@/shared/lib/cn';
+import { formatNumber, formatTime } from '@/shared/lib/format';
 import {
   type AnalyticsRangeDays,
   type DailyMetricPoint,
-  type RunStatusBreakdown,
   useConsoleAnalytics,
   useForceRefreshAnalytics,
 } from './analyticsApi';
@@ -36,30 +38,7 @@ const METRIC_TABS: readonly { key: ChartMetricTab; label: string }[] = [
   { key: 'throughput', label: '系统吞吐趋势' },
 ];
 
-function formatNumber(n: number): string {
-  return new Intl.NumberFormat('zh-CN').format(n);
-}
-
-function formatShortDate(iso: string): string {
-  const parts = iso.split('-');
-  return parts.length === 3 ? `${parts[1]}/${parts[2]}` : iso;
-}
-
-function formatTime(iso?: string): string {
-  if (!iso) return '--';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '--';
-  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
-
-interface SeriesLine {
-  key: keyof DailyMetricPoint;
-  label: string;
-  color: string;
-  fill: string;
-}
-
-const SERIES_BY_TAB: Record<ChartMetricTab, readonly SeriesLine[]> = {
+const SERIES_BY_TAB: Record<ChartMetricTab, readonly TrendSeriesConfig<DailyMetricPoint>[]> = {
   runs: [
     { key: 'chat_runs', label: '对话总量', color: '#2563EB', fill: 'rgba(37, 99, 235, 0.14)' },
     { key: 'chat_runs_completed', label: '成功完成', color: '#10B981', fill: 'rgba(16, 185, 129, 0.10)' },
@@ -75,253 +54,6 @@ const SERIES_BY_TAB: Record<ChartMetricTab, readonly SeriesLine[]> = {
     { key: 'mail_sent', label: '邮件发信', color: '#10B981', fill: 'rgba(16, 185, 129, 0.10)' },
   ],
 };
-
-function TrendAreaChart({
-  data,
-  series,
-}: {
-  data: DailyMetricPoint[];
-  series: readonly SeriesLine[];
-}) {
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-
-  const width = 760;
-  const height = 240;
-  const pad = { top: 18, right: 18, bottom: 30, left: 42 };
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
-
-  const maxValue = useMemo(() => {
-    let maxVal = 0;
-    for (const point of data) {
-      for (const s of series) {
-        const v = Number(point[s.key] ?? 0);
-        if (v > maxVal) maxVal = v;
-      }
-    }
-    return Math.max(4, Math.ceil(maxVal * 1.15));
-  }, [data, series]);
-
-  const xFor = (idx: number) => {
-    if (data.length <= 1) return pad.left + plotW / 2;
-    return pad.left + (idx / (data.length - 1)) * plotW;
-  };
-
-  const yFor = (val: number) => pad.top + plotH - (val / maxValue) * plotH;
-
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => Math.round(maxValue * ratio));
-  const xLabelStep = data.length > 16 ? 4 : data.length > 10 ? 2 : 1;
-  const activePoint = hoveredIdx !== null ? data[hoveredIdx] : null;
-
-  return (
-    <div className="relative w-full">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="h-56 w-full select-none sm:h-64"
-        onMouseLeave={() => setHoveredIdx(null)}
-      >
-        {/* 横向网格线与 Y 轴刻度 */}
-        {yTicks.map((tick, idx) => {
-          const y = yFor(tick);
-          return (
-            <g key={idx}>
-              <line
-                x1={pad.left}
-                x2={width - pad.right}
-                y1={y}
-                y2={y}
-                stroke="#E2E8F0"
-                strokeDasharray={idx === 0 ? undefined : '3 3'}
-                strokeWidth={1}
-              />
-              <text
-                x={pad.left - 8}
-                y={y + 4}
-                textAnchor="end"
-                className="fill-[#64748B] text-[10px]"
-              >
-                {tick}
-              </text>
-            </g>
-          );
-        })}
-
-        {/* 面积与折线 */}
-        {series.map((s) => {
-          if (data.length === 0) return null;
-          const coords = data.map((p, i) => ({
-            x: xFor(i),
-            y: yFor(Number(p[s.key] ?? 0)),
-          }));
-          const linePath = coords.map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x},${c.y}`).join(' ');
-          const areaPath = `${linePath} L${coords[coords.length - 1].x},${pad.top + plotH} L${coords[0].x},${pad.top + plotH} Z`;
-          return (
-            <g key={s.key}>
-              <path d={areaPath} fill={s.fill} />
-              <path d={linePath} fill="none" stroke={s.color} strokeWidth={2.2} strokeLinejoin="round" />
-            </g>
-          );
-        })}
-
-        {/* 悬停准星与数据点 */}
-        {hoveredIdx !== null && data[hoveredIdx] && (
-          <g>
-            <line
-              x1={xFor(hoveredIdx)}
-              x2={xFor(hoveredIdx)}
-              y1={pad.top}
-              y2={pad.top + plotH}
-              stroke="#94A3B8"
-              strokeDasharray="3 3"
-              strokeWidth={1}
-            />
-            {series.map((s) => (
-              <circle
-                key={s.key}
-                cx={xFor(hoveredIdx)}
-                cy={yFor(Number(data[hoveredIdx][s.key] ?? 0))}
-                r={4}
-                fill="#FFFFFF"
-                stroke={s.color}
-                strokeWidth={2.5}
-              />
-            ))}
-          </g>
-        )}
-
-        {/* X 轴日期标签 */}
-        {data.map((point, idx) => {
-          if (idx % xLabelStep !== 0 && idx !== data.length - 1) return null;
-          return (
-            <text
-              key={point.date}
-              x={xFor(idx)}
-              y={height - 8}
-              textAnchor="middle"
-              className="fill-[#64748B] text-[10px]"
-            >
-              {formatShortDate(point.date)}
-            </text>
-          );
-        })}
-
-        {/* 交互热区 */}
-        {data.map((point, idx) => {
-          const stepW = data.length > 1 ? plotW / (data.length - 1) : plotW;
-          const x = Math.max(pad.left, xFor(idx) - stepW / 2);
-          return (
-            <rect
-              key={point.date}
-              x={x}
-              y={pad.top}
-              width={stepW}
-              height={plotH}
-              fill="transparent"
-              onMouseEnter={() => setHoveredIdx(idx)}
-            />
-          );
-        })}
-      </svg>
-
-      {/* 悬停详情卡片 */}
-      {activePoint && hoveredIdx !== null && (
-        <div
-          className="pointer-events-none absolute top-2 z-10 rounded-lg border border-[#E2E8F0] bg-white/95 px-3 py-2 text-xs shadow-md backdrop-blur-sm"
-          style={{
-            left: hoveredIdx > data.length * 0.65 ? undefined : '52px',
-            right: hoveredIdx > data.length * 0.65 ? '20px' : undefined,
-          }}
-        >
-          <p className="mb-1 font-semibold text-[#0F172A]">{activePoint.date}</p>
-          <div className="space-y-0.5">
-            {series.map((s) => (
-              <div key={s.key} className="flex items-center justify-between gap-4">
-                <span className="flex items-center gap-1.5 text-[#475569]">
-                  <span className="inline-block size-2 rounded-full" style={{ backgroundColor: s.color }} />
-                  {s.label}
-                </span>
-                <span className="font-mono font-semibold text-[#0F172A]">
-                  {formatNumber(Number(activePoint[s.key] ?? 0))}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function RunStatusDonut({ breakdown }: { breakdown: RunStatusBreakdown }) {
-  const segments = [
-    { key: 'completed', label: '成功完成', value: breakdown.completed, color: '#10B981' },
-    { key: 'interrupted', label: '人工中断', value: breakdown.interrupted, color: '#F59E0B' },
-    { key: 'cancelled', label: '已取消', value: breakdown.cancelled, color: '#94A3B8' },
-    { key: 'error', label: '异常失败', value: breakdown.error, color: '#EF4444' },
-    { key: 'running', label: '运行中', value: breakdown.running, color: '#2563EB' },
-  ];
-  const total = segments.reduce((sum, item) => sum + item.value, 0);
-  const radius = 52;
-  const circumference = 2 * Math.PI * radius;
-
-  const arcSegments = segments.reduce<
-    Array<(typeof segments)[number] & { dashLen: number; dashOffset: number }>
-  >((acc, seg) => {
-    const prevUsed = acc.reduce((s, item) => s + item.dashLen, 0);
-    const ratio = total > 0 ? seg.value / total : 0;
-    const dashLen = ratio * circumference;
-    acc.push({ ...seg, dashLen, dashOffset: -prevUsed });
-    return acc;
-  }, []);
-
-  return (
-    <div className="flex flex-col items-center gap-5 sm:flex-row">
-      <div className="relative flex shrink-0 items-center justify-center">
-        <svg width="136" height="136" viewBox="0 0 136 136" className="-rotate-90">
-          <circle cx="68" cy="68" r={radius} fill="none" stroke="#F1F5F9" strokeWidth="16" />
-          {total > 0 &&
-            arcSegments.map((seg) =>
-              seg.value > 0 ? (
-                <circle
-                  key={seg.key}
-                  cx="68"
-                  cy="68"
-                  r={radius}
-                  fill="none"
-                  stroke={seg.color}
-                  strokeWidth="16"
-                  strokeDasharray={`${seg.dashLen} ${circumference - seg.dashLen}`}
-                  strokeDashoffset={seg.dashOffset}
-                />
-              ) : null,
-            )}
-        </svg>
-        <div className="absolute flex flex-col items-center">
-          <span className="text-lg font-bold text-[#0F172A]">{formatNumber(total)}</span>
-          <span className="text-[11px] text-[#64748B]">累计执行</span>
-        </div>
-      </div>
-
-      <div className="w-full flex-1 space-y-2">
-        {segments.map((seg) => {
-          const pct = total > 0 ? ((seg.value / total) * 100).toFixed(1) : '0.0';
-          return (
-            <div key={seg.key} className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-2 text-[#475569]">
-                <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: seg.color }} />
-                {seg.label}
-              </span>
-              <span className="font-mono text-[#0F172A]">
-                <strong className="font-semibold">{formatNumber(seg.value)}</strong>
-                <span className="ml-1.5 text-[#94A3B8]">({pct}%)</span>
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
 
 export function AnalyticsDashboard() {
   const [days, setDays] = useState<AnalyticsRangeDays>(14);
@@ -345,6 +77,18 @@ export function AnalyticsDashboard() {
   const activeUserRate = useMemo(() => {
     if (!data || data.totals.total_users === 0) return 0;
     return Math.round((data.totals.active_users / data.totals.total_users) * 100);
+  }, [data]);
+
+  const statusSegments = useMemo(() => {
+    if (!data) return [];
+    const b = data.run_status_breakdown;
+    return [
+      { key: 'completed', label: '成功完成', value: b.completed, color: '#10B981' },
+      { key: 'interrupted', label: '人工中断', value: b.interrupted, color: '#F59E0B' },
+      { key: 'cancelled', label: '已取消', value: b.cancelled, color: '#94A3B8' },
+      { key: 'error', label: '异常失败', value: b.error, color: '#EF4444' },
+      { key: 'running', label: '运行中', value: b.running, color: '#2563EB' },
+    ];
   }, [data]);
 
   return (
@@ -510,7 +254,7 @@ export function AnalyticsDashboard() {
 
               <div className="flex flex-wrap items-center gap-3 text-xs text-[#475569]">
                 {SERIES_BY_TAB[metricTab].map((s) => (
-                  <span key={s.key} className="inline-flex items-center gap-1.5">
+                  <span key={String(s.key)} className="inline-flex items-center gap-1.5">
                     <span className="inline-block size-2.5 rounded-full" style={{ backgroundColor: s.color }} />
                     {s.label}
                   </span>
@@ -525,7 +269,7 @@ export function AnalyticsDashboard() {
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-2xs sm:p-5 lg:col-span-5">
               <h2 className="mb-4 text-sm font-semibold text-[#0F172A]">对话执行状态分布</h2>
-              <RunStatusDonut breakdown={data.run_status_breakdown} />
+              <StatusDonutChart segments={statusSegments} centerLabel="累计执行" />
             </div>
 
             <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-2xs sm:p-5 lg:col-span-7">
