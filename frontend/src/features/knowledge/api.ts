@@ -9,21 +9,24 @@ import type {  // 导入下方列出的共享依赖。
   DeleteKnowledgeBaseRequest,  // 补全当前数据结构或表达式的这一项。
   IngestDocumentRequest,  // 补全当前数据结构或表达式的这一项。
   KnowledgeBaseItem,  // 补全当前数据结构或表达式的这一项。
-  KnowledgeDocumentItem,  // 补全当前数据结构或表达式的这一项。
+  KnowledgeDocumentItem,
+  KnowledgeSettingsResponse,  // 补全当前数据结构或表达式的这一项。
   OkResponse,  // 补全当前数据结构或表达式的这一项。
   RecommendChunkingRequest,  // 补全当前数据结构或表达式的这一项。
   RetrievedChunkItem,  // 补全当前数据结构或表达式的这一项。
   RetrievePreviewRequest,  // 补全当前数据结构或表达式的这一项。
   RetryDocumentRequest,  // 补全当前数据结构或表达式的这一项。
   ToggleDocumentRequest,  // 补全当前数据结构或表达式的这一项。
-  UpdateKnowledgeConfigRequest,  // 补全当前数据结构或表达式的这一项。
+  UpdateKnowledgeConfigRequest,
+  UpdateKnowledgeSettingsRequest,  // 补全当前数据结构或表达式的这一项。
 } from '@/protocol/api';  // 使用这段固定文本、标签或类名。
 import { KNOWLEDGE_INGESTION_EVENTS } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { ApiError, httpGet, httpPost, httpPostForm } from '@/shared/api/http';  // 引入 @/shared/api/http 提供的能力。
 import { getSseStream } from '@/shared/api/sse';  // 引入 @/shared/api/sse 提供的能力。
 
 export const knowledgeQueryKeys = {  // 补全当前数据结构或表达式的这一项。
-  list: ['knowledge', 'list'] as const,  // 提供 list 的值或类型约束。
+  list: ['knowledge', 'list'] as const,
+  settings: ['knowledge', 'settings'] as const,  // 提供 list 的值或类型约束。
 };  // 结束或衔接当前声明、表达式或组件参数。
 
 export function useKnowledgeBaseList() {  // 声明 useKnowledgeBaseList 的调用入口及其输入约定。
@@ -181,3 +184,21 @@ export function useRetrievePreview() {  // 声明 useRetrievePreview 的调用�
       httpPost<RetrievePreviewRequest, RetrievedChunkItem[]>('/knowledge/retrieve', payload),  // 补全当前数据结构或表达式的这一项。
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
+
+export function useKnowledgeSettings() {
+  return useQuery({
+    queryKey: knowledgeQueryKeys.settings,
+    queryFn: ({ signal }) => httpGet<KnowledgeSettingsResponse>('/knowledge/settings', undefined, signal),
+  });
+}
+
+export function useUpdateKnowledgeSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: UpdateKnowledgeSettingsRequest) =>
+      httpPost<UpdateKnowledgeSettingsRequest, KnowledgeSettingsResponse>('/knowledge/settings', payload),
+    onSuccess: (data) => {
+      queryClient.setQueryData(knowledgeQueryKeys.settings, data);
+    },
+  });
+}

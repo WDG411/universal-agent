@@ -14,6 +14,7 @@ from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.exceptions import ApplicationError, ConflictError  # 引入供本文件共用的 ApplicationError、ConflictError。
 from app.core.logging import get_logger  # 获取结构化日志器。
+from app.modules.models.credentials import decrypt_key, encrypt_key
 from app.modules.models.service import get_user_catalog  # 引入 model_registry，供下文使用。
 from app.infra.llm import ModelNotFoundError
 from app.infra.milvus import get_embedding_store  # 引入 get_embedding_store，供下文使用。
@@ -34,14 +35,16 @@ from .schemas import (  # 从 .schemas 引入下面这组依赖。
     DeleteKnowledgeBaseRequest,  # 补全当前多行表达式的组成项。
     IngestDocumentRequest,  # 补全当前多行表达式的组成项。
     KnowledgeBaseItem,  # 补全当前多行表达式的组成项。
-    KnowledgeDocumentItem,  # 补全当前多行表达式的组成项。
+    KnowledgeDocumentItem,
+    KnowledgeSettingsResponse,  # 补全当前多行表达式的组成项。
     KnowledgeRetrievalConfig,  # 补全当前多行表达式的组成项。
     RecommendChunkingRequest,  # 补全当前多行表达式的组成项。
     RetrievedChunkItem,  # 补全当前多行表达式的组成项。
     RetrievePreviewRequest,  # 补全当前多行表达式的组成项。
     RetryDocumentRequest,  # 补全当前多行表达式的组成项。
     ToggleDocumentRequest,  # 补全当前多行表达式的组成项。
-    UpdateKnowledgeConfigRequest,  # 补全当前多行表达式的组成项。
+    UpdateKnowledgeConfigRequest,
+    UpdateKnowledgeSettingsRequest,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
@@ -335,12 +338,50 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
             raise KnowledgeDocumentNotFoundError()  # 抛出创建 KnowledgeDocumentNotFoundError 实例，交由上层处理。
         return kb, doc  # 返回有序元组。
 
+    async def resolve_mineru_token(self, user_id: int) -> str:
+        """优先返回当前账号保存的 MinerU Token，未设置时回退服务端默认环境变量。"""
+        record = await self.repo.get_user_settings(user_id)
+        if record is not None and record.mineru_token_ciphertext:
+            return decrypt_key(record.mineru_token_ciphertext).strip()
+        return settings.rag.mineru_token.strip()
+
+    async def get_settings(self, user_id: int) -> KnowledgeSettingsResponse:
+        """读取当前账号的知识库解析配置并向本人回显个人 MinerU Token。"""
+        record = await self.repo.get_user_settings(user_id)
+        personal_token = (
+            decrypt_key(record.mineru_token_ciphertext).strip()
+            if record is not None and record.mineru_token_ciphertext
+            else ""
+        )
+        has_personal = bool(personal_token)
+        return KnowledgeSettingsResponse(
+            has_mineru_token=has_personal,
+            mineru_token=personal_token or None,
+            uses_server_fallback=(not has_personal) and bool(settings.rag.mineru_token.strip()),
+            updated_at=record.updated_at if record is not None else None,
+        )
+
+    async def update_settings(
+        self, user_id: int, request: UpdateKnowledgeSettingsRequest,
+    ) -> KnowledgeSettingsResponse:
+        """加密保存或清除当前账号的 MinerU Token。"""
+        cleaned = request.mineru_token.strip()
+        ciphertext = encrypt_key(cleaned) if cleaned else None
+        record = await self.repo.save_mineru_token(user_id, ciphertext)
+        has_personal = bool(cleaned)
+        return KnowledgeSettingsResponse(
+            has_mineru_token=has_personal,
+            mineru_token=cleaned or None,
+            uses_server_fallback=(not has_personal) and bool(settings.rag.mineru_token.strip()),
+            updated_at=record.updated_at,
+        )
+
     # 入队前确认原文件和必要的解析配置仍可用。
-    @staticmethod  # 由 staticmethod 为下方定义注册运行行为。
-    async def _validate_ingestion_source(doc: KnowledgeDocument) -> None:  # 声明异步 _validate_ingestion_source 入口，具体输入和返回值由签名约束。
-        if not await asyncio.to_thread(Path(doc.storage_path).is_file):  # 仅当条件成立时执行：未满足等待to_thread 的结果。
-            raise ConflictError("原始文件已丢失，请重新上传", code="DOCUMENT_SOURCE_MISSING")  # 抛出创建 ConflictError 实例，交由上层处理。
-        validate_upload_supported(doc.file_name)  # 调用 validate_upload_supported 处理当前值。
+    async def _validate_ingestion_source(self, user_id: int, doc: KnowledgeDocument) -> None:
+        if not await asyncio.to_thread(Path(doc.storage_path).is_file):
+            raise ConflictError("原始文件已丢失，请重新上传", code="DOCUMENT_SOURCE_MISSING")
+        token = await self.resolve_mineru_token(user_id)
+        validate_upload_supported(doc.file_name, mineru_token=token)
 
     # 重复提交相同策略时复用已有结果，策略冲突时报告状态错误。
     async def ingest_document(self, user_id: int, request: IngestDocumentRequest) -> KnowledgeDocumentItem:  # 重复提交相同策略时复用已有结果，策略冲突时报告状态错误。
@@ -355,7 +396,7 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
                 return self._to_doc_item(doc, job)  # 返回_to_doc_item 的结果。
             raise ConflictError("文档已提交入库，已确认的分块策略不能更改", code="DOCUMENT_NOT_UPLOADED")  # 抛出创建 ConflictError 实例，交由上层处理。
 
-        await self._validate_ingestion_source(doc)  # 等待_validate_ingestion_source 的结果完成。
+        await self._validate_ingestion_source(user_id, doc)  # 等待_validate_ingestion_source 的结果完成。
         chunking = request.chunking or self._kb_config(kb).chunking()  # 设置本次入库的分块策略。
         job = await self.repo.queue_document(doc, chunking.model_dump(), kb.embedding_model)  # 等待queue_document 的结果，结果存入job。
         return self._to_doc_item(doc, job)  # 返回_to_doc_item 的结果。
@@ -371,7 +412,7 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
             raise RuntimeError("失败的文档缺少入库任务记录")  # 抛出创建 RuntimeError 实例，交由上层处理。
         # 复用已完成的磁盘 OCR 批次，同时新任务拥有独立状态、错误与时间。
         if not previous.reuse_parent_chunks:  # 仅当条件成立时执行：未满足previous的 reuse_parent_chunks。
-            await self._validate_ingestion_source(doc)  # 等待_validate_ingestion_source 的结果完成。
+            await self._validate_ingestion_source(user_id, doc)  # 等待_validate_ingestion_source 的结果完成。
         job = await self.repo.queue_document(  # 等待queue_document 的结果，结果存入job。
             doc, previous.chunking, previous.embedding_model, reuse_parent_chunks=previous.reuse_parent_chunks,  # 为调用传入 reuse_parent_chunks。
         )  # 结束 self.repo.queue_document 的参数列表。

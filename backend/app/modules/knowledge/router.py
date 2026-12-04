@@ -22,13 +22,15 @@ from .schemas import (  # 从 .schemas 引入下面这组依赖。
     DeleteKnowledgeBaseRequest,  # 补全当前多行表达式的组成项。
     IngestDocumentRequest,  # 补全当前多行表达式的组成项。
     KnowledgeBaseItem,  # 补全当前多行表达式的组成项。
-    KnowledgeDocumentItem,  # 补全当前多行表达式的组成项。
+    KnowledgeDocumentItem,
+    KnowledgeSettingsResponse,  # 补全当前多行表达式的组成项。
     RecommendChunkingRequest,  # 补全当前多行表达式的组成项。
     RetrievedChunkItem,  # 补全当前多行表达式的组成项。
     RetrievePreviewRequest,  # 补全当前多行表达式的组成项。
     RetryDocumentRequest,  # 补全当前多行表达式的组成项。
     ToggleDocumentRequest,  # 补全当前多行表达式的组成项。
-    UpdateKnowledgeConfigRequest,  # 补全当前多行表达式的组成项。
+    UpdateKnowledgeConfigRequest,
+    UpdateKnowledgeSettingsRequest,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
 from .service import KnowledgeService  # 引入 KnowledgeService，供下文使用。
 
@@ -161,3 +163,20 @@ async def retrieve_preview(  # 声明异步 retrieve_preview 入口，具体输�
     service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
 ) -> list[RetrievedChunkItem]:  # 使用list作为当前表达式的输入。
     return await service.retrieve_preview(current_user.id, request)  # 返回等待retrieve_preview 的结果。
+
+
+@router.get("/settings", response_model=KnowledgeSettingsResponse, summary="获取当前账号的知识库解析设置")
+async def get_knowledge_settings(
+    current_user: User = Depends(get_current_user),
+    service: KnowledgeService = Depends(get_knowledge_service),
+) -> KnowledgeSettingsResponse:
+    return await service.get_settings(current_user.id)
+
+
+@router.post("/settings", response_model=KnowledgeSettingsResponse, summary="更新当前账号的知识库解析设置")
+async def update_knowledge_settings(
+    request: UpdateKnowledgeSettingsRequest,
+    current_user: User = Depends(get_current_user),
+    service: KnowledgeService = Depends(get_knowledge_service),
+) -> KnowledgeSettingsResponse:
+    return await service.update_settings(current_user.id, request)

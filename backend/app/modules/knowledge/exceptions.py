@@ -22,7 +22,7 @@ class MinerUTokenMissingError(ApplicationError):  # 定义 MinerUTokenMissingErr
 
     status_code = 400  # 设置HTTP 状态码。
     code = "MINERU_TOKEN_MISSING"  # 设置code。
-    message = "尚未在 .env 中配置 MINERU_TOKEN，无法使用 MinerU 解析该格式文档"  # 设置消息正文。
+    message = "尚未配置 MinerU Token，请前往「工作台设置 → 知识库」填写你自己的 Token 后再解析该格式文档"  # 设置消息正文。
 
 
 class UnsupportedDocumentTypeError(ApplicationError):  # 定义 UnsupportedDocumentTypeError 的数据结构与行为。

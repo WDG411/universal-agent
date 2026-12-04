@@ -129,3 +129,20 @@ class RetrievedChunkItem(BaseModel):  # 定义 RetrievedChunkItem 的数据结�
     section_path: list[str] = Field(default_factory=list)  # 为章节层级声明字段约束、默认值或环境别名。
     content: str  # 声明正文内容的类型约束。
     score: float  # 声明相关性分数的类型约束。
+
+
+class KnowledgeSettingsResponse(BaseModel):
+    """用户知识库设置响应（向账号本人回显已保存的 MinerU Token）。"""
+
+    has_mineru_token: bool
+    mineru_token: str | None = None
+    uses_server_fallback: bool = False
+    updated_at: datetime | None = None
+
+
+class UpdateKnowledgeSettingsRequest(BaseModel):
+    """更新用户知识库解析设置请求体；传入空字符串可清除个人 Token。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mineru_token: str = Field(default="", max_length=2048)

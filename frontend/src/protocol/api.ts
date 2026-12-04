@@ -359,3 +359,14 @@ export interface RetrievedChunkItem {  // 定义 RetrievedChunkItem 所使用的
   content: string;  // 记录面向用户的正文或流片段。
   score: number;  // 提供 score 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
+
+export interface KnowledgeSettingsResponse {
+  has_mineru_token: boolean;
+  mineru_token: string | null;
+  uses_server_fallback: boolean;
+  updated_at: string | null;
+}
+
+export interface UpdateKnowledgeSettingsRequest {
+  mineru_token: string;
+}
