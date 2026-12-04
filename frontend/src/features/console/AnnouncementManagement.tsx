@@ -1,9 +1,14 @@
-import { useState } from 'react';
-import { Inbox, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import type { ColumnDef } from '@tanstack/react-table';
+import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
+import { useAuthStore } from '@/features/auth/store';
 import type { AnnouncementItem, AnnouncementLevel } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
+import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
+import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { Select } from '@/shared/components/ui/Select';
@@ -47,6 +52,9 @@ type EditorState =
   | { kind: 'delete'; item: AnnouncementItem };
 
 export function AnnouncementManagement() {
+  const currentUser = useAuthStore((s) => s.user);
+  const canWrite = hasPermission(currentUser, PERMISSIONS.CONSOLE_ANNOUNCEMENTS_WRITE);
+
   const listQuery = useConsoleAnnouncements();
   const createMutation = useCreateAnnouncement();
   const updateMutation = useUpdateAnnouncement();
@@ -61,27 +69,177 @@ export function AnnouncementManagement() {
 
   const busy = createMutation.isPending || updateMutation.isPending || deleteMutation.isPending;
 
-  function openCreate() {
+  const openCreate = useCallback(() => {
     setTitle('');
     setContent('');
     setLevel('info');
     setPublished(true);
     setEditor({ kind: 'create' });
-  }
+  }, []);
 
-  function openEdit(item: AnnouncementItem) {
+  const openEdit = useCallback((item: AnnouncementItem) => {
     setTitle(item.title);
     setContent(item.content);
     setLevel(item.level);
     setPublished(item.published);
     setEditor({ kind: 'edit', item });
-  }
+  }, []);
+
+  const handleToggle = useCallback(
+    (item: AnnouncementItem, nextPublished: boolean) => {
+      toggleMutation.mutate(
+        { id: item.id, published: nextPublished },
+        {
+          onSuccess: (updated) => {
+            toast.success(updated.published ? `已发布公告「${updated.title}」` : `已下线公告「${updated.title}」`);
+          },
+          onError: (err) => {
+            toast.error(err instanceof ApiError ? err.message : '切换公告状态失败');
+          },
+        },
+      );
+    },
+    [toggleMutation],
+  );
+
+  const filters = useMemo<TableColumnFilter<AnnouncementItem>[]>(
+    () => [
+      {
+        column: 'level',
+        label: '级别',
+        options: LEVEL_OPTIONS,
+        valueOf: (row) => row.level,
+      },
+      {
+        column: 'published',
+        label: '发布状态',
+        options: [
+          { value: 'published', label: '已发布' },
+          { value: 'draft', label: '草稿' },
+        ],
+        valueOf: (row) => (row.published ? 'published' : 'draft'),
+      },
+    ],
+    [],
+  );
+
+  const columns = useMemo<ColumnDef<AnnouncementItem, unknown>[]>(() => {
+    const cols: ColumnDef<AnnouncementItem, unknown>[] = [
+      {
+        id: 'title',
+        header: '标题与内容',
+        enableSorting: false,
+        meta: { widthClass: 'w-[40%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <div className="mx-auto max-w-[340px] space-y-0.5 text-center">
+            <div className="truncate text-[13px] font-medium text-[#0F172A]">{row.original.title}</div>
+            <div className="truncate text-xs text-[#64748B]">{row.original.content}</div>
+          </div>
+        ),
+      },
+      {
+        id: 'level',
+        header: '级别',
+        enableSorting: false,
+        meta: { widthClass: 'w-[14%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => {
+          const style = LEVEL_STYLE[row.original.level];
+          return (
+            <span className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap', style.className)}>
+              {style.label}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'published',
+        header: '发布状态',
+        enableSorting: false,
+        meta: { widthClass: 'w-[16%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => {
+          const item = row.original;
+          const toggling = toggleMutation.isPending && toggleMutation.variables?.id === item.id;
+          return canWrite ? (
+            <div className="inline-flex items-center justify-center gap-2">
+              <Switch
+                checked={item.published}
+                disabled={toggling}
+                aria-label={`切换公告 ${item.title} 发布状态`}
+                onCheckedChange={(checked) => handleToggle(item, checked)}
+              />
+              <span className={cn('text-xs font-medium', item.published ? 'text-[#0F766E]' : 'text-[#64748B]')}>
+                {item.published ? '已发布' : '草稿'}
+              </span>
+            </div>
+          ) : (
+            <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium', item.published ? 'text-[#0F766E]' : 'text-[#64748B]')}>
+              <span aria-hidden="true" className={cn('size-1.5 rounded-full', item.published ? 'bg-[#059669]' : 'bg-slate-400')} />
+              {item.published ? '已发布' : '草稿'}
+            </span>
+          );
+        },
+      },
+      {
+        id: 'updated_at',
+        header: '更新时间',
+        accessorKey: 'updated_at',
+        enableSorting: true,
+        meta: { widthClass: 'w-[18%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs whitespace-nowrap text-[#64748B]">
+            {formatDate(row.original.updated_at)}
+          </span>
+        ),
+      },
+    ];
+
+    if (canWrite) {
+      cols.push({
+        id: 'actions',
+        header: '操作',
+        enableSorting: false,
+        meta: { widthClass: 'w-[12%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => {
+          const item = row.original;
+          return (
+            <div className="flex items-center justify-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8"
+                aria-label={`编辑公告 ${item.title}`}
+                title="编辑公告"
+                onClick={() => openEdit(item)}
+              >
+                <Pencil aria-hidden="true" className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8 hover:text-[#DC2626]"
+                aria-label={`删除公告 ${item.title}`}
+                title="删除公告"
+                onClick={() => setEditor({ kind: 'delete', item })}
+              >
+                <Trash2 aria-hidden="true" className="size-3.5" />
+              </Button>
+            </div>
+          );
+        },
+      });
+    }
+
+    return cols;
+  }, [canWrite, handleToggle, openEdit, toggleMutation.isPending, toggleMutation.variables?.id]);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmedTitle = title.trim();
     const trimmedContent = content.trim();
-    if (!trimmedTitle || !trimmedContent) return;
+    if (!trimmedTitle || !trimmedContent) {
+      toast.error('请填写公告标题与正文内容');
+      return;
+    }
 
     if (editor?.kind === 'create') {
       createMutation.mutate(
@@ -89,9 +247,11 @@ export function AnnouncementManagement() {
         {
           onSuccess: () => {
             setEditor(null);
-            toast.success('已新建公告');
+            toast.success(published ? '已新建并发布公告' : '已保存公告草稿');
           },
-          onError: (err) => toast.error(err instanceof ApiError ? err.message : '新建公告失败'),
+          onError: (err) => {
+            toast.error(err instanceof ApiError ? err.message : '新建公告失败');
+          },
         },
       );
       return;
@@ -103,13 +263,34 @@ export function AnnouncementManagement() {
         {
           onSuccess: () => {
             setEditor(null);
-            toast.success('已保存公告');
+            toast.success('公告已更新');
           },
-          onError: (err) => toast.error(err instanceof ApiError ? err.message : '保存公告失败'),
+          onError: (err) => {
+            toast.error(err instanceof ApiError ? err.message : '更新公告失败');
+          },
         },
       );
     }
   }
+
+  function handleDelete() {
+    if (editor?.kind !== 'delete') return;
+    deleteMutation.mutate(
+      { id: editor.item.id },
+      {
+        onSuccess: () => {
+          setEditor(null);
+          toast.success('公告已删除');
+        },
+        onError: (err) => {
+          toast.error(err instanceof ApiError ? err.message : '删除公告失败');
+        },
+      },
+    );
+  }
+
+  const getRowId = useCallback((row: AnnouncementItem) => row.id, []);
+  const searchText = useCallback((row: AnnouncementItem) => `${row.title} ${row.content}`, []);
 
   if (listQuery.isPending) {
     return (
@@ -128,207 +309,108 @@ export function AnnouncementManagement() {
     );
   }
 
-  const items = listQuery.data ?? [];
-
   return (
     <>
-      <div className="flex min-h-[480px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-4 py-3">
-          <span className="text-xs text-[#64748B]">已发布的公告将在所有用户工作台顶部展示</span>
-          <Button size="sm" onClick={openCreate}>
-            <Plus aria-hidden="true" className="size-3.5" />
-            新建公告
-          </Button>
-        </div>
+      <DataTable
+        label="公告"
+        data={listQuery.data ?? []}
+        columns={columns}
+        getRowId={getRowId}
+        filters={filters}
+        searchText={searchText}
+        searchPlaceholder="搜索公告标题或内容"
+        action={
+          canWrite ? (
+            <Button size="sm" onClick={openCreate}>
+              <Plus aria-hidden="true" className="size-3.5" />
+              新建公告
+            </Button>
+          ) : undefined
+        }
+      />
 
-        <div className="relative min-h-[320px] flex-1 overflow-auto">
-          <table className="w-full min-w-[640px] border-collapse text-center">
-            <colgroup>
-              <col className="w-[34%]" />
-              <col className="w-[14%]" />
-              <col className="w-[14%]" />
-              <col className="w-[20%]" />
-              <col className="w-[18%]" />
-            </colgroup>
-            <thead className="sticky top-0 z-10 bg-[#F8FAFC] shadow-[inset_0_-1px_0_#E2E8F0]">
-              <tr>
-                {['标题', '级别', '发布状态', '更新时间', '操作'].map((col) => (
-                  <th
-                    key={col}
-                    scope="col"
-                    className="relative h-11 px-4 text-center text-xs font-semibold whitespace-nowrap text-[#475569] select-none not-last:after:absolute not-last:after:top-1/2 not-last:after:right-0 not-last:after:h-3.5 not-last:after:w-px not-last:after:-translate-y-1/2 not-last:after:bg-[#CBD5E1] not-last:after:content-['']"
-                  >
-                    {col}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {items.length > 0 ? (
-                items.map((item) => {
-                  const badge = LEVEL_STYLE[item.level];
-                  return (
-                    <tr key={item.id} className="border-b border-[#F1F5F9] bg-white transition-colors hover:bg-[#F8FAFC]">
-                      <td className="px-4 py-3 text-center align-middle">
-                        <div className="truncate text-[13px] font-medium text-[#0F172A]" title={item.title}>
-                          {item.title}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-center align-middle">
-                        <span className={cn('inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-medium', badge.className)}>
-                          {badge.label}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-center align-middle">
-                        <div className="inline-flex items-center justify-center gap-2">
-                          <Switch
-                            checked={item.published}
-                            disabled={toggleMutation.isPending && toggleMutation.variables?.id === item.id}
-                            aria-label={`切换公告 ${item.title} 发布状态`}
-                            onCheckedChange={(checked) =>
-                              toggleMutation.mutate(
-                                { id: item.id, published: checked },
-                                {
-                                  onSuccess: () => toast.success(checked ? '公告已上线' : '公告已下线'),
-                                  onError: (err) => toast.error(err instanceof ApiError ? err.message : '操作失败'),
-                                },
-                              )
-                            }
-                          />
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-center align-middle text-xs text-[#64748B]">
-                        {formatDate(item.updated_at)}
-                      </td>
-                      <td className="px-4 py-3 text-center align-middle">
-                        <div className="flex items-center justify-center gap-1.5">
-                          <Button variant="ghost" size="icon" className="size-8" aria-label={`编辑 ${item.title}`} onClick={() => openEdit(item)}>
-                            <Pencil aria-hidden="true" className="size-3.5" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-8 hover:text-[#DC2626]"
-                            aria-label={`删除 ${item.title}`}
-                            onClick={() => setEditor({ kind: 'delete', item })}
-                          >
-                            <Trash2 aria-hidden="true" className="size-3.5" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td colSpan={5} className="py-24 text-center align-middle">
-                    <div className="flex flex-col items-center justify-center gap-2 text-[#94A3B8]">
-                      <Inbox aria-hidden="true" className="size-8 stroke-[1.5]" />
-                      <span className="text-xs font-medium">暂无公告</span>
-                    </div>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <div className="flex shrink-0 items-center justify-between border-t border-[#E2E8F0] bg-white px-4 py-2.5 text-xs text-[#64748B]">
-          <span>共 {items.length} 条</span>
-        </div>
-      </div>
-
-      <DialogRoot
-        open={editor !== null}
-        onOpenChange={(open) => {
-          if (!open && !busy) setEditor(null);
-        }}
-      >
-        {(editor?.kind === 'create' || editor?.kind === 'edit') && (
+      <DialogRoot open={Boolean(editor)} onOpenChange={(open) => !open && !busy && setEditor(null)}>
+        {editor?.kind === 'delete' ? (
           <DialogContent
-            title={editor.kind === 'create' ? '新建公告' : '编辑公告'}
-            className="w-[calc(100vw-2rem)] max-w-lg"
+            title={`删除公告「${editor.item.title}」？`}
+            description="删除后无法恢复，若公告正在工作台展示也会立即消失。"
+            className="max-w-md"
           >
-            <form className="grid gap-4" onSubmit={handleSubmit}>
-              <label className="grid gap-1.5 text-xs font-medium text-[#0F172A]">
-                <span>标题</span>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="ghost" disabled={busy} onClick={() => setEditor(null)}>
+                取消
+              </Button>
+              <Button variant="danger" disabled={busy} onClick={handleDelete}>
+                {busy ? '删除中…' : '确认删除'}
+              </Button>
+            </div>
+          </DialogContent>
+        ) : editor ? (
+          <DialogContent
+            title={editor.kind === 'create' ? '新建系统公告' : '编辑系统公告'}
+            description="发布后将展示在所有已登录用户的工作台顶部。"
+            className="max-w-lg"
+          >
+            <form className="space-y-4" onSubmit={handleSubmit}>
+              <div className="space-y-1.5">
+                <label htmlFor="announcement-title" className="text-xs font-medium text-[#334155]">
+                  公告标题
+                </label>
                 <Input
-                  required
-                  maxLength={120}
+                  id="announcement-title"
                   value={title}
-                  placeholder="例如：系统例行维护通知"
                   onChange={(e) => setTitle(e.target.value)}
+                  placeholder="例如：系统例行维护通知"
+                  maxLength={120}
+                  required
                 />
-              </label>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="grid gap-1.5 text-xs font-medium text-[#0F172A]">
-                  <span>级别</span>
-                  <Select
-                    ariaLabel="公告级别"
-                    value={level}
-                    options={LEVEL_OPTIONS}
-                    onValueChange={(v) => setLevel(v as AnnouncementLevel)}
-                  />
-                </div>
-                <div className="flex items-end justify-between rounded-xl border border-[#E2E8F0] px-3 py-2">
-                  <span className="text-xs font-medium text-[#0F172A]">立即发布</span>
-                  <Switch checked={published} aria-label="立即发布" onCheckedChange={setPublished} />
-                </div>
               </div>
 
-              <label className="grid gap-1.5 text-xs font-medium text-[#0F172A]">
-                <span>正文内容</span>
+              <div className="space-y-1.5">
+                <label htmlFor="announcement-content" className="text-xs font-medium text-[#334155]">
+                  公告内容
+                </label>
                 <textarea
-                  required
+                  id="announcement-content"
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="请输入展示给用户的完整说明…"
                   rows={4}
                   maxLength={4000}
-                  value={content}
-                  placeholder="填写需要展示给所有用户的公告说明"
-                  onChange={(e) => setContent(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200/90 bg-white px-3 py-2 text-xs text-slate-900 outline-none transition-all focus:border-blue-500 focus:ring-3 focus:ring-blue-500/12"
+                  required
+                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
                 />
-              </label>
+              </div>
 
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" disabled={busy} onClick={() => setEditor(null)}>
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-[#334155]">提醒级别</span>
+                  <Select
+                    ariaLabel="提醒级别"
+                    value={level}
+                    onValueChange={(value) => setLevel(value as AnnouncementLevel)}
+                    options={LEVEL_OPTIONS}
+                    className="h-9 w-36 rounded-lg text-xs"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-medium text-[#334155]">
+                  <span>立即发布</span>
+                  <Switch checked={published} onCheckedChange={setPublished} aria-label="立即发布" />
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditor(null)}>
                   取消
                 </Button>
-                <Button type="submit" disabled={busy || !title.trim() || !content.trim()}>
+                <Button type="submit" disabled={busy}>
                   {busy ? '保存中…' : '保存'}
                 </Button>
               </div>
             </form>
           </DialogContent>
-        )}
-
-        {editor?.kind === 'delete' && (
-          <DialogContent title="删除公告" description={`确认删除公告「${editor.item.title}」？`}>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" disabled={busy} onClick={() => setEditor(null)}>
-                取消
-              </Button>
-              <Button
-                variant="danger"
-                disabled={busy}
-                onClick={() =>
-                  deleteMutation.mutate(
-                    { id: editor.item.id },
-                    {
-                      onSuccess: () => {
-                        setEditor(null);
-                        toast.success('已删除公告');
-                      },
-                      onError: (err) => toast.error(err instanceof ApiError ? err.message : '删除公告失败'),
-                    },
-                  )
-                }
-              >
-                {busy ? '删除中…' : '删除'}
-              </Button>
-            </div>
-          </DialogContent>
-        )}
+        ) : null}
       </DialogRoot>
     </>
   );

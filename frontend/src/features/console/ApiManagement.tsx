@@ -1,5 +1,7 @@
 import { Plug } from 'lucide-react';
 import { toast } from 'sonner';
+import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
+import { useAuthStore } from '@/features/auth/store';
 import type { ManagedApiItem } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
@@ -8,10 +10,13 @@ import { cn } from '@/shared/lib/cn';
 import { useConsoleApis, useToggleConsoleApi } from './api';
 
 export function ApiManagement() {
+  const currentUser = useAuthStore((s) => s.user);
+  const canWrite = hasPermission(currentUser, PERMISSIONS.CONSOLE_APIS_WRITE);
   const apisQuery = useConsoleApis();
   const toggleMutation = useToggleConsoleApi();
 
   function handleToggle(item: ManagedApiItem, nextEnabled: boolean) {
+    if (!canWrite) return;
     toggleMutation.mutate(
       { key: item.key, enabled: nextEnabled },
       {
@@ -88,7 +93,7 @@ export function ApiManagement() {
             <div className="flex shrink-0 items-center gap-2">
               <Switch
                 checked={item.enabled}
-                disabled={pending}
+                disabled={pending || !canWrite}
                 aria-label={`切换${item.name}`}
                 onCheckedChange={(checked) => handleToggle(item, checked)}
               />

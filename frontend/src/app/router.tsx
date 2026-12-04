@@ -53,7 +53,7 @@ export function AppRouter() {  // 声明 AppRouter 的调用入口及其输入�
         <Route path="/settings" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/knowledge" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/voice" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
-        {['/console', '/console/apis', '/console/announcements'].map((consolePath) => (
+        {['/console', '/console/roles', '/console/apis', '/console/announcements'].map((consolePath) => (
           <Route
             key={consolePath}
             path={consolePath}
