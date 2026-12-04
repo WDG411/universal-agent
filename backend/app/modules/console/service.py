@@ -67,6 +67,8 @@ ADMIN_CORE_PERMISSIONS: frozenset[str] = frozenset({
 def _permission_group(code: str) -> str:
     if code == "console:access":
         return "控制台入口"
+    if code.startswith("console:analytics:"):
+        return "数据大屏"
     if code.startswith("console:users:"):
         return "用户管理"
     if code.startswith("console:roles:"):
