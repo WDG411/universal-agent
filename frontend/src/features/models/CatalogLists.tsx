@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Eye, EyeOff, Gauge, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Gauge, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { ModelConsoleResponse, ModelEntry, ModelPlatform } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
@@ -109,34 +109,6 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
 }
 
 
-function maskApiKey(key: string): string {
-  if (key.length <= 10) return '•'.repeat(Math.max(4, key.length));
-  return `${key.slice(0, 6)}…${key.slice(-4)}`;
-}
-
-function ApiKeyPreview({ value, hasKey }: { value?: string | null; hasKey: boolean }) {
-  const [visible, setVisible] = useState(false);
-  if (!hasKey || !value) {
-    return <span className="text-xs text-slate-400">未配置</span>;
-  }
-  return (
-    <div className="flex items-center gap-1.5">
-      <code className="max-w-52 truncate rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700" title={visible ? value : undefined}>
-        {visible ? value : maskApiKey(value)}
-      </code>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        aria-label={visible ? '隐藏 API Key' : '显示 API Key'}
-        onClick={() => setVisible((prev) => !prev)}
-      >
-        {visible ? <EyeOff aria-hidden="true" className="size-3.5" /> : <Eye aria-hidden="true" className="size-3.5" />}
-      </Button>
-    </div>
-  );
-}
-
 export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, onViewQuotas, importPending, importingId }: ListActions<ModelPlatform> & {
   catalog: ModelConsoleResponse;
   onImport: (platform: ModelPlatform) => void;
@@ -160,11 +132,6 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
     { id: 'provider', header: '提供商', cell: ({ row }) => <span className="whitespace-nowrap">{providerName(row.original)}</span> },
   ];
   if (catalog.can_manage) {
-    columns.push({
-      id: 'api_key',
-      header: 'API Key',
-      cell: ({ row: { original: platform } }) => <ApiKeyPreview value={platform.api_key} hasKey={platform.has_api_key} />,
-    });
     columns.push({ id: 'actions', header: '操作', cell: ({ row: { original: platform } }) => (
       <RowActions name={platform.name} onEdit={() => onEdit(platform)} onDelete={() => onDelete(platform)}>
         {platform.provider === 'dashscope' && platform.has_api_key && (
