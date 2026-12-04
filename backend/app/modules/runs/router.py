@@ -1,14 +1,15 @@
-# 对话 HTTP 边界。依赖阶段完成鉴权和前置检查，路由只将公开 RunEvent 编码为 SSE。
+# 对话 HTTP 边界。依赖阶段完成鉴权和前置检查，路由只将公开 RunEvent 编码为 SSE，并写入 Redis Stream 支持断线续传。
 
 from collections.abc import AsyncGenerator  # 引入 AsyncGenerator，供下文使用。
 from contextlib import aclosing  # 引入 aclosing，供下文使用。
 from dataclasses import dataclass  # 引入 dataclass，供下文使用。
 import json  # 编解码 JSON 协议与持久化数据。
 
-from fastapi import APIRouter, Depends, Request  # 按业务模块组织 FastAPI 路由，并让框架注入鉴权、数据库或资源依赖。
+from fastapi import APIRouter, Depends, Header, Query, Request  # 按业务模块组织 FastAPI 路由，并让框架注入鉴权、数据库或资源依赖。
 from fastapi.sse import EventSourceResponse, ServerSentEvent  # 从异步事件序列创建 SSE 响应，并编码客户端可接收的单条 SSE。
 
 from app.core.config import settings  # 读取单账号执行额度。
+from app.core.exceptions import NotFoundError
 from app.infra.redis import enforce_rate_limit  # 限制昂贵的模型执行请求。
 from app.modules.auth.deps import get_stream_identity  # 引入 get_stream_user_id，供下文使用。
 from app.modules.auth.sessions import AccessIdentity  # 绑定 SSE 与可撤销会话。
@@ -19,6 +20,7 @@ from app.modules.conversations.service import ChatThreadService  # 引入 ChatTh
 from .engine.execution import RunExecution  # 包装主图执行和流式翻译能力。
 from .schemas import ChatResumeRequest, ChatStreamRequest  # 引入供本文件共用的 ChatResumeRequest、ChatStreamRequest。
 from .service import ChatService  # 引入 ChatService，供下文使用。
+from .stream_buffer import append_run_event, register_run_meta, replay_run_events, verify_run_owner
 
 router = APIRouter(prefix="/api/chat", tags=["对话与执行"])  # 创建 APIRouter 实例，结果存入router。
 
@@ -74,9 +76,22 @@ async def prepare_resume_context(  # 在响应头发送前核对要恢复的中�
 # 唯一的 SSE 编码边界。关闭 HTTP 流时同步关闭服务层迭代器，触发资源回收。
 async def _sse_events(ctx: StreamContext) -> AsyncGenerator[ServerSentEvent, None]:  # 唯一的 SSE 编码边界。关闭 HTTP 流时同步关闭服务层迭代器，触发资源回收。
     events = ctx.service.stream_run(ctx.execution, ctx.thread, ctx.request)  # 底层执行由授权流管理。
+    registered_run_id: str | None = None
     async with aclosing(guarded_stream(events, ctx.identity, ctx.revocations)) as stream:  # 在受控上下文中aclosing 的结果，退出时自动清理。
         async for event in stream:  # 逐项处理stream中的 event。
-            yield ServerSentEvent(event=event.event, raw_data=json.dumps(event.data, ensure_ascii=False))  # 向上游逐条交付产生的数据或事件。
+            raw_data = json.dumps(event.data, ensure_ascii=False)
+            run_id_hex = str(event.data.get("run_id") or "")
+            entry_id: str | None = None
+            if run_id_hex:
+                if registered_run_id != run_id_hex:
+                    registered_run_id = run_id_hex
+                    await register_run_meta(
+                        run_id_hex,
+                        user_id=ctx.identity.user_id,
+                        thread_id=ctx.thread.id,
+                    )
+                entry_id = await append_run_event(run_id_hex, event.event, raw_data)
+            yield ServerSentEvent(id=entry_id, event=event.event, raw_data=raw_data)  # 向上游逐条交付产生的数据或事件。
 
 
 # 新消息入口，SSE 的执行标识与这次请求对应。
@@ -99,3 +114,26 @@ async def chat_resume(  # 声明异步 chat_resume 入口，具体输入和返�
     async with aclosing(_sse_events(ctx)) as stream:  # 在受控上下文中aclosing 的结果，退出时自动清理。
         async for event in stream:  # 逐项处理stream中的 event。
             yield event  # 向上游逐条交付产生的数据或事件。
+
+
+@router.get("/runs/{run_id}/events", response_class=EventSourceResponse, summary="对话 SSE 断线续传（按 Last-Event-ID 补拉）")
+async def resume_run_events(
+    run_id: str,
+    http: Request,
+    last_event_id_header: str | None = Header(default=None, alias="Last-Event-ID"),
+    last_event_id_query: str | None = Query(default=None, alias="last_event_id"),
+    identity: AccessIdentity = Depends(get_stream_identity),
+) -> AsyncGenerator[ServerSentEvent, None]:
+    """弱网断线重连入口：校验 run 归属后，从 Redis Stream 增量回放 Last-Event-ID 之后的事件。"""
+    run_id_hex = await verify_run_owner(run_id, identity.user_id)
+    if run_id_hex is None:
+        raise NotFoundError("找不到对应的对话执行流或无权访问", code="RUN_STREAM_NOT_FOUND")
+    cursor = last_event_id_header or last_event_id_query
+
+    async def _replayed() -> AsyncGenerator[ServerSentEvent, None]:
+        async for entry_id, event_name, raw_data in replay_run_events(run_id_hex, last_event_id=cursor):
+            yield ServerSentEvent(id=entry_id, event=event_name, raw_data=raw_data)
+
+    async with aclosing(guarded_stream(_replayed(), identity, http.app.state.session_revocations)) as stream:
+        async for event in stream:
+            yield event
