@@ -119,7 +119,7 @@ export function KnowledgeSettings() {
             className={cn(
               'grid size-9 shrink-0 place-items-center rounded-xl border',
               configured
-                ? 'border-emerald-200/80 bg-emerald-50 text-emerald-600'
+                ? 'border-[#CCFBF1] bg-[#CCFBF1] text-[#0F766E]'
                 : 'border-slate-200 bg-slate-50 text-slate-500',
             )}
           >
@@ -134,7 +134,7 @@ export function KnowledgeSettings() {
                 className={cn(
                   'rounded-full px-2 py-0.5 text-[11px] font-medium ring-1',
                   configured
-                    ? 'bg-emerald-50 text-emerald-700 ring-emerald-200/80'
+                    ? 'bg-[#CCFBF1] text-[#115E59] ring-[#CCFBF1]'
                     : 'bg-slate-100 text-slate-600 ring-slate-200/80',
                 )}
               >
@@ -150,7 +150,7 @@ export function KnowledgeSettings() {
         </div>
         <Link
           to="/knowledge"
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#E2E8F0] bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
         >
           前往知识库
           <ArrowUpRight className="size-3.5 text-slate-400" />
@@ -275,12 +275,12 @@ export function KnowledgeSettings() {
           <div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                <span className="grid size-8 place-items-center rounded-lg border border-blue-200/80 bg-blue-50/80 text-blue-600">
+                <span className="grid size-8 place-items-center rounded-lg border border-[#DBEAFE] bg-[#DBEAFE] text-[#1D4ED8]">
                   <FileText className="size-4" />
                 </span>
                 <h3 className="text-sm font-semibold text-slate-900">富格式高精度解析（MinerU）</h3>
               </div>
-              <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+              <span className="rounded-md rounded-full bg-[#DBEAFE] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
                 需个人 Token
               </span>
             </div>
@@ -324,7 +324,7 @@ export function KnowledgeSettings() {
                 </span>
                 <h3 className="text-sm font-semibold text-slate-900">纯文本本地直读</h3>
               </div>
-              <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+              <span className="rounded-md rounded-full bg-[#CCFBF1] px-2.5 py-0.5 text-[11px] font-medium text-[#115E59]">
                 免 Token
               </span>
             </div>
@@ -351,7 +351,7 @@ export function KnowledgeSettings() {
             {TEXT_FORMATS.map((ext) => (
               <span
                 key={ext}
-                className="rounded-md border border-emerald-200/80 bg-emerald-50/70 px-2 py-0.5 font-mono text-[11px] text-emerald-700"
+                className="rounded-md border border-[#CCFBF1] bg-[#CCFBF1] px-2 py-0.5 font-mono text-[11px] text-[#115E59]"
               >
                 {ext}
               </span>

@@ -13,24 +13,24 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-slate-900 text-white shadow-[0_1px_2px_rgba(15,23,42,0.12)] hover:bg-slate-800 active:scale-[0.985] disabled:bg-slate-300 disabled:text-slate-50',
+    'bg-[#1D4ED8] text-white shadow-[0_1px_2px_rgba(29,78,216,0.18)] hover:bg-[#2563EB] active:scale-[0.985] disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none',
   brand:
-    'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-[0_6px_18px_rgba(37,99,235,0.26)] hover:from-blue-700 hover:to-indigo-700 hover:shadow-[0_8px_22px_rgba(37,99,235,0.34)] active:scale-[0.985] disabled:from-slate-300 disabled:to-slate-300 disabled:shadow-none',
+    'bg-[#1D4ED8] text-white shadow-[0_2px_8px_rgba(29,78,216,0.22)] hover:bg-[#2563EB] active:scale-[0.985] disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none',
   secondary:
-    'bg-slate-100 text-slate-800 hover:bg-slate-200/80 active:scale-[0.985] disabled:opacity-50',
+    'bg-[#F1F5F9] text-[#0F172A] hover:bg-[#E2E8F0] active:scale-[0.985] disabled:opacity-50',
   outline:
-    'border border-slate-200/90 bg-white text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:bg-slate-50 hover:border-slate-300 hover:text-slate-950 active:scale-[0.985] disabled:opacity-50',
+    'border border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F1F5F9] hover:border-slate-300 active:scale-[0.985] disabled:opacity-50',
   ghost:
-    'text-slate-600 hover:bg-slate-100 hover:text-slate-950 disabled:opacity-50',
+    'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:opacity-50',
   danger:
-    'bg-red-600 text-white shadow-[0_1px_2px_rgba(220,38,38,0.18)] hover:bg-red-700 active:scale-[0.985] disabled:bg-red-300',
+    'bg-[#DC2626] text-white shadow-[0_1px_2px_rgba(220,38,38,0.18)] hover:bg-red-700 active:scale-[0.985] disabled:bg-red-300',
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
-  sm: 'h-8 px-3 text-xs rounded-lg',
-  md: 'h-9 px-4 text-sm rounded-xl',
-  lg: 'h-11 px-5 text-sm rounded-xl',
-  icon: 'h-8 w-8 p-0 rounded-lg',
+  sm: 'h-8 px-3.5 text-xs rounded-full',
+  md: 'h-9 px-4 text-[13px] rounded-full',
+  lg: 'h-11 px-5 text-sm rounded-full',
+  icon: 'h-8 w-8 p-0 rounded-full',
 };
 
 export function Button({
@@ -45,7 +45,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35 focus-visible:ring-offset-1 disabled:cursor-not-allowed',
+        'inline-flex items-center justify-center gap-1.5 font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 focus-visible:ring-offset-1 disabled:cursor-not-allowed',
         variantClasses[variant],
         sizeClasses[size],
         className,

@@ -128,10 +128,10 @@ export function ChatView({
             onClick={onToggleInspector}
             title={isInspectorOpen ? '收起调试面板' : '展开调试面板'}
             className={cn(
-              'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors',
+              'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors',
               isInspectorOpen
-                ? 'border-slate-900 bg-slate-950 text-white'
-                : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950',
+                ? 'bg-[#1D4ED8] text-white hover:bg-[#2563EB]'
+                : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]',
             )}
           >
             <PanelRight className="size-3.5" />
@@ -162,7 +162,7 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={onCreateFirstThread}
-                  className="group inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-slate-950 px-5 text-sm font-medium text-white shadow-[0_1px_3px_rgba(15,23,42,0.16)] transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/30"
+                  className="group inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-[#1D4ED8] px-5 text-sm font-medium text-white shadow-[0_2px_8px_rgba(29,78,216,0.22)] transition-colors hover:bg-[#2563EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
                 >
                   <Plus className="size-4" />
                   <span>开始新对话</span>
@@ -171,7 +171,7 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={onOpenKnowledgeWorkspace}
-                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-4 text-sm font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-white px-4 text-sm font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9]"
                 >
                   <BookOpen className="size-4 text-slate-500" />
                   <span>知识库管理</span>
@@ -187,7 +187,7 @@ export function ChatView({
                 className="group flex cursor-pointer flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300 hover:shadow-[0_6px_20px_rgba(15,23,42,0.06)]"
               >
                 <div>
-                  <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-slate-900 group-hover:bg-slate-950 group-hover:text-white">
+                  <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-[#1D4ED8] group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
                     <Cpu className="size-4" />
                   </span>
                   <h3 className="mt-3 text-sm font-semibold text-slate-900">多职责对话推演</h3>
@@ -208,7 +208,7 @@ export function ChatView({
               >
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-slate-900 group-hover:bg-slate-950 group-hover:text-white">
+                    <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-[#1D4ED8] group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
                       <Database className="size-4" />
                     </span>
                     <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
@@ -232,7 +232,7 @@ export function ChatView({
                 className="group flex cursor-pointer flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all hover:border-slate-300 hover:shadow-[0_6px_20px_rgba(15,23,42,0.06)]"
               >
                 <div>
-                  <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-slate-900 group-hover:bg-slate-950 group-hover:text-white">
+                  <span className="grid size-8 place-items-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-700 transition-colors group-hover:border-[#1D4ED8] group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
                     <Boxes className="size-4" />
                   </span>
                   <h3 className="mt-3 text-sm font-semibold text-slate-900">模型与解析设置</h3>
@@ -278,7 +278,7 @@ export function ChatView({
                           className="group flex cursor-pointer flex-col justify-between rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_3px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-slate-300 hover:shadow-[0_6px_18px_rgba(15,23,42,0.06)]"
                         >
                           <div>
-                            <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-slate-900 group-hover:text-white">
+                            <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
                               <Icon className="h-3 w-3" />
                               {label}
                             </span>
