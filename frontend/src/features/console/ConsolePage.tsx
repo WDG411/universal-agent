@@ -1,8 +1,9 @@
-// 控制台独立于会话侧栏。左侧集中放控制台菜单，右侧留空供后续服务治理页面接入。
+// 控制台独立于会话侧栏。左侧集中放控制台菜单，右侧渲染当前管理模块。
 
 import { ArrowLeft, Megaphone, Plug, Users } from 'lucide-react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { cn } from '@/shared/lib/cn';
+import { UserManagement } from './UserManagement';
 
 const sections = [
   { to: '/console', label: '用户管理', icon: Users },
@@ -13,6 +14,8 @@ const sections = [
 export function ConsolePage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const isApisPage = Boolean(useMatch('/console/apis'));
+  const isAnnouncementsPage = Boolean(useMatch('/console/announcements'));
   const state = location.state as { returnTo?: string } | null;
   const returnTo = state?.returnTo ?? '/';
 
@@ -53,9 +56,17 @@ export function ConsolePage() {
         </nav>
       </aside>
 
-      <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
-        <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8" />
-      </main>
+      {isApisPage || isAnnouncementsPage ? (
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
+          <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8" />
+        </main>
+      ) : (
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]">
+          <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
+            <UserManagement />
+          </div>
+        </main>
+      )}
     </div>
   );
 }

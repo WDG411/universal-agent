@@ -371,3 +371,28 @@ export interface KnowledgeSettingsResponse {
 export interface UpdateKnowledgeSettingsRequest {
   mineru_token: string;
 }
+
+export type ConsoleUserStatus = 'active' | 'disabled';
+
+export interface ConsoleUserItem {
+  id: number;
+  username: string;
+  status: ConsoleUserStatus;
+  roles: string[];
+  active_sessions: number;
+  created_at: string;
+}
+
+export interface SetUserStatusRequest {
+  user_id: number;
+  status: ConsoleUserStatus;
+}
+
+export interface RevokeUserSessionsRequest {
+  user_id: number;
+}
+
+export interface RevokeSessionsResponse {
+  ok: boolean;
+  revoked_sessions: number;
+}
