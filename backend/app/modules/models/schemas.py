@@ -10,7 +10,7 @@ from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, String
 from app.common.schemas import OkResponse
 
 # 引入供本文件共用的 CatalogRole、ModelKind、ModelRoleGroup、ModelRoleOptions。
-from app.infra.llm.roles import CatalogRole, ModelKind, ModelRole, ModelRoleGroup, ModelRoleOptions, ModelSelections
+from app.infra.llm.roles import CatalogRole, ModelKind, ModelRoleGroup, ModelRoleOptions
 
 ProviderName = Literal["ollama", "dashscope", "openai", "deepseek"]  # 设置ProviderName。
 SpeechModelKind = Literal["asr", "tts"]
@@ -60,10 +60,6 @@ class RoleUpdate(BaseModel):  # 定义 RoleUpdate 的数据结构与行为。
     role: CatalogRole  # 声明模型职责的类型约束。
     model_id: ModelId  # 声明内部模型 ID的类型约束。
 
-
-class ChatModelPreferenceUpdate(BaseModel):
-    role: ModelRole
-    model_id: ModelId | None
 
 
 class ModelView(ModelParameters):  # 定义 ModelView 的数据结构与行为。
@@ -169,4 +165,3 @@ class ModelMetaResponse(BaseModel):  # 定义 ModelMetaResponse 的数据结构�
     role_options: list[ModelRoleOptions]  # 声明role_options的类型约束。
     # 内部 ID 仍用于提交和关联，界面统一取 display_name。
     model_labels: dict[str, str]  # 声明model_labels的类型约束。
-    chat_preferences: ModelSelections

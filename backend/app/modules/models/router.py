@@ -9,7 +9,7 @@ from app.modules.auth.deps import get_current_user  # 引入 get_current_user，
 from app.modules.auth.models import User  # 引入 User，供下文使用。
 
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    ChatModelPreferenceUpdate, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
+    ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
     ModelMetaResponse, ModelSaveResponse, ModelUpdate,
     PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, RoleUpdate,
 )  # 结束本组导入项。
@@ -30,15 +30,6 @@ async def list_models(  # 声明异步 list_models 入口，具体输入和返�
 ) -> ModelMetaResponse:
     return await service.get_metadata(user.id)
 
-
-@router.post("/models/set-chat-preference", response_model=OkResponse)
-async def set_chat_preference(
-    body: ChatModelPreferenceUpdate,
-    user: User = Depends(get_current_user),
-    service: ModelCatalogService = Depends(get_service),
-) -> OkResponse:
-    await service.set_chat_preference(user.id, body)
-    return OkResponse()
 
 
 @router.get("/models/list", response_model=ConsoleResponse)  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。

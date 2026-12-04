@@ -15,7 +15,7 @@ export interface ComposerOptions {  // 定义 ComposerOptions 所使用的字段
   embeddingConflict: boolean;  // 提供 embeddingConflict 的值或类型约束。
   knowledgeBases: KnowledgeBaseItem[];  // 提供 knowledgeBases 的值或类型约束。
   attachedKbIds: string[];  // 提供 attachedKbIds 的值或类型约束。
-  onSelectModel: (role: ModelRole, model?: string) => void;  // 将 onSelectModel 交给此控件处理交互。
+  onSelectModel: (role: ModelRole, model: string) => void;  // 将 onSelectModel 交给此控件处理交互。
   onToggleKnowledgeBase: (kbId: string) => void;  // 将 onToggleKnowledgeBase 交给此控件处理交互。
   onOpenKnowledgeWorkspace: () => void;  // 将 onOpenKnowledgeWorkspace 交给此控件处理交互。
   onSendMessage: (content: string) => void;  // 将 onSendMessage 交给此控件处理交互。

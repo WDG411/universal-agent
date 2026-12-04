@@ -2,8 +2,8 @@
 
 import { useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type {
-  CatalogReferences, CatalogRole, ChatModelPreferenceUpdate, ClearLocalVoiceProfilesResponse, ImportBailianResponse,
-  ModelConsoleResponse, ModelCreate, ModelMetaResponse, ModelSaveResponse, ModelUpdate, OkResponse,
+  CatalogReferences, CatalogRole, ClearLocalVoiceProfilesResponse, ImportBailianResponse,
+  ModelConsoleResponse, ModelCreate, ModelMetaResponse, ModelSaveResponse, ModelUpdate,
   PlatformCreate, PlatformDelete, PlatformUpdate,
 } from '@/protocol/api';
 import { voiceConfigKey } from '@/protocol/voice';
@@ -12,7 +12,7 @@ import { ApiError, httpGet, httpPost } from '@/shared/api/http';
 
 // 输入框消费轻量的运行时目录。
 const metaQueryKey = ['meta', 'models'] as const;  // 计算或保存 metaQueryKey。
-const chatPreferenceMutationKey = ['models', 'set-chat-preference'] as const;
+const roleBindingMutationKey = ['models', 'set-role'] as const;
 // 设置页分开缓存完整模型参数和当前账户的管理权限。
 const consoleQueryKey = ['models', 'console'] as const;  // 计算或保存 consoleQueryKey。
 
@@ -92,25 +92,28 @@ export function useModelCatalog() {  // 声明 useModelCatalog 的调用入口�
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-export function useSetChatModelPreference() {
+export function useSetRoleBinding() {
   const cache = useQueryClient();
-  const isSaving = useIsMutating({ mutationKey: chatPreferenceMutationKey }) > 0;
+  const isSaving = useIsMutating({ mutationKey: roleBindingMutationKey }) > 0;
   const mutation = useMutation({
-    mutationKey: chatPreferenceMutationKey,
-    mutationFn: (body: ChatModelPreferenceUpdate) =>
-      httpPost<ChatModelPreferenceUpdate, OkResponse>('/models/set-chat-preference', body),
+    mutationKey: roleBindingMutationKey,
+    mutationFn: (body: { role: CatalogRole; model_id: string }) =>
+      httpPost<{ role: CatalogRole; model_id: string }, ModelSaveResponse>('/models/set-role', body),
     onSuccess: (_response, { role, model_id }) => {
       cache.setQueryData<ModelMetaResponse>(metaQueryKey, (current) => {
         if (!current) return current;
-        const preferences = { ...current.chat_preferences };
-        if (model_id === null) delete preferences[role];
-        else preferences[role] = model_id;
-        return { ...current, chat_preferences: preferences };
+        return {
+          ...current,
+          roles: { ...current.roles, [role]: model_id },
+          role_options: current.role_options.map((option) => (
+            option.role === role ? { ...option, default_model: model_id } : option
+          )),
+        };
       });
-      return cache.invalidateQueries({ queryKey: metaQueryKey });
+      return refreshCatalog(cache);
     },
   });
-  return { saveModel: mutation.mutate, isSaving };
+  return { saveRole: mutation.mutate, isSaving };
 }
 
 // 管理页读取完整目录与权限位。编辑完成后同步失效管理页和对话职责缓存。

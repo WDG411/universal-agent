@@ -135,13 +135,7 @@ export interface ModelMetaResponse {  // 定义 ModelMetaResponse 所使用的�
   roles: Record<string, string>;  // 提供 roles 的值或类型约束。
   role_options: ModelRoleOptions[];  // 记录后端按职责返回的模型候选项。
   model_labels: Record<string, string>;  // 记录内部模型 ID 到显示名称的映射。
-  chat_preferences: ModelSelections;
 }  // 结束或衔接当前声明、表达式或组件参数。
-
-export interface ChatModelPreferenceUpdate {
-  role: ModelRole;
-  model_id: string | null;
-}
 
 // 模型 ID 只用于引用。连接和模型参数均从设置页管理。
 export type ModelKind = ModelRoleOptions['kind'] | 'asr' | 'tts';
