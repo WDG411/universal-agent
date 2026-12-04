@@ -65,6 +65,10 @@ agent-react/
 
 ## Agent skills
 
+### Gitee MCP 全流程
+
+执行 Gitee Issue、PR、审核与合并前，必须先阅读 [Gitee MCP 全流程协作规范](docs/agents/gitee-mcp-workflow.md)。
+
 ### Issue tracker
 
 读取、创建或更新工单时，见 [Gitee Issues 工作流](docs/agents/issue-tracker.md)。
