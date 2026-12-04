@@ -3,6 +3,7 @@
 import { toast } from 'sonner';  // 向用户报告注销失败。
 import { useLocation, useNavigate, useParams } from 'react-router-dom';  // 匹配路由并处理页面导航。
 import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';  // 引入 @/features/auth/store 提供的能力。
 import { ConversationWorkspace } from '@/features/conversations/ConversationWorkspace';  // 引入 @/features/conversations/ConversationWorkspace 提供的能力。
 import { useCreateThread, useDeleteThread, useRenameThread, useThreadList } from '@/features/conversations/api';  // 引入 @/features/conversations/api 提供的能力。
@@ -82,7 +83,12 @@ export function AppLayout() {  // 声明 AppLayout 的调用入口及其输入�
         onCreateThread={() => void handleCreateThread()} /* 将 onCreateThread 交给此控件处理交互。 */
         onRenameThread={(id, title) => void handleRenameThread(id, title)} /* 将 onRenameThread 交给此控件处理交互。 */
         onDeleteThread={(id) => void handleDeleteThread(id)} /* 将 onDeleteThread 交给此控件处理交互。 */
-        onOpenSettings={() => navigate('/settings', { state: { returnTo: location.pathname } })} /* 将 onOpenSettings 交给此控件处理交互。 */
+        onOpenConsole={
+          hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
+            ? () => navigate('/console', { state: { returnTo: location.pathname } })
+            : undefined
+        }
+        onOpenSettings={() => navigate('/settings', { state: { returnTo: location.pathname } })}
         onLogout={handleLogout} /* 将 onLogout 交给此控件处理交互。 */
       />{/* 结束或衔接当前声明、表达式或组件参数。 */}
 

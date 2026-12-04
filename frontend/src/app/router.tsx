@@ -2,7 +2,9 @@
 
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';  // 匹配路由并处理页面导航。
 import { Loader2 } from 'lucide-react';  // 启动鉴权过渡旋转图标。
-import { AuthPage } from '@/features/auth/components/AuthPage';  // 引入 @/features/auth/components/AuthPage 提供的能力。
+import { AuthPage } from '@/features/auth/components/AuthPage';
+import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
+import { ConsolePage } from '@/features/console/ConsolePage';  // 引入 @/features/auth/components/AuthPage 提供的能力。
 import { useAuthStore } from '@/features/auth/store';  // 引入 @/features/auth/store 提供的能力。
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';  // 复用统一品牌标识。
 import { AppLayout } from './AppLayout';  // 引入 ./AppLayout 提供的能力。
@@ -51,6 +53,16 @@ export function AppRouter() {  // 声明 AppRouter 的调用入口及其输入�
         <Route path="/settings" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/knowledge" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
         <Route path="/settings/voice" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
+        <Route
+          path="/console"
+          element={
+            !isAuthenticated
+              ? <Navigate to="/login" replace />
+              : hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
+                ? <ConsolePage />
+                : <Navigate to="/" replace />
+          }
+        />
         <Route path="*" element={<Navigate to={isAuthenticated ? '/' : '/login'} replace />} />{/* 渲染 Route 组件或元素。 */}
       </Routes>{/* 结束 Routes 对应的界面区域。 */}
     </BrowserRouter>  // 结束 BrowserRouter 对应的界面区域。

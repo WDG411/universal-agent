@@ -337,8 +337,6 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
     def _apply_platform(user: User, platform: ModelPlatform, payload: PlatformCreate) -> None:
         target_url = str(payload.base_url).rstrip("/") if payload.base_url is not None else None  # 按当前条件为target_url选择对应值。
         # 仅当条件成立时执行：platform的 api_key_ciphertext且「api_key」不在结构化载荷的 model_fields_set且上游适配器标识…。
-        if target_url is not None and not user.is_admin:
-            _check_public_endpoint(payload.provider, target_url)
         if platform.api_key_ciphertext and "api_key" not in payload.model_fields_set and (
             platform.provider != payload.provider or platform.base_url != target_url  # 使用结构化载荷作为当前表达式的输入。
         ):  # 结束参数声明，进入函数体。

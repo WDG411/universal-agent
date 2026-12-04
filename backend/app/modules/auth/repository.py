@@ -1,42 +1,59 @@
-# 以用户名或用户 ID 取得账户记录，并封装新用户写入事务。
+# 账户与 RBAC 角色/权限数据访问层。注册始终只分配普通用户角色，管理员由数据库手动赋予。
 
-from sqlalchemy import select, text  # 构建数据库查询。
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings  # 引入 settings，供下文使用。
-from sqlalchemy.exc import IntegrityError  # 引入 IntegrityError，供下文使用。
-from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
+from .exceptions import UsernameAlreadyExistsError
+from .models import RolePermission, User, UserRole
 
-from .exceptions import UsernameAlreadyExistsError  # 引入 UsernameAlreadyExistsError，供下文使用。
-from .models import User  # 引入 User，供下文使用。
+DEFAULT_USER_ROLE = "user"
 
 
-class AuthRepository:  # 定义 AuthRepository 的数据结构与行为。
-    """用户表数据访问层（操作 identity.users）"""
+async def load_user_access(session: AsyncSession, user: User) -> User:
+    """从数据库实时加载用户的角色与权限点集合并附加到 User 实例。"""
+    role_rows = await session.scalars(
+        select(UserRole.role_code)
+        .where(UserRole.user_id == user.id)
+        .order_by(UserRole.role_code)
+    )
+    roles = tuple(role_rows.all())
+    if roles:
+        perm_rows = await session.scalars(
+            select(RolePermission.permission_code)
+            .where(RolePermission.role_code.in_(roles))
+            .distinct()
+            .order_by(RolePermission.permission_code)
+        )
+        permissions = tuple(perm_rows.all())
+    else:
+        permissions = ()
+    user.set_access(roles, permissions)
+    return user
 
-    def __init__(self, session: AsyncSession) -> None:  # 初始化实例持有的依赖与内部状态。
-        self.session = session  # 设置self.session。
 
-    # 按已标准化用户名查询，用于登录和注册查重。
-    async def get_by_username(self, username: str) -> User | None:  # 按已标准化用户名查询，用于登录和注册查重。
-        stmt = select(User).where(User.username == username)  # where 的结果，结果存入stmt。
-        result = await self.session.execute(stmt)  # 等待execute 的结果，结果存入result。
-        return result.scalar_one_or_none()  # 返回scalar_one_or_none 的结果。
+class AuthRepository:
+    """用户与角色数据访问层（操作 identity.users / identity.user_roles）"""
 
-    # 持久化哈希而非明文，提交后取得数据库生成的用户字段。
-    async def create_user(self, username: str, password_hash: str) -> User:  # 持久化哈希而非明文，提交后取得数据库生成的用户字段。
-        """写入新用户记录；并发触发唯一约束冲突时回滚并抛出 409"""
-        local_setup = settings.app.debug and settings.app.host in {"127.0.0.1", "::1", "localhost"}  # 设置local_setup。
-        first_admin = False  # 设置first_admin。
-        if local_setup:  # 仅当条件成立时执行：local_setup。
-            # 锁住首位账号的判定，避免并发注册都变成管理员。
-            await self.session.execute(text("SELECT pg_advisory_xact_lock(46391212)"))  # 等待execute 的结果完成。
-            first_admin = await self.session.scalar(select(User.id).limit(1)) is None  # 设置first_admin。
-        user = User(username=username, password_hash=password_hash, is_admin=first_admin)  # 创建 User 实例，结果存入user。
-        self.session.add(user)  # 把当前对象纳入会话或集合。
-        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            await self.session.commit()  # 等待提交事务并持久化操作完成。
-        except IntegrityError as exc:  # 捕获IntegrityError并进入恢复或响应处理。
-            await self.session.rollback()  # 等待回滚当前事务完成。
-            raise UsernameAlreadyExistsError() from exc  # 抛出创建 UsernameAlreadyExistsError 实例，交由上层处理。
-        await self.session.refresh(user)  # 等待refresh 的结果完成。
-        return user  # 返回user。
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def get_by_username(self, username: str) -> User | None:
+        stmt = select(User).where(User.username == username)
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def create_user(self, username: str, password_hash: str) -> User:
+        """写入新用户记录并默认分配普通用户角色（user）；并发触发唯一约束冲突时回滚并抛出 409。"""
+        user = User(username=username, password_hash=password_hash)
+        self.session.add(user)
+        try:
+            await self.session.flush()
+            self.session.add(UserRole(user_id=user.id, role_code=DEFAULT_USER_ROLE))
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            raise UsernameAlreadyExistsError() from exc
+        await self.session.refresh(user)
+        user.set_access((DEFAULT_USER_ROLE,), ())
+        return user
