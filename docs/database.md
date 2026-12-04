@@ -8,14 +8,14 @@
 | --- | --- | --- |
 | PostgreSQL `identity` | 用户、密码哈希、登录会话和私有复刻音色 | 登录、鉴权和语音对话 |
 | PostgreSQL `conversation` | 会话归属、标题、SSE 执行尝试 | 导航、运行服务 |
-| PostgreSQL `knowledge` | 库配置、向量模型绑定、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
+| PostgreSQL `knowledge` | 库配置、向量模型绑定、用户级解析设置（加密 MinerU Token）、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
 | PostgreSQL `model_catalog` | 平台连接、模型参数、职责绑定与目录版本 | 设置控制台和运行时 |
 | PostgreSQL `checkpoint` | LangGraph 快照与任务待写记录，承载对话消息、执行过程、未决 HITL 和来源快照 | LangGraph 继续执行、历史与诊断接口 |
 | Milvus | 子块正文、稠密向量、BM25 稀疏向量、用于归属过滤及回表的标量字段 | RAG 检索器 |
 | 原文件目录 | 上传的原文件、解析中间结果及长 PDF 页数进度 | MinerU 入库流程、失败重试、文档列表进度 |
 | etcd / MinIO | Milvus 的元数据与对象数据，由 Milvus 管理 | Milvus |
 
-模型目录和角色默认值来自 PostgreSQL，每个平台可保存独立 Base URL 和加密的 API Key，同一平台提供多个模型。默认地址和未保存的提供商凭证可由部署环境提供。知识库的向量模型保存在独立列中，对话覆盖值保存在当前轮次的检查点上下文。JWT 由 API 签发并在请求时校验，登录状态依赖 `identity.users` 的当前账号状态。
+模型目录和角色默认值来自 PostgreSQL，每个平台可保存独立 Base URL 和加密的 API Key，同一平台提供多个模型。默认地址可由部署环境提供；云端模型 API Key 与 MinerU Token 均严格按账号加密保存在 PostgreSQL，服务端不提供公共凭证兜底。知识库的向量模型保存在独立列中，对话覆盖值保存在当前轮次的检查点上下文。JWT 由 API 签发并在请求时校验，登录状态依赖 `identity.users` 的当前账号状态。
 
 ### 业务表关系
 
@@ -23,8 +23,12 @@
 
 ```mermaid
 erDiagram
+    users ||--o{ sessions : authenticates
+    sessions ||--o{ refresh_tokens : rotates
     users ||--o{ threads : owns
     users ||--o{ voice_profiles : owns
+    users ||--o{ platforms : owns
+    users ||--o| user_settings : configures
     threads ||--o{ run_attempts : has
     users ||--o{ bases : owns
     platforms ||--o{ models : provides
@@ -183,7 +187,18 @@ erDiagram
 | `content` | `text` | 必填 | 父块正文，供模型阅读上下文、父块重排和引用预览。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 当前父块持久化时间。 |
 
-### 2.8 业务索引
+### 2.8 `knowledge.user_settings` — 用户级知识库解析设置
+
+由 [09-knowledge-parser-settings.sql](../deploy/postgres/init/09-knowledge-parser-settings.sql) 创建，用于多租户隔离保存各账号的个人 MinerU API Token，服务端不再提供公共 `MINERU_TOKEN` 环境变量兜底。
+
+| 字段 | 类型 | 约束和默认值 | 作用 |
+| --- | --- | --- | --- |
+| `user_id` | `bigint` | 主键，外键 → `identity.users.id`（级联删除） | 配置所属账号。 |
+| `mineru_token_ciphertext` | `bytea` | 可空 | 使用 `MODEL_API_KEY_ENCRYPTION_SECRET` 加密后的个人 MinerU API Token；清除时置空。 |
+| `created_at` | `timestamptz` | 必填，默认当前时间 | 记录首次创建时间。 |
+| `updated_at` | `timestamptz` | 必填，默认当前时间 | Token 最后更新时间。 |
+
+### 2.9 业务索引
 
 | 索引 | 字段或条件 | 服务的查询和约束 |
 | --- | --- | --- |
@@ -199,8 +214,17 @@ erDiagram
 | `ux_ingestion_jobs_active_doc` | `(doc_id)`，只覆盖活跃任务，唯一 | 阻止为同一文档重复排队。 |
 | `ix_ingestion_jobs_fifo` | `(queued_at, id)`，只覆盖活跃任务 | 根据确认入队顺序领取，崩溃后未结束任务仍可领取。 |
 | `ix_parent_chunks_doc` | `(doc_id)` | 按文档替换或级联删除父块。 |
+| `ix_sessions_owner` | `(user_id)` | 查询与撤销用户登录会话（`05-auth-sessions.sql`）。 |
+| `ix_sessions_expires_at` | `(expires_at)` | 定期清理过期会话（`08-review-indexes.sql`）。 |
+| `ix_refresh_tokens_session` | `(session_id)` | 按会话查找与撤销刷新令牌链（`05-auth-sessions.sql`）。 |
+| `ix_voice_profiles_owner` / `ix_voice_profiles_model` | `(user_id)` / `(model_id)` | 列出账号音色与校验 TTS 模型引用（`07-voice-profiles.sql`）。 |
+| `ix_models_platform` | `(platform_id)` | 按平台级联列出或删除关联模型。 |
+| `ix_role_bindings_owner_model` | `(user_id, model_id)` | 多租户维度校验默认职责引用（`08-review-indexes.sql`）。 |
+| `ix_bases_owner_embedding_model` / `ix_bases_owner_rerank_model` | `(user_id, embedding_model)` / `(user_id, rerank_model)` | 多租户维度校验知识库向量/重排模型引用（`08-review-indexes.sql`）。 |
+| `ix_ingestion_jobs_lease` | `(lease_until)` | 回收超时租约任务（`04-ingestion-leases.sql`）。 |
+| `ix_ingestion_jobs_owner_embedding_history` | `(user_id, embedding_model, id DESC)` | 多租户维度查询历史入库任务对向量模型的引用（`08-review-indexes.sql`）。 |
 
-### 2.9 模型目录字段
+### 2.10 模型目录字段
 
 | 表 | 字段 | 类型和作用 |
 | --- | --- | --- |
@@ -217,7 +241,7 @@ erDiagram
 | 同上 | `display_name` | `text`，控制台展示名。 |
 | 同上 | `upstream_name` | `text`，实际发给提供商的模型名称。 |
 | 同上 | `platform_id` | `uuid` 外键，与 `user_id` 共同引用平台。确认删除平台时级联其模型，仍被职责、知识库、入库或音色引用的模型会阻止操作。 |
-| 同上 | `kind` | `text`，对话、向量或重排。 |
+| 同上 | `kind` | `text`，对话（`chat`）、向量（`embedding`）、重排（`rerank`）、语音识别（`asr`）或语音合成（`tts`）。 |
 | 同上 | `enabled` | `boolean`，是否进入运行候选。 |
 | 同上 | `temperature` | `double precision`，可空的对话温度。 |
 | 同上 | `max_tokens` | `integer`，可空的对话最大输出长度。 |
@@ -321,7 +345,7 @@ Docker 使用 [业务建表脚本](../deploy/postgres/init/01-schema.sql) 建立
 
 ### 对话执行
 
-1. 校验 `chat_threads.user_id`，用会话 UUID 查询最新检查点。当前应用进程用会话级执行门闩协调发送、恢复与删除。
+1. 校验 `conversation.threads.user_id`，用会话 UUID 查询最新检查点。当前应用进程用会话级执行门闩协调发送、恢复与删除。
 2. 开流时写入 `conversation.run_attempts`。LangGraph 按执行步骤保存快照、消息与任务待写记录。
 3. 完成、中断、取消或失败后回写尝试终态。恢复创建新的尝试记录，继续使用原会话的检查点。
 4. 读取历史时先校验会话归属，再读取最新快照，必要时合并挂起子图中的消息。
