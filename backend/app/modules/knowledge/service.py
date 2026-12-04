@@ -15,6 +15,7 @@ from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.exceptions import ApplicationError, ConflictError  # 引入供本文件共用的 ApplicationError、ConflictError。
 from app.core.logging import get_logger  # 获取结构化日志器。
 from app.modules.models.service import get_user_catalog  # 引入 model_registry，供下文使用。
+from app.infra.llm import ModelNotFoundError
 from app.infra.milvus import get_embedding_store  # 引入 get_embedding_store，供下文使用。
 # 引入供本文件共用的 ChunkingConfig、ChunkingRecommendation、recommend_chunking。
 from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation, recommend_chunking
@@ -177,6 +178,38 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         return self._to_kb_item(updated, docs)  # 返回_to_kb_item 的结果。
 
     # 防止删除队列仍在处理的库，顺序管理业务数据、向量和文件清理。
+    @staticmethod
+    async def _delete_vectors_before_pg(
+        user_id: int,
+        model_name: str,
+        expr: str,
+        *,
+        resource: str,
+        resource_id: str,
+    ) -> None:
+        """在删除 PostgreSQL 业务记录前先清理 Milvus 向量；向量库故障时快速失败保留业务记录以便重试。"""
+        try:
+            catalog = await get_user_catalog(user_id)
+            store = await get_embedding_store(model_name, catalog=catalog)
+        except ModelNotFoundError:
+            logger.warning(
+                "删除资源时关联向量模型已不可用，跳过 Milvus 清理",
+                user_id=user_id, resource=resource, resource_id=resource_id, model=model_name,
+            )
+            return
+        try:
+            await store.delete_by_expr(expr)
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "清理 Milvus 向量失败，中止删除以防残留幽灵向量",
+                user_id=user_id, resource=resource, resource_id=resource_id, exc_info=True,
+            )
+            raise ApplicationError(
+                f"向量库暂不可用，未能清理{resource}索引，请稍后重试",
+                status_code=503,
+                code="VECTOR_STORE_UNAVAILABLE",
+            ) from exc
+
     async def delete_knowledge_base(  # 防止删除队列仍在处理的库，顺序管理业务数据、向量和文件清理。
         self,  # 由 Python 传入当前实例。
         user_id: int,  # 传入账户 ID。
@@ -191,12 +224,11 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
 
         kb_id = kb.id  # 设置知识库 ID。
         model_name = kb.embedding_model  # 设置模型名称。
-        await self.repo.delete_kb(kb)  # 等待delete_kb 的结果完成。
-        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            store = await get_embedding_store(model_name, catalog=await get_user_catalog(user_id))  # 等待读取 embedding_store，结果存入store。
-            await store.delete_by_expr(f'kb_id == "{kb_id}"')  # 等待delete_by_expr 的结果完成。
-        except Exception:  # noqa: BLE001
-            logger.warning("清理已删知识库的 Milvus 向量失败", user_id=user_id, kb_id=str(kb_id), exc_info=True)  # 记录需要排查的情况。
+        if any(doc.status == "ready" for doc in docs):
+            await self._delete_vectors_before_pg(
+                user_id, model_name, f'kb_id == "{kb_id}"', resource="知识库", resource_id=str(kb_id),
+            )
+        await self.repo.delete_kb(kb)  # 向量清理确认后再删除业务记录，避免残留幽灵向量。
 
         kb_dir = settings.rag.storage_path / str(user_id) / str(kb_id)  # 设置kb_dir。
         if kb_dir.exists():  # 仅当条件成立时执行：exists 的结果。
@@ -381,14 +413,11 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         storage_file = Path(doc.storage_path)  # 创建 Path 实例，结果存入storage_file。
         # 文件删除用最近一次任务的模型定位原向量集合。纯上传文档没有集合记录。
         job = await self.repo.latest_job(doc_id)  # 等待latest_job 的结果，结果存入job。
-        # 业务库先级联清理父块和任务。残留向量随后按文档 ID 进行尽力补偿。
-        await self.repo.delete_document(doc)  # 等待delete_document 的结果完成。
-        if job is not None:  # 仅当条件成立时执行：job不指向空值。
-            try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-                store = await get_embedding_store(job.embedding_model, catalog=await get_user_catalog(user_id))  # 等待读取 embedding_store，结果存入store。
-                await store.delete_by_expr(f'doc_id == "{doc_id}"')  # 等待delete_by_expr 的结果完成。
-            except Exception:  # noqa: BLE001
-                logger.warning("清理已删文档的 Milvus 向量失败", user_id=user_id, doc_id=str(doc_id), exc_info=True)  # 记录需要排查的情况。
+        if job is not None:
+            await self._delete_vectors_before_pg(
+                user_id, job.embedding_model, f'doc_id == "{doc_id}"', resource="文档", resource_id=str(doc_id),
+            )
+        await self.repo.delete_document(doc)  # 向量清理确认后再删除文档与父块记录。
         await asyncio.to_thread(storage_file.unlink, missing_ok=True)  # 等待to_thread 的结果完成。
         await asyncio.to_thread(shutil.rmtree, ParseCheckpoint(storage_file).path, ignore_errors=True)  # 等待to_thread 的结果完成。
 
