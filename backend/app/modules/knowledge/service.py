@@ -339,11 +339,11 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         return kb, doc  # 返回有序元组。
 
     async def resolve_mineru_token(self, user_id: int) -> str:
-        """优先返回当前账号保存的 MinerU Token，未设置时回退服务端默认环境变量。"""
+        """仅读取当前账号加密保存的 MinerU Token，服务端不提供公共凭证回退。"""
         record = await self.repo.get_user_settings(user_id)
         if record is not None and record.mineru_token_ciphertext:
             return decrypt_key(record.mineru_token_ciphertext).strip()
-        return settings.rag.mineru_token.strip()
+        return ""
 
     async def get_settings(self, user_id: int) -> KnowledgeSettingsResponse:
         """读取当前账号的知识库解析配置并向本人回显个人 MinerU Token。"""
@@ -353,11 +353,9 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
             if record is not None and record.mineru_token_ciphertext
             else ""
         )
-        has_personal = bool(personal_token)
         return KnowledgeSettingsResponse(
-            has_mineru_token=has_personal,
+            has_mineru_token=bool(personal_token),
             mineru_token=personal_token or None,
-            uses_server_fallback=(not has_personal) and bool(settings.rag.mineru_token.strip()),
             updated_at=record.updated_at if record is not None else None,
         )
 
@@ -368,11 +366,9 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         cleaned = request.mineru_token.strip()
         ciphertext = encrypt_key(cleaned) if cleaned else None
         record = await self.repo.save_mineru_token(user_id, ciphertext)
-        has_personal = bool(cleaned)
         return KnowledgeSettingsResponse(
-            has_mineru_token=has_personal,
+            has_mineru_token=bool(cleaned),
             mineru_token=cleaned or None,
-            uses_server_fallback=(not has_personal) and bool(settings.rag.mineru_token.strip()),
             updated_at=record.updated_at,
         )
 

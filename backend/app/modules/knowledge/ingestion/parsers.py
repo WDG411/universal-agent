@@ -10,7 +10,6 @@ from anyio import to_thread  # 引入 to_thread，供下文使用。
 from mineru import MinerU, PageLimitError  # 引入供本文件共用的 MinerU、PageLimitError。
 from pypdf import PdfReader, PdfWriter  # 引入供本文件共用的 PdfReader、PdfWriter。
 
-from app.core.config import settings  # 引入 settings，供下文使用。
 
 from ..exceptions import (  # 从 ..exceptions 引入下面这组依赖。
     DocumentParseError,  # 补全当前多行表达式的组成项。
@@ -33,7 +32,7 @@ def validate_upload_supported(
     if ext in TEXT_EXTENSIONS:  # 仅当条件成立时执行：ext属于TEXT_EXTENSIONS。
         return ext.lstrip(".").upper()  # 返回upper 的结果。
     if ext in MINERU_EXTENSIONS:  # 仅当条件成立时执行：ext属于MINERU_EXTENSIONS。
-        effective_token = (mineru_token if mineru_token is not None else settings.rag.mineru_token).strip()
+        effective_token = (mineru_token or '').strip()
         if require_parser and not effective_token:
             raise MinerUTokenMissingError()  # 抛出创建 MinerUTokenMissingError 实例，交由上层处理。
         return ext.lstrip(".").upper()  # 返回upper 的结果。
@@ -173,7 +172,7 @@ async def parse_document_to_markdown(  # 统一解析入口，纯文本直接读
         return content  # 返回正文内容。
 
     if ext in MINERU_EXTENSIONS:  # 仅当条件成立时执行：ext属于MINERU_EXTENSIONS。
-        token = (mineru_token if mineru_token is not None else settings.rag.mineru_token).strip()
+        token = (mineru_token or '').strip()
         if not token:  # 仅当条件成立时执行：未满足token。
             raise MinerUTokenMissingError()  # 抛出创建 MinerUTokenMissingError 实例，交由上层处理。
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。

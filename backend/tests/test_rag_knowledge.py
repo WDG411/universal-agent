@@ -118,7 +118,6 @@ async def test_mineru_page_limit_and_long_document(tmp_path):  # 验证 mineru p
         writer.write(tmp_path / "book.pdf")  # 调用 write 处理当前值。
     source = tmp_path / "book.pdf"
     with (  # 在受控上下文中object 的结果，退出时自动清理。
-        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
         patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
         patch("app.modules.knowledge.ingestion.titles.get_role_model") as optimize,
     ):  # 上下文全部进入后执行下面的步骤。
@@ -174,7 +173,6 @@ async def test_long_pdf_uses_bookmark_boundary_before_semantic_chunking(tmp_path
         return MagicMock(state="done", markdown=f"# 第{len(batches)}章" + "原文" * 3000)  # 返回创建 MagicMock 实例。
 
     with (  # 在受控上下文中object 的结果，退出时自动清理。
-        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
         patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 5),  # 使用固定值明确本项参数。
         patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
     ):  # 上下文全部进入后执行下面的步骤。
@@ -205,7 +203,6 @@ async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):  # �
         return MagicMock(state="done", markdown=", ".join(map(str, pages)))  # 返回创建 MagicMock 实例。
 
     with (  # 在受控上下文中object 的结果，退出时自动清理。
-        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
         patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
     ):  # 上下文全部进入后执行下面的步骤。
         mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
@@ -270,7 +267,6 @@ async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):  # 验�
         return MagicMock(state="done", markdown=", ".join(map(str, pages)))  # 返回创建 MagicMock 实例。
 
     with (  # 在受控上下文中object 的结果，退出时自动清理。
-        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
         patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),  # 使用固定值明确本项参数。
         patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
     ):  # 上下文全部进入后执行下面的步骤。
@@ -346,7 +342,6 @@ def test_pdf_retry_endpoint_keeps_document_and_completed_pages(tmp_path, configu
         open_index=AsyncMock(return_value=AsyncMock()),
     )
     with (  # 在受控上下文中object 的结果，退出时自动清理。
-        patch.object(settings.rag, "mineru_token", "test"),  # 使用patch作为当前表达式的输入。
         patch("app.modules.knowledge.ingestion.parsers.MINERU_PAGE_LIMIT", 2),  # 使用固定值明确本项参数。
         patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
         patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor),  # 为调用传入 return_value。
@@ -456,7 +451,7 @@ def test_live_rag_lifecycle_and_agent_retrieval(configure_ollama_catalog):
         alternate = next(model for model in embeddings if model != indexed_model)  # 读取迭代器中的首个匹配值，结果存入alternate。
 
         # 3. PDF 可以提前上传，确认入库时校验 MinerU 配置。
-        with patch.object(settings.rag, "mineru_token", ""):  # 在受控上下文中object 的结果，退出时自动清理。
+        if True:  # 新账号未配置个人 MinerU Token 时应拒绝确认入库。
             pdf_res = client.post(  # post 的结果，结果存入pdf_res。
                 "/api/knowledge/document-upload",  # 附加这行文字到当前模板或固定值。
                 data={"kb_id": kb_id},  # 为调用传入 data。

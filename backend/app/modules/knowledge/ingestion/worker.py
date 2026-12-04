@@ -117,12 +117,12 @@ async def _clean_vectors(store: VectorIndex | None, doc_id: UUID) -> None:
 
 
 async def _resolve_user_mineru_token(user_id: int) -> str:
-    """优先读取用户加密保存的 MinerU Token，未配置时回退到服务端环境变量。"""
+    """仅读取当前账号加密保存的 MinerU Token，服务端不提供公共凭证。"""
     async with open_session() as session:
         record = await session.get(KnowledgeUserSettings, user_id)
         if record is not None and record.mineru_token_ciphertext:
             return decrypt_key(record.mineru_token_ciphertext).strip()
-    return settings.rag.mineru_token.strip()
+    return ""
 
 
 async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategies: IngestionStrategies, user_id: int) -> str:
