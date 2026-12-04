@@ -108,7 +108,8 @@ def test_registry_caches_by_model_name_and_resolves_roles_with_fallback_and_nost
     def fake_init_chat_model(**kwargs: Any):  # 声明 fake_init_chat_model 入口，具体输入和返回值由签名约束。
         model_name = kwargs["model"]  # 设置模型名称。
         runnable = RunnableLambda(lambda x: f"{model_name}:{x}")  # 创建 RunnableLambda 实例，结果存入runnable。
-        mock_model = MagicMock()  # 创建 MagicMock 实例，结果存入mock_model。
+        mock_model = MagicMock()
+        mock_model.model_copy.return_value = mock_model
         mock_model.bind_tools.side_effect = lambda tools: (bound_calls.append(model_name), runnable)[1]  # 设置mock_model.bind_tools.side_effect。
         return mock_model  # 返回mock_model。
 

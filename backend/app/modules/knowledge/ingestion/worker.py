@@ -132,12 +132,8 @@ async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategie
 
     raw = await asyncio.to_thread(checkpoint.load_raw_markdown)
     if raw is None:
-        parse_params = inspect.signature(strategies.parse).parameters
-        if "mineru_token" in parse_params:
-            mineru_token = await _resolve_user_mineru_token(user_id)
-            raw = await strategies.parse(source, checkpoint=checkpoint, mineru_token=mineru_token)
-        else:
-            raw = await strategies.parse(source, checkpoint=checkpoint)
+        mineru_token = await _resolve_user_mineru_token(user_id)
+        raw = await strategies.parse(source, checkpoint=checkpoint, mineru_token=mineru_token)
         if not raw.strip():
             raise DocumentParseError("文档解析结果为空")
         await asyncio.to_thread(checkpoint.save_raw_markdown, raw)

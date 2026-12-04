@@ -9,7 +9,7 @@ from threading import Lock  # 引入 Lock，供下文使用。
 from langchain_core.documents import Document  # 引入 Document，供下文使用。
 from langchain_core.embeddings import Embeddings  # 引入 Embeddings，供下文使用。
 from langchain_milvus import BM25BuiltInFunction, Milvus  # 引入供本文件共用的 BM25BuiltInFunction、Milvus。
-from pymilvus import DataType, Function, FunctionType  # 引入供本文件共用的 DataType、Function、FunctionType。
+from pymilvus import DataType, Function, FunctionType, MilvusClient  # 引入供本文件共用的 DataType、Function、FunctionType。
 
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.logging import get_logger  # 获取结构化日志器。
@@ -180,3 +180,19 @@ def close_milvus_store() -> None:  # 释放各嵌入模型的 Milvus 连接并�
         _stores.clear()  # 执行 clear 步骤。
     for store in stores:  # 逐项处理stores中的 store。
         store.close()  # 执行 close 步骤。
+
+
+def _delete_collection_vectors_sync(collection_name: str, expr: str) -> None:
+    """按集合名直接清理向量，不依赖已变更或已停用的模型连接配置。"""
+    client = MilvusClient(uri=settings.rag.milvus_uri)
+    try:
+        if not client.has_collection(collection_name):
+            return
+        client.delete(collection_name=collection_name, filter=expr)
+    finally:
+        client.close()
+
+
+async def delete_vectors_for_collection(collection_name: str, expr: str) -> None:
+    """异步按集合名与过滤表达式删除对应代际的 Milvus 子块。"""
+    await asyncio.to_thread(_delete_collection_vectors_sync, collection_name, expr)

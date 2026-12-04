@@ -17,7 +17,7 @@ from app.core.logging import get_logger  # 获取结构化日志器。
 from app.modules.models.credentials import decrypt_key, encrypt_key
 from app.modules.models.service import get_user_catalog  # 引入 model_registry，供下文使用。
 from app.infra.llm import ModelNotFoundError
-from app.infra.milvus import get_embedding_store  # 引入 get_embedding_store，供下文使用。
+from app.infra.milvus import collection_name_for_model, delete_vectors_for_collection, get_embedding_store  # 引入 get_embedding_store，供下文使用。
 # 引入供本文件共用的 ChunkingConfig、ChunkingRecommendation、recommend_chunking。
 from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation, recommend_chunking
 from .ingestion.parsers import validate_upload_supported  # 引入 validate_upload_supported，供下文使用。
@@ -189,23 +189,44 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         *,
         resource: str,
         resource_id: str,
+        generations: list[tuple[str, UUID]] | None = None,
     ) -> None:
-        """在删除 PostgreSQL 业务记录前先清理 Milvus 向量；向量库故障时快速失败保留业务记录以便重试。"""
+        """在删除 PostgreSQL 业务记录前清理新旧全部索引代际的 Milvus 向量；任一代失败即中止以支持重试。"""
+        collections: list[str] = []
+        seen: set[str] = set()
+        for gen_model, catalog_id in generations or []:
+            col = collection_name_for_model(gen_model, str(catalog_id))
+            if col not in seen:
+                seen.add(col)
+                collections.append(col)
+
+        fallback_store = None
         try:
             catalog = await get_user_catalog(user_id)
-            store = await get_embedding_store(model_name, catalog=catalog)
+            current_col = collection_name_for_model(model_name, catalog.embedding_index_key(model_name))
+            if current_col not in seen:
+                seen.add(current_col)
+                if not collections:
+                    fallback_store = await get_embedding_store(model_name, catalog=catalog)
+                else:
+                    collections.append(current_col)
         except ModelNotFoundError:
-            logger.warning(
-                "删除资源时关联向量模型已不可用，跳过 Milvus 清理",
-                user_id=user_id, resource=resource, resource_id=resource_id, model=model_name,
-            )
-            return
+            if not collections:
+                logger.warning(
+                    "删除资源时关联向量模型已不可用且无历史代际记录，跳过 Milvus 清理",
+                    user_id=user_id, resource=resource, resource_id=resource_id, model=model_name,
+                )
+                return
+
         try:
-            await store.delete_by_expr(expr)
+            if fallback_store is not None:
+                await fallback_store.delete_by_expr(expr)
+            for collection_name in collections:
+                await delete_vectors_for_collection(collection_name, expr)
         except Exception as exc:  # noqa: BLE001
             logger.error(
                 "清理 Milvus 向量失败，中止删除以防残留幽灵向量",
-                user_id=user_id, resource=resource, resource_id=resource_id, exc_info=True,
+                user_id=user_id, resource=resource, resource_id=resource_id, collections=collections, exc_info=True,
             )
             raise ApplicationError(
                 f"向量库暂不可用，未能清理{resource}索引，请稍后重试",
@@ -227,9 +248,15 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
 
         kb_id = kb.id  # 设置知识库 ID。
         model_name = kb.embedding_model  # 设置模型名称。
-        if any(doc.status == "ready" for doc in docs):
+        generations = await self.repo.list_vector_generations_for_kb(kb_id)
+        if generations or any(doc.status == "ready" for doc in docs):
             await self._delete_vectors_before_pg(
-                user_id, model_name, f'kb_id == "{kb_id}"', resource="知识库", resource_id=str(kb_id),
+                user_id,
+                model_name,
+                f'kb_id == "{kb_id}"',
+                resource="知识库",
+                resource_id=str(kb_id),
+                generations=generations,
             )
         await self.repo.delete_kb(kb)  # 向量清理确认后再删除业务记录，避免残留幽灵向量。
 
@@ -449,10 +476,16 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         doc_id = doc.id  # 设置文档 ID。
         storage_file = Path(doc.storage_path)  # 创建 Path 实例，结果存入storage_file。
         # 文件删除用最近一次任务的模型定位原向量集合。纯上传文档没有集合记录。
-        job = await self.repo.latest_job(doc_id)  # 等待latest_job 的结果，结果存入job。
-        if job is not None:
+        job = await self.repo.latest_job(doc_id)
+        generations = await self.repo.list_vector_generations_for_doc(doc_id)
+        if job is not None or generations:
             await self._delete_vectors_before_pg(
-                user_id, job.embedding_model, f'doc_id == "{doc_id}"', resource="文档", resource_id=str(doc_id),
+                user_id,
+                job.embedding_model if job is not None else generations[-1][0],
+                f'doc_id == "{doc_id}"',
+                resource="文档",
+                resource_id=str(doc_id),
+                generations=generations,
             )
         await self.repo.delete_document(doc)  # 向量清理确认后再删除文档与父块记录。
         await asyncio.to_thread(storage_file.unlink, missing_ok=True)  # 等待to_thread 的结果完成。

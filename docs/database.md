@@ -258,7 +258,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 
 ## 3. PostgreSQL 图检查点字段字典
 
-以下三张表由 Docker 的 [检查点初始化脚本](../deploy/postgres/init/02-checkpoint.sql) 创建，`AsyncPostgresSaver` 在运行时读写。主图从 `checkpoint_ns = ''` 进入，LangGraph 为子图维护内部命名空间。表与表之间通过复合键逻辑关联，未定义数据库外键。会话删除 API 先提交业务删除，再调用 Saver 按会话键清理检查点，这两步分别提交。
+以下三张表由 Docker 的 [检查点初始化脚本](../deploy/postgres/init/02-checkpoint.sql) 创建，`AsyncPostgresSaver` 在运行时读写。主图从 `checkpoint_ns = ''` 进入，LangGraph 为子图维护内部命名空间。表与表之间通过复合键逻辑关联，未定义数据库外键。会话删除用例在持有执行锁时先提交业务删除，再调用 Saver 按会话键清理检查点；若检查点清理暂遇异常，由后台 `cleanup_orphan_checkpoints` 维护任务重试回收。
 
 ### 3.1 `checkpoint.checkpoints` — 快照索引与图状态
 

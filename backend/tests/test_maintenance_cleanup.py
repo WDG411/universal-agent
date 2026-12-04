@@ -145,8 +145,9 @@ async def test_cleanup_orphan_checkpoints_deletes_all_three_tables(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_thread_deletes_checkpoint_before_thread_row():
+async def test_delete_thread_commits_business_row_before_checkpoint():
     from app.modules.conversations.router import delete_thread
+    from app.modules.conversations.service import ChatThreadService
 
     order: list[str] = []
     tid = uuid4()
@@ -163,9 +164,9 @@ async def test_delete_thread_deletes_checkpoint_before_thread_row():
             assert thread_id == str(tid)
             order.append("checkpointer")
 
-    class FakeService:
+    class TestThreadService(ChatThreadService):
         async def require_owned(self, user_id, thread_id):
-            return thread
+            return thread  # type: ignore[return-value]
 
         async def delete_thread(self, target):
             assert target is thread
@@ -174,13 +175,37 @@ async def test_delete_thread_deletes_checkpoint_before_thread_row():
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(run_gate=FakeGate(), checkpointer=FakeCheckpointer())))
     payload = SimpleNamespace(thread_id=tid)
     user = SimpleNamespace(id=1)
-    await delete_thread(request, payload, user, FakeService())
-    assert order == ["checkpointer", "thread"]
+    await delete_thread(request, payload, user, TestThreadService())
+    assert order == ["thread", "checkpointer"]
 
-    # If checkpointer deletion fails, business thread row must NOT be deleted.
-    order.clear()
-    failing_cp = SimpleNamespace(adelete_thread=AsyncMock(side_effect=RuntimeError("checkpoint timeout")))
-    failing_req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(run_gate=FakeGate(), checkpointer=failing_cp)))
-    with pytest.raises(RuntimeError, match="checkpoint timeout"):
-        await delete_thread(failing_req, payload, user, FakeService())
-    assert order == []
+
+@pytest.mark.asyncio
+async def test_delete_thread_keeps_checkpoints_if_business_delete_fails():
+    from app.modules.conversations.service import ChatThreadService
+
+    tid = uuid4()
+    thread = SimpleNamespace(id=tid, user_id=1)
+    checkpoint_deleted = False
+
+    class FakeGate:
+        @asynccontextmanager
+        async def reserve(self, thread_id):
+            yield
+
+    async def fail_delete_cp(_thread_id: str):
+        nonlocal checkpoint_deleted
+        checkpoint_deleted = True
+
+    class FailingThreadService(ChatThreadService):
+        async def require_owned(self, user_id, thread_id):
+            return thread  # type: ignore[return-value]
+
+        async def delete_thread(self, target):
+            raise RuntimeError("pg commit failed")
+
+    with pytest.raises(RuntimeError, match="pg commit failed"):
+        await FailingThreadService().delete_thread_with_checkpoints(
+            1, tid, gate=FakeGate(), delete_checkpoints=fail_delete_cp,
+        )
+    assert checkpoint_deleted is False
+

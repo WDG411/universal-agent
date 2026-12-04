@@ -5,7 +5,7 @@ from datetime import datetime, timezone  # 读取或表示带时间信息的业�
 from typing import Any  # 引入 Any，供下文使用。
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
-from sqlalchemy import desc, select  # 构建数据库查询。
+from sqlalchemy import text, desc, select  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
 from app.modules.models.models import ModelEntry  # 查询当前索引代际。
@@ -253,3 +253,54 @@ class KnowledgeRepository:  # 定义 KnowledgeRepository 的数据结构与行�
         await self.session.commit()
         await self.session.refresh(record)
         return record
+
+    async def list_vector_generations_for_doc(self, doc_id: UUID) -> list[tuple[str, UUID]]:
+        stmt = (
+            select(IngestionJob.embedding_model, IngestionJob.catalog_id)
+            .where(IngestionJob.doc_id == doc_id, IngestionJob.catalog_id.is_not(None))
+            .distinct()
+        )
+        return [(model, cid) for model, cid in (await self.session.execute(stmt)).all() if cid is not None]
+
+    async def list_vector_generations_for_kb(self, kb_id: UUID) -> list[tuple[str, UUID]]:
+        stmt = (
+            select(IngestionJob.embedding_model, IngestionJob.catalog_id)
+            .join(KnowledgeDocument, IngestionJob.doc_id == KnowledgeDocument.id)
+            .where(KnowledgeDocument.kb_id == kb_id, IngestionJob.catalog_id.is_not(None))
+            .distinct()
+        )
+        return [(model, cid) for model, cid in (await self.session.execute(stmt)).all() if cid is not None]
+
+    async def queue_reindex_for_model(self, model_id: str, catalog_id: UUID) -> int:
+        """将使用指定向量模型的已就绪文档切回处理中并入队重建任务（与调用方共享同一事务）。"""
+        result = await self.session.execute(text(
+            """
+            WITH ready AS (
+                SELECT d.id, d.user_id, prior.chunking
+                FROM knowledge.documents AS d
+                JOIN knowledge.bases AS kb ON kb.id = d.kb_id
+                JOIN LATERAL (
+                    SELECT chunking FROM knowledge.ingestion_jobs
+                    WHERE doc_id = d.id AND status = 'succeeded'
+                    ORDER BY id DESC LIMIT 1
+                ) AS prior ON true
+                WHERE kb.embedding_model = :model_id AND d.status = 'ready'
+                FOR UPDATE OF d
+            ), reset AS (
+                UPDATE knowledge.documents AS d
+                SET status = 'processing', parent_chunks = 0, child_chunks = 0, updated_at = now()
+                FROM ready WHERE d.id = ready.id
+                RETURNING d.id, d.user_id, ready.chunking
+            ), jobs AS (
+                INSERT INTO knowledge.ingestion_jobs (doc_id, user_id, chunking, embedding_model, reuse_parent_chunks, catalog_id)
+                SELECT id, user_id, chunking, :model_id, true, :catalog_id FROM reset RETURNING doc_id
+            )
+            SELECT ready.user_id FROM jobs JOIN ready ON ready.id = jobs.doc_id
+            """
+        ), {"model_id": model_id, "catalog_id": catalog_id})
+        user_ids = list(result.scalars())
+        if user_ids:
+            await notify_ingestion_queued(self.session)
+        for user_id in set(user_ids):
+            await notify_ingestion_change(self.session, user_id)
+        return len(user_ids)
