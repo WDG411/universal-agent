@@ -24,11 +24,12 @@ from app.modules.auth.models import User  # 引入 User，供下文使用。
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
 
 from .bailian_catalog import BAILIAN_MODEL_PRESETS, SPEECH_PRESETS
+from .bailian_client import BailianCatalogClient, discover_bailian_presets
 from .credentials import decrypt_key, encrypt_key  # 引入供本文件共用的 decrypt_key、encrypt_key。
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding  # 引入供本文件共用的 CatalogRevision、ModelEntry、ModelPlatform、RoleBinding。
 from .repository import CHANGE_CHANNEL, ModelCatalogRepository  # 引入供本文件共用的 CHANGE_CHANNEL、ModelCatalogRepository。
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
-    CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
+    BailianModelQuotaView, BailianPlatformQuotasResponse, BailianPriceView, CatalogModelKind, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
     ModelMetaResponse, ModelSaveResponse, ModelUpdate, ModelView,
     PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, PlatformView, ProviderView, RoleUpdate, RoleView,
     SpeechModelKind,
@@ -253,6 +254,7 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
                     id=platform.id, name=platform.name, provider=platform.provider,  # 为调用传入 id。
                     base_url=platform.base_url,  # 提供上游请求地址。
                     has_api_key=bool(platform.api_key_ciphertext),
+                    api_key=decrypt_key(platform.api_key_ciphertext) if platform.api_key_ciphertext else None,
                 )  # 结束 PlatformView 的参数列表。
                 for platform in platforms
             ],  # 结束 ConsoleResponse 的参数列表。
@@ -445,22 +447,83 @@ class ModelCatalogService:  # 协调模型目录权限、持久写入和运行�
             raise ApplicationError("请选择 DashScope 平台", status_code=422, code="INVALID_MODEL_PROVIDER")
         # Match the database uniqueness key and keep every existing model configuration.
         existing = await self.repo.platform_model_names(platform.id)
-        presets = SPEECH_PRESETS if speech_only else BAILIAN_MODEL_PRESETS
+        if platform.api_key_ciphertext:
+            env = load_merged_env()
+            client = BailianCatalogClient(
+                base_url=platform.base_url or _default_base_url("dashscope", env),
+                api_key=decrypt_key(platform.api_key_ciphertext),
+            )
+            remote_models, authorized_ids = await asyncio.gather(
+                client.fetch_models(),
+                client.fetch_authorized_model_ids(),
+            )
+            candidates = discover_bailian_presets(remote_models, authorized_ids, speech_only=speech_only)
+        else:
+            presets = SPEECH_PRESETS if speech_only else BAILIAN_MODEL_PRESETS
+            candidates = [(preset, preset.upstream_name) for preset in presets]
+
         entries = [
             _new_entry(user.id, ModelCreate(
                 platform_id=platform.id,
                 kind=preset.kind,
                 upstream_name=preset.upstream_name,
-                display_name=preset.upstream_name,
+                display_name=display_name[:120],
                 dimensions=preset.dimensions,
             ))
-            for preset in presets
+            for preset, display_name in candidates
             if preset.upstream_name not in existing
         ]
         if entries:
             self.session.add_all(entries)
             await self._finish_edit(revision)
         return ImportBailianResponse(added_models=len(entries))
+
+    async def get_bailian_quotas(self, user: User, payload: PlatformKey) -> BailianPlatformQuotasResponse:
+        platform = await self._get_platform(user.id, payload.id)
+        if platform.provider != "dashscope":
+            raise ApplicationError("仅 DashScope 平台支持查询限流与定价信息", status_code=422, code="INVALID_MODEL_PROVIDER")
+        if not platform.api_key_ciphertext:
+            raise ApplicationError("请先为该百炼平台配置 API Key", status_code=422, code="MODEL_KEY_REQUIRED")
+        env = load_merged_env()
+        client = BailianCatalogClient(
+            base_url=platform.base_url or _default_base_url("dashscope", env),
+            api_key=decrypt_key(platform.api_key_ciphertext),
+        )
+        saved_names = await self.repo.platform_model_names(platform.id)
+        remote_models, limits = await asyncio.gather(client.fetch_models(), client.fetch_limits())
+        by_id = {m.model: m for m in remote_models}
+        target_ids = sorted(saved_names) if saved_names else sorted(by_id.keys())
+        items: list[BailianModelQuotaView] = []
+        for model_id in target_ids:
+            remote = by_id.get(model_id)
+            limit = limits.get(model_id)
+            if remote is None and limit is None:
+                continue
+            items.append(BailianModelQuotaView(
+                model=model_id,
+                name=remote.name if remote else model_id,
+                context_window=remote.context_window if remote else None,
+                max_input_tokens=remote.max_input_tokens if remote else None,
+                max_output_tokens=remote.max_output_tokens if remote else None,
+                request_limit=limit.request_limit if limit else None,
+                request_limit_period=limit.request_limit_period if limit else None,
+                usage_limit=limit.usage_limit if limit else None,
+                usage_limit_field=limit.usage_limit_field if limit else None,
+                usage_limit_period=limit.usage_limit_period if limit else None,
+                workspace_request_limit=limit.workspace_request_limit if limit else None,
+                workspace_usage_limit=limit.workspace_usage_limit if limit else None,
+                prices=[
+                    BailianPriceView(
+                        type=price.type,
+                        price=price.price,
+                        price_unit=price.price_unit,
+                        price_name=price.price_name,
+                        range_name=price.range_name,
+                    )
+                    for price in (remote.prices if remote else ())
+                ],
+            ))
+        return BailianPlatformQuotasResponse(platform_id=platform.id, models=items)
 
     async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:  # 声明异步 update 入口，具体输入和返回值由签名约束。
         revision = await self._start_edit(user)  # 等待_start_edit 的结果，结果存入revision。

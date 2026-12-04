@@ -296,6 +296,9 @@ class ModelRegistry:  # 从目录快照解析并缓存模型客户端。
             raise ValueError("调用 ModelRegistry.get 时必须显式传入非空 model_name")  # 抛出创建 ValueError 实例，交由上层处理。
 
         base_model = self._get_or_create(model_name)  # _get_or_create 的结果，结果存入base_model。
+        if disable_streaming and hasattr(base_model, "disable_streaming") and callable(getattr(base_model, "model_copy", None)):
+            # 真正关闭底层 SDK 流式传输，避免结构化判定在空首包上触发流式 JSON 解析异常。
+            base_model = base_model.model_copy(update={"disable_streaming": True})
         result: BaseChatModel | Runnable[Any, Any] = (  # 设置result并声明其类型。
             base_model.bind_tools(list(tools)) if tools else base_model  # 使用list作为当前表达式的输入。
         )  # 结束参数声明，进入函数体。
