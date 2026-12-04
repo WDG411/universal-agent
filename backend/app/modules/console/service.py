@@ -9,6 +9,12 @@ from app.core.exceptions import ApplicationError, ConflictError, ForbiddenError,
 from app.core.logging import get_logger
 from app.core.security import hash_password
 from app.infra.mail import normalize_email, send_mail_via_account
+from app.infra.redis import (
+    ANNOUNCEMENTS_CACHE_TTL_SECONDS,
+    active_announcements_key,
+    cache_get_json,
+    cache_set_json,
+)
 from app.modules.auth.models import User
 from app.modules.models.credentials import encrypt_key
 
@@ -332,7 +338,23 @@ class ConsoleService:
     # -------------------------------------------------------------------------
 
     async def list_announcements(self, *, published_only: bool = False) -> list[AnnouncementItem]:
-        rows = await self.repo.list_announcements(published_only=published_only)
+        if published_only:
+            cache_k = active_announcements_key()
+            cached = await cache_get_json(cache_k)
+            if isinstance(cached, list):
+                try:
+                    return [AnnouncementItem.model_validate(item) for item in cached]
+                except Exception:
+                    pass
+            rows = await self.repo.list_announcements(published_only=True)
+            items = [AnnouncementItem.model_validate(row) for row in rows]
+            await cache_set_json(
+                cache_k,
+                [item.model_dump(mode="json") for item in items],
+                ttl_seconds=ANNOUNCEMENTS_CACHE_TTL_SECONDS,
+            )
+            return items
+        rows = await self.repo.list_announcements(published_only=False)
         return [AnnouncementItem.model_validate(row) for row in rows]
 
     async def create_announcement(self, actor: User, request: CreateAnnouncementRequest) -> AnnouncementItem:

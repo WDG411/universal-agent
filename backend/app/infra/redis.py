@@ -1,6 +1,9 @@
-# Redis 提供可重建的会话缓存与跨进程的登录、对话限流。
+# Redis 提供可重建的会话缓存、热点业务缓存（RBAC/公告/系统配置/百炼配额）与跨进程限流。
 
+from collections.abc import Sequence
 from hashlib import sha256  # 限流键无需暴露用户名。
+import json
+from typing import Any
 from uuid import UUID  # 会话缓存以 sid 定位。
 
 from redis.asyncio import Redis  # 异步连接 Redis。
@@ -18,6 +21,12 @@ _RATE = (  # 原子计算额度并为新窗口设置过期。
     "return n"  # 返回窗口内的请求数。
 )  # 结束 Lua 脚本。
 
+# 业务热点缓存 TTL（秒）；Redis 故障时均自动回源 PostgreSQL/上游。
+RBAC_CACHE_TTL_SECONDS = 300
+ANNOUNCEMENTS_CACHE_TTL_SECONDS = 300
+SYSTEM_SETTING_CACHE_TTL_SECONDS = 600
+BAILIAN_QUOTAS_CACHE_TTL_SECONDS = 180
+
 
 def get_redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
     global _client  # 当前进程共享客户端。
@@ -26,6 +35,87 @@ def get_redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
             settings.redis.url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1,  # 返回字符串。
         )  # 完成客户端配置。
     return _client  # 返回可复用客户端。
+
+
+def cache_key(*parts: object) -> str:
+    """构造带环境前缀的统一 Redis 缓存键。"""
+    return ":".join((settings.redis.key_prefix, *(str(part) for part in parts)))
+
+
+def rbac_user_roles_key(user_id: int) -> str:
+    return cache_key("rbac", "user_roles", user_id)
+
+
+def rbac_role_perms_key(role_code: str) -> str:
+    return cache_key("rbac", "role_perms", role_code)
+
+
+def active_announcements_key() -> str:
+    return cache_key("sys", "announcements", "active")
+
+
+def system_setting_key(key: str) -> str:
+    return cache_key("sys", "setting", key)
+
+
+def bailian_quotas_key(platform_id: UUID) -> str:
+    return cache_key("bailian", "quotas", platform_id)
+
+
+async def cache_get_json(key: str) -> Any | None:
+    """读取 JSON 缓存；未命中、反序列化失败或 Redis 异常时均降级返回 None。"""
+    try:
+        raw = await get_redis().get(key)
+    except RedisError:
+        logger.debug("Redis 缓存读取降级", cache_key=key)
+        return None
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+async def cache_mget_json(keys: Sequence[str]) -> list[Any | None]:
+    """批量读取 JSON 缓存；Redis 异常时整批降级为未命中。"""
+    if not keys:
+        return []
+    try:
+        raw_values = await get_redis().mget(list(keys))
+    except RedisError:
+        logger.debug("Redis 批量缓存读取降级", key_count=len(keys))
+        return [None] * len(keys)
+    results: list[Any | None] = []
+    for raw in raw_values:
+        if raw is None:
+            results.append(None)
+            continue
+        try:
+            results.append(json.loads(raw))
+        except (ValueError, TypeError):
+            results.append(None)
+    return results
+
+
+async def cache_set_json(key: str, value: Any, *, ttl_seconds: int) -> None:
+    """写入 JSON 缓存并设置过期时间；Redis 异常时静默降级。"""
+    try:
+        payload = json.dumps(value, ensure_ascii=False)
+        await get_redis().set(key, payload, ex=ttl_seconds)
+    except (RedisError, TypeError, ValueError):
+        logger.debug("Redis 缓存写入降级", cache_key=key)
+
+
+async def cache_delete(*keys: str) -> None:
+    """删除一个或多个缓存键；Redis 异常时静默降级。"""
+    valid_keys = [k for k in keys if k]
+    if not valid_keys:
+        return
+    try:
+        await get_redis().delete(*valid_keys)
+    except RedisError:
+        logger.debug("Redis 缓存失效降级", key_count=len(valid_keys))
 
 
 def _session_key(sid: UUID) -> str:  # 定位一个完整登录会话的缓存项。

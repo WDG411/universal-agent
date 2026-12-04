@@ -11,7 +11,7 @@ from app.modules.auth.models import User  # 引入 User，供下文使用。
 from .schemas import (  # 从 .schemas 引入下面这组依赖。
     BailianPlatformQuotasResponse, ClearLocalVoiceProfilesResponse, ConsoleResponse, ImportBailianResponse, ModelCreate, ModelKey,
     ModelMetaResponse, ModelSaveResponse, ModelUpdate,
-    PlatformCreate, PlatformDelete, PlatformKey, PlatformUpdate, RoleUpdate,
+    PlatformCreate, PlatformDelete, PlatformKey, PlatformQuotaQuery, PlatformUpdate, RoleUpdate,
 )  # 结束本组导入项。
 from .service import ModelCatalogService
 
@@ -78,7 +78,7 @@ async def import_bailian_speech(
 
 @router.post("/models/platforms/quotas", response_model=BailianPlatformQuotasResponse)
 async def platform_quotas(
-    body: PlatformKey, user: User = Depends(get_current_user), service: ModelCatalogService = Depends(get_service),
+    body: PlatformQuotaQuery, user: User = Depends(get_current_user), service: ModelCatalogService = Depends(get_service),
 ) -> BailianPlatformQuotasResponse:
     return await service.get_bailian_quotas(user, body)
 
