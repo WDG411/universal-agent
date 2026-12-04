@@ -151,6 +151,7 @@ class ConsoleRepository:
         status: UserStatus,
         role_code: str,
         password_hash: str | None = None,
+        revoke_sessions: bool = False,
     ) -> int:
         user.username = username
         user.email = email
@@ -160,7 +161,8 @@ class ConsoleRepository:
         user.updated_at = datetime.now(timezone.utc)
         await self.session.execute(delete(UserRole).where(UserRole.user_id == user.id))
         self.session.add(UserRole(user_id=user.id, role_code=role_code))
-        revoked_ids = await self._revoke_active_sessions_in_tx(user.id) if status == "disabled" else []
+        should_revoke = status == "disabled" or revoke_sessions
+        revoked_ids = await self._revoke_active_sessions_in_tx(user.id) if should_revoke else []
         await self.session.commit()
         for sid in revoked_ids:
             await cache_session(sid, revoked=True)

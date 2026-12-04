@@ -74,8 +74,14 @@ async def send_email_code(
 
 
 @router.post("/register", response_model=UserInfo, summary="注册新用户")
-async def register(request: RegisterRequest, service: AuthService = Depends(get_auth_service)) -> UserInfo:
-    return await service.register(request)
+async def register(
+    payload: RegisterRequest,
+    request: Request,
+    service: AuthService = Depends(get_auth_service),
+) -> UserInfo:
+    source = request.client.host if request.client else "unknown"
+    await enforce_rate_limit("register-source", source, 10)
+    return await service.register(payload)
 
 
 @router.post("/login", response_model=LoginResponse, summary="登录并创建双令牌会话")
