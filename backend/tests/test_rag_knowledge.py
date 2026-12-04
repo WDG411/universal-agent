@@ -467,7 +467,7 @@ def test_live_rag_lifecycle_and_agent_retrieval(configure_ollama_catalog):
 
         # 4. 上传 Markdown 文档 -> 真实切分、Ollama 向量化、写入 Milvus 3.0 与 PG 父块表
         up_res = client.post(  # post 的结果，结果存入up_res。
-            "/api/knowledge/upload",  # 附加这行文字到当前模板或固定值。
+            "/api/knowledge/document-upload",  # 附加这行文字到当前模板或固定值。
             data={"kb_id": kb_id},  # 为调用传入 data。
             files={"file": ("security_spec.md", sample_markdown, "text/markdown")},  # 为调用传入 files。
             headers=headers,  # 为调用传入 headers。

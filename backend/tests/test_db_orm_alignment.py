@@ -89,7 +89,7 @@ async def test_repository_queries_use_generated_rerank_column_and_explicit_user_
 
 
 def test_review_indexes_sql_declares_all_required_indexes():
-    sql = (Path(__file__).resolve().parents[2] / "deploy/postgres/init/08-review-indexes.sql").read_text(encoding="utf-8")
+    sql = (Path(__file__).resolve().parents[2] / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
     for expected in (
         "ON model_catalog.role_bindings (user_id, model_id)",
         "ON knowledge.bases (user_id, embedding_model)",
