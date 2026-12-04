@@ -42,6 +42,9 @@
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET /api/console/status` | Header JWT | `{ ok: true }` | 校验 `console:access` 权限（管理员专属，无权限返回 `403 PERMISSION_DENIED`） |
+| `GET /api/console/users` | Header JWT | `ConsoleUserItem[]` | 获取全站用户清单（角色、状态、活跃会话数与注册时间） |
+| `POST /api/console/users/set-status` | `{ user_id, status }` | `ConsoleUserItem` | 启用或禁用账号（需 `system:settings:write`；禁止禁用自己；禁用时撤销所有在线会话） |
+| `POST /api/console/users/revoke-sessions` | `{ user_id }` | `{ ok: true, revoked_sessions }` | 强制注销指定用户的全部活跃登录会话（需 `system:settings:write`） |
 
 注册接口默认仅分配普通用户角色（`user`）；管理员角色（`admin`）仅通过数据库向 `identity.user_roles` 手动写入，权限变更在服务端即时生效，不固化在 JWT 中。
 
