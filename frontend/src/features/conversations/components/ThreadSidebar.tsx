@@ -1,4 +1,4 @@
-// 负责会话导航、标题草稿和删除确认。持久化由外层回调完成。
+// 负责会话导航、标题草稿和删除确认，兼容桌面固定侧栏与移动端抽屉关闭交互。
 
 import { useState } from 'react';
 import {
@@ -35,6 +35,8 @@ interface ThreadSidebarProps {
   onOpenConsole?: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
+  onClose?: () => void;
+  className?: string;
 }
 
 export function ThreadSidebar({
@@ -51,6 +53,8 @@ export function ThreadSidebar({
   onOpenConsole,
   onOpenSettings,
   onLogout,
+  onClose,
+  className,
 }: ThreadSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
@@ -76,7 +80,12 @@ export function ThreadSidebar({
   }
 
   return (
-    <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-[#E2E8F0] bg-[#F8FAFC]">
+    <aside
+      className={cn(
+        'flex h-full w-[264px] shrink-0 flex-col border-r border-[#E2E8F0] bg-[#F8FAFC]',
+        className,
+      )}
+    >
       {/* 品牌顶栏 */}
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-4">
         <div className="flex items-center gap-2.5">
@@ -85,9 +94,19 @@ export function ThreadSidebar({
             Universal Agent
           </span>
         </div>
+        {onClose && (
+          <button
+            type="button"
+            aria-label="关闭侧栏"
+            onClick={onClose}
+            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] md:hidden"
+          >
+            <X aria-hidden="true" className="size-4" />
+          </button>
+        )}
       </div>
 
-      {/* 主操作：开启新对话（胶囊主按钮） */}
+      {/* 主操作：开启新对话 */}
       <div className="p-3">
         <button
           type="button"
@@ -246,7 +265,7 @@ export function ThreadSidebar({
                         {thread.title}
                       </span>
                     </button>
-                    <div className="flex shrink-0 items-center gap-0.5 pr-1.5 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
+                    <div className="flex shrink-0 items-center gap-0.5 pr-1.5 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
                       <button
                         type="button"
                         title="重命名"
