@@ -1,20 +1,12 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  flexRender, getCoreRowModel, getPaginationRowModel, useReactTable,
-  type ColumnDef, type Table,
-} from '@tanstack/react-table';
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
-import { Button } from '@/shared/components/ui/Button';
-import { Select } from '@/shared/components/ui/Select';
-import { cn } from '@/shared/lib/cn';
-import { CatalogColumnFilter, type CatalogFilter } from './CatalogColumnFilter';
+import { useMemo, useState, type ReactNode } from 'react';
+import { ConfigProvider, Table, type TableProps } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import { Search } from 'lucide-react';
 
 interface CatalogTableProps<T extends { id: string }> {
   label: string;
   data: T[];
-  columns: ColumnDef<T>[];
-  columnWidths?: Record<string, string>;
-  filters: CatalogFilter<T>[];
+  columns: NonNullable<TableProps<T>['columns']>;
   nameOf: (row: T) => string;
   searchText: (row: T) => string;
   searchPlaceholder: string;
@@ -22,210 +14,84 @@ interface CatalogTableProps<T extends { id: string }> {
 }
 
 const byName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-const pageSizes = [10, 20, 50, 100].map((size) => ({ value: String(size), label: `${size} 条/页` }));
-const noSelection: string[] = [];
 
-function CatalogPagination<T>({ table, resetScroll }: { table: Table<T>; resetScroll: () => void }) {
-  const { pageIndex, pageSize } = table.getState().pagination;
-  const current = pageIndex + 1;
-  const last = table.getPageCount();
-  const total = table.getRowCount();
-  const windowStart = Math.max(2, Math.min(current - 1, last - 3));
-  const pages = last <= 7
-    ? Array.from({ length: last }, (_, i) => i + 1)
-    : [1, windowStart, windowStart + 1, windowStart + 2, last];
-
-  function go(page: number) {
-    table.setPageIndex(page - 1);
-    resetScroll();
-  }
-
-  return (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-[#E2E8F0] bg-white px-4 py-2.5">
-      <span className="font-mono text-xs tabular-nums whitespace-nowrap text-[#475569]" aria-live="polite">
-        {`共 ${total} 条`}
-      </span>
-      <nav aria-label="列表分页" className="ml-auto flex items-center gap-1">
-        <Button variant="outline" size="icon" className="size-7 rounded-lg sm:size-8" aria-label="上一页" disabled={!table.getCanPreviousPage()} onClick={() => go(current - 1)}>
-          <ChevronLeft aria-hidden="true" className="size-4" />
-        </Button>
-        <div className="hidden items-center gap-1 md:flex">
-          {pages.map((page, index) => (
-            <span key={page} className="inline-flex items-center gap-1">
-              {index > 0 && page - pages[index - 1] > 1 && <span aria-hidden="true" className="px-1 text-xs text-[#64748B]">…</span>}
-              <Button
-                variant="ghost"
-                size="icon"
-                className={cn(
-                  'size-7 rounded-lg font-mono text-xs tabular-nums transition-none sm:size-8',
-                  page === current && 'border border-[#1D4ED8] bg-[#DBEAFE] text-[#1D4ED8] hover:bg-[#DBEAFE] hover:text-[#1D4ED8]',
-                )}
-                aria-label={`第 ${page} 页`}
-                aria-current={page === current ? 'page' : undefined}
-                onClick={() => go(page)}
-              >
-                {page}
-              </Button>
-            </span>
-          ))}
-        </div>
-        {last > 0 && <span className="px-0.5 font-mono text-xs tabular-nums whitespace-nowrap text-[#475569] md:hidden">{current} / {last} 页</span>}
-        <Button variant="outline" size="icon" className="size-7 rounded-lg sm:size-8" aria-label="下一页" disabled={!table.getCanNextPage()} onClick={() => go(current + 1)}>
-          <ChevronRight aria-hidden="true" className="size-4" />
-        </Button>
-        <Select
-          ariaLabel="每页条数"
-          className="h-7 w-23 gap-1 px-2 sm:ml-1 sm:h-8 sm:w-25 sm:px-3"
-          options={pageSizes}
-          value={String(pageSize)}
-          onValueChange={(value) => {
-            table.setPagination({ pageIndex: 0, pageSize: Number(value) });
-            resetScroll();
-          }}
-        />
-      </nav>
-    </div>
-  );
-}
+const antdTheme = {
+  token: {
+    colorPrimary: '#1D4ED8',
+    borderRadius: 8,
+    colorBorderSecondary: '#E2E8F0',
+    colorText: '#0F172A',
+    colorTextSecondary: '#475569',
+    fontFamily: 'inherit',
+  },
+  components: {
+    Table: {
+      headerBg: '#F8FAFC',
+      headerColor: '#475569',
+      headerSplitColor: '#E2E8F0',
+      rowHoverBg: '#F8FAFC',
+      cellPaddingBlock: 12,
+      cellPaddingInline: 16,
+      headerBorderRadius: 0,
+    },
+  },
+};
 
 export function CatalogTable<T extends { id: string }>({
-  label, data, columns, columnWidths, filters, nameOf, searchText, searchPlaceholder, action,
+  label,
+  data,
+  columns,
+  nameOf,
+  searchText,
+  searchPlaceholder,
+  action,
 }: CatalogTableProps<T>) {
   const [query, setQuery] = useState('');
-  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 });
-  const [selected, setSelected] = useState<Record<string, string[]>>({});
-  const viewport = useRef<HTMLDivElement>(null);
-  const filterByColumn = new Map(filters.map((filter) => [filter.column, filter]));
   const needle = query.trim().toLocaleLowerCase();
-  const ordered = useMemo(() => {
-    const active = filters.filter(({ column }) => selected[column]?.length);
-    const matches = data.filter((row) => (
-      (!needle || searchText(row).toLocaleLowerCase().includes(needle))
-      && active.every(({ column, valueOf }) => selected[column].includes(valueOf(row)))
-    ));
+
+  const dataSource = useMemo(() => {
+    const matches = needle
+      ? data.filter((row) => searchText(row).toLocaleLowerCase().includes(needle))
+      : [...data];
     return matches.sort((a, b) => byName.compare(nameOf(a), nameOf(b)));
-  }, [data, filters, nameOf, needle, searchText, selected]);
-  const pageIndex = Math.min(pagination.pageIndex, Math.max(0, Math.ceil(ordered.length / pagination.pageSize) - 1));
-  if (pageIndex !== pagination.pageIndex) setPagination({ ...pagination, pageIndex });
-
-  // eslint-disable-next-line react-hooks/incompatible-library
-  const table = useReactTable({
-    data: ordered,
-    columns,
-    getRowId: (row) => row.id,
-    state: { pagination },
-    onPaginationChange: setPagination,
-    autoResetPageIndex: false,
-    getCoreRowModel: getCoreRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-  });
-
-  function resetScroll() {
-    if (viewport.current) viewport.current.scrollTop = 0;
-  }
-
-  function resetPage() {
-    table.setPageIndex(0);
-    resetScroll();
-  }
-
-  const pageRows = table.getRowModel().rows;
-  const hasFilters = !!needle || filters.some(({ column }) => selected[column]?.length);
+  }, [data, nameOf, needle, searchText]);
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3">
-        <label className="relative flex min-w-44 max-w-72 flex-1 items-center">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
-          <input
-            type="search"
-            aria-label={`搜索${label}`}
-            placeholder={searchPlaceholder}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              resetPage();
-            }}
-            className="h-9 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
-          />
-        </label>
-        {action}
-      </div>
+    <ConfigProvider locale={zhCN} theme={antdTheme}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3">
+          <label className="relative flex min-w-44 max-w-72 flex-1 items-center">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
+            <input
+              type="search"
+              aria-label={`搜索${label}`}
+              placeholder={searchPlaceholder}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              className="h-9 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+            />
+          </label>
+          {action}
+        </div>
 
-      <div
-        ref={viewport}
-        role="region"
-        aria-label={`${label}数据区`}
-        tabIndex={0}
-        className="min-h-0 flex-1 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#1D4ED8] [scrollbar-gutter:stable]"
-      >
-        <table
-          aria-label={`${label}列表`}
-          className="w-full min-w-[36rem] table-fixed border-separate border-spacing-0 text-left text-[13px]"
-        >
-          <thead className="sticky top-0 z-10 bg-[#F1F5F9]/85 text-xs text-[#475569] backdrop-blur-xs">
-            {table.getHeaderGroups().map((headerGroup) => (
-              <tr key={headerGroup.id}>
-                {headerGroup.headers.map((header) => {
-                  const filter = filterByColumn.get(header.column.id);
-                  return (
-                    <th
-                      key={header.id}
-                      scope="col"
-                      className={cn(
-                        'h-10 border-b border-[#E2E8F0] px-5 font-medium whitespace-nowrap',
-                        columnWidths?.[header.id],
-                        header.id === 'actions' && 'text-right',
-                      )}
-                    >
-                      <div className={cn('flex items-center gap-1.5', header.id === 'actions' && 'justify-end')}>
-                        {flexRender(header.column.columnDef.header, header.getContext())}
-                        {filter && (
-                          <CatalogColumnFilter
-                            label={filter.label}
-                            options={filter.options}
-                            selected={selected[filter.column] ?? noSelection}
-                            onChange={(values) => {
-                              setSelected((state) => ({ ...state, [filter.column]: values }));
-                              resetPage();
-                            }}
-                          />
-                        )}
-                      </div>
-                    </th>
-                  );
-                })}
-              </tr>
-            ))}
-          </thead>
-          <tbody>
-            {pageRows.map((row) => (
-              <tr key={row.id} className="transition-colors hover:bg-[#F8FAFC]">
-                {row.getVisibleCells().map((cell) => (
-                  <td
-                    key={cell.id}
-                    className={cn(
-                      'border-t border-[#E2E8F0]/75 px-5 py-3',
-                      columnWidths?.[cell.column.id],
-                      cell.column.id === 'actions' && 'text-right whitespace-nowrap',
-                    )}
-                  >
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </td>
-                ))}
-              </tr>
-            ))}
-            {!pageRows.length && (
-              <tr>
-                <td colSpan={table.getVisibleLeafColumns().length} className="px-5 py-10 text-center text-xs text-[#64748B]">
-                  {hasFilters ? `没有匹配的${label}` : `暂无${label}`}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+        <div className="min-h-0 flex-1 overflow-auto">
+          <Table<T>
+            rowKey="id"
+            size="middle"
+            columns={columns}
+            dataSource={dataSource}
+            scroll={{ x: 'max-content' }}
+            locale={{ emptyText: needle ? `没有匹配的${label}` : `暂无${label}` }}
+            pagination={{
+              defaultPageSize: 20,
+              showSizeChanger: true,
+              pageSizeOptions: ['10', '20', '50', '100'],
+              showTotal: (total) => `共 ${total} 条`,
+              style: { margin: '12px 16px' },
+            }}
+          />
+        </div>
       </div>
-      <CatalogPagination table={table} resetScroll={resetScroll} />
-    </div>
+    </ConfigProvider>
   );
 }
