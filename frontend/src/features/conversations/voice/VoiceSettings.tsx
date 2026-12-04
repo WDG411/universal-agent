@@ -4,6 +4,7 @@ import { BookOpen, Mic, RefreshCw, Square, Trash2, Upload, Volume2 } from 'lucid
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { Input } from '@/shared/components/ui/Input';
+import { Select } from '@/shared/components/ui/Select';
 import {
   deleteVoice, enrollVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
@@ -17,8 +18,6 @@ const cardHeaderClass = 'border-b border-slate-100 bg-slate-50/70 px-5 py-3 text
 const rowClass = 'grid min-w-0 gap-2.5 px-5 py-4 md:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] md:items-center md:gap-x-6';
 const titleClass = 'text-sm font-medium text-slate-900';
 const helpClass = 'mt-0.5 text-xs leading-5 text-slate-500';
-const selectClass =
-  'h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35 disabled:bg-slate-50 disabled:text-slate-500';
 
 export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; onOpenModels: () => void }) {
   const queryClient = useQueryClient();
@@ -127,17 +126,15 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               <label htmlFor="voice-recognition-model" className={titleClass}>语音识别模型</label>
               <p id="voice-recognition-help" className={helpClass}>用于转写聊天中的语音输入。</p>
             </div>
-            <select
+            <Select
               id="voice-recognition-model"
-              aria-describedby="voice-recognition-help"
-              className={selectClass}
+              ariaDescribedBy="voice-recognition-help"
               value={asrId ?? ''}
-              onChange={(event) => select(accountId, { asrId: event.target.value })}
+              placeholder={config.asr_models.length ? '请选择识别模型' : '尚未配置'}
+              options={config.asr_models.map(({ id, label }) => ({ value: id, label }))}
+              onValueChange={(value) => select(accountId, { asrId: value })}
               disabled={!config.asr_models.length}
-            >
-              {!asrId && <option value="" disabled>{config.asr_models.length ? '请选择识别模型' : '尚未配置'}</option>}
-              {config.asr_models.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-            </select>
+            />
           </div>
 
           <div className={rowClass + ' md:items-start'}>
@@ -148,15 +145,14 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
             <div className="min-w-0 space-y-2">
               {config.system_voices.length > 0 && (
                 <div className="flex items-center gap-1.5">
-                  <select
-                    aria-label="系统音色"
-                    className={selectClass + ' min-w-0'}
+                  <Select
+                    ariaLabel="系统音色"
+                    className="min-w-0 flex-1"
                     value={systemVoiceId ?? ''}
-                    onChange={(event) => select(accountId, { voiceId: event.target.value })}
-                  >
-                    <option value="" disabled>选择系统音色</option>
-                    {config.system_voices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-                  </select>
+                    placeholder="选择系统音色"
+                    options={config.system_voices.map(({ id, label }) => ({ value: id, label }))}
+                    onValueChange={(value) => select(accountId, { voiceId: value })}
+                  />
                   {systemVoiceId && (
                     <Button
                       variant="ghost" size="icon"
@@ -386,14 +382,12 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                 <label htmlFor="voice-enrollment-model" className={titleClass}>语音合成模型</label>
                 <p className={helpClass}>复刻音色将绑定至所选百炼合成模型。</p>
               </div>
-              <select
+              <Select
                 id="voice-enrollment-model"
-                className={selectClass}
                 value={ttsModel}
-                onChange={(event) => setTtsId(event.target.value)}
-              >
-                {config.tts_models.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-              </select>
+                options={config.tts_models.map(({ id, label }) => ({ value: id, label }))}
+                onValueChange={setTtsId}
+              />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">

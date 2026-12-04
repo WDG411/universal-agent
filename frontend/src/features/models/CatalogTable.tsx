@@ -10,6 +10,7 @@ import {
   type SortingState,
 } from '@tanstack/react-table';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox, Search } from 'lucide-react';
+import { Select } from '@/shared/components/ui/Select';
 import { cn } from '@/shared/lib/cn';
 import { CatalogColumnFilter, type CatalogFilter } from './CatalogColumnFilter';
 
@@ -256,16 +257,13 @@ export function CatalogTable<T extends { id: string }>({
               <ChevronRight aria-hidden="true" className="size-3.5" />
             </button>
 
-            <select
-              aria-label="每页显示条数"
-              value={pagination.pageSize}
-              onChange={(event) => setPagination({ pageIndex: 0, pageSize: Number(event.target.value) })}
-              className="ml-1 h-7 cursor-pointer rounded-md border border-[#E2E8F0] bg-white px-2 text-xs text-[#475569] transition-colors hover:border-[#CBD5E1] focus:border-[#1D4ED8] focus:outline-none"
-            >
-              {PAGE_SIZES.map((size) => (
-                <option key={size} value={size}>{size} 条/页</option>
-              ))}
-            </select>
+            <Select
+              ariaLabel="每页显示条数"
+              value={String(pagination.pageSize)}
+              onValueChange={(value) => setPagination({ pageIndex: 0, pageSize: Number(value) })}
+              options={PAGE_SIZES.map((size) => ({ value: String(size), label: `${size} 条/页` }))}
+              className="ml-1 h-7 w-24 rounded-md px-2 text-xs font-normal text-[#475569]"
+            />
           </div>
         )}
       </div>

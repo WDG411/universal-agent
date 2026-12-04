@@ -4,7 +4,8 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import type { ModelCreate, ModelEntry, ModelKind, ModelPlatform, ModelProviderOption, ModelUpdate } from '@/protocol/api';  // 复用前后端互通的数据契约。
 import { Button } from '@/shared/components/ui/Button';  // 引入 @/shared/components/ui/Button 提供的能力。
 import { DialogContent } from '@/shared/components/ui/Dialog';  // 引入 @/shared/components/ui/Dialog 提供的能力。
-import { Input } from '@/shared/components/ui/Input';  // 引入 @/shared/components/ui/Input 提供的能力。
+import { Input } from '@/shared/components/ui/Input';
+import { Select } from '@/shared/components/ui/Select';  // 引入 @/shared/components/ui/Input 提供的能力。
 import { modelKindLabel } from './labels';  // 引入 ./labels 提供的能力。
 
 interface ModelEditorProps {  // 定义 ModelEditorProps 所使用的字段或可选类型。
@@ -19,7 +20,6 @@ interface ModelEditorProps {  // 定义 ModelEditorProps 所使用的字段或�
   onUpdate: (body: ModelUpdate) => void;  // 将 onUpdate 交给此控件处理交互。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-const selectClass = 'h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 text-sm';  // 计算或保存 selectClass。
 const fieldClass = 'grid min-w-0 gap-1.5 text-sm font-medium text-zinc-700';  // 计算或保存 fieldClass。
 const upstreamExamples: Partial<Record<ModelKind, string>> = {
   asr: 'paraformer-realtime-v2',
@@ -82,20 +82,26 @@ export function ModelEditor({ entry, providers, platforms, pending, error, error
             <Input value={upstreamName} required maxLength={180} placeholder={`例如 ${upstreamExamples[kind] ?? 'qwen3.5:4b'}`} onChange={(event) => setUpstreamName(event.target.value)} />
           </label>{/* 结束 label 对应的界面区域。 */}
         </div>{/* 结束 div 对应的界面区域。 */}
-        <div className="grid grid-cols-2 gap-3">{/* 用容器组织本组内容和布局。 */}
-          <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
-            所属平台{/* 呈现当前控件的可见文本或子项。 */}
-            <select className={selectClass} value={platformId} required onChange={(event) => updatePlatform(event.target.value)}>{/* 渲染 select 组件或元素。 */}
-              {platforms.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}{/* 将表达式计算的值放入当前界面区域。 */}
-            </select>{/* 结束 select 对应的界面区域。 */}
-          </label>{/* 结束 label 对应的界面区域。 */}
-          <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
-            类型{/* 呈现当前控件的可见文本或子项。 */}
-            <select className={selectClass} value={kind} onChange={(event) => setKind(event.target.value as ModelKind)}>{/* 渲染 select 组件或元素。 */}
-              {providerOption?.kinds.map((option) => <option key={option} value={option}>{modelKindLabel[option]}</option>)}{/* 将表达式计算的值放入当前界面区域。 */}
-            </select>{/* 结束 select 对应的界面区域。 */}
-          </label>{/* 结束 label 对应的界面区域。 */}
-        </div>{/* 结束 div 对应的界面区域。 */}
+        <div className="grid grid-cols-2 gap-3">
+          <div className={fieldClass}>
+            <span>所属平台</span>
+            <Select
+              ariaLabel="所属平台"
+              value={platformId}
+              options={platforms.map((item) => ({ value: item.id, label: item.name }))}
+              onValueChange={updatePlatform}
+            />
+          </div>
+          <div className={fieldClass}>
+            <span>类型</span>
+            <Select
+              ariaLabel="类型"
+              value={kind}
+              options={(providerOption?.kinds ?? []).map((option) => ({ value: option, label: modelKindLabel[option] }))}
+              onValueChange={(value) => setKind(value as ModelKind)}
+            />
+          </div>
+        </div>
 
         {kind === 'embedding' && (  // 补全当前数据结构或表达式的这一项。
           <label className={fieldClass}>{/* 标注输入项并关联控件。 */}

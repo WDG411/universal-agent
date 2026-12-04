@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import type { CatalogRole, ModelEntry, ModelPlatform, ModelRoleBinding } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
+import { Select } from '@/shared/components/ui/Select';
 import {
   catalogReferences, referencedVoiceModelIds, useClearLocalVoiceProfiles, useImportBailian, useModelConsole, useModelConsoleAction,
 } from './api';
@@ -47,22 +48,19 @@ function RoleRow({
 }) {
   const candidates = models.filter((model) => model.kind === role.kind && model.enabled);
   return (
-    <label className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5 last:border-b-0">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5 last:border-b-0">
       <span className="text-sm font-medium text-slate-800">{role.label}</span>
-      <select
-        className="h-9 w-full max-w-full rounded-lg border border-slate-200 bg-white px-2.5 text-sm text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35 disabled:bg-slate-50 disabled:text-slate-500 sm:w-64"
-        value={role.model_id}
-        disabled={!canManage || pending || !candidates.length}
-        onChange={(event) => onSave(role.role, event.target.value)}
-      >
-        {!role.model_id && <option value="" disabled>{candidates.length ? '选择默认模型' : '无此类型模型'}</option>}
-        {candidates.map((model) => (
-          <option key={model.id} value={model.id}>
-            {model.display_name}
-          </option>
-        ))}
-      </select>
-    </label>
+      <div className="w-full max-w-full sm:w-64">
+        <Select
+          ariaLabel={role.label}
+          value={role.model_id}
+          disabled={!canManage || pending || !candidates.length}
+          placeholder={candidates.length ? '选择默认模型' : '无此类型模型'}
+          options={candidates.map((model) => ({ value: model.id, label: model.display_name }))}
+          onValueChange={(value) => onSave(role.role, value)}
+        />
+      </div>
+    </div>
   );
 }
 
