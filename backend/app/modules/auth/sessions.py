@@ -6,11 +6,13 @@ from hashlib import sha256  # 仅存储刷新令牌摘要。
 from secrets import token_urlsafe  # 生成随机刷新令牌。
 from uuid import UUID, uuid4  # 独立标识每个登录设备。
 
-from sqlalchemy import func, select, text  # 使用短事务查询与通知。
+from sqlalchemy import delete, func, or_, select, text  # 使用短事务查询与通知。
 from sqlalchemy.ext.asyncio import AsyncSession  # 复用请求事务。
 
 from app.core.config import settings  # 读取 JWT 和刷新有效期。
 from app.core.exceptions import UnauthorizedError  # 规范化会话鉴权失败。
+from app.core.logging import get_logger
+from app.infra.database import open_session
 from app.core.security import create_access_token  # 签发带 sid 的 JWT。
 from app.infra.redis import cache_session, session_cache  # 同步缓存和持久状态。
 
@@ -18,6 +20,7 @@ from .models import LoginSession, RefreshCredential, User  # 使用认证域持�
 from .schemas import LoginResponse, UserInfo  # 只投影公开响应。
 
 REVOCATION_CHANNEL = "auth_session_revoked"  # 随撤销事务提交通知所有 API 进程。
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)  # SSE 无需持有账号 ORM 实例。
@@ -115,3 +118,42 @@ class AuthSessions:  # 管理独立认证命令的事务。
         )  # 结束通知注册。
         await self.db.commit()  # 先完成权威撤销。
         await cache_session(state.id, revoked=True)  # 覆盖 Redis 有效快照。
+
+
+async def cleanup_expired_sessions(
+    *,
+    revoked_retention: timedelta = timedelta(days=7),
+    batch_size: int = 500,
+) -> tuple[int, int]:
+    """分批清理已过期/已撤销登录会话及已消费的旧刷新令牌。"""
+    now = datetime.now(timezone.utc)
+    revoked_cutoff = now - revoked_retention
+    async with open_session() as session:
+        stale_session_ids = list(await session.scalars(
+            select(LoginSession.id)
+            .where(or_(LoginSession.expires_at <= now, LoginSession.revoked_at <= revoked_cutoff))
+            .limit(batch_size)
+        ))
+        deleted_sessions = 0
+        if stale_session_ids:
+            deleted_sessions = len((await session.execute(
+                delete(LoginSession).where(LoginSession.id.in_(stale_session_ids)).returning(LoginSession.id)
+            )).all())
+
+        stale_token_hashes = list(await session.scalars(
+            select(RefreshCredential.token_hash)
+            .where(RefreshCredential.used_at <= revoked_cutoff)
+            .limit(batch_size)
+        ))
+        deleted_tokens = 0
+        if stale_token_hashes:
+            deleted_tokens = len((await session.execute(
+                delete(RefreshCredential)
+                .where(RefreshCredential.token_hash.in_(stale_token_hashes))
+                .returning(RefreshCredential.token_hash)
+            )).all())
+
+        if deleted_sessions or deleted_tokens:
+            await session.commit()
+            logger.info("已清理过期认证会话与旧刷新令牌", sessions=deleted_sessions, refresh_tokens=deleted_tokens)
+    return deleted_sessions, deleted_tokens

@@ -7,11 +7,13 @@ from fastapi import FastAPI  # 声明 ASGI 应用或使用其依赖注入。
 
 from app.core.config import settings  # 引入 settings，供下文使用。
 from app.core.logging import get_logger  # 获取结构化日志器。
-from app.infra.checkpointer import close_checkpointer, init_checkpointer  # 释放图检查点连接池，并连接 LangGraph 检查点存储。
+from app.infra.checkpointer import cleanup_orphan_checkpoints, close_checkpointer, init_checkpointer  # 释放图检查点连接池，并连接 LangGraph 检查点存储。
+from app.infra.maintenance import MaintenanceJob, PeriodicMaintenanceRunner
 from app.infra.database import check_database, close_database  # 核对 Docker 已准备的业务表与检查点表，并释放业务数据库连接池。
 from app.infra.redis import close_redis  # 释放 API 的 Redis 连接池。
 from app.infra.llm import get_chat_model, get_role_model, model_registry
 from app.infra.milvus import close_milvus_store  # 关闭 Milvus 连接。
+from app.modules.auth.sessions import cleanup_expired_sessions
 from app.modules.auth.streams import SessionRevocations  # 管理已建立 SSE 的授权撤销。
 from app.modules.knowledge.notifications import KnowledgeNotifications  # 建立知识库变更通知协调器。
 from app.modules.knowledge.retrieval.retriever import HybridParentRetriever  # 创建支持多路召回与重排的父块检索器。
@@ -77,6 +79,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         # 执行权由同一应用内的发送、恢复和删除入口共享，确保它们看到相同的会话占用状态。
         app.state.run_gate = RunGate()  # 在发送、恢复和删除之间协调同一会话的独占执行权。
         app.state.run_attempts = RunAttemptRepository()  # 给每次 SSE 尝试记录独立状态与图版本。
+        await app.state.run_attempts.recover_stale_running()
         app.state.knowledge_retriever = HybridParentRetriever()  # 让聊天工具与召回测试共用同一检索实现。
 
         logger.info(  # 记录关键运行进展。
@@ -89,12 +92,18 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         app.state.session_revocations = SessionRevocations()  # 按 sid 路由持久撤销通知。
         revocation_listener = asyncio.create_task(app.state.session_revocations.listen())  # 先注册会话通知的进程监听。
         model_listener = asyncio.create_task(listen_for_model_changes())  # 启动独立的协程任务，结果存入model_listener。
+        maintenance = PeriodicMaintenanceRunner([
+            MaintenanceJob("orphan_checkpoints", cleanup_orphan_checkpoints),
+            MaintenanceJob("expired_sessions", cleanup_expired_sessions),
+            MaintenanceJob("stale_run_attempts", app.state.run_attempts.recover_stale_running),
+        ])
+        maintenance_task = asyncio.create_task(maintenance.run_forever())
         try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
             yield  # 将运行控制权交给调用方，返回后开始释放资源。
         finally:  # 无论任务成功、异常或取消，都执行资源收尾。
-            for task in (listener, model_listener, revocation_listener):  # 通知任务随 API 停止。
+            for task in (listener, model_listener, revocation_listener, maintenance_task):  # 通知与维护任务随 API 停止。
                 task.cancel()  # 断开空闲的监听连接。
-            for task in (listener, model_listener, revocation_listener):  # 等待连接释放完成。
+            for task in (listener, model_listener, revocation_listener, maintenance_task):  # 等待连接释放完成。
                 with suppress(asyncio.CancelledError):  # 取消是正常关闭路径。
                     await task  # 确认协程已退出。
     finally:  # 无论任务成功、异常或取消，都执行资源收尾。

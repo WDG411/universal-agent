@@ -1,6 +1,6 @@
 # 保存请求级执行尝试。一次发送与一次恢复分别拥有独立的 run_id，并记录所用图版本和终态。
 
-from datetime import datetime  # 读取或表示带时间信息的业务值。
+from datetime import datetime, timedelta, timezone  # 读取或表示带时间信息的业务值。
 from typing import Literal  # 引入 Literal，供下文使用。
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
@@ -8,7 +8,10 @@ from sqlalchemy import DateTime, ForeignKey, String, Text, func, update  # 引�
 from sqlalchemy.orm import Mapped, mapped_column  # 映射 ORM 字段与数据库列。
 
 from app.common.models import Base  # 引入 Base，供下文使用。
+from app.core.logging import get_logger
 from app.infra.database import open_session  # 打开独立的短生命周期会话。
+
+logger = get_logger(__name__)
 
 RunAttemptStatus = Literal["running", "completed", "interrupted", "cancelled", "error"]  # 设置RunAttemptStatus。
 
@@ -55,3 +58,19 @@ class RunAttemptRepository:  # 创建运行尝试仓储。
                 .values(status=status, finished_at=func.now())  # 提供当前状态。
             )  # 结束 session.execute 的参数列表。
             await session.commit()  # 等待提交事务并持久化操作完成。
+
+    async def recover_stale_running(self, *, older_than: timedelta = timedelta(minutes=30)) -> int:
+        """将异常崩溃遗留的超时 running 尝试收尾为 error，避免僵尸状态长期滞留。"""
+        cutoff = datetime.now(timezone.utc) - older_than
+        async with open_session() as session:
+            result = await session.execute(
+                update(RunAttempt)
+                .where(RunAttempt.status == "running", RunAttempt.created_at <= cutoff)
+                .values(status="error", finished_at=func.now())
+                .returning(RunAttempt.id)
+            )
+            recovered = len(result.all())
+            await session.commit()
+        if recovered:
+            logger.info("已回收滞留运行尝试", count=recovered)
+        return recovered
