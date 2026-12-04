@@ -22,7 +22,6 @@ export function SettingsLayout() {
   const isKnowledgePage = Boolean(useMatch('/settings/knowledge'));
   const user = useAuthStore((state) => state.user);
   const state = location.state as { returnTo?: string } | null;
-  // 从工作台打开时恢复原路径，直接打开设置则回首页。
   const returnTo = state?.returnTo ?? '/';
   const selected = params.get('tab');
   const tab = selected === 'models' || selected === 'roles' ? selected : 'platforms';
@@ -42,21 +41,21 @@ export function SettingsLayout() {
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#f8fafc] sm:flex-row">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#F8FAFC] sm:flex-row">
       <aside
         aria-label="设置侧栏"
-        className="flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-200/85 bg-slate-50/90 px-3 py-2.5 sm:w-60 sm:flex-col sm:flex-nowrap sm:items-stretch sm:gap-4 sm:border-r sm:border-b-0 sm:px-4 sm:py-6"
+        className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 sm:w-60 sm:flex-col sm:flex-nowrap sm:items-stretch sm:gap-4 sm:border-r sm:border-b-0 sm:px-4 sm:py-6"
       >
         <button
           type="button"
           onClick={() => navigate(returnTo, { replace: true })}
-          className="flex shrink-0 cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-200/60 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/35"
+          className="inline-flex shrink-0 cursor-pointer items-center gap-2 self-start rounded-lg px-2 py-1.5 text-[13px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
         >
-          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+          <ArrowLeft aria-hidden="true" className="size-4" />
           返回工作台
         </button>
-        <div className="hidden px-2.5 pt-1 text-lg font-semibold tracking-tight text-slate-900 sm:block">工作台设置</div>
-        <nav aria-label="设置菜单" className="flex flex-wrap gap-1.5 sm:flex-col">
+
+        <nav aria-label="设置菜单" className="flex flex-wrap gap-1 sm:flex-col">
           {sections.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
@@ -65,7 +64,7 @@ export function SettingsLayout() {
               replace
               state={location.state}
               className={({ isActive }) => cn(
-                'flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
+                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30',
                 isActive
                   ? 'bg-[#DBEAFE] text-[#1D4ED8]'
                   : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
@@ -77,27 +76,16 @@ export function SettingsLayout() {
           ))}
         </nav>
       </aside>
+
       {isKnowledgePage ? (
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#f8fafc]">
-          <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 sm:py-10">
-            <header className="mb-6 flex items-center gap-3.5">
-              <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-[#DBEAFE] bg-[#DBEAFE] text-[#1D4ED8]">
-                <Database aria-hidden="true" className="size-5" />
-              </div>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-950">知识库</h1>
-            </header>
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
+          <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
             <KnowledgeSettings />
           </div>
         </main>
       ) : isVoicePage ? (
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#f8fafc]">
-          <div className="mx-auto max-w-5xl px-5 py-8 sm:px-10 sm:py-10">
-            <header className="mb-6 flex items-center gap-3.5">
-              <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-[#DBEAFE] bg-[#DBEAFE] text-[#1D4ED8]">
-                <Mic aria-hidden="true" className="size-5" />
-              </div>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-950">语音</h1>
-            </header>
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
+          <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
             {user && (
               <VoiceSettings key={user.id} accountId={user.id} onOpenModels={() => navigate('/settings?tab=models', {
                 replace: true, state: location.state,
