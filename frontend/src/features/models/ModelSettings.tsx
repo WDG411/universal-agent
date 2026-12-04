@@ -14,6 +14,7 @@ import { ModelList, PlatformList } from './CatalogLists';
 import { CatalogReferenceList } from './CatalogReferenceList';
 import { modelRoleGroups } from './labels';
 import { ModelEditor } from './ModelEditor';
+import { BailianQuotaDialog } from './BailianQuotaDialog';
 import { PlatformEditor } from './PlatformEditor';
 import { VoiceReferenceRecovery } from './VoiceReferenceRecovery';
 
@@ -33,7 +34,7 @@ type Editor =
   | { kind: 'create' }
   | { kind: 'edit' | 'delete'; item: ModelEntry }
   | { kind: 'platform-create' }
-  | { kind: 'platform-edit' | 'platform-delete'; item: ModelPlatform };
+  | { kind: 'platform-edit' | 'platform-delete' | 'platform-quotas'; item: ModelPlatform };
 
 function RoleRow({
   role, models, canManage, pending, onSave,
@@ -164,6 +165,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
                 onEdit={(item) => open({ kind: 'platform-edit', item })}
                 onDelete={(item) => open({ kind: 'platform-delete', item })}
                 onImport={importBailian}
+                onViewQuotas={(item) => open({ kind: 'platform-quotas', item })}
                 importPending={bailianImport.isPending}
                 importingId={bailianImport.variables}
               />
@@ -294,6 +296,9 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
               showSaved(result.reindex_documents ? `已保存平台，${result.reindex_documents} 份文档已排队重建向量索引` : '已保存平台');
             } })}
           />
+        )}
+        {editor?.kind === 'platform-quotas' && (
+          <BailianQuotaDialog platform={editor.item} onClose={() => open(null)} />
         )}
       </DialogRoot>
     </main>
