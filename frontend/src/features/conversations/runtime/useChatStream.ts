@@ -1,6 +1,7 @@
 // 调度发送、HITL 恢复和停止。支持基于 Last-Event-ID 的弱网 SSE 自动断线续传，并隔离旧连接回调。
 
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
+import { toast } from 'sonner';
 import type { ChatResumeRequest, ChatStreamRequest, ModelSelections } from '@/protocol/api';
 import { decodeAgentSseEvent, type AgentSseEvent, type ResumeDecision } from '@/protocol/events';
 import { ApiError } from '@/shared/api/http';
@@ -19,6 +20,7 @@ export interface UseChatStreamOptions {
   threadId?: string;
   kbIds?: string[];
   models: ModelSelections;
+  ensureThread?: () => Promise<string>;
   onSseEvent?: (threadId: string, event: AgentSseEvent, context: ChatStreamContext) => void;
   onStreamFinished?: (threadId: string, runId?: string) => void;
 }
@@ -45,9 +47,11 @@ export function useChatStream({
   threadId,
   kbIds = [],
   models,
+  ensureThread,
   onSseEvent,
   onStreamFinished,
 }: UseChatStreamOptions) {
+  const creatingRef = useRef(false);
   const pushUserMessage = useChatStore((s) => s.pushUserMessage);
   const dispatchEvent = useChatStore((s) => s.dispatchEvent);
   const setStreamError = useChatStore((s) => s.setStreamError);
@@ -158,20 +162,34 @@ export function useChatStream({
 
   const sendMessage = useCallback(
     async (content: string) => {
-      if (!threadId || useChatStore.getState().controllers[threadId]) return;
       const trimmed = content.trim();
       if (!trimmed) return;
 
-      pushUserMessage(threadId, trimmed);
+      let targetThreadId = threadId;
+      if (!targetThreadId) {
+        if (!ensureThread || creatingRef.current) return;
+        creatingRef.current = true;
+        try {
+          targetThreadId = await ensureThread();
+        } catch (err) {
+          toast.error(err instanceof ApiError ? err.message : '创建会话失败');
+          return;
+        } finally {
+          creatingRef.current = false;
+        }
+      }
+      if (!targetThreadId || useChatStore.getState().controllers[targetThreadId]) return;
+
+      pushUserMessage(targetThreadId, trimmed);
       const body: ChatStreamRequest = {
-        thread_id: threadId,
+        thread_id: targetThreadId,
         message: trimmed,
         kb_ids: kbIds,
         models,
       };
-      await runStream(threadId, '/chat/stream', body, { kind: 'message', prompt: trimmed });
+      await runStream(targetThreadId, '/chat/stream', body, { kind: 'message', prompt: trimmed });
     },
-    [kbIds, models, pushUserMessage, runStream, threadId],
+    [ensureThread, kbIds, models, pushUserMessage, runStream, threadId],
   );
 
   const resumeInterrupt = useCallback(
@@ -198,9 +216,5 @@ export function useChatStream({
     abortThread(threadId);
   }, [abortThread, threadId]);
 
-  return {
-    sendMessage,
-    resumeInterrupt,
-    stopStreaming,
-  };
+  return { sendMessage, resumeInterrupt, stopStreaming };
 }
