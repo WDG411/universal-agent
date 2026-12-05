@@ -137,26 +137,19 @@ class ConsoleAnalyticsService:
             )
             await self.session.commit()
 
-        # 2. 查询全站核心资产总量、在线会话、索引规模与平均对话耗时
-        total_users = int(await self.session.scalar(select(func.count(User.id))) or 0)
-        active_users_count = int(
-            await self.session.scalar(select(func.count(User.id)).where(User.status == "active")) or 0
-        )
+        # 2. 单次扫描用户表同时获取用户总数、活跃用户数与 Top 5 榜单基础信息
+        all_users_basic = (
+            await self.session.execute(select(User.id, User.username, User.status).order_by(User.id.asc()))
+        ).all()
+        total_users = len(all_users_basic)
+        active_users_count = sum(1 for _, _, st in all_users_basic if st == "active")
+
         active_sessions = int(
             await self.session.scalar(
                 select(func.count(LoginSession.id)).where(
                     LoginSession.revoked_at.is_(None),
                     LoginSession.expires_at > func.now(),
                 )
-            )
-            or 0
-        )
-        total_threads = int(await self.session.scalar(select(func.count(ChatThread.id))) or 0)
-        total_kbs = int(await self.session.scalar(select(func.count(KnowledgeBase.id))) or 0)
-        total_docs = int(await self.session.scalar(select(func.count(KnowledgeDocument.id))) or 0)
-        ready_docs = int(
-            await self.session.scalar(
-                select(func.count(KnowledgeDocument.id)).where(KnowledgeDocument.status == "ready")
             )
             or 0
         )
@@ -172,32 +165,27 @@ class ConsoleAnalyticsService:
             )
             or 0
         )
-        total_parent_chunks = int(
-            await self.session.scalar(select(func.coalesce(func.sum(KnowledgeDocument.parent_chunks), 0))) or 0
-        )
-        total_child_chunks = int(
-            await self.session.scalar(select(func.coalesce(func.sum(KnowledgeDocument.child_chunks), 0))) or 0
-        )
-        total_storage_bytes = int(
-            await self.session.scalar(select(func.coalesce(func.sum(KnowledgeDocument.size_bytes), 0))) or 0
-        )
-        total_models = int(await self.session.scalar(select(func.count(ModelEntry.id))) or 0)
-        total_platforms = int(await self.session.scalar(select(func.count(ModelPlatform.id))) or 0)
-        avg_duration_sec = await self.session.scalar(
-            select(func.avg(func.extract("epoch", RunAttempt.finished_at - RunAttempt.created_at))).where(
-                RunAttempt.status == "completed",
-                RunAttempt.finished_at.is_not(None),
-            )
-        )
-        avg_run_duration_ms = max(0, int(round(float(avg_duration_sec) * 1000))) if avg_duration_sec else 0
 
-        # 3. 对话执行状态分布
-        status_rows = (
+        # 3. 单次 GROUP BY 聚合对话执行状态分布与已完成平均耗时
+        run_status_rows = (
             await self.session.execute(
-                select(RunAttempt.status, func.count(RunAttempt.id)).group_by(RunAttempt.status)
+                select(
+                    RunAttempt.status,
+                    func.count(RunAttempt.id),
+                    func.avg(func.extract("epoch", RunAttempt.finished_at - RunAttempt.created_at)).filter(
+                        RunAttempt.finished_at.is_not(None)
+                    ),
+                ).group_by(RunAttempt.status)
             )
         ).all()
-        status_map = {str(st): int(cnt) for st, cnt in status_rows}
+        status_map: dict[str, int] = {}
+        avg_completed_sec: float | None = None
+        for st, cnt, avg_sec in run_status_rows:
+            key = str(st)
+            status_map[key] = int(cnt)
+            if key == "completed" and avg_sec is not None:
+                avg_completed_sec = float(avg_sec)
+        avg_run_duration_ms = max(0, int(round(avg_completed_sec * 1000))) if avg_completed_sec else 0
         total_runs = sum(status_map.values())
         breakdown = RunStatusBreakdown(
             completed=status_map.get("completed", 0),
@@ -207,20 +195,37 @@ class ConsoleAnalyticsService:
             running=status_map.get("running", 0),
         )
 
-        # 4. 知识库文档状态分布、模型模态与供应商分布、高活跃用户 Top 5
-        doc_status_rows = (
+        # 4. 单次 GROUP BY 聚合文档状态分布、父子分块总量与存储占用
+        doc_agg_rows = (
             await self.session.execute(
-                select(KnowledgeDocument.status, func.count(KnowledgeDocument.id)).group_by(KnowledgeDocument.status)
+                select(
+                    KnowledgeDocument.status,
+                    func.count(KnowledgeDocument.id),
+                    func.coalesce(func.sum(KnowledgeDocument.parent_chunks), 0),
+                    func.coalesce(func.sum(KnowledgeDocument.child_chunks), 0),
+                    func.coalesce(func.sum(KnowledgeDocument.size_bytes), 0),
+                ).group_by(KnowledgeDocument.status)
             )
         ).all()
-        doc_status_map = {str(st): int(cnt) for st, cnt in doc_status_rows}
+        doc_status_map: dict[str, int] = {}
+        total_parent_chunks = 0
+        total_child_chunks = 0
+        total_storage_bytes = 0
+        for st, cnt, p_sum, c_sum, b_sum in doc_agg_rows:
+            doc_status_map[str(st)] = int(cnt)
+            total_parent_chunks += int(p_sum or 0)
+            total_child_chunks += int(c_sum or 0)
+            total_storage_bytes += int(b_sum or 0)
+        total_docs = sum(doc_status_map.values())
+        ready_docs = doc_status_map.get("ready", 0)
         doc_breakdown = DocumentStatusBreakdown(
-            ready=doc_status_map.get("ready", 0),
+            ready=ready_docs,
             processing=doc_status_map.get("processing", 0),
             uploaded=doc_status_map.get("uploaded", 0),
             failed=doc_status_map.get("failed", 0),
         )
 
+        # 5. 模型模态与供应商分布（同时复用求总量，消除重复全表扫描）
         model_kind_rows = (
             await self.session.execute(
                 select(ModelEntry.kind, func.count(ModelEntry.id))
@@ -229,6 +234,7 @@ class ConsoleAnalyticsService:
             )
         ).all()
         model_kind_distribution = [CategoryCountItem(key=str(k), count=int(c)) for k, c in model_kind_rows]
+        total_models = sum(item.count for item in model_kind_distribution)
 
         provider_rows = (
             await self.session.execute(
@@ -238,8 +244,9 @@ class ConsoleAnalyticsService:
             )
         ).all()
         provider_distribution = [CategoryCountItem(key=str(p), count=int(c)) for p, c in provider_rows]
+        total_platforms = sum(item.count for item in provider_distribution)
 
-        # 活跃用户 Top 5（按对话执行次数与会话数综合排序）
+        # 6. 活跃用户 Top 5（同时复用会话与知识库按用户分组结果求总量）
         thread_counts = {
             int(uid): int(cnt)
             for uid, cnt in (
@@ -248,6 +255,7 @@ class ConsoleAnalyticsService:
                 )
             ).all()
         }
+        total_threads = sum(thread_counts.values())
         run_counts = {
             int(uid): int(cnt)
             for uid, cnt in (
@@ -266,9 +274,7 @@ class ConsoleAnalyticsService:
                 )
             ).all()
         }
-        all_users_basic = (
-            await self.session.execute(select(User.id, User.username).order_by(User.id.asc()))
-        ).all()
+        total_kbs = sum(kb_counts.values())
         top_active_users = sorted(
             (
                 TopUserUsageItem(
@@ -278,13 +284,13 @@ class ConsoleAnalyticsService:
                     thread_count=thread_counts.get(int(uid), 0),
                     kb_count=kb_counts.get(int(uid), 0),
                 )
-                for uid, uname in all_users_basic
+                for uid, uname, _ in all_users_basic
             ),
             key=lambda item: (item.run_count, item.thread_count, item.kb_count, -item.user_id),
             reverse=True,
         )[:5]
 
-        # 5. 读取 system.daily_metrics 持久历史 + 与源表历史/Redis 今日实时数据融合
+        # 7. 读取 system.daily_metrics 持久历史 + 与源表历史/Redis 今日实时数据融合
         stored_rows = list(
             (
                 await self.session.scalars(

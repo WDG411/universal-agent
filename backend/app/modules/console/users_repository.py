@@ -3,11 +3,11 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_password
-from app.infra.redis import cache_delete, cache_session, rbac_user_roles_key
+from app.infra.redis import cache_delete, cache_sessions_revoked, rbac_user_roles_key
 from app.modules.auth.models import LoginSession, User, UserRole
 from app.modules.auth.sessions import REVOCATION_CHANNEL
 
@@ -122,24 +122,25 @@ class ConsoleUsersRepository:
 
     async def _revoke_active_sessions_in_tx(self, user_id: int) -> list[UUID]:
         now = datetime.now(timezone.utc)
-        sessions = list(
+        # 单条 UPDATE ... RETURNING 批量撤销活跃会话，再单次 unnest 广播 pg_notify，消除 N+1 往返。
+        revoked_ids = list(
             (
                 await self.session.scalars(
-                    select(LoginSession).where(
+                    update(LoginSession)
+                    .where(
                         LoginSession.user_id == user_id,
                         LoginSession.revoked_at.is_(None),
                         LoginSession.expires_at > func.now(),
                     )
+                    .values(revoked_at=now)
+                    .returning(LoginSession.id)
                 )
             ).all()
         )
-        revoked_ids: list[UUID] = []
-        for login_session in sessions:
-            login_session.revoked_at = now
-            revoked_ids.append(login_session.id)
+        if revoked_ids:
             await self.session.execute(
-                text("SELECT pg_notify(:channel, :sid)"),
-                {"channel": REVOCATION_CHANNEL, "sid": str(login_session.id)},
+                text("SELECT pg_notify(:channel, sid) FROM unnest(CAST(:sids AS text[])) AS sid"),
+                {"channel": REVOCATION_CHANNEL, "sids": [str(sid) for sid in revoked_ids]},
             )
         return revoked_ids
 
@@ -166,8 +167,7 @@ class ConsoleUsersRepository:
         revoked_ids = await self._revoke_active_sessions_in_tx(user.id) if should_revoke else []
         await self.session.commit()
         await cache_delete(rbac_user_roles_key(user.id))
-        for sid in revoked_ids:
-            await cache_session(sid, revoked=True)
+        await cache_sessions_revoked(revoked_ids)
         return len(revoked_ids)
 
     async def set_user_status(self, user: User, status: UserStatus) -> int:
@@ -175,15 +175,13 @@ class ConsoleUsersRepository:
         user.updated_at = datetime.now(timezone.utc)
         revoked_ids = await self._revoke_active_sessions_in_tx(user.id) if status == "disabled" else []
         await self.session.commit()
-        for sid in revoked_ids:
-            await cache_session(sid, revoked=True)
+        await cache_sessions_revoked(revoked_ids)
         return len(revoked_ids)
 
     async def revoke_user_sessions(self, user_id: int) -> int:
         revoked_ids = await self._revoke_active_sessions_in_tx(user_id)
         await self.session.commit()
-        for sid in revoked_ids:
-            await cache_session(sid, revoked=True)
+        await cache_sessions_revoked(revoked_ids)
         return len(revoked_ids)
 
     async def delete_user(self, user: User) -> int:
@@ -215,6 +213,5 @@ class ConsoleUsersRepository:
         await self.session.delete(user)
         await self.session.commit()
         await cache_delete(rbac_user_roles_key(user_id))
-        for sid in revoked_ids:
-            await cache_session(sid, revoked=True)
+        await cache_sessions_revoked(revoked_ids)
         return len(revoked_ids)
