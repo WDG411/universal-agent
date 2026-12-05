@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, func, select, update
+from sqlalchemy import DateTime, String, Text, Uuid, func, select, update
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base
@@ -19,13 +19,13 @@ RunAttemptStatus = Literal["running", "completed", "interrupted", "cancelled", "
 
 
 class RunAttempt(Base):
-    """一次 POST SSE 执行的记录，恢复请求产生独立的尝试。"""
+    """一次 POST SSE 执行的记录，恢复请求产生独立的尝试（thread_id 逻辑外键关联 conversation.threads.id）。"""
 
     __tablename__ = "run_attempts"
     __table_args__ = {"schema": "conversation"}
 
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    thread_id: Mapped[UUID] = mapped_column(ForeignKey("conversation.threads.id", ondelete="CASCADE"))
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    thread_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     graph_version: Mapped[str] = mapped_column(Text, nullable=False)
     operation: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[RunAttemptStatus] = mapped_column(String(16), nullable=False)
