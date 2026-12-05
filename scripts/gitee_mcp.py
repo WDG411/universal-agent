@@ -2,11 +2,11 @@
 """Parameterized Gitee remote MCP CLI helper (stdlib-only).
 
 Supports:
-  - work-start: create/switch to a working branch from base without raw git shell commands
+  - work-start: create/switch to a working branch from base (default: main) without raw git shell commands
   - list-pulls / list-issues
   - issue-create
-  - pr-ship: unified release pipeline (optional branch -> stage -> commit -> push -> create/reuse PR -> verify base -> merge -> prune remote branch -> safe local base sync), accepting CLI flags or --spec-file JSON manifest
-  - release-main: dev -> main release without pruning dev, embedding validated [deploy: ...] directives
+  - pr-ship: unified main-first release pipeline (optional branch -> stage -> commit -> push -> create/reuse PR -> verify base -> merge with [deploy: ...] tag -> prune remote branch -> safe local base sync), accepting CLI flags or --spec-file JSON manifest
+  - release-main: compatibility command for dev -> main release without pruning dev
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def parse_deploy_directive(raw: str) -> str:
 
 
 def format_release_title(title: str, deploy_directive: str = "auto") -> str:
-    """Append a validated [deploy: ...] tag to a release-main title."""
+    """Append a validated [deploy: ...] tag to a main-branch merge title."""
     clean_title = title.strip()
     if not clean_title:
         raise McpError("--title 不能为空")
@@ -111,7 +111,7 @@ def git_output(*args: str, env: dict[str, str] | None = None) -> str:
     return proc.stdout.strip()
 
 
-def ensure_branch(branch: str, *, base: str = "dev") -> str:
+def ensure_branch(branch: str, *, base: str = "main") -> str:
     """Create or switch to target feature branch; preserves uncommitted worktree edits."""
     target = branch.strip()
     if not target:
@@ -365,28 +365,34 @@ def _ship_pr(
     merge_method: str,
     no_merge: bool,
     prune_source_branch: bool,
-    allow_main: bool,
     skip_dirty_check: bool,
     push: bool,
     sync_base: bool,
     dry_run: bool,
+    deploy: str | None = None,
 ) -> int:
     if not title.strip():
         raise McpError("--title 或 --message 不能为空")
     if head == base:
         raise McpError(f"源分支与目标分支相同 ({head})，拒绝操作")
-    if base == "main" and not allow_main:
-        raise McpError("安全护栏：禁止默认合并到 main 分支，如确认发布上线请显式使用 release-main 或 --allow-main")
+
+    effective_title = title.strip()
+    if base == "main":
+        if merge_method != "merge":
+            raise McpError(
+                "Deploy Protocol v1 要求合并到 main 固定使用 --merge-method merge，避免其他合并方式改写合并提交标题中的 [deploy: ...] 标签"
+            )
+        effective_title = format_release_title(effective_title, deploy if deploy is not None else "auto")
+
     if not skip_dirty_check and not dry_run:
         dirty = git_output("status", "--porcelain")
         if dirty:
             raise McpError("工作区存在未提交改动，请传入 --message 自动提交或先提交后再提 PR：\n" + dirty)
 
-    clean_title = title.strip()
     create_params: dict[str, Any] = {
         "owner": owner,
         "repo": repo,
-        "title": clean_title,
+        "title": effective_title,
         "head": head,
         "base": base,
     }
@@ -406,7 +412,7 @@ def _ship_pr(
                         "merge_method": merge_method,
                         "prune_source_branch": prune_source_branch,
                         "close_related_issue": bool(issue),
-                        "title": f"!<pr_number> {clean_title}",
+                        "title": f"!<pr_number> {effective_title}",
                     },
                     ensure_ascii=False,
                 ),
@@ -452,7 +458,7 @@ def _ship_pr(
         "number": pr_number,
         "merge_method": merge_method,
         "prune_source_branch": prune_source_branch,
-        "title": f"!{pr_number} {clean_title}",
+        "title": f"!{pr_number} {effective_title}",
     }
     if issue:
         merge_params["close_related_issue"] = True
@@ -478,7 +484,7 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
     spec = _load_spec(args.spec_file)
     owner, repo = resolve_repo(args)
 
-    base = args.base if args.base is not None else str(spec.get("base") or "dev")
+    base = args.base if args.base is not None else str(spec.get("base") or "main")
     branch = args.branch or spec.get("branch")
     message = args.message or spec.get("message") or ""
     stage_paths = args.stage if args.stage else spec.get("stage")
@@ -486,6 +492,7 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
         stage_paths = [stage_paths]
     stage_all = bool(args.stage_all or spec.get("stage_all"))
     dry_run = bool(args.dry_run or spec.get("dry_run"))
+    deploy = args.deploy if args.deploy is not None else spec.get("deploy")
 
     if branch and not dry_run:
         ensure_branch(str(branch), base=base)
@@ -510,7 +517,6 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
     merge_method = args.merge_method or str(spec.get("merge_method") or "merge")
     no_merge = bool(args.no_merge or spec.get("no_merge"))
     keep_branch = bool(args.keep_branch or spec.get("keep_branch"))
-    allow_main = bool(args.allow_main or spec.get("allow_main"))
     skip_dirty_check = bool(args.skip_dirty_check or spec.get("skip_dirty_check"))
     push = bool(args.push or spec.get("push"))
     sync_base = bool(args.sync_base or spec.get("sync_base"))
@@ -526,37 +532,32 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
         merge_method=merge_method,
         no_merge=no_merge,
         prune_source_branch=not keep_branch,
-        allow_main=allow_main,
         skip_dirty_check=skip_dirty_check,
         push=push,
         sync_base=sync_base,
         dry_run=dry_run,
+        deploy=str(deploy) if deploy is not None else None,
     )
 
 
 def cmd_release_main(args: argparse.Namespace) -> int:
-    if args.merge_method != "merge":
-        raise McpError(
-            "Deploy Protocol v1 要求 release-main 固定使用 --merge-method merge，避免其他合并方式改写合并提交标题中的 [deploy: ...] 标签"
-        )
-    release_title = format_release_title(args.title, args.deploy)
     owner, repo = resolve_repo(args)
     return _ship_pr(
         owner=owner,
         repo=repo,
         head="dev",
         base="main",
-        title=release_title,
+        title=args.title,
         body=read_body(args),
         issue=None,
-        merge_method="merge",
+        merge_method=args.merge_method,
         no_merge=args.no_merge,
         prune_source_branch=False,
-        allow_main=True,
         skip_dirty_check=True,
         push=False,
         sync_base=False,
         dry_run=args.dry_run,
+        deploy=args.deploy,
     )
 
 
@@ -568,7 +569,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ws = sub.add_parser("work-start", help="切出或切换工作分支（免去命令行直接写 git checkout）")
     p_ws.add_argument("--branch", required=True, help="目标工作分支名（如 feat/xxx）")
-    p_ws.add_argument("--from", dest="from_base", default="dev", help="基准分支（默认 dev）")
+    p_ws.add_argument("--from", dest="from_base", default="main", help="基准分支（默认 main）")
     p_ws.add_argument("--sync", action="store_true", help="切出前先快进同步基准分支")
     p_ws.set_defaults(func=cmd_work_start)
 
@@ -588,7 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ic.add_argument("--dry-run", action="store_true")
     p_ic.set_defaults(func=cmd_issue_create)
 
-    p_ps = sub.add_parser("pr-ship", help="一站式切分支/暂存/提交/推送/提 PR/合并/删远端分支/同步本地基准分支")
+    p_ps = sub.add_parser("pr-ship", help="一站式切分支/暂存/提交/推送/提 PR/合并到 main/删远端分支/同步本地基准分支")
     p_ps.add_argument("--spec-file", help="JSON 协议清单文件路径（推荐，避免命令行拼接复杂参数与 git 关键字）")
     p_ps.add_argument("--branch", help="可选：提交前自动创建或切换到指定工作分支")
     p_ps.add_argument("--stage", action="append", help="指定要暂存的文件/目录（可多次传；传 ALL 表示全部暂存）")
@@ -598,19 +599,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_ps.add_argument("--body", default="")
     p_ps.add_argument("--body-file")
     p_ps.add_argument("--head", help="源分支（默认当前分支或 --branch）")
-    p_ps.add_argument("--base", default=None, help="目标分支（默认 dev）")
+    p_ps.add_argument("--base", default=None, help="目标分支（默认 main）")
+    p_ps.add_argument(
+        "--deploy",
+        default=None,
+        help=f"合并到 main 时的部署指令（默认 auto；允许: {', '.join(DEPLOY_ALLOWED_ACTIONS)}）",
+    )
     p_ps.add_argument("--issue", help="关联 Gitee Issue 编号")
     p_ps.add_argument("--merge-method", default=None, choices=["merge", "squash", "rebase"])
     p_ps.add_argument("--no-merge", action="store_true", help="仅创建 PR 不合并")
     p_ps.add_argument("--keep-branch", action="store_true", help="合并后保留远端源分支")
     p_ps.add_argument("--push", action="store_true", help="提交 PR 前通过瞬时 HTTP 认证头自动推送源分支")
     p_ps.add_argument("--sync-base", action="store_true", help="合并后安全快进同步本地目标分支并清理已合入的本地特性分支")
-    p_ps.add_argument("--allow-main", action="store_true", help="显式允许目标分支为 main")
+    p_ps.add_argument("--allow-main", action="store_true", help="兼容参数（默认已直接基于 main 提 PR 合并）")
     p_ps.add_argument("--skip-dirty-check", action="store_true")
     p_ps.add_argument("--dry-run", action="store_true")
     p_ps.set_defaults(func=cmd_pr_ship)
 
-    p_rm = sub.add_parser("release-main", help="将 dev 发布合并到 main（保留 dev 分支，自动写入 [deploy: ...] 标签）")
+    p_rm = sub.add_parser("release-main", help="兼容命令：将 dev 合并到 main（保留 dev 分支，自动写入 [deploy: ...] 标签）")
     p_rm.add_argument("--title", required=True)
     p_rm.add_argument("--body", default="")
     p_rm.add_argument("--body-file")
