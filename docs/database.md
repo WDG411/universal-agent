@@ -413,3 +413,14 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 
 - **初始化基线**：空库首次启动由 Docker 执行 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 与 [02-checkpoint.sql](../deploy/postgres/init/02-checkpoint.sql)。
 - **增量迁移**：后续所有改表按编号追加到 [deploy/postgres/migrations/](../deploy/postgres/migrations/README.md)，通过 `python3 scripts/db_migrate.py status` / `up [--dry-run]` 事务执行。
+
+### 7.4 全库逻辑外键规范（已落地）
+
+- **零物理外键红线**：自 `001_drop_physical_foreign_keys.sql` 起，全库业务 Schema（`identity`、`conversation`、`model_catalog`、`knowledge`、`system`）与全部 23 个 SQLAlchemy ORM 模型均**不声明物理 `FOREIGN KEY` / `REFERENCES` 约束**，上文 ER 图与字段字典中的关联关系均表示**逻辑外键**，并由 `backend/tests/test_db_orm_alignment.py` 自动化门禁守护。
+- **应用层事务级联清理**：
+  - 删除用户（`ConsoleRepository.delete_user`）：在同一事务内显式撤销会话、清理全部 15 张个人关联子表，并置空 `system.settings.updated_by` 与 `system.announcements.created_by`。
+  - 删除角色（`ConsoleRepository.delete_role`）：显式清理 `identity.role_permissions` 与 `identity.user_roles`。
+  - 过期会话回收（`cleanup_expired_sessions`）：显式清理关联 `identity.refresh_tokens`。
+  - 删除会话（`ChatThreadRepository.delete`）：显式清理关联 `conversation.run_attempts`。
+  - 删除知识库 / 文档（`KnowledgeRepository.delete_kb` / `delete_document`）：显式清理关联 `knowledge.parent_chunks`、`knowledge.ingestion_jobs` 与 `knowledge.documents`。
+- **存量库平滑升级**：执行 `python scripts/db_migrate.py up` 即可幂等执行 `001_drop_physical_foreign_keys.sql`，无损摘除存量库上的物理外键约束。

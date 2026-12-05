@@ -13,11 +13,11 @@
   - 后端：`http://127.0.0.1:8000`
   - 前端：`http://127.0.0.1:5173`，Vite 将 `/api/*` 反向代理至后端 `http://127.0.0.1:8000`（后端同时保留本地 CORS 配置便于独立调试）。
 - **字段命名**：JSON 请求体、响应体及 SSE 载荷统一使用 **`snake_case`**。
-- **鉴权方式**：**JWT Bearer Token**。除注册、登录、刷新、登出和健康探针外，接口需携带请求头：
+- **鉴权方式**：**JWT Bearer Token**。除注册、实时查重、发码、登录、刷新、登出和健康探针外，接口需携带请求头：
   ```http
   Authorization: Bearer <access_token>
   ```
-- **归属隔离**：所有涉及 `thread_id` 的接口，后端必须校验该会话归属于当前 JWT 解析出的用户。
+- **归属隔离**：所有涉及 `thread_id`、`run_id`、`kb_id`、`doc_id` 的接口，后端必须校验资源归属于当前 JWT 解析出的用户。
 
 ---
 
@@ -27,59 +27,71 @@
 
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST /api/auth/register` | `{ username, password }` | `{ id, username, created_at }` | 注册新用户 |
-| `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: { id, username, roles, permissions } }` | 创建登录会话，签发短期 JWT 和刷新 Cookie |
+| `GET /api/auth/registration-status` | — | `{ registration_enabled }` | 公开查询当前是否开放新用户注册 |
+| `GET /api/auth/check-availability` | Query: `username?`, `email?` | `{ username_available, email_available }` | 注册前实时校验用户名或邮箱是否可用（受 IP 限流保护） |
+| `POST /api/auth/send-email-code` | `{ email }` | `{ ok: true, cooldown_seconds }` | 通过发信邮箱池发送 6 位注册邮箱验证码（Redis 存 5 分钟 + 60s 冷却） |
+| `POST /api/auth/register` | `{ username, email, email_code, password }` | `{ id, username, email, roles, permissions, created_at }` | 校验邮箱验证码后注册新用户 |
+| `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: UserInfo }` | 创建登录会话，签发短期 JWT 和刷新 Cookie |
 | `POST /api/auth/refresh` | HttpOnly Cookie `agent_refresh` | 与登录相同 | 轮换刷新凭证并换发 JWT |
 | `POST /api/auth/logout` | Cookie `agent_refresh` | `{ ok: true }` | 撤销当前登录会话，清除 Cookie，并通知已开 SSE |
-| `GET /api/auth/me` | Header JWT | `{ id, username, roles, permissions }` | 获取当前登录用户及实时 RBAC 角色与权限码 |
-| `GET /api/auth/registration-status` | — | `{ registration_enabled }` | 公开查询当前是否开放新用户注册 |
+| `GET /api/auth/me` | Header JWT | `{ id, username, email, roles, permissions, created_at }` | 获取当前登录用户及实时 RBAC 角色与权限码 |
 
 访问令牌包含 `sid`。业务接口查验 PostgreSQL 的账号与会话状态，Redis 命中已撤销状态时可提前拒绝。刷新 Cookie 的路径为 `/api/auth`，使用 `HttpOnly`、`SameSite=Strict` 以及部署环境的 `Secure` 设置。Cookie 认证检查浏览器来源。发现已用刷新凭证被重放时撤销该家族，返回 401 `REFRESH_REUSED`。统一请求层合并并行 401 的刷新请求，成功后仅重试原请求一次。会话撤销会关闭已建立的知识库和对话 SSE，通知漏送时由周期性回源兜底。
 
-登录和对话执行共享 Redis 限流。超额返回 429 `RATE_LIMITED`，限流服务暂不可用时返回 503 `RATE_LIMIT_UNAVAILABLE`。访问会话校验可回源 PostgreSQL。
+登录、注册、实时查重、发码和对话执行均接入 Redis 滑动窗口限流。超额返回 429 `RATE_LIMITED`，限流服务暂不可用时返回 503 `RATE_LIMIT_UNAVAILABLE`。访问会话校验可回源 PostgreSQL。
 
 ### 2.1.1 系统控制台（`console`，RBAC 保护）
 
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /api/console/status` | Header JWT | `{ ok: true }` | 校验 `console:access` 权限（管理员专属，无权限返回 `403 PERMISSION_DENIED`） |
-| `GET /api/console/users` | Header JWT | `ConsoleUserItem[]` | 获取全站用户清单（角色、状态、活跃会话数与注册时间） |
-| `POST /api/console/users/set-status` | `{ user_id, status }` | `ConsoleUserItem` | 启用或禁用账号（需 `system:settings:write`；禁止禁用自己；禁用时撤销所有在线会话） |
+| `GET /api/console/status` | Header JWT | `{ ok: true }` | 校验 `console:access` 权限（无权限返回 `403 PERMISSION_DENIED`） |
+| `GET /api/console/analytics/overview` | Query: `days` (`7\|14\|30`), `force_refresh?` | `AnalyticsOverviewResponse` | 获取数据大屏总览（实时在线/DAU、对话耗时与成功率、RAG 入库流水线、模型模态/供应商分布、活跃用户 Top 5 与逐日序列；需 `console:analytics:read`） |
+| `GET /api/console/users` | Header JWT | `ConsoleUserItem[]` | 获取全站用户清单（需 `console:users:read`） |
+| `POST /api/console/users/update` | `{ user_id, username, email, role_code, status, password? }` | `ConsoleUserItem` | 编辑用户资料、单一角色、状态与重置密码（需 `console:users:write`，改角色另需 `console:users:assign_roles`） |
+| `POST /api/console/users/set-status` | `{ user_id, status }` | `ConsoleUserItem` | 启用或禁用账号（需 `console:users:write`；禁止禁用自己；禁用时撤销所有在线会话） |
 | `POST /api/console/users/revoke-sessions` | `{ user_id }` | `{ ok: true, revoked_sessions }` | 强制注销指定用户的全部活跃登录会话（需 `console:users:write`） |
-| `POST /api/console/users/set-roles` | `{ user_id, role_codes }` | `ConsoleUserItem` | 为指定用户分配角色集合（需 `console:users:assign_roles`；禁止移除自身或最后一名管理员） |
+| `POST /api/console/users/delete` | `{ user_id }` | `{ ok: true }` | 永久删除指定用户账号（需 `console:users:write`；防自删、防删唯一管理员；应用层事务显式级联清理关联数据） |
+| `POST /api/console/users/set-roles` | `{ user_id, role_codes }` | `ConsoleUserItem` | 更新指定用户的单一角色（需 `console:users:assign_roles`；禁止移除自身或最后一名管理员） |
 | `GET /api/console/permissions` | Header JWT | `PermissionItem[]` | 获取系统全部权限点清单（按模块分组，需 `console:roles:read`） |
 | `GET /api/console/roles` | Header JWT | `RoleItem[]` | 获取角色列表、绑定权限与关联用户数（需 `console:roles:read`） |
-| `POST /api/console/roles/create` | `{ code, name, description, permissions }` | `RoleItem` | 新建自定义角色并绑定权限（需 `console:roles:write`） |
+| `POST /api/console/roles/create` | `{ code, name, description, permissions }` | `RoleItem` | 新建自定义角色并绑定权限（需 `console:roles:write`，支持 `Idempotency-Key`） |
 | `POST /api/console/roles/update` | `{ code, name, description, permissions }` | `RoleItem` | 更新角色名称、说明及权限矩阵（需 `console:roles:write`；内置 `admin` 核心权限不可移除） |
 | `POST /api/console/roles/delete` | `{ code }` | `{ ok: true }` | 删除自定义角色（需 `console:roles:write`；禁止删除系统内置角色） |
-| `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单 |
-| `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `system:settings:write`） |
-| `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，按更新时间倒序） |
-| `POST /api/console/announcements/create` | `{ title, content, level, published }` | `AnnouncementItem` | 新建系统公告（需 `system:settings:write`） |
-| `POST /api/console/announcements/update` | `{ id, title, content, level, published }` | `AnnouncementItem` | 更新系统公告内容与级别（需 `system:settings:write`） |
-| `POST /api/console/announcements/toggle` | `{ id, published }` | `AnnouncementItem` | 切换系统公告发布/下线状态（需 `system:settings:write`） |
-| `POST /api/console/announcements/delete` | `{ id }` | `{ ok: true }` | 删除系统公告（需 `system:settings:write`） |
-| `GET /api/announcements/active` | Header JWT（任意登录用户） | `AnnouncementItem[]` | 获取当前已发布的有效系统公告，供工作台顶部横幅展示 |
+| `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单（需 `console:apis:read`） |
+| `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `console:apis:write`） |
+| `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，需 `console:announcements:read`） |
+| `POST /api/console/announcements/create` | `{ title, content, level, published }` | `AnnouncementItem` | 新建系统公告（需 `console:announcements:write`，支持 `Idempotency-Key`） |
+| `POST /api/console/announcements/update` | `{ id, title, content, level, published }` | `AnnouncementItem` | 更新系统公告内容与级别（需 `console:announcements:write`） |
+| `POST /api/console/announcements/toggle` | `{ id, published }` | `AnnouncementItem` | 切换系统公告发布/下线状态（需 `console:announcements:write`） |
+| `POST /api/console/announcements/delete` | `{ id }` | `{ ok: true }` | 删除系统公告（需 `console:announcements:write`） |
+| `GET /api/console/mail-accounts` | Header JWT | `MailAccountItem[]` | 获取发信邮箱池清单（需 `console:mail:read`） |
+| `POST /api/console/mail-accounts/create` | `CreateMailAccountRequest` | `MailAccountItem` | 新增发信邮箱（加密存库；需 `console:mail:write`，支持 `Idempotency-Key`） |
+| `POST /api/console/mail-accounts/update` | `UpdateMailAccountRequest` | `MailAccountItem` | 更新发信邮箱配置（需 `console:mail:write`） |
+| `POST /api/console/mail-accounts/toggle` | `{ id, enabled }` | `MailAccountItem` | 启用或停用发信邮箱（需 `console:mail:write`） |
+| `POST /api/console/mail-accounts/delete` | `{ id }` | `{ ok: true }` | 删除发信邮箱（需 `console:mail:write`） |
+| `POST /api/console/mail-accounts/test` | `{ id, to_email }` | `MailAccountItem` | 使用指定发信邮箱发送测试邮件验证连通性（需 `console:mail:write`） |
+| `GET /api/announcements/active` | Header JWT（任意登录用户） | `AnnouncementItem[]` | 获取当前已发布的有效系统公告，供工作台顶部轮播横幅与详情弹窗展示 |
 
-注册接口默认仅分配普通用户角色（`user`）；管理员角色（`admin`）仅通过数据库向 `identity.user_roles` 手动写入，权限变更在服务端即时生效，不固化在 JWT 中。
+注册接口默认仅分配普通用户角色（`user`）；管理员角色（`admin`）仅通过数据库向 `identity.user_roles` 手动写入，权限变更在服务端即时生效（配合 Redis 两层缓存精准失效），不固化在 JWT 中。
 
 ### 2.2 会话管理（`chat_thread`）
 
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET /api/chat-thread/list` | — | `ChatThread[]` | 当前用户会话列表（按更新时间倒序） |
-| `POST /api/chat-thread/create` | `{ title? }` | `ChatThread`（含 `thread_id`） | 创建新会话 |
+| `POST /api/chat-thread/create` | `{ title? }` | `ChatThread`（含 `thread_id`） | 创建新会话（支持 `Idempotency-Key`） |
 | `POST /api/chat-thread/rename` | `{ thread_id, title }` | `ChatThread` | 重命名会话 |
-| `POST /api/chat-thread/delete` | `{ thread_id }` | `{ ok: true }` | 删除会话 |
+| `POST /api/chat-thread/delete` | `{ thread_id }` | `{ ok: true }` | 删除会话及关联执行尝试 |
 | `GET /api/chat-thread/messages` | Query: `thread_id` | `{ thread_id, messages: MessageItem[], pending_interrupt: InterruptPayload \| null }` | 拉取历史消息与挂起的 HITL 中断态 |
 | `GET /api/chat-thread/state` | Query: `thread_id` | `{ thread_id, next_nodes: string[], checkpoint_id: string \| null, values: Record<string, any> }` | 获取当前 Graph State 快照 |
 
 ### 2.3 对话与 HITL 执行（`chat`）
 
-| 方法与路径 | 请求 Body | 响应类型 | 说明 |
+| 方法与路径 | 请求参数 / Body | 响应类型 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST /api/chat/stream` | `{ thread_id, message, kb_ids?, models? }` | `text/event-stream` | 发送新消息（可选挂载知识库和覆盖模型），流式返回执行事件 |
+| `POST /api/chat/stream` | `{ thread_id, message, kb_ids?, models? }` | `text/event-stream` | 发送新消息（可选挂载知识库和覆盖模型），流式返回带事件 `id` 的执行事件 |
 | `POST /api/chat/resume` | `{ thread_id, interrupt_id, decision }` | `text/event-stream` | 提交 HITL 人工决策恢复统一执行图，继续流式返回 |
+| `GET /api/chat/runs/{run_id}/events` | Header `Last-Event-ID` 或 Query `last_event_id` | `text/event-stream` | 从 Redis Streams 缓冲按 `Last-Event-ID` 补拉断线期间遗漏的 SSE 事件（支持弱网续传） |
 
 `decision` 结构约定：
 ```json
@@ -100,7 +112,7 @@
 | :--- | :--- | :--- | :--- |
 | `GET /api/knowledge/list` | — | `KnowledgeBaseItem[]` | 获取当前用户全部知识库及下属文档清单 |
 | `GET /api/knowledge/events` | JWT Bearer | `text/event-stream` | 接收当前用户入库进度变化通知 |
-| `POST /api/knowledge/create` | `{ name, description? }` | `KnowledgeBaseItem` | 创建新知识库 |
+| `POST /api/knowledge/create` | `{ name, description? }` | `KnowledgeBaseItem` | 创建新知识库（支持 `Idempotency-Key`） |
 | `POST /api/knowledge/update-config` | `{ kb_id, config }` | `KnowledgeBaseItem` | 更新分块、查询策略、混合检索和重排配置 |
 | `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与磁盘文件 |
 | `POST /api/knowledge/document-upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 保存原文件，状态为 `uploaded`（HTTP 201） |
@@ -218,12 +230,13 @@
 
 后端使用 FastAPI 原生 `EventSourceResponse` + `ServerSentEvent`，所有事件格式严格为：
 ```text
+id: <stream_event_id>
 event: <event_type>
 data: <json_string>
 
 ```
 
-**对话事件约束**：每条事件的 JSON `data` 均包含 `run_id`（单次执行唯一 ID，前端用于关联流式块与防止会话切换串台）。
+**对话事件约束**：每条事件的 JSON `data` 均包含 `run_id`（单次执行唯一 ID，前端用于关联流式块与防止会话切换串台），事件同时写入 Redis Streams 缓冲供断线续传。
 
 当前每次发送或恢复各自分配 `run_id`。服务端在 `conversation.run_attempts` 记录尝试、图版本和终态，会话历史继续从既有 Checkpoint 读取。
 
