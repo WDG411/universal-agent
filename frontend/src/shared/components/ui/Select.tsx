@@ -1,4 +1,4 @@
-// 和 Radix 原语配合呈现受控选项，兼顾桌面端与移动端视口边界保护。
+// 和 Radix 原语配合呈现受控选项，兼顾桌面端与移动端视口边界保护及全站统一品牌蓝主题。
 
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
@@ -40,7 +40,7 @@ export function Select({
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         className={cn(
-          'flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white px-3 text-xs font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.02)] transition-all outline-none hover:border-slate-300 focus:border-blue-500 focus:ring-3 focus:ring-blue-500/12 disabled:cursor-not-allowed disabled:opacity-50',
+          'flex h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-white px-3 text-xs font-medium text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.02)] transition-all outline-none hover:border-slate-300 focus:border-[#1D4ED8] focus:ring-3 focus:ring-[#1D4ED8]/15 disabled:cursor-not-allowed disabled:opacity-50',
           className,
         )}
       >
@@ -64,7 +64,7 @@ export function Select({
               <SelectPrimitive.Item
                 key={opt.value}
                 value={opt.value}
-                className="relative flex cursor-pointer items-center justify-between rounded-lg py-2 pr-8 pl-2.5 text-xs text-slate-800 outline-none select-none data-[highlighted]:bg-slate-100 data-[state=checked]:font-semibold data-[state=checked]:text-blue-700"
+                className="relative flex cursor-pointer items-center justify-between rounded-lg py-2 pr-8 pl-2.5 text-xs text-slate-800 transition-colors outline-none select-none data-[highlighted]:bg-[#EFF6FF] data-[highlighted]:text-[#1D4ED8] data-[state=checked]:bg-[#EFF6FF]/75 data-[state=checked]:font-semibold data-[state=checked]:text-[#1D4ED8]"
               >
                 <div className="min-w-0 truncate">
                   <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
@@ -75,7 +75,7 @@ export function Select({
                   )}
                 </div>
                 <SelectPrimitive.ItemIndicator className="absolute right-2.5 flex items-center">
-                  <Check className="h-3.5 w-3.5 text-blue-600" />
+                  <Check className="h-3.5 w-3.5 text-[#1D4ED8]" />
                 </SelectPrimitive.ItemIndicator>
               </SelectPrimitive.Item>
             ))}
