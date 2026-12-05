@@ -14,6 +14,7 @@ from app.infra.redis import (
     cache_get_json,
     cache_mget_json,
     cache_set_json,
+    console_roles_key,
     rbac_role_perms_key,
     rbac_user_roles_key,
 )
@@ -124,7 +125,7 @@ class AuthRepository:
                 raise ConflictError("该邮箱已被注册", code="EMAIL_ALREADY_EXISTS") from exc
             raise UsernameAlreadyExistsError() from exc
         await self.session.refresh(user)
-        await cache_delete(rbac_user_roles_key(user.id))
+        await cache_delete(rbac_user_roles_key(user.id), console_roles_key())
         await record_metric("new_users")
         user.set_access((DEFAULT_USER_ROLE,), ())
         return user

@@ -64,6 +64,8 @@ export interface LoginResponse {
 export interface ChatThreadItem {
   thread_id: string;
   title: string;
+  is_pinned?: boolean;
+  pinned_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -75,6 +77,11 @@ export interface CreateThreadRequest {
 export interface RenameThreadRequest {
   thread_id: string;
   title: string;
+}
+
+export interface PinThreadRequest {
+  thread_id: string;
+  pinned: boolean;
 }
 
 export interface DeleteThreadRequest {

@@ -1,4 +1,4 @@
-// 系统控制台用户管理列表：支持编辑资料/密码回显与重置/角色/状态、强制下线活跃会话与永久删除用户。
+// 系统控制台用户管理列表：支持编辑资料/密码回显与重置/角色/状态开关、强制下线活跃会话与永久删除用户。
 
 import { useCallback, useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -14,12 +14,14 @@ import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/Data
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { Select } from '@/shared/components/ui/Select';
+import { Switch } from '@/shared/components/ui/Switch';
 import { cn } from '@/shared/lib/cn';
 import {
   useConsoleRoles,
   useConsoleUsers,
   useDeleteConsoleUser,
   useRevokeConsoleUserSessions,
+  useSetConsoleUserStatus,
   useUpdateConsoleUser,
 } from './api';
 
@@ -37,14 +39,9 @@ const DEFAULT_ROLE_LABELS: Record<string, string> = {
   user: '普通用户',
 };
 
-const USER_STATUSES = {
-  active: { label: '正常', dot: 'bg-[#059669]', text: 'text-[#0F766E]' },
-  disabled: { label: '已禁用', dot: 'bg-[#DC2626]', text: 'text-[#B91C1C]' },
-} as const;
-
 const STATUS_OPTIONS = [
-  { value: 'active', label: '正常' },
-  { value: 'disabled', label: '已禁用' },
+  { value: 'active', label: '启用' },
+  { value: 'disabled', label: '禁用' },
 ];
 
 const byText = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
@@ -62,6 +59,7 @@ export function UserManagement() {
   const usersQuery = useConsoleUsers();
   const rolesQuery = useConsoleRoles({ enabled: canReadRoles || canAssignRoles });
   const updateUserMutation = useUpdateConsoleUser();
+  const setStatusMutation = useSetConsoleUserStatus();
   const revokeMutation = useRevokeConsoleUserSessions();
   const deleteMutation = useDeleteConsoleUser();
 
@@ -73,6 +71,28 @@ export function UserManagement() {
   const [roleCode, setRoleCode] = useState('user');
   const [status, setStatus] = useState<ConsoleUserStatus>('active');
   const [fieldErrors, setFieldErrors] = useState<EditFieldErrors>({});
+
+  const handleToggleStatus = useCallback(
+    (item: ConsoleUserItem, nextEnabled: boolean) => {
+      const nextStatus: ConsoleUserStatus = nextEnabled ? 'active' : 'disabled';
+      setStatusMutation.mutate(
+        { user_id: item.id, status: nextStatus },
+        {
+          onSuccess: (updated) => {
+            toast.success(
+              updated.status === 'active'
+                ? `已启用用户 ${updated.username}`
+                : `已禁用用户 ${updated.username}`,
+            );
+          },
+          onError: (err) => {
+            toast.error(err instanceof ApiError ? err.message : '切换用户状态失败');
+          },
+        },
+      );
+    },
+    [setStatusMutation],
+  );
 
   const roleNameMap = useMemo(() => {
     const map = new Map<string, string>(Object.entries(DEFAULT_ROLE_LABELS));
@@ -176,11 +196,29 @@ export function UserManagement() {
         enableSorting: false,
         meta: { widthClass: 'w-[14%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
-          const meta = USER_STATUSES[row.original.status];
-          return (
-            <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap', meta.text)}>
-              <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', meta.dot)} />
-              {meta.label}
+          const item = row.original;
+          const isActive = item.status === 'active';
+          const isSelf = item.id === currentUser?.id;
+          const toggling = setStatusMutation.isPending && setStatusMutation.variables?.user_id === item.id;
+          return canWrite ? (
+            <div
+              className="inline-flex items-center justify-center gap-2"
+              title={isSelf ? '不能禁用当前登录账号' : undefined}
+            >
+              <Switch
+                checked={isActive}
+                disabled={isSelf || toggling}
+                aria-label={`切换用户 ${item.username} 状态`}
+                onCheckedChange={(checked) => handleToggleStatus(item, checked)}
+              />
+              <span className={cn('text-xs font-medium whitespace-nowrap', isActive ? 'text-[#0F766E]' : 'text-[#B91C1C]')}>
+                {isActive ? '启用' : '禁用'}
+              </span>
+            </div>
+          ) : (
+            <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap', isActive ? 'text-[#0F766E]' : 'text-[#B91C1C]')}>
+              <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', isActive ? 'bg-[#059669]' : 'bg-[#DC2626]')} />
+              {isActive ? '启用' : '禁用'}
             </span>
           );
         },
@@ -237,7 +275,15 @@ export function UserManagement() {
     }
 
     return cols;
-  }, [canWrite, currentUser?.id, openEditModal, roleNameMap]);
+  }, [
+    canWrite,
+    currentUser?.id,
+    handleToggleStatus,
+    openEditModal,
+    roleNameMap,
+    setStatusMutation.isPending,
+    setStatusMutation.variables?.user_id,
+  ]);
 
   const busy = updateUserMutation.isPending || revokeMutation.isPending || deleteMutation.isPending;
 
@@ -377,7 +423,7 @@ export function UserManagement() {
         {modal?.kind === 'edit' ? (
           <DialogContent
             title={`编辑用户 · ${modal.user.username}`}
-            description="修改后立即生效；若将状态改为已禁用，会自动撤销该用户的在线会话"
+            description="修改后立即生效；若将状态改为禁用，会自动撤销该用户的在线会话"
             className="max-w-md"
           >
             <form noValidate className="space-y-4" onSubmit={handleEditSubmit}>

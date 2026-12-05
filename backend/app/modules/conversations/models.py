@@ -1,8 +1,9 @@
-# 业务会话表记录所有者、标题及最后活跃时间。会话 UUID 同时供运行引擎定位原有检查点。
+# 业务会话表记录所有者、标题、置顶时间及最后活跃时间。会话 UUID 同时供运行引擎定位原有检查点。
 
+from datetime import datetime
 import uuid
 
-from sqlalchemy import BigInteger, String
+from sqlalchemy import BigInteger, DateTime, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,3 +28,5 @@ class ChatThread(TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="新会话")
     # 标题来源状态：default（未命名默认） / auto（AI 已自动命名） / user（用户显式指定或重命名）
     title_source: Mapped[str] = mapped_column(String(20), nullable=False, default="default")
+    # 置顶时间（NULL 表示未置顶；非空时按置顶时间倒序排在侧栏顶部）
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)

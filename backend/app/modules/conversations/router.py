@@ -17,6 +17,7 @@ from .schemas import (  # 从 .schemas 引入下面这组依赖。
     ChatThreadItem,  # 补全当前多行表达式的组成项。
     CreateThreadRequest,  # 补全当前多行表达式的组成项。
     DeleteThreadRequest,  # 补全当前多行表达式的组成项。
+    PinThreadRequest,
     RenameThreadRequest,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
 from .service import ChatThreadService  # 引入 ChatThreadService，供下文使用。
@@ -78,6 +79,15 @@ async def rename_thread(  # 声明异步 rename_thread 入口，具体输入和�
     service: ChatThreadService = Depends(get_thread_meta_service),  # 接收参数 service，类型由签名约束。
 ) -> ChatThreadItem:  # 使用ChatThreadItem作为当前表达式的输入。
     return await service.rename_thread(current_user.id, request)  # 返回等待rename_thread 的结果。
+
+
+@router.post("/pin", response_model=ChatThreadItem, summary="置顶或取消置顶会话")
+async def pin_thread(
+    request: PinThreadRequest,
+    current_user: User = Depends(get_current_user),
+    service: ChatThreadService = Depends(get_thread_meta_service),
+) -> ChatThreadItem:
+    return await service.pin_thread(current_user.id, request)
 
 
 # 使用与对话执行共享的会话门闩，在持有执行权时删除元数据和检查点。
