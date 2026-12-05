@@ -10,7 +10,7 @@
 ```text
 agent-react/
 ├── backend/    # FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 + Redis + RAG + 语音 + RBAC + 邮箱池 + 数据大屏
-├── frontend/   # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table
+├── frontend/   # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts
 ├── deploy/     # Docker Compose（Postgres 容器 learn-agent-postgres / 库与用户 learn_agent）、初始化基线 SQL 与增量迁移目录
 ├── docs/       # 架构蓝图（architecture.md）、数据库字典（database.md）、契约（protocol.md）与代理规范（agents/）
 └── scripts/    # 跨账号复用的自动化脚本：gitee_mcp.py（发版）、db_migrate.py（PostgreSQL 增量迁移）
@@ -21,8 +21,9 @@ agent-react/
 ## 2. 后端约束（`backend/`）
 
 - **环境管理**：使用 **Conda**（`environment.yml` + `requirements.txt`），**禁止**引入 `uv` 或生成 `uv.lock`。
-- **持久化、缓存与异步**：
+- **持久化、逻辑外键与异步**：
   - 使用 Docker PostgreSQL（业务 Schema 为 `identity`、`conversation`、`knowledge`、`model_catalog`、`system`，LangGraph 使用 `checkpoint`）、Milvus 3.0 与 Redis；全异步 I/O；Windows 下 `uvicorn` 与 Worker 必须保留 `SelectorEventLoop`。
+  - **全库逻辑外键红线**：全库 SQL（`deploy/postgres/init/01-schema.sql`）与全部 SQLAlchemy ORM 模型**严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束**（由 `backend/tests/test_db_orm_alignment.py` 自动化门禁校验）。所有实体关联一致性与级联清理必须在后端仓储/服务层的数据库事务中显式完成（如 `ConsoleRepository.delete_user`、`delete_role`、`ChatThreadRepository.delete`、`KnowledgeRepository.delete_kb/delete_document`、`cleanup_expired_sessions`）。
   - **Redis 基础设施（全部遵循可重建 + 故障静默降级原则）**：
     - 两层解耦 RBAC 热点缓存：`rbac:user_roles:{user_id}` + `rbac:role_perms:{role_code}`（$O(1)$ 精准失效）；
     - 公告/系统配置缓存（`sys:announcements:active`、`sys:setting:{key}`）与百炼配额缓存（`bailian:quotas:{platform_id}`，支持 `force_refresh`）；
@@ -31,11 +32,11 @@ agent-react/
     - 实时运行指标采集（HyperLogLog DAU + 5 分钟在线 ZSET + 日维度 HASH），由后台 `daily_metrics_flush` 定时幂等刷盘至 `system.daily_metrics`。
 - **RBAC、系统治理与数据库迁移**：
   - `identity` 下维护标准 RBAC 四表（`roles`、`permissions`、`role_permissions`、`user_roles`），每名用户单一主角色，后端接口统一通过 `Depends(require_permission("..."))` 鉴权。
-  - `identity.users.email` 为必填唯一字段，注册强制校验 6 位 Redis 邮箱验证码。
+  - `identity.users.email` 为必填唯一字段，注册提供实时查重（`GET /api/auth/check-availability`）并强制校验 6 位 Redis 邮箱验证码。
   - 系统级治理表统一放在独立 `system` schema 下（`settings`、`announcements`、`mail_accounts`、`daily_metrics`、`schema_migrations`）；SMTP 发信凭据使用 Fernet 加密存库。
   - **基线 + 增量迁移**：`deploy/postgres/init/01-schema.sql` 作为 v1.0 空库初始化基线；后续表结构演进统一向 `deploy/postgres/migrations/NNN_desc.sql` 追加只增不改的编号 SQL，通过 `python3 scripts/db_migrate.py up` 事务执行。
-- **分层铁律**：
-  1. 模块内部遵循 `router -> service -> repository`。跨模块通过公开用例与类型化能力协作，`infra` 与 `core` 保持业务无关。
+- **分层与设计模式铁律**：
+  1. 模块内部遵循 `router -> service -> repository`。复杂模块按单一职责（SRP）拆分并对外提供 Facade（如 `modules/console/service.py` 组合 5 个子域服务，`modules/models/catalog_sync.py` 独立承载运行时同步）。
   2. `modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块。运行时依赖由装配层通过上下文注入。
   3. `app/main.py` 负责应用工厂和路由挂载，`app/bootstrap.py` 装配依赖与后台维护任务，`app/worker.py` 为独立入库 Worker 入口。统一执行图由 `build_main_graph(checkpointer)` 构建。
 - **模型、凭证与编排约束**：
@@ -55,13 +56,14 @@ agent-react/
   2. 禁止 `shared` 反向依赖 `features` 或 `app`；禁止 `features` 之间直接互相读写内部 Zustand store。
 - **状态与通信**：
   - 服务端持久数据走 TanStack Query；实时流态与中断态走 Zustand，并由 `features/conversations/runtime/reducer.ts` 纯函数归约。
-  - `src/protocol/` **严禁使用 `any`**，字段与后端保持 `snake_case`。
+  - `src/protocol/` 按领域拆分（`api.ts`、`console.ts`、`events.ts`、`voice.ts`），**严禁使用 `any`**，字段与后端保持 `snake_case`。
   - POST-SSE 统一通过 `shared/api/sse.ts` 解析 `id` / `event` / `data`，`useChatStream.ts` 自动基于 `Last-Event-ID` 做最多 3 次弱网断线续传；401 自动尝试刷新会话，公开鉴权路径除外。
-- **界面、统一表格与移动端响应式规范**：
-  - 遵循亮色控制台矩阵视觉令牌（主色 `#1D4ED8`，画布 `#F8FAFC`），保持轻量依赖，不引入重型组件库。
-  - 控制台菜单包含：数据大屏（`/console/analytics`）、用户管理、角色管理、接口管理、邮箱管理、公告管理，均按 RBAC 权限动态过滤。
-  - 下拉选择统一使用 `@/shared/components/ui/Select`，弹窗统一使用 `@/shared/components/ui/Dialog`。
-  - 全站数据列表统一复用共享 `@/shared/components/ui/DataTable` + `ColumnFilter`（基于 `@tanstack/react-table`）；角色权限配置使用可展开/收起的三态 `PermissionTree`。
+- **界面、统一表格与表单交互规范**：
+  - 遵循亮色控制台矩阵视觉令牌（主色 `#1D4ED8`，画布 `#F8FAFC`），图表统一使用 **Recharts**，不引入重型 UI 组件库。
+  - 控制台菜单包含：数据大屏（`/console/analytics`，顶部采用「数据概览 / 运行明细」Tab）、用户管理、角色管理、接口管理、邮箱管理、公告管理，均按 RBAC 权限动态过滤。
+  - 下拉选择统一使用 `@/shared/components/ui/Select`，弹窗统一使用 `@/shared/components/ui/Dialog`，全局 Toast（Sonner）自适应宽度居中展示。
+  - **统一表格规范 (`DataTable`)**：全站列表统一复用 `@/shared/components/ui/DataTable` + `ColumnFilter`（基于 `@tanstack/react-table`），默认限制最大视口高度（`max-h-[calc(100dvh-13.5rem)]`）、表头粘性固定、分页栏常驻且默认 10 条/页；搜索框按需开启，启用时仅搜索单一最常用主字段（如用户名、角色、发件邮箱、公告标题、模型名、平台名）。
+  - **表单校验规范**：字段级校验错误与服务端字段冲突错误统一渲染在对应输入框下方小字（含红框与 `aria-invalid`），不堆叠在顶部横幅。
   - **移动端优先适配**：工作台侧栏 `< md` 走顶栏 + 抽屉，控制台与设置页 `< sm` 走顶部横向滑动菜单，知识库 `< md` 走上下布局。
 - **交付门禁**：每次修改前端代码后，必须确保 `tsc -b` 与 `eslint` 0 errors。
 
@@ -70,7 +72,7 @@ agent-react/
 ## 4. 前后端通信契约铁律
 
 - **RPC 风格**：所有接口统一 `/api/<模块>/<动作>`（**无 `/v1`**），**仅允许 `GET` 和 `POST`**，禁止 `PUT` / `PATCH` / `DELETE`。
-- **鉴权与归属校验**：业务接口强制 JWT，注册/发码/登录/健康检查公开，刷新与登出使用受保护的会话 Cookie，涉及 `thread_id` / `run_id` / `kb_id` / `doc_id` 的操作必须校验归属权。
+- **鉴权与归属校验**：业务接口强制 JWT，注册/查重/发码/登录/健康检查公开，刷新与登出使用受保护的会话 Cookie，涉及 `thread_id` / `run_id` / `kb_id` / `doc_id` 的操作必须校验归属权。
 - **契约同步**：修改接口或 SSE 事件时，按 `docs/protocol.md` → `backend/app/modules/*/schemas.py` → `frontend/src/protocol/` 顺序同步更新。
 
 ---
@@ -82,7 +84,7 @@ agent-react/
 1. **仓库放持久化工作区**：克隆在会话持久化目录（如 `repo/`），禁止放 `/tmp`。
 2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码、文档或 PR 正文。
 3. **严格分离“本地校验”与“远端发版”**：
-   - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest` + `py_compile` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
+   - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest` + `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
    - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`，再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并、删远端分支与同步 `dev`。
 4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件（`TOKEN=$(cat ...)`）、禁止把 token 拼入 URL、禁止使用 `git reset --hard`、`git branch -D`、`git push --force` 或 `rm -rf`。
 5. **相关小迭代合并同分支单次发版**：连续做多个小改动时在同分支开发，最终单次 `pr-ship` 合入 `dev`；未经明确要求绝不合并到 `main`。
