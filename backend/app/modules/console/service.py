@@ -18,6 +18,7 @@ from .schemas import (
     DeleteAnnouncementRequest,
     DeleteMailAccountRequest,
     DeleteRoleRequest,
+    DeleteUserRequest,
     MailAccountItem,
     ManagedApiItem,
     PermissionItem,
@@ -81,6 +82,9 @@ class ConsoleService:
         self, actor: User, request: RevokeUserSessionsRequest,
     ) -> RevokeSessionsResponse:
         return await self.users.revoke_user_sessions(actor, request)
+
+    async def delete_user(self, actor: User, request: DeleteUserRequest) -> None:
+        await self.users.delete_user(actor, request)
 
     async def set_user_roles(self, actor: User, request: SetUserRolesRequest) -> ConsoleUserItem:
         return await self.users.set_user_roles(actor, request)

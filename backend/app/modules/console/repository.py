@@ -195,6 +195,17 @@ class ConsoleRepository:
             await cache_session(sid, revoked=True)
         return len(revoked_ids)
 
+    async def delete_user(self, user: User) -> int:
+        """撤销目标用户活跃会话并级联删除账号（依赖外键 ON DELETE CASCADE 清理个人数据）。"""
+        user_id = user.id
+        revoked_ids = await self._revoke_active_sessions_in_tx(user_id)
+        await self.session.delete(user)
+        await self.session.commit()
+        await cache_delete(rbac_user_roles_key(user_id))
+        for sid in revoked_ids:
+            await cache_session(sid, revoked=True)
+        return len(revoked_ids)
+
     # -------------------------------------------------------------------------
     # RBAC 角色与权限管理
     # -------------------------------------------------------------------------

@@ -20,7 +20,14 @@ from app.modules.console.repository import is_registration_enabled
 
 from .exceptions import InvalidCredentialsError, UsernameAlreadyExistsError
 from .repository import AuthRepository
-from .schemas import LoginRequest, RegisterRequest, SendEmailCodeRequest, SendEmailCodeResponse, UserInfo
+from .schemas import (
+    AvailabilityCheckResponse,
+    LoginRequest,
+    RegisterRequest,
+    SendEmailCodeRequest,
+    SendEmailCodeResponse,
+    UserInfo,
+)
 from .sessions import AuthSessions, IssuedSession
 
 logger = get_logger(__name__)
@@ -41,6 +48,31 @@ class AuthService:
     def __init__(self, session: AsyncSession) -> None:
         self.sessions = AuthSessions(session)
         self.repo = AuthRepository(session)
+
+    async def check_availability(
+        self,
+        *,
+        username: str | None = None,
+        email: str | None = None,
+    ) -> AvailabilityCheckResponse:
+        """实时校验用户名或邮箱是否可供注册（不暴露账户其他元数据）。"""
+        username_available: bool | None = None
+        email_available: bool | None = None
+
+        if username is not None:
+            trimmed = username.strip()
+            if len(trimmed) >= 2:
+                username_available = (await self.repo.get_by_username(trimmed)) is None
+
+        if email is not None:
+            trimmed_email = email.strip().lower()
+            if "@" in trimmed_email and len(trimmed_email) >= 5:
+                email_available = (await self.repo.get_by_email(trimmed_email)) is None
+
+        return AvailabilityCheckResponse(
+            username_available=username_available,
+            email_available=email_available,
+        )
 
     async def send_register_email_code(self, request: SendEmailCodeRequest) -> SendEmailCodeResponse:
         if not await is_registration_enabled(self.repo.session):

@@ -41,6 +41,10 @@ export interface RevokeSessionsResponse {
   revoked_sessions: number;
 }
 
+export interface DeleteUserRequest {
+  user_id: number;
+}
+
 export interface PermissionItem {
   code: string;
   group: string;

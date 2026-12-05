@@ -61,3 +61,10 @@ class LoginResponse(BaseModel):
 
 class RegistrationStatusResponse(BaseModel):
     registration_enabled: bool
+
+
+class AvailabilityCheckResponse(BaseModel):
+    """注册前实时查重响应体（仅返回本次查询字段的可用性）"""
+
+    username_available: bool | None = None
+    email_available: bool | None = None

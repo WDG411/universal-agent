@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import OkResponse
@@ -15,6 +15,7 @@ from app.modules.console.repository import is_registration_enabled
 from .deps import get_current_user
 from .models import User
 from .schemas import (
+    AvailabilityCheckResponse,
     LoginRequest,
     LoginResponse,
     RegisterRequest,
@@ -60,6 +61,18 @@ def _set_refresh(response: Response, issued: IssuedSession) -> LoginResponse:
 @router.get("/registration-status", response_model=RegistrationStatusResponse, summary="查询是否开放新用户注册")
 async def registration_status(session: AsyncSession = Depends(get_session)) -> RegistrationStatusResponse:
     return RegistrationStatusResponse(registration_enabled=await is_registration_enabled(session))
+
+
+@router.get("/check-availability", response_model=AvailabilityCheckResponse, summary="注册前实时校验用户名或邮箱是否可用")
+async def check_availability(
+    request: Request,
+    username: str | None = Query(default=None, max_length=80),
+    email: str | None = Query(default=None, max_length=255),
+    service: AuthService = Depends(get_auth_service),
+) -> AvailabilityCheckResponse:
+    source = request.client.host if request.client else "unknown"
+    await enforce_rate_limit("auth-availability-source", source, 60)
+    return await service.check_availability(username=username, email=email)
 
 
 @router.post("/send-email-code", response_model=SendEmailCodeResponse, summary="发送注册邮箱验证码")

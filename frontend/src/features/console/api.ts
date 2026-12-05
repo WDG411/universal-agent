@@ -8,6 +8,7 @@ import type {
   DeleteAnnouncementRequest,
   DeleteMailAccountRequest,
   DeleteRoleRequest,
+  DeleteUserRequest,
   MailAccountItem,
   ManagedApiItem,
   OkResponse,
@@ -65,6 +66,21 @@ export function useRevokeConsoleUserSessions() {
       httpPost<RevokeUserSessionsRequest, RevokeSessionsResponse>('/console/users/revoke-sessions', body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
+    },
+  });
+}
+
+export function useDeleteConsoleUser() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: DeleteUserRequest) =>
+      httpPost<DeleteUserRequest, OkResponse>('/console/users/delete', body),
+    onSuccess: (_res, variables) => {
+      queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
+        prev ? prev.filter((item) => item.id !== variables.user_id) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
     },
   });
 }
