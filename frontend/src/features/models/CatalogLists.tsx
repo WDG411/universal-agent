@@ -131,8 +131,8 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       columns={columns}
       filters={filters}
       nameOf={(model) => model.display_name}
-      searchText={(model) => [model.display_name, model.upstream_name, platformName(model), modelKindLabel[model.kind]].join(' ')}
-      searchPlaceholder="搜索模型、平台或类型"
+      searchText={(model) => model.display_name}
+      searchPlaceholder="搜索模型名称"
       action={catalog.can_manage && (
         <Button size="sm" onClick={catalog.platforms.length ? onCreate : onCreatePlatform}>
           <Plus aria-hidden="true" className="size-3.5" />
@@ -152,9 +152,6 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
 }) {
   const providers = new Map(catalog.providers.map((provider) => [provider.name, provider]));
   const providerName = (platform: ModelPlatform) => providers.get(platform.provider)?.label ?? platform.provider;
-  const endpoint = (platform: ModelPlatform) => catalog.can_manage
-    ? platform.base_url ?? providers.get(platform.provider)?.default_base_url
-    : undefined;
 
   const providerOptions = Array.from(
     new Map(catalog.platforms.map((platform) => [platform.provider, providerName(platform)])),
@@ -218,8 +215,8 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
       columns={columns}
       filters={filters}
       nameOf={(platform) => platform.name}
-      searchText={(platform) => [platform.name, providerName(platform), endpoint(platform) ?? ''].join(' ')}
-      searchPlaceholder="搜索平台或提供商"
+      searchText={(platform) => platform.name}
+      searchPlaceholder="搜索平台名称"
       action={catalog.can_manage && (
         <Button size="sm" onClick={onCreate}>
           <Plus aria-hidden="true" className="size-3.5" />

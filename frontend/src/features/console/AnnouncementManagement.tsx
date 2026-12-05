@@ -290,7 +290,7 @@ export function AnnouncementManagement() {
   }
 
   const getRowId = useCallback((row: AnnouncementItem) => row.id, []);
-  const searchText = useCallback((row: AnnouncementItem) => `${row.title} ${row.content}`, []);
+  const searchText = useCallback((row: AnnouncementItem) => row.title, []);
 
   if (listQuery.isPending) {
     return (
@@ -318,7 +318,7 @@ export function AnnouncementManagement() {
         getRowId={getRowId}
         filters={filters}
         searchText={searchText}
-        searchPlaceholder="搜索公告标题或内容"
+        searchPlaceholder="搜索公告标题"
         action={
           canWrite ? (
             <Button size="sm" onClick={openCreate}>

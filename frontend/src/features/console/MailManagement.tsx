@@ -206,10 +206,7 @@ export function MailManagement() {
   }, [canWrite, handleToggle, toggleMutation.isPending, toggleMutation.variables?.id]);
 
   const getRowId = useCallback((row: MailAccountItem) => row.id, []);
-  const searchText = useCallback(
-    (row: MailAccountItem) => `${row.name} ${row.from_email} ${row.smtp_host} ${row.username}`,
-    [],
-  );
+  const searchText = useCallback((row: MailAccountItem) => row.from_email, []);
 
   if (listQuery.isPending) {
     return (
@@ -239,7 +236,7 @@ export function MailManagement() {
         getRowId={getRowId}
         filters={filters}
         searchText={searchText}
-        searchPlaceholder="搜索名称、发件邮箱或 SMTP 主机"
+        searchPlaceholder="搜索发件邮箱"
         action={
           canWrite ? (
             <Button size="sm" onClick={() => setEditor({ kind: 'create' })}>
