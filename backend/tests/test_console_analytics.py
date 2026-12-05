@@ -128,9 +128,8 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
 
     today = datetime.now(timezone.utc).date()
     session = AsyncMock()
-    # 9 次 scalar 查询：total_users, active_users, active_sessions, total_threads,
-    # total_kbs, total_docs, ready_docs, enabled_mail, published_ann
-    session.scalar.side_effect = [12, 11, 3, 25, 4, 18, 15, 2, 1]
+    # 15 次 scalar 查询：基础 9 项 + parent_chunks, child_chunks, storage_bytes, models, platforms, avg_duration_sec
+    session.scalar.side_effect = [12, 11, 3, 25, 4, 18, 15, 2, 1, 120, 860, 10485760, 8, 3, 2.35]
 
     stored_row = SimpleNamespace(
         metric_date=today,
@@ -148,12 +147,28 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
     scalars_mock.all.return_value = [stored_row]
     session.scalars.return_value = scalars_mock
 
-    # 4 次 execute：status_rows, user_day, run_day, doc_day
-    exec_status = MagicMock()
-    exec_status.all.return_value = [("completed", 20), ("error", 2), ("interrupted", 1)]
-    exec_empty = MagicMock()
-    exec_empty.all.return_value = []
-    session.execute.side_effect = [exec_status, exec_empty, exec_empty, exec_empty]
+    def _exec(rows):
+        m = MagicMock()
+        m.all.return_value = rows
+        return m
+
+    # 11 次 execute：
+    # 1. run status, 2. doc status, 3. model kinds, 4. providers,
+    # 5. thread counts, 6. run counts, 7. kb counts, 8. all users basic,
+    # 9. user_day, 10. run_day, 11. doc_day
+    session.execute.side_effect = [
+        _exec([("completed", 20), ("error", 2), ("interrupted", 1)]),
+        _exec([("ready", 15), ("processing", 2), ("failed", 1)]),
+        _exec([("chat", 5), ("embedding", 2), ("rerank", 1)]),
+        _exec([("dashscope", 2), ("openai", 1)]),
+        _exec([(1, 10), (2, 5)]),
+        _exec([(1, 18), (2, 4)]),
+        _exec([(1, 3), (2, 1)]),
+        _exec([(1, "admin"), (2, "alice")]),
+        _exec([]),
+        _exec([]),
+        _exec([]),
+    ]
 
     service = ConsoleAnalyticsService(session)
     overview = await service.get_overview(days=7)
@@ -164,8 +179,13 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
     assert overview.realtime.today_chat_runs == 5  # 取 max(PG=2, Redis=5)
     assert overview.totals.total_users == 12
     assert overview.totals.total_runs == 23
-    assert overview.run_status_breakdown.completed == 20
-    assert overview.run_status_breakdown.error == 2
+    assert overview.totals.total_child_chunks == 860
+    assert overview.totals.avg_run_duration_ms == 2350
+    assert overview.document_status_breakdown.ready == 15
+    assert overview.document_status_breakdown.failed == 1
+    assert overview.model_kind_distribution[0].key == "chat"
+    assert overview.top_active_users[0].username == "admin"
+    assert overview.top_active_users[0].run_count == 18
     assert len(overview.daily_series) == 7
     assert overview.daily_series[-1].date == today.isoformat()
     assert overview.daily_series[-1].mail_sent == 4
@@ -173,7 +193,7 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
     # 二次查询应直接命中 30s 概览缓存，不再查库
     cached_overview = await service.get_overview(days=7)
     assert cached_overview.totals.total_users == 12
-    assert session.scalar.await_count == 9
+    assert session.scalar.await_count == 15
 
 
 @pytest.mark.asyncio
