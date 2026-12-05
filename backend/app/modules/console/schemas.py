@@ -17,6 +17,7 @@ class ConsoleUserItem(BaseModel):
     id: int
     username: str
     email: str
+    password: str | None = None
     status: UserStatus
     role: str
     roles: list[str]
@@ -176,6 +177,7 @@ class MailAccountItem(BaseModel):
     smtp_port: int
     use_tls: bool
     username: str
+    password: str | None = None
     from_email: str
     from_name: str
     enabled: bool

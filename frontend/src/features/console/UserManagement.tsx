@@ -1,4 +1,4 @@
-// 系统控制台用户管理列表：支持编辑资料/密码/角色/状态、强制下线活跃会话与永久删除用户。
+// 系统控制台用户管理列表：支持编辑资料/密码回显与重置/角色/状态、强制下线活跃会话与永久删除用户。
 
 import { useCallback, useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -117,7 +117,7 @@ export function UserManagement() {
   const openEditModal = useCallback((user: ConsoleUserItem) => {
     setUsername(user.username);
     setEmail(user.email);
-    setPassword('');
+    setPassword(user.password ?? '');
     setShowPassword(false);
     setRoleCode(userPrimaryRole(user));
     setStatus(user.status);
@@ -247,6 +247,8 @@ export function UserManagement() {
 
     const trimmedName = username.trim();
     const trimmedEmail = email.trim().toLowerCase();
+    const initialPassword = modal.user.password ?? '';
+    const passwordChanged = password !== initialPassword;
     const nextErrors: EditFieldErrors = {};
 
     if (trimmedName.length < 2) {
@@ -255,8 +257,8 @@ export function UserManagement() {
     if (!EMAIL_RE.test(trimmedEmail)) {
       nextErrors.email = '请输入正确的邮箱地址';
     }
-    if (password && password.length < 6) {
-      nextErrors.password = '新密码长度不能少于 6 位';
+    if (passwordChanged && password && password.length < 6) {
+      nextErrors.password = '密码长度不能少于 6 位';
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -272,7 +274,7 @@ export function UserManagement() {
         email: trimmedEmail,
         role_code: roleCode,
         status,
-        password: password || null,
+        password: passwordChanged && password ? password : null,
       },
       {
         onSuccess: () => {
@@ -440,7 +442,7 @@ export function UserManagement() {
                         setFieldErrors((prev) => ({ ...prev, password: undefined }));
                       }
                     }}
-                    placeholder="••••••••（留空则保持原密码不变）"
+                    placeholder="请输入登录密码"
                     autoComplete="new-password"
                     maxLength={128}
                     className={cn('pr-9', fieldErrors.password && 'border-[#DC2626] focus:border-[#DC2626]')}
@@ -458,12 +460,8 @@ export function UserManagement() {
                     )}
                   </button>
                 </div>
-                {fieldErrors.password ? (
+                {fieldErrors.password && (
                   <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.password}</p>
-                ) : (
-                  <p className="text-[11px] text-[#64748B]">
-                    服务端仅保存不可逆哈希，输入新密码（至少 6 位）即可直接重置。
-                  </p>
                 )}
               </div>
 

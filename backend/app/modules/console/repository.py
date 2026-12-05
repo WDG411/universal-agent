@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import decrypt_password
 from app.infra.redis import (
     SYSTEM_SETTING_CACHE_TTL_SECONDS,
     active_announcements_key,
@@ -85,6 +86,7 @@ class ConsoleRepository:
                     id=u.id,
                     username=u.username,
                     email=u.email,
+                    password=decrypt_password(u.password_hash),
                     status="disabled" if u.status == "disabled" else "active",
                     role=primary,
                     roles=[primary],
@@ -122,6 +124,7 @@ class ConsoleRepository:
             id=user.id,
             username=user.username,
             email=user.email,
+            password=decrypt_password(user.password_hash),
             status="disabled" if user.status == "disabled" else "active",
             role=primary,
             roles=[primary],

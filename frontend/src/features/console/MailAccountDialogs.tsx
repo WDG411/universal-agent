@@ -1,4 +1,4 @@
-// 发信邮箱池管理弹窗集合：新建/编辑 SMTP 配置、连通性测试与删除确认。
+// 发信邮箱池管理弹窗集合：新建/编辑 SMTP 配置（支持密码回显）、连通性测试与删除确认。
 
 import { useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
@@ -55,7 +55,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
   const [smtpPort, setSmtpPort] = useState(String(editItem?.smtp_port ?? 465));
   const [useTls, setUseTls] = useState(editItem?.use_tls ?? true);
   const [username, setUsername] = useState(editItem?.username ?? '');
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState(editItem?.password ?? '');
   const [showPassword, setShowPassword] = useState(false);
   const [fromEmail, setFromEmail] = useState(editItem?.from_email ?? '');
   const [fromName, setFromName] = useState(editItem?.from_name ?? 'Universal Agent');
@@ -108,6 +108,8 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
     }
 
     if (editor?.kind === 'edit') {
+      const initialPassword = editor.item.password ?? '';
+      const nextPassword = password !== initialPassword ? (password || null) : null;
       updateMutation.mutate(
         {
           id: editor.item.id,
@@ -116,7 +118,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
           smtp_port: portNum,
           use_tls: useTls,
           username: username.trim(),
-          password: password || null,
+          password: nextPassword,
           from_email: fromEmail.trim().toLowerCase(),
           from_name: fromName.trim() || 'Universal Agent',
           enabled,
@@ -327,7 +329,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={editor.kind === 'edit' ? '••••••••（留空保持不变）' : '输入邮箱授权码'}
+                    placeholder="输入邮箱授权码 / 密码"
                     autoComplete="new-password"
                     required={editor.kind === 'create'}
                     className="pr-9"

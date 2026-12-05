@@ -6,6 +6,7 @@ export interface ConsoleUserItem {
   id: number;
   username: string;
   email: string;
+  password?: string | null;
   status: ConsoleUserStatus;
   role?: string;
   roles: string[];
@@ -137,6 +138,7 @@ export interface MailAccountItem {
   smtp_port: number;
   use_tls: boolean;
   username: string;
+  password?: string | null;
   from_email: string;
   from_name: string;
   enabled: boolean;

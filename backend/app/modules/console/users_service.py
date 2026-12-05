@@ -4,7 +4,7 @@ from anyio import to_thread
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.logging import get_logger
-from app.core.security import hash_password
+from app.core.security import decrypt_password, hash_password
 from app.infra.mail import normalize_email
 from app.modules.auth.models import User
 
@@ -71,10 +71,11 @@ class ConsoleUsersService:
                 raise ConflictError("系统至少需要保留一名管理员", code="LAST_ADMIN_REQUIRED")
 
         password_hash: str | None = None
-        if request.password:
+        current_plain = decrypt_password(target.password_hash)
+        if request.password and request.password != current_plain:
             password_hash = await to_thread.run_sync(hash_password, request.password)
 
-        # 重置其他用户密码时自动撤销其全部在线登录会话，防止旧凭证继续使用
+        # 仅在实际变更其他用户密码时自动撤销其全部在线登录会话，避免编辑其他资料时误踢下线
         revoke_on_reset = bool(password_hash and target.id != actor.id)
         revoked = await self.repo.update_user(
             target,
