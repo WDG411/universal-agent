@@ -1,5 +1,6 @@
-// 和 Radix 原语配合呈现受控选项，兼顾桌面端与移动端视口边界保护及全站统一品牌蓝主题。
+// 和 Radix 原语配合呈现受控选项，兼顾桌面端与移动端视口边界保护、触屏二次点击收回及全站统一品牌蓝主题。
 
+import { useRef, useState } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
 import { cn } from '@/shared/lib/cn';
@@ -22,6 +23,9 @@ interface SelectProps {
   className?: string;
 }
 
+// 移动端触屏点击已展开的 Trigger 时，pointerdown-outside 先关闭菜单，随后的合成 click 会在 ~20-150ms 内再次触发打开。
+const TOUCH_REOPEN_GUARD_MS = 260;
+
 export function Select({
   id,
   value,
@@ -33,8 +37,29 @@ export function Select({
   ariaDescribedBy,
   className,
 }: SelectProps) {
+  const [open, setOpen] = useState(false);
+  const lastClosedAtRef = useRef(0);
+
+  function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen) {
+      lastClosedAtRef.current = performance.now();
+      setOpen(false);
+      return;
+    }
+    if (performance.now() - lastClosedAtRef.current < TOUCH_REOPEN_GUARD_MS) {
+      return;
+    }
+    setOpen(true);
+  }
+
   return (
-    <SelectPrimitive.Root value={value} onValueChange={onValueChange} disabled={disabled}>
+    <SelectPrimitive.Root
+      open={open}
+      onOpenChange={handleOpenChange}
+      value={value}
+      onValueChange={onValueChange}
+      disabled={disabled}
+    >
       <SelectPrimitive.Trigger
         id={id}
         aria-label={ariaLabel}
@@ -57,7 +82,7 @@ export function Select({
           position="popper"
           sideOffset={6}
           collisionPadding={12}
-          className="z-50 max-w-[calc(100vw-1.5rem)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1 shadow-[0_14px_34px_rgba(15,23,42,0.12)]"
+          className="z-50 w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-1.5rem)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-slate-200/90 bg-white p-1 shadow-[0_14px_34px_rgba(15,23,42,0.12)]"
         >
           <SelectPrimitive.Viewport className="max-h-[min(18rem,50dvh)] overflow-y-auto">
             {options.map((opt) => (
@@ -66,10 +91,12 @@ export function Select({
                 value={opt.value}
                 className="relative flex cursor-pointer items-center justify-between rounded-lg py-2 pr-8 pl-2.5 text-xs text-slate-800 transition-colors outline-none select-none data-[highlighted]:bg-[#EFF6FF] data-[highlighted]:text-[#1D4ED8] data-[state=checked]:bg-[#EFF6FF]/75 data-[state=checked]:font-semibold data-[state=checked]:text-[#1D4ED8]"
               >
-                <div className="min-w-0 truncate">
-                  <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate">
+                    <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                  </div>
                   {opt.description && (
-                    <div className="mt-0.5 text-[11px] font-normal text-slate-500">
+                    <div className="mt-0.5 text-[11px] leading-snug font-normal whitespace-normal break-words text-slate-500">
                       {opt.description}
                     </div>
                   )}
