@@ -1,16 +1,18 @@
-// 系统控制台数据大屏：基于 Recharts 构建，参考主流 SaaS / 可观测性平台设计（Vercel / Linear / Ant Design Pro），
-// 展示带环比与微趋势的 KPI、交互式多维组合趋势图、执行健康环形图、知识库入库流水线、模型资产分布与高活跃用户榜。
+// 系统控制台数据大屏：顶部采用「数据概览 / 运行明细」Tab 切换，
+// 概览页基于 Recharts 呈现核心 KPI、组合趋势、执行分布、RAG 流水线、模型资产与活跃用户榜；
+// 明细页复用系统统一 DataTable 组件提供排序、搜索与分页。
 
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import type { ColumnDef } from '@tanstack/react-table';
 import {
   Activity,
-  ChevronDown,
-  ChevronUp,
+  BarChart3,
   Cpu,
   Database,
   Flame,
   MessageSquare,
   RefreshCw,
+  TableProperties,
   TrendingDown,
   TrendingUp,
   Zap,
@@ -31,6 +33,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
 import { cn } from '@/shared/lib/cn';
 import { formatNumber, formatTime } from '@/shared/lib/format';
 import {
@@ -40,6 +43,7 @@ import {
   useForceRefreshAnalytics,
 } from './analyticsApi';
 
+type DashboardTab = 'overview' | 'details';
 type ChartMetricTab = 'runs' | 'users' | 'throughput';
 
 const RANGE_OPTIONS: readonly { value: AnalyticsRangeDays; label: string }[] = [
@@ -159,9 +163,9 @@ function DarkTooltip({
 }
 
 export function AnalyticsDashboard() {
+  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [days, setDays] = useState<AnalyticsRangeDays>(14);
   const [metricTab, setMetricTab] = useState<ChartMetricTab>('runs');
-  const [showTable, setShowTable] = useState(false);
 
   const { data, isLoading, isError } = useConsoleAnalytics(days);
   const refreshMutation = useForceRefreshAnalytics(days);
@@ -175,7 +179,9 @@ export function AnalyticsDashboard() {
     [data],
   );
 
-  // 计算周期总量与环比（今日 vs 昨日）
+  // 倒序供「运行明细」DataTable 展示（最新日期在前）
+  const detailRows = useMemo(() => [...(data?.daily_series ?? [])].reverse(), [data]);
+
   const periodStats = useMemo(() => {
     const list: DailyMetricPoint[] = data?.daily_series ?? [];
     const todayPt = list[list.length - 1];
@@ -253,37 +259,171 @@ export function AnalyticsDashboard() {
     return Math.max(1, ...users.map((u) => u.run_count));
   }, [data]);
 
+  // 系统统一 DataTable 列定义（运行明细 Tab）
+  const detailColumns = useMemo<ColumnDef<DailyMetricPoint, unknown>[]>(
+    () => [
+      {
+        id: 'date',
+        header: '日期',
+        accessorKey: 'date',
+        enableSorting: true,
+        meta: { widthClass: 'w-[14%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs font-medium text-[#0F172A]">{row.original.date}</span>
+        ),
+      },
+      {
+        id: 'active_users',
+        header: '日活 DAU',
+        accessorKey: 'active_users',
+        enableSorting: true,
+        meta: { widthClass: 'w-[10%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.active_users)}</span>
+        ),
+      },
+      {
+        id: 'new_users',
+        header: '新增用户',
+        accessorKey: 'new_users',
+        enableSorting: true,
+        meta: { widthClass: 'w-[10%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.new_users)}</span>
+        ),
+      },
+      {
+        id: 'chat_runs',
+        header: '对话总量',
+        accessorKey: 'chat_runs',
+        enableSorting: true,
+        meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs font-semibold text-[#0F172A]">
+            {formatNumber(row.original.chat_runs)}
+          </span>
+        ),
+      },
+      {
+        id: 'success_rate',
+        header: '成功率',
+        enableSorting: false,
+        meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => {
+          const finished = row.original.chat_runs_completed + row.original.chat_runs_failed;
+          if (finished === 0) return <span className="font-mono text-xs text-[#94A3B8]">—</span>;
+          const rate = Math.round((row.original.chat_runs_completed / finished) * 100);
+          return (
+            <span
+              className={cn(
+                'inline-block rounded-full px-2 py-0.5 font-mono text-[11px] font-medium',
+                rate >= 95
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : rate >= 80
+                    ? 'bg-amber-50 text-amber-700'
+                    : 'bg-rose-50 text-rose-700',
+              )}
+            >
+              {rate}%
+            </span>
+          );
+        },
+      },
+      {
+        id: 'chat_runs_failed',
+        header: '异常失败',
+        accessorKey: 'chat_runs_failed',
+        enableSorting: true,
+        meta: { widthClass: 'w-[10%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span
+            className={cn(
+              'font-mono text-xs',
+              row.original.chat_runs_failed > 0 ? 'font-medium text-rose-600' : 'text-[#94A3B8]',
+            )}
+          >
+            {formatNumber(row.original.chat_runs_failed)}
+          </span>
+        ),
+      },
+      {
+        id: 'documents_uploaded',
+        header: '文档上传',
+        accessorKey: 'documents_uploaded',
+        enableSorting: true,
+        meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-[#334155]">
+            {formatNumber(row.original.documents_uploaded)}
+          </span>
+        ),
+      },
+      {
+        id: 'mail_sent',
+        header: '邮件发信',
+        accessorKey: 'mail_sent',
+        enableSorting: true,
+        meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.mail_sent)}</span>
+        ),
+      },
+      {
+        id: 'api_requests',
+        header: 'API 请求',
+        accessorKey: 'api_requests',
+        enableSorting: true,
+        meta: { widthClass: 'w-[12%]' } satisfies DataTableColumnMeta,
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.api_requests)}</span>
+        ),
+      },
+    ],
+    [],
+  );
+
+  const getDetailRowId = useCallback((row: DailyMetricPoint) => row.date, []);
+  const detailSearchText = useCallback((row: DailyMetricPoint) => row.date, []);
+
   return (
     <div className="space-y-5">
-      {/* 顶部控制台指挥条 */}
+      {/* 顶部栏：左侧 Tab 切换（数据概览 / 运行明细），右侧时间窗口与刷新 */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-lg font-semibold tracking-tight text-[#0F172A] sm:text-xl">
-              运行概览与数据大屏
-            </h1>
-            {data && (
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
-                  data.realtime.redis_connected
-                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80'
-                    : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/80',
-                )}
-              >
-                <span
-                  className={cn(
-                    'size-1.5 rounded-full',
-                    data.realtime.redis_connected ? 'animate-pulse bg-emerald-500' : 'bg-amber-500',
-                  )}
-                />
-                {data.realtime.redis_connected ? '实时采集在线' : '降级模式（仅 PG）'}
-              </span>
+        <div
+          role="tablist"
+          aria-label="数据大屏视图切换"
+          className="inline-flex w-fit items-center gap-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
+            onClick={() => setActiveTab('overview')}
+            className={cn(
+              'inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all',
+              activeTab === 'overview'
+                ? 'bg-white text-[#0F172A] shadow-xs ring-1 ring-slate-200/70'
+                : 'text-[#64748B] hover:text-[#0F172A]',
             )}
-          </div>
-          <p className="mt-0.5 text-xs text-[#64748B]">
-            覆盖活跃用户、对话性能、RAG 索引流水线与模型资产 · 最近更新 {formatTime(data?.generated_at)}
-          </p>
+          >
+            <BarChart3 className="size-3.5" />
+            数据概览
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'details'}
+            onClick={() => setActiveTab('details')}
+            className={cn(
+              'inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all',
+              activeTab === 'details'
+                ? 'bg-white text-[#0F172A] shadow-xs ring-1 ring-slate-200/70'
+                : 'text-[#64748B] hover:text-[#0F172A]',
+            )}
+          >
+            <TableProperties className="size-3.5" />
+            运行明细
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -308,11 +448,12 @@ export function AnalyticsDashboard() {
           <button
             type="button"
             disabled={refreshMutation.isPending}
+            title={data?.generated_at ? `最近更新：${formatTime(data.generated_at)}` : '刷新数据'}
             onClick={() => refreshMutation.mutate()}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] shadow-2xs transition-colors hover:bg-[#F8FAFC] disabled:opacity-50"
           >
             <RefreshCw className={cn('size-3.5', refreshMutation.isPending && 'animate-spin')} />
-            刷新数据
+            刷新
           </button>
         </div>
       </div>
@@ -330,6 +471,16 @@ export function AnalyticsDashboard() {
         <div className="rounded-2xl border border-red-200 bg-red-50/80 p-6 text-center text-sm text-red-700">
           数据大屏加载失败，请确认后端服务与数据库连接正常后重试。
         </div>
+      ) : activeTab === 'details' ? (
+        <DataTable
+          label="逐日运行明细"
+          data={detailRows}
+          columns={detailColumns}
+          getRowId={getDetailRowId}
+          searchText={detailSearchText}
+          searchPlaceholder="搜索日期（如 2026-12）"
+          minTableWidthClass="min-w-[780px]"
+        />
       ) : (
         <>
           {/* 第一排：4 张带环比徽章 + Recharts Sparkline 的高密度 KPI 卡片 */}
@@ -637,7 +788,11 @@ export function AnalyticsDashboard() {
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
-                      data={data.totals.total_runs > 0 ? runPieData.filter((d) => d.value > 0) : [{ name: '暂无数据', value: 1, color: '#E2E8F0' }]}
+                      data={
+                        data.totals.total_runs > 0
+                          ? runPieData.filter((d) => d.value > 0)
+                          : [{ name: '暂无数据', value: 1, color: '#E2E8F0' }]
+                      }
                       dataKey="value"
                       nameKey="name"
                       cx="50%"
@@ -856,80 +1011,6 @@ export function AnalyticsDashboard() {
                 </span>
               </div>
             </div>
-          </div>
-
-          {/* 底部可折叠逐日运行明细 */}
-          <div className="rounded-2xl border border-[#E2E8F0] bg-white shadow-2xs">
-            <button
-              type="button"
-              onClick={() => setShowTable((prev) => !prev)}
-              className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left transition-colors hover:bg-[#F8FAFC] sm:px-5"
-            >
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-[#0F172A]">
-                  逐日运行明细（近 {data.days} 天）
-                </h2>
-                <span className="text-[11px] text-[#94A3B8]">UTC 自然日聚合</span>
-              </div>
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-[#475569]">
-                {showTable ? '收起明细' : '展开明细'}
-                {showTable ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
-              </span>
-            </button>
-
-            {showTable && (
-              <div className="overflow-x-auto border-t border-[#E2E8F0]">
-                <table className="w-full min-w-[700px] text-left text-xs">
-                  <thead className="bg-[#F8FAFC] text-[#64748B]">
-                    <tr>
-                      <th className="px-4 py-2.5 font-medium">日期</th>
-                      <th className="px-3 py-2.5 text-right font-medium">日活 DAU</th>
-                      <th className="px-3 py-2.5 text-right font-medium">新增用户</th>
-                      <th className="px-3 py-2.5 text-right font-medium">对话总量</th>
-                      <th className="px-3 py-2.5 text-right font-medium">成功率</th>
-                      <th className="px-3 py-2.5 text-right font-medium">文档上传</th>
-                      <th className="px-3 py-2.5 text-right font-medium">邮件发信</th>
-                      <th className="px-4 py-2.5 text-right font-medium">API 请求</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9]">
-                    {[...data.daily_series].reverse().map((row) => {
-                      const finished = row.chat_runs_completed + row.chat_runs_failed;
-                      const rate = finished > 0 ? Math.round((row.chat_runs_completed / finished) * 100) : null;
-                      return (
-                        <tr key={row.date} className="hover:bg-[#F8FAFC]">
-                          <td className="px-4 py-2 font-mono font-medium text-[#0F172A]">{row.date}</td>
-                          <td className="px-3 py-2 text-right font-mono text-[#334155]">{formatNumber(row.active_users)}</td>
-                          <td className="px-3 py-2 text-right font-mono text-[#334155]">{formatNumber(row.new_users)}</td>
-                          <td className="px-3 py-2 text-right font-mono font-medium text-[#0F172A]">{formatNumber(row.chat_runs)}</td>
-                          <td className="px-3 py-2 text-right font-mono">
-                            {rate === null ? (
-                              <span className="text-[#94A3B8]">—</span>
-                            ) : (
-                              <span
-                                className={cn(
-                                  'inline-block rounded-full px-2 py-0.5 text-[11px] font-medium',
-                                  rate >= 95
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : rate >= 80
-                                      ? 'bg-amber-50 text-amber-700'
-                                      : 'bg-rose-50 text-rose-700',
-                                )}
-                              >
-                                {rate}%
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono text-[#334155]">{formatNumber(row.documents_uploaded)}</td>
-                          <td className="px-3 py-2 text-right font-mono text-[#334155]">{formatNumber(row.mail_sent)}</td>
-                          <td className="px-4 py-2 text-right font-mono text-[#334155]">{formatNumber(row.api_requests)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </div>
         </>
       )}
