@@ -103,7 +103,19 @@ export function AppProviders({ children }: AppProvidersProps) {
     <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>
         {children}
-        <Toaster position="top-center" richColors />
+        <Toaster
+          position="top-center"
+          richColors
+          toastOptions={{
+            classNames: {
+              toast:
+                '!w-fit !min-w-0 !max-w-[90vw] !mx-auto !justify-center !items-center !gap-2 !px-4 !py-2.5 !rounded-xl !shadow-md',
+              title: '!text-center !text-[13px] !font-medium !leading-snug',
+              description: '!text-center !text-xs',
+              icon: '!m-0 !shrink-0',
+            },
+          }}
+        />
       </QueryClientProvider>
     </AppErrorBoundary>
   );

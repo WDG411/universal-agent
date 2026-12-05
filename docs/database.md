@@ -10,6 +10,7 @@
 | PostgreSQL `conversation` | 会话归属、标题、SSE 执行尝试 | 导航、运行服务 |
 | PostgreSQL `knowledge` | 库配置、向量模型绑定、用户级解析设置（加密 MinerU Token）、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
 | PostgreSQL `model_catalog` | 平台连接、模型参数、职责绑定与目录版本 | 设置控制台和运行时 |
+| PostgreSQL `system` | 全局系统治理配置（`system.settings`）与系统公告（`system.announcements`） | 管理员控制台、公开鉴权开关与工作台顶部公告横幅 |
 | PostgreSQL `checkpoint` | LangGraph 快照与任务待写记录，承载对话消息、执行过程、未决 HITL 和来源快照 | LangGraph 继续执行、历史与诊断接口 |
 | Milvus | 子块正文、稠密向量、BM25 稀疏向量、用于归属过滤及回表的标量字段 | RAG 检索器 |
 | 原文件目录 | 上传的原文件、解析中间结果及长 PDF 页数进度 | MinerU 入库流程、失败重试、文档列表进度 |
@@ -60,9 +61,15 @@ erDiagram
 | `username` | `varchar(80)` | 必填，唯一 | 登录用户名。注册和登录都会去掉首尾空白，数据库唯一约束防止并发重复注册。 |
 | `password_hash` | `varchar(255)` | 必填 | Argon2 密码哈希，用于登录校验。 |
 | `status` | `varchar(30)` | 必填，默认 `active`，CHECK 限定 `active / disabled` | 账号状态。登录与 JWT 鉴权均要求值为 `active`。 |
-| `is_admin` | `boolean` | 必填，默认 `false` | 模型目录管理权限。本机开发的首位注册用户可自动获得。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 账号创建时间。 |
 | `updated_at` | `timestamptz` | 必填，默认当前时间 | 账号记录最后更新时间。 |
+
+### RBAC 角色与权限表
+
+- `identity.roles`：内置系统角色（`admin`、`user`），主键 `code`。
+- `identity.permissions`：权限点定义（如 `console:access`、`system:settings:write`），主键 `code`。
+- `identity.role_permissions`：角色与权限点多对多关联（`admin` 绑定系统管理权限，`user` 无管理权限）。
+- `identity.user_roles`：用户与角色多对多关联（外键级联删除）；注册默认仅写入 `user`，管理员通过数据库手动插入 `('user_id', 'admin')` 赋予。
 
 ### 登录会话与刷新凭证
 
@@ -373,3 +380,36 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | 入库配置、队列与磁盘检查点 | [配置定义](../backend/app/modules/knowledge/schemas.py)、[业务服务](../backend/app/modules/knowledge/service.py)、[入库 Worker](../backend/app/modules/knowledge/ingestion/worker.py)、[解析检查点](../backend/app/modules/knowledge/ingestion/parse_checkpoint.py) |
 | Milvus 字段与检索回表 | [Milvus 封装](../backend/app/infra/milvus.py)、[父块切分](../backend/app/modules/knowledge/ingestion/splitter.py)、[检索仓储](../backend/app/modules/knowledge/retrieval/repository.py) |
 | 接口与 SSE 数据契约 | [protocol.md](protocol.md) |
+
+
+## 7. 新增 `system` Schema 字典、Redis 键空间与增量迁移（v1.0 基线补充）
+
+> 补充记录近期合入的 `identity.users.email`、`system` 扩展表、Redis 热点缓存/限流/续传/统计键空间与轻量迁移机制，确保文档与 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 保持一致。
+
+### 7.1 `identity.users.email` 与 `system` 新增表
+
+| 表 / 字段 | 核心字段与约束 | 职责 |
+| --- | --- | --- |
+| `identity.users.email` | `varchar(255)`，必填，唯一 | 账号绑定邮箱，注册强制校验 6 位 Redis 验证码。 |
+| `system.mail_accounts` | `id (uuid)`、`name`、`smtp_host`、`smtp_port`、`use_tls`、`username`、`password_ciphertext (bytea)`、`from_email`、`from_name`、`enabled`、`priority`、`last_used_at`、`last_error` | 加密存储 SMTP 发信邮箱池，按优先级与最近使用时间调度并自动故障转移。 |
+| `system.daily_metrics` | `metric_date (date PK)`、`active_users`、`new_users`、`chat_runs`、`chat_runs_completed`、`chat_runs_failed`、`documents_uploaded`、`mail_sent`、`mail_failed`、`api_requests`、`extra (jsonb)`、`updated_at` | 控制台「数据大屏」日维度长期持久化表，由后台维护任务定时幂等刷盘。 |
+| `system.schema_migrations` | `version (varchar(120) PK)`、`checksum (varchar(64))`、`applied_at` | 记录 `deploy/postgres/migrations/` 已执行迁移版本与 SHA-256 防篡改校验和。 |
+
+### 7.2 Redis 键空间总览（均带 `{REDIS_KEY_PREFIX}:` 前缀，故障自动降级）
+
+| 键模式 | 数据结构 / TTL | 用途 |
+| --- | --- | --- |
+| `session:{sid}` | String / 30s 或 JWT 有效期 | 登录会话状态与撤销快速快照。 |
+| `rbac:user_roles:{user_id}`、`rbac:role_perms:{role_code}` | JSON String / 300s | 两层解耦 RBAC 权限缓存，变更时 $O(1)$ 精准 `DEL`。 |
+| `sys:announcements:active`、`sys:setting:{key}` | JSON String / 300s–600s | 生效公告与系统配置热点缓存。 |
+| `bailian:quotas:{platform_id}` | JSON String / 180s | 百炼模型限流与定价缓存，支持 `force_refresh` 绕过。 |
+| `limit:sw:{scope}:{digest}` | ZSET / 窗口期 | 原子 Lua 滑动窗口限流（登录、注册、发码、对话、语音、知识库上传）。 |
+| `idempotency:{scope}:{actor_id}:{digest}` | JSON String / 60s–300s | `Idempotency-Key` 关键写接口防重与结果回放。 |
+| `run:stream:{run_id}`、`run:meta:{run_id}` | Stream + String / 600s | 对话 SSE 断线续传缓冲（`GET /api/chat/runs/{run_id}/events` 按 `Last-Event-ID` 补拉）。 |
+| `analytics:dau:{date}`、`analytics:online`、`analytics:daily:{date}` | HLL / ZSET / HASH | 实时日活、5 分钟在线人数与当日业务指标计数，定时刷盘至 `system.daily_metrics`。 |
+| `analytics:overview:{days}` | JSON String / 30s | 数据大屏聚合视图短时缓存。 |
+
+### 7.3 数据库演进机制
+
+- **初始化基线**：空库首次启动由 Docker 执行 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 与 [02-checkpoint.sql](../deploy/postgres/init/02-checkpoint.sql)。
+- **增量迁移**：后续所有改表按编号追加到 [deploy/postgres/migrations/](../deploy/postgres/migrations/README.md)，通过 `python3 scripts/db_migrate.py status` / `up [--dry-run]` 事务执行。

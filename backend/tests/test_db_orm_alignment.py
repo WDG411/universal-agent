@@ -1,53 +1,68 @@
 from pathlib import Path
+import re
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from app.modules.knowledge.models import IngestionJob, KnowledgeBase
+from app.modules.auth.models import LoginSession, Permission, RefreshCredential, Role, RolePermission, User, UserRole
+from app.modules.console.models import SystemAnnouncement, SystemDailyMetric, SystemMailAccount, SystemSetting
+from app.modules.conversations.models import ChatThread
+from app.modules.knowledge.chunk_models import KnowledgeParentChunk
+from app.modules.knowledge.models import IngestionJob, KnowledgeBase, KnowledgeDocument, KnowledgeUserSettings
+from app.modules.models.models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
 from app.modules.models.repository import ModelCatalogRepository
+from app.modules.runs.repository import RunAttempt
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
 from app.modules.voice.repository import VoiceProfile
 
+ALL_ORM_MODELS = (
+    User,
+    Role,
+    Permission,
+    RolePermission,
+    UserRole,
+    LoginSession,
+    RefreshCredential,
+    VoiceProfile,
+    ChatThread,
+    RunAttempt,
+    ModelPlatform,
+    ModelEntry,
+    RoleBinding,
+    CatalogRevision,
+    KnowledgeBase,
+    KnowledgeDocument,
+    IngestionJob,
+    KnowledgeParentChunk,
+    KnowledgeUserSettings,
+    SystemSetting,
+    SystemAnnouncement,
+    SystemMailAccount,
+    SystemDailyMetric,
+)
 
-def _fk_targets(table) -> set[tuple[tuple[str, ...], tuple[str, ...]]]:
-    result = set()
-    for fk in table.foreign_key_constraints:
-        local = tuple(fk.column_keys)
-        remote = tuple(f"{el.column.table.fullname}.{el.column.name}" for el in fk.elements)
-        result.add((local, remote))
-    return result
 
+def test_logical_foreign_key_standard_enforced_across_sql_and_orm():
+    """全库强制执行逻辑外键规范：SQL 初始化脚本与全部 ORM 模型均不得声明物理外键约束。"""
+    for model in ALL_ORM_MODELS:
+        assert len(model.__table__.foreign_key_constraints) == 0, (
+            f"{model.__tablename__} 不应声明物理外键约束"
+        )
 
-def test_orm_composite_foreign_keys_and_computed_columns_match_sql():
-    vp_fks = _fk_targets(VoiceProfile.__table__)
-    assert (
-        ("user_id", "model_id"),
-        ("model_catalog.models.user_id", "model_catalog.models.id"),
-    ) in vp_fks
-
-    kb_fks = _fk_targets(KnowledgeBase.__table__)
-    assert (
-        ("user_id", "embedding_model"),
-        ("model_catalog.models.user_id", "model_catalog.models.id"),
-    ) in kb_fks
-    assert (
-        ("user_id", "rerank_model"),
-        ("model_catalog.models.user_id", "model_catalog.models.id"),
-    ) in kb_fks
     assert KnowledgeBase.__table__.c.rerank_model.computed is not None
     assert KnowledgeBase.__table__.c.rerank_model.computed.persisted is True
 
-    job_fks = _fk_targets(IngestionJob.__table__)
-    assert (
-        ("doc_id", "user_id"),
-        ("knowledge.documents.id", "knowledge.documents.user_id"),
-    ) in job_fks
-    assert (
-        ("user_id", "embedding_model"),
-        ("model_catalog.models.user_id", "model_catalog.models.id"),
-    ) in job_fks
+    root = Path(__file__).resolve().parents[2]
+    sql = (root / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
+    # 剥离 SQL 单行注释后再检查，防止注释中提及外键字样误报
+    sql_without_comments = "\n".join(line.split("--", 1)[0] for line in sql.splitlines())
+    assert re.search(r"\bREFERENCES\b", sql_without_comments, re.IGNORECASE) is None
+    assert re.search(r"\bFOREIGN\s+KEY\b", sql_without_comments, re.IGNORECASE) is None
+
+    migration = root / "deploy/postgres/migrations/001_drop_physical_foreign_keys.sql"
+    assert migration.is_file()
 
 
 @pytest.mark.asyncio

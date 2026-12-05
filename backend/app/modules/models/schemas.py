@@ -99,6 +99,12 @@ class PlatformKey(BaseModel):  # 定义 PlatformKey 的数据结构与行为。
     id: UUID  # 声明id的类型约束。
 
 
+class PlatformQuotaQuery(PlatformKey):
+    """查询百炼平台限流与定价请求，支持 force_refresh 绕过 Redis 缓存。"""
+
+    force_refresh: bool = False
+
+
 class PlatformDelete(PlatformKey):
     model_ids: list[ModelId] = Field(default_factory=list)
 

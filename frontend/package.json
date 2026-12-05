@@ -29,6 +29,7 @@
     "react-dropzone": "^20.2.1",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.7",
+    "recharts": "^3.11.3",
     "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1",
     "sonner": "^2.0.8",

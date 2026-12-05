@@ -1,0 +1,189 @@
+// 系统管理控制台 HTTP DTO（用户治理、RBAC 角色权限、受控接口、系统公告与发信邮箱池）。
+
+export type ConsoleUserStatus = 'active' | 'disabled';
+
+export interface ConsoleUserItem {
+  id: number;
+  username: string;
+  email: string;
+  status: ConsoleUserStatus;
+  role?: string;
+  roles: string[];
+  active_sessions: number;
+  created_at: string;
+}
+
+export interface UpdateUserRequest {
+  user_id: number;
+  username: string;
+  email: string;
+  role_code: string;
+  status: ConsoleUserStatus;
+  password?: string | null;
+}
+
+export interface SetUserStatusRequest {
+  user_id: number;
+  status: ConsoleUserStatus;
+}
+
+export interface SetUserRolesRequest {
+  user_id: number;
+  role_codes: string[];
+}
+
+export interface RevokeUserSessionsRequest {
+  user_id: number;
+}
+
+export interface RevokeSessionsResponse {
+  ok: boolean;
+  revoked_sessions: number;
+}
+
+export interface DeleteUserRequest {
+  user_id: number;
+}
+
+export interface PermissionItem {
+  code: string;
+  group: string;
+  description: string;
+}
+
+export interface RoleItem {
+  code: string;
+  name: string;
+  description: string;
+  is_system: boolean;
+  permissions: string[];
+  user_count: number;
+  created_at: string;
+}
+
+export interface CreateRoleRequest {
+  code: string;
+  name: string;
+  description: string;
+  permissions: string[];
+}
+
+export interface UpdateRoleRequest {
+  code: string;
+  name: string;
+  description: string;
+  permissions: string[];
+}
+
+export interface DeleteRoleRequest {
+  code: string;
+}
+
+export interface ManagedApiItem {
+  key: string;
+  method: 'GET' | 'POST';
+  path: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  updated_at?: string | null;
+}
+
+export interface ToggleManagedApiRequest {
+  key: string;
+  enabled: boolean;
+}
+
+export type AnnouncementLevel = 'info' | 'warning' | 'important';
+
+export interface AnnouncementItem {
+  id: string;
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateAnnouncementRequest {
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
+}
+
+export interface UpdateAnnouncementRequest {
+  id: string;
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
+}
+
+export interface ToggleAnnouncementRequest {
+  id: string;
+  published: boolean;
+}
+
+export interface DeleteAnnouncementRequest {
+  id: string;
+}
+
+export interface MailAccountItem {
+  id: string;
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+  last_used_at?: string | null;
+  last_error?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateMailAccountRequest {
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  password: string;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface UpdateMailAccountRequest {
+  id: string;
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  password?: string | null;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface ToggleMailAccountRequest {
+  id: string;
+  enabled: boolean;
+}
+
+export interface DeleteMailAccountRequest {
+  id: string;
+}
+
+export interface TestMailAccountRequest {
+  id: string;
+  to_email: string;
+}

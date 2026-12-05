@@ -9,7 +9,11 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent  # 从异步事件�
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
 from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
+from app.core.config import settings
+from app.infra.analytics import record_metric
 from app.infra.database import get_session  # 取得请求级数据库会话。
+from app.infra.idempotency import optional_idempotency_key, run_idempotent
+from app.infra.redis import enforce_rate_limit
 from app.modules.auth.deps import get_current_user, get_stream_identity  # 引入供本文件共用的 get_current_user、get_stream_user_id。
 from app.modules.auth.sessions import AccessIdentity  # 登录会话决定流连接的撤销归属。
 from app.modules.auth.streams import guarded_stream  # 统一长连接关闭语义。
@@ -74,8 +78,15 @@ async def create_knowledge_base(  # 声明异步 create_knowledge_base 入口，
     request: CreateKnowledgeBaseRequest,  # 传入当前请求。
     current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
     service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+    idempotency_key: str | None = Depends(optional_idempotency_key),
 ) -> KnowledgeBaseItem:  # 使用KnowledgeBaseItem作为当前表达式的输入。
-    return await service.create_knowledge_base(current_user.id, request)  # 返回等待组装 knowledge_base。
+    return await run_idempotent(
+        scope="knowledge-create",
+        actor_id=current_user.id,
+        key=idempotency_key,
+        response_model=KnowledgeBaseItem,
+        action=lambda: service.create_knowledge_base(current_user.id, request),
+    )
 
 
 @router.post("/update-config", response_model=KnowledgeBaseItem, summary="更新知识库分块与检索配置")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。
@@ -103,8 +114,22 @@ async def upload_document(  # 声明异步 upload_document 入口，具体输入
     file: UploadFile = File(..., description="待解析入库的文档文件"),  # 接收参数 file，类型由签名约束。
     current_user: User = Depends(get_current_user),  # 接收参数 current_user，类型由签名约束。
     service: KnowledgeService = Depends(get_knowledge_service),  # 接收参数 service，类型由签名约束。
+    idempotency_key: str | None = Depends(optional_idempotency_key),
 ) -> KnowledgeDocumentItem:  # 使用KnowledgeDocumentItem作为当前表达式的输入。
-    return await service.upload_document(current_user.id, kb_id, file)  # 返回等待upload_document 的结果。
+    await enforce_rate_limit("knowledge-upload", str(current_user.id), settings.redis.uploads_per_minute)
+
+    async def _do_upload() -> KnowledgeDocumentItem:
+        item = await service.upload_document(current_user.id, kb_id, file)
+        await record_metric("documents_uploaded")
+        return item
+
+    return await run_idempotent(
+        scope="knowledge-upload",
+        actor_id=current_user.id,
+        key=idempotency_key,
+        response_model=KnowledgeDocumentItem,
+        action=_do_upload,
+    )
 
 
 # 调用只读分块建议的用例，不推进文档状态。

@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.infra.llm import ModelRuntime
+from app.modules.models import catalog_sync
 from app.modules.models import service as models_service
 
 
@@ -59,7 +60,7 @@ async def test_model_runtime_respects_grace_window_before_closing_retired():
 @pytest.mark.asyncio
 async def test_refresh_model_catalog_without_user_id_only_refreshes_cached_users(monkeypatch):
     runtime = ModelRuntime(max_users=4, retire_grace_seconds=0.0)
-    monkeypatch.setattr(models_service, "model_registry", runtime)
+    monkeypatch.setattr(catalog_sync, "model_registry", runtime)
 
     db_called = False
 
@@ -68,6 +69,6 @@ async def test_refresh_model_catalog_without_user_id_only_refreshes_cached_users
         db_called = True
         raise AssertionError("Empty cache should not query PostgreSQL")
 
-    monkeypatch.setattr(models_service, "open_session", fail_if_db_opened)
+    monkeypatch.setattr(catalog_sync, "open_session", fail_if_db_opened)
     await models_service.refresh_model_catalog()
     assert db_called is False

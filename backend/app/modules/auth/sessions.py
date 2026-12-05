@@ -16,7 +16,8 @@ from app.infra.database import open_session
 from app.core.security import create_access_token  # 签发带 sid 的 JWT。
 from app.infra.redis import cache_session, session_cache  # 同步缓存和持久状态。
 
-from .models import LoginSession, RefreshCredential, User  # 使用认证域持久实体。
+from .models import LoginSession, RefreshCredential, User
+from .repository import load_user_access
 from .schemas import LoginResponse, UserInfo  # 只投影公开响应。
 
 REVOCATION_CHANNEL = "auth_session_revoked"  # 随撤销事务提交通知所有 API 进程。
@@ -51,9 +52,11 @@ async def authorized_user(db: AsyncSession, identity: AccessIdentity) -> User | 
             LoginSession.expires_at > func.now(),  # 校验会话绝对期限。
         )  # 完成授权筛选。
     )  # PostgreSQL 始终裁决有效身份。
-    if user is not None and cached is None:  # Redis 丢失快照时按需回填。
-        await cache_session(identity.sid, revoked=False)  # NX 避免覆盖已写入的撤销。
-    return user  # 保持现有接口的账户模型。
+    if user is not None:
+        await load_user_access(db, user)
+        if cached is None:
+            await cache_session(identity.sid, revoked=False)
+    return user
 
 
 class AuthSessions:  # 管理独立认证命令的事务。
@@ -64,7 +67,7 @@ class AuthSessions:  # 管理独立认证命令的事务。
         expires = datetime.now(timezone.utc) + timedelta(days=settings.jwt.refresh_days)  # 约束累积轮换期限。
         state = LoginSession(id=uuid4(), user_id=user.id, expires_at=expires)  # 分配可独立撤销的 sid。
         self.db.add(state)  # 同一次登录只生成一个家族。
-        await self.db.flush()  # 先写父会话，再写拥有外键的刷新记录。
+        await self.db.flush()  # 先写父会话，再写关联的刷新记录。
         return await self._issue(user, state)  # 一次提交签发。
 
     async def rotate(self, raw: str | None) -> IssuedSession:  # 原子消耗旧凭证并创建新凭证。
@@ -103,9 +106,10 @@ class AuthSessions:  # 管理独立认证命令的事务。
     async def _issue(self, user: User, state: LoginSession) -> IssuedSession:  # 落库之后再发放凭证。
         refresh = token_urlsafe(48)  # 随机生成新令牌。
         self.db.add(RefreshCredential(token_hash=_digest(refresh), session_id=state.id))  # 仅保存令牌摘要。
-        await self.db.commit()  # 旧凭证消费和新凭证创建一起生效。
-        await cache_session(state.id, revoked=False)  # 只回填缺失的有效状态。
-        response = LoginResponse(  # 保持公开响应与现有客户端兼容。
+        await self.db.commit()
+        await load_user_access(self.db, user)
+        await cache_session(state.id, revoked=False)
+        response = LoginResponse(
             access_token=create_access_token(user.id, user.username, state.id),  # 签发短期 JWT。
             user=UserInfo.model_validate(user),  # 隐藏账号私密字段。
         )  # 完成登录响应。
@@ -125,7 +129,7 @@ async def cleanup_expired_sessions(
     revoked_retention: timedelta = timedelta(days=7),
     batch_size: int = 500,
 ) -> tuple[int, int]:
-    """分批清理已过期/已撤销登录会话及已消费的旧刷新令牌。"""
+    """分批清理已过期/已撤销登录会话及其关联刷新令牌（逻辑外键模式下由应用层显式级联）。"""
     now = datetime.now(timezone.utc)
     revoked_cutoff = now - revoked_retention
     async with open_session() as session:
@@ -135,7 +139,13 @@ async def cleanup_expired_sessions(
             .limit(batch_size)
         ))
         deleted_sessions = 0
+        deleted_tokens = 0
         if stale_session_ids:
+            deleted_tokens += len((await session.execute(
+                delete(RefreshCredential)
+                .where(RefreshCredential.session_id.in_(stale_session_ids))
+                .returning(RefreshCredential.token_hash)
+            )).all())
             deleted_sessions = len((await session.execute(
                 delete(LoginSession).where(LoginSession.id.in_(stale_session_ids)).returning(LoginSession.id)
             )).all())
@@ -145,9 +155,8 @@ async def cleanup_expired_sessions(
             .where(RefreshCredential.used_at <= revoked_cutoff)
             .limit(batch_size)
         ))
-        deleted_tokens = 0
         if stale_token_hashes:
-            deleted_tokens = len((await session.execute(
+            deleted_tokens += len((await session.execute(
                 delete(RefreshCredential)
                 .where(RefreshCredential.token_hash.in_(stale_token_hashes))
                 .returning(RefreshCredential.token_hash)

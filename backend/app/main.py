@@ -9,7 +9,8 @@ from app.bootstrap import lifespan  # 在接收请求前装配依赖，停机后
 from app.core.config import settings  # 获取环境解析后的服务名、端口和调试设置。
 from app.core.logging import configure_logging  # 初始化日志配置。
 from app.http import configure_http  # 安装跨域、日志与错误处理。
-from app.modules.auth.router import router as auth_router  # 注册登录、注册和当前用户查询。
+from app.modules.auth.router import router as auth_router
+from app.modules.console.router import announcements_router, router as console_router  # 注册登录、注册和当前用户查询。
 from app.modules.conversations.router import router as conversations_router  # 注册会话列表、历史及重命名。
 from app.modules.knowledge.router import router as knowledge_router  # 注册上传、入库、知识库通知和召回接口。
 from app.modules.models.router import router as models_router  # 注册模型目录查询和管理员写入。
@@ -28,7 +29,7 @@ def create_app() -> FastAPI:  # 应用工厂供正常启动与测试共用。所
     application = FastAPI(title=settings.app.name, debug=settings.app.debug, lifespan=lifespan)  # 集中定义 API 文档标题、调试模式和应用生命周期。
     configure_http(application)  # 安装跨域、日志与错误处理。
     application.add_api_route("/health", health_check, methods=["GET"], summary="健康检查")  # 注册不要求登录的存活探针。
-    for router in (auth_router, conversations_router, runs_router, knowledge_router, models_router, voice_router):
+    for router in (auth_router, console_router, announcements_router, conversations_router, runs_router, knowledge_router, models_router, voice_router):
         application.include_router(router)  # 把各模块自己的前缀、端点和依赖纳入应用。
     return application  # 将完整 ASGI 实例交给启动入口或测试客户端。
 

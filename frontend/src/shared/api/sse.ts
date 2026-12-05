@@ -6,6 +6,7 @@ import { ApiError } from './http';
 import { authorizedFetch } from './token';
 
 export interface SseFrame {
+  id?: string;
   event: string;
   data: string;
 }
@@ -17,15 +18,26 @@ export interface PostSseOptions<TReq> {
   onFrame: (frame: SseFrame) => void;
 }
 
-// 跳过心跳注释行，拼接多行 data 字段，完整事件以空行分隔。
+export interface ResumeSseOptions {
+  path: string;
+  lastEventId?: string;
+  signal?: AbortSignal;
+  onFrame: (frame: SseFrame) => void;
+}
+
+// 跳过心跳注释行，解析 id / event 并拼接多行 data 字段，完整事件以空行分隔。
 export function parseSseBlock(block: string): SseFrame | null {
   const lines = block.split(/\r?\n/);
+  let eventId: string | undefined;
   let eventName = '';
   const dataLines: string[] = [];
 
   for (const line of lines) {
     if (!line || line.startsWith(':')) continue;
-    if (line.startsWith('event:')) {
+    if (line.startsWith('id:')) {
+      const parsedId = line.slice(3).trim();
+      if (parsedId) eventId = parsedId;
+    } else if (line.startsWith('event:')) {
       eventName = line.slice(6).trim();
     } else if (line.startsWith('data:')) {
       dataLines.push(line.slice(5).trimStart());
@@ -33,7 +45,7 @@ export function parseSseBlock(block: string): SseFrame | null {
   }
 
   if (!eventName || dataLines.length === 0) return null;
-  return { event: eventName, data: dataLines.join('\n') };
+  return eventId ? { id: eventId, event: eventName, data: dataLines.join('\n') } : { event: eventName, data: dataLines.join('\n') };
 }
 
 async function readSseStream(
@@ -98,6 +110,19 @@ export function getSseStream(
   onEvent: (event: string) => void,
 ): Promise<void> {
   return readSseStream(path, { method: 'GET', signal }, ({ event }) => onEvent(event));
+}
+
+export function resumeSseStream({
+  path,
+  lastEventId,
+  signal,
+  onFrame,
+}: ResumeSseOptions): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (lastEventId) {
+    headers['Last-Event-ID'] = lastEventId;
+  }
+  return readSseStream(path, { method: 'GET', headers, signal }, onFrame);
 }
 
 export function postSseStream<TReq>({

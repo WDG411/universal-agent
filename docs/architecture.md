@@ -14,7 +14,8 @@ backend/app/
 ├── common/                  # 可跨模块复用的类型
 ├── infra/                   # PostgreSQL、Checkpoint、Redis、Milvus、模型客户端、语音注册表与维护任务
 └── modules/
-    ├── auth/                # 账户、JWT、可撤销会话与刷新轮换
+    ├── auth/                # 账户、JWT、可撤销会话、刷新轮换与 RBAC 角色权限
+    ├── console/             # 系统管理控制台（受 console:access 权限保护）
     ├── conversations/       # 会话元数据、归属、标题、删除
     ├── runs/                # 执行校验、尝试记录和 SSE API
     │   └── engine/          # LangGraph 图、工具、模型策略、事件和历史适配
@@ -45,7 +46,8 @@ frontend/src/
 ├── app/                     # 登录守卫、路由、AppLayout、SettingsLayout 与会话清理
 ├── assets/                  # 静态资源（登录页展示图等）
 ├── features/
-│   ├── auth/                # 登录/注册与会话状态
+│   ├── auth/                # 登录/注册、会话状态与 RBAC 权限判定
+│   ├── console/             # 管理员控制台页面（/console）
 │   ├── conversations/
 │   │   ├── runtime/         # SSE 生命周期、状态归约、模型配置和挂载
 │   │   ├── components/      # 会话视图、历史、引用、输入控件、账号菜单与职责选型

@@ -39,7 +39,7 @@ def _admin(client: TestClient) -> dict[str, str]:  # 声明 _admin 入口，具�
     name = f"model_admin_{uuid4().hex[:10]}"  # 设置name。
     headers = _login(client, name)  # _login 的结果，结果存入headers。
     with connect(settings.db.checkpoint_url) as connection:  # 在受控上下文中connect 的结果，退出时自动清理。
-        connection.execute("UPDATE identity.users SET is_admin = true WHERE username = %s", (name,))  # 调用 execute 处理当前值。
+        connection.execute("INSERT INTO identity.user_roles (user_id, role_code) SELECT id, 'admin' FROM identity.users WHERE username = %s ON CONFLICT DO NOTHING", (name,))  # 调用 execute 处理当前值。
     return headers  # 返回headers。
 
 

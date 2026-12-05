@@ -5,11 +5,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, func, select, update
+from sqlalchemy import DateTime, String, Text, Uuid, func, select, update
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base
 from app.core.logging import get_logger
+from app.infra.analytics import record_metric
 from app.infra.database import open_session
 
 logger = get_logger(__name__)
@@ -18,13 +19,13 @@ RunAttemptStatus = Literal["running", "completed", "interrupted", "cancelled", "
 
 
 class RunAttempt(Base):
-    """一次 POST SSE 执行的记录，恢复请求产生独立的尝试。"""
+    """一次 POST SSE 执行的记录，恢复请求产生独立的尝试（thread_id 逻辑外键关联 conversation.threads.id）。"""
 
     __tablename__ = "run_attempts"
     __table_args__ = {"schema": "conversation"}
 
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    thread_id: Mapped[UUID] = mapped_column(ForeignKey("conversation.threads.id", ondelete="CASCADE"))
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    thread_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     graph_version: Mapped[str] = mapped_column(Text, nullable=False)
     operation: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[RunAttemptStatus] = mapped_column(String(16), nullable=False)
@@ -51,16 +52,24 @@ class RunAttemptRepository:
                 status="running",
             ))
             await session.commit()
+        await record_metric("chat_runs")
 
     # 仅更新仍处于运行状态的记录，让重复收尾保持幂等并保留第一次写入的终态。
     async def finish(self, run_id: UUID, status: RunAttemptStatus) -> None:
         async with open_session() as session:
-            await session.execute(
+            result = await session.execute(
                 update(RunAttempt)
                 .where(RunAttempt.id == run_id, RunAttempt.status == "running")
                 .values(status=status, finished_at=func.now())
+                .returning(RunAttempt.id)
             )
+            updated = result.first() is not None
             await session.commit()
+        if updated:
+            if status == "completed":
+                await record_metric("chat_runs_completed")
+            elif status == "error":
+                await record_metric("chat_runs_failed")
 
     async def recover_stale_running(
         self,

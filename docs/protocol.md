@@ -28,14 +28,40 @@
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `POST /api/auth/register` | `{ username, password }` | `{ id, username, created_at }` | 注册新用户 |
-| `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: { id, username } }` | 创建登录会话，签发短期 JWT 和刷新 Cookie |
+| `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: { id, username, roles, permissions } }` | 创建登录会话，签发短期 JWT 和刷新 Cookie |
 | `POST /api/auth/refresh` | HttpOnly Cookie `agent_refresh` | 与登录相同 | 轮换刷新凭证并换发 JWT |
 | `POST /api/auth/logout` | Cookie `agent_refresh` | `{ ok: true }` | 撤销当前登录会话，清除 Cookie，并通知已开 SSE |
-| `GET /api/auth/me` | Header JWT | `{ id, username }` | 获取当前登录用户 |
+| `GET /api/auth/me` | Header JWT | `{ id, username, roles, permissions }` | 获取当前登录用户及实时 RBAC 角色与权限码 |
+| `GET /api/auth/registration-status` | — | `{ registration_enabled }` | 公开查询当前是否开放新用户注册 |
 
 访问令牌包含 `sid`。业务接口查验 PostgreSQL 的账号与会话状态，Redis 命中已撤销状态时可提前拒绝。刷新 Cookie 的路径为 `/api/auth`，使用 `HttpOnly`、`SameSite=Strict` 以及部署环境的 `Secure` 设置。Cookie 认证检查浏览器来源。发现已用刷新凭证被重放时撤销该家族，返回 401 `REFRESH_REUSED`。统一请求层合并并行 401 的刷新请求，成功后仅重试原请求一次。会话撤销会关闭已建立的知识库和对话 SSE，通知漏送时由周期性回源兜底。
 
 登录和对话执行共享 Redis 限流。超额返回 429 `RATE_LIMITED`，限流服务暂不可用时返回 503 `RATE_LIMIT_UNAVAILABLE`。访问会话校验可回源 PostgreSQL。
+
+### 2.1.1 系统控制台（`console`，RBAC 保护）
+
+| 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET /api/console/status` | Header JWT | `{ ok: true }` | 校验 `console:access` 权限（管理员专属，无权限返回 `403 PERMISSION_DENIED`） |
+| `GET /api/console/users` | Header JWT | `ConsoleUserItem[]` | 获取全站用户清单（角色、状态、活跃会话数与注册时间） |
+| `POST /api/console/users/set-status` | `{ user_id, status }` | `ConsoleUserItem` | 启用或禁用账号（需 `system:settings:write`；禁止禁用自己；禁用时撤销所有在线会话） |
+| `POST /api/console/users/revoke-sessions` | `{ user_id }` | `{ ok: true, revoked_sessions }` | 强制注销指定用户的全部活跃登录会话（需 `console:users:write`） |
+| `POST /api/console/users/set-roles` | `{ user_id, role_codes }` | `ConsoleUserItem` | 为指定用户分配角色集合（需 `console:users:assign_roles`；禁止移除自身或最后一名管理员） |
+| `GET /api/console/permissions` | Header JWT | `PermissionItem[]` | 获取系统全部权限点清单（按模块分组，需 `console:roles:read`） |
+| `GET /api/console/roles` | Header JWT | `RoleItem[]` | 获取角色列表、绑定权限与关联用户数（需 `console:roles:read`） |
+| `POST /api/console/roles/create` | `{ code, name, description, permissions }` | `RoleItem` | 新建自定义角色并绑定权限（需 `console:roles:write`） |
+| `POST /api/console/roles/update` | `{ code, name, description, permissions }` | `RoleItem` | 更新角色名称、说明及权限矩阵（需 `console:roles:write`；内置 `admin` 核心权限不可移除） |
+| `POST /api/console/roles/delete` | `{ code }` | `{ ok: true }` | 删除自定义角色（需 `console:roles:write`；禁止删除系统内置角色） |
+| `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单 |
+| `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `system:settings:write`） |
+| `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，按更新时间倒序） |
+| `POST /api/console/announcements/create` | `{ title, content, level, published }` | `AnnouncementItem` | 新建系统公告（需 `system:settings:write`） |
+| `POST /api/console/announcements/update` | `{ id, title, content, level, published }` | `AnnouncementItem` | 更新系统公告内容与级别（需 `system:settings:write`） |
+| `POST /api/console/announcements/toggle` | `{ id, published }` | `AnnouncementItem` | 切换系统公告发布/下线状态（需 `system:settings:write`） |
+| `POST /api/console/announcements/delete` | `{ id }` | `{ ok: true }` | 删除系统公告（需 `system:settings:write`） |
+| `GET /api/announcements/active` | Header JWT（任意登录用户） | `AnnouncementItem[]` | 获取当前已发布的有效系统公告，供工作台顶部横幅展示 |
+
+注册接口默认仅分配普通用户角色（`user`）；管理员角色（`admin`）仅通过数据库向 `identity.user_roles` 手动写入，权限变更在服务端即时生效，不固化在 JWT 中。
 
 ### 2.2 会话管理（`chat_thread`）
 
