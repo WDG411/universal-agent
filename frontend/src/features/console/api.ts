@@ -27,6 +27,10 @@ import type {
 } from '@/protocol/api';
 import { httpGet, httpPost } from '@/shared/api/http';
 
+const CONSOLE_USERS_STALE_MS = 30_000;
+const CONSOLE_LIST_STALE_MS = 2 * 60_000;
+const CONSOLE_STATIC_STALE_MS = 10 * 60_000;
+
 export const consoleQueryKeys = {
   users: ['console', 'users'] as const,
   roles: ['console', 'roles'] as const,
@@ -41,6 +45,7 @@ export function useConsoleUsers() {
   return useQuery({
     queryKey: consoleQueryKeys.users,
     queryFn: () => httpGet<ConsoleUserItem[]>('/console/users'),
+    staleTime: CONSOLE_USERS_STALE_MS,
   });
 }
 
@@ -90,6 +95,7 @@ export function useConsoleRoles(options?: { enabled?: boolean }) {
     queryKey: consoleQueryKeys.roles,
     queryFn: () => httpGet<RoleItem[]>('/console/roles'),
     enabled: options?.enabled ?? true,
+    staleTime: CONSOLE_LIST_STALE_MS,
   });
 }
 
@@ -98,6 +104,7 @@ export function useConsolePermissions(options?: { enabled?: boolean }) {
     queryKey: consoleQueryKeys.permissions,
     queryFn: () => httpGet<PermissionItem[]>('/console/permissions'),
     enabled: options?.enabled ?? true,
+    staleTime: CONSOLE_STATIC_STALE_MS,
   });
 }
 
@@ -139,6 +146,7 @@ export function useConsoleApis() {
   return useQuery({
     queryKey: consoleQueryKeys.apis,
     queryFn: () => httpGet<ManagedApiItem[]>('/console/apis'),
+    staleTime: CONSOLE_LIST_STALE_MS,
   });
 }
 
@@ -160,6 +168,7 @@ export function useConsoleAnnouncements() {
   return useQuery({
     queryKey: consoleQueryKeys.announcements,
     queryFn: () => httpGet<AnnouncementItem[]>('/console/announcements'),
+    staleTime: CONSOLE_LIST_STALE_MS,
   });
 }
 
@@ -226,6 +235,7 @@ export function useConsoleMailAccounts() {
   return useQuery({
     queryKey: consoleQueryKeys.mailAccounts,
     queryFn: () => httpGet<MailAccountItem[]>('/console/mail-accounts'),
+    staleTime: CONSOLE_LIST_STALE_MS,
   });
 }
 

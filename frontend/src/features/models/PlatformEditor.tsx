@@ -73,7 +73,19 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
         </div>
         <label className={fieldClass}>
           Base URL
-          <Input type="url" value={url} maxLength={2083} placeholder={option?.default_base_url || '留空使用默认地址'} onChange={(event) => setUrl(event.target.value)} />
+          <Input
+            type="text"
+            inputMode="url"
+            value={url}
+            maxLength={2083}
+            placeholder={option?.default_base_url || '留空使用默认地址'}
+            onChange={(event) => setUrl(event.target.value)}
+          />
+          {provider === 'dashscope' && (
+            <span className="text-[11px] font-normal text-[#64748B]">
+              优先填写 OpenAI 兼容地址（.../compatible-mode/v1），贴入 API Host 或 /api/v1 会自动转换
+            </span>
+          )}
         </label>
         <label className={fieldClass}>
           API Key

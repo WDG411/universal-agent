@@ -1,10 +1,19 @@
-# 控制台发信邮箱池子域服务：SMTP 凭据加密 CRUD、启停控制与连通性测试。
+# 控制台发信邮箱池子域服务：SMTP 凭据加密 CRUD、Redis 密文缓存加速、启停控制与连通性测试。
 
+from base64 import b64decode, b64encode
 from datetime import datetime, timezone
+from typing import Any
 
 from app.core.exceptions import ApplicationError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.mail import normalize_email, send_mail_via_account
+from app.infra.redis import (
+    CONSOLE_STATIC_CACHE_TTL_SECONDS,
+    cache_delete,
+    cache_get_json,
+    cache_set_json,
+    console_mail_accounts_key,
+)
 from app.modules.auth.models import User
 from app.modules.models.credentials import decrypt_key, encrypt_key
 
@@ -22,25 +31,57 @@ from .schemas import (
 logger = get_logger(__name__)
 
 
+def _decrypt_optional(ciphertext: bytes | None) -> str | None:
+    if not ciphertext:
+        return None
+    try:
+        return decrypt_key(ciphertext)
+    except Exception:
+        return None
+
+
 def _to_mail_item(record: SystemMailAccount) -> MailAccountItem:
     item = MailAccountItem.model_validate(record)
-    decrypted: str | None = None
-    if record.password_ciphertext:
-        try:
-            decrypted = decrypt_key(record.password_ciphertext)
-        except Exception:
-            decrypted = None
-    return item.model_copy(update={"password": decrypted})
+    return item.model_copy(update={"password": _decrypt_optional(record.password_ciphertext)})
+
+
+def _serialize_mail_cache_entry(record: SystemMailAccount) -> dict[str, Any]:
+    """写入 Redis 时仅保存密文字节（Base64），不在 Redis 中存明文 SMTP 密码。"""
+    base = MailAccountItem.model_validate(record).model_copy(update={"password": None}).model_dump(mode="json")
+    base["password_ciphertext_b64"] = (
+        b64encode(record.password_ciphertext).decode("ascii") if record.password_ciphertext else None
+    )
+    return base
+
+
+def _deserialize_mail_cache_entry(raw: dict[str, Any]) -> MailAccountItem:
+    data = dict(raw)
+    cipher_b64 = data.pop("password_ciphertext_b64", None)
+    ciphertext = b64decode(cipher_b64.encode("ascii")) if isinstance(cipher_b64, str) and cipher_b64 else None
+    item = MailAccountItem.model_validate(data)
+    return item.model_copy(update={"password": _decrypt_optional(ciphertext)})
 
 
 class ConsoleMailService:
-    """封装系统发信邮箱池管理用例。"""
+    """封装系统发信邮箱池管理用例（读走 Redis 密文缓存，写操作精准失效）。"""
 
     def __init__(self, repo: ConsoleRepository) -> None:
         self.repo = repo
 
     async def list_mail_accounts(self) -> list[MailAccountItem]:
+        cache_k = console_mail_accounts_key()
+        cached = await cache_get_json(cache_k)
+        if isinstance(cached, list):
+            try:
+                return [_deserialize_mail_cache_entry(entry) for entry in cached if isinstance(entry, dict)]
+            except Exception:
+                pass
         rows = await self.repo.list_mail_accounts()
+        await cache_set_json(
+            cache_k,
+            [_serialize_mail_cache_entry(row) for row in rows],
+            ttl_seconds=CONSOLE_STATIC_CACHE_TTL_SECONDS,
+        )
         return [_to_mail_item(row) for row in rows]
 
     async def create_mail_account(self, actor: User, request: CreateMailAccountRequest) -> MailAccountItem:
@@ -58,6 +99,7 @@ class ConsoleMailService:
             enabled=request.enabled,
             priority=request.priority,
         )
+        await cache_delete(console_mail_accounts_key())
         logger.info("管理员新增发信邮箱", actor_id=actor.id, mail_account_id=str(record.id), from_email=from_email)
         return _to_mail_item(record)
 
@@ -80,6 +122,7 @@ class ConsoleMailService:
             enabled=request.enabled,
             priority=request.priority,
         )
+        await cache_delete(console_mail_accounts_key())
         logger.info("管理员更新发信邮箱", actor_id=actor.id, mail_account_id=str(updated.id))
         return _to_mail_item(updated)
 
@@ -88,6 +131,7 @@ class ConsoleMailService:
         if record is None:
             raise NotFoundError("发信邮箱不存在", code="MAIL_ACCOUNT_NOT_FOUND")
         updated = await self.repo.toggle_mail_account(record, request.enabled)
+        await cache_delete(console_mail_accounts_key())
         logger.info("管理员切换发信邮箱状态", actor_id=actor.id, mail_account_id=str(updated.id), enabled=updated.enabled)
         return _to_mail_item(updated)
 
@@ -96,6 +140,7 @@ class ConsoleMailService:
         if record is None:
             raise NotFoundError("发信邮箱不存在", code="MAIL_ACCOUNT_NOT_FOUND")
         await self.repo.delete_mail_account(record)
+        await cache_delete(console_mail_accounts_key())
         logger.info("管理员删除发信邮箱", actor_id=actor.id, mail_account_id=str(request.id))
 
     async def test_mail_account(self, actor: User, request: TestMailAccountRequest) -> MailAccountItem:
@@ -119,6 +164,7 @@ class ConsoleMailService:
             record.updated_at = now
             await self.repo.session.commit()
             await self.repo.session.refresh(record)
+            await cache_delete(console_mail_accounts_key())
             logger.info("发信邮箱测试成功", actor_id=actor.id, mail_account_id=str(record.id), to_email=to_email)
             return _to_mail_item(record)
         except Exception as exc:
@@ -126,6 +172,7 @@ class ConsoleMailService:
             record.last_error = err_text
             record.updated_at = now
             await self.repo.session.commit()
+            await cache_delete(console_mail_accounts_key())
             logger.warning("发信邮箱测试失败", actor_id=actor.id, mail_account_id=str(record.id), error=err_text)
             raise ApplicationError(
                 f"测试邮件发送失败：{err_text}",

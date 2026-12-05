@@ -6,6 +6,7 @@ from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.core.logging import get_logger
 from app.core.security import decrypt_password, hash_password
 from app.infra.mail import normalize_email
+from app.infra.redis import cache_delete, console_roles_key
 from app.modules.auth.models import User
 
 from .repository import ConsoleRepository, pick_primary_role
@@ -86,6 +87,8 @@ class ConsoleUsersService:
             password_hash=password_hash,
             revoke_sessions=revoke_on_reset,
         )
+        if request.role_code != current_primary:
+            await cache_delete(console_roles_key())
         logger.info(
             "管理员编辑用户信息",
             actor_id=actor.id,
@@ -146,6 +149,7 @@ class ConsoleUsersService:
             if admin_count <= 1:
                 raise ConflictError("系统至少需要保留一名管理员", code="LAST_ADMIN_REQUIRED")
         revoked = await self.repo.delete_user(target)
+        await cache_delete(console_roles_key())
         logger.info(
             "管理员永久删除用户账号",
             actor_id=actor.id,
@@ -174,6 +178,7 @@ class ConsoleUsersService:
                 raise ConflictError("系统至少需要保留一名管理员", code="LAST_ADMIN_REQUIRED")
 
         await self.repo.set_user_roles(target.id, [next_role])
+        await cache_delete(console_roles_key())
         logger.info("管理员更新用户角色", actor_id=actor.id, target_user_id=target.id, role=next_role)
         updated = await self.repo.get_user_item(target.id)
         if updated is None:
