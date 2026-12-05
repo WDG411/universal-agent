@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+// 系统统一数据表格组件：内置搜索、列排序、表头多选过滤、粘性表头、固定最大视口高度与分页栏。
+
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   flexRender,
   getCoreRowModel,
@@ -29,9 +31,13 @@ export interface DataTableProps<T> {
   searchPlaceholder: string;
   action?: ReactNode;
   minTableWidthClass?: string;
+  maxHeightClass?: string;
+  defaultPageSize?: (typeof PAGE_SIZES)[number];
 }
 
 const PAGE_SIZES = [10, 20, 50, 100] as const;
+// 稳定的空数组引用：避免未传 filters 时每次渲染生成新引用导致 filteredData 重算与分页死循环
+const EMPTY_FILTERS: TableColumnFilter<never>[] = [];
 
 function buildPageNumbers(current: number, totalPages: number): (number | 'ellipsis')[] {
   if (totalPages <= 7) {
@@ -63,17 +69,22 @@ export function DataTable<T>({
   data,
   columns,
   getRowId,
-  filters = [],
+  filters = EMPTY_FILTERS as TableColumnFilter<T>[],
   defaultSortBy,
   searchText,
   searchPlaceholder,
   action,
   minTableWidthClass = 'min-w-[560px]',
+  maxHeightClass = 'max-h-[calc(100dvh-13.5rem)]',
+  defaultPageSize = 10,
 }: DataTableProps<T>) {
   const [query, setQuery] = useState('');
   const [selectedFilters, setSelectedFilters] = useState<Record<string, string[]>>({});
   const [sorting, setSorting] = useState<SortingState>([]);
-  const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 20 });
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: defaultPageSize,
+  });
   const needle = query.trim().toLocaleLowerCase();
 
   const filterMap = useMemo(
@@ -94,15 +105,21 @@ export function DataTable<T>({
   }, [data, defaultSortBy, filters, needle, searchText, selectedFilters]);
 
   const hasActiveFilters = needle.length > 0 || Object.values(selectedFilters).some((values) => values.length > 0);
+  const totalCount = filteredData.length;
+  const pageCount = Math.max(1, Math.ceil(totalCount / pagination.pageSize));
+  const currentPage = Math.min(pagination.pageIndex, pageCount - 1);
 
-  useEffect(() => {
-    setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
-  }, [needle, selectedFilters]);
+  const effectivePagination = useMemo<PaginationState>(
+    () => (pagination.pageIndex === currentPage ? pagination : { ...pagination, pageIndex: currentPage }),
+    [currentPage, pagination],
+  );
 
+  // 关闭 TanStack 内置 autoResetPageIndex，避免与受控分页状态形成渲染死循环；页码重置在搜索/筛选事件中显式完成
   const table = useReactTable({
     data: filteredData,
     columns,
-    state: { sorting, pagination },
+    state: { sorting, pagination: effectivePagination },
+    autoResetPageIndex: false,
     onSortingChange: setSorting,
     onPaginationChange: setPagination,
     getCoreRowModel: getCoreRowModel(),
@@ -112,13 +129,15 @@ export function DataTable<T>({
   });
 
   const rows = table.getRowModel().rows;
-  const totalCount = filteredData.length;
-  const pageCount = Math.max(1, table.getPageCount());
-  const currentPage = Math.min(pagination.pageIndex, pageCount - 1);
   const pageItems = buildPageNumbers(currentPage, pageCount);
 
   return (
-    <div className="flex min-h-[340px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:min-h-[480px]">
+    <div
+      className={cn(
+        'flex min-h-[340px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:min-h-[420px]',
+        maxHeightClass,
+      )}
+    >
       {/* 固定顶部工具栏：移动端自适应收缩与换行 */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 py-2.5 sm:px-4 sm:py-3">
         <label className="relative flex min-w-0 flex-1 items-center sm:max-w-72">
@@ -128,15 +147,18 @@ export function DataTable<T>({
             aria-label={`搜索${label}`}
             placeholder={searchPlaceholder}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
+            }}
             className="h-9 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
           />
         </label>
         {action && <div className="shrink-0">{action}</div>}
       </div>
 
-      {/* 中间滚动区：表头粘性固定，支持列排序、表头过滤与移动端平滑横向滚动 */}
-      <div className="relative min-h-[240px] flex-1 overflow-auto overscroll-x-contain sm:min-h-[320px]">
+      {/* 中间独立滚动区：表头粘性固定，底部分页栏始终停留在视口内 */}
+      <div className="relative min-h-0 flex-1 overflow-auto overscroll-x-contain">
         <table className={cn('w-full border-collapse text-center', minTableWidthClass)}>
           <colgroup>
             {table.getAllLeafColumns().map((column) => {
@@ -183,7 +205,10 @@ export function DataTable<T>({
                             label={columnFilter.label}
                             options={columnFilter.options}
                             selected={selected}
-                            onChange={(next) => setSelectedFilters((prev) => ({ ...prev, [columnFilter.column]: next }))}
+                            onChange={(next) => {
+                              setSelectedFilters((prev) => ({ ...prev, [columnFilter.column]: next }));
+                              setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
+                            }}
                           />
                         )}
                       </div>
