@@ -1,10 +1,10 @@
 # Redis 提供可重建的会话缓存、热点业务缓存（RBAC/公告/系统配置/百炼配额/控制台列表）、滑动窗口限流与幂等键支持。
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from hashlib import sha256  # 限流键无需暴露用户名。
 import json
 import time
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID, uuid4  # 会话缓存以 sid 定位；滑动窗口成员用随机后缀防碰撞。
 
 from redis.asyncio import Redis  # 异步连接 Redis。
@@ -16,6 +16,7 @@ from app.core.logging import get_logger  # 记录缓存降级。
 
 logger = get_logger(__name__)  # Redis 基础设施日志。
 _client: Redis | None = None  # 每个 API 进程共用一组连接。
+_T = TypeVar("_T")
 
 # 基于 ZSET 的原子滑动窗口限流 Lua 脚本：
 # 1. 清除窗口外过期记录；2. 统计当前窗口内请求数；3. 超限时直接拒绝且不污染窗口；4. 放行时写入当前毫秒时间戳并续期。
@@ -144,6 +145,26 @@ async def cache_set_json(key: str, value: Any, *, ttl_seconds: int) -> None:
         await get_redis().set(key, payload, ex=ttl_seconds)
     except (RedisError, TypeError, ValueError):
         logger.debug("Redis 缓存写入降级", cache_key=key)
+
+
+async def cache_get_or_load_list(
+    key: str,
+    *,
+    ttl_seconds: int,
+    loader: Callable[[], Awaitable[list[_T]]],
+    deserialize: Callable[[Any], _T],
+    serialize: Callable[[_T], Any],
+) -> list[_T]:
+    """统一的列表类读穿缓存：优先命中并反序列化，结构不匹配或 Redis 异常时记录日志并自动回源。"""
+    cached = await cache_get_json(key)
+    if isinstance(cached, list):
+        try:
+            return [deserialize(entry) for entry in cached]
+        except Exception:
+            logger.debug("Redis 列表缓存反序列化降级，回源查询", cache_key=key)
+    items = await loader()
+    await cache_set_json(key, [serialize(item) for item in items], ttl_seconds=ttl_seconds)
+    return items
 
 
 async def cache_delete(*keys: str) -> None:
