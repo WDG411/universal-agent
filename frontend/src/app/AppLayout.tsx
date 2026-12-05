@@ -56,10 +56,17 @@ export function AppLayout() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileMenuOpen]);
 
-  async function handleCreateThread() {
+  // 点击“开启新对话”只切回草稿新对话页，不提前创建空会话记录。
+  function handleOpenNewThread() {
     setMobileMenuOpen(false);
+    navigate('/');
+  }
+
+  // 仅当用户真正发出首条消息时才落库创建会话并切到对应路由。
+  async function handleEnsureThread(): Promise<string> {
     const created = await createThreadMutation.mutateAsync({});
-    navigate(`/threads/${created.thread_id}`);
+    navigate(`/threads/${created.thread_id}`, { replace: true });
+    return created.thread_id;
   }
 
   async function handleRenameThread(targetId: string, title: string) {
@@ -116,7 +123,7 @@ export function AppLayout() {
       setMobileMenuOpen(false);
       navigate(`/threads/${id}`);
     },
-    onCreateThread: () => void handleCreateThread(),
+    onCreateThread: handleOpenNewThread,
     onRenameThread: (id: string, title: string) => void handleRenameThread(id, title),
     onPinThread: (id: string, pinned: boolean) => void handlePinThread(id, pinned),
     onDeleteThread: (id: string) => void handleDeleteThread(id),
@@ -136,7 +143,7 @@ export function AppLayout() {
   const mobileTitle =
     activeSection === 'knowledge'
       ? '知识库'
-      : activeThread?.title || 'Universal Agent';
+      : activeThread?.title || '新对话';
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-[#f8fafc]">
@@ -192,7 +199,7 @@ export function AppLayout() {
           <button
             type="button"
             aria-label="开启新对话"
-            onClick={() => void handleCreateThread()}
+            onClick={handleOpenNewThread}
             className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#1D4ED8] transition-colors active:scale-95 hover:bg-[#EFF6FF]"
           >
             <Plus aria-hidden="true" className="size-4.5" />
@@ -210,7 +217,7 @@ export function AppLayout() {
               threadId={threadId}
               threadTitle={activeThread?.title}
               knowledgeBases={knowledgeBases}
-              onCreateFirstThread={() => void handleCreateThread()}
+              onEnsureThread={handleEnsureThread}
               onOpenKnowledgeWorkspace={() => navigate('/knowledge')}
             />
           )}

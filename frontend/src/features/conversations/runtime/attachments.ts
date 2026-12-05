@@ -3,9 +3,12 @@
 import { create } from 'zustand';  // 创建可订阅的界面状态。
 import { persist } from 'zustand/middleware';  // 引入 zustand/middleware 提供的能力。
 
+export const DRAFT_THREAD_KEY = '__draft__';
+
 interface KnowledgeAttachmentStoreState {  // 定义 KnowledgeAttachmentStoreState 所使用的字段或可选类型。
   attachedByThread: Record<string, string[]>;  // 提供 attachedByThread 的值或类型约束。
   toggleThreadAttachment: (threadId: string, kbId: string) => void;  // 提供 toggleThreadAttachment 的值或类型约束。
+  migrateThreadAttachments: (fromThreadId: string, toThreadId: string) => void;
   removeDeletedKbFromThreads: (kbId: string) => void;  // 提供 removeDeletedKbFromThreads 的值或类型约束。
   resetAll: () => void;  // 提供 resetAll 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
@@ -30,6 +33,19 @@ export const useKnowledgeStore = create<KnowledgeAttachmentStoreState>()(  // �
             },  // 结束或衔接当前声明、表达式或组件参数。
           };  // 结束或衔接当前声明、表达式或组件参数。
         }),  // 结束或衔接当前声明、表达式或组件参数。
+
+      // 首次发送消息正式创建会话时，把草稿态已选知识库无缝迁移到真实会话并清空草稿记录。
+      migrateThreadAttachments: (fromThreadId, toThreadId) =>
+        set((state) => {
+          const map = state.attachedByThread ?? {};
+          const rawDraft = map[fromThreadId];
+          const draftIds = Array.isArray(rawDraft) ? rawDraft : [];
+          if (draftIds.length === 0) return state;
+          const next = { ...map };
+          delete next[fromThreadId];
+          next[toThreadId] = draftIds;
+          return { attachedByThread: next };
+        }),
 
       // 删除知识库后清理所有会话上对该库的关联。
       removeDeletedKbFromThreads: (kbId) =>  // 提供 removeDeletedKbFromThreads 的值或类型约束。

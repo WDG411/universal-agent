@@ -10,7 +10,7 @@ import type { KnowledgeBaseItem, ModelSelections } from '@/protocol/api';
 import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { threadQueryKeys, useThreadMessages, useThreadState } from './api';  // 引入 ./api 提供的能力。
 import { ChatView } from './components/ChatView';  // 引入 ./components/ChatView 提供的能力。
-import { useKnowledgeStore } from './runtime/attachments';  // 引入 ./runtime/attachments 提供的能力。
+import { DRAFT_THREAD_KEY, useKnowledgeStore } from './runtime/attachments';  // 引入 ./runtime/attachments 提供的能力。
 import { useChatStore } from './runtime/store';  // 引入 ./runtime/store 提供的能力。
 import { useChatStream, type ChatStreamContext } from './runtime/useChatStream';
 
@@ -22,12 +22,12 @@ interface ConversationWorkspaceProps {  // 定义 ConversationWorkspaceProps 所
   threadId?: string;  // 提供 threadId 的值或类型约束。
   threadTitle?: string;  // 提供 threadTitle 的值或类型约束。
   knowledgeBases: KnowledgeBaseItem[];  // 提供 knowledgeBases 的值或类型约束。
-  onCreateFirstThread: () => void;  // 将 onCreateFirstThread 交给此控件处理交互。
+  onEnsureThread: () => Promise<string>;
   onOpenKnowledgeWorkspace: () => void;  // 将 onOpenKnowledgeWorkspace 交给此控件处理交互。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调用入口及其输入约定。
-  accountId, threadId, threadTitle, knowledgeBases, onCreateFirstThread, onOpenKnowledgeWorkspace,  // 补全当前数据结构或表达式的这一项。
+  accountId, threadId, threadTitle, knowledgeBases, onEnsureThread, onOpenKnowledgeWorkspace,  // 补全当前数据结构或表达式的这一项。
 }: ConversationWorkspaceProps) {  // 补全当前数据结构或表达式的这一项。
   // 运行结束后通过同一个缓存实例刷新会话、历史和诊断查询。
   const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
@@ -43,10 +43,11 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
     return selections;
   }, [catalogQuery.data?.role_options]);
   const { isInspectorOpen, toggleInspector, appendInspectorEvent } = useDiagnostics();  // 补全当前数据结构或表达式的这一项。
+  const attachmentKey = threadId ?? DRAFT_THREAD_KEY;
   // 保存的挂载与最新可访问知识库取交集，避免请求引用已删除的库。
   // 按会话保存挂载，避免切换会话后带上上一页选择。
   const rawAttachedKbIds = useKnowledgeStore((s) => {  // 从 Hook 取得并跟踪 rawAttachedKbIds。
-    const ids = threadId ? s.attachedByThread?.[threadId] : undefined;  // 计算或保存 ids。
+    const ids = s.attachedByThread?.[attachmentKey];  // 计算或保存 ids。
     return Array.isArray(ids) ? ids : EMPTY_IDS;  // 以当前分支的结果结束本步骤。
   });  // 结束或衔接当前声明、表达式或组件参数。
   // 同时核对服务端知识库清单，已删除或失去访问权的 ID 不会作为挂载提交。
@@ -55,6 +56,7 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
     [knowledgeBases, rawAttachedKbIds],  // 补全当前数据结构或表达式的这一项。
   );  // 结束或衔接当前声明、表达式或组件参数。
   const toggleThreadAttachment = useKnowledgeStore((s) => s.toggleThreadAttachment);  // 从 Hook 取得并跟踪 toggleThreadAttachment。
+  const migrateThreadAttachments = useKnowledgeStore((s) => s.migrateThreadAttachments);
 
   const hydrateThread = useChatStore((s) => s.hydrateThread);  // 从 Hook 取得并跟踪 hydrateThread。
 
@@ -105,10 +107,17 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
     [queryClient],  // 补全当前数据结构或表达式的这一项。
   );  // 结束或衔接当前声明、表达式或组件参数。
 
+  const ensureThreadWithAttachments = useCallback(async () => {
+    const createdId = await onEnsureThread();
+    migrateThreadAttachments(DRAFT_THREAD_KEY, createdId);
+    return createdId;
+  }, [migrateThreadAttachments, onEnsureThread]);
+
   const { sendMessage, resumeInterrupt, stopStreaming } = useChatStream({  // 补全当前数据结构或表达式的这一项。
     threadId,  // 补全当前数据结构或表达式的这一项。
     kbIds: attachedKbIds,  // 提供 kbIds 的值或类型约束。
     models,  // 补全当前数据结构或表达式的这一项。
+    ensureThread: ensureThreadWithAttachments,
     onSseEvent: handleSseEvent,  // 将 onSseEvent 交给此控件处理交互。
     onStreamFinished: handleStreamFinished,  // 将 onStreamFinished 交给此控件处理交互。
   });  // 结束或衔接当前声明、表达式或组件参数。
@@ -131,14 +140,11 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
         });
       }}
       onToggleKnowledgeBase={(kbId) => {  // 将 onToggleKnowledgeBase 交给此控件处理交互。
-        if (threadId) {  // 仅在当前条件满足时执行后续逻辑。
-          toggleThreadAttachment(threadId, kbId);  // 执行 toggleThreadAttachment，更新或消费当前数据。
-        }  // 结束或衔接当前声明、表达式或组件参数。
+        toggleThreadAttachment(attachmentKey, kbId);  // 执行 toggleThreadAttachment，更新或消费当前数据。
       }} /* 结束或衔接当前声明、表达式或组件参数。 */
       onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace} /* 将 onOpenKnowledgeWorkspace 交给此控件处理交互。 */
       isInspectorOpen={isInspectorOpen} /* 提供 isInspectorOpen 的值或类型约束。 */
       onToggleInspector={toggleInspector} /* 将 onToggleInspector 交给此控件处理交互。 */
-      onCreateFirstThread={onCreateFirstThread} /* 将 onCreateFirstThread 交给此控件处理交互。 */
       onSendMessage={(content) => void sendMessage(content)} /* 将 onSendMessage 交给此控件处理交互。 */
       onResumeInterrupt={(interruptId, decision) =>  // 将 onResumeInterrupt 交给此控件处理交互。
         void resumeInterrupt(interruptId, decision)  // 补全当前数据结构或表达式的这一项。
