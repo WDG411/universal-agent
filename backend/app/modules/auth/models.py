@@ -1,9 +1,10 @@
 # 账户与 RBAC ORM 模型（位于 identity Schema）。对外响应由 UserInfo 安全视图筛选字段。
+# 全库遵循逻辑外键规范，不声明物理 ForeignKey 约束，关联清理在应用层事务中显式完成。
 
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Identity, LargeBinary, String, Uuid, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Identity, LargeBinary, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base, TimestampMixin
@@ -66,25 +67,23 @@ class Permission(Base):
 
 
 class RolePermission(Base):
-    """角色与权限点关联表（identity.role_permissions）。"""
+    """角色与权限点关联表（identity.role_permissions，逻辑外键关联 roles / permissions）。"""
 
     __tablename__ = "role_permissions"
     __table_args__ = {"schema": "identity"}
 
-    role_code: Mapped[str] = mapped_column(ForeignKey("identity.roles.code", ondelete="CASCADE"), primary_key=True)
-    permission_code: Mapped[str] = mapped_column(
-        ForeignKey("identity.permissions.code", ondelete="CASCADE"), primary_key=True,
-    )
+    role_code: Mapped[str] = mapped_column(String(40), primary_key=True)
+    permission_code: Mapped[str] = mapped_column(String(80), primary_key=True)
 
 
 class UserRole(Base):
-    """用户与角色关联表（identity.user_roles）。"""
+    """用户与角色关联表（identity.user_roles，逻辑外键关联 users / roles）。"""
 
     __tablename__ = "user_roles"
     __table_args__ = {"schema": "identity"}
 
-    user_id: Mapped[int] = mapped_column(ForeignKey("identity.users.id", ondelete="CASCADE"), primary_key=True)
-    role_code: Mapped[str] = mapped_column(ForeignKey("identity.roles.code", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    role_code: Mapped[str] = mapped_column(String(40), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -93,7 +92,7 @@ class LoginSession(Base):
     __table_args__ = {"schema": "identity"}
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("identity.users.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -104,6 +103,6 @@ class RefreshCredential(Base):
     __table_args__ = {"schema": "identity"}
 
     token_hash: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
-    session_id: Mapped[UUID] = mapped_column(ForeignKey("identity.sessions.id", ondelete="CASCADE"))
+    session_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

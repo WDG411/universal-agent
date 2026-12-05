@@ -67,7 +67,7 @@ class AuthSessions:  # 管理独立认证命令的事务。
         expires = datetime.now(timezone.utc) + timedelta(days=settings.jwt.refresh_days)  # 约束累积轮换期限。
         state = LoginSession(id=uuid4(), user_id=user.id, expires_at=expires)  # 分配可独立撤销的 sid。
         self.db.add(state)  # 同一次登录只生成一个家族。
-        await self.db.flush()  # 先写父会话，再写拥有外键的刷新记录。
+        await self.db.flush()  # 先写父会话，再写关联的刷新记录。
         return await self._issue(user, state)  # 一次提交签发。
 
     async def rotate(self, raw: str | None) -> IssuedSession:  # 原子消耗旧凭证并创建新凭证。
@@ -129,7 +129,7 @@ async def cleanup_expired_sessions(
     revoked_retention: timedelta = timedelta(days=7),
     batch_size: int = 500,
 ) -> tuple[int, int]:
-    """分批清理已过期/已撤销登录会话及已消费的旧刷新令牌。"""
+    """分批清理已过期/已撤销登录会话及其关联刷新令牌（逻辑外键模式下由应用层显式级联）。"""
     now = datetime.now(timezone.utc)
     revoked_cutoff = now - revoked_retention
     async with open_session() as session:
@@ -139,7 +139,13 @@ async def cleanup_expired_sessions(
             .limit(batch_size)
         ))
         deleted_sessions = 0
+        deleted_tokens = 0
         if stale_session_ids:
+            deleted_tokens += len((await session.execute(
+                delete(RefreshCredential)
+                .where(RefreshCredential.session_id.in_(stale_session_ids))
+                .returning(RefreshCredential.token_hash)
+            )).all())
             deleted_sessions = len((await session.execute(
                 delete(LoginSession).where(LoginSession.id.in_(stale_session_ids)).returning(LoginSession.id)
             )).all())
@@ -149,9 +155,8 @@ async def cleanup_expired_sessions(
             .where(RefreshCredential.used_at <= revoked_cutoff)
             .limit(batch_size)
         ))
-        deleted_tokens = 0
         if stale_token_hashes:
-            deleted_tokens = len((await session.execute(
+            deleted_tokens += len((await session.execute(
                 delete(RefreshCredential)
                 .where(RefreshCredential.token_hash.in_(stale_token_hashes))
                 .returning(RefreshCredential.token_hash)

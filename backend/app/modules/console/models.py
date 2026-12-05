@@ -1,10 +1,11 @@
 # 系统治理 ORM 模型（位于 system Schema）：保存全局键值配置、系统公告、发信邮箱池与日维度运行指标。
+# 全库遵循逻辑外键规范，不声明物理 ForeignKey 约束。
 
 from datetime import date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, LargeBinary, String, Text, Uuid, func
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, Integer, LargeBinary, String, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -20,7 +21,7 @@ class SystemSetting(Base):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[Any] = mapped_column(JSONB, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_by: Mapped[int | None] = mapped_column(ForeignKey("identity.users.id", ondelete="SET NULL"))
+    updated_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class SystemAnnouncement(Base):
@@ -34,7 +35,7 @@ class SystemAnnouncement(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     level: Mapped[str] = mapped_column(String(16), nullable=False, default="info")
     published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    created_by: Mapped[int | None] = mapped_column(ForeignKey("identity.users.id", ondelete="SET NULL"))
+    created_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

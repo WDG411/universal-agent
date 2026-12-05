@@ -196,9 +196,31 @@ class ConsoleRepository:
         return len(revoked_ids)
 
     async def delete_user(self, user: User) -> int:
-        """撤销目标用户活跃会话并级联删除账号（依赖外键 ON DELETE CASCADE 清理个人数据）。"""
+        """遵循逻辑外键规范：在同一事务内显式撤销会话、清理全部关联子表并置空审计引用后删除用户。"""
         user_id = user.id
         revoked_ids = await self._revoke_active_sessions_in_tx(user_id)
+        params = {"uid": user_id}
+        cleanup_statements = (
+            "DELETE FROM identity.refresh_tokens WHERE session_id IN (SELECT id FROM identity.sessions WHERE user_id = :uid)",
+            "DELETE FROM identity.sessions WHERE user_id = :uid",
+            "DELETE FROM identity.user_roles WHERE user_id = :uid",
+            "DELETE FROM identity.voice_profiles WHERE user_id = :uid",
+            "DELETE FROM conversation.run_attempts WHERE thread_id IN (SELECT id FROM conversation.threads WHERE user_id = :uid)",
+            "DELETE FROM conversation.threads WHERE user_id = :uid",
+            "DELETE FROM knowledge.parent_chunks WHERE doc_id IN (SELECT id FROM knowledge.documents WHERE user_id = :uid)",
+            "DELETE FROM knowledge.ingestion_jobs WHERE user_id = :uid",
+            "DELETE FROM knowledge.documents WHERE user_id = :uid",
+            "DELETE FROM knowledge.bases WHERE user_id = :uid",
+            "DELETE FROM knowledge.user_settings WHERE user_id = :uid",
+            "DELETE FROM model_catalog.role_bindings WHERE user_id = :uid",
+            "DELETE FROM model_catalog.models WHERE user_id = :uid",
+            "DELETE FROM model_catalog.platforms WHERE user_id = :uid",
+            "DELETE FROM model_catalog.revision WHERE user_id = :uid",
+            "UPDATE system.settings SET updated_by = NULL WHERE updated_by = :uid",
+            "UPDATE system.announcements SET created_by = NULL WHERE created_by = :uid",
+        )
+        for sql in cleanup_statements:
+            await self.session.execute(text(sql), params)
         await self.session.delete(user)
         await self.session.commit()
         await cache_delete(rbac_user_roles_key(user_id))
@@ -333,6 +355,8 @@ class ConsoleRepository:
 
     async def delete_role(self, role: Role) -> None:
         role_code = role.code
+        await self.session.execute(delete(RolePermission).where(RolePermission.role_code == role_code))
+        await self.session.execute(delete(UserRole).where(UserRole.role_code == role_code))
         await self.session.delete(role)
         await self.session.commit()
         await cache_delete(rbac_role_perms_key(role_code))
