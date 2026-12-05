@@ -11,7 +11,7 @@ import { useVoiceSession } from './useVoiceSession';
 
 interface VoiceControlsProps {
   accountId: number;
-  threadId: string;
+  threadId?: string;
   completedReply?: CompletedReply;
   busy: boolean;
   interrupted: boolean;
@@ -24,6 +24,7 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
   const [settingsError, setSettingsError] = useState<string>();
   const handledRun = useRef<string | undefined>(undefined);
   const activeSelection = useRef<VoiceSelection | null>(null);
+  const prevThreadIdRef = useRef<string | undefined>(threadId);
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -48,6 +49,20 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
     setSettingsError(message);
   }, [stop, stopPlayback]);
 
+  // 仅在从一个已有会话切换到另一个会话（或返回草稿新对话）时停止语音；草稿态首次发声建会话时保持连续体验。
+  useEffect(() => {
+    const prev = prevThreadIdRef.current;
+    prevThreadIdRef.current = threadId;
+    if (prev !== undefined && prev !== threadId) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) stopVoice();
+      });
+      return () => { cancelled = true; };
+    }
+    return undefined;
+  }, [stopVoice, threadId]);
+
   const refreshVoiceConfig = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: voiceConfigurationKey(accountId) });
   }, [accountId, queryClient]);
@@ -58,6 +73,7 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
   }, [refreshVoiceConfig, stopVoice]);
 
   const playReply = useCallback((messageId: string, playbackId: string) => {
+    if (!threadId) return;
     const target = voicePlaybackTarget(queryClient.getQueryData(voiceConfigurationKey(accountId)), playbackId);
     if (!target) {
       onSelectionUnavailable();
@@ -85,7 +101,7 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
   }, [asrId, phase, selectionIsCurrent, stopVoice, voiceId]);
 
   useEffect(() => {
-    if (phase !== 'active' || busy || !voiceId || !completedReply) return;
+    if (phase !== 'active' || busy || !voiceId || !completedReply || !threadId) return;
     if (handledRun.current === completedReply.runId) return;
     // 仅消费本次语音会话里新的审核终稿。
     let cancelled = false;
@@ -97,7 +113,7 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
       playReply(completedReply.messageId, voiceId);
     });
     return () => { cancelled = true; };
-  }, [busy, completedReply, phase, playReply, selectionIsCurrent, voiceId]);
+  }, [busy, completedReply, phase, playReply, selectionIsCurrent, threadId, voiceId]);
 
   useEffect(() => {
     if (!playingKey || (!busy && voiceId && playingKey === 'reply:' + voiceId)) return;
