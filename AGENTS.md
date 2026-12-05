@@ -12,7 +12,7 @@ agent-react/
 ├── backend/    # FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 + Redis + RAG + 语音 + RBAC + 邮箱池 + 数据大屏
 ├── frontend/   # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts
 ├── deploy/     # Docker Compose（Postgres 容器 learn-agent-postgres / 库与用户 learn_agent）、初始化基线 SQL 与增量迁移目录
-├── docs/       # 架构蓝图（architecture.md）、数据库字典（database.md）、契约（protocol.md）与代理规范（agents/）
+├── docs/       # 架构蓝图（architecture.md）、数据库字典（database.md）、契约（protocol.md、deploy-contract.md）与代理规范（agents/）
 └── scripts/    # 跨账号复用的自动化脚本：gitee_mcp.py（发版）、db_migrate.py（PostgreSQL 增量迁移）
 ```
 
@@ -84,7 +84,7 @@ agent-react/
 1. **仓库放持久化工作区**：克隆在会话持久化目录（如 `repo/`），禁止放 `/tmp`。
 2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码、文档或 PR 正文。
 3. **严格分离“本地校验”与“远端发版”**：
-   - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest` + `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
+   - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest`（含 `backend/tests/test_internal_imports.py` 导包门禁）+ `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
    - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`（默认 `"base": "main"`、`"deploy": "auto"` 或指定动作），再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并至 `main`、删远端分支与同步本地 `main`。
 4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件（`TOKEN=$(cat ...)`）、禁止把 token 拼入 URL、禁止使用 `git reset --hard`、`git branch -D`、`git push --force` 或 `rm -rf`。
 5. **单一主干 `main` 提 PR 合并**：不再维护 `dev` 分支；所有改动基于 `origin/main` 切特性分支开发，最终单次 `pr-ship` 提 PR 合并到 `main`（自动附带 `[deploy: ...]` 标签触发 Webhook 部署）。
@@ -93,6 +93,7 @@ agent-react/
 
 ## Agent skills & 领域文档
 
+- **对外发布契约**：[docs/deploy-contract.md](docs/deploy-contract.md)（最小脱敏发布接口与验收契约）
 - **Gitee MCP 全流程**：[docs/agents/gitee-mcp-workflow.md](docs/agents/gitee-mcp-workflow.md)（配套脚本 `scripts/gitee_mcp.py`）
 - **数据库迁移规范**：[deploy/postgres/migrations/README.md](deploy/postgres/migrations/README.md)（配套脚本 `scripts/db_migrate.py`）
 - **Issue 追踪**：[docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)
