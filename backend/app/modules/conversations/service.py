@@ -1,6 +1,6 @@
 from typing import Any
 from collections.abc import Awaitable, Callable
-# 会话业务负责所有权、标题和活跃度。是否需要持久数据库会话取决于调用入口。
+# 会话业务负责所有权、标题、置顶和活跃度。是否需要持久数据库会话取决于调用入口。
 
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
@@ -11,8 +11,8 @@ from app.core.logging import get_logger  # 获取结构化日志器。
 from .exceptions import ChatThreadNotFoundError  # 引入 ChatThreadNotFoundError，供下文使用。
 from .models import ChatThread  # 引入 ChatThread，供下文使用。
 from .repository import ChatThreadRepository  # 引入 ChatThreadRepository，供下文使用。
-# 引入供本文件共用的 ChatThreadItem、CreateThreadRequest、RenameThreadRequest。
-from .schemas import ChatThreadItem, CreateThreadRequest, RenameThreadRequest
+# 引入供本文件共用的 ChatThreadItem、CreateThreadRequest、PinThreadRequest、RenameThreadRequest。
+from .schemas import ChatThreadItem, CreateThreadRequest, PinThreadRequest, RenameThreadRequest
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
@@ -33,6 +33,8 @@ class ChatThreadService:  # 定义 ChatThreadService 的数据结构与行为。
         return ChatThreadItem(  # 返回创建 ChatThreadItem 实例。
             thread_id=thread.id,  # 提供会话 ID。
             title=thread.title,  # 提供展示标题。
+            is_pinned=thread.pinned_at is not None,
+            pinned_at=thread.pinned_at,
             created_at=thread.created_at,  # 为调用传入 created_at。
             updated_at=thread.updated_at,  # 为调用传入 updated_at。
         )  # 结束 ChatThreadItem 的参数列表。
@@ -92,6 +94,18 @@ class ChatThreadService:  # 定义 ChatThreadService 的数据结构与行为。
             title=updated.title,  # 提供展示标题。
         )  # 结束参数声明，进入函数体。
         return self._to_item(updated)  # 返回_to_item 的结果。
+
+    async def pin_thread(self, user_id: int, request: PinThreadRequest) -> ChatThreadItem:
+        """置顶或取消置顶当前用户拥有的会话"""
+        thread = await self.require_owned(user_id, request.thread_id)
+        updated = await self._require_repo().set_pinned(thread, request.pinned)
+        logger.info(
+            "更新会话置顶状态",
+            user_id=user_id,
+            thread_id=str(updated.id),
+            pinned=request.pinned,
+        )
+        return self._to_item(updated)
 
     # 持久化删除已经过上层归属检查的会话。
     async def delete_thread(self, thread: ChatThread) -> None:  # 持久化删除已经过上层归属检查的会话。

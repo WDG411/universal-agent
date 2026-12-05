@@ -6,6 +6,7 @@ import type {  // 导入下方列出的共享依赖。
   CreateThreadRequest,  // 补全当前数据结构或表达式的这一项。
   DeleteThreadRequest,  // 补全当前数据结构或表达式的这一项。
   OkResponse,  // 补全当前数据结构或表达式的这一项。
+  PinThreadRequest,
   RenameThreadRequest,  // 补全当前数据结构或表达式的这一项。
   ThreadMessagesResponse,  // 补全当前数据结构或表达式的这一项。
   ThreadStateResponse,  // 补全当前数据结构或表达式的这一项。
@@ -47,6 +48,17 @@ export function useRenameThread() {  // 声明 useRenameThread 的调用入口�
     },  // 结束或衔接当前声明、表达式或组件参数。
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
+
+export function usePinThread() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: PinThreadRequest) =>
+      httpPost<PinThreadRequest, ChatThreadItem>('/chat-thread/pin', payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
+    },
+  });
+}
 
 export function useDeleteThread() {  // 声明 useDeleteThread 的调用入口及其输入约定。
   const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。

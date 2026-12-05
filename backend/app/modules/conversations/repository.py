@@ -18,13 +18,13 @@ class ChatThreadRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    # 按所有者和最后活跃时间组织会话侧栏。
+    # 按所有者、置顶时间与最后活跃时间组织会话侧栏。
     async def list_by_user(self, user_id: int) -> list[ChatThread]:
-        """查询指定用户的全部会话，按最后活跃时间倒序排列"""
+        """查询指定用户的全部会话，置顶会话优先按置顶时间倒序，其余按最后活跃时间倒序"""
         stmt = (
             select(ChatThread)
             .where(ChatThread.user_id == user_id)
-            .order_by(desc(ChatThread.updated_at))
+            .order_by(desc(ChatThread.pinned_at).nulls_last(), desc(ChatThread.updated_at))
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
@@ -58,6 +58,13 @@ class ChatThreadRepository:
         thread.title = title
         thread.title_source = "user"
         thread.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+        await self.session.refresh(thread)
+        return thread
+
+    async def set_pinned(self, thread: ChatThread, pinned: bool) -> ChatThread:
+        """设置或取消置顶（不改动 updated_at，取消置顶后自然回到原活跃时间排序位置）"""
+        thread.pinned_at = datetime.now(timezone.utc) if pinned else None
         await self.session.commit()
         await self.session.refresh(thread)
         return thread

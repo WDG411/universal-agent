@@ -16,6 +16,7 @@ import type {
   RevokeSessionsResponse,
   RevokeUserSessionsRequest,
   RoleItem,
+  SetUserStatusRequest,
   TestMailAccountRequest,
   ToggleAnnouncementRequest,
   ToggleMailAccountRequest,
@@ -60,6 +61,20 @@ export function useUpdateConsoleUser() {
       );
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.roles });
+    },
+  });
+}
+
+export function useSetConsoleUserStatus() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: SetUserStatusRequest) =>
+      httpPost<SetUserStatusRequest, ConsoleUserItem>('/console/users/set-status', body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
+        prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.users });
     },
   });
 }

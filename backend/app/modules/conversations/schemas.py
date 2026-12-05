@@ -22,6 +22,13 @@ class RenameThreadRequest(BaseModel):  # 定义 RenameThreadRequest 的数据结
     title: TrimmedTitle  # 声明展示标题的类型约束。
 
 
+class PinThreadRequest(BaseModel):
+    """置顶或取消置顶会话请求体"""
+
+    thread_id: UUID
+    pinned: bool
+
+
 class DeleteThreadRequest(BaseModel):  # 定义 DeleteThreadRequest 的数据结构与行为。
     """删除会话请求体"""
 
@@ -35,5 +42,7 @@ class ChatThreadItem(BaseModel):  # 定义 ChatThreadItem 的数据结构与行�
 
     thread_id: UUID  # 声明会话 ID的类型约束。
     title: str  # 声明展示标题的类型约束。
+    is_pinned: bool = False
+    pinned_at: datetime | None = None
     created_at: datetime  # 声明created_at的类型约束。
     updated_at: datetime  # 声明updated_at的类型约束。

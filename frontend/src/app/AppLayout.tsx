@@ -10,7 +10,13 @@ import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import { AnnouncementBanner } from '@/features/console/AnnouncementBanner';
 import { ConversationWorkspace } from '@/features/conversations/ConversationWorkspace';
-import { useCreateThread, useDeleteThread, useRenameThread, useThreadList } from '@/features/conversations/api';
+import {
+  useCreateThread,
+  useDeleteThread,
+  usePinThread,
+  useRenameThread,
+  useThreadList,
+} from '@/features/conversations/api';
 import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/components/ThreadSidebar';
 import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/attachments';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
@@ -34,6 +40,7 @@ export function AppLayout() {
   const threadListQuery = useThreadList();
   const createThreadMutation = useCreateThread();
   const renameThreadMutation = useRenameThread();
+  const pinThreadMutation = usePinThread();
   const deleteThreadMutation = useDeleteThread();
   const threads = threadListQuery.data ?? [];
   const activeThread = threads.find((thread) => thread.thread_id === threadId);
@@ -57,6 +64,15 @@ export function AppLayout() {
 
   async function handleRenameThread(targetId: string, title: string) {
     await renameThreadMutation.mutateAsync({ thread_id: targetId, title });
+  }
+
+  async function handlePinThread(targetId: string, pinned: boolean) {
+    try {
+      await pinThreadMutation.mutateAsync({ thread_id: targetId, pinned });
+      toast.success(pinned ? '已置顶会话' : '已取消置顶');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '更新置顶状态失败');
+    }
   }
 
   async function handleDeleteThread(targetId: string) {
@@ -102,6 +118,7 @@ export function AppLayout() {
     },
     onCreateThread: () => void handleCreateThread(),
     onRenameThread: (id: string, title: string) => void handleRenameThread(id, title),
+    onPinThread: (id: string, pinned: boolean) => void handlePinThread(id, pinned),
     onDeleteThread: (id: string) => void handleDeleteThread(id),
     onOpenConsole: hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
       ? () => {

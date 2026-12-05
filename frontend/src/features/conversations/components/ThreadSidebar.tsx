@@ -1,4 +1,4 @@
-// 负责会话导航、标题草稿和删除确认，兼容桌面固定侧栏与移动端抽屉关闭交互。
+// 负责会话导航、置顶、标题草稿和删除确认，兼容桌面固定侧栏与移动端抽屉关闭交互。
 
 import { useState } from 'react';
 import {
@@ -6,6 +6,8 @@ import {
   Check,
   MessageSquare,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Trash2,
@@ -31,6 +33,7 @@ interface ThreadSidebarProps {
   onSelectThread: (threadId: string) => void;
   onCreateThread: () => void;
   onRenameThread: (threadId: string, title: string) => void;
+  onPinThread: (threadId: string, pinned: boolean) => void;
   onDeleteThread: (threadId: string) => void;
   onOpenConsole?: () => void;
   onOpenSettings: () => void;
@@ -49,6 +52,7 @@ export function ThreadSidebar({
   onSelectThread,
   onCreateThread,
   onRenameThread,
+  onPinThread,
   onDeleteThread,
   onOpenConsole,
   onOpenSettings,
@@ -162,9 +166,8 @@ export function ThreadSidebar({
       </div>
 
       {/* 历史会话标题与筛选 */}
-      <div className="flex items-center justify-between px-4 pb-2">
+      <div className="flex items-center px-4 pb-2">
         <span className="text-[11px] font-medium text-[#475569]">历史会话</span>
-        <span className="font-mono text-[11px] text-[#475569] tabular-nums">{threads.length}</span>
       </div>
 
       {threads.length > 0 && (
@@ -202,6 +205,7 @@ export function ThreadSidebar({
           {visibleThreads.map((thread) => {
             const isActive = activeSection === 'chat' && thread.thread_id === activeThreadId;
             const isEditing = editingId === thread.thread_id;
+            const isPinned = Boolean(thread.is_pinned);
 
             return (
               <li
@@ -250,12 +254,19 @@ export function ThreadSidebar({
                       onClick={() => onSelectThread(thread.thread_id)}
                       className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left focus:outline-none"
                     >
-                      <MessageSquare
-                        className={cn(
-                          'size-3.5 shrink-0',
-                          isActive ? 'text-[#1D4ED8]' : 'text-[#64748B]',
-                        )}
-                      />
+                      {isPinned ? (
+                        <Pin
+                          className="size-3.5 shrink-0 text-[#1D4ED8]"
+                          aria-label="已置顶"
+                        />
+                      ) : (
+                        <MessageSquare
+                          className={cn(
+                            'size-3.5 shrink-0',
+                            isActive ? 'text-[#1D4ED8]' : 'text-[#64748B]',
+                          )}
+                        />
+                      )}
                       <span
                         className={cn(
                           'truncate text-[13px]',
@@ -266,6 +277,18 @@ export function ThreadSidebar({
                       </span>
                     </button>
                     <div className="flex shrink-0 items-center gap-0.5 pr-1.5 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
+                      <button
+                        type="button"
+                        title={isPinned ? '取消置顶' : '置顶'}
+                        aria-label={isPinned ? `取消置顶 ${thread.title}` : `置顶 ${thread.title}`}
+                        onClick={() => onPinThread(thread.thread_id, !isPinned)}
+                        className={cn(
+                          'inline-flex size-6 cursor-pointer items-center justify-center rounded-md hover:bg-white',
+                          isPinned ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#1D4ED8]',
+                        )}
+                      >
+                        {isPinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
+                      </button>
                       <button
                         type="button"
                         title="重命名"

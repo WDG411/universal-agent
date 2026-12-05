@@ -113,10 +113,12 @@ CREATE TABLE conversation.threads (
     user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id
     title varchar(200) NOT NULL DEFAULT '新会话',
     title_source varchar(20) NOT NULL DEFAULT 'default' CHECK (title_source IN ('default', 'auto', 'user')),
+    pinned_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_threads_owner_activity ON conversation.threads (user_id, updated_at DESC);
+CREATE INDEX ix_threads_owner_pin_activity ON conversation.threads (user_id, pinned_at DESC NULLS LAST, updated_at DESC);
 
 CREATE TABLE conversation.run_attempts (
     id uuid PRIMARY KEY,
