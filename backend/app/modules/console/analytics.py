@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from app.infra.redis import cache_get_json, cache_set_json
 from app.modules.auth.models import LoginSession, User
 from app.modules.conversations.models import ChatThread
 from app.modules.knowledge.models import KnowledgeBase, KnowledgeDocument
+from app.modules.models.models import ModelEntry, ModelPlatform
 from app.modules.runs.repository import RunAttempt
 
 from .models import SystemAnnouncement, SystemDailyMetric, SystemMailAccount
@@ -40,6 +41,12 @@ class AnalyticsTotalsSummary(BaseModel):
     ready_documents: int
     enabled_mail_accounts: int
     published_announcements: int
+    total_parent_chunks: int = 0
+    total_child_chunks: int = 0
+    total_storage_bytes: int = 0
+    total_models: int = 0
+    total_platforms: int = 0
+    avg_run_duration_ms: int = 0
 
 
 class RunStatusBreakdown(BaseModel):
@@ -48,6 +55,26 @@ class RunStatusBreakdown(BaseModel):
     cancelled: int = 0
     error: int = 0
     running: int = 0
+
+
+class DocumentStatusBreakdown(BaseModel):
+    ready: int = 0
+    processing: int = 0
+    uploaded: int = 0
+    failed: int = 0
+
+
+class CategoryCountItem(BaseModel):
+    key: str
+    count: int
+
+
+class TopUserUsageItem(BaseModel):
+    user_id: int
+    username: str
+    run_count: int = 0
+    thread_count: int = 0
+    kb_count: int = 0
 
 
 class DailyMetricPoint(BaseModel):
@@ -69,6 +96,10 @@ class AnalyticsOverviewResponse(BaseModel):
     realtime: AnalyticsRealtimeSummary
     totals: AnalyticsTotalsSummary
     run_status_breakdown: RunStatusBreakdown
+    document_status_breakdown: DocumentStatusBreakdown = Field(default_factory=DocumentStatusBreakdown)
+    model_kind_distribution: list[CategoryCountItem] = Field(default_factory=list)
+    provider_distribution: list[CategoryCountItem] = Field(default_factory=list)
+    top_active_users: list[TopUserUsageItem] = Field(default_factory=list)
     daily_series: list[DailyMetricPoint]
 
 
@@ -106,7 +137,7 @@ class ConsoleAnalyticsService:
             )
             await self.session.commit()
 
-        # 2. 查询全站核心资产总量与在线会话
+        # 2. 查询全站核心资产总量、在线会话、索引规模与平均对话耗时
         total_users = int(await self.session.scalar(select(func.count(User.id))) or 0)
         active_users_count = int(
             await self.session.scalar(select(func.count(User.id)).where(User.status == "active")) or 0
@@ -141,6 +172,24 @@ class ConsoleAnalyticsService:
             )
             or 0
         )
+        total_parent_chunks = int(
+            await self.session.scalar(select(func.coalesce(func.sum(KnowledgeDocument.parent_chunks), 0))) or 0
+        )
+        total_child_chunks = int(
+            await self.session.scalar(select(func.coalesce(func.sum(KnowledgeDocument.child_chunks), 0))) or 0
+        )
+        total_storage_bytes = int(
+            await self.session.scalar(select(func.coalesce(func.sum(KnowledgeDocument.size_bytes), 0))) or 0
+        )
+        total_models = int(await self.session.scalar(select(func.count(ModelEntry.id))) or 0)
+        total_platforms = int(await self.session.scalar(select(func.count(ModelPlatform.id))) or 0)
+        avg_duration_sec = await self.session.scalar(
+            select(func.avg(func.extract("epoch", RunAttempt.finished_at - RunAttempt.created_at))).where(
+                RunAttempt.status == "completed",
+                RunAttempt.finished_at.is_not(None),
+            )
+        )
+        avg_run_duration_ms = max(0, int(round(float(avg_duration_sec) * 1000))) if avg_duration_sec else 0
 
         # 3. 对话执行状态分布
         status_rows = (
@@ -158,7 +207,84 @@ class ConsoleAnalyticsService:
             running=status_map.get("running", 0),
         )
 
-        # 4. 读取 system.daily_metrics 持久历史 + 与源表历史/Redis 今日实时数据融合
+        # 4. 知识库文档状态分布、模型模态与供应商分布、高活跃用户 Top 5
+        doc_status_rows = (
+            await self.session.execute(
+                select(KnowledgeDocument.status, func.count(KnowledgeDocument.id)).group_by(KnowledgeDocument.status)
+            )
+        ).all()
+        doc_status_map = {str(st): int(cnt) for st, cnt in doc_status_rows}
+        doc_breakdown = DocumentStatusBreakdown(
+            ready=doc_status_map.get("ready", 0),
+            processing=doc_status_map.get("processing", 0),
+            uploaded=doc_status_map.get("uploaded", 0),
+            failed=doc_status_map.get("failed", 0),
+        )
+
+        model_kind_rows = (
+            await self.session.execute(
+                select(ModelEntry.kind, func.count(ModelEntry.id))
+                .group_by(ModelEntry.kind)
+                .order_by(func.count(ModelEntry.id).desc())
+            )
+        ).all()
+        model_kind_distribution = [CategoryCountItem(key=str(k), count=int(c)) for k, c in model_kind_rows]
+
+        provider_rows = (
+            await self.session.execute(
+                select(ModelPlatform.provider, func.count(ModelPlatform.id))
+                .group_by(ModelPlatform.provider)
+                .order_by(func.count(ModelPlatform.id).desc())
+            )
+        ).all()
+        provider_distribution = [CategoryCountItem(key=str(p), count=int(c)) for p, c in provider_rows]
+
+        # 活跃用户 Top 5（按对话执行次数与会话数综合排序）
+        thread_counts = {
+            int(uid): int(cnt)
+            for uid, cnt in (
+                await self.session.execute(
+                    select(ChatThread.user_id, func.count(ChatThread.id)).group_by(ChatThread.user_id)
+                )
+            ).all()
+        }
+        run_counts = {
+            int(uid): int(cnt)
+            for uid, cnt in (
+                await self.session.execute(
+                    select(ChatThread.user_id, func.count(RunAttempt.id))
+                    .join(RunAttempt, RunAttempt.thread_id == ChatThread.id)
+                    .group_by(ChatThread.user_id)
+                )
+            ).all()
+        }
+        kb_counts = {
+            int(uid): int(cnt)
+            for uid, cnt in (
+                await self.session.execute(
+                    select(KnowledgeBase.user_id, func.count(KnowledgeBase.id)).group_by(KnowledgeBase.user_id)
+                )
+            ).all()
+        }
+        all_users_basic = (
+            await self.session.execute(select(User.id, User.username).order_by(User.id.asc()))
+        ).all()
+        top_active_users = sorted(
+            (
+                TopUserUsageItem(
+                    user_id=int(uid),
+                    username=str(uname),
+                    run_count=run_counts.get(int(uid), 0),
+                    thread_count=thread_counts.get(int(uid), 0),
+                    kb_count=kb_counts.get(int(uid), 0),
+                )
+                for uid, uname in all_users_basic
+            ),
+            key=lambda item: (item.run_count, item.thread_count, item.kb_count, -item.user_id),
+            reverse=True,
+        )[:5]
+
+        # 5. 读取 system.daily_metrics 持久历史 + 与源表历史/Redis 今日实时数据融合
         stored_rows = list(
             (
                 await self.session.scalars(
@@ -270,8 +396,18 @@ class ConsoleAnalyticsService:
                 ready_documents=ready_docs,
                 enabled_mail_accounts=enabled_mail,
                 published_announcements=published_ann,
+                total_parent_chunks=total_parent_chunks,
+                total_child_chunks=total_child_chunks,
+                total_storage_bytes=total_storage_bytes,
+                total_models=total_models,
+                total_platforms=total_platforms,
+                avg_run_duration_ms=avg_run_duration_ms,
             ),
             run_status_breakdown=breakdown,
+            document_status_breakdown=doc_breakdown,
+            model_kind_distribution=model_kind_distribution,
+            provider_distribution=provider_distribution,
+            top_active_users=top_active_users,
             daily_series=[by_day[start_day + timedelta(days=i)] for i in range(normalized_days)],
         )
         await cache_set_json(

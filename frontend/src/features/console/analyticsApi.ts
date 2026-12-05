@@ -24,6 +24,12 @@ export interface AnalyticsTotalsSummary {
   ready_documents: number;
   enabled_mail_accounts: number;
   published_announcements: number;
+  total_parent_chunks: number;
+  total_child_chunks: number;
+  total_storage_bytes: number;
+  total_models: number;
+  total_platforms: number;
+  avg_run_duration_ms: number;
 }
 
 export interface RunStatusBreakdown {
@@ -32,6 +38,26 @@ export interface RunStatusBreakdown {
   cancelled: number;
   error: number;
   running: number;
+}
+
+export interface DocumentStatusBreakdown {
+  ready: number;
+  processing: number;
+  uploaded: number;
+  failed: number;
+}
+
+export interface CategoryCountItem {
+  key: string;
+  count: number;
+}
+
+export interface TopUserUsageItem {
+  user_id: number;
+  username: string;
+  run_count: number;
+  thread_count: number;
+  kb_count: number;
 }
 
 export interface DailyMetricPoint {
@@ -53,6 +79,10 @@ export interface AnalyticsOverviewResponse {
   realtime: AnalyticsRealtimeSummary;
   totals: AnalyticsTotalsSummary;
   run_status_breakdown: RunStatusBreakdown;
+  document_status_breakdown: DocumentStatusBreakdown;
+  model_kind_distribution: CategoryCountItem[];
+  provider_distribution: CategoryCountItem[];
+  top_active_users: TopUserUsageItem[];
   daily_series: DailyMetricPoint[];
 }
 
