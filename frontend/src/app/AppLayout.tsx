@@ -1,7 +1,8 @@
-// 登录后的工作台外壳：桌面端常驻侧栏，移动端切换为顶部导航条与滑出抽屉。
+// 登录后的工作台外壳：桌面端常驻侧栏，移动端切换为顶部导航条与带过渡动效的滑出抽屉。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Menu, Plus } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -16,6 +17,8 @@ import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/kn
 import { KnowledgeWorkspace } from '@/features/knowledge/components/KnowledgeWorkspace';
 import { logoutAuthSession } from '@/shared/api/token';
 import { clearWorkspaceSession } from './session';
+
+const DRAWER_EASE = [0.22, 1, 0.36, 1] as const;
 
 export function AppLayout() {
   const { threadId } = useParams<{ threadId?: string }>();
@@ -34,6 +37,17 @@ export function AppLayout() {
   const deleteThreadMutation = useDeleteThread();
   const threads = threadListQuery.data ?? [];
   const activeThread = threads.find((thread) => thread.thread_id === threadId);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMenuOpen]);
 
   async function handleCreateThread() {
     setMobileMenuOpen(false);
@@ -112,21 +126,38 @@ export function AppLayout() {
       {/* 桌面端常驻侧栏 */}
       <ThreadSidebar {...sidebarProps} className="hidden md:flex" />
 
-      {/* 移动端滑出抽屉侧栏 */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 flex md:hidden">
-          <div
-            aria-hidden="true"
-            onClick={() => setMobileMenuOpen(false)}
-            className="fixed inset-0 bg-slate-950/35 backdrop-blur-[2px]"
-          />
-          <ThreadSidebar
-            {...sidebarProps}
-            onClose={() => setMobileMenuOpen(false)}
-            className="relative z-10 w-[280px] max-w-[85vw] shadow-2xl"
-          />
-        </div>
-      )}
+      {/* 移动端滑出抽屉侧栏（带平滑位移与遮罩淡入淡出） */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-40 flex md:hidden">
+            <motion.div
+              aria-hidden="true"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22, ease: DRAWER_EASE }}
+              onClick={() => setMobileMenuOpen(false)}
+              className="fixed inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+            />
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="会话列表与导航菜单"
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ duration: 0.28, ease: DRAWER_EASE }}
+              className="relative z-10 h-full will-change-transform"
+            >
+              <ThreadSidebar
+                {...sidebarProps}
+                onClose={() => setMobileMenuOpen(false)}
+                className="h-full w-[280px] max-w-[85vw] overscroll-contain shadow-2xl"
+              />
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* 移动端顶部导航栏 */}
@@ -134,8 +165,9 @@ export function AppLayout() {
           <button
             type="button"
             aria-label="打开导航菜单"
+            aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen(true)}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-colors active:scale-95 hover:bg-[#F1F5F9] hover:text-[#0F172A]"
           >
             <Menu aria-hidden="true" className="size-4.5" />
           </button>
@@ -144,7 +176,7 @@ export function AppLayout() {
             type="button"
             aria-label="开启新对话"
             onClick={() => void handleCreateThread()}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#1D4ED8] transition-colors hover:bg-[#EFF6FF]"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#1D4ED8] transition-colors active:scale-95 hover:bg-[#EFF6FF]"
           >
             <Plus aria-hidden="true" className="size-4.5" />
           </button>
