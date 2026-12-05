@@ -333,6 +333,12 @@ export interface CreateKnowledgeBaseRequest {
   description?: string;
 }
 
+export interface UpdateKnowledgeBaseRequest {
+  kb_id: string;
+  name: string;
+  description?: string;
+}
+
 export interface UpdateKnowledgeConfigRequest {
   kb_id: string;
   config: KnowledgeRetrievalConfig;

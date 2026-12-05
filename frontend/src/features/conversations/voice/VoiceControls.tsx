@@ -18,7 +18,7 @@ interface VoiceControlsProps {
   onTranscript: (text: string) => void;
 }
 
-const voiceSettingsChanged = '语音设置已变化，请检查模型和音色，再开启语音。';
+const voiceSettingsChanged = '语音设置已变化，请检查模型和音色，再开启语音';
 
 export function VoiceControls({ accountId, threadId, completedReply, busy, interrupted, onTranscript }: VoiceControlsProps) {
   const [settingsError, setSettingsError] = useState<string>();

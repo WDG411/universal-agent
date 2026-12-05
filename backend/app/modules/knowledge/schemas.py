@@ -69,6 +69,14 @@ class CreateKnowledgeBaseRequest(BaseModel):  # 定义 CreateKnowledgeBaseReques
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""  # 设置可读约束说明并声明其类型。
 
 
+class UpdateKnowledgeBaseRequest(BaseModel):  # 定义 UpdateKnowledgeBaseRequest 的数据结构与行为。
+    """更新知识库名称与描述请求体"""
+
+    kb_id: UUID  # 声明知识库 ID的类型约束。
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]  # 声明name的类型约束。
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""  # 设置可读约束说明并声明其类型。
+
+
 class UpdateKnowledgeConfigRequest(BaseModel):  # 定义 UpdateKnowledgeConfigRequest 的数据结构与行为。
     """更新知识库检索/分块策略请求体"""
 

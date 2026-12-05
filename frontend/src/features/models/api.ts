@@ -103,7 +103,7 @@ export function useClearLocalVoiceProfiles() {
 
 export class ModelCatalogContractError extends Error {
   constructor() {
-    super('当前后端未提供职责模型目录，请检查是否启动了 agent-react 后端。');
+    super('当前后端未提供职责模型目录，请检查是否启动了 agent-react 后端');
   }
 }
 

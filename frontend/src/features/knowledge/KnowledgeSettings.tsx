@@ -99,10 +99,7 @@ export function KnowledgeSettings() {
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <p className="text-[13px] text-[#475569]">
-            粘贴你在 MinerU 开放平台申请的个人 Token。保存后会自动回显，可随时点击右侧眼睛图标查看明文或复制。
-          </p>
-          <div className="relative mt-1 flex items-center">
+          <div className="relative flex items-center">
             <input
               id="mineru-token-input"
               type={reveal ? 'text' : 'password'}
@@ -115,7 +112,7 @@ export function KnowledgeSettings() {
               autoComplete="off"
               spellCheck={false}
               disabled={query.isPending || update.isPending}
-              className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-white pr-20 pl-3 font-mono text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 disabled:bg-[#F1F5F9]"
+              className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-white pr-20 pl-3 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#64748B] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 disabled:bg-[#F1F5F9]"
             />
             <div className="absolute right-2 flex items-center gap-1">
               <button
@@ -192,7 +189,7 @@ export function KnowledgeSettings() {
             </span>
           </div>
           <p className="text-[13px] text-[#475569]">
-            独立 Worker 异步调用 MinerU 提取结构化 Markdown，支持复杂版面、表格与公式还原。
+            独立 Worker 异步调用 MinerU 提取结构化 Markdown，支持复杂版面、表格与公式还原
           </p>
           <ul className="flex flex-col gap-1 text-[13px] text-[#475569]">
             <li>• 超长 PDF（超过 200 页或 200 MB）自动按章节书签分批 OCR</li>
@@ -226,7 +223,7 @@ export function KnowledgeSettings() {
             </span>
           </div>
           <p className="text-[13px] text-[#475569]">
-            Markdown 与纯文本文件由后端直接读取 UTF-8 正文，无需依赖任何外部解析服务。
+            Markdown 与纯文本文件由后端直接读取 UTF-8 正文，无需依赖任何外部解析服务
           </p>
           <ul className="flex flex-col gap-1 text-[13px] text-[#475569]">
             <li>• 上传并确认分块参数后立即进入向量索引流程</li>

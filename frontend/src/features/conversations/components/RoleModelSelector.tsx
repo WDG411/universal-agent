@@ -187,14 +187,14 @@ export function RoleModelSelector({
                   </div>
                   {active.kind === 'embedding' && (
                     <p className="shrink-0 border-t border-slate-100 px-2.5 pt-1.5 pb-1 leading-relaxed text-slate-500">
-                      {embeddingConflict && '已选模型与挂载索引不兼容，此会话按索引匹配。'}
+                      {embeddingConflict && '已选模型与挂载索引不兼容，此会话按索引匹配'}
                       {!embeddingConflict && (attachedEmbeddingModels.length
-                        ? '只能选与全部挂载索引兼容的模型。'
-                        : '指定模型后，仅检索使用该模型的知识库。')}
+                        ? '只能选与全部挂载索引兼容的模型'
+                        : '指定模型后，仅检索使用该模型的知识库')}
                     </p>
                   )}
                   {active.kind === 'rerank' && (
-                    <p className="shrink-0 border-t border-slate-100 px-2.5 pt-1.5 pb-1 text-slate-500">知识库启用重排时使用。</p>
+                    <p className="shrink-0 border-t border-slate-100 px-2.5 pt-1.5 pb-1 text-slate-500">知识库启用重排时使用</p>
                   )}
                 </div>
               )}

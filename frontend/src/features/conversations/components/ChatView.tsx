@@ -155,7 +155,7 @@ export function ChatView({
                 今天想一起完成什么？
               </h1>
               <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-500">
-                创建新对话即可按职责自由切换模型、挂载私有知识库，并实时查看智能体执行链路。
+                创建新对话即可按职责自由切换模型、挂载私有知识库，并实时查看智能体执行链路
               </p>
 
               <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
@@ -192,7 +192,7 @@ export function ChatView({
                   </span>
                   <h3 className="mt-3 text-sm font-semibold text-slate-900">多职责对话推演</h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                    意图路由、常规回复与质量复核各司其职，支持长对话检查点恢复。
+                    意图路由、常规回复与质量复核各司其职，支持长对话检查点恢复
                   </p>
                 </div>
                 <span className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-slate-600 group-hover:text-slate-950">
@@ -217,7 +217,7 @@ export function ChatView({
                   </div>
                   <h3 className="mt-3 text-sm font-semibold text-slate-900">私有知识库检索</h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                    上传 PDF、Office 或 Markdown 文档，支持混合召回与来源核验。
+                    上传 PDF、Office 或 Markdown 文档，支持混合召回与来源核验
                   </p>
                 </div>
                 <span className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-slate-600 group-hover:text-slate-950">
@@ -237,7 +237,7 @@ export function ChatView({
                   </span>
                   <h3 className="mt-3 text-sm font-semibold text-slate-900">模型与解析设置</h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                    同步百炼模型目录、配置个人 MinerU Token 与语音音色偏好。
+                    同步百炼模型目录、配置个人 MinerU Token 与语音音色偏好
                   </p>
                 </div>
                 <span className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-slate-600 group-hover:text-slate-950">
@@ -265,7 +265,7 @@ export function ChatView({
                         开始一段新对话
                       </h3>
                       <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-                        在下方输入框直接提问，或点击推荐示例快速体验多职责编排与知识库检索。
+                        在下方输入框直接提问，或点击推荐示例快速体验多职责编排与知识库检索
                       </p>
                     </div>
 

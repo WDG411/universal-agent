@@ -305,7 +305,7 @@ export function ThreadSidebar({
           title="确认删除会话"
           description={
             pendingDeleteThread
-              ? `删除后将永久清空会话「${pendingDeleteThread.title}」及其历史记忆，此操作不可撤销。`
+              ? `删除后将永久清空会话「${pendingDeleteThread.title}」及其历史记忆，此操作不可撤销`
               : undefined
           }
         >

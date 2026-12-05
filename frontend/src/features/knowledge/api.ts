@@ -17,6 +17,7 @@ import type {  // 导入下方列出的共享依赖。
   RetrievePreviewRequest,  // 补全当前数据结构或表达式的这一项。
   RetryDocumentRequest,  // 补全当前数据结构或表达式的这一项。
   ToggleDocumentRequest,  // 补全当前数据结构或表达式的这一项。
+  UpdateKnowledgeBaseRequest,
   UpdateKnowledgeConfigRequest,
   UpdateKnowledgeSettingsRequest,  // 补全当前数据结构或表达式的这一项。
 } from '@/protocol/api';  // 使用这段固定文本、标签或类名。
@@ -83,6 +84,17 @@ export function useCreateKnowledgeBase() {  // 声明 useCreateKnowledgeBase 的
     },  // 结束或衔接当前声明、表达式或组件参数。
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
+
+export function useUpdateKnowledgeBase() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: UpdateKnowledgeBaseRequest) =>
+      httpPost<UpdateKnowledgeBaseRequest, KnowledgeBaseItem>('/knowledge/update', payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: knowledgeQueryKeys.list });
+    },
+  });
+}
 
 export function useUpdateKnowledgeConfig() {  // 声明 useUpdateKnowledgeConfig 的调用入口及其输入约定。
   const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。

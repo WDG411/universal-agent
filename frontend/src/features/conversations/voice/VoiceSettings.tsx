@@ -112,7 +112,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200/90 bg-amber-50/80 px-4 py-3">
           <div>
             <h3 className="text-sm font-medium text-amber-950">语音模型未配置完整</h3>
-            <p className="mt-0.5 text-xs text-amber-800">请先在「模型」标签页添加或启用 DashScope 的语音识别与语音合成模型。</p>
+            <p className="mt-0.5 text-xs text-amber-800">请先在「模型」标签页添加或启用 DashScope 的语音识别与语音合成模型</p>
           </div>
           <Button size="sm" variant="outline" onClick={onOpenModels}>查看模型列表</Button>
         </div>
@@ -124,7 +124,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass}>
             <div>
               <label htmlFor="voice-recognition-model" className={titleClass}>语音识别模型</label>
-              <p id="voice-recognition-help" className={helpClass}>用于转写聊天中的语音输入。</p>
+              <p id="voice-recognition-help" className={helpClass}>用于转写聊天中的语音输入</p>
             </div>
             <Select
               id="voice-recognition-model"
@@ -140,7 +140,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass + ' md:items-start'}>
             <div>
               <h3 id="voice-profiles-title" className={titleClass}>播报音色</h3>
-              <p className={helpClass}>选择助手朗读回复时使用的系统音色或个人音色。</p>
+              <p className={helpClass}>选择助手朗读回复时使用的系统音色或个人音色</p>
             </div>
             <div className="min-w-0 space-y-2">
               {config.system_voices.length > 0 && (
@@ -249,7 +249,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                         )}
                         {remoteFailure && (
                           <div className="mt-1 flex basis-full flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-950">
-                            <p role="alert">百炼未确认删除。仅移除本地记录后，音色可能仍保留在百炼。</p>
+                            <p role="alert">百炼未确认删除，仅移除本地记录后音色可能仍保留在百炼</p>
                             <Button variant="outline" size="sm" disabled={removeProfile.isPending} onClick={() => removeProfile.mutate({ voice_id: voice.id, local_only: true })}>
                               确认仅移除本地记录
                             </Button>
@@ -270,13 +270,13 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
       <section className={cardClass} aria-labelledby="voice-enrollment-title">
         <h2 id="voice-enrollment-title" className={cardHeaderClass}>复刻我的声音</h2>
         {!ttsModel ? (
-          <p className="px-5 py-6 text-center text-sm text-slate-500">启用支持音色复刻的模型后即可创建个人音色。</p>
+          <p className="px-5 py-6 text-center text-sm text-slate-500">启用支持音色复刻的模型后即可创建个人音色</p>
         ) : (
           <form className="divide-y divide-slate-100" onSubmit={(event) => { event.preventDefault(); create(); }}>
             <div className={rowClass}>
               <div>
                 <h3 className={titleClass}>声音样本</h3>
-                <p className={helpClass}>在安静环境自然朗读，推荐 10–20 秒，最长 60 秒。</p>
+                <p className={helpClass}>在安静环境自然朗读，推荐 10–20 秒，最长 60 秒</p>
               </div>
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
@@ -358,7 +358,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                   {currentScript.text}
                 </p>
                 <p className="mt-2 text-[11px] leading-5 text-slate-500">
-                  建议距离麦克风 20–30 厘米，吐字清晰、语调平稳，避免背景杂音与突然停顿。
+                  建议距离麦克风 20–30 厘米，吐字清晰、语调平稳，避免背景杂音与突然停顿
                 </p>
               </div>
             </div>
@@ -366,7 +366,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
             <div className={rowClass}>
               <div>
                 <label htmlFor="voice-enrollment-name" className={titleClass}>音色名称</label>
-                <p className={helpClass}>用于区分你的不同个人音色。</p>
+                <p className={helpClass}>用于区分你的不同个人音色</p>
               </div>
               <Input
                 id="voice-enrollment-name"
@@ -380,7 +380,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
             <div className={rowClass}>
               <div>
                 <label htmlFor="voice-enrollment-model" className={titleClass}>语音合成模型</label>
-                <p className={helpClass}>复刻音色将绑定至所选百炼合成模型。</p>
+                <p className={helpClass}>复刻音色将绑定至所选百炼合成模型</p>
               </div>
               <Select
                 id="voice-enrollment-model"
@@ -398,7 +398,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                   checked={confirmed}
                   onChange={(event) => setConfirmed(event.target.checked)}
                 />
-                这是我自己的声音，我同意将样本发送给阿里云百炼用于音色复刻。
+                这是我自己的声音，我同意将样本发送给阿里云百炼用于音色复刻
               </label>
               <div className="shrink-0 text-right">
                 <Button type="submit" variant="primary" size="sm" disabled={!canEditSample || !confirmed || !audio.sample || !name.trim()}>

@@ -33,7 +33,7 @@ export function useVoicePlayback() {
       } catch (err) {
         if (request.current !== controller || controller.signal.aborted) return;
         const denied = err instanceof DOMException && err.name === 'NotAllowedError';
-        setError(denied ? '浏览器阻止了自动播放，请点击朗读或试听。' : err instanceof Error ? err.message : '语音播放失败。');
+        setError(denied ? '浏览器阻止了自动播放，请点击朗读或试听' : err instanceof Error ? err.message : '语音播放失败');
       } finally {
         controller.abort();
         if (request.current === controller) {

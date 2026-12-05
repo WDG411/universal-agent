@@ -8,6 +8,7 @@ import {
   FlaskConical,
   Layers,
   Loader2,
+  Pencil,
   Plus,
   Settings2,
   Trash2,
@@ -28,6 +29,7 @@ import {
   useDeleteKnowledgeBase,
   useDeleteKnowledgeDocument,
   useKnowledgeBaseList,
+  useUpdateKnowledgeBase,
   useUpdateKnowledgeConfig,
   useUploadKnowledgeDocument,
 } from '../api';
@@ -73,6 +75,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
   const modelCatalog = useModelCatalog();
   const kbListQuery = useKnowledgeBaseList();
   const createKbMutation = useCreateKnowledgeBase();
+  const updateKbMutation = useUpdateKnowledgeBase();
   const updateConfigMutation = useUpdateKnowledgeConfig();
   const deleteKbMutation = useDeleteKnowledgeBase();
   const uploadDocMutation = useUploadKnowledgeDocument();
@@ -86,6 +89,9 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const [editingKb, setEditingKb] = useState<KnowledgeBaseItem | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
   const [tab, setTab] = useState<'documents' | 'settings' | 'retrieve'>('documents');
   const [chunkDraft, setChunkDraft] = useState<ChunkDraft>();
   const [topKDraft, setTopKDraft] = useState<{ kbId: string; value: string }>();
@@ -187,6 +193,27 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
     }
   }
 
+  function openEditKb(kb: KnowledgeBaseItem) {
+    setEditingKb(kb);
+    setEditName(kb.name);
+    setEditDesc(kb.description || '');
+  }
+
+  async function handleUpdateKb() {
+    if (!editingKb || !editName.trim()) return;
+    try {
+      const updated = await updateKbMutation.mutateAsync({
+        kb_id: editingKb.kb_id,
+        name: editName.trim(),
+        description: editDesc.trim(),
+      });
+      setEditingKb(null);
+      toast.success(`知识库已更新为「${updated.name}」`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '更新知识库失败');
+    }
+  }
+
   async function handleDeleteKb(kb: KnowledgeBaseItem) {
     try {
       await deleteKbMutation.mutateAsync({ kb_id: kb.kb_id });
@@ -275,7 +302,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
             </DialogTrigger>
             <DialogContent
               title="新建知识库"
-              description="创建独立的领域文档空间，支持父子分块持久化（PostgreSQL + Milvus 3.0）。"
+              description="创建独立的领域文档空间，支持父子分块持久化（PostgreSQL + Milvus 3.0）"
             >
               <div className="space-y-4">
                 <div>
@@ -349,17 +376,32 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
               >
                 <div className="flex items-start justify-between gap-2">
                   <span className="truncate text-xs font-semibold text-zinc-900">{kb.name}</span>
-                  <button
-                    type="button"
-                    title="删除知识库"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPendingDeleteKb(kb);
-                    }}
-                    className="cursor-pointer rounded-md p-1 text-zinc-400 opacity-100 transition-all hover:bg-red-50 hover:text-red-600 md:opacity-0 md:group-hover:opacity-100"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100">
+                    <button
+                      type="button"
+                      title="重命名知识库"
+                      aria-label="重命名知识库"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openEditKb(kb);
+                      }}
+                      className="cursor-pointer rounded-md p-1 text-zinc-400 transition-colors hover:bg-blue-50 hover:text-[#1D4ED8]"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="删除知识库"
+                      aria-label="删除知识库"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPendingDeleteKb(kb);
+                      }}
+                      className="cursor-pointer rounded-md p-1 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
                 <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-500">
                   {kb.description || '未填写描述'}
@@ -448,7 +490,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                           onValueChange={(value) => setChunkDraft({ ...chunkSettings, embeddingModel: value })}
                         />
                         {hasSubmittedDocuments && (
-                          <p className="mt-1.5 text-xs text-zinc-500">库中已有提交入库的文档，更换向量模型需重建索引。</p>
+                          <p className="mt-1.5 text-xs text-zinc-500">库中已有提交入库的文档，更换向量模型需重建索引</p>
                         )}
                       </div>
                       <label className="text-xs font-medium text-zinc-700">
@@ -476,7 +518,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                         />
                       </label>
                       <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
-                        <p className="text-xs text-zinc-500">确认入库时可使用这些默认设置。</p>
+                        <p className="text-xs text-zinc-500">确认入库时可使用这些默认设置</p>
                         <Button type="submit" size="sm" disabled={!hasChunkChanges}>
                           {updateConfigMutation.isPending ? '保存中…' : '保存入库设置'}
                         </Button>
@@ -510,7 +552,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                         : '拖拽文件到此处，或点击选择本地文档'}
                   </p>
                   <p className="mt-1 text-[11px] text-zinc-400">
-                    支持 MD、TXT、PDF、Office 和图片。上传后可在文档列表中配置并确认入库。
+                    支持 MD、TXT、PDF、Office 和图片，上传后可在文档列表中配置并确认入库
                   </p>
                 </div>
 
@@ -530,7 +572,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                     <div>
                       <div className="text-xs font-semibold text-zinc-900">多查询检索</div>
                       <p className="mt-0.5 text-[11px] text-zinc-500">
-                        改写术语或拆分复合问题，和原问题一起检索。开启后会增加一次模型调用。
+                        改写术语或拆分复合问题，和原问题一起检索，开启后会增加一次模型调用
                       </p>
                     </div>
                     <Switch
@@ -564,7 +606,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                           开启 Cross-Encoder 精排重打分 (Rerank)
                         </div>
                         <div className="mt-0.5 text-[11px] text-zinc-500">
-                          用原问题精排来自已启用文档的候选，返回前 {activeKb.config.top_k} 个父块。
+                          用原问题精排来自已启用文档的候选，返回前 {activeKb.config.top_k} 个父块
                         </div>
                       </div>
                       <Switch
@@ -653,6 +695,59 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
       )}
 
       <DialogRoot
+        open={editingKb !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingKb(null);
+        }}
+      >
+        <DialogContent title="编辑知识库">
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleUpdateKb();
+            }}
+          >
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                知识库名称
+              </label>
+              <Input
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                placeholder="例如：后端开发规范手册"
+                maxLength={120}
+                autoFocus
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                用途说明（可选）
+              </label>
+              <Input
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                placeholder="简述包含的文档范围，辅助知识库助手检索"
+                maxLength={500}
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setEditingKb(null)}>
+                取消
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!editName.trim() || updateKbMutation.isPending}
+              >
+                {updateKbMutation.isPending ? '保存中…' : '保存'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </DialogRoot>
+
+      <DialogRoot
         open={pendingDeleteKb !== null}
         onOpenChange={(open) => {
           if (!open) setPendingDeleteKb(null);
@@ -662,7 +757,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
           title="确认删除知识库"
           description={
             pendingDeleteKb
-              ? `删除知识库「${pendingDeleteKb.name}」将永久清除其下全部文档、父章节块及向量索引，此操作不可撤销。`
+              ? `删除知识库「${pendingDeleteKb.name}」将永久清除其下全部文档、父章节块及向量索引，此操作不可撤销`
               : undefined
           }
         >
@@ -698,7 +793,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
           description={
             pendingDeleteDoc
               ? pendingDeleteDoc.status === 'uploaded'
-                ? `将删除已上传的原始文件「${pendingDeleteDoc.name}」。`
+                ? `将删除已上传的原始文件「${pendingDeleteDoc.name}」`
                 : `移除文档「${pendingDeleteDoc.name}」将同步清理其父块与 Milvus 向量切片，是否继续？`
               : undefined
           }

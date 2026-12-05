@@ -87,6 +87,16 @@ class KnowledgeRepository:
         await self.session.refresh(kb)
         return kb
 
+    async def update_kb_meta(
+        self, kb: KnowledgeBase, *, name: str, description: str,
+    ) -> KnowledgeBase:
+        kb.name = name
+        kb.description = description
+        kb.updated_at = datetime.now(timezone.utc)
+        await self.session.commit()
+        await self.session.refresh(kb)
+        return kb
+
     async def update_kb_config(
         self, kb: KnowledgeBase, config: dict[str, Any], embedding_model: str,
     ) -> KnowledgeBase:

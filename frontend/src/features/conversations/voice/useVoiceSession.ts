@@ -65,11 +65,11 @@ export function useVoiceSession(threadId: string, paused: boolean, onTranscript:
         const text = (await transcribeSpeech(modelId, encodeVoiceWav(samples), transcription.signal)).trim();
         if (transcription.signal.aborted || controller.signal.aborted || !isCurrent() || isChatBusy(threadId)) return;
         if (text) transcriptCallback.current(text);
-        else setError('没有识别到文字，请再说一次。');
+        else setError('没有识别到文字，请再说一次');
       } catch (err) {
         if (!transcription.signal.aborted && !controller.signal.aborted) {
           if (isVoiceSelectionError(err)) onSelectionUnavailable();
-          else setError(err instanceof Error ? err.message : '语音识别失败，请重试。');
+          else setError(err instanceof Error ? err.message : '语音识别失败，请重试');
         }
       } finally {
         if (pending.current === transcription) {

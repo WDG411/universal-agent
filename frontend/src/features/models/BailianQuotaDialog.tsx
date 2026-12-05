@@ -55,7 +55,7 @@ export function BailianQuotaDialog({ platform, onClose }: { platform: ModelPlatf
   return (
     <DialogContent
       title={`${platform.name} · 限流配额与定价`}
-      description="数据实时来自百炼 /api/v1/models 与 /api/v1/models/limits 接口。"
+      description="数据实时来自百炼 /api/v1/models 与 /api/v1/models/limits 接口"
       className="w-[calc(100vw-2rem)] max-w-4xl max-h-[85dvh] flex flex-col"
     >
       <div className="mb-3 flex flex-wrap items-center gap-2">

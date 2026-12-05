@@ -306,7 +306,7 @@ export function RoleManagement() {
         {editor?.kind === 'delete' ? (
           <DialogContent
             title={`删除角色「${editor.role.name}」？`}
-            description="删除后该角色将从所有关联用户中移除，操作不可恢复。"
+            description="删除后该角色将从所有关联用户中移除，操作不可恢复"
             className="max-w-md"
           >
             <div className="flex justify-end gap-2 pt-2">
@@ -321,7 +321,7 @@ export function RoleManagement() {
         ) : editor ? (
           <DialogContent
             title={editor.kind === 'create' ? '新建角色' : `编辑角色 · ${editor.role.name}`}
-            description="在权限树中勾选模块或细粒度权限点，保存后立即对关联用户生效。"
+            description="在权限树中勾选模块或细粒度权限点，保存后立即对关联用户生效"
             className="max-w-lg"
           >
             <form className="space-y-4" onSubmit={handleSubmit}>

@@ -32,7 +32,7 @@ export function VoiceReferenceRecovery({ models, cleanup }: VoiceReferenceRecove
       ))}
       {selected && (
         <>
-          <p>将移除你在「{selected.label}」上的本地音色记录。百炼里的音色需另行删除。</p>
+          <p>将移除你在「{selected.label}」上的本地音色记录，百炼里的音色需另行删除</p>
           {cleanup.error && <p role="alert" className="text-red-700">{cleanup.error.message}</p>}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" disabled={cleanup.isPending} onClick={() => setSelectedId(null)}>
@@ -43,7 +43,7 @@ export function VoiceReferenceRecovery({ models, cleanup }: VoiceReferenceRecove
                 onSuccess: ({ removed_voice_profiles }) => {
                   setCleared((ids) => [...ids, selected.id]);
                   setSelectedId(null);
-                  setNotice('已清理「' + selected.label + '」的 ' + removed_voice_profiles + ' 条本地音色记录。');
+                  setNotice('已清理「' + selected.label + '」的 ' + removed_voice_profiles + ' 条本地音色记录');
                 },
               })}
             >
@@ -52,7 +52,7 @@ export function VoiceReferenceRecovery({ models, cleanup }: VoiceReferenceRecove
           </div>
         </>
       )}
-      {!remaining.length && <p>可以重试刚才的操作。</p>}
+      {!remaining.length && <p>可以重试刚才的操作</p>}
     </div>
   );
 }

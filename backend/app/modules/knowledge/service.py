@@ -43,6 +43,7 @@ from .schemas import (  # 从 .schemas 引入下面这组依赖。
     RetrievePreviewRequest,  # 补全当前多行表达式的组成项。
     RetryDocumentRequest,  # 补全当前多行表达式的组成项。
     ToggleDocumentRequest,  # 补全当前多行表达式的组成项。
+    UpdateKnowledgeBaseRequest,
     UpdateKnowledgeConfigRequest,
     UpdateKnowledgeSettingsRequest,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
@@ -142,6 +143,23 @@ class KnowledgeService:  # 定义 KnowledgeService 的数据结构与行为。
         )  # 结束 self.repo.create_kb 的参数列表。
         logger.info("创建知识库", user_id=user_id, kb_id=str(kb.id), name=kb.name)  # 记录关键运行进展。
         return self._to_kb_item(kb, [])  # 返回_to_kb_item 的结果。
+
+    async def update_knowledge_base(
+        self,
+        user_id: int,
+        request: UpdateKnowledgeBaseRequest,
+    ) -> KnowledgeBaseItem:
+        kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=True)
+        if kb is None:
+            raise KnowledgeBaseNotFoundError()
+        updated = await self.repo.update_kb_meta(
+            kb,
+            name=request.name.strip(),
+            description=request.description.strip(),
+        )
+        docs = await self.repo.list_documents_with_jobs(user_id, updated.id)
+        logger.info("更新知识库信息", user_id=user_id, kb_id=str(updated.id), name=updated.name)
+        return self._to_kb_item(updated, docs)
 
     # 检验模型存在性和索引相容性。已有提交文档时更换嵌入模型需要单独重建。
     async def update_config(  # 检验模型存在性和索引相容性。已有提交文档时更换嵌入模型需要单独重建。

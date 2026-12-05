@@ -105,7 +105,7 @@ export function ConsolePage() {
           <div className="flex max-w-sm flex-col items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-6 py-8 text-center">
             <ShieldAlert aria-hidden="true" className="size-8 text-[#94A3B8]" />
             <p className="text-sm font-medium text-[#0F172A]">暂无可访问的管理模块</p>
-            <p className="text-xs text-[#64748B]">当前账号尚未分配控制台子模块读权限，请联系管理员配置角色权限。</p>
+            <p className="text-xs text-[#64748B]">当前账号尚未分配控制台子模块读权限，请联系管理员配置角色权限</p>
           </div>
         </main>
       ) : isAnalyticsPage ? (
