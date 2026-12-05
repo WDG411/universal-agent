@@ -109,7 +109,7 @@ export function ChatView({
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-white">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/90 px-5 backdrop-blur-md">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-3.5 backdrop-blur-md sm:px-5">
         <div className="flex min-w-0 items-center gap-2.5">
           <h2 className="truncate text-sm font-semibold tracking-tight text-slate-950">
             {threadTitle ?? '工作台首页'}
@@ -122,20 +122,21 @@ export function ChatView({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={onToggleInspector}
             title={isInspectorOpen ? '收起调试面板' : '展开调试面板'}
+            aria-expanded={isInspectorOpen}
             className={cn(
-              'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors',
+              'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors active:scale-95',
               isInspectorOpen
                 ? 'bg-[#1D4ED8] text-white hover:bg-[#2563EB]'
                 : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]',
             )}
           >
             <PanelRight className="size-3.5" />
-            <span className="hidden sm:inline">SSE 调试</span>
+            <span>SSE 调试</span>
           </button>
         </div>
       </header>

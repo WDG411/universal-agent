@@ -1,6 +1,6 @@
-// 按需查看事件、token 合并内容和服务端图快照。
+// 按需查看事件、token 合并内容和服务端图快照，桌面端分栏展开，移动端全屏/侧滑抽屉平滑覆盖。
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import {
   ChevronRight,
@@ -9,13 +9,28 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import type { ThreadStateResponse } from '@/protocol/api';
 import { Badge } from '@/shared/components/ui/Badge';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
 import type { DiagnosticTurn, RecordedSseEvent } from '../eventLog';
 import { useInspectorStore } from '../store';
+
+const DRAWER_EASE = [0.22, 1, 0.36, 1] as const;
+const DESKTOP_MEDIA_QUERY = '(min-width: 1024px)';
+
+function subscribeDesktopMedia(onStoreChange: () => void) {
+  if (typeof window === 'undefined' || !window.matchMedia) return () => {};
+  const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+  mql.addEventListener('change', onStoreChange);
+  return () => mql.removeEventListener('change', onStoreChange);
+}
+
+function getDesktopMediaSnapshot() {
+  if (typeof window === 'undefined' || !window.matchMedia) return true;
+  return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+}
 
 interface InspectorDrawerProps {
   threadId?: string;
@@ -40,16 +55,16 @@ function TokenRow({ item }: { item: RecordedSseEvent }) {
   return (
     <details className="group overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#F1F5F9]/50">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 hover:bg-[#F1F5F9]">
-        <span className="flex items-center gap-1.5">
-          <ChevronRight className="size-3.5 text-[#475569] transition-transform group-open:rotate-90" />
-          <span className="inline-flex items-center rounded-full bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#0F172A]">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ChevronRight className="size-3.5 shrink-0 text-[#475569] transition-transform group-open:rotate-90" />
+          <span className="inline-flex shrink-0 items-center rounded-full bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#0F172A]">
             token
           </span>
-          <span className="text-xs text-[#475569]">
+          <span className="truncate text-xs text-[#475569]">
             {fragments ? `${count} 个分片` : `已合并 ${count} 个分片`}
           </span>
         </span>
-        <span className="font-mono text-[11px] text-[#475569] tabular-nums">{item.timestamp}</span>
+        <span className="shrink-0 font-mono text-[11px] text-[#475569] tabular-nums">{item.timestamp}</span>
       </summary>
       <div className="max-h-56 overflow-auto border-t border-[#E2E8F0] bg-white px-3 py-2">
         <p className="mb-1.5 break-all font-mono text-[11px] text-[#475569]">{message_id}</p>
@@ -102,27 +117,27 @@ function EventRow({ item }: { item: RecordedSseEvent }) {
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
         className={cn(
-          'group flex w-full cursor-pointer items-center justify-between px-2.5 py-2 text-left transition-colors',
+          'group flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors',
           isInterrupt ? 'hover:bg-[#DBEAFE]/70' : 'hover:bg-[#F1F5F9]',
         )}
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <ChevronRight
             className={cn(
-              'size-3.5 text-[#475569] transition-transform',
+              'size-3.5 shrink-0 text-[#475569] transition-transform',
               expanded && 'rotate-90',
             )}
           />
           <span
             className={cn(
-              'inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[11px] font-medium',
+              'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-[11px] font-medium',
               eventPillClass(item.event.event),
             )}
           >
             {item.event.event}
           </span>
         </div>
-        <span className="font-mono text-[11px] text-[#475569] tabular-nums">{item.timestamp}</span>
+        <span className="shrink-0 font-mono text-[11px] text-[#475569] tabular-nums">{item.timestamp}</span>
       </button>
 
       {expanded && (
@@ -184,39 +199,42 @@ export function InspectorDrawer({
   const turns = useInspectorStore((state) => threadId ? state.turnsByThread[threadId] : undefined);
   const liveState = useInspectorStore((state) => threadId ? state.liveStateByThread[threadId] : undefined);
   const clearThreadEvents = useInspectorStore((s) => s.clearThreadEvents);
+  const isDesktop = useSyncExternalStore(subscribeDesktopMedia, getDesktopMediaSnapshot, () => true);
 
-  if (!isOpen) {
-    return null;
-  }
+  useEffect(() => {
+    if (!isOpen || isDesktop) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        toggleOpen();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isDesktop, toggleOpen]);
 
   const displayState = serverState ?? liveState;
 
-  return (
-    <motion.aside
-      initial={{ opacity: 0, x: 18 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ duration: 0.18 }}
-      className="flex h-full w-[360px] shrink-0 flex-col border-l border-[#E2E8F0] bg-[#F8FAFC]"
-    >
+  const panelContent = (
+    <>
       {/* 面板顶栏 */}
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-4">
-        <div className="flex items-center gap-2">
-          <Eye className="size-4 text-[#1D4ED8]" />
-          <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">SSE 调试检查器</h2>
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/95 px-4 backdrop-blur-sm">
+        <div className="flex min-w-0 items-center gap-2">
+          <Eye className="size-4 shrink-0 text-[#1D4ED8]" />
+          <h2 className="font-headline truncate text-[15px] font-semibold text-[#0F172A]">SSE 调试检查器</h2>
           {threadId && (
-            <span className="rounded-md bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10px] text-[#475569]">
+            <span className="shrink-0 rounded-md bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10px] text-[#475569]">
               {threadId.slice(0, 8)}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {tab === 'events' && threadId && (
             <Button
               size="icon"
               variant="ghost"
               onClick={() => clearThreadEvents(threadId)}
               title="清空事件记录"
-              className="h-7 w-7 text-[#64748B] hover:text-[#0F172A]"
+              className="h-8 w-8 text-[#64748B] hover:text-[#0F172A] lg:h-7 lg:w-7"
             >
               <Trash2 className="size-3.5" />
             </Button>
@@ -228,13 +246,20 @@ export function InspectorDrawer({
               onClick={onRefreshState}
               disabled={isStateLoading}
               title="刷新后端快照"
-              className="h-7 w-7 text-[#64748B] hover:text-[#0F172A]"
+              className="h-8 w-8 text-[#64748B] hover:text-[#0F172A] lg:h-7 lg:w-7"
             >
               <RefreshCw className={`size-3.5 ${isStateLoading ? 'animate-spin' : ''}`} />
             </Button>
           )}
-          <Button size="icon" variant="ghost" onClick={toggleOpen} title="收起调试面板" className="h-7 w-7">
-            <X className="size-3.5" />
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={toggleOpen}
+            title="收起调试面板"
+            aria-label="收起调试面板"
+            className="h-8 w-8 lg:h-7 lg:w-7"
+          >
+            <X className="size-4 lg:size-3.5" />
           </Button>
         </div>
       </div>
@@ -244,7 +269,7 @@ export function InspectorDrawer({
         onValueChange={(value) => setTab(value as 'events' | 'state')}
         className="flex min-h-0 flex-1 flex-col"
       >
-        <div className="px-3 py-2.5">
+        <div className="shrink-0 px-3 py-2.5">
           <Tabs.List className="relative grid grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1">
             <span
               aria-hidden="true"
@@ -274,7 +299,10 @@ export function InspectorDrawer({
           </Tabs.List>
         </div>
 
-        <Tabs.Content value="events" className="flex-1 overflow-y-auto px-3 pb-3 text-xs outline-none">
+        <Tabs.Content
+          value="events"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
+        >
           {!threadId ? (
             <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
           ) : !turns?.length ? (
@@ -288,7 +316,10 @@ export function InspectorDrawer({
           )}
         </Tabs.Content>
 
-        <Tabs.Content value="state" className="flex-1 overflow-y-auto px-3 pb-3 text-xs outline-none">
+        <Tabs.Content
+          value="state"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
+        >
           {!threadId ? (
             <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
           ) : displayState ? (
@@ -308,7 +339,7 @@ export function InspectorDrawer({
                   ))
                 )}
               </div>
-              <pre className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed text-[#0F172A]">
+              <pre className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[#0F172A]">
                 {JSON.stringify(displayState, null, 2)}
               </pre>
             </div>
@@ -317,6 +348,56 @@ export function InspectorDrawer({
           )}
         </Tabs.Content>
       </Tabs.Root>
-    </motion.aside>
+    </>
+  );
+
+  if (!isDesktop) {
+    return (
+      <AnimatePresence>
+        {isOpen && (
+          <div className="fixed inset-0 z-50 flex justify-end">
+            <motion.div
+              aria-hidden="true"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22, ease: DRAWER_EASE }}
+              onClick={toggleOpen}
+              className="fixed inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+            />
+            <motion.aside
+              role="dialog"
+              aria-modal="true"
+              aria-label="SSE 调试检查器"
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ duration: 0.28, ease: DRAWER_EASE }}
+              className="relative z-10 flex h-full w-full max-w-full flex-col bg-[#F8FAFC] shadow-2xl will-change-transform sm:max-w-[420px] sm:border-l sm:border-[#E2E8F0]"
+            >
+              {panelContent}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+    );
+  }
+
+  return (
+    <AnimatePresence initial={false}>
+      {isOpen && (
+        <motion.aside
+          initial={{ width: 0, opacity: 0 }}
+          animate={{ width: 360, opacity: 1 }}
+          exit={{ width: 0, opacity: 0 }}
+          transition={{ duration: 0.24, ease: DRAWER_EASE }}
+          className="h-full shrink-0 overflow-hidden border-l border-[#E2E8F0] bg-[#F8FAFC]"
+        >
+          <div className="flex h-full w-[360px] flex-col">
+            {panelContent}
+          </div>
+        </motion.aside>
+      )}
+    </AnimatePresence>
   );
 }
