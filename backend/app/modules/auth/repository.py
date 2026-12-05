@@ -1,4 +1,4 @@
-# 认证仓储与角色权限加载：隔离用户查询、建账、角色绑定与两层解耦 Redis RBAC 缓存。
+# 账户与 RBAC 角色/权限数据访问层。注册始终只分配普通用户角色，管理员由数据库手动赋予。
 
 from datetime import datetime, timezone
 
@@ -7,11 +7,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
-from app.infra.metrics import record_metric
+from app.infra.analytics import record_metric
 from app.infra.redis import (
     RBAC_CACHE_TTL_SECONDS,
     cache_delete,
     cache_get_json,
+    cache_mget_json,
     cache_set_json,
     rbac_role_perms_key,
     rbac_user_roles_key,
@@ -24,45 +25,58 @@ DEFAULT_USER_ROLE = "user"
 
 
 async def _load_user_roles(session: AsyncSession, user_id: int) -> tuple[str, ...]:
-    cache_k = rbac_user_roles_key(user_id)
-    cached = await cache_get_json(cache_k)
+    """优先从 Redis 读取用户角色列表；未命中或异常时回源 PostgreSQL 并回填缓存。"""
+    key = rbac_user_roles_key(user_id)
+    cached = await cache_get_json(key)
     if isinstance(cached, list) and all(isinstance(item, str) for item in cached):
         return tuple(cached)
 
-    stmt = (
+    role_rows = await session.scalars(
         select(UserRole.role_code)
         .where(UserRole.user_id == user_id)
-        .order_by(UserRole.role_code.asc())
+        .order_by(UserRole.role_code)
     )
-    rows = list((await session.scalars(stmt)).all())
-    roles = tuple(rows) if rows else (DEFAULT_USER_ROLE,)
-    await cache_set_json(cache_k, list(roles), ttl_seconds=RBAC_CACHE_TTL_SECONDS)
+    roles = tuple(role_rows.all())
+    await cache_set_json(key, list(roles), ttl_seconds=RBAC_CACHE_TTL_SECONDS)
     return roles
 
 
-async def _load_role_permissions(session: AsyncSession, role_code: str) -> list[str]:
-    cache_k = rbac_role_perms_key(role_code)
-    cached = await cache_get_json(cache_k)
-    if isinstance(cached, list) and all(isinstance(item, str) for item in cached):
-        return cached
-
-    stmt = (
-        select(RolePermission.permission_code)
-        .where(RolePermission.role_code == role_code)
-        .order_by(RolePermission.permission_code.asc())
-    )
-    perms = list((await session.scalars(stmt)).all())
-    await cache_set_json(cache_k, perms, ttl_seconds=RBAC_CACHE_TTL_SECONDS)
-    return perms
-
-
 async def _load_roles_permissions(session: AsyncSession, roles: tuple[str, ...]) -> tuple[str, ...]:
+    """按角色维度批量读取 Redis 权限缓存，未命中的角色一次性回源 PostgreSQL 并分别回填。"""
     if not roles:
         return ()
-    merged: set[str] = set()
-    for role_code in roles:
-        merged.update(await _load_role_permissions(session, role_code))
-    return tuple(sorted(merged))
+
+    keys = [rbac_role_perms_key(role_code) for role_code in roles]
+    cached_values = await cache_mget_json(keys)
+
+    perm_set: set[str] = set()
+    missing_roles: list[str] = []
+    for role_code, cached in zip(roles, cached_values, strict=True):
+        if isinstance(cached, list) and all(isinstance(item, str) for item in cached):
+            perm_set.update(cached)
+        else:
+            missing_roles.append(role_code)
+
+    if missing_roles:
+        rows = (
+            await session.execute(
+                select(RolePermission.role_code, RolePermission.permission_code)
+                .where(RolePermission.role_code.in_(missing_roles))
+                .order_by(RolePermission.permission_code)
+            )
+        ).all()
+        by_role: dict[str, list[str]] = {role_code: [] for role_code in missing_roles}
+        for role_code, perm_code in rows:
+            by_role[role_code].append(perm_code)
+            perm_set.add(perm_code)
+        for role_code, perm_list in by_role.items():
+            await cache_set_json(
+                rbac_role_perms_key(role_code),
+                perm_list,
+                ttl_seconds=RBAC_CACHE_TTL_SECONDS,
+            )
+
+    return tuple(sorted(perm_set))
 
 
 async def load_user_access(session: AsyncSession, user: User) -> User:
