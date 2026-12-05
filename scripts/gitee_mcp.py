@@ -6,7 +6,7 @@ Supports:
   - list-pulls / list-issues
   - issue-create
   - pr-ship: unified release pipeline (optional branch -> stage -> commit -> push -> create/reuse PR -> verify base -> merge -> prune remote branch -> safe local base sync), accepting CLI flags or --spec-file JSON manifest
-  - release-main: dev -> main release without pruning dev
+  - release-main: dev -> main release without pruning dev, embedding validated [deploy: ...] directives
 """
 
 from __future__ import annotations
@@ -27,9 +27,68 @@ DEFAULT_MCP_URL = "https://api.gitee.com/mcp"
 DEFAULT_TOKEN_FILE = Path.home() / ".config" / "gitee-mcp" / "token"
 USER_AGENT = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
+DEPLOY_ALLOWED_ACTIONS: tuple[str, ...] = (
+    "skip",
+    "auto",
+    "pip",
+    "migrate",
+    "seed",
+    "frontend",
+    "backend",
+    "all",
+)
+DEPLOY_ALLOWED_SET: frozenset[str] = frozenset(DEPLOY_ALLOWED_ACTIONS)
+DEPLOY_EXCLUSIVE_ACTIONS: frozenset[str] = frozenset({"skip", "auto"})
+DEPLOY_TAG_PATTERN = re.compile(r"\[deploy\s*:", re.IGNORECASE)
+
 
 class McpError(RuntimeError):
     """Raised when Gitee MCP returns an HTTP, JSON-RPC, or tool error."""
+
+
+def parse_deploy_directive(raw: str) -> str:
+    """Validate and normalize a --deploy directive string according to Deploy Protocol v1."""
+    if raw is None or not str(raw).strip():
+        raise McpError(
+            f"--deploy 不能为空；允许值: {', '.join(DEPLOY_ALLOWED_ACTIONS)}"
+        )
+
+    parts = [part.strip().lower() for part in str(raw).split(",")]
+    if any(not part for part in parts):
+        raise McpError(
+            f"--deploy 包含空动作 ({raw!r})；请使用逗号分隔合法动作，如: pip, backend"
+        )
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for action in parts:
+        if action not in DEPLOY_ALLOWED_SET:
+            raise McpError(
+                f"未知部署动作 {action!r}；仅允许: {', '.join(DEPLOY_ALLOWED_ACTIONS)}"
+            )
+        if action not in seen:
+            seen.add(action)
+            normalized.append(action)
+
+    if len(normalized) > 1 and any(action in DEPLOY_EXCLUSIVE_ACTIONS for action in normalized):
+        raise McpError(
+            f"--deploy 中的 auto 和 skip 只能单独使用，不能与其他动作组合: {raw!r}"
+        )
+
+    return ", ".join(normalized)
+
+
+def format_release_title(title: str, deploy_directive: str = "auto") -> str:
+    """Append a validated [deploy: ...] tag to a release-main title."""
+    clean_title = title.strip()
+    if not clean_title:
+        raise McpError("--title 不能为空")
+    if DEPLOY_TAG_PATTERN.search(clean_title):
+        raise McpError(
+            "标题中已包含 [deploy: ...] 标签，请移除手动标签并改用 --deploy 参数指定，避免出现多个标签"
+        )
+    normalized = parse_deploy_directive(deploy_directive)
+    return f"{clean_title} [deploy: {normalized}]"
 
 
 def resolve_token() -> str:
@@ -323,10 +382,11 @@ def _ship_pr(
         if dirty:
             raise McpError("工作区存在未提交改动，请传入 --message 自动提交或先提交后再提 PR：\n" + dirty)
 
+    clean_title = title.strip()
     create_params: dict[str, Any] = {
         "owner": owner,
         "repo": repo,
-        "title": title.strip(),
+        "title": clean_title,
         "head": head,
         "base": base,
     }
@@ -346,6 +406,7 @@ def _ship_pr(
                         "merge_method": merge_method,
                         "prune_source_branch": prune_source_branch,
                         "close_related_issue": bool(issue),
+                        "title": f"!<pr_number> {clean_title}",
                     },
                     ensure_ascii=False,
                 ),
@@ -391,7 +452,7 @@ def _ship_pr(
         "number": pr_number,
         "merge_method": merge_method,
         "prune_source_branch": prune_source_branch,
-        "title": f"!{pr_number} {title.strip()}",
+        "title": f"!{pr_number} {clean_title}",
     }
     if issue:
         merge_params["close_related_issue"] = True
@@ -474,16 +535,21 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
 
 
 def cmd_release_main(args: argparse.Namespace) -> int:
+    if args.merge_method != "merge":
+        raise McpError(
+            "Deploy Protocol v1 要求 release-main 固定使用 --merge-method merge，避免其他合并方式改写合并提交标题中的 [deploy: ...] 标签"
+        )
+    release_title = format_release_title(args.title, args.deploy)
     owner, repo = resolve_repo(args)
     return _ship_pr(
         owner=owner,
         repo=repo,
         head="dev",
         base="main",
-        title=args.title,
+        title=release_title,
         body=read_body(args),
         issue=None,
-        merge_method=args.merge_method,
+        merge_method="merge",
         no_merge=args.no_merge,
         prune_source_branch=False,
         allow_main=True,
@@ -544,11 +610,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_ps.add_argument("--dry-run", action="store_true")
     p_ps.set_defaults(func=cmd_pr_ship)
 
-    p_rm = sub.add_parser("release-main", help="将 dev 发布合并到 main（保留 dev 分支）")
+    p_rm = sub.add_parser("release-main", help="将 dev 发布合并到 main（保留 dev 分支，自动写入 [deploy: ...] 标签）")
     p_rm.add_argument("--title", required=True)
     p_rm.add_argument("--body", default="")
     p_rm.add_argument("--body-file")
-    p_rm.add_argument("--merge-method", default="merge", choices=["merge", "squash", "rebase"])
+    p_rm.add_argument(
+        "--deploy",
+        default="auto",
+        help=f"部署指令（默认 auto；允许: {', '.join(DEPLOY_ALLOWED_ACTIONS)}；多动作用逗号分隔，auto/skip 只能单独使用）",
+    )
+    p_rm.add_argument(
+        "--merge-method",
+        default="merge",
+        choices=["merge", "squash", "rebase"],
+        help="合并方式（Deploy Protocol v1 固定为 merge）",
+    )
     p_rm.add_argument("--no-merge", action="store_true")
     p_rm.add_argument("--dry-run", action="store_true")
     p_rm.set_defaults(func=cmd_release_main)
