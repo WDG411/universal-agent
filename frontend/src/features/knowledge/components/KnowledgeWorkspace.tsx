@@ -38,8 +38,8 @@ import { KnowledgeRetrievePanel } from './KnowledgeRetrievePanel';
 const CHUNK_STRATEGY_OPTIONS = [
   {
     value: 'parent_child_markdown',
-    label: '父子分块（Markdown 标题父块 + 递归子块）',
-    description: '子块写 Milvus 精准检索，命中后回 PostgreSQL 取完整章节父块',
+    label: '父子分块（按章节层级切分）',
+    description: '适用于带标题层级的文档，兼顾精准检索与完整上下文',
   },
   {
     value: 'recursive_character',

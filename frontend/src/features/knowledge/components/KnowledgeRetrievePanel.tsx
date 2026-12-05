@@ -46,13 +46,13 @@ export function KnowledgeRetrievePanel({ kbId, topK }: KnowledgeRetrievePanelPro
               }
             }}
             placeholder="输入问题，按当前知识库策略检索"
-            className="flex-1"
+            className="h-10 w-full sm:h-9 sm:flex-1"
           />
           <Button
             size="sm"
             disabled={!query.trim() || retrievePreviewMutation.isPending}
             onClick={() => void handleRetrieveTest()}
-            className="h-9 shrink-0 px-4"
+            className="h-10 w-full shrink-0 px-4 sm:h-9 sm:w-auto"
           >
             {retrievePreviewMutation.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
