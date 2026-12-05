@@ -200,6 +200,20 @@ async def cache_session(sid: UUID, *, revoked: bool) -> None:  # 回填会话或
         logger.debug("Redis 会话缓存写入降级", session_id=str(sid))  # 日志不包含令牌。
 
 
+async def cache_sessions_revoked(sids: Sequence[UUID]) -> None:
+    """使用单次 Redis 管道批量写入会话撤销标记，避免循环逐条网络往返。"""
+    if not sids:
+        return
+    ttl = settings.jwt.expire_minutes * 60
+    try:
+        pipe = get_redis().pipeline()
+        for sid in sids:
+            pipe.set(_session_key(sid), "revoked", ex=ttl)
+        await pipe.execute()
+    except RedisError:
+        logger.debug("Redis 批量会话撤销缓存写入降级", session_count=len(sids))
+
+
 async def enforce_rate_limit(
     scope: str, subject: str, limit: int, *, window_seconds: int = 60,
 ) -> None:
