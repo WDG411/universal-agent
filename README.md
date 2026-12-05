@@ -9,7 +9,7 @@ agent-react/
 ├── backend/    # 后端服务（FastAPI + LangGraph 编排 + RAG 检索 + 语音对话 + RBAC/控制台 + 异步入库 Worker）
 ├── frontend/   # 前端工作台（React 19 + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts）
 ├── deploy/     # 容器化部署编排（PostgreSQL 16 + Milvus 3.0 + MinIO + Etcd + Attu + Redis）与 SQL 迁移脚本
-├── docs/       # 架构规范、数据库字典与前后端通信协议
+├── docs/       # 架构规范、数据库字典、前后端通信协议与对外发布契约
 └── scripts/    # 自动化运维与协作脚本（db_migrate.py 数据库增量迁移、gitee_mcp.py 发版）
 ```
 
@@ -88,7 +88,7 @@ npm run dev
 
 ### 语音对话
 
-在模型控制台中，给现有 DashScope 平台添加（或通过百炼语音导入）语音识别模型（如 `paraformer-realtime-v2`）和语音合成模型（如 `cosyvoice-v3.5-flash` 或 Sambert 系统音色），两者复用同一个已配置的百炼平台连接。试用时请在百炼控制台核对对应模型的可用额度及用完即停状态。
+在模型控制台中，给现有 DashScope 平台添加（或通过百炼语音导入）语音识别模型（如 `paraformer-realtime-v2`）和语音合成模型（如 `cosyvoice-v3.5-flash` 或 `qwen-audio-3.1-tts-flash`），两者复用同一个已配置的百炼平台连接。试用时请在百炼控制台核对对应模型的可用额度及用完即停状态。
 
 通过设置侧栏的 **语音**（`/settings/voice`）打开配置页，选择识别模型，选择系统音色或用约 10–20 秒的本人录音创建私有复刻音色。音色就绪后可先试听，再返回会话开启麦克风。会话输入区的语音入口也可直接打开此页。浏览器需要麦克风权限，远程部署通过 HTTPS 提供访问。识别文字沿用当前会话的 Agent，最终回复通过所选音色播报。
 
@@ -97,5 +97,6 @@ npm run dev
 - 架构与工程规范：[docs/architecture.md](./docs/architecture.md)
 - 数据库架构与字段字典：[docs/database.md](./docs/database.md)
 - 前后端接口与 SSE / HITL 协议：[docs/protocol.md](./docs/protocol.md)
+- 对外发布与验收契约：[docs/deploy-contract.md](./docs/deploy-contract.md)
 - 数据库增量迁移规范：[deploy/postgres/migrations/README.md](./deploy/postgres/migrations/README.md)
 - 编码与工程约束：[AGENTS.md](./AGENTS.md)
