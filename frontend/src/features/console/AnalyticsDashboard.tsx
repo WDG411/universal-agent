@@ -468,7 +468,7 @@ export function AnalyticsDashboard() {
         </div>
       ) : isError || !data ? (
         <div className="rounded-2xl border border-red-200 bg-red-50/80 p-6 text-center text-sm text-red-700">
-          数据大屏加载失败，请确认后端服务与数据库连接正常后重试。
+          数据大屏加载失败，请确认后端服务与数据库连接正常后重试
         </div>
       ) : activeTab === 'details' ? (
         <DataTable

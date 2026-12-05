@@ -33,6 +33,7 @@ from .schemas import (  # 从 .schemas 引入下面这组依赖。
     RetrievePreviewRequest,  # 补全当前多行表达式的组成项。
     RetryDocumentRequest,  # 补全当前多行表达式的组成项。
     ToggleDocumentRequest,  # 补全当前多行表达式的组成项。
+    UpdateKnowledgeBaseRequest,
     UpdateKnowledgeConfigRequest,
     UpdateKnowledgeSettingsRequest,  # 补全当前多行表达式的组成项。
 )  # 结束本组导入项。
@@ -87,6 +88,15 @@ async def create_knowledge_base(  # 声明异步 create_knowledge_base 入口，
         response_model=KnowledgeBaseItem,
         action=lambda: service.create_knowledge_base(current_user.id, request),
     )
+
+
+@router.post("/update", response_model=KnowledgeBaseItem, summary="更新知识库名称与描述")
+async def update_knowledge_base(
+    request: UpdateKnowledgeBaseRequest,
+    current_user: User = Depends(get_current_user),
+    service: KnowledgeService = Depends(get_knowledge_service),
+) -> KnowledgeBaseItem:
+    return await service.update_knowledge_base(current_user.id, request)
 
 
 @router.post("/update-config", response_model=KnowledgeBaseItem, summary="更新知识库分块与检索配置")  # 注册此 RPC 端点，由 FastAPI 应用鉴权与响应契约。

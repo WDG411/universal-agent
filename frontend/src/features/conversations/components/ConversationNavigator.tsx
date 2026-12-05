@@ -132,7 +132,7 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
 
   return (
     <nav aria-label="对话导航" className="pointer-events-auto flex max-h-[min(100%,50dvh,24rem)] w-8 flex-col [@media(pointer:coarse)]:w-9">
-      <span className="sr-only" id={keyboardHelpId}>使用上下方向键选择对话轮次，按 Enter 跳转，按右方向键操作可用的书签。</span>
+      <span className="sr-only" id={keyboardHelpId}>使用上下方向键选择对话轮次，按 Enter 跳转，按右方向键操作可用的书签</span>
       <ol ref={rail} className="min-h-0 overflow-y-auto overscroll-contain rounded-lg p-0.5 [scrollbar-width:none]">
         {items.map((item, index) => {
           const active = activeId === item.id;

@@ -377,7 +377,7 @@ export function UserManagement() {
         {modal?.kind === 'edit' ? (
           <DialogContent
             title={`编辑用户 · ${modal.user.username}`}
-            description="修改后立即生效；若将状态改为已禁用，会自动撤销该用户的在线会话。"
+            description="修改后立即生效；若将状态改为已禁用，会自动撤销该用户的在线会话"
             className="max-w-md"
           >
             <form noValidate className="space-y-4" onSubmit={handleEditSubmit}>
@@ -520,7 +520,7 @@ export function UserManagement() {
         ) : modal?.kind === 'revoke' ? (
           <DialogContent
             title={`强制下线 ${modal.user.username}？`}
-            description="将立即撤销该用户全部活跃登录会话，已打开的对话流也会中断。"
+            description="将立即撤销该用户全部活跃登录会话，已打开的对话流也会中断"
             className="max-w-md"
           >
             <div className="flex justify-end gap-2 pt-2">
@@ -535,7 +535,7 @@ export function UserManagement() {
         ) : modal?.kind === 'delete' ? (
           <DialogContent
             title={`确认删除用户 ${modal.user.username}？`}
-            description="删除后将永久清除该账号的登录会话、对话记录、个人模型配置与知识库数据，此操作不可撤销。"
+            description="删除后将永久清除该账号的登录会话、对话记录、个人模型配置与知识库数据，此操作不可撤销"
             className="max-w-md"
           >
             <div className="flex justify-end gap-2 pt-2">

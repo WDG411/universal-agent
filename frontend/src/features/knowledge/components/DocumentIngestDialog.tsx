@@ -96,14 +96,14 @@ export function DocumentIngestDialog({ document, defaults, embeddingModel, onClo
             )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
             {advisor.isError && (  // 补全当前数据结构或表达式的这一项。
               <p role="status" className="text-xs leading-relaxed text-zinc-600">{/* 呈现说明或提示文本。 */}
-                {advisor.error instanceof ApiError ? advisor.error.message : '生成建议失败，可以继续使用默认配置。'}{/* 将表达式计算的值放入当前界面区域。 */}
+                {advisor.error instanceof ApiError ? advisor.error.message : '生成建议失败，可以继续使用默认配置'}{/* 将表达式计算的值放入当前界面区域。 */}
               </p>  // 结束 p 对应的界面区域。
             )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
           </fieldset>{/* 结束 fieldset 对应的界面区域。 */}
           <p className="text-xs text-zinc-500">向量模型 · {embeddingModel}</p>{/* 呈现说明或提示文本。 */}
           {ingest.isError && (  // 补全当前数据结构或表达式的这一项。
             <p role="alert" className="text-xs leading-relaxed text-red-600">{/* 呈现说明或提示文本。 */}
-              {ingest.error instanceof ApiError ? ingest.error.message : '提交入库失败，请重试。'}{/* 将表达式计算的值放入当前界面区域。 */}
+              {ingest.error instanceof ApiError ? ingest.error.message : '提交入库失败，请重试'}{/* 将表达式计算的值放入当前界面区域。 */}
             </p>  // 结束 p 对应的界面区域。
           )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
           <div className="flex justify-end gap-2">{/* 用容器组织本组内容和布局。 */}

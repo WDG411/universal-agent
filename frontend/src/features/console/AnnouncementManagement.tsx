@@ -333,7 +333,7 @@ export function AnnouncementManagement() {
         {editor?.kind === 'delete' ? (
           <DialogContent
             title={`删除公告「${editor.item.title}」？`}
-            description="删除后无法恢复，若公告正在工作台展示也会立即消失。"
+            description="删除后无法恢复，若公告正在工作台展示也会立即消失"
             className="max-w-md"
           >
             <div className="flex justify-end gap-2 pt-2">
@@ -348,7 +348,7 @@ export function AnnouncementManagement() {
         ) : editor ? (
           <DialogContent
             title={editor.kind === 'create' ? '新建系统公告' : '编辑系统公告'}
-            description="发布后将展示在所有已登录用户的工作台顶部。"
+            description="发布后将展示在所有已登录用户的工作台顶部"
             className="max-w-lg"
           >
             <form className="space-y-4" onSubmit={handleSubmit}>

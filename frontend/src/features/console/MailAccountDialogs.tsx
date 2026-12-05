@@ -175,7 +175,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
       {editor?.kind === 'delete' ? (
         <DialogContent
           title={`删除发信邮箱「${editor.item.name}」？`}
-          description="删除后将无法恢复，请确保邮箱池中至少保留一个可用的发信账号。"
+          description="删除后将无法恢复，请确保邮箱池中至少保留一个可用的发信账号"
           className="max-w-md"
         >
           <div className="flex justify-end gap-2 pt-2">
@@ -190,7 +190,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
       ) : editor?.kind === 'test' ? (
         <DialogContent
           title={`测试发信 · ${editor.item.name}`}
-          description={`使用 ${editor.item.from_email}（${editor.item.smtp_host}:${editor.item.smtp_port}）发送一封测试邮件。`}
+          description={`使用 ${editor.item.from_email}（${editor.item.smtp_host}:${editor.item.smtp_port}）发送一封测试邮件`}
           className="max-w-md"
         >
           <form className="space-y-4" onSubmit={handleSendTest}>
@@ -220,7 +220,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
       ) : editor ? (
         <DialogContent
           title={editor.kind === 'create' ? '新增发信邮箱' : `编辑发信邮箱 · ${editor.item.name}`}
-          description="邮箱池按优先级顺序发信，单个账号发送失败时自动切换至下一个启用账号。"
+          description="邮箱池按优先级顺序发信，单个账号发送失败时自动切换至下一个启用账号"
           className="max-w-lg"
         >
           <form className="space-y-3.5" onSubmit={handleSubmit}>

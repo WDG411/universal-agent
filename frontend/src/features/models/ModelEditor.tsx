@@ -107,7 +107,7 @@ export function ModelEditor({ entry, providers, platforms, pending, error, error
           <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
             向量维度{/* 呈现当前控件的可见文本或子项。 */}
             <Input type="number" min={1} max={65536} required value={dimensions} onChange={(event) => setDimensions(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
-            {entry && <span className="text-xs font-normal text-zinc-500">修改向量维度或上游连接后，相关已入库文档会重新排队建立索引。</span>}{/* 仅在相应状态成立时显示这部分内容。 */}
+            {entry && <span className="text-xs font-normal text-zinc-500">修改向量维度或上游连接后，相关已入库文档会重新排队建立索引</span>}{/* 仅在相应状态成立时显示这部分内容。 */}
           </label>  // 结束 label 对应的界面区域。
         )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
         {kind === 'chat' && (  // 补全当前数据结构或表达式的这一项。

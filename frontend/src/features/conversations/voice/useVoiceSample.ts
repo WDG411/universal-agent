@@ -39,12 +39,12 @@ export function useVoiceSample() {
     setSample(undefined);
     setError(undefined);
     try {
-      if (audio.size > 20 * 1024 * 1024) throw new Error('音频文件须小于 20 MB。');
+      if (audio.size > 20 * 1024 * 1024) throw new Error('音频文件须小于 20 MB');
       const wav = await prepareVoiceSample(audio);
       if (!work.signal.aborted) setSample(wav);
     } catch (err) {
       if (!work.signal.aborted) {
-        setError(err instanceof DOMException ? '无法读取这段音频，请试用 WAV 或 MP3 文件。' : microphoneError(err));
+        setError(err instanceof DOMException ? '无法读取这段音频，请试用 WAV 或 MP3 文件' : microphoneError(err));
       }
     } finally {
       if (!work.signal.aborted) {
@@ -63,7 +63,7 @@ export function useVoiceSample() {
     setSeconds(0);
     setPhase('opening');
     try {
-      if (typeof MediaRecorder === 'undefined') throw new Error('当前浏览器请使用上传音频。');
+      if (typeof MediaRecorder === 'undefined') throw new Error('当前浏览器请使用上传音频');
       const stream = await openVoiceMicrophone();
       work.stream = stream;
       if (recordingRef.current !== work) {
@@ -84,7 +84,7 @@ export function useVoiceSample() {
         releaseRecording(work);
         if (recordingRef.current !== work) return;
         recordingRef.current = null;
-        setError('录音失败，请重新录制或上传文件。');
+        setError('录音失败，请重新录制或上传文件');
         setPhase('idle');
       };
       recorder.start();

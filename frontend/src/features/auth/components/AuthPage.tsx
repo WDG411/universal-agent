@@ -417,7 +417,7 @@ export function AuthPage() {
               </div>
             ) : (
               <p className="mb-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs text-[#475569]">
-                当前已关闭新用户注册，请使用已有账号登录。
+                当前已关闭新用户注册，请使用已有账号登录
               </p>
             )}
 

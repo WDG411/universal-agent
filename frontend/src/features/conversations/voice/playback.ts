@@ -22,7 +22,7 @@ function waitForEvent(target: EventTarget, event: string, signal: AbortSignal): 
     }
     function failure() {
       cleanup();
-      reject(new Error('浏览器无法解码语音。'));
+      reject(new Error('浏览器无法解码语音'));
     }
     function abort() {
       cleanup();
@@ -66,7 +66,7 @@ export async function playVoiceStream(audio: HTMLAudioElement, response: Respons
     const playing = audio.play();
     const buffering = media && body && opened ? opened.then(() => appendAudio(body, media, signal)) : undefined;
     await Promise.all([playing, buffering]);
-    if (audio.error) throw new Error('浏览器无法解码语音。');
+    if (audio.error) throw new Error('浏览器无法解码语音');
     if (!audio.ended) await waitForEvent(audio, 'ended', signal);
   } finally {
     if (audio.getAttribute('src') === url) {
