@@ -53,11 +53,30 @@ python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(cons
 # 4. 仅预览不写入
 python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json --dry-run
 
-# 5. 明确要求发布上线时，将 dev 合并至 main（保留 dev 分支）
-python3 scripts/gitee_mcp.py release-main --title "release: 合并 dev 至 main 上线" --body-file /tmp/release_body.md
+# 5. 明确要求发布上线时，将 dev 合并至 main（保留 dev 分支，默认附带 [deploy: auto]）
+python3 scripts/gitee_mcp.py release-main --title "release: 合并 dev 至 main 上线" --deploy auto --body-file /tmp/release_body.md
 ```
 
-## 4. 零弹窗与安全红线
+## 4. `release-main` 与 Webhook 部署指令协议（v1）
+
+向 `main` 发布时，`release-main` 会自动把经过校验的 `[deploy: ...]` 标签写入最终落在 `main` 上的合并提交标题（且 v1 固定使用 `--merge-method merge`，防止 `squash`/`rebase` 改写提交消息）。
+
+- **允许动作白名单**：
+  - `skip`：仅同步 Git 对象并记录已处理的 SHA，不重启线上业务服务（用于纯文档、脚本或首次联调）。
+  - `auto`（默认）：由部署端按「最近一次成功部署版本 → 目标 SHA」的文件 diff 自动推导动作。
+  - `pip`、`migrate`、`frontend`、`backend`：按需显式指定单步或多步（逗号分隔，如 `--deploy "pip, backend"`）。
+  - `seed`：显式执行私有基线种子（`auto` 与 `all` 均不包含它）。
+  - `all`：等价于 `pip, migrate, frontend, backend`（不包含 `seed`）。
+- **合并前强校验**：
+  - `auto` 和 `skip` 只能单独使用，不可与其他动作混写。
+  - 拒绝未知动作、空动作，以及在 `--title` 中手动重复书写 `[deploy: ...]`。
+- **首次联调验收命令**（生产零变更）：
+  ```bash
+  python3 scripts/gitee_mcp.py release-main --title "release: Webhook 首次联调验收" --deploy skip
+  ```
+  验证链路：合并提交标题带 `[deploy: skip]` → Gitee 推送至 `https://agent.wdg.ccwu.cc:8444/hooks/deploy` → HMAC-SHA256 验签通过 → 日志 `after` 与合并 SHA 一致 → 业务服务零重启。
+
+## 5. 零弹窗与安全红线
 
 - **先本地全绿、再远端发版**：`pytest` / `tsc -b` / `eslint` 必须先单独在本地跑通，**禁止**把未验证测试和 `pr-ship` 拼在同一条命令里。
 - **不在 Shell 里拼接凭证或破坏性 Git 参数**：推送走 `pr-ship --push`（瞬时 `http.extraheader`），禁止 `TOKEN=$(cat ...)`、`git reset --hard`、`git branch -D`、`git push --force`。
