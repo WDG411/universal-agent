@@ -1,0 +1,24 @@
+{
+  "admin_users": [
+    {
+      "username": "admin",
+      "email": "admin@example.com",
+      "password": "CHANGE_ME_AT_LEAST_6_CHARS",
+      "status": "active"
+    }
+  ],
+  "mail_accounts": [
+    {
+      "name": "主发信邮箱（QQ）",
+      "smtp_host": "smtp.qq.com",
+      "smtp_port": 465,
+      "use_tls": true,
+      "username": "your_account@qq.com",
+      "password": "YOUR_SMTP_AUTH_CODE",
+      "from_email": "your_account@qq.com",
+      "from_name": "Universal Agent",
+      "enabled": true,
+      "priority": 100
+    }
+  ]
+}
