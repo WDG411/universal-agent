@@ -64,7 +64,7 @@ agent-react/
   - 下拉选择统一使用 `@/shared/components/ui/Select`，弹窗统一使用 `@/shared/components/ui/Dialog`，全局 Toast（Sonner）自适应宽度居中展示。
   - **统一表格规范 (`DataTable`)**：全站列表统一复用 `@/shared/components/ui/DataTable` + `ColumnFilter`（基于 `@tanstack/react-table`），默认限制最大视口高度（`max-h-[calc(100dvh-13.5rem)]`）、表头粘性固定、分页栏常驻且默认 10 条/页；搜索框按需开启，启用时仅搜索单一最常用主字段（如用户名、角色、发件邮箱、公告标题、模型名、平台名）。
   - **表单校验规范**：字段级校验错误与服务端字段冲突错误统一渲染在对应输入框下方小字（含红框与 `aria-invalid`），不堆叠在顶部横幅。
-  - **移动端优先适配**：工作台侧栏 `< md` 走顶栏 + 抽屉，控制台与设置页 `< sm` 走顶部横向滑动菜单，知识库 `< md` 走上下布局。
+  - **移动端优先适配**：工作台会话侧栏 `< md` 与 SSE 调试检查器 `< lg` 均走对称侧滑抽屉（`w-[280px] max-w-[85vw]` + 遮罩淡入淡出过渡动效），控制台与设置页 `< sm` 走顶部横向滑动菜单，知识库 `< md` 走上下布局。
 - **交付门禁**：每次修改前端代码后，必须确保 `tsc -b` 与 `eslint` 0 errors。
 
 ---
@@ -85,9 +85,9 @@ agent-react/
 2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码、文档或 PR 正文。
 3. **严格分离“本地校验”与“远端发版”**：
    - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest` + `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
-   - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`，再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并、删远端分支与同步 `dev`。
+   - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`（默认 `"base": "main"`、`"deploy": "auto"` 或指定动作），再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并至 `main`、删远端分支与同步本地 `main`。
 4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件（`TOKEN=$(cat ...)`）、禁止把 token 拼入 URL、禁止使用 `git reset --hard`、`git branch -D`、`git push --force` 或 `rm -rf`。
-5. **相关小迭代合并同分支单次发版**：连续做多个小改动时在同分支开发，最终单次 `pr-ship` 合入 `dev`；未经明确要求绝不合并到 `main`。
+5. **单一主干 `main` 提 PR 合并**：不再维护 `dev` 分支；所有改动基于 `origin/main` 切特性分支开发，最终单次 `pr-ship` 提 PR 合并到 `main`（自动附带 `[deploy: ...]` 标签触发 Webhook 部署）。
 
 ---
 

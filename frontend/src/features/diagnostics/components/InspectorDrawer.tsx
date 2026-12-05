@@ -1,4 +1,4 @@
-// 按需查看事件、token 合并内容和服务端图快照，桌面端分栏展开，移动端全屏/侧滑抽屉平滑覆盖。
+// 按需查看事件、token 合并内容和服务端图快照，桌面端分栏展开，移动端与会话列表对称侧滑覆盖。
 
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -217,12 +217,12 @@ export function InspectorDrawer({
   const panelContent = (
     <>
       {/* 面板顶栏 */}
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/95 px-4 backdrop-blur-sm">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/95 px-3.5 backdrop-blur-sm sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           <Eye className="size-4 shrink-0 text-[#1D4ED8]" />
           <h2 className="font-headline truncate text-[15px] font-semibold text-[#0F172A]">SSE 调试检查器</h2>
           {threadId && (
-            <span className="shrink-0 rounded-md bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10px] text-[#475569]">
+            <span className="hidden shrink-0 rounded-md bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10px] text-[#475569] sm:inline-block">
               {threadId.slice(0, 8)}
             </span>
           )}
@@ -373,7 +373,7 @@ export function InspectorDrawer({
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
               transition={{ duration: 0.28, ease: DRAWER_EASE }}
-              className="relative z-10 flex h-full w-full max-w-full flex-col bg-[#F8FAFC] shadow-2xl will-change-transform sm:max-w-[420px] sm:border-l sm:border-[#E2E8F0]"
+              className="relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col border-l border-[#E2E8F0] bg-[#F8FAFC] shadow-2xl will-change-transform sm:w-[360px]"
             >
               {panelContent}
             </motion.aside>
