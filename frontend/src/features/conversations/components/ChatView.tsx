@@ -226,9 +226,9 @@ export function ChatView({
             onStopStreaming={onStopStreaming}
             isStreaming={isStreaming}
             isInterrupted={isInterrupted}
-            voiceControls={accountId !== undefined && threadId && (
+            voiceControls={accountId !== undefined && (
               <VoiceControls
-                key={`${accountId}:${threadId}`}
+                key={accountId}
                 accountId={accountId}
                 threadId={threadId}
                 completedReply={runtime.completedReply}

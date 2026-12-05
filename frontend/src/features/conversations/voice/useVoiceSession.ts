@@ -6,12 +6,13 @@ import { startVoiceMicrophone, type VoiceMicrophone } from './microphone';
 
 type VoicePhase = 'off' | 'starting' | 'active';
 
-function isChatBusy(threadId: string) {
+function isChatBusy(threadId?: string) {
+  if (!threadId) return false;
   const { byThread, controllers } = useChatStore.getState();
   return Boolean(controllers[threadId] || byThread[threadId]?.status === 'streaming' || byThread[threadId]?.pendingInterrupt);
 }
 
-export function useVoiceSession(threadId: string, paused: boolean, onTranscript: (text: string) => void) {
+export function useVoiceSession(threadId: string | undefined, paused: boolean, onTranscript: (text: string) => void) {
   const [phase, setPhase] = useState<VoicePhase>('off');
   const [speaking, setSpeaking] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -20,8 +21,10 @@ export function useVoiceSession(threadId: string, paused: boolean, onTranscript:
   const pending = useRef<AbortController | null>(null);
   const microphone = useRef<VoiceMicrophone | null>(null);
   const transcriptCallback = useRef(onTranscript);
+  const threadIdRef = useRef(threadId);
 
   useEffect(() => { transcriptCallback.current = onTranscript; }, [onTranscript]);
+  useEffect(() => { threadIdRef.current = threadId; }, [threadId]);
 
   useEffect(() => () => {
     session.current?.abort();
@@ -54,7 +57,7 @@ export function useVoiceSession(threadId: string, paused: boolean, onTranscript:
     setError(undefined);
 
     async function handleUtterance(samples: Float32Array) {
-      if (controller.signal.aborted || pending.current || !isCurrent() || isChatBusy(threadId)) return;
+      if (controller.signal.aborted || pending.current || !isCurrent() || isChatBusy(threadIdRef.current)) return;
       const transcription = new AbortController();
       pending.current = transcription;
       // 同步禁用输入，确保 VAD 等状态更新之前得知语段已被接受。
@@ -63,7 +66,7 @@ export function useVoiceSession(threadId: string, paused: boolean, onTranscript:
       setError(undefined);
       try {
         const text = (await transcribeSpeech(modelId, encodeVoiceWav(samples), transcription.signal)).trim();
-        if (transcription.signal.aborted || controller.signal.aborted || !isCurrent() || isChatBusy(threadId)) return;
+        if (transcription.signal.aborted || controller.signal.aborted || !isCurrent() || isChatBusy(threadIdRef.current)) return;
         if (text) transcriptCallback.current(text);
         else setError('没有识别到文字，请再说一次');
       } catch (err) {
