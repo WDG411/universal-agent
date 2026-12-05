@@ -383,7 +383,6 @@ export function AnalyticsDashboard() {
   );
 
   const getDetailRowId = useCallback((row: DailyMetricPoint) => row.date, []);
-  const detailSearchText = useCallback((row: DailyMetricPoint) => row.date, []);
 
   return (
     <div className="space-y-5">
@@ -477,8 +476,6 @@ export function AnalyticsDashboard() {
           data={detailRows}
           columns={detailColumns}
           getRowId={getDetailRowId}
-          searchText={detailSearchText}
-          searchPlaceholder="搜索日期（如 2026-12）"
           minTableWidthClass="min-w-[780px]"
         />
       ) : (

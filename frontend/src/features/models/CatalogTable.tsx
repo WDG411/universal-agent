@@ -11,8 +11,8 @@ interface CatalogTableProps<T extends { id: string }> {
   columns: ColumnDef<T, unknown>[];
   filters?: CatalogFilter<T>[];
   nameOf: (row: T) => string;
-  searchText: (row: T) => string;
-  searchPlaceholder: string;
+  searchText?: (row: T) => string;
+  searchPlaceholder?: string;
   action?: ReactNode;
 }
 

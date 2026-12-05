@@ -1,4 +1,4 @@
-// 系统统一数据表格组件：内置搜索、列排序、表头多选过滤、粘性表头、固定最大视口高度与分页栏。
+// 系统统一数据表格组件：内置可选搜索、列排序、表头多选过滤、粘性表头、固定最大视口高度与分页栏。
 
 import { useMemo, useState, type ReactNode } from 'react';
 import {
@@ -27,8 +27,8 @@ export interface DataTableProps<T> {
   getRowId: (row: T) => string;
   filters?: TableColumnFilter<T>[];
   defaultSortBy?: (a: T, b: T) => number;
-  searchText: (row: T) => string;
-  searchPlaceholder: string;
+  searchText?: (row: T) => string;
+  searchPlaceholder?: string;
   action?: ReactNode;
   minTableWidthClass?: string;
   maxHeightClass?: string;
@@ -72,7 +72,7 @@ export function DataTable<T>({
   filters = EMPTY_FILTERS as TableColumnFilter<T>[],
   defaultSortBy,
   searchText,
-  searchPlaceholder,
+  searchPlaceholder = `搜索${label}`,
   action,
   minTableWidthClass = 'min-w-[560px]',
   maxHeightClass = 'max-h-[calc(100dvh-13.5rem)]',
@@ -85,7 +85,7 @@ export function DataTable<T>({
     pageIndex: 0,
     pageSize: defaultPageSize,
   });
-  const needle = query.trim().toLocaleLowerCase();
+  const needle = searchText ? query.trim().toLocaleLowerCase() : '';
 
   const filterMap = useMemo(
     () => new Map(filters.map((filter) => [filter.column, filter])),
@@ -94,7 +94,7 @@ export function DataTable<T>({
 
   const filteredData = useMemo(() => {
     const matches = data.filter((row) => {
-      if (needle && !searchText(row).toLocaleLowerCase().includes(needle)) return false;
+      if (searchText && needle && !searchText(row).toLocaleLowerCase().includes(needle)) return false;
       for (const filter of filters) {
         const chosen = selectedFilters[filter.column];
         if (chosen?.length && !matchesFilter(row, filter, chosen)) return false;
@@ -130,6 +130,7 @@ export function DataTable<T>({
 
   const rows = table.getRowModel().rows;
   const pageItems = buildPageNumbers(currentPage, pageCount);
+  const showToolbar = Boolean(searchText || action);
 
   return (
     <div
@@ -138,24 +139,33 @@ export function DataTable<T>({
         maxHeightClass,
       )}
     >
-      {/* 固定顶部工具栏：移动端自适应收缩与换行 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 py-2.5 sm:px-4 sm:py-3">
-        <label className="relative flex min-w-0 flex-1 items-center sm:max-w-72">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
-          <input
-            type="search"
-            aria-label={`搜索${label}`}
-            placeholder={searchPlaceholder}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
-            }}
-            className="h-9 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
-          />
-        </label>
-        {action && <div className="shrink-0">{action}</div>}
-      </div>
+      {/* 固定顶部工具栏：仅在启用搜索或存在操作按钮时渲染 */}
+      {showToolbar && (
+        <div
+          className={cn(
+            'flex shrink-0 flex-wrap items-center gap-2 border-b border-[#E2E8F0] bg-white px-3 py-2.5 sm:px-4 sm:py-3',
+            searchText ? 'justify-between' : 'justify-end',
+          )}
+        >
+          {searchText && (
+            <label className="relative flex min-w-0 flex-1 items-center sm:max-w-72">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 size-3.5 text-[#64748B]" />
+              <input
+                type="search"
+                aria-label={searchPlaceholder}
+                placeholder={searchPlaceholder}
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
+                }}
+                className="h-9 w-full rounded-full border border-[#E2E8F0] bg-[#F8FAFC] pr-3 pl-8.5 text-xs text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+              />
+            </label>
+          )}
+          {action && <div className="shrink-0">{action}</div>}
+        </div>
+      )}
 
       {/* 中间独立滚动区：表头粘性固定，底部分页栏始终停留在视口内 */}
       <div className="relative min-h-0 flex-1 overflow-auto overscroll-x-contain">

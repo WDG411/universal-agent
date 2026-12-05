@@ -261,10 +261,7 @@ export function RoleManagement() {
   }
 
   const getRowId = useCallback((row: RoleItem) => row.code, []);
-  const searchText = useCallback(
-    (row: RoleItem) => `${row.name} ${row.code} ${row.description}`,
-    [],
-  );
+  const searchText = useCallback((row: RoleItem) => row.name, []);
 
   if (rolesQuery.isPending) {
     return (
@@ -294,7 +291,7 @@ export function RoleManagement() {
         getRowId={getRowId}
         filters={filters}
         searchText={searchText}
-        searchPlaceholder="搜索角色名称、标识或说明"
+        searchPlaceholder="搜索角色"
         action={
           canWrite ? (
             <Button size="sm" onClick={openCreate}>

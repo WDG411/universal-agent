@@ -337,13 +337,7 @@ export function UserManagement() {
   }
 
   const getRowId = useCallback((row: ConsoleUserItem) => String(row.id), []);
-  const searchText = useCallback(
-    (row: ConsoleUserItem) => {
-      const code = userPrimaryRole(row);
-      return `${row.username} ${row.email} ${roleNameMap.get(code) ?? code}`;
-    },
-    [roleNameMap],
-  );
+  const searchText = useCallback((row: ConsoleUserItem) => row.username, []);
 
   if (usersQuery.isPending) {
     return (
@@ -374,7 +368,7 @@ export function UserManagement() {
         getRowId={getRowId}
         filters={filters}
         searchText={searchText}
-        searchPlaceholder="搜索用户名、邮箱或角色"
+        searchPlaceholder="搜索用户名"
       />
 
       <DialogRoot open={Boolean(modal)} onOpenChange={(open) => !open && !busy && setModal(null)}>
