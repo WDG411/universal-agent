@@ -6,8 +6,9 @@ from app.core.exceptions import ApplicationError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.mail import normalize_email, send_mail_via_account
 from app.modules.auth.models import User
-from app.modules.models.credentials import encrypt_key
+from app.modules.models.credentials import decrypt_key, encrypt_key
 
+from .models import SystemMailAccount
 from .repository import ConsoleRepository
 from .schemas import (
     CreateMailAccountRequest,
@@ -21,6 +22,17 @@ from .schemas import (
 logger = get_logger(__name__)
 
 
+def _to_mail_item(record: SystemMailAccount) -> MailAccountItem:
+    item = MailAccountItem.model_validate(record)
+    decrypted: str | None = None
+    if record.password_ciphertext:
+        try:
+            decrypted = decrypt_key(record.password_ciphertext)
+        except Exception:
+            decrypted = None
+    return item.model_copy(update={"password": decrypted})
+
+
 class ConsoleMailService:
     """封装系统发信邮箱池管理用例。"""
 
@@ -29,7 +41,7 @@ class ConsoleMailService:
 
     async def list_mail_accounts(self) -> list[MailAccountItem]:
         rows = await self.repo.list_mail_accounts()
-        return [MailAccountItem.model_validate(row) for row in rows]
+        return [_to_mail_item(row) for row in rows]
 
     async def create_mail_account(self, actor: User, request: CreateMailAccountRequest) -> MailAccountItem:
         from_email = normalize_email(request.from_email)
@@ -47,7 +59,7 @@ class ConsoleMailService:
             priority=request.priority,
         )
         logger.info("管理员新增发信邮箱", actor_id=actor.id, mail_account_id=str(record.id), from_email=from_email)
-        return MailAccountItem.model_validate(record)
+        return _to_mail_item(record)
 
     async def update_mail_account(self, actor: User, request: UpdateMailAccountRequest) -> MailAccountItem:
         record = await self.repo.get_mail_account(request.id)
@@ -69,7 +81,7 @@ class ConsoleMailService:
             priority=request.priority,
         )
         logger.info("管理员更新发信邮箱", actor_id=actor.id, mail_account_id=str(updated.id))
-        return MailAccountItem.model_validate(updated)
+        return _to_mail_item(updated)
 
     async def toggle_mail_account(self, actor: User, request: ToggleMailAccountRequest) -> MailAccountItem:
         record = await self.repo.get_mail_account(request.id)
@@ -77,7 +89,7 @@ class ConsoleMailService:
             raise NotFoundError("发信邮箱不存在", code="MAIL_ACCOUNT_NOT_FOUND")
         updated = await self.repo.toggle_mail_account(record, request.enabled)
         logger.info("管理员切换发信邮箱状态", actor_id=actor.id, mail_account_id=str(updated.id), enabled=updated.enabled)
-        return MailAccountItem.model_validate(updated)
+        return _to_mail_item(updated)
 
     async def delete_mail_account(self, actor: User, request: DeleteMailAccountRequest) -> None:
         record = await self.repo.get_mail_account(request.id)
@@ -108,7 +120,7 @@ class ConsoleMailService:
             await self.repo.session.commit()
             await self.repo.session.refresh(record)
             logger.info("发信邮箱测试成功", actor_id=actor.id, mail_account_id=str(record.id), to_email=to_email)
-            return MailAccountItem.model_validate(record)
+            return _to_mail_item(record)
         except Exception as exc:
             err_text = str(exc).strip()[:500] or exc.__class__.__name__
             record.last_error = err_text

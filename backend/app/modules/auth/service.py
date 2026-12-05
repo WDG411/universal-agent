@@ -1,11 +1,11 @@
-# 认证服务编排登录、邮箱验证码发送及注册。CPU 密集的 Argon2 校验交给受并发限制的线程，HTTP 异步循环负责其余流程。
+# 认证服务编排登录、邮箱验证码发送及注册。密码加解密与历史哈希校验交给受并发限制的线程，HTTP 异步循环负责其余流程。
 
 from anyio import CapacityLimiter, to_thread
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError
 from app.core.logging import get_logger
-from app.core.security import hash_password, verify_password
+from app.core.security import hash_password, is_reversible_password, verify_password
 from app.infra.mail import (
     EMAIL_CODE_COOLDOWN_SECONDS,
     EMAIL_CODE_TTL_SECONDS,
@@ -97,7 +97,7 @@ class AuthService:
         return SendEmailCodeResponse(cooldown_seconds=EMAIL_CODE_COOLDOWN_SECONDS)
 
     async def register(self, request: RegisterRequest) -> UserInfo:
-        """注册新用户：校验注册开关 → 邮箱验证码 → 查重 → Argon2 哈希 → 落库返回安全视图"""
+        """注册新用户：校验注册开关 → 邮箱验证码 → 查重 → 可逆加密 → 落库返回安全视图"""
         if not await is_registration_enabled(self.repo.session):
             raise ForbiddenError("当前已关闭新用户注册", code="REGISTRATION_DISABLED")
 
@@ -122,7 +122,7 @@ class AuthService:
         return UserInfo.model_validate(user)
 
     async def login(self, request: LoginRequest) -> IssuedSession:
-        """验证账号和口令，再创建可撤销的登录会话"""
+        """验证账号和口令，历史不可逆哈希登录成功后自动升级为可逆密文，再创建可撤销会话"""
         username = request.username.strip()
         user = await self.repo.get_by_username(username)
         if user is None or user.status != "active":
@@ -136,6 +136,10 @@ class AuthService:
         if not matches:
             logger.warning("用户登录失败：凭证无效或账号已禁用", username=username)
             raise InvalidCredentialsError()
+
+        if not is_reversible_password(user.password_hash):
+            upgraded = await to_thread.run_sync(hash_password, request.password, limiter=_password_limiter)
+            await self.repo.update_password_hash(user, upgraded)
 
         issued = await self.sessions.create(user)
         logger.info("用户登录成功", user_id=user.id, username=user.username)
