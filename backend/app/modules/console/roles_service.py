@@ -1,7 +1,16 @@
-# 控制台 RBAC 角色与权限子域服务：权限点分组清单、自定义角色 CRUD 与管理员核心权限防锁死保护。
+# 控制台 RBAC 角色与权限子域服务：权限点分组清单、自定义角色 CRUD、Redis 热点缓存与管理员核心权限防锁死保护。
 
 from app.core.exceptions import ConflictError, NotFoundError
 from app.core.logging import get_logger
+from app.infra.redis import (
+    CONSOLE_LIST_CACHE_TTL_SECONDS,
+    CONSOLE_STATIC_CACHE_TTL_SECONDS,
+    cache_delete,
+    cache_get_json,
+    cache_set_json,
+    console_permissions_key,
+    console_roles_key,
+)
 from app.modules.auth.models import User
 
 from .repository import ConsoleRepository
@@ -38,20 +47,46 @@ def permission_group(code: str) -> str:
 
 
 class ConsoleRolesService:
-    """封装 RBAC 角色与权限绑定管理用例。"""
+    """封装 RBAC 角色与权限绑定管理用例（读走 Redis 缓存，变更精准失效）。"""
 
     def __init__(self, repo: ConsoleRepository) -> None:
         self.repo = repo
 
     async def list_permissions(self) -> list[PermissionItem]:
+        cache_k = console_permissions_key()
+        cached = await cache_get_json(cache_k)
+        if isinstance(cached, list):
+            try:
+                return [PermissionItem.model_validate(item) for item in cached]
+            except Exception:
+                pass
         rows = await self.repo.list_permissions()
-        return [
+        items = [
             PermissionItem(code=p.code, group=permission_group(p.code), description=p.description)
             for p in rows
         ]
+        await cache_set_json(
+            cache_k,
+            [item.model_dump(mode="json") for item in items],
+            ttl_seconds=CONSOLE_STATIC_CACHE_TTL_SECONDS,
+        )
+        return items
 
     async def list_roles(self) -> list[RoleItem]:
-        return await self.repo.list_roles()
+        cache_k = console_roles_key()
+        cached = await cache_get_json(cache_k)
+        if isinstance(cached, list):
+            try:
+                return [RoleItem.model_validate(item) for item in cached]
+            except Exception:
+                pass
+        items = await self.repo.list_roles()
+        await cache_set_json(
+            cache_k,
+            [item.model_dump(mode="json") for item in items],
+            ttl_seconds=CONSOLE_LIST_CACHE_TTL_SECONDS,
+        )
+        return items
 
     async def _validate_permissions(self, permissions: list[str]) -> list[str]:
         unique = sorted(set(permissions))
@@ -73,6 +108,7 @@ class ConsoleRolesService:
             description=request.description,
             permissions=perms,
         )
+        await cache_delete(console_roles_key())
         logger.info("管理员新建角色", actor_id=actor.id, role_code=created.code, permissions=perms)
         return created
 
@@ -94,6 +130,7 @@ class ConsoleRolesService:
             description=request.description,
             permissions=perms,
         )
+        await cache_delete(console_roles_key())
         logger.info("管理员更新角色权限", actor_id=actor.id, role_code=updated.code, permissions=perms)
         return updated
 
@@ -104,4 +141,5 @@ class ConsoleRolesService:
         if role.is_system:
             raise ConflictError("不能删除系统内置角色", code="CANNOT_DELETE_SYSTEM_ROLE")
         await self.repo.delete_role(role)
+        await cache_delete(console_roles_key())
         logger.info("管理员删除自定义角色", actor_id=actor.id, role_code=request.code)

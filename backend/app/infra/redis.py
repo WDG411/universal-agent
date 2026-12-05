@@ -1,4 +1,4 @@
-# Redis 提供可重建的会话缓存、热点业务缓存（RBAC/公告/系统配置/百炼配额）、滑动窗口限流与幂等键支持。
+# Redis 提供可重建的会话缓存、热点业务缓存（RBAC/公告/系统配置/百炼配额/控制台列表）、滑动窗口限流与幂等键支持。
 
 from collections.abc import Sequence
 from hashlib import sha256  # 限流键无需暴露用户名。
@@ -38,6 +38,8 @@ RBAC_CACHE_TTL_SECONDS = 300
 ANNOUNCEMENTS_CACHE_TTL_SECONDS = 300
 SYSTEM_SETTING_CACHE_TTL_SECONDS = 600
 BAILIAN_QUOTAS_CACHE_TTL_SECONDS = 180
+CONSOLE_LIST_CACHE_TTL_SECONDS = 300
+CONSOLE_STATIC_CACHE_TTL_SECONDS = 600
 
 
 def get_redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
@@ -72,6 +74,26 @@ def system_setting_key(key: str) -> str:
 
 def bailian_quotas_key(platform_id: UUID) -> str:
     return cache_key("bailian", "quotas", platform_id)
+
+
+def console_mail_accounts_key() -> str:
+    return cache_key("console", "mail_accounts")
+
+
+def console_roles_key() -> str:
+    return cache_key("console", "roles")
+
+
+def console_permissions_key() -> str:
+    return cache_key("console", "permissions")
+
+
+def console_apis_key() -> str:
+    return cache_key("console", "apis")
+
+
+def console_announcements_key() -> str:
+    return cache_key("console", "announcements", "all")
 
 
 def idempotency_cache_key(scope: str, actor_id: object, raw_key: str) -> str:

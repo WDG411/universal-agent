@@ -1,4 +1,4 @@
-# 控制台受控接口治理子域服务：管理系统级 API 开关（如公开注册开关）。
+# 控制台受控接口治理子域服务：管理系统级 API 开关（如公开注册开关）与 Redis 缓存。
 
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -7,6 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
 from app.core.logging import get_logger
+from app.infra.redis import (
+    CONSOLE_STATIC_CACHE_TTL_SECONDS,
+    cache_delete,
+    cache_get_json,
+    cache_set_json,
+    console_apis_key,
+)
 from app.modules.auth.models import User
 
 from .models import SystemSetting
@@ -36,12 +43,22 @@ UpsertSettingFn = Callable[..., Awaitable[SystemSetting]]
 
 
 class ConsoleApisService:
-    """封装系统受控接口开关的查询与切换。"""
+    """封装系统受控接口开关的查询与切换（读走 Redis 缓存，切换开关精准失效）。"""
 
     def __init__(self, repo: ConsoleRepository) -> None:
         self.repo = repo
 
     async def list_managed_apis(self, *, getter: GetSettingFn = get_system_setting) -> list[ManagedApiItem]:
+        use_cache = getter is get_system_setting
+        cache_k = console_apis_key()
+        if use_cache:
+            cached = await cache_get_json(cache_k)
+            if isinstance(cached, list):
+                try:
+                    return [ManagedApiItem.model_validate(item) for item in cached]
+                except Exception:
+                    pass
+
         items: list[ManagedApiItem] = []
         for meta in MANAGED_APIS:
             record = await getter(self.repo.session, meta["key"])
@@ -56,6 +73,12 @@ class ConsoleApisService:
                     enabled=enabled,
                     updated_at=record.updated_at if record is not None else None,
                 )
+            )
+        if use_cache:
+            await cache_set_json(
+                cache_k,
+                [item.model_dump(mode="json") for item in items],
+                ttl_seconds=CONSOLE_STATIC_CACHE_TTL_SECONDS,
             )
         return items
 
@@ -72,6 +95,7 @@ class ConsoleApisService:
         record = await upserter(
             self.repo.session, request.key, bool(request.enabled), updated_by=actor.id,
         )
+        await cache_delete(console_apis_key())
         logger.info("管理员切换系统接口开关", actor_id=actor.id, key=request.key, enabled=request.enabled)
         return ManagedApiItem(
             key=meta["key"],
