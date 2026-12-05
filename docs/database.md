@@ -6,21 +6,21 @@
 
 | 存储 | 职责 | 主要读取方 |
 | --- | --- | --- |
-| PostgreSQL `identity` | 用户、密码哈希、登录会话和私有复刻音色 | 登录、鉴权和语音对话 |
+| PostgreSQL `identity` | 用户、可逆加密口令、RBAC 角色权限、登录会话和私有复刻音色 | 登录、鉴权、控制台和语音对话 |
 | PostgreSQL `conversation` | 会话归属、标题、SSE 执行尝试 | 导航、运行服务 |
 | PostgreSQL `knowledge` | 库配置、向量模型绑定、用户级解析设置（加密 MinerU Token）、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
 | PostgreSQL `model_catalog` | 平台连接、模型参数、职责绑定与目录版本 | 设置控制台和运行时 |
-| PostgreSQL `system` | 全局系统治理配置（`system.settings`）与系统公告（`system.announcements`） | 管理员控制台、公开鉴权开关与工作台顶部公告横幅 |
+| PostgreSQL `system` | 全局系统治理配置（`system.settings`）、系统公告（`system.announcements`）、发信邮箱池（`system.mail_accounts`）、日维度指标（`system.daily_metrics`）与迁移记录（`system.schema_migrations`） | 管理员控制台、公开鉴权开关、发信调度与工作台顶部公告横幅 |
 | PostgreSQL `checkpoint` | LangGraph 快照与任务待写记录，承载对话消息、执行过程、未决 HITL 和来源快照 | LangGraph 继续执行、历史与诊断接口 |
 | Milvus | 子块正文、稠密向量、BM25 稀疏向量、用于归属过滤及回表的标量字段 | RAG 检索器 |
 | 原文件目录 | 上传的原文件、解析中间结果及长 PDF 页数进度 | MinerU 入库流程、失败重试、文档列表进度 |
 | etcd / MinIO | Milvus 的元数据与对象数据，由 Milvus 管理 | Milvus |
 
-模型目录和角色默认值来自 PostgreSQL，每个平台可保存独立 Base URL 和加密的 API Key，同一平台提供多个模型。默认地址可由部署环境提供；云端模型 API Key 与 MinerU Token 均严格按账号加密保存在 PostgreSQL，服务端不提供公共凭证兜底。知识库的向量模型保存在独立列中，对话覆盖值保存在当前轮次的检查点上下文。JWT 由 API 签发并在请求时校验，登录状态依赖 `identity.users` 的当前账号状态。
+模型目录和角色默认值来自 PostgreSQL，每个平台可保存独立 Base URL 和加密的 API Key，同一平台提供多个模型。默认地址可由部署环境提供；云端模型 API Key、SMTP 发信密码与个人 MinerU Token 均通过 `app/core/crypto.py`（Fernet 对称加密）按账号/配置可逆加密保存在 PostgreSQL，用户账号密码通过 `app/core/security.py`（`AES-256-GCM`）可逆加密保存，服务端不提供公共凭证兜底。知识库的向量模型保存在独立列中，对话覆盖值保存在当前轮次的检查点上下文。JWT 由 API 签发并在请求时校验，登录状态依赖 `identity.users` 的当前账号状态。
 
 ### 业务表关系
 
-图中的连线是 PostgreSQL 外键。用户、会话、知识库和文档的归属外键支持级联删除。平台和模型的引用约束阻止删除仍被使用的配置。`documents` 用 `(kb_id, user_id)` 组合外键保证文档与库属于同一账号。父块只引用文档，检索回表时取得归属与文件名。
+图中的连线均表示**逻辑外键**（全库不声明物理 `FOREIGN KEY` / `REFERENCES` 约束，由 `backend/tests/test_db_orm_alignment.py` 自动化门禁守护）。用户、会话、知识库、文档与角色的关联一致性及级联清理均在后端应用层数据库事务中显式完成。平台和模型的引用校验在服务层阻止删除仍被使用的配置；文档的 `(kb_id, user_id)` 归属一致性由应用层校验；父块按 `doc_id` 关联文档，检索回表时取得归属与文件名。
 
 ```mermaid
 erDiagram
@@ -47,7 +47,7 @@ erDiagram
 | 子块 → 父块 | Milvus `parent_id` 是 `knowledge.parent_chunks.id` 的字符串表示。多个子块可回到同一个父块。 |
 | 文档 → 原文件 | `knowledge.documents.storage_path` 指向原文件。正常路径为 `<KNOWLEDGE_STORAGE_DIR>/<user_id>/<kb_id>/<doc_id>.<ext>`。 |
 
-跨存储关联由应用维护。PostgreSQL 外键级联的范围限于上图中的业务表。
+跨存储关联与业务表级联清理均由后端应用层事务显式维护（详见 [7.4 全库逻辑外键规范](#74-全库逻辑外键规范已落地)）。
 
 ## 2. PostgreSQL 业务表字段字典
 
@@ -59,7 +59,8 @@ erDiagram
 | --- | --- | --- | --- |
 | `id` | `bigint` | 主键，`GENERATED ALWAYS AS IDENTITY` | 账号标识。JWT 的 `sub` 存它的字符串形式，也是会话和知识库的归属键。 |
 | `username` | `varchar(80)` | 必填，唯一 | 登录用户名。注册和登录都会去掉首尾空白，数据库唯一约束防止并发重复注册。 |
-| `password_hash` | `varchar(255)` | 必填 | Argon2 密码哈希，用于登录校验。 |
+| `email` | `varchar(255)` | 必填，唯一 | 账号绑定邮箱，注册前支持实时查重并强制校验 6 位 Redis 邮箱验证码。 |
+| `password_hash` | `varchar(255)` | 必填 | `AES-256-GCM` 可逆加密密文（`aesgcm$` 前缀），支持管理员控制台按需解密回显；兼容历史 Argon2 哈希并在登录成功后自动升级为可逆密文。 |
 | `status` | `varchar(30)` | 必填，默认 `active`，CHECK 限定 `active / disabled` | 账号状态。登录与 JWT 鉴权均要求值为 `active`。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 账号创建时间。 |
 | `updated_at` | `timestamptz` | 必填，默认当前时间 | 账号记录最后更新时间。 |
@@ -67,9 +68,9 @@ erDiagram
 ### RBAC 角色与权限表
 
 - `identity.roles`：内置系统角色（`admin`、`user`），主键 `code`。
-- `identity.permissions`：权限点定义（如 `console:access`、`system:settings:write`），主键 `code`。
-- `identity.role_permissions`：角色与权限点多对多关联（`admin` 绑定系统管理权限，`user` 无管理权限）。
-- `identity.user_roles`：用户与角色多对多关联（外键级联删除）；注册默认仅写入 `user`，管理员通过数据库手动插入 `('user_id', 'admin')` 赋予。
+- `identity.permissions`：权限点定义（如 `console:access`、`console:users:read`），主键 `code`。
+- `identity.role_permissions`：角色与权限点逻辑关联（`admin` 绑定系统管理权限，`user` 无管理权限）。
+- `identity.user_roles`：用户与角色逻辑关联（由应用层事务在删除用户/角色时显式级联清理）；注册默认仅写入 `user`，管理员通过数据库手动插入 `('user_id', 'admin')` 赋予。
 
 ### 登录会话与刷新凭证
 
@@ -79,14 +80,14 @@ erDiagram
 
 ### 私有复刻音色
 
-`identity.voice_profiles` 使用 UUID `id` 标识音色。每条记录保存 `user_id`、`model_id`、音色名称 `name`、百炼的 `upstream_voice_id`、创建时间 `created_at` 和 `pending / ready / failed` 状态。用户外键用于归属隔离，语音模型外键保护已绑定的配置。语音录入和播报的音频数据随请求处理。
+`identity.voice_profiles` 使用 UUID `id` 标识音色。每条记录保存 `user_id`、`model_id`、音色名称 `name`、百炼的 `upstream_voice_id`、创建时间 `created_at` 和 `pending / ready / failed` 状态。应用层按 `user_id` 做归属隔离，并在删除或修改语音模型前校验 `model_id` 引用。语音录入和播报的音频数据随请求处理。
 
 ### 2.2 `conversation.threads` — 会话元数据
 
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
 | `id` | `uuid` | 主键 | 会话 ID。API 用它定位会话，LangGraph 用其字符串形式定位检查点。 |
-| `user_id` | `bigint` | 必填，外键 → `identity.users.id` | 会话所有者，用于列表筛选和归属检查。 |
+| `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 会话所有者，用于列表筛选和归属检查。 |
 | `title` | `varchar(200)` | 必填，默认 `新会话` | 侧栏展示的会话标题。 |
 | `title_source` | `varchar(20)` | 必填，默认 `default`，CHECK 限定 `default / auto / user` | 标题来源。默认标题可被首轮自动命名覆盖；`auto` 表示模型生成，`user` 表示创建时指定或手动重命名。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 会话创建时间。 |
@@ -99,7 +100,7 @@ erDiagram
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
 | `id` | `uuid` | 主键 | 本次执行尝试的 ID。SSE 使用同一个 UUID 的无连字符形式作为 `run_id`。 |
-| `thread_id` | `uuid` | 必填，外键 → `conversation.threads.id` | 本次发送或恢复所属的会话。 |
+| `thread_id` | `uuid` | 必填，逻辑外键 → `conversation.threads.id` | 本次发送或恢复所属的会话。 |
 | `graph_version` | `text` | 必填 | 本次使用的图版本，当前代码为 `orchestrator-3`。 |
 | `operation` | `varchar(16)` | 必填，CHECK 限定 `start / resume` | 操作类型。应用写入 `start`（新一轮）或 `resume`（恢复）。 |
 | `status` | `varchar(16)` | 必填，CHECK 见下方 | 请求级执行状态。写入时为 `running`，收尾时记录终态。 |
@@ -113,21 +114,21 @@ erDiagram
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
 | `id` | `uuid` | 主键 | 知识库标识。挂载 `kb_ids`、文档归属和 Milvus 检索过滤都用此 ID。 |
-| `user_id` | `bigint` | 必填，外键 → `identity.users.id` | 知识库所有者，用于业务鉴权和检索范围计算。 |
+| `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 知识库所有者，用于业务鉴权和检索范围计算。 |
 | `name` | `varchar(120)` | 必填 | 知识库显示名称。 |
 | `description` | `varchar(500)` | 必填，默认空字符串 | 用户填写的知识库用途说明。 |
 | `embedding_model` | `text` | 必填、非空字符串 | 库实际绑定的嵌入模型，用于定位 Milvus 集合，也是新任务的模型来源。 |
 | `config` | `jsonb` | 必填，JSON 对象 | 当前默认分块与检索参数。内部字段见 [知识库配置](#knowledge-config)。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 知识库创建时间。 |
-| `updated_at` | `timestamptz` | 必填，默认当前时间 | 配置更新或文档入库成功等操作刷新该值。用于知识库列表排序，以及未挂载时选取检索默认配置。 |
+| `updated_at` | `timestamptz` | 必填，默认当前时间 | 名称/描述更新、配置更新或文档入库成功等操作刷新该值。用于知识库列表排序，以及未挂载时选取检索默认配置。 |
 
 ### 2.5 `knowledge.documents` — 文档与入库状态
 
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
 | `id` | `uuid` | 主键 | 文档 ID。上传时生成，确认、失败重试、切片和删除沿用它。 |
-| `kb_id` | `uuid` | 必填，组合外键 → `knowledge.bases(id, user_id)` | 所属知识库。 |
-| `user_id` | `bigint` | 必填，组合外键成员 | 文档所有者。组合外键阻止文档绑定其他账号的库。 |
+| `kb_id` | `uuid` | 必填，逻辑外键 → `knowledge.bases.id` | 所属知识库。 |
+| `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 文档所有者，由应用层保证文档与目标知识库同属一个账号。 |
 | `file_name` | `varchar(255)` | 必填 | 上传文件的基本名称，保留扩展名，用于列表和来源展示。 |
 | `file_type` | `varchar(30)` | 必填 | 由扩展名归类并规范为大写，例如 `PDF`、`DOCX` 或 `TXT`。 |
 | `size_bytes` | `bigint` | 必填，CHECK 要求大于 0 | 原文件实际落盘的字节数，由上传时累计。 |
@@ -172,7 +173,7 @@ erDiagram
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
 | `id` | `bigint` | 主键，`GENERATED ALWAYS AS IDENTITY` | 尝试 ID。按文档取最大 ID 即最新尝试。 |
-| `doc_id` | `uuid` | 必填，外键 → `knowledge.documents.id` | 被处理的文档。 |
+| `doc_id` | `uuid` | 必填，逻辑外键 → `knowledge.documents.id` | 被处理的文档。 |
 | `status` | `varchar(16)` | 必填，默认 `queued`，CHECK 限定取值 | `queued` 排队，`parsing` 解析，`indexing` 写索引，`succeeded` 成功，`failed` 失败。每个文档最多有一条处于前三种状态的任务。 |
 | `chunking` | `jsonb` | 必填，JSON 对象 | 确认时冻结的 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap`。重试复制上一条尝试的值。 |
 | `reuse_parent_chunks` | `boolean` | 必填，默认 `false` | 向量模型变更触发的重建从既有父块生成子块，跳过 OCR 并保留引用 ID。 |
@@ -189,7 +190,7 @@ erDiagram
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
 | `id` | `uuid` | 主键 | 父块 ID，在切分时生成。Milvus 子块的 `parent_id` 和回答里的引用标记使用同一 ID。 |
-| `doc_id` | `uuid` | 必填，外键 → `knowledge.documents.id` | 父块所属文档，用于关联文档可用状态及重新替换该文档的父块。 |
+| `doc_id` | `uuid` | 必填，逻辑外键 → `knowledge.documents.id` | 父块所属文档，用于关联文档可用状态及重新替换该文档的父块。 |
 | `section_path` | `text[]` | 必填，默认空数组 | 从外到内的章节标题，如 `["第 2 章", "2.1 基础"]`。字符切分或无标题时可为空。 |
 | `content` | `text` | 必填 | 父块正文，供模型阅读上下文、父块重排和引用预览。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 当前父块持久化时间。 |
@@ -200,8 +201,8 @@ erDiagram
 
 | 字段 | 类型 | 约束和默认值 | 作用 |
 | --- | --- | --- | --- |
-| `user_id` | `bigint` | 主键，外键 → `identity.users.id`（级联删除） | 配置所属账号。 |
-| `mineru_token_ciphertext` | `bytea` | 可空 | 使用 `MODEL_API_KEY_ENCRYPTION_SECRET` 加密后的个人 MinerU API Token；清除时置空。 |
+| `user_id` | `bigint` | 主键，逻辑外键 → `identity.users.id` | 配置所属账号，删除用户时由应用层事务显式清理。 |
+| `mineru_token_ciphertext` | `bytea` | 可空 | 使用 `app/core/crypto.py`（Fernet）可逆加密后的个人 MinerU API Token；清除时置空。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 记录首次创建时间。 |
 | `updated_at` | `timestamptz` | 必填，默认当前时间 | Token 最后更新时间。 |
 
@@ -210,10 +211,11 @@ erDiagram
 | 索引 | 字段或条件 | 服务的查询和约束 |
 | --- | --- | --- |
 | `users_username_key` | `(username)`，唯一 | 登录查找账号及注册去重。 |
+| `users_email_key` | `(email)`，唯一 | 注册邮箱实时查重与唯一性约束。 |
 | `ix_threads_owner_activity` | `(user_id, updated_at DESC)` | 加载会话侧栏。 |
 | `ix_run_attempts_thread_time` | `(thread_id, created_at)` | 查询会话下的尝试。 |
 | `ix_bases_owner_activity` | `(user_id, updated_at DESC)` | 查询用户知识库及默认配置。 |
-| `bases_id_user_id_key` | `(id, user_id)`，唯一 | 作为文档组合外键的引用目标。 |
+| `bases_id_user_id_key` | `(id, user_id)`，唯一 | 知识库归属联合唯一索引。 |
 | `documents_storage_path_key` | `(storage_path)`，唯一 | 保证一条文件路径只对应一份文档。 |
 | `ix_documents_base_time` | `(kb_id, created_at DESC)` | 按库列出文档。 |
 | `ix_documents_owner_time` | `(user_id, created_at DESC)` | 按用户查找文档。 |
@@ -240,14 +242,14 @@ erDiagram
 | 同上 | `name` | `text`，平台名称，可区分同一协议的不同网关或账号。 |
 | 同上 | `provider` | `text`，匹配请求协议与默认连接。 |
 | 同上 | `base_url` | `text`，可空的平台连接覆盖。 |
-| 同上 | `api_key_ciphertext` | `bytea`，可空的认证密文，接口仅返回是否已保存。 |
+| 同上 | `api_key_ciphertext` | `bytea`，可空的 Fernet 可逆加密密文，接口面向账号本人解密回显。 |
 | 同上 | `updated_at` | `timestamptz`，平台配置最后修改时间。 |
 | `model_catalog.models` | `id` | `text` 主键，保存随机 UUID，改名和调换平台后保持原值。 |
 | 同上 | `user_id` | `bigint`，模型所属账号。 |
 | 同上 | `catalog_id` | `uuid` 唯一键，参与物理向量集合命名。 |
 | 同上 | `display_name` | `text`，控制台展示名。 |
 | 同上 | `upstream_name` | `text`，实际发给提供商的模型名称。 |
-| 同上 | `platform_id` | `uuid` 外键，与 `user_id` 共同引用平台。确认删除平台时级联其模型，仍被职责、知识库、入库或音色引用的模型会阻止操作。 |
+| 同上 | `platform_id` | `uuid` 逻辑外键，与 `user_id` 共同关联平台。确认删除平台时由应用层事务级联清理模型，仍被职责、知识库、入库或音色引用的模型会阻止操作。 |
 | 同上 | `kind` | `text`，对话（`chat`）、向量（`embedding`）、重排（`rerank`）、语音识别（`asr`）或语音合成（`tts`）。 |
 | 同上 | `enabled` | `boolean`，是否进入运行候选。 |
 | 同上 | `temperature` | `double precision`，可空的对话温度。 |
@@ -257,11 +259,11 @@ erDiagram
 | 同上 | `updated_at` | `timestamptz`，模型最后更新时刻。 |
 | `model_catalog.role_bindings` | `user_id`, `role` | 复合主键，每个账号独立绑定应用职责。 |
 | 同上 | `kind` | `text`，允许绑定的模型类型。 |
-| 同上 | `model_id` | `text`，与 `user_id`、`kind` 一起通过外键校验模型。 |
+| 同上 | `model_id` | `text`，逻辑关联 `model_catalog.models.id`，由应用层校验归属与模态一致。 |
 | `model_catalog.revision` | `user_id` | `bigint` 主键，每个账号一行，作为目录读写锁的目标。 |
 | 同上 | `version` | `bigint`，配置变化时递增，供各进程刷新缓存。 |
 
-Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建立平台、模型与注册触发器（新账号注册时自动创建 `model_catalog.revision` 记录）。平台、模型和职责绑定从空开始，由账号所有者自行添加。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型都通过包含 `user_id` 的外键校验归属。平台连接和凭证从当前账号的目录读取。
+Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建立平台、模型与注册触发器（新账号注册时自动创建 `model_catalog.revision` 记录）。平台、模型和职责绑定从空开始，由账号所有者自行添加。同一账号同一平台下，上游模型名称唯一。知识库的向量和精排、入库任务的向量以及音色的合成模型均由应用层按 `user_id` 校验归属。平台连接和凭证从当前账号的目录读取。
 
 ## 3. PostgreSQL 图检查点字段字典
 
@@ -363,7 +365,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 2. **确认**。把文档 `status = 'processing'` 与独立的 `queued` 任务放进同一次提交。独立 Worker 按 `queued_at, id` 使用 `SKIP LOCKED` 并行领取。每份文档使用独立会话锁与 60 秒租约，每 15 秒续租。提交通知负责及时唤醒，周期性扫描兜底重领。
 3. **解析**。长 PDF 在原文件旁的 `<doc_id>.ingest/` 写入 `pages.txt`（总页数）、`<start>-<end>.md`（固定宽度的原页区间批次，0 起始、右端不包含）和 `parsed.md`（合并正文）。API 的 `pages_done` 从连续完成区间计算，`pages_total` 读取总页数。两者均是读取时计算的展示字段。
 4. **索引**。按入库快照生成父子块，先清除同一文档遗留的向量并批量写入 Milvus，再用一个 PostgreSQL 事务替换父块、写入计数并同时把文档置为 `ready`、任务置为 `succeeded`。两个存储分别提交。Worker 在发布事务内核对模型代际和领取凭证。代际变化时清理该任务的旧集合写入，保留解析检查点并重排。召回以当前就绪且启用的文档过滤结果。
-5. **通知与删除**。入库事务通过 `knowledge_ingestion_changed` 发出 PostgreSQL 通知，载荷只有用户 ID。SSE 通知浏览器重新拉取最新快照。文档或库删除先提交业务记录，再清理 Milvus 和原文件目录。历史引用快照随会话检查点保存。
+5. **通知与删除**。入库事务通过 `knowledge_ingestion_changed` 发出 PostgreSQL 通知，载荷只有用户 ID。SSE 通知浏览器重新拉取最新快照。文档或库删除先清理 Milvus 向量确认无残留后再提交 PostgreSQL 业务删除，最后清理磁盘原文件目录。历史引用快照随会话检查点保存。
 
 ### 初始化与部署边界
 
@@ -376,6 +378,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | 内容 | 代码 |
 | --- | --- |
 | 启动、连接池、检查点初始化 | [bootstrap.py](../backend/app/bootstrap.py)、[database.py](../backend/app/infra/database.py)、[checkpointer.py](../backend/app/infra/checkpointer.py) |
+| 共享凭据加密与系统表模型 | [crypto.py](../backend/app/core/crypto.py)、[security.py](../backend/app/core/security.py)、[system_models.py](../backend/app/infra/system_models.py) |
 | 会话元数据、执行尝试和历史投影 | [会话仓储](../backend/app/modules/conversations/repository.py)、[执行尝试仓储](../backend/app/modules/runs/repository.py)、[历史投影](../backend/app/modules/runs/engine/history.py) |
 | 入库配置、队列与磁盘检查点 | [配置定义](../backend/app/modules/knowledge/schemas.py)、[业务服务](../backend/app/modules/knowledge/service.py)、[入库 Worker](../backend/app/modules/knowledge/ingestion/worker.py)、[解析检查点](../backend/app/modules/knowledge/ingestion/parse_checkpoint.py) |
 | Milvus 字段与检索回表 | [Milvus 封装](../backend/app/infra/milvus.py)、[父块切分](../backend/app/modules/knowledge/ingestion/splitter.py)、[检索仓储](../backend/app/modules/knowledge/retrieval/repository.py) |
@@ -391,7 +394,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | 表 / 字段 | 核心字段与约束 | 职责 |
 | --- | --- | --- |
 | `identity.users.email` | `varchar(255)`，必填，唯一 | 账号绑定邮箱，注册强制校验 6 位 Redis 验证码。 |
-| `system.mail_accounts` | `id (uuid)`、`name`、`smtp_host`、`smtp_port`、`use_tls`、`username`、`password_ciphertext (bytea)`、`from_email`、`from_name`、`enabled`、`priority`、`last_used_at`、`last_error` | 加密存储 SMTP 发信邮箱池，按优先级与最近使用时间调度并自动故障转移。 |
+| `system.mail_accounts` | `id (uuid)`、`name`、`smtp_host`、`smtp_port`、`use_tls`、`username`、`password_ciphertext (bytea)`、`from_email`、`from_name`、`enabled`、`priority`、`last_used_at`、`last_error` | Fernet 可逆加密存储 SMTP 发信邮箱池，按优先级与最近使用时间调度并自动故障转移。 |
 | `system.daily_metrics` | `metric_date (date PK)`、`active_users`、`new_users`、`chat_runs`、`chat_runs_completed`、`chat_runs_failed`、`documents_uploaded`、`mail_sent`、`mail_failed`、`api_requests`、`extra (jsonb)`、`updated_at` | 控制台「数据大屏」日维度长期持久化表，由后台维护任务定时幂等刷盘。 |
 | `system.schema_migrations` | `version (varchar(120) PK)`、`checksum (varchar(64))`、`applied_at` | 记录 `deploy/postgres/migrations/` 已执行迁移版本与 SHA-256 防篡改校验和。 |
 
@@ -401,6 +404,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | --- | --- | --- |
 | `session:{sid}` | String / 30s 或 JWT 有效期 | 登录会话状态与撤销快速快照。 |
 | `rbac:user_roles:{user_id}`、`rbac:role_perms:{role_code}` | JSON String / 300s | 两层解耦 RBAC 权限缓存，变更时 $O(1)$ 精准 `DEL`。 |
+| `console:mail_accounts`、`console:roles`、`console:permissions`、`console:apis`、`console:announcements` | JSON String / 120s–300s | 控制台静态/低频列表缓存（邮箱池仅存密文字节，不落明文），写操作精准 `DEL`。 |
 | `sys:announcements:active`、`sys:setting:{key}` | JSON String / 300s–600s | 生效公告与系统配置热点缓存。 |
 | `bailian:quotas:{platform_id}` | JSON String / 180s | 百炼模型限流与定价缓存，支持 `force_refresh` 绕过。 |
 | `limit:sw:{scope}:{digest}` | ZSET / 窗口期 | 原子 Lua 滑动窗口限流（登录、注册、发码、对话、语音、知识库上传）。 |

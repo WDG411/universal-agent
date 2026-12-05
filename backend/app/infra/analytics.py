@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.redis import cache_key, get_redis
-from app.modules.console.models import SystemDailyMetric
+from app.infra.system_models import SystemDailyMetric
 
 logger = get_logger(__name__)
 

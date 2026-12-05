@@ -4,6 +4,7 @@ from base64 import b64decode, b64encode
 from datetime import datetime, timezone
 from typing import Any
 
+from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.mail import normalize_email, send_mail_via_account
@@ -15,7 +16,6 @@ from app.infra.redis import (
     console_mail_accounts_key,
 )
 from app.modules.auth.models import User
-from app.modules.models.credentials import decrypt_key, encrypt_key
 
 from .models import SystemMailAccount
 from .repository import ConsoleRepository

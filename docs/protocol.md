@@ -7,7 +7,7 @@
 
 ## 1. 基础约定
 
-- **接口前缀**：统一 `/api/<模块>/<动作>`，**不使用 `/v1` 版本前缀**。
+- **接口前缀**：统一 `/api/<模块>/<动作>`，**不使用 `/v1` 版本前缀**（健康探针 `GET /health` 挂载在根路径）。
 - **HTTP 方法**：采用 **RPC 风格，全站仅使用 `GET`（查询）和 `POST`（变更 / 流式执行）**，不使用 `PUT`、`PATCH`、`DELETE`。
 - **本地地址与代理**：
   - 后端：`http://127.0.0.1:8000`
@@ -22,6 +22,12 @@
 ---
 
 ## 2. 接口清单
+
+### 2.0 系统健康探针（`health`）
+
+| 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET /health` | — | `{ status: "ok", git_sha, deployed_at }` | 公开健康探针，返回当前运行版本的 Git SHA 与部署时间（用于自动部署验收与接口管理页版本校验） |
 
 ### 2.1 鉴权（`auth`）
 
@@ -46,25 +52,25 @@
 | :--- | :--- | :--- | :--- |
 | `GET /api/console/status` | Header JWT | `{ ok: true }` | 校验 `console:access` 权限（无权限返回 `403 PERMISSION_DENIED`） |
 | `GET /api/console/analytics/overview` | Query: `days` (`7\|14\|30`), `force_refresh?` | `AnalyticsOverviewResponse` | 获取数据大屏总览（实时在线/DAU、对话耗时与成功率、RAG 入库流水线、模型模态/供应商分布、活跃用户 Top 5 与逐日序列；需 `console:analytics:read`） |
-| `GET /api/console/users` | Header JWT | `ConsoleUserItem[]` | 获取全站用户清单（需 `console:users:read`） |
+| `GET /api/console/users` | Header JWT | `ConsoleUserItem[]` | 获取全站用户清单（含可解密账号密码回显；需 `console:users:read`） |
 | `POST /api/console/users/update` | `{ user_id, username, email, role_code, status, password? }` | `ConsoleUserItem` | 编辑用户资料、单一角色、状态与重置密码（需 `console:users:write`，改角色另需 `console:users:assign_roles`） |
 | `POST /api/console/users/set-status` | `{ user_id, status }` | `ConsoleUserItem` | 启用或禁用账号（需 `console:users:write`；禁止禁用自己；禁用时撤销所有在线会话） |
 | `POST /api/console/users/revoke-sessions` | `{ user_id }` | `{ ok: true, revoked_sessions }` | 强制注销指定用户的全部活跃登录会话（需 `console:users:write`） |
 | `POST /api/console/users/delete` | `{ user_id }` | `{ ok: true }` | 永久删除指定用户账号（需 `console:users:write`；防自删、防删唯一管理员；应用层事务显式级联清理关联数据） |
 | `POST /api/console/users/set-roles` | `{ user_id, role_codes }` | `ConsoleUserItem` | 更新指定用户的单一角色（需 `console:users:assign_roles`；禁止移除自身或最后一名管理员） |
-| `GET /api/console/permissions` | Header JWT | `PermissionItem[]` | 获取系统全部权限点清单（按模块分组，需 `console:roles:read`） |
-| `GET /api/console/roles` | Header JWT | `RoleItem[]` | 获取角色列表、绑定权限与关联用户数（需 `console:roles:read`） |
+| `GET /api/console/permissions` | Header JWT | `PermissionItem[]` | 获取系统全部权限点清单（按模块分组，走 Redis 缓存；需 `console:roles:read`） |
+| `GET /api/console/roles` | Header JWT | `RoleItem[]` | 获取角色列表、绑定权限与关联用户数（走 Redis 缓存；需 `console:roles:read`） |
 | `POST /api/console/roles/create` | `{ code, name, description, permissions }` | `RoleItem` | 新建自定义角色并绑定权限（需 `console:roles:write`，支持 `Idempotency-Key`） |
 | `POST /api/console/roles/update` | `{ code, name, description, permissions }` | `RoleItem` | 更新角色名称、说明及权限矩阵（需 `console:roles:write`；内置 `admin` 核心权限不可移除） |
 | `POST /api/console/roles/delete` | `{ code }` | `{ ok: true }` | 删除自定义角色（需 `console:roles:write`；禁止删除系统内置角色） |
-| `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单（需 `console:apis:read`） |
+| `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单（走 Redis 缓存；需 `console:apis:read`） |
 | `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `console:apis:write`） |
-| `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，需 `console:announcements:read`） |
+| `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，走 Redis 缓存；需 `console:announcements:read`） |
 | `POST /api/console/announcements/create` | `{ title, content, level, published }` | `AnnouncementItem` | 新建系统公告（需 `console:announcements:write`，支持 `Idempotency-Key`） |
 | `POST /api/console/announcements/update` | `{ id, title, content, level, published }` | `AnnouncementItem` | 更新系统公告内容与级别（需 `console:announcements:write`） |
 | `POST /api/console/announcements/toggle` | `{ id, published }` | `AnnouncementItem` | 切换系统公告发布/下线状态（需 `console:announcements:write`） |
 | `POST /api/console/announcements/delete` | `{ id }` | `{ ok: true }` | 删除系统公告（需 `console:announcements:write`） |
-| `GET /api/console/mail-accounts` | Header JWT | `MailAccountItem[]` | 获取发信邮箱池清单（需 `console:mail:read`） |
+| `GET /api/console/mail-accounts` | Header JWT | `MailAccountItem[]` | 获取发信邮箱池清单（Redis 仅存密文，响应面向管理员解密回显；需 `console:mail:read`） |
 | `POST /api/console/mail-accounts/create` | `CreateMailAccountRequest` | `MailAccountItem` | 新增发信邮箱（加密存库；需 `console:mail:write`，支持 `Idempotency-Key`） |
 | `POST /api/console/mail-accounts/update` | `UpdateMailAccountRequest` | `MailAccountItem` | 更新发信邮箱配置（需 `console:mail:write`） |
 | `POST /api/console/mail-accounts/toggle` | `{ id, enabled }` | `MailAccountItem` | 启用或停用发信邮箱（需 `console:mail:write`） |
@@ -113,6 +119,7 @@
 | `GET /api/knowledge/list` | — | `KnowledgeBaseItem[]` | 获取当前用户全部知识库及下属文档清单 |
 | `GET /api/knowledge/events` | JWT Bearer | `text/event-stream` | 接收当前用户入库进度变化通知 |
 | `POST /api/knowledge/create` | `{ name, description? }` | `KnowledgeBaseItem` | 创建新知识库（支持 `Idempotency-Key`） |
+| `POST /api/knowledge/update` | `{ kb_id, name, description? }` | `KnowledgeBaseItem` | 更新知识库名称与用途说明 |
 | `POST /api/knowledge/update-config` | `{ kb_id, config }` | `KnowledgeBaseItem` | 更新分块、查询策略、混合检索和重排配置 |
 | `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与磁盘文件 |
 | `POST /api/knowledge/document-upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 保存原文件，状态为 `uploaded`（HTTP 201） |
@@ -155,7 +162,7 @@
 
 目录读写以登录账号为范围，默认职责由各账号自行绑定。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。模型编辑使用稳定的内部 `id`，同一账号在同一平台下的上游名称唯一。新账号的个人平台、模型和默认职责绑定均为空。提供商选项与职责定义供用户手动配置。
 
-`base_url` 为 `null` 时使用部署配置或提供商默认地址。要求认证的提供商在保存平台时必须填写 API Key。提供商元数据通过 `requires_api_key` 声明该要求。常规账号可使用默认地址及官方 HTTPS 端点，管理员可为自己的平台配置自定义网关。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回所有者配置的 Base URL 与 `has_api_key`。
+`base_url` 为 `null` 时使用部署配置或提供商默认地址。DashScope（阿里云百炼）平台支持自动归一化用户粘贴的 `API Host`、裸域名或 `/api/v1` 地址为 `/compatible-mode/v1`。要求认证的提供商在保存平台时必须填写 API Key。提供商元数据通过 `requires_api_key` 声明该要求。常规账号可使用默认地址及官方 HTTPS 端点，管理员可为自己的平台配置自定义网关。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回所有者配置的 Base URL、`has_api_key` 及面向账号本人解密回显的 `api_key`。
 
 批量导入按平台和上游名称去重，保留已有模型的 ID、类型和配置；新条目默认启用且 `display_name` 默认与 `upstream_name` 一致。导入只写入本地模型目录，各账号的实际额度以百炼控制台为准。Sambert 需使用北京地域的百炼连接。
 
