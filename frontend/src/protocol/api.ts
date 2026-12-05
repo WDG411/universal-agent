@@ -19,6 +19,11 @@ export interface RegistrationStatusResponse {
   registration_enabled: boolean;
 }
 
+export interface AvailabilityCheckResponse {
+  username_available?: boolean | null;
+  email_available?: boolean | null;
+}
+
 export interface SendEmailCodeRequest {
   email: string;
 }

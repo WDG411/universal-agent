@@ -1,4 +1,4 @@
-# 控制台用户治理子域服务：用户列表、资料与密码编辑、启停状态、会话强制下线与角色分配。
+# 控制台用户治理子域服务：用户列表、资料与密码编辑、启停状态、会话强制下线、账号删除与角色分配。
 
 from anyio import to_thread
 
@@ -11,6 +11,7 @@ from app.modules.auth.models import User
 from .repository import ConsoleRepository, pick_primary_role
 from .schemas import (
     ConsoleUserItem,
+    DeleteUserRequest,
     RevokeSessionsResponse,
     RevokeUserSessionsRequest,
     SetUserRolesRequest,
@@ -131,6 +132,26 @@ class ConsoleUsersService:
             revoked_sessions=revoked,
         )
         return RevokeSessionsResponse(revoked_sessions=revoked)
+
+    async def delete_user(self, actor: User, request: DeleteUserRequest) -> None:
+        if request.user_id == actor.id:
+            raise ConflictError("不能删除当前登录的管理员账号", code="CANNOT_DELETE_SELF")
+        target = await self.repo.get_user(request.user_id)
+        if target is None:
+            raise NotFoundError("用户不存在", code="USER_NOT_FOUND")
+        current_roles = await self.repo.get_user_roles(target.id)
+        if "admin" in current_roles:
+            admin_count = await self.repo.count_users_with_role("admin")
+            if admin_count <= 1:
+                raise ConflictError("系统至少需要保留一名管理员", code="LAST_ADMIN_REQUIRED")
+        revoked = await self.repo.delete_user(target)
+        logger.info(
+            "管理员永久删除用户账号",
+            actor_id=actor.id,
+            target_user_id=target.id,
+            username=target.username,
+            revoked_sessions=revoked,
+        )
 
     async def set_user_roles(self, actor: User, request: SetUserRolesRequest) -> ConsoleUserItem:
         target = await self.repo.get_user(request.user_id)

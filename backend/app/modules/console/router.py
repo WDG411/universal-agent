@@ -19,6 +19,7 @@ from .schemas import (
     DeleteAnnouncementRequest,
     DeleteMailAccountRequest,
     DeleteRoleRequest,
+    DeleteUserRequest,
     MailAccountItem,
     ManagedApiItem,
     PermissionItem,
@@ -119,6 +120,16 @@ async def revoke_user_sessions(
     service: ConsoleService = Depends(get_console_service),
 ) -> RevokeSessionsResponse:
     return await service.revoke_user_sessions(actor, request)
+
+
+@router.post("/users/delete", response_model=OkResponse, summary="永久删除指定用户账号")
+async def delete_user(
+    request: DeleteUserRequest,
+    actor: User = Depends(require_permission("console:users:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> OkResponse:
+    await service.delete_user(actor, request)
+    return OkResponse()
 
 
 @router.post("/users/set-roles", response_model=ConsoleUserItem, summary="更新指定用户的角色")

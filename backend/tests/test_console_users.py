@@ -11,6 +11,7 @@ from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.auth.models import User
 from app.modules.console.schemas import (
     ConsoleUserItem,
+    DeleteUserRequest,
     RevokeUserSessionsRequest,
     SetUserStatusRequest,
     UpdateUserRequest,
@@ -145,3 +146,30 @@ async def test_revoke_sessions_returns_count_and_checks_existence():
     res = await service.revoke_user_sessions(_actor(1), RevokeUserSessionsRequest(user_id=3))
     assert res.ok is True
     assert res.revoked_sessions == 3
+
+
+@pytest.mark.asyncio
+async def test_delete_user_enforces_guards_and_deletes_target():
+    service = ConsoleService(Mock())
+    with pytest.raises(ConflictError) as exc_self:
+        await service.delete_user(_actor(1), DeleteUserRequest(user_id=1))
+    assert exc_self.value.code == "CANNOT_DELETE_SELF"
+
+    service.repo.get_user = AsyncMock(return_value=None)
+    with pytest.raises(NotFoundError):
+        await service.delete_user(_actor(1), DeleteUserRequest(user_id=99))
+
+    other_admin = User(id=2, username="admin2", email="admin2@example.com", password_hash="hash", status="active")
+    service.repo.get_user = AsyncMock(return_value=other_admin)
+    service.repo.get_user_roles = AsyncMock(return_value=["admin"])
+    service.repo.count_users_with_role = AsyncMock(return_value=1)
+    with pytest.raises(ConflictError) as exc_last:
+        await service.delete_user(_actor(1), DeleteUserRequest(user_id=2))
+    assert exc_last.value.code == "LAST_ADMIN_REQUIRED"
+
+    normal_user = User(id=3, username="charlie", email="charlie@example.com", password_hash="hash", status="active")
+    service.repo.get_user = AsyncMock(return_value=normal_user)
+    service.repo.get_user_roles = AsyncMock(return_value=["user"])
+    service.repo.delete_user = AsyncMock(return_value=1)
+    await service.delete_user(_actor(1), DeleteUserRequest(user_id=3))
+    service.repo.delete_user.assert_awaited_once_with(normal_user)

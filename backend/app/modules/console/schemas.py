@@ -53,6 +53,12 @@ class RevokeSessionsResponse(BaseModel):
     revoked_sessions: int
 
 
+class DeleteUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: int = Field(gt=0)
+
+
 class SetUserRolesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

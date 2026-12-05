@@ -1,6 +1,8 @@
+// 系统控制台用户管理列表：支持编辑资料/密码/角色/状态、强制下线活跃会话与永久删除用户。
+
 import { useCallback, useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Eye, EyeOff, Lock, LogOut, Pencil, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, Lock, LogOut, Pencil, ShieldCheck, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
@@ -16,13 +18,19 @@ import { cn } from '@/shared/lib/cn';
 import {
   useConsoleRoles,
   useConsoleUsers,
+  useDeleteConsoleUser,
   useRevokeConsoleUserSessions,
   useUpdateConsoleUser,
 } from './api';
 
 type ModalState =
   | { kind: 'edit'; user: ConsoleUserItem }
-  | { kind: 'revoke'; user: ConsoleUserItem };
+  | { kind: 'revoke'; user: ConsoleUserItem }
+  | { kind: 'delete'; user: ConsoleUserItem };
+
+type EditFieldErrors = Partial<Record<'username' | 'email' | 'password', string>>;
+
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 const DEFAULT_ROLE_LABELS: Record<string, string> = {
   admin: '管理员',
@@ -55,6 +63,7 @@ export function UserManagement() {
   const rolesQuery = useConsoleRoles({ enabled: canReadRoles || canAssignRoles });
   const updateUserMutation = useUpdateConsoleUser();
   const revokeMutation = useRevokeConsoleUserSessions();
+  const deleteMutation = useDeleteConsoleUser();
 
   const [modal, setModal] = useState<ModalState | null>(null);
   const [username, setUsername] = useState('');
@@ -63,6 +72,7 @@ export function UserManagement() {
   const [showPassword, setShowPassword] = useState(false);
   const [roleCode, setRoleCode] = useState('user');
   const [status, setStatus] = useState<ConsoleUserStatus>('active');
+  const [fieldErrors, setFieldErrors] = useState<EditFieldErrors>({});
 
   const roleNameMap = useMemo(() => {
     const map = new Map<string, string>(Object.entries(DEFAULT_ROLE_LABELS));
@@ -111,6 +121,7 @@ export function UserManagement() {
     setShowPassword(false);
     setRoleCode(userPrimaryRole(user));
     setStatus(user.status);
+    setFieldErrors({});
     setModal({ kind: 'edit', user });
   }, []);
 
@@ -123,19 +134,9 @@ export function UserManagement() {
         enableSorting: true,
         sortingFn: (a, b) => byText.compare(a.original.username, b.original.username),
         meta: { widthClass: 'w-[22%]' } satisfies DataTableColumnMeta,
-        cell: ({ row }) => {
-          const isSelf = row.original.id === currentUser?.id;
-          return (
-            <div className="inline-flex items-center justify-center gap-1.5">
-              <span className="text-[13px] font-medium text-[#0F172A]">{row.original.username}</span>
-              {isSelf && (
-                <span className="rounded-full bg-[#DBEAFE] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
-                  当前
-                </span>
-              )}
-            </div>
-          );
-        },
+        cell: ({ row }) => (
+          <span className="text-[13px] font-medium text-[#0F172A]">{row.original.username}</span>
+        ),
       },
       {
         id: 'email',
@@ -173,7 +174,7 @@ export function UserManagement() {
         id: 'status',
         header: '状态',
         enableSorting: false,
-        meta: { widthClass: 'w-[16%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[14%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const meta = USER_STATUSES[row.original.status];
           return (
@@ -191,9 +192,10 @@ export function UserManagement() {
         id: 'actions',
         header: '操作',
         enableSorting: false,
-        meta: { widthClass: 'w-[16%]' } satisfies DataTableColumnMeta,
+        meta: { widthClass: 'w-[18%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const item = row.original;
+          const isSelf = item.id === currentUser?.id;
           return (
             <div className="flex items-center justify-center gap-1">
               <Button
@@ -217,6 +219,17 @@ export function UserManagement() {
               >
                 <LogOut aria-hidden="true" className="size-3.5" />
               </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8 hover:bg-red-50 hover:text-[#DC2626]"
+                disabled={isSelf}
+                aria-label={`删除用户 ${item.username}`}
+                title={isSelf ? '不能删除当前登录账号' : '删除用户'}
+                onClick={() => setModal({ kind: 'delete', user: item })}
+              >
+                <Trash2 aria-hidden="true" className="size-3.5" />
+              </Button>
             </div>
           );
         },
@@ -226,26 +239,32 @@ export function UserManagement() {
     return cols;
   }, [canWrite, currentUser?.id, openEditModal, roleNameMap]);
 
-  const busy = updateUserMutation.isPending || revokeMutation.isPending;
+  const busy = updateUserMutation.isPending || revokeMutation.isPending || deleteMutation.isPending;
 
   function handleEditSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (modal?.kind !== 'edit') return;
+
     const trimmedName = username.trim();
     const trimmedEmail = email.trim().toLowerCase();
+    const nextErrors: EditFieldErrors = {};
+
     if (trimmedName.length < 2) {
-      toast.error('用户名至少需要 2 个字符');
-      return;
+      nextErrors.username = '用户名长度不能少于 2 个字符';
     }
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail)) {
-      toast.error('请输入正确的邮箱地址');
-      return;
+    if (!EMAIL_RE.test(trimmedEmail)) {
+      nextErrors.email = '请输入正确的邮箱地址';
     }
     if (password && password.length < 6) {
-      toast.error('新密码长度不能少于 6 位');
+      nextErrors.password = '新密码长度不能少于 6 位';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
       return;
     }
 
+    setFieldErrors({});
     updateUserMutation.mutate(
       {
         user_id: modal.user.id,
@@ -261,7 +280,19 @@ export function UserManagement() {
           toast.success(`已保存用户 ${trimmedName} 的信息`);
         },
         onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '保存用户信息失败');
+          if (err instanceof ApiError) {
+            if (err.code === 'USERNAME_TAKEN' || err.code === 'INVALID_USERNAME') {
+              setFieldErrors({ username: err.message });
+              return;
+            }
+            if (err.code === 'EMAIL_TAKEN') {
+              setFieldErrors({ email: err.message });
+              return;
+            }
+            toast.error(err.message);
+            return;
+          }
+          toast.error('保存用户信息失败');
         },
       },
     );
@@ -283,6 +314,23 @@ export function UserManagement() {
         },
         onError: (err) => {
           toast.error(err instanceof ApiError ? err.message : '强制下线失败');
+        },
+      },
+    );
+  }
+
+  function handleConfirmDelete() {
+    if (modal?.kind !== 'delete') return;
+    const { user } = modal;
+    deleteMutation.mutate(
+      { user_id: user.id },
+      {
+        onSuccess: () => {
+          setModal(null);
+          toast.success(`已永久删除用户 ${user.username}`);
+        },
+        onError: (err) => {
+          toast.error(err instanceof ApiError ? err.message : '删除用户失败');
         },
       },
     );
@@ -336,7 +384,7 @@ export function UserManagement() {
             description="修改后立即生效；若将状态改为已禁用，会自动撤销该用户的在线会话。"
             className="max-w-md"
           >
-            <form className="space-y-4" onSubmit={handleEditSubmit}>
+            <form noValidate className="space-y-4" onSubmit={handleEditSubmit}>
               <div className="space-y-1.5">
                 <label htmlFor="edit-user-username" className="text-xs font-medium text-[#334155]">
                   用户名
@@ -344,10 +392,19 @@ export function UserManagement() {
                 <Input
                   id="edit-user-username"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.username)}
+                  onChange={(e) => {
+                    setUsername(e.target.value);
+                    if (fieldErrors.username) {
+                      setFieldErrors((prev) => ({ ...prev, username: undefined }));
+                    }
+                  }}
                   maxLength={80}
-                  required
+                  className={cn(fieldErrors.username && 'border-[#DC2626] focus:border-[#DC2626]')}
                 />
+                {fieldErrors.username && (
+                  <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.username}</p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -358,10 +415,19 @@ export function UserManagement() {
                   id="edit-user-email"
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (fieldErrors.email) {
+                      setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                    }
+                  }}
                   maxLength={255}
-                  required
+                  className={cn(fieldErrors.email && 'border-[#DC2626] focus:border-[#DC2626]')}
                 />
+                {fieldErrors.email && (
+                  <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.email}</p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -373,11 +439,17 @@ export function UserManagement() {
                     id="edit-user-password"
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    aria-invalid={Boolean(fieldErrors.password)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (fieldErrors.password) {
+                        setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                      }
+                    }}
                     placeholder="••••••••（留空则保持原密码不变）"
                     autoComplete="new-password"
                     maxLength={128}
-                    className="pr-9"
+                    className={cn('pr-9', fieldErrors.password && 'border-[#DC2626] focus:border-[#DC2626]')}
                   />
                   <button
                     type="button"
@@ -392,9 +464,13 @@ export function UserManagement() {
                     )}
                   </button>
                 </div>
-                <p className="text-[11px] text-[#64748B]">
-                  服务端仅保存不可逆哈希，输入新密码（至少 6 位）即可直接重置。
-                </p>
+                {fieldErrors.password ? (
+                  <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.password}</p>
+                ) : (
+                  <p className="text-[11px] text-[#64748B]">
+                    服务端仅保存不可逆哈希，输入新密码（至少 6 位）即可直接重置。
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -461,6 +537,21 @@ export function UserManagement() {
               </Button>
               <Button variant="danger" disabled={busy} onClick={handleConfirmRevoke}>
                 {busy ? '处理中…' : '确认下线'}
+              </Button>
+            </div>
+          </DialogContent>
+        ) : modal?.kind === 'delete' ? (
+          <DialogContent
+            title={`确认删除用户 ${modal.user.username}？`}
+            description="删除后将永久清除该账号的登录会话、对话记录、个人模型配置与知识库数据，此操作不可撤销。"
+            className="max-w-md"
+          >
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="ghost" disabled={busy} onClick={() => setModal(null)}>
+                取消
+              </Button>
+              <Button variant="danger" disabled={busy} onClick={handleConfirmDelete}>
+                {busy ? '删除中…' : '确认删除'}
               </Button>
             </div>
           </DialogContent>

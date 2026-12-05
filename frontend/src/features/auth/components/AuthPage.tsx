@@ -1,6 +1,7 @@
-// 登录与注册认证页（桌面分屏、移动端首屏直达表单）。注册要求邮箱与 6 位验证码校验。
+// 登录与注册认证页（桌面分屏、移动端首屏直达表单）。
+// 注册模式支持用户名/邮箱实时查重，并将全部字段级校验与服务端错误就地展示在对应输入框下方。
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -17,6 +18,7 @@ import { ApiError } from '@/shared/api/http';
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';
 import { cn } from '@/shared/lib/cn';
 import {
+  checkAuthAvailability,
   fetchRegistrationStatus,
   loginAccount,
   registerAccount,
@@ -25,6 +27,9 @@ import {
 import { useAuthStore } from '../store';
 
 type AuthMode = 'login' | 'register';
+type FieldName = 'username' | 'email' | 'emailCode' | 'password' | 'confirmPassword';
+type FieldErrors = Partial<Record<FieldName, string>>;
+type AvailabilityStatus = 'idle' | 'checking' | 'available' | 'taken';
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
@@ -33,6 +38,16 @@ const CAPABILITY_CARDS = [
   { label: '知识检索', value: '双路召回可溯源', tone: 'text-[#0F766E]' },
   { label: '数据隐私', value: '独立密钥隔离', tone: 'text-[#1D4ED8]' },
 ] as const;
+
+function inputToneClass(hasError: boolean, isValid?: boolean): string {
+  if (hasError) {
+    return 'border-[#DC2626] focus:border-[#DC2626] focus:ring-[#DC2626]/20';
+  }
+  if (isValid) {
+    return 'border-[#10B981] focus:border-[#059669] focus:ring-[#10B981]/20';
+  }
+  return 'border-[#E2E8F0] focus:border-[#1D4ED8] focus:ring-[#1D4ED8]/20';
+}
 
 export function AuthPage() {
   const [mode, setMode] = useState<AuthMode>('login');
@@ -50,8 +65,16 @@ export function AuthPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [usernameStatus, setUsernameStatus] = useState<AvailabilityStatus>('idle');
+  const [emailStatus, setEmailStatus] = useState<AvailabilityStatus>('idle');
+  const usernameCheckSeq = useRef(0);
+  const emailCheckSeq = useRef(0);
+
   const [sendingCode, setSendingCode] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -66,37 +89,148 @@ export function AuthPage() {
     return () => window.clearInterval(timer);
   }, [cooldown]);
 
+  const setFieldError = useCallback((field: FieldName, message?: string) => {
+    setFieldErrors((prev) => {
+      if (prev[field] === message) return prev;
+      return { ...prev, [field]: message };
+    });
+  }, []);
+
+  const verifyUsernameAvailability = useCallback(
+    async (rawUsername: string) => {
+      const trimmed = rawUsername.trim();
+      if (effectiveMode !== 'register') return;
+      if (trimmed.length === 0) {
+        setUsernameStatus('idle');
+        return;
+      }
+      if (trimmed.length < 2) {
+        setUsernameStatus('idle');
+        setFieldError('username', '用户名长度不能少于 2 个字符');
+        return;
+      }
+
+      const seq = ++usernameCheckSeq.current;
+      setUsernameStatus('checking');
+      try {
+        const res = await checkAuthAvailability({ username: trimmed });
+        if (seq !== usernameCheckSeq.current) return;
+        if (res.username_available === false) {
+          setUsernameStatus('taken');
+          setFieldError('username', '该用户名已被占用，请更换其他用户名');
+        } else if (res.username_available === true) {
+          setUsernameStatus('available');
+          setFieldError('username', undefined);
+        } else {
+          setUsernameStatus('idle');
+        }
+      } catch {
+        if (seq !== usernameCheckSeq.current) return;
+        setUsernameStatus('idle');
+      }
+    },
+    [effectiveMode, setFieldError],
+  );
+
+  const verifyEmailAvailability = useCallback(
+    async (rawEmail: string) => {
+      const trimmed = rawEmail.trim().toLowerCase();
+      if (effectiveMode !== 'register') return;
+      if (trimmed.length === 0) {
+        setEmailStatus('idle');
+        return;
+      }
+      if (!EMAIL_RE.test(trimmed)) {
+        setEmailStatus('idle');
+        setFieldError('email', '请输入正确的邮箱地址');
+        return;
+      }
+
+      const seq = ++emailCheckSeq.current;
+      setEmailStatus('checking');
+      try {
+        const res = await checkAuthAvailability({ email: trimmed });
+        if (seq !== emailCheckSeq.current) return;
+        if (res.email_available === false) {
+          setEmailStatus('taken');
+          setFieldError('email', '该邮箱已被注册，请直接登录或更换邮箱');
+        } else if (res.email_available === true) {
+          setEmailStatus('available');
+          setFieldError('email', undefined);
+        } else {
+          setEmailStatus('idle');
+        }
+      } catch {
+        if (seq !== emailCheckSeq.current) return;
+        setEmailStatus('idle');
+      }
+    },
+    [effectiveMode, setFieldError],
+  );
+
+  // 注册模式下输入停顿 450ms 后自动实时校验用户名可用性
+  useEffect(() => {
+    if (effectiveMode !== 'register') return;
+    const trimmed = username.trim();
+    if (trimmed.length < 2) {
+      usernameCheckSeq.current += 1;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void verifyUsernameAvailability(trimmed);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [effectiveMode, username, verifyUsernameAvailability]);
+
   const passwordMismatch =
     effectiveMode === 'register' && confirmPassword.length > 0 && password !== confirmPassword;
 
   function switchMode(nextMode: AuthMode) {
     if (nextMode === mode) return;
+    usernameCheckSeq.current += 1;
+    emailCheckSeq.current += 1;
     setMode(nextMode);
-    setError(null);
+    setFieldErrors({});
+    setFormError(null);
     setNotice(null);
+    setUsernameStatus('idle');
+    setEmailStatus('idle');
     setConfirmPassword('');
     setEmailCode('');
   }
 
   async function handleSendCode() {
-    setError(null);
+    setFormError(null);
     setNotice(null);
     const trimmedEmail = email.trim().toLowerCase();
     if (!EMAIL_RE.test(trimmedEmail)) {
-      setError('请先输入正确的邮箱地址');
+      setFieldError('email', '请先输入正确的邮箱地址');
+      return;
+    }
+    if (emailStatus === 'taken') {
+      setFieldError('email', '该邮箱已被注册，请直接登录或更换邮箱');
       return;
     }
 
     setSendingCode(true);
     try {
       const res = await sendRegisterEmailCode({ email: trimmedEmail });
+      setFieldError('email', undefined);
+      setFieldError('emailCode', undefined);
       setCooldown(res.cooldown_seconds || 60);
       setNotice(`验证码已发送至 ${trimmedEmail}，5 分钟内有效`);
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.message);
+        if (err.code === 'EMAIL_ALREADY_EXISTS') {
+          setEmailStatus('taken');
+          setFieldError('email', err.message);
+        } else if (err.code?.startsWith('EMAIL_CODE')) {
+          setFieldError('emailCode', err.message);
+        } else {
+          setFormError(err.message);
+        }
       } else {
-        setError('发送验证码失败，请稍后重试');
+        setFormError('发送验证码失败，请稍后重试');
       }
     } finally {
       setSendingCode(false);
@@ -105,33 +239,45 @@ export function AuthPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setError(null);
+    setFormError(null);
 
     const trimmedUsername = username.trim();
+    const nextErrors: FieldErrors = {};
+
     if (trimmedUsername.length < 2) {
-      setError('用户名长度不能少于 2 个字符');
-      return;
+      nextErrors.username = '用户名长度不能少于 2 个字符';
+    } else if (effectiveMode === 'register' && usernameStatus === 'taken') {
+      nextErrors.username = '该用户名已被占用，请更换其他用户名';
     }
+
     if (effectiveMode === 'register') {
       const trimmedEmail = email.trim().toLowerCase();
       if (!EMAIL_RE.test(trimmedEmail)) {
-        setError('请输入正确的邮箱地址');
-        return;
+        nextErrors.email = '请输入正确的邮箱地址';
+      } else if (emailStatus === 'taken') {
+        nextErrors.email = '该邮箱已被注册，请直接登录或更换邮箱';
       }
       if (!/^\d{6}$/.test(emailCode.trim())) {
-        setError('请输入 6 位数字邮箱验证码');
-        return;
+        nextErrors.emailCode = '请输入 6 位数字邮箱验证码';
       }
       if (password.length < 6) {
-        setError('密码长度不能少于 6 位');
-        return;
+        nextErrors.password = '密码长度不能少于 6 位';
       }
-      if (password !== confirmPassword) {
-        setError('两次输入的密码不一致，请重新核对');
-        return;
+      if (!confirmPassword) {
+        nextErrors.confirmPassword = '请再次输入密码以确认';
+      } else if (password !== confirmPassword) {
+        nextErrors.confirmPassword = '两次输入的密码不一致';
       }
+    } else if (!password) {
+      nextErrors.password = '请输入登录密码';
     }
 
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      return;
+    }
+
+    setFieldErrors({});
     setSubmitting(true);
     try {
       if (effectiveMode === 'register') {
@@ -146,14 +292,32 @@ export function AuthPage() {
       setSession(loginRes.access_token, loginRes.user);
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.message);
+        if (err.code === 'USERNAME_ALREADY_EXISTS' || err.code === 'USERNAME_TAKEN') {
+          setUsernameStatus('taken');
+          setFieldError('username', err.message);
+        } else if (err.code === 'EMAIL_ALREADY_EXISTS' || err.code === 'EMAIL_TAKEN') {
+          setEmailStatus('taken');
+          setFieldError('email', err.message);
+        } else if (err.code?.startsWith('EMAIL_CODE')) {
+          setFieldError('emailCode', err.message);
+        } else {
+          setFormError(err.message);
+        }
       } else {
-        setError('网络请求失败，请确认后端服务已启动');
+        setFormError('网络请求失败，请确认后端服务已启动');
       }
     } finally {
       setSubmitting(false);
     }
   }
+
+  const usernameError = fieldErrors.username;
+  const emailError = fieldErrors.email;
+  const emailCodeError = fieldErrors.emailCode;
+  const passwordError = fieldErrors.password;
+  const confirmPasswordError = passwordMismatch
+    ? '两次输入的密码不一致'
+    : fieldErrors.confirmPassword;
 
   return (
     <div className="slate-ambient-bg flex min-h-full w-full flex-col justify-between text-[#0F172A] antialiased">
@@ -257,7 +421,8 @@ export function AuthPage() {
               </p>
             )}
 
-            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-4">
+              {/* 用户名 */}
               <div>
                 <label
                   htmlFor="auth-username"
@@ -265,18 +430,65 @@ export function AuthPage() {
                 >
                   用户名
                 </label>
-                <input
-                  id="auth-username"
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="输入你的用户名"
-                  required
-                  minLength={2}
-                  autoFocus
-                  autoComplete="username"
-                  className="h-11 w-full rounded-lg border border-[#E2E8F0] bg-[#F1F5F9]/40 px-3.5 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
-                />
+                <div className="relative">
+                  <input
+                    id="auth-username"
+                    type="text"
+                    value={username}
+                    aria-invalid={Boolean(usernameError)}
+                    aria-describedby={usernameError ? 'auth-username-error' : undefined}
+                    onChange={(e) => {
+                      setUsername(e.target.value);
+                      setUsernameStatus('idle');
+                      setFieldError('username', undefined);
+                      setFormError(null);
+                    }}
+                    onBlur={() => {
+                      const trimmed = username.trim();
+                      if (effectiveMode === 'register') {
+                        void verifyUsernameAvailability(trimmed);
+                      } else if (trimmed.length > 0 && trimmed.length < 2) {
+                        setFieldError('username', '用户名长度不能少于 2 个字符');
+                      }
+                    }}
+                    placeholder="输入你的用户名"
+                    autoFocus
+                    autoComplete="username"
+                    className={cn(
+                      'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 px-3.5 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
+                      effectiveMode === 'register' && 'pr-9',
+                      inputToneClass(
+                        Boolean(usernameError),
+                        effectiveMode === 'register' && usernameStatus === 'available',
+                      ),
+                    )}
+                  />
+                  {effectiveMode === 'register' && usernameStatus === 'checking' && (
+                    <Loader2
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[#64748B]"
+                    />
+                  )}
+                  {effectiveMode === 'register' && usernameStatus === 'available' && !usernameError && (
+                    <CheckCircle2
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#059669]"
+                    />
+                  )}
+                  {effectiveMode === 'register' && Boolean(usernameError) && (
+                    <AlertCircle
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#DC2626]"
+                    />
+                  )}
+                </div>
+                {usernameError ? (
+                  <p id="auth-username-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+                    {usernameError}
+                  </p>
+                ) : effectiveMode === 'register' && usernameStatus === 'available' ? (
+                  <p className="mt-1 text-xs text-[#059669]">该用户名可以使用</p>
+                ) : null}
               </div>
 
               <AnimatePresence initial={false}>
@@ -289,6 +501,7 @@ export function AuthPage() {
                     transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
                     className="space-y-4 overflow-hidden"
                   >
+                    {/* 邮箱 */}
                     <div>
                       <label
                         htmlFor="auth-email"
@@ -305,15 +518,53 @@ export function AuthPage() {
                           id="auth-email"
                           type="email"
                           value={email}
-                          onChange={(e) => setEmail(e.target.value)}
+                          aria-invalid={Boolean(emailError)}
+                          aria-describedby={emailError ? 'auth-email-error' : undefined}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            setEmailStatus('idle');
+                            setFieldError('email', undefined);
+                            setFormError(null);
+                          }}
+                          onBlur={() => void verifyEmailAvailability(email)}
                           placeholder="name@example.com"
-                          required={effectiveMode === 'register'}
                           autoComplete="email"
-                          className="h-11 w-full rounded-lg border border-[#E2E8F0] bg-[#F1F5F9]/40 pr-3.5 pl-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+                          className={cn(
+                            'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 pr-9 pl-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
+                            inputToneClass(Boolean(emailError), emailStatus === 'available'),
+                          )}
                         />
+                        {emailStatus === 'checking' && (
+                          <Loader2
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[#64748B]"
+                          />
+                        )}
+                        {emailStatus === 'available' && !emailError && (
+                          <CheckCircle2
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#059669]"
+                          />
+                        )}
+                        {Boolean(emailError) && (
+                          <AlertCircle
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#DC2626]"
+                          />
+                        )}
                       </div>
+                      {emailError ? (
+                        <p id="auth-email-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+                          {emailError}
+                        </p>
+                      ) : notice ? (
+                        <p role="status" className="mt-1 text-xs text-[#059669]">
+                          {notice}
+                        </p>
+                      ) : null}
                     </div>
 
+                    {/* 邮箱验证码 */}
                     <div>
                       <label
                         htmlFor="auth-email-code"
@@ -327,16 +578,24 @@ export function AuthPage() {
                           type="text"
                           inputMode="numeric"
                           value={emailCode}
-                          onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          aria-invalid={Boolean(emailCodeError)}
+                          aria-describedby={emailCodeError ? 'auth-email-code-error' : undefined}
+                          onChange={(e) => {
+                            setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                            setFieldError('emailCode', undefined);
+                            setFormError(null);
+                          }}
                           placeholder="6 位验证码"
-                          required={effectiveMode === 'register'}
                           maxLength={6}
                           autoComplete="one-time-code"
-                          className="h-11 min-w-0 flex-1 rounded-lg border border-[#E2E8F0] bg-[#F1F5F9]/40 px-3 font-mono text-sm tracking-widest text-[#0F172A] placeholder:font-sans placeholder:tracking-normal placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 sm:px-3.5"
+                          className={cn(
+                            'h-11 min-w-0 flex-1 rounded-lg border bg-[#F1F5F9]/40 px-3 font-mono text-sm tracking-widest text-[#0F172A] placeholder:font-sans placeholder:tracking-normal placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2 sm:px-3.5',
+                            inputToneClass(Boolean(emailCodeError)),
+                          )}
                         />
                         <button
                           type="button"
-                          disabled={sendingCode || cooldown > 0 || !email.trim()}
+                          disabled={sendingCode || cooldown > 0 || !email.trim() || emailStatus === 'taken'}
                           onClick={() => void handleSendCode()}
                           className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-3 text-xs font-medium whitespace-nowrap text-[#1D4ED8] transition-colors hover:border-[#1D4ED8] hover:bg-[#EFF6FF] disabled:cursor-not-allowed disabled:border-[#E2E8F0] disabled:bg-[#F8FAFC] disabled:text-[#94A3B8] sm:px-3.5"
                         >
@@ -349,11 +608,17 @@ export function AuthPage() {
                           )}
                         </button>
                       </div>
+                      {emailCodeError && (
+                        <p id="auth-email-code-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+                          {emailCodeError}
+                        </p>
+                      )}
                     </div>
                   </motion.div>
                 )}
               </AnimatePresence>
 
+              {/* 密码 */}
               <div>
                 <label
                   htmlFor="auth-password"
@@ -366,12 +631,24 @@ export function AuthPage() {
                     id="auth-password"
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    aria-invalid={Boolean(passwordError)}
+                    aria-describedby={passwordError ? 'auth-password-error' : undefined}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setFieldError('password', undefined);
+                      setFormError(null);
+                    }}
+                    onBlur={() => {
+                      if (effectiveMode === 'register' && password.length > 0 && password.length < 6) {
+                        setFieldError('password', '密码长度不能少于 6 位');
+                      }
+                    }}
                     placeholder={effectiveMode === 'register' ? '请设置至少 6 位登录密码' : '输入密码'}
-                    required
-                    minLength={effectiveMode === 'register' ? 6 : 1}
                     autoComplete={effectiveMode === 'register' ? 'new-password' : 'current-password'}
-                    className="h-11 w-full rounded-lg border border-[#E2E8F0] bg-[#F1F5F9]/40 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+                    className={cn(
+                      'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
+                      inputToneClass(Boolean(passwordError)),
+                    )}
                   />
                   <button
                     type="button"
@@ -382,8 +659,14 @@ export function AuthPage() {
                     {showPassword ? <EyeOff className="size-4.5" /> : <Eye className="size-4.5" />}
                   </button>
                 </div>
+                {passwordError && (
+                  <p id="auth-password-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+                    {passwordError}
+                  </p>
+                )}
               </div>
 
+              {/* 确认密码 */}
               <AnimatePresence initial={false}>
                 {effectiveMode === 'register' && (
                   <motion.div
@@ -406,16 +689,17 @@ export function AuthPage() {
                           id="auth-confirm-password"
                           type={showConfirmPassword ? 'text' : 'password'}
                           value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          aria-invalid={Boolean(confirmPasswordError)}
+                          aria-describedby={confirmPasswordError ? 'auth-confirm-password-error' : undefined}
+                          onChange={(e) => {
+                            setConfirmPassword(e.target.value);
+                            setFieldError('confirmPassword', undefined);
+                          }}
                           placeholder="请再次输入密码（至少 6 位）"
-                          required={effectiveMode === 'register'}
-                          minLength={6}
                           autoComplete="new-password"
                           className={cn(
                             'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
-                            passwordMismatch
-                              ? 'border-[#DC2626] focus:border-[#DC2626] focus:ring-[#DC2626]/20'
-                              : 'border-[#E2E8F0] focus:border-[#1D4ED8] focus:ring-[#1D4ED8]/20',
+                            inputToneClass(Boolean(confirmPasswordError)),
                           )}
                         />
                         <button
@@ -431,33 +715,19 @@ export function AuthPage() {
                           )}
                         </button>
                       </div>
-                      {passwordMismatch && (
-                        <p className="mt-1.5 text-xs text-[#DC2626]">两次输入的密码不一致</p>
+                      {confirmPasswordError && (
+                        <p id="auth-confirm-password-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+                          {confirmPasswordError}
+                        </p>
                       )}
                     </div>
                   </motion.div>
                 )}
               </AnimatePresence>
 
+              {/* 仅展示全局非字段级错误（如登录凭证错误、网络异常、注册已关闭） */}
               <AnimatePresence initial={false}>
-                {notice && !error && (
-                  <motion.div
-                    key="auth-notice"
-                    role="status"
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.15 }}
-                    className="flex items-start gap-2 rounded-xl bg-[#ECFDF5] px-3.5 py-2.5 text-xs leading-relaxed text-[#065F46]"
-                  >
-                    <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[#059669]" />
-                    <span>{notice}</span>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-
-              <AnimatePresence initial={false}>
-                {error && (
+                {formError && (
                   <motion.div
                     key="auth-error"
                     role="alert"
@@ -468,14 +738,18 @@ export function AuthPage() {
                     className="flex items-start gap-2 rounded-xl bg-[#FEE2E2] px-3.5 py-2.5 text-xs leading-relaxed text-[#991B1B]"
                   >
                     <AlertCircle className="mt-0.5 size-4 shrink-0 text-[#DC2626]" />
-                    <span>{error}</span>
+                    <span>{formError}</span>
                   </motion.div>
                 )}
               </AnimatePresence>
 
               <button
                 type="submit"
-                disabled={submitting || passwordMismatch}
+                disabled={
+                  submitting ||
+                  passwordMismatch ||
+                  (effectiveMode === 'register' && (usernameStatus === 'taken' || emailStatus === 'taken'))
+                }
                 className="group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#1D4ED8] text-[13px] font-medium text-white transition-colors hover:bg-[#2563EB] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
               >
                 {submitting ? (
