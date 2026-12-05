@@ -176,16 +176,16 @@ export function KnowledgeSettings() {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <section className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-white p-6">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#1D4ED8]">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#1D4ED8]">
                 <FileText className="size-4" />
               </span>
               <h3 className="font-headline text-[15px] font-semibold text-[#0F172A]">
                 富格式高精度解析（MinerU）
               </h3>
             </div>
-            <span className="rounded-full bg-[#DBEAFE] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
-              需个人 Token
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-[#DBEAFE] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
+              需 Token
             </span>
           </div>
           <p className="text-[13px] text-[#475569]">
@@ -210,15 +210,15 @@ export function KnowledgeSettings() {
 
         <section className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-white p-6">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="flex size-8 items-center justify-center rounded-lg bg-[#CCFBF1] text-[#115E59]">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#CCFBF1] text-[#115E59]">
                 <Code2 className="size-4" />
               </span>
               <h3 className="font-headline text-[15px] font-semibold text-[#0F172A]">
                 纯文本本地直读
               </h3>
             </div>
-            <span className="rounded-full bg-[#CCFBF1] px-2.5 py-0.5 text-[11px] font-medium text-[#115E59]">
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-[#CCFBF1] px-2.5 py-0.5 text-[11px] font-medium text-[#115E59]">
               免 Token
             </span>
           </div>

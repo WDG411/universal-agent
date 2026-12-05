@@ -16,7 +16,7 @@ from app.infra.mail import (
     store_email_code,
     verify_and_consume_email_code,
 )
-from app.modules.console.repository import is_registration_enabled
+from app.infra.system_settings import is_registration_enabled
 
 from .exceptions import InvalidCredentialsError, UsernameAlreadyExistsError
 from .repository import AuthRepository

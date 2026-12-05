@@ -18,12 +18,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.crypto import decrypt_key
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
 from app.infra.analytics import record_metric
 from app.infra.redis import get_redis
-from app.modules.console.models import SystemMailAccount
-from app.modules.models.credentials import decrypt_key
+from app.infra.system_models import SystemMailAccount
 
 logger = get_logger(__name__)
 

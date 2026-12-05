@@ -10,7 +10,7 @@ from app.core.config import settings
 from app.core.exceptions import ForbiddenError
 from app.infra.database import get_session
 from app.infra.redis import enforce_rate_limit
-from app.modules.console.repository import is_registration_enabled
+from app.infra.system_settings import is_registration_enabled
 
 from .deps import get_current_user
 from .models import User

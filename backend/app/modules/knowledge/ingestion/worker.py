@@ -16,9 +16,9 @@ from sqlalchemy import select  # 查询模型代际和入库状态。
 from sqlalchemy.ext.asyncio import AsyncConnection  # 在同一物理连接上持有文档锁和续租。
 
 from app.core.config import settings  # 提供 PostgreSQL 连接配置。
+from app.core.crypto import decrypt_key
 from app.core.logging import get_logger  # 记录任务阶段与异常。
 from app.infra.database import engine, open_session  # 长连接只持锁，业务状态使用短事务。
-from app.modules.models.credentials import decrypt_key
 from app.modules.models.models import ModelEntry  # 最终提交时核对数据库代际。
 
 from ..exceptions import DocumentParseError  # 将无可用正文转为用户可读失败。
@@ -63,7 +63,7 @@ async def _catalog_id(job: IngestionJob) -> UUID:  # 在大批量 I/O 前快速�
     async with open_session() as session:  # 发布最终结果时会再做一次锁内检查。
         await require_lease(session, job, lock=False)  # 读取归属即可，避免延长锁。
         value = await session.scalar(select(ModelEntry.catalog_id).where(ModelEntry.id == job.embedding_model))  # 读取当前代际。
-        if value is None:  # 外键通常保证模型存在。
+        if value is None:  # 模型不存在时中止。
             raise DocumentParseError("入库任务对应的向量模型不存在")  # 返回可定位错误。
         return value  # 用它与领取快照比较。
 
@@ -112,8 +112,6 @@ async def _clean_vectors(store: VectorIndex | None, doc_id: UUID) -> None:
             await store.clear_document(doc_id)
         except Exception:  # 下次重试同代际时仍会先清理。
             logger.exception("清理文档未提交向量失败", doc_id=str(doc_id))  # 标记需排查的旧索引数据。
-
-
 
 
 async def _resolve_user_mineru_token(user_id: int) -> str:

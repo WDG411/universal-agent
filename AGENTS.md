@@ -26,14 +26,14 @@ agent-react/
   - **全库逻辑外键红线**：全库 SQL（`deploy/postgres/init/01-schema.sql`）与全部 SQLAlchemy ORM 模型**严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束**（由 `backend/tests/test_db_orm_alignment.py` 自动化门禁校验）。所有实体关联一致性与级联清理必须在后端仓储/服务层的数据库事务中显式完成（如 `ConsoleRepository.delete_user`、`delete_role`、`ChatThreadRepository.delete`、`KnowledgeRepository.delete_kb/delete_document`、`cleanup_expired_sessions`）。
   - **Redis 基础设施（全部遵循可重建 + 故障静默降级原则）**：
     - 两层解耦 RBAC 热点缓存：`rbac:user_roles:{user_id}` + `rbac:role_perms:{role_code}`（$O(1)$ 精准失效）；
-    - 公告/系统配置缓存（`sys:announcements:active`、`sys:setting:{key}`）与百炼配额缓存（`bailian:quotas:{platform_id}`，支持 `force_refresh`）；
+    - 控制台列表与配置缓存（`console:mail_accounts` 仅存密文、`console:roles`、`console:permissions`、`console:apis`、`console:announcements`、`sys:announcements:active`、`sys:setting:{key}`）与百炼配额缓存（`bailian:quotas:{platform_id}`，支持 `force_refresh`）；
     - ZSET 原子滑动窗口限流（`enforce_rate_limit`）与关键创建接口 `Idempotency-Key` 幂等防重（`app/infra/idempotency.py`）；
     - 对话 SSE 断线续传缓冲（Redis Streams `run:stream:{run_id}` + `GET /api/chat/runs/{run_id}/events` 按 `Last-Event-ID` 补拉）；
     - 实时运行指标采集（HyperLogLog DAU + 5 分钟在线 ZSET + 日维度 HASH），由后台 `daily_metrics_flush` 定时幂等刷盘至 `system.daily_metrics`。
-- **RBAC、系统治理与数据库迁移**：
+- **RBAC、凭证加密与数据库迁移**：
   - `identity` 下维护标准 RBAC 四表（`roles`、`permissions`、`role_permissions`、`user_roles`），每名用户单一主角色，后端接口统一通过 `Depends(require_permission("..."))` 鉴权。
-  - `identity.users.email` 为必填唯一字段，注册提供实时查重（`GET /api/auth/check-availability`）并强制校验 6 位 Redis 邮箱验证码。
-  - 系统级治理表统一放在独立 `system` schema 下（`settings`、`announcements`、`mail_accounts`、`daily_metrics`、`schema_migrations`）；SMTP 发信凭据使用 Fernet 加密存库。
+  - `identity.users.email` 为必填唯一字段，注册提供实时查重（`GET /api/auth/check-availability`）并强制校验 6 位 Redis 邮箱验证码；用户密码采用 `AES-256-GCM`（`aesgcm$`）可逆加密存库（兼容历史 Argon2 并在登录时自动升级）。
+  - 系统级治理表统一放在独立 `system` schema 下（`settings`、`announcements`、`mail_accounts`、`daily_metrics`、`schema_migrations`）；跨模块共享的 Fernet 凭据加解密原语统一位于 `app/core/crypto.py`（模型平台 API Key、SMTP 发信密码、个人 MinerU Token 共用）。
   - **基线 + 增量迁移**：`deploy/postgres/init/01-schema.sql` 作为 v1.0 空库初始化基线；后续表结构演进统一向 `deploy/postgres/migrations/NNN_desc.sql` 追加只增不改的编号 SQL，通过 `python3 scripts/db_migrate.py up` 事务执行。
 - **分层与设计模式铁律**：
   1. 模块内部遵循 `router -> service -> repository`。复杂模块按单一职责（SRP）拆分并对外提供 Facade（如 `modules/console/service.py` 组合 5 个子域服务，`modules/models/catalog_sync.py` 独立承载运行时同步）。
@@ -58,8 +58,9 @@ agent-react/
   - 服务端持久数据走 TanStack Query；实时流态与中断态走 Zustand，并由 `features/conversations/runtime/reducer.ts` 纯函数归约。
   - `src/protocol/` 按领域拆分（`api.ts`、`console.ts`、`events.ts`、`voice.ts`），**严禁使用 `any`**，字段与后端保持 `snake_case`。
   - POST-SSE 统一通过 `shared/api/sse.ts` 解析 `id` / `event` / `data`，`useChatStream.ts` 自动基于 `Last-Event-ID` 做最多 3 次弱网断线续传；401 自动尝试刷新会话，公开鉴权路径除外。
-- **界面、统一表格与表单交互规范**：
+- **界面、字体、文案、统一表格与表单交互规范**：
   - 遵循亮色控制台矩阵视觉令牌（主色 `#1D4ED8`，画布 `#F8FAFC`），图表统一使用 **Recharts**，不引入重型 UI 组件库。
+  - **字体与文案规范**：全站统一使用 `globals.css` 定义的 `--font-sans` / `--font-mono` 本地字体栈（等宽字体含中文回退，`font-mono` 输入框加 `placeholder:font-sans`）；不添加冗余说明文案，界面可见文案句尾不加中文句号。
   - 控制台菜单包含：数据大屏（`/console/analytics`，顶部采用「数据概览 / 运行明细」Tab）、用户管理、角色管理、接口管理、邮箱管理、公告管理，均按 RBAC 权限动态过滤。
   - 下拉选择统一使用 `@/shared/components/ui/Select`，弹窗统一使用 `@/shared/components/ui/Dialog`，全局 Toast（Sonner）自适应宽度居中展示。
   - **统一表格规范 (`DataTable`)**：全站列表统一复用 `@/shared/components/ui/DataTable` + `ColumnFilter`（基于 `@tanstack/react-table`），默认限制最大视口高度（`max-h-[calc(100dvh-13.5rem)]`）、表头粘性固定、分页栏常驻且默认 10 条/页；搜索框按需开启，启用时仅搜索单一最常用主字段（如用户名、角色、发件邮箱、公告标题、模型名、平台名）。
@@ -85,7 +86,7 @@ agent-react/
 2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码、文档或 PR 正文。
 3. **严格分离“本地校验”与“远端发版”**：
    - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest`（含 `backend/tests/test_internal_imports.py` 导包门禁）+ `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
-   - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`（默认 `"base": "main"`、`"deploy": "auto"` 或指定动作），再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并至 `main`、删远端分支与同步本地 `main`。
+   - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`（使用 `"message"`、`"base": "main"`、`"deploy": "auto"` 或指定动作、`"push": true`、`"sync_base": true`），再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并至 `main`、删远端分支与同步本地 `main`。
 4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件（`TOKEN=$(cat ...)`）、禁止把 token 拼入 URL、禁止使用 `git reset --hard`、`git branch -D`、`git push --force` 或 `rm -rf`。
 5. **单一主干 `main` 提 PR 合并**：不再维护 `dev` 分支；所有改动基于 `origin/main` 切特性分支开发，最终单次 `pr-ship` 提 PR 合并到 `main`（自动附带 `[deploy: ...]` 标签触发 Webhook 部署）。
 

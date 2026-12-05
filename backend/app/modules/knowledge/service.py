@@ -12,9 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标�
 
 from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
 from app.core.config import settings  # 引入 settings，供下文使用。
+from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError, ConflictError  # 引入供本文件共用的 ApplicationError、ConflictError。
 from app.core.logging import get_logger  # 获取结构化日志器。
-from app.modules.models.credentials import decrypt_key, encrypt_key
 from app.modules.models.service import get_user_catalog  # 引入 model_registry，供下文使用。
 from app.infra.llm import ModelNotFoundError
 from app.infra.milvus import collection_name_for_model, delete_vectors_for_collection, get_embedding_store  # 引入 get_embedding_store，供下文使用。
