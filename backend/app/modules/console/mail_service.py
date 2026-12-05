@@ -75,7 +75,7 @@ class ConsoleMailService:
             try:
                 return [_deserialize_mail_cache_entry(entry) for entry in cached if isinstance(entry, dict)]
             except Exception:
-                pass
+                logger.debug("Redis 邮箱池密文缓存反序列化降级，回源查询", cache_key=cache_k)
         rows = await self.repo.list_mail_accounts()
         await cache_set_json(
             cache_k,

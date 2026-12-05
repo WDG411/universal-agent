@@ -13,7 +13,6 @@ import {
   Mail,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import authShowcaseImg from '@/assets/auth-showcase.jpg';
 import { ApiError } from '@/shared/api/http';
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';
 import { cn } from '@/shared/lib/cn';
@@ -25,6 +24,7 @@ import {
   sendRegisterEmailCode,
 } from '../api';
 import { useAuthStore } from '../store';
+import { AuthShowcasePanel } from './AuthShowcasePanel';
 
 type AuthMode = 'login' | 'register';
 type FieldName = 'username' | 'email' | 'emailCode' | 'password' | 'confirmPassword';
@@ -32,12 +32,6 @@ type FieldErrors = Partial<Record<FieldName, string>>;
 type AvailabilityStatus = 'idle' | 'checking' | 'available' | 'taken';
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-
-const CAPABILITY_CARDS = [
-  { label: '模型编排', value: '按场景自由切换', tone: 'text-[#0F172A]' },
-  { label: '知识检索', value: '双路召回可溯源', tone: 'text-[#0F766E]' },
-  { label: '数据隐私', value: '独立密钥隔离', tone: 'text-[#1D4ED8]' },
-] as const;
 
 function inputToneClass(hasError: boolean, isValid?: boolean): string {
   if (hasError) {
@@ -47,6 +41,40 @@ function inputToneClass(hasError: boolean, isValid?: boolean): string {
     return 'border-[#10B981] focus:border-[#059669] focus:ring-[#10B981]/20';
   }
   return 'border-[#E2E8F0] focus:border-[#1D4ED8] focus:ring-[#1D4ED8]/20';
+}
+
+function AvailabilityStatusIcon({
+  status,
+  hasError,
+}: {
+  status: AvailabilityStatus;
+  hasError: boolean;
+}) {
+  if (status === 'checking') {
+    return (
+      <Loader2
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[#64748B]"
+      />
+    );
+  }
+  if (status === 'available' && !hasError) {
+    return (
+      <CheckCircle2
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#059669]"
+      />
+    );
+  }
+  if (hasError) {
+    return (
+      <AlertCircle
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#DC2626]"
+      />
+    );
+  }
+  return null;
 }
 
 export function AuthPage() {
@@ -339,36 +367,7 @@ export function AuthPage() {
           transition={{ duration: 0.24, ease: [0.2, 0, 0, 1] }}
           className="grid w-full max-w-md grid-cols-1 overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_20px_60px_rgba(15,23,42,0.06)] lg:max-w-5xl lg:grid-cols-12"
         >
-          {/* 左侧：产品展示矩阵（仅大屏展示） */}
-          <div className="hidden flex-col justify-between border-r border-[#E2E8F0] bg-[#F1F5F9]/50 p-8 lg:col-span-7 lg:flex">
-            <div className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-              <img
-                src={authShowcaseImg}
-                alt="Universal Agent 多模型与知识库协同工作台"
-                className="aspect-[4/3] w-full object-cover"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] bg-white px-4 py-3">
-                <div>
-                  <p className="text-[11px] font-medium text-[#1D4ED8]">一站式智能体空间</p>
-                  <h2 className="font-headline mt-0.5 text-[15px] font-semibold text-[#0F172A]">
-                    多模型对话、私有知识库与可控执行
-                  </h2>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-5 grid grid-cols-3 gap-3">
-              {CAPABILITY_CARDS.map((card) => (
-                <div
-                  key={card.label}
-                  className="rounded-lg border border-[#E2E8F0] bg-white p-3"
-                >
-                  <div className="text-[11px] font-medium text-[#475569]">{card.label}</div>
-                  <div className={cn('mt-1 text-xs font-medium', card.tone)}>{card.value}</div>
-                </div>
-              ))}
-            </div>
-          </div>
+          <AuthShowcasePanel />
 
           {/* 右侧：登录 / 创建账号表单 */}
           <div className="flex flex-col justify-center bg-white p-5 sm:p-8 lg:col-span-5 lg:p-10">
@@ -463,23 +462,8 @@ export function AuthPage() {
                       ),
                     )}
                   />
-                  {effectiveMode === 'register' && usernameStatus === 'checking' && (
-                    <Loader2
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[#64748B]"
-                    />
-                  )}
-                  {effectiveMode === 'register' && usernameStatus === 'available' && !usernameError && (
-                    <CheckCircle2
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#059669]"
-                    />
-                  )}
-                  {effectiveMode === 'register' && Boolean(usernameError) && (
-                    <AlertCircle
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#DC2626]"
-                    />
+                  {effectiveMode === 'register' && (
+                    <AvailabilityStatusIcon status={usernameStatus} hasError={Boolean(usernameError)} />
                   )}
                 </div>
                 {usernameError ? (
@@ -534,24 +518,7 @@ export function AuthPage() {
                             inputToneClass(Boolean(emailError), emailStatus === 'available'),
                           )}
                         />
-                        {emailStatus === 'checking' && (
-                          <Loader2
-                            aria-hidden="true"
-                            className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[#64748B]"
-                          />
-                        )}
-                        {emailStatus === 'available' && !emailError && (
-                          <CheckCircle2
-                            aria-hidden="true"
-                            className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#059669]"
-                          />
-                        )}
-                        {Boolean(emailError) && (
-                          <AlertCircle
-                            aria-hidden="true"
-                            className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#DC2626]"
-                          />
-                        )}
+                        <AvailabilityStatusIcon status={emailStatus} hasError={Boolean(emailError)} />
                       </div>
                       {emailError ? (
                         <p id="auth-email-error" role="alert" className="mt-1 text-xs text-[#DC2626]">

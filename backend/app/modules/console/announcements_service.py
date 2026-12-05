@@ -6,8 +6,7 @@ from app.infra.redis import (
     ANNOUNCEMENTS_CACHE_TTL_SECONDS,
     active_announcements_key,
     cache_delete,
-    cache_get_json,
-    cache_set_json,
+    cache_get_or_load_list,
     console_announcements_key,
 )
 from app.modules.auth.models import User
@@ -32,20 +31,18 @@ class ConsoleAnnouncementsService:
 
     async def list_announcements(self, *, published_only: bool = False) -> list[AnnouncementItem]:
         cache_k = active_announcements_key() if published_only else console_announcements_key()
-        cached = await cache_get_json(cache_k)
-        if isinstance(cached, list):
-            try:
-                return [AnnouncementItem.model_validate(item) for item in cached]
-            except Exception:
-                pass
-        rows = await self.repo.list_announcements(published_only=published_only)
-        items = [AnnouncementItem.model_validate(row) for row in rows]
-        await cache_set_json(
+
+        async def _load() -> list[AnnouncementItem]:
+            rows = await self.repo.list_announcements(published_only=published_only)
+            return [AnnouncementItem.model_validate(row) for row in rows]
+
+        return await cache_get_or_load_list(
             cache_k,
-            [item.model_dump(mode="json") for item in items],
             ttl_seconds=ANNOUNCEMENTS_CACHE_TTL_SECONDS,
+            loader=_load,
+            deserialize=AnnouncementItem.model_validate,
+            serialize=lambda item: item.model_dump(mode="json"),
         )
-        return items
 
     async def create_announcement(self, actor: User, request: CreateAnnouncementRequest) -> AnnouncementItem:
         record = await self.repo.create_announcement(

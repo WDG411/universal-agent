@@ -6,8 +6,7 @@ from app.infra.redis import (
     CONSOLE_LIST_CACHE_TTL_SECONDS,
     CONSOLE_STATIC_CACHE_TTL_SECONDS,
     cache_delete,
-    cache_get_json,
-    cache_set_json,
+    cache_get_or_load_list,
     console_permissions_key,
     console_roles_key,
 )
@@ -53,40 +52,29 @@ class ConsoleRolesService:
         self.repo = repo
 
     async def list_permissions(self) -> list[PermissionItem]:
-        cache_k = console_permissions_key()
-        cached = await cache_get_json(cache_k)
-        if isinstance(cached, list):
-            try:
-                return [PermissionItem.model_validate(item) for item in cached]
-            except Exception:
-                pass
-        rows = await self.repo.list_permissions()
-        items = [
-            PermissionItem(code=p.code, group=permission_group(p.code), description=p.description)
-            for p in rows
-        ]
-        await cache_set_json(
-            cache_k,
-            [item.model_dump(mode="json") for item in items],
+        async def _load() -> list[PermissionItem]:
+            rows = await self.repo.list_permissions()
+            return [
+                PermissionItem(code=p.code, group=permission_group(p.code), description=p.description)
+                for p in rows
+            ]
+
+        return await cache_get_or_load_list(
+            console_permissions_key(),
             ttl_seconds=CONSOLE_STATIC_CACHE_TTL_SECONDS,
+            loader=_load,
+            deserialize=PermissionItem.model_validate,
+            serialize=lambda item: item.model_dump(mode="json"),
         )
-        return items
 
     async def list_roles(self) -> list[RoleItem]:
-        cache_k = console_roles_key()
-        cached = await cache_get_json(cache_k)
-        if isinstance(cached, list):
-            try:
-                return [RoleItem.model_validate(item) for item in cached]
-            except Exception:
-                pass
-        items = await self.repo.list_roles()
-        await cache_set_json(
-            cache_k,
-            [item.model_dump(mode="json") for item in items],
+        return await cache_get_or_load_list(
+            console_roles_key(),
             ttl_seconds=CONSOLE_LIST_CACHE_TTL_SECONDS,
+            loader=self.repo.list_roles,
+            deserialize=RoleItem.model_validate,
+            serialize=lambda item: item.model_dump(mode="json"),
         )
-        return items
 
     async def _validate_permissions(self, permissions: list[str]) -> list[str]:
         unique = sorted(set(permissions))
