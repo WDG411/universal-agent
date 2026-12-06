@@ -1,4 +1,4 @@
-// 纯函数归约会话快照与 SSE 事件，正文、进度、工具与人工中断保持独立字段。
+// 纯函数归约会话快照与 SSE 事件，支持实时逐 Token 流式渲染及违规信号即时隐藏替换。
 
 import type { MessageItem, ThreadMessagesResponse } from '@/protocol/api';
 import type { AgentSseEvent, InterruptPayload } from '@/protocol/events';
@@ -136,9 +136,8 @@ export function applySseEvent(
       };
     }
 
-    // provisional 分片仅供调试检查器，不写入对话正文气泡。
+    // 实时流式输出增量：逐 Token 直接写入助手消息气泡。
     case 'token': {
-      if (sseEvent.data.provisional) return state;
       const { message_id, content, reasoning } = sseEvent.data;
       const { list, index } = ensureAssistantMessage(state.messages, message_id);
       const target = list[index];
@@ -167,12 +166,43 @@ export function applySseEvent(
       return { ...state, messages: list };
     }
 
-    // 审核打回重答时撤回已流式输出的草稿消息。
+    // 撤回已流式输出的草稿消息。
     case 'message_remove': {
       const { message_id } = sseEvent.data;
       return {
         ...state,
         messages: state.messages.filter((m) => m.id !== message_id),
+      };
+    }
+
+    // 并行合规审核触发违规：立即隐藏已流式输出的正文并替换为合规告警卡片。
+    case 'compliance_violation': {
+      const { message_id, blocked_message_id, violated_rules, reason, notice } = sseEvent.data;
+      let filtered = message_id
+        ? state.messages.filter((m) => m.id !== message_id && m.id !== blocked_message_id)
+        : state.messages.filter((m) => m.id !== blocked_message_id);
+      // 若前端消息 ID 与服务端不完全一致，清理当前轮末尾正在流式输出的纯正文助手消息。
+      if (filtered.length === state.messages.length && filtered.length > 0) {
+        const last = filtered[filtered.length - 1];
+        if (last.role === 'assistant' && !last.tool_calls.length && !last.compliance_violation) {
+          filtered = filtered.slice(0, -1);
+        }
+      }
+      const blockedItem: MessageItem = {
+        id: blocked_message_id,
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        tool_calls: [],
+        compliance_violation: {
+          violated_rules,
+          reason,
+          notice,
+        },
+      };
+      return {
+        ...state,
+        messages: [...filtered, blockedItem],
       };
     }
 

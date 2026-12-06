@@ -1,4 +1,4 @@
-# 用可控策略验证图路由、模型覆盖、检索和单次合规审核拦截，不依赖真实模型。
+# 用可控策略验证图路由、模型覆盖、检索、实时流式直出与并行合规拦截，不依赖真实模型。
 
 import asyncio
 import sys
@@ -14,6 +14,7 @@ from app.common.knowledge import RetrievedChunk
 from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 from app.modules.runs.engine.graphs.workflows import build_chitchat_workflow
+from app.modules.runs.engine.history import CheckpointHistory
 from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
 from app.modules.runs.engine.prompts import build_reviewer_system_prompt, load_review_policies
 from app.modules.runs.engine.retrieval_policy import explicitly_requests_retrieval
@@ -112,12 +113,13 @@ async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
     answer = f"按负载调整连接池。[来源](#source-{source.parent_id})"
     reply = ToolRecordingModel(responses=[AIMessage(content=answer)])
     retrieve = AsyncMock(return_value=[source])
+    review = AsyncMock(return_value=ReviewDecision(passed=True, comment="通过"))
     strategies = WorkflowStrategies(
         intent=AsyncMock(return_value=RouteDecision(branch="chitchat", reason="测试误判")),
         reply_model=Mock(return_value=reply),
-        review=AsyncMock(return_value=ReviewDecision(passed=True, comment="通过")),
+        review=review,
     )
-    execution = RunExecution(build_main_graph(MemorySaver(), strategies=strategies))
+    execution = RunExecution(build_main_graph(MemorySaver(), strategies=strategies), review_strategy=review)
     question = "请使用RAG查资料，数据库连接池怎么配置？"
     events = [event async for event in execution.events(
         run_id="explicit-retrieval",
@@ -157,30 +159,34 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
     )
     models_by_role = {"router": router, "normal": reply, "reviewer": reviewer}
     resolve = Mock(side_effect=lambda role, selection: models_by_role[role])
+    review_strategy = ModelReviewStrategy(resolve)
     strategies = WorkflowStrategies(
         intent=ModelIntentStrategy(resolve),
         reply_model=resolve,
-        review=ModelReviewStrategy(resolve),
+        review=review_strategy,
     )
-    graph = build_main_graph(MemorySaver(), strategies=strategies)
-    result = await graph.ainvoke(
-        {"messages": [HumanMessage(content="请回答我的问题")]},
-        config={"configurable": {"thread_id": "custom_roles"}},
+    execution = RunExecution(build_main_graph(MemorySaver(), strategies=strategies), review_strategy=review_strategy)
+    thread_id = uuid4()
+    events = [event async for event in execution.events(
+        run_id="custom-roles",
+        thread_id=thread_id,
+        message="请回答我的问题",
         context=AgentRuntimeContext(
             user_id=1, models={"router": "route-model", "normal": "answer-model", "reviewer": "review-model"},
         ),
-    )
+    )]
 
     assert resolve.call_args_list == [
         call("router", ModelSelection(model_id="route-model", is_override=True, user_id=1)),
         call("normal", ModelSelection(model_id="answer-model", is_override=True, user_id=1)),
         call("reviewer", ModelSelection(model_id="review-model", is_override=True, user_id=1)),
     ]
-    assert result["messages"][-1].content == "所选模型的回复"
+    assert [e.data["content"] for e in events if e.event == "answer"] == ["所选模型的回复"]
+    assert events[-1].data["status"] == "completed"
 
 
 @pytest.mark.asyncio
-async def test_compliance_review_blocks_violation_without_retrying_branch():
+async def test_parallel_compliance_review_emits_violation_signal_and_persists_card():
     reply = ToolCapableFakeModel(responses=[
         AIMessage(content="包含违规内容的候选回复", id="draft_msg_1"),
     ])
@@ -189,34 +195,42 @@ async def test_compliance_review_blocks_violation_without_retrying_branch():
         passed=False,
         comment="触发使用条款第 3 条限制",
         violated_rules=["使用条款-第3条"],
-        replacement_reply="该内容不符合使用条款，无法提供。",
+        replacement_reply="该内容不符合使用条款，已隐藏",
     ))
     select = Mock(return_value=reply)
     graph = build_main_graph(MemorySaver(), strategies=WorkflowStrategies(
         intent=route, reply_model=select, review=review,
     ))
-    result = await graph.ainvoke(
-        {"messages": [HumanMessage(content="请回答我的问题", id="user_msg_1")]},
-        config={"configurable": {"thread_id": "main_graph_compliance_block_1"}},
+    execution = RunExecution(graph, review_strategy=review)
+    thread_id = uuid4()
+    events = [event async for event in execution.events(
+        run_id="compliance-block-1",
+        thread_id=thread_id,
+        message="请回答我的问题",
         context=AgentRuntimeContext(user_id=1),
-    )
+    )]
 
     route.assert_awaited_once()
     review.assert_awaited_once()
-    # 不再打回原分支重新生成，回复模型仅调用一次。
     assert select.call_args_list == [call("normal", ModelSelection(user_id=1))]
-    assert result["response_branch"] == "normal"
-    assert result["revision_count"] == 0
-    assert result["review_passed"] is False
-    assert result["review_violated_rules"] == ["使用条款-第3条"]
-    assert [message.content for message in result["messages"]] == [
-        "请回答我的问题",
-        "该内容不符合使用条款，无法提供。",
-    ]
+
+    violation_events = [e for e in events if e.event == "compliance_violation"]
+    assert len(violation_events) == 1
+    assert violation_events[0].data["violated_rules"] == ["使用条款-第3条"]
+    assert violation_events[0].data["notice"] == "该内容不符合使用条款，已隐藏"
+    assert "final_message_id" not in events[-1].data
+
+    # 刷新历史时只看到合规拦截卡片，绝不回显已拦截原文。
+    history = await CheckpointHistory(execution).get_messages(thread_id)
+    assert len(history.messages) == 2
+    assert history.messages[1].content == ""
+    assert history.messages[1].compliance_violation is not None
+    assert history.messages[1].compliance_violation.violated_rules == ["使用条款-第3条"]
+    assert history.messages[1].compliance_violation.notice == "该内容不符合使用条款，已隐藏"
 
 
 @pytest.mark.asyncio
-async def test_chitchat_has_no_tools_and_still_passes_review():
+async def test_chitchat_has_no_tools_and_graph_has_no_serial_review_node():
     class ToolFreeFakeModel(FakeMessagesListChatModel):
         def bind_tools(self, tools, **kwargs):
             raise AssertionError("闲聊绑定了工具")
@@ -227,19 +241,22 @@ async def test_chitchat_has_no_tools_and_still_passes_review():
     graph = build_main_graph(MemorySaver(), strategies=WorkflowStrategies(
         intent=classify, reply_model=select, review=evaluate,
     ))
-    assert set(graph.nodes) == {"__start__", "route_node", "chitchat", "normal", "review_node"}
-    result = await graph.ainvoke(
-        {"messages": [HumanMessage(content="你好")]},
-        config={"configurable": {"thread_id": "chitchat_only"}},
+    # 主图不再串行经过 review_node，由流适配器并行审核。
+    assert set(graph.nodes) == {"__start__", "route_node", "chitchat", "normal"}
+    execution = RunExecution(graph, review_strategy=evaluate)
+    thread_id = uuid4()
+    events = [event async for event in execution.events(
+        run_id="chitchat-only",
+        thread_id=thread_id,
+        message="你好",
         context=AgentRuntimeContext(user_id=1, models={"chitchat": "greeting-model"}),
-    )
+    )]
 
     select.assert_called_once_with("chitchat", ModelSelection(model_id="greeting-model", is_override=True, user_id=1))
     classify.assert_awaited_once()
     evaluate.assert_awaited_once()
-    assert result["response_branch"] == "chitchat"
-    assert result["review_passed"] is True
-    assert result["messages"][-1].content == "你好！"
+    assert [e.data["content"] for e in events if e.event == "answer"] == ["你好！"]
+    assert events[-1].data["status"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -256,7 +273,7 @@ async def test_normal_branch_resumes_hitl_without_reclassifying():
     graph = build_main_graph(MemorySaver(), strategies=WorkflowStrategies(
         intent=route, reply_model=select, review=audit,
     ))
-    execution = RunExecution(graph)
+    execution = RunExecution(graph, review_strategy=audit)
     thread_id = uuid4()
     context = AgentRuntimeContext(user_id=1, models={"normal": "chosen-model"})
 

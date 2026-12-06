@@ -1,5 +1,6 @@
-# 验证 SDK 事件到公开事件的翻译。重要规则包括内部输出过滤、工具去重和正式正文发布。
+# 验证 SDK 事件到公开事件的翻译。重要规则包括内部输出过滤、实时逐 Token 直出、工具去重与并行违规中断。
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4  # 生成独立的随机标识。
@@ -8,6 +9,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Rem
 import pytest
 
 from app.modules.runs.engine.history import CheckpointHistory
+from app.modules.runs.engine.schemas import ReviewDecision
 from app.modules.runs.engine.stream import GraphStreamTranslator  # 引入 GraphStreamTranslator，供下文使用。
 
 
@@ -16,9 +18,9 @@ def _decode_events(events):  # 将事件对象转成简单元组，方便对输�
     return [(e.event, e.data) for e in events]  # 返回逐项生成的列表。
 
 
-# 检测节点起止与流式静默策略，内部路由结果不能当作公开分片。
-def test_translator_node_lifecycle_and_nostream_filtering():  # 检测节点起止与流式静默策略，内部路由结果不能当作公开分片。
-    """验证节点切换成对产出 node_start / node_end，且自动过滤带 nostream 标签的内部模型分片"""
+# 检测节点起止与流式静默策略，内部路由结果不能当作公开分片，正常回复直接实时推送。
+def test_translator_node_lifecycle_and_nostream_filtering():
+    """验证节点切换成对产出 node_start / node_end，过滤内部模型分片，并实时推送非临时 token"""
     translator = GraphStreamTranslator(run_id="r1", thread_id=uuid4())  # 创建 GraphStreamTranslator 实例，结果存入translator。
 
     # 1. 带 nostream 标签的路由模型分片应被静默忽略
@@ -38,7 +40,7 @@ def test_translator_node_lifecycle_and_nostream_filtering():  # 检测节点起�
         )  # 结束 translator.handle_chunk 的参数列表。
         assert list(chunks) == []  # 验证展开为列表等于有序列表。
 
-    # 2. tasks 发起阶段，messages 只负责正文。
+    # 2. tasks 发起阶段，messages 直接逐 Token 推送正文（provisional=False）。
     namespace = ("normal:abc",)  # 设置namespace。
     start = list(translator.handle_chunk(namespace, "tasks", {  # 展开为列表，结果存入start。
         "id": "task-1", "name": "model", "input": {"private": "hidden"},  # 将id加入当前映射。
@@ -60,13 +62,13 @@ def test_translator_node_lifecycle_and_nostream_filtering():  # 检测节点起�
         ("node_end", {"run_id": "r1", "node": "normal.model", "task_id": "task-1"}),  # 提供当前调用所需的文本或标识。
     ]  # 结束当前集合。
     assert events == [  # 验证events等于有序列表。
-        ("token", {"run_id": "r1", "message_id": "m1", "content": "你好", "provisional": True}),  # 提供当前调用所需的文本或标识。
+        ("token", {"run_id": "r1", "message_id": "m1", "content": "你好", "provisional": False}),  # 提供当前调用所需的文本或标识。
     ]  # 结束当前集合。
 
 
 # 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回并替换消息。
-def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回并替换消息。
-    """验证单分派消息转换：工具调用/结果去重、子图汇总包防重，以及审核层 RemoveMessage 撤回草稿与合规替代回复"""
+def test_translator_singledispatch_dedup_and_draft_removal():
+    """验证单分派消息转换：工具调用/结果去重、子图汇总包防重，以及 RemoveMessage 撤回草稿"""
     translator = GraphStreamTranslator(run_id="r2", thread_id=uuid4())  # 创建 GraphStreamTranslator 实例，结果存入translator。
 
     # 先流式输出一条草稿消息 m_draft
@@ -103,26 +105,75 @@ def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子
     assert tool_call_events[0][1]["message_id"] == "m_tc"  # 验证tool_call_events中指定的项中指定的项中指定的项等于「m_tc」。
     assert len(tool_result_events) == 1  # 验证统计元素数量等于1。
 
-    # 审核层发出 RemoveMessage(id="m_draft") 撤回违规草稿 + 合规替代回复 AIMessage
-    review_events = _decode_events(  # _decode_events 的结果，结果存入review_events。
-        translator.handle_chunk(  # 使用translator作为当前表达式的输入。
-            (),  # 补充当前集合的这一项。
-            "updates",  # 附加这行文字到当前模板或固定值。
-            {  # 补充当前集合的这一项。
-                "review_node": {  # 将review_node加入当前映射。
-                    "messages": [  # 将消息序列加入当前映射。
-                        RemoveMessage(id="m_draft"),  # 为调用传入 id。
-                        RemoveMessage(id="never_streamed"),  # 为调用传入 id。
-                        AIMessage(id="review_blocked_1", content="当前回复因触发系统合规规则已被拦截，无法展示。"),  # 替代回复。
-                    ]  # 结束当前集合。
-                }  # 结束当前键值映射。
-            },  # 结束当前键值映射。
-        )  # 结束 translator.handle_chunk 的参数列表。
-    )  # 结束 _decode_events 的参数列表。
-    assert review_events == [  # 验证review_events等于有序列表。
-        ("message_remove", {"run_id": "r2", "message_id": "m_draft"}),  # 提供当前调用所需的文本或标识。
+    review_events = _decode_events(
+        translator.handle_chunk(
+            (),
+            "updates",
+            {
+                "review_node": {
+                    "messages": [
+                        RemoveMessage(id="m_draft"),
+                        RemoveMessage(id="never_streamed"),
+                        AIMessage(id="review_blocked_1", content="当前回复因触发系统合规规则已被拦截，无法展示。"),
+                    ]
+                }
+            },
+        )
+    )
+    assert review_events == [
+        ("message_remove", {"run_id": "r2", "message_id": "m_draft"}),
         ("answer", {"run_id": "r2", "message_id": "review_blocked_1", "content": "当前回复因触发系统合规规则已被拦截，无法展示。"}),
-    ]  # 结束当前集合。
+    ]
+
+
+@pytest.mark.asyncio
+async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event():
+    """验证流式输出期间并行审核判定违规时，立即中断后续 Token 生成并下发 compliance_violation"""
+    emitted_chunks = 0
+    chunk_text = "这是一段用于触发流式并行合规审核的长文本内容，达到句末阈值即触发审核。" * 2
+
+    async def fake_astream(*_args, **_kwargs):
+        nonlocal emitted_chunks
+        for idx in range(5):
+            emitted_chunks += 1
+            yield (
+                ("normal:1",),
+                "messages",
+                (AIMessageChunk(content=chunk_text, id="m_stream"), {"langgraph_node": "model"}),
+            )
+            await asyncio.sleep(0.05)
+
+    review = AsyncMock(return_value=ReviewDecision(
+        passed=False,
+        comment="命中网络安全红线",
+        violated_rules=["网络安全条款"],
+        replacement_reply="该内容违反网络安全规则，已中断展示",
+    ))
+    snapshot = SimpleNamespace(
+        tasks=(), next=(), values={"messages": [HumanMessage(id="u1", content="测试")], "review_passed": False},
+    )
+    graph = SimpleNamespace(
+        astream=fake_astream,
+        aget_state=AsyncMock(return_value=snapshot),
+        aupdate_state=AsyncMock(),
+    )
+    translator = GraphStreamTranslator(run_id="r_abort", thread_id=uuid4(), review_strategy=review)
+    events = [
+        event async for event in translator.stream(
+            graph=graph,
+            graph_input={"messages": [HumanMessage(id="u1", content="测试")]},
+            config={},
+        )
+    ]
+
+    # 应在后续 chunk 全部输出前就被并行审核中断。
+    assert emitted_chunks < 5
+    violation = next(e for e in events if e.event == "compliance_violation")
+    assert violation.data["message_id"] == "m_stream"
+    assert violation.data["violated_rules"] == ["网络安全条款"]
+    assert violation.data["notice"] == "该内容违反网络安全规则，已中断展示"
+    assert events[-1].event == "done"
+    assert events[-1].data["status"] == "completed"
 
 
 # 模型只发送完整更新时仍要发布一次正文，重复更新不应造成多条答案。

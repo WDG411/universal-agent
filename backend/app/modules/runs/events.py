@@ -5,7 +5,7 @@ from typing import Any, Literal, NotRequired, TypedDict
 
 RunEventName = Literal[  # 设置RunEventName。
     "run_start", "thread_title", "node_start", "node_end", "token", "answer", "progress",  # 附加这行文字到当前模板或固定值。
-    "message_remove", "tool_call", "tool_result", "interrupt", "state_update", "error", "done",  # 附加这行文字到当前模板或固定值。
+    "message_remove", "compliance_violation", "tool_call", "tool_result", "interrupt", "state_update", "error", "done",  # 附加这行文字到当前模板或固定值。
 ]  # 结束当前多行表达式。
 
 

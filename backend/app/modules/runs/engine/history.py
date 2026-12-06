@@ -1,12 +1,19 @@
-# 将已有检查点投影成会话历史和调试快照。刷新时从同一会话键恢复正文、进度、工具结果与 HITL。
+# 将已有检查点投影成会话历史和调试快照。刷新时从同一会话键恢复正文、进度、工具结果、合规告警卡片与 HITL。
 
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage  # 识别或构造模型消息，并识别或构造用户消息。
 from langgraph.types import StateSnapshot  # 引入 StateSnapshot，供下文使用。
 
-# 引入供本文件共用的 MessageItem、ProgressItem、ThreadMessagesResponse、ThreadStateResponse。
-from ..read_models import MessageItem, ProgressItem, ThreadMessagesResponse, ThreadStateResponse, ToolCallItem
+# 引入供本文件共用的 ComplianceViolationItem、MessageItem、ProgressItem、ThreadMessagesResponse、ThreadStateResponse。
+from ..read_models import (
+    ComplianceViolationItem,
+    MessageItem,
+    ProgressItem,
+    ThreadMessagesResponse,
+    ThreadStateResponse,
+    ToolCallItem,
+)
 from .execution import RunExecution, checkpoint_config  # 包装主图执行和流式翻译能力。
 from .serialization import (  # 从 .serialization 引入下面这组依赖。
     extract_message_reasoning,  # 补全当前多行表达式的组成项。
@@ -33,6 +40,16 @@ def _checkpoint_messages(snapshot: StateSnapshot) -> list[BaseMessage]:  # 图�
     return list(messages.values())  # 返回展开为列表。
 
 
+def _extract_compliance_violation(msg: AIMessage) -> ComplianceViolationItem | None:
+    raw = (getattr(msg, "additional_kwargs", None) or {}).get("compliance_violation")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return ComplianceViolationItem.model_validate(raw)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # 过滤内部消息，按工具调用 ID 回填工具输出与引用。进度工具使用专门字段呈现。
 def _messages_to_items(raw_messages: list[BaseMessage]) -> list[MessageItem]:  # 过滤内部消息，按工具调用 ID 回填工具输出与引用。进度工具使用专门字段呈现。
     """将 LangGraph 原始消息序列折叠为前端展示用的 MessageItem 列表（过滤内部审核消息）"""
@@ -54,7 +71,8 @@ def _messages_to_items(raw_messages: list[BaseMessage]) -> list[MessageItem]:  #
                 )  # 结束 MessageItem 的参数列表。
             )  # 结束参数声明，进入函数体。
         elif isinstance(msg, AIMessage):  # 仅当条件成立时执行：isinstance 的结果。
-            reasoning = extract_message_reasoning(msg)  # extract_message_reasoning 的结果，结果存入reasoning。
+            violation = _extract_compliance_violation(msg)
+            reasoning = None if violation else extract_message_reasoning(msg)
             tool_calls: list[ToolCallItem] = []  # 设置tool_calls并声明其类型。
             progress: list[ProgressItem] = []  # 设置progress并声明其类型。
             for tc in getattr(msg, "tool_calls", None) or []:  # 逐项处理getattr 的结果或有序列表中的 tc。
@@ -76,10 +94,11 @@ def _messages_to_items(raw_messages: list[BaseMessage]) -> list[MessageItem]:  #
                 MessageItem(  # 使用MessageItem作为当前表达式的输入。
                     id=msg_id,  # 为调用传入 id。
                     role="assistant",  # 提供模型职责。
-                    content="" if msg.tool_calls else extract_message_text(msg.content),  # 提供正文内容。
+                    content="" if (msg.tool_calls or violation) else extract_message_text(msg.content),  # 提供正文内容。
                     reasoning=reasoning,  # 为调用传入 reasoning。
                     tool_calls=tool_calls,  # 为调用传入 tool_calls。
                     progress=progress,  # 为调用传入 progress。
+                    compliance_violation=violation,
                 )  # 结束 MessageItem 的参数列表。
             )  # 结束参数声明，进入函数体。
         elif isinstance(msg, ToolMessage):  # 仅当条件成立时执行：isinstance 的结果。

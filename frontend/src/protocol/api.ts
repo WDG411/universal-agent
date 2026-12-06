@@ -102,6 +102,12 @@ export interface ProgressItem {
   text: string;
 }
 
+export interface ComplianceViolation {
+  violated_rules: string[];
+  reason?: string;
+  notice: string;
+}
+
 export interface MessageItem {
   id: string;
   role: 'user' | 'assistant';
@@ -109,6 +115,7 @@ export interface MessageItem {
   reasoning?: string | null;
   tool_calls: ToolCallItem[];
   progress?: ProgressItem[];
+  compliance_violation?: ComplianceViolation | null;
   duration_ms?: number | null;
 }
 
