@@ -1,12 +1,13 @@
 """将意图和审核策略适配为 LangChain 结构化调用。"""
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TypeVar
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
-from .prompts import REVIEWER_SYSTEM_PROMPT, ROUTER_SYSTEM_PROMPT
+from .prompts import ROUTER_SYSTEM_PROMPT, build_reviewer_system_prompt
 from .schemas import ResponseBranch, ReviewDecision, RouteDecision
 from .state import ModelSelection
 from .strategies import AgentModelResolver, ChatModel
@@ -55,6 +56,7 @@ class ModelIntentStrategy:
 @dataclass(frozen=True, slots=True)
 class ModelReviewStrategy:
     resolve_model: AgentModelResolver
+    policy_dir: Path | None = None
 
     async def __call__(
         self,
@@ -68,4 +70,5 @@ class ModelReviewStrategy:
         prompt = f"【用户问题】\n{user_query}\n\n【候选回复】\n{candidate_text}"
         if tool_context:
             prompt += "\n\n【本轮工具证据与用户补充】\n" + "\n\n".join(tool_context)
-        return await _decide(self.resolve_model("reviewer", model), ReviewDecision, REVIEWER_SYSTEM_PROMPT, prompt)
+        system_prompt = build_reviewer_system_prompt(self.policy_dir)
+        return await _decide(self.resolve_model("reviewer", model), ReviewDecision, system_prompt, prompt)

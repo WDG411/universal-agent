@@ -159,8 +159,10 @@ class GraphStreamTranslator:  # 把 LangGraph 原始输出投影成稳定的浏�
                 if not namespace and node_name == "route_node" and (title := update.get("suggested_title")):
                     yield self._event("thread_title", thread_id=str(self.thread_id), title=title)  # 向上游逐条交付产生的数据或事件。
                 for message in update.get("messages") or []:  # 逐项处理查找指定键并允许按默认值处理缺失或有序列表中的 消息正文。
-                    # 仅当条件成立时执行：node_name属于_INTERNAL_MODEL_NODES且未满足isinstance 的结果。
-                    if node_name in _INTERNAL_MODEL_NODES and not isinstance(message, RemoveMessage):
+                    # 路由节点不产出可见消息；审核节点仅允许撤回草稿（RemoveMessage）及合规拦截替代答复（AIMessage）。
+                    if node_name == "route_node":
+                        continue  # 结束当前项的处理并检查下一项。
+                    if node_name == "review_node" and not isinstance(message, (RemoveMessage, AIMessage)):
                         continue  # 结束当前项的处理并检查下一项。
                     if is_internal_message(message):  # 仅当条件成立时执行：is_internal_message 的结果。
                         continue  # 结束当前项的处理并检查下一项。
@@ -176,7 +178,7 @@ class GraphStreamTranslator:  # 把 LangGraph 原始输出投影成稳定的浏�
 
     @_translate_message.register  # 由 _translate_message.register 为下方定义注册运行行为。
     def _(self, message: RemoveMessage) -> Iterator[RunEvent]:  # 声明 _ 入口，具体输入和返回值由签名约束。
-        """审核层撤回不合格草稿时，通知前端同步移除已流式渲染的草稿气泡"""
+        """审核层撤回违规草稿时，通知前端同步移除已流式渲染的草稿气泡"""
         target_id = str(message.id or "")  # 转换为字符串，结果存入target_id。
         if target_id and target_id in self._published_answers:  # 仅当条件成立时执行：target_id且target_id属于当前实例的 _published_answers。
             self._published_answers.discard(target_id)  # 调用 discard 处理当前值。

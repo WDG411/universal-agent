@@ -34,13 +34,17 @@ class RouteDecision(BaseModel):  # 定义 RouteDecision 的数据结构与行为
 
 
 class ReviewDecision(BaseModel):  # 定义 ReviewDecision 的数据结构与行为。
-    """ReviewNode 输出审核结构化结果"""
+    """ReviewNode 合规审核结构化结果"""
 
-    passed: bool = Field(description="候选回复是否准确、完整回应了用户核心诉求且无明显幻觉或遗漏")  # 为passed声明字段约束、默认值或环境别名。
-    comment: str = Field(description="审核评估摘要")  # 为comment声明字段约束、默认值或环境别名。
-    revision_instruction: str = Field(  # 为revision_instruction声明字段约束、默认值或环境别名。
+    passed: bool = Field(description="候选回复是否符合所有规则说明与使用条款；未违规为 True，违规为 False")  # 为passed声明字段约束、默认值或环境别名。
+    comment: str = Field(description="合规审核结论摘要")  # 为comment声明字段约束、默认值或环境别名。
+    violated_rules: list[str] = Field(  # 为violated_rules声明字段约束、默认值或环境别名。
+        default_factory=list,  # 提供字段的默认值。
+        description="当 passed=False 时列出触发的规则名称或条款条目；passed=True 时为空列表",  # 提供可读约束说明。
+    )  # 结束 Field 的参数列表。
+    replacement_reply: str = Field(  # 为replacement_reply声明字段约束、默认值或环境别名。
         default="",  # 提供字段的默认值。
-        description="当 passed=False 时，给回复分支的具体修正要求；passed=True 时留空",  # 提供可读约束说明。
+        description="当 passed=False 时，用于替代原回复的合规答复或拦截说明；passed=True 时留空",  # 提供可读约束说明。
     )  # 结束 Field 的参数列表。
 
 

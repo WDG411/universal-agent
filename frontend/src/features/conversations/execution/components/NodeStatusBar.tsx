@@ -8,7 +8,7 @@ interface NodeStatusBarProps {  // 定义 NodeStatusBarProps 所使用的字段�
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 function progressLabel(node: string | null) {  // 声明 progressLabel 的调用入口及其输入约定。
-  if (node === 'review_node') return '正在检查回答';  // 仅在当前条件满足时执行后续逻辑。
+  if (node === 'review_node') return '正在进行合规审核';  // 仅在当前条件满足时执行后续逻辑。
   if (node?.endsWith('.tools')) return '正在获取所需信息';  // 仅在当前条件满足时执行后续逻辑。
   if (node && node !== 'route_node') return '正在准备回答';  // 仅在当前条件满足时执行后续逻辑。
   return '正在理解你的请求';  // 以当前分支的结果结束本步骤。

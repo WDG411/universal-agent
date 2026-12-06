@@ -119,6 +119,20 @@ class LoggingSettings(EnvSettings):  # 定义 LoggingSettings 的数据结构与
     level: str = Field(alias="LOGGING_LEVEL", default="INFO")  # 为level声明字段约束、默认值或环境别名。
 
 
+class ReviewSettings(EnvSettings):  # 定义 ReviewSettings 的数据结构与行为。
+    """输出合规审核规则目录配置（留空时默认读取引擎内置 policies/ 目录）"""
+
+    policy_dir: str = Field(alias="REVIEW_POLICY_DIR", default="")  # 为policy_dir声明字段约束、默认值或环境别名。
+
+    @property  # 由 property 为下方定义注册运行行为。
+    def policy_path(self) -> Path | None:  # 声明 policy_path 入口，具体输入和返回值由签名约束。
+        raw = self.policy_dir.strip()  # 清理首尾空白。
+        if not raw:  # 留空时由审核提示词模块回落到内置 policies/ 目录。
+            return None  # 返回空值。
+        path = Path(raw)  # 创建 Path 实例，结果存入path。
+        return path if path.is_absolute() else (APP_ROOT / path)  # 相对路径按 backend 根目录解析。
+
+
 class RAGSettings(EnvSettings):  # 定义 RAGSettings 的数据结构与行为。
     """RAG 知识库与 Milvus 向量库配置（MinerU Token 由各账号在控制台自行配置）"""
 
@@ -152,6 +166,7 @@ class Settings(BaseSettings):  # 合并环境变量与本地配置并验证配�
     jwt: JWTSettings = Field(default_factory=JWTSettings)  # 为jwt声明字段约束、默认值或环境别名。
     model_credentials: ModelCredentialsSettings = Field(default_factory=ModelCredentialsSettings)  # 为model_credentials声明字段约束、默认值或环境别名。
     logging: LoggingSettings = Field(default_factory=LoggingSettings)  # 为logging声明字段约束、默认值或环境别名。
+    review: ReviewSettings = Field(default_factory=ReviewSettings)  # 为合规审核规则目录声明字段约束。
     rag: RAGSettings = Field(default_factory=RAGSettings)  # 为rag声明字段约束、默认值或环境别名。
 
 

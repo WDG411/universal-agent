@@ -50,13 +50,14 @@ class RunContextSnapshot(TypedDict):  # 与用户消息一起保存的配置。�
 
 # 主图消息与路由、审核归约状态。字段由负责的节点写入，便于继续执行。
 class AgentState(MessagesState):  # 保存图消息、回复分支、审核与原轮次配置。
-    """主图保存消息、当轮回复分支以及审核状态。"""
+    """主图保存消息、当轮回复分支以及合规审核状态。"""
 
     response_branch: ResponseBranch  # 声明response_branch的类型约束。
     # 只在意图节点的当轮更新中使用，下一轮意图识别会重新赋值。
     suggested_title: str  # 声明suggested_title的类型约束。
-    revision_count: int  # 声明当前回答的修订次数的类型约束。
+    revision_count: int  # 兼容历史检查点字段（单次合规审核模式下固定为 0）。
     review_passed: bool  # 声明review_passed的类型约束。
     review_comment: str  # 声明review_comment的类型约束。
-    review_feedback_msg_id: str  # 声明review_feedback_msg_id的类型约束。
+    review_violated_rules: NotRequired[list[str]]  # 记录本轮触发的违规规则条目列表。
+    review_feedback_msg_id: str  # 兼容历史检查点字段（单次合规审核模式下留空）。
     run_context: NotRequired[RunContextSnapshot]  # 声明run_context的类型约束。

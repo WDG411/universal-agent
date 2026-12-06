@@ -18,7 +18,7 @@ backend/app/
     ├── console/             # 系统管理控制台（service.py 门面 + 5 子域服务 + users/roles/content 拆分页仓储 + analytics.py）
     ├── conversations/       # 会话元数据、归属、标题、删除
     ├── runs/                # 执行校验、尝试记录、Redis Streams 断线续传缓冲和 SSE API
-    │   └── engine/          # LangGraph 图、工具、模型策略、事件和历史适配
+    │   └── engine/          # LangGraph 图、工具、模型策略、合规规则加载、事件和历史适配
     ├── voice/               # 语音转写、音色管理和最终回复播报
     ├── knowledge/           # 知识库（含重命名/编辑）、文档、用户级解析设置、归属和索引
     │   ├── ingestion/       # 分块建议、MinerU 解析、分块、队列消费
@@ -30,7 +30,7 @@ backend/app/
 - 依赖方向严格单向：`modules -> (core, common, infra)`，不存在 `infra -> modules` 或 `auth -> console` 反向依赖；`system` schema ORM 模型与 `is_registration_enabled` 查询下沉在 `app/infra/system_models.py` 与 `app/infra/system_settings.py`。
 - 凭据与密钥统一采用可逆加密：用户密码使用 `AES-256-GCM`（兼容历史 Argon2 并在登录时升级）；模型平台 API Key、SMTP 发信密码与个人 MinerU Token 统一复用 `app/core/crypto.py` 的 Fernet 加密原语。
 - `modules/runs/engine` 适配 LangGraph。图与工具通过运行上下文接收知识库检索能力，独立于 FastAPI 和知识库实现。公开 `RunEvent` 不携带 SDK 对象，由对话路由编码为 SSE，同时写入 Redis Streams 缓冲支持 `Last-Event-ID` 断线续传。历史和待处理 HITL 由 `CheckpointHistory` 投影，短事务校验会话归属后再读 Checkpoint。
-- 主图执行 `意图 → 闲聊 / 正常 → 审核`。启动时注入意图与标题判定、回复模型选择和审核判定策略。图节点负责状态更新与跳转，审核至多退回原分支修订一次。闲聊只调用回复模型，正常分支绑定共享工具集，遇到显式检索指令时先由工具节点执行一次检索。
+- 主图执行单向无环链路 `START → route_node → [chitchat | normal] → review_node → END`。启动时注入意图与标题判定、回复模型选择和合规审核策略。`review_node` 负责基于规则说明与使用条款（支持 `prompts/reviewer.py` 内联规则及 `prompts/policies/` 或 `REVIEW_POLICY_DIR` 外部 `.md`/`.txt` 热加载规则文件）做单次合规检查：未违规直接放行，违规时撤回原草稿并替换为合规拦截说明后直接结束，不再打回重答。闲聊只调用回复模型，正常分支绑定共享工具集，遇到显式检索指令时先由工具节点执行一次检索。
 - 模型目录按用户保存平台、模型和默认职责。同一用户在平台内复用连接配置，云端 API Key 严格按账号加密保存在 `model_catalog.platforms`（无服务端兜底）。客户端由工厂创建，PostgreSQL 通知只使对应用户的目录快照失效。DashScope 平台支持动态同步百炼兼容模型以及查询实时限流与定价（Redis 短时缓存）。
 - 语音模块向模型目录解析 ASR、TTS 及百炼平台连接。模型注册表决定转写协议和合成策略。私有音色归账号所有，系统音色由合成模型标识，播报正文从已完成的会话检查点读取。
 - PostgreSQL 包含 `identity`、`conversation`、`knowledge`、`model_catalog`、`system` 五个业务 Schema 以及 `checkpoint` 检查点 Schema。**全库统一遵循逻辑外键规范**（不建立物理 `FOREIGN KEY` 约束，关联一致性与级联清理由应用层事务显式维护，并由 `test_db_orm_alignment.py` 门禁守护）。
