@@ -1,6 +1,6 @@
-// 控制台系统提示词管理：支持在线查看、编辑与一键恢复各模型职责的默认系统提示词及合规条款。
+// 控制台系统提示词管理：支持在线编辑、保存与一键重置各模型职责的默认系统提示词及合规条款。
 
-import { Eye, EyeOff, FileText, Loader2, RotateCcw, Save } from 'lucide-react';
+import { FileText, Loader2, RotateCcw, Save } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { SystemPromptItem, SystemPromptRole } from '@/protocol/api';
@@ -37,7 +37,6 @@ export function PromptManagement() {
   const items = useMemo(() => promptsQuery.data ?? [], [promptsQuery.data]);
   const [selectedKey, setSelectedKey] = useState<string>('router');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [showDefault, setShowDefault] = useState(false);
 
   const activeItem: SystemPromptItem | undefined = useMemo(
     () => items.find((item) => item.key === selectedKey) ?? items[0],
@@ -78,9 +77,9 @@ export function PromptManagement() {
         delete next[updated.key];
         return next;
       });
-      toast.success(`已恢复${updated.name}为默认`);
+      toast.success(`已重置${updated.name}为默认`);
     } catch (error) {
-      toast.error(error instanceof ApiError ? error.message : '恢复默认提示词失败');
+      toast.error(error instanceof ApiError ? error.message : '重置默认提示词失败');
     }
   }
 
@@ -116,10 +115,7 @@ export function PromptManagement() {
               <button
                 key={item.key}
                 type="button"
-                onClick={() => {
-                  setSelectedKey(item.key);
-                  setShowDefault(false);
-                }}
+                onClick={() => setSelectedKey(item.key)}
                 className={cn(
                   'flex min-w-[200px] shrink-0 cursor-pointer flex-col gap-1.5 rounded-xl border p-3.5 text-left transition-colors lg:min-w-0',
                   isActive
@@ -181,19 +177,11 @@ export function PromptManagement() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => setShowDefault((prev) => !prev)}
-                >
-                  {showDefault ? <EyeOff aria-hidden="true" className="size-3.5" /> : <Eye aria-hidden="true" className="size-3.5" />}
-                  {showDefault ? '隐藏默认' : '查看默认'}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
                   disabled={!activeItem.is_customized || busy}
                   onClick={() => { void handleReset(); }}
                 >
                   <RotateCcw aria-hidden="true" className="size-3.5" />
-                  恢复默认
+                  重置默认
                 </Button>
                 <Button
                   size="sm"
@@ -225,18 +213,6 @@ export function PromptManagement() {
                 <span>更新：{formatUpdatedAt(activeItem.updated_at)}</span>
               </div>
             </div>
-
-            {showDefault ? (
-              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
-                <div className="mb-2 flex items-center justify-between text-xs font-medium text-[#475569]">
-                  <span>内置默认内容</span>
-                  <span>{activeItem.default_content.length} 字</span>
-                </div>
-                <pre className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[#334155]">
-                  {activeItem.default_content || '（默认留空）'}
-                </pre>
-              </div>
-            ) : null}
           </section>
         ) : null}
       </div>
