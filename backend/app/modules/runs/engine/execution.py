@@ -13,10 +13,11 @@ from ..events import RunEvent  # 引入 RunEvent，供下文使用。
 from .schemas import InterruptPayload, ResumeDecision  # 引入供本文件共用的 InterruptPayload、ResumeDecision。
 from .serialization import extract_pending_interrupt  # 从持久状态中提取未决的人机交互。
 from .state import AgentRuntimeContext, RunContextSnapshot, WorkflowModelDefaults
+from .strategies import ReviewStrategy
 from .stream import GraphStreamTranslator  # 引入 GraphStreamTranslator，供下文使用。
 
 # 版本标注统一主图的实现，执行尝试用它区分不同部署版本。
-GRAPH_VERSION = "orchestrator-3"
+GRAPH_VERSION = "orchestrator-4"
 
 
 # 向应用服务提供判断是否可发送或恢复所需的最小快照。
@@ -37,6 +38,7 @@ def checkpoint_config(thread_id: UUID) -> dict:  # 统一生成已有检查点�
 class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点读取。
     graph: CompiledStateGraph  # 声明已编译主图的类型约束。
     graph_version: str = GRAPH_VERSION  # 设置执行图版本并声明其类型。
+    review_strategy: ReviewStrategy | None = field(default=None, kw_only=True)
     model_defaults: Callable[[int], WorkflowModelDefaults] | None = field(default=None, kw_only=True)
 
     # 只提取未决中断与原始配置，业务层无需读取 LangGraph 内部状态对象。
@@ -73,8 +75,12 @@ class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点
                 "messages": [HumanMessage(content=message, additional_kwargs={"turn_started_at": time.time()})],  # 提供正文内容。
                 "run_context": run_context,
             }  # 结束当前键值映射。
-        # 每次发送或恢复建立自己的事件翻译器和去重状态。
-        translator = GraphStreamTranslator(run_id=run_id, thread_id=thread_id)  # 创建 GraphStreamTranslator 实例，结果存入translator。
+        # 每次发送或恢复建立自己的事件翻译器、去重状态和并行合规监护器。
+        translator = GraphStreamTranslator(
+            run_id=run_id,
+            thread_id=thread_id,
+            review_strategy=self.review_strategy,
+        )
         return translator.stream(  # 返回stream 的结果。
             graph=self.graph, graph_input=graph_input, config=checkpoint_config(thread_id), context=context,  # 提供运行上下文。
         )  # 结束 translator.stream 的参数列表。

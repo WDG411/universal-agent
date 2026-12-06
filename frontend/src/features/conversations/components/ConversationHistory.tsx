@@ -1,7 +1,7 @@
-// 将扁平消息组织成轮次，独立展示问题、执行过程、正文和来源面板。
+// 将扁平消息组织成轮次，独立展示问题、执行过程、正文、合规告警卡片和来源面板。
 
 import { useState } from 'react';  // 使用 React 的状态和生命周期能力。
-import { ChevronDown } from 'lucide-react';  // 使用轻量图标表达操作。
+import { ChevronDown, ShieldAlert } from 'lucide-react';  // 使用轻量图标表达操作。
 import type { KnowledgeSource } from '@/protocol/events';  // 复用前后端互通的数据契约。
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';  // 复用统一品牌标识。
 import { ToolCallCard } from '../execution/components/ToolCallCard';  // 引入 ../execution/components/ToolCallCard 提供的能力。
@@ -110,13 +110,46 @@ export function ConversationHistory({ runtime, turns, kbNameMap }: ConversationH
                 <div key={reply.id} className="animate-fade-up flex items-start gap-3.5">{/* 用容器组织本组内容和布局。 */}
                   <BrandLogo size="xs" variant="subtle" className="mt-0.5 rounded-xl" />
                   <div className="min-w-0 flex-1 pt-0.5">{/* 用容器组织本组内容和布局。 */}
-                    <MarkdownBlock /* 渲染 MarkdownBlock 组件或元素。 */
-                      content={reply.content} /* 设置面向用户的正文或流片段。 */
-                      sources={sources} /* 提供 sources 的值或类型约束。 */
-                      sourceNumbers={citations.numberById} /* 提供 sourceNumbers 的值或类型约束。 */
-                      kbNameMap={kbNameMap} /* 提供 kbNameMap 的值或类型约束。 */
-                      onInspectSource={openSourceDetail} /* 将 onInspectSource 交给此控件处理交互。 */
-                    />{/* 结束或衔接当前声明、表达式或组件参数。 */}
+                    {reply.compliance_violation ? (
+                      <div
+                        role="alert"
+                        className="rounded-2xl border border-amber-200/90 bg-amber-50/75 px-4 py-3.5 text-slate-900 shadow-[0_1px_2px_rgba(217,119,6,0.06)]"
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                            <ShieldAlert aria-hidden="true" className="size-4" />
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="text-[13.5px] font-semibold text-amber-950">
+                              内容已触发合规规则
+                            </div>
+                            <p className="text-[13.5px] leading-relaxed text-amber-900/90">
+                              {reply.compliance_violation.notice}
+                            </p>
+                            {reply.compliance_violation.violated_rules.length > 0 ? (
+                              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                {reply.compliance_violation.violated_rules.map((rule) => (
+                                  <span
+                                    key={rule}
+                                    className="inline-flex items-center rounded-md border border-amber-300/80 bg-white/80 px-2 py-0.5 text-[11.5px] font-medium text-amber-800"
+                                  >
+                                    {rule}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <MarkdownBlock /* 渲染 MarkdownBlock 组件或元素。 */
+                        content={reply.content} /* 设置面向用户的正文或流片段。 */
+                        sources={sources} /* 提供 sources 的值或类型约束。 */
+                        sourceNumbers={citations.numberById} /* 提供 sourceNumbers 的值或类型约束。 */
+                        kbNameMap={kbNameMap} /* 提供 kbNameMap 的值或类型约束。 */
+                        onInspectSource={openSourceDetail} /* 将 onInspectSource 交给此控件处理交互。 */
+                      />
+                    )}
                   </div>{/* 结束 div 对应的界面区域。 */}
                 </div>  // 结束 div 对应的界面区域。
               ))}{/* 结束或衔接当前声明、表达式或组件参数。 */}
@@ -125,7 +158,7 @@ export function ConversationHistory({ runtime, turns, kbNameMap }: ConversationH
         })}{/* 结束或衔接当前声明、表达式或组件参数。 */}
 
         {isStreaming && !turns.at(-1)?.replies.some(  // 补全当前数据结构或表达式的这一项。
-          (reply) => reply.content.trim() || reply.progress?.length || reply.tool_calls.length,  // 补全当前数据结构或表达式的这一项。
+          (reply) => reply.content.trim() || reply.compliance_violation || reply.progress?.length || reply.tool_calls.length,  // 补全当前数据结构或表达式的这一项。
         ) && (  // 补全当前数据结构或表达式的这一项。
             <div className="animate-fade-up flex items-start gap-3.5">{/* 用容器组织本组内容和布局。 */}
               <BrandLogo size="xs" variant="subtle" className="mt-0.5 animate-pulse rounded-xl" />

@@ -1,4 +1,4 @@
-# 对话历史与诊断 DTO。历史投影在此承接普通消息、工具返回、引用快照及等待人工输入的卡片。
+# 对话历史与诊断 DTO。历史投影在此承接普通消息、工具返回、引用快照、合规拦截卡片及等待人工输入的卡片。
 
 from typing import Any, Literal  # 引入供本文件共用的 Any、Literal。
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
@@ -26,8 +26,16 @@ class ProgressItem(BaseModel):  # 短进度文本独立于助手正文，以进�
     text: str  # 声明text的类型约束。
 
 
-# 一条客户端可展示记录。工具调用、进度、回答和耗时使用独立字段。
-class MessageItem(BaseModel):  # 一条客户端可展示记录。工具调用、进度、回答和耗时使用独立字段。
+class ComplianceViolationItem(BaseModel):
+    """并行合规审核触发违规拦截后展示在前端的规则告警卡片载荷。"""
+
+    violated_rules: list[str] = Field(default_factory=list)
+    reason: str = ""
+    notice: str
+
+
+# 一条客户端可展示记录。工具调用、进度、回答、合规告警和耗时使用独立字段。
+class MessageItem(BaseModel):  # 一条客户端可展示记录。工具调用、进度、回答、合规告警和耗时使用独立字段。
     """面向前端渲染的标准化对话消息项（防腐层输出）"""
 
     id: str  # 声明id的类型约束。
@@ -36,6 +44,7 @@ class MessageItem(BaseModel):  # 一条客户端可展示记录。工具调用�
     reasoning: str | None = None  # 设置reasoning并声明其类型。
     tool_calls: list[ToolCallItem] = Field(default_factory=list)  # 为tool_calls声明字段约束、默认值或环境别名。
     progress: list[ProgressItem] = Field(default_factory=list)  # 为progress声明字段约束、默认值或环境别名。
+    compliance_violation: ComplianceViolationItem | None = None  # 合规拦截卡片载荷（存在时隐藏原正文）。
     duration_ms: int | None = None  # 设置duration_ms并声明其类型。
 
 

@@ -103,6 +103,17 @@ export type AgentSseEvent =
       };
     }
   | {
+      event: 'compliance_violation';
+      data: {
+        run_id: string;
+        message_id: string;
+        blocked_message_id: string;
+        violated_rules: string[];
+        reason?: string;
+        notice: string;
+      };
+    }
+  | {
       event: 'progress';
       data: {
         run_id: string;
@@ -260,6 +271,24 @@ const EVENT_DECODERS: {
     const run_id = asString(raw.run_id);
     const message_id = asString(raw.message_id);
     return run_id && message_id ? { run_id, message_id } : null;
+  },
+  compliance_violation: (raw) => {
+    const run_id = asString(raw.run_id);
+    const message_id = asString(raw.message_id);
+    const blocked_message_id = asString(raw.blocked_message_id);
+    const violated_rules = asStringArray(raw.violated_rules);
+    const notice = asString(raw.notice);
+    if (!run_id || message_id === null || !blocked_message_id || !violated_rules || !notice) {
+      return null;
+    }
+    return {
+      run_id,
+      message_id,
+      blocked_message_id,
+      violated_rules,
+      reason: asOptionalString(raw.reason),
+      notice,
+    };
   },
   progress: (raw) => {
     const run_id = asString(raw.run_id);

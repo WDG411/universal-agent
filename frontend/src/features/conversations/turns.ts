@@ -21,5 +21,6 @@ export function groupTurns(messages: MessageItem[]): ChatTurn[] {
 }
 
 export function isAnswer(message: MessageItem) {
+  if (message.compliance_violation) return true;
   return Boolean(message.content.trim() && !message.tool_calls.length && !message.progress?.length);
 }

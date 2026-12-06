@@ -1,12 +1,14 @@
-# 验证控制台系统提示词覆盖与运行时动态注入，不依赖真实数据库或模型。
+# 验证控制台系统提示词覆盖与运行时动态注入（含并行合规审核器），不依赖真实数据库或模型。
 
 from unittest.mock import AsyncMock, MagicMock, Mock
+from uuid import uuid4
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
 import pytest
 
+from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
 from app.modules.runs.engine.prompts import build_reviewer_system_prompt
@@ -41,16 +43,21 @@ async def test_runtime_system_prompt_overrides_propagate_to_router_reply_and_rev
 
     models = {"router": router_model, "chitchat": chitchat_model, "reviewer": reviewer_model}
     resolve = Mock(side_effect=lambda role, _selection: models[role])
+    review_strategy = ModelReviewStrategy(resolve, policy_dir=tmp_path)
     strategies = WorkflowStrategies(
         intent=ModelIntentStrategy(resolve),
         reply_model=resolve,
-        review=ModelReviewStrategy(resolve, policy_dir=tmp_path),
+        review=review_strategy,
     )
-    graph = build_main_graph(MemorySaver(), strategies=strategies)
+    execution = RunExecution(
+        build_main_graph(MemorySaver(), strategies=strategies),
+        review_strategy=review_strategy,
+    )
 
-    await graph.ainvoke(
-        {"messages": [HumanMessage(content="你好")]},
-        config={"configurable": {"thread_id": "prompt_override_test"}},
+    events = [event async for event in execution.events(
+        run_id="prompt-override-test",
+        thread_id=uuid4(),
+        message="你好",
         context=AgentRuntimeContext(
             user_id=1,
             system_prompts={
@@ -60,8 +67,9 @@ async def test_runtime_system_prompt_overrides_propagate_to_router_reply_and_rev
                 "reviewer_rules": "禁止输出测试密钥。",
             },
         ),
-    )
+    )]
 
+    assert events[-1].data["status"] == "completed"
     router_messages = router_invoke.await_args.args[0]
     assert router_messages[0].content == "自定义路由系统提示词"
     assert chitchat_model.recorded_prompts == ["自定义闲聊系统提示词"]

@@ -62,7 +62,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         # Docker 已准备业务表和检查点表。应用先自检，再从数据库加载模型目录。
         await check_database()  # 等待核对 Docker 已准备的业务表与检查点表完成。
         checkpointer = await init_checkpointer()  # 等待连接 LangGraph 检查点存储，结果存入图检查点存储器。
-        # 编译唯一运行入口，工作流选择留给图中的路由节点。
+        # 编译唯一运行入口，工作流选择留给图中的路由节点，合规审核策略由流适配器并行执行。
         strategies = WorkflowStrategies(
             intent=ModelIntentStrategy(_resolve_agent_model),
             reply_model=_resolve_agent_model,
@@ -70,6 +70,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         )
         execution = RunExecution(
             build_main_graph(checkpointer, strategies=strategies),
+            review_strategy=strategies.review,
             model_defaults=_workflow_model_defaults,
         )
 
