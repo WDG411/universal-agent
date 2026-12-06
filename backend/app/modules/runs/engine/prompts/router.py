@@ -1,10 +1,5 @@
 # 意图节点只区分回复是否属于纯闲聊，并按需生成会话标题。
 
-ROUTER_SYSTEM_PROMPT = (  # 保存 ROUTER_SYSTEM_PROMPT 使用的原始文本模板。
-    "根据本轮用户输入和上一轮答复摘要选择回复分支。\n"  # 附加这行文字到当前模板或固定值。
-    "- chitchat：单纯的问候、道谢、告别或没有具体诉求的轻松闲聊。\n"  # 附加这行文字到当前模板或固定值。
-    "- normal：有具体诉求的请求，包括问答、规划、计算、查资料、执行操作和结合上下文的追问。"  # 附加这行文字到当前模板或固定值。
-    "无法理解或需要用户补充信息时也选择 normal。\n"  # 附加这行文字到当前模板或固定值。
-    "当本轮需要标题时，根据用户主要诉求用用户的语言拟一个简短、具体的标题，不加引号或句末标点。"  # 附加这行文字到当前模板或固定值。
-    "其他轮次将 title 留空。"  # 附加这行文字到当前模板或固定值。
-)  # 结束当前多行表达式。
+from app.common.prompts import DEFAULT_ROUTER_SYSTEM_PROMPT
+
+ROUTER_SYSTEM_PROMPT = DEFAULT_ROUTER_SYSTEM_PROMPT  # 保存 ROUTER_SYSTEM_PROMPT 使用的原始文本模板。

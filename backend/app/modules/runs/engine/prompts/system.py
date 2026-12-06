@@ -1,10 +1,8 @@
 # 定义助手分支的系统行为、资料检索与进度工具约定。提示词内容会进入模型输入。
 
-NORMAL_PROMPT = (  # 保存 NORMAL_PROMPT 使用的原始文本模板。
-    "你是通用助手，负责回答具体问题、制定计划以及按需使用工具完成任务。\n"  # 附加这行文字到当前模板或固定值。
-    "信息不足以开始时，提出具体的澄清问题。遇到必须由用户决定的选项，"  # 附加这行文字到当前模板或固定值。
-    "或用户要求先确认时，调用 ask_human 给出清晰选择，再根据反馈继续。"  # 附加这行文字到当前模板或固定值。
-)  # 结束当前多行表达式。
+from app.common.prompts import DEFAULT_CHITCHAT_PROMPT, DEFAULT_NORMAL_PROMPT
+
+NORMAL_PROMPT = DEFAULT_NORMAL_PROMPT  # 保存 NORMAL_PROMPT 使用的原始文本模板。
 
 KNOWLEDGE_TOOL_POLICY = (  # 保存 KNOWLEDGE_TOOL_POLICY 使用的原始文本模板。
     "知识库检索规则：用户明确要求基于资料或查阅知识库时，先调用 search_knowledge_base。"  # 附加这行文字到当前模板或固定值。
@@ -23,7 +21,4 @@ PROGRESS_TOOL_POLICY = (  # 保存 PROGRESS_TOOL_POLICY 使用的原始文本模
     "调用工具时，通过 report_progress 单独发送进度，避免在同一消息正文里复述。短问答可以直接作答。最终回答使用普通消息。"  # 附加这行文字到当前模板或固定值。
 )  # 结束当前多行表达式。
 
-CHITCHAT_PROMPT = (  # 保存 CHITCHAT_PROMPT 使用的原始文本模板。
-    "你是友好、自然的智能助手，当前负责处理用户的日常问候、感谢或轻量闲聊。\n"  # 附加这行文字到当前模板或固定值。
-    "要求：回复简洁自然（1~3 句话），不编造个人经历或外部实时信息。"  # 附加这行文字到当前模板或固定值。
-)  # 结束当前多行表达式。
+CHITCHAT_PROMPT = DEFAULT_CHITCHAT_PROMPT  # 保存 CHITCHAT_PROMPT 使用的原始文本模板。

@@ -1,6 +1,6 @@
 // 控制台独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，按权限动态过滤。
 
-import { ArrowLeft, BarChart3, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
+import { ArrowLeft, BarChart3, FileText, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
 import { Navigate, NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
@@ -9,6 +9,7 @@ import { AnalyticsDashboard } from './AnalyticsDashboard';
 import { AnnouncementManagement } from './AnnouncementManagement';
 import { ApiManagement } from './ApiManagement';
 import { MailManagement } from './MailManagement';
+import { PromptManagement } from './PromptManagement';
 import { RoleManagement } from './RoleManagement';
 import { UserManagement } from './UserManagement';
 
@@ -17,6 +18,7 @@ const SECTIONS = [
   { key: 'users', to: '/console', label: '用户管理', icon: Users, permission: PERMISSIONS.CONSOLE_USERS_READ },
   { key: 'roles', to: '/console/roles', label: '角色管理', icon: Shield, permission: PERMISSIONS.CONSOLE_ROLES_READ },
   { key: 'apis', to: '/console/apis', label: '接口管理', icon: Plug, permission: PERMISSIONS.CONSOLE_APIS_READ },
+  { key: 'prompts', to: '/console/prompts', label: '提示词管理', icon: FileText, permission: PERMISSIONS.SYSTEM_SETTINGS_WRITE },
   { key: 'mail', to: '/console/mail', label: '邮箱管理', icon: Mail, permission: PERMISSIONS.CONSOLE_MAIL_READ },
   {
     key: 'announcements',
@@ -34,6 +36,7 @@ export function ConsolePage() {
   const isAnalyticsPage = Boolean(useMatch('/console/analytics'));
   const isRolesPage = Boolean(useMatch('/console/roles'));
   const isApisPage = Boolean(useMatch('/console/apis'));
+  const isPromptsPage = Boolean(useMatch('/console/prompts'));
   const isMailPage = Boolean(useMatch('/console/mail'));
   const isAnnouncementsPage = Boolean(useMatch('/console/announcements'));
   const state = location.state as { returnTo?: string } | null;
@@ -46,11 +49,13 @@ export function ConsolePage() {
       ? 'roles'
       : isApisPage
         ? 'apis'
-        : isMailPage
-          ? 'mail'
-          : isAnnouncementsPage
-            ? 'announcements'
-            : 'users';
+        : isPromptsPage
+          ? 'prompts'
+          : isMailPage
+            ? 'mail'
+            : isAnnouncementsPage
+              ? 'announcements'
+              : 'users';
   const currentAllowed = allowedSections.some((section) => section.key === currentKey);
 
   if (!currentAllowed && allowedSections.length > 0) {
@@ -118,6 +123,12 @@ export function ConsolePage() {
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
           <div className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-8">
             <ApiManagement />
+          </div>
+        </main>
+      ) : isPromptsPage ? (
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
+          <div className="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-8">
+            <PromptManagement />
           </div>
         </main>
       ) : (

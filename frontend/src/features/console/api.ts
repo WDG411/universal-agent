@@ -13,10 +13,12 @@ import type {
   ManagedApiItem,
   OkResponse,
   PermissionItem,
+  ResetSystemPromptRequest,
   RevokeSessionsResponse,
   RevokeUserSessionsRequest,
   RoleItem,
   SetUserStatusRequest,
+  SystemPromptItem,
   TestMailAccountRequest,
   ToggleAnnouncementRequest,
   ToggleMailAccountRequest,
@@ -24,6 +26,7 @@ import type {
   UpdateAnnouncementRequest,
   UpdateMailAccountRequest,
   UpdateRoleRequest,
+  UpdateSystemPromptRequest,
   UpdateUserRequest,
 } from '@/protocol/api';
 import { httpGet, httpPost } from '@/shared/api/http';
@@ -37,6 +40,7 @@ export const consoleQueryKeys = {
   roles: ['console', 'roles'] as const,
   permissions: ['console', 'permissions'] as const,
   apis: ['console', 'apis'] as const,
+  prompts: ['console', 'prompts'] as const,
   announcements: ['console', 'announcements'] as const,
   activeAnnouncements: ['announcements', 'active'] as const,
   mailAccounts: ['console', 'mail-accounts'] as const,
@@ -175,6 +179,42 @@ export function useToggleConsoleApi() {
         prev ? prev.map((item) => (item.key === updated.key ? updated : item)) : prev,
       );
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.apis });
+    },
+  });
+}
+
+export function useConsolePrompts() {
+  return useQuery({
+    queryKey: consoleQueryKeys.prompts,
+    queryFn: () => httpGet<SystemPromptItem[]>('/console/prompts'),
+    staleTime: CONSOLE_LIST_STALE_MS,
+  });
+}
+
+export function useUpdateConsolePrompt() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateSystemPromptRequest) =>
+      httpPost<UpdateSystemPromptRequest, SystemPromptItem>('/console/prompts/update', body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<SystemPromptItem[]>(consoleQueryKeys.prompts, (prev) =>
+        prev ? prev.map((item) => (item.key === updated.key ? updated : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.prompts });
+    },
+  });
+}
+
+export function useResetConsolePrompt() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: ResetSystemPromptRequest) =>
+      httpPost<ResetSystemPromptRequest, SystemPromptItem>('/console/prompts/reset', body),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<SystemPromptItem[]>(consoleQueryKeys.prompts, (prev) =>
+        prev ? prev.map((item) => (item.key === updated.key ? updated : item)) : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.prompts });
     },
   });
 }

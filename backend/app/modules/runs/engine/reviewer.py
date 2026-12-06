@@ -112,12 +112,18 @@ class OutputReviewer:  # 对候选答案执行单次规则与使用条款合规�
         context = runtime.context
         verdict: ReviewDecision | None
         try:
+            extra_kwargs: dict[str, str] = {}
+            if context and "reviewer" in context.system_prompts:
+                extra_kwargs["system_prompt"] = context.system_prompts["reviewer"]
+            if context and "reviewer_rules" in context.system_prompts:
+                extra_kwargs["inline_rules"] = context.system_prompts["reviewer_rules"]
             verdict = await self._strategy(
                 user_query=find_latest_user_query(messages),
                 response_branch=response_branch,
                 candidate_text=candidate_text,
                 tool_context=tool_context[::-1],
                 model=context.model_for("reviewer") if context else ModelSelection(),
+                **extra_kwargs,
             )
         except Exception:  # noqa: BLE001
             logger.warning("ReviewNode 合规审核调用异常，默认放行候选回复", response_branch=response_branch, exc_info=True)
