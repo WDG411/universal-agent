@@ -64,9 +64,9 @@ def test_translator_node_lifecycle_and_nostream_filtering():  # 检测节点起�
     ]  # 结束当前集合。
 
 
-# 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回消息。
-def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回消息。
-    """验证单分派消息转换：工具调用/结果去重、子图汇总包防重，以及审核层 RemoveMessage 撤回草稿"""
+# 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回并替换消息。
+def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子图汇总、工具调用与结果归并，以及审核撤回并替换消息。
+    """验证单分派消息转换：工具调用/结果去重、子图汇总包防重，以及审核层 RemoveMessage 撤回草稿与合规替代回复"""
     translator = GraphStreamTranslator(run_id="r2", thread_id=uuid4())  # 创建 GraphStreamTranslator 实例，结果存入translator。
 
     # 先流式输出一条草稿消息 m_draft
@@ -74,12 +74,12 @@ def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子
         translator.handle_chunk(  # 使用translator作为当前表达式的输入。
             ("normal:1",),  # 提供当前调用所需的文本或标识。
             "messages",  # 提供当前调用所需的文本或标识。
-            (AIMessageChunk(content="不完整草稿", id="m_draft"), {"langgraph_node": "model"}),  # 为调用传入 id。
+            (AIMessageChunk(content="违规草稿", id="m_draft"), {"langgraph_node": "model"}),  # 为调用传入 id。
         )  # 结束 translator.handle_chunk 的参数列表。
     )  # 结束参数声明，进入函数体。
 
     list(translator.handle_chunk(("normal:1",), "updates", {"model": {"messages": [  # 展开为列表。
-        AIMessage(content="不完整草稿", id="m_draft"),  # 为调用传入 id。
+        AIMessage(content="违规草稿", id="m_draft"),  # 为调用传入 id。
     ]}}))  # 结束当前集合。
 
     # 子图内部发出工具调用与结果
@@ -103,7 +103,7 @@ def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子
     assert tool_call_events[0][1]["message_id"] == "m_tc"  # 验证tool_call_events中指定的项中指定的项中指定的项等于「m_tc」。
     assert len(tool_result_events) == 1  # 验证统计元素数量等于1。
 
-    # 审核层发出 RemoveMessage(id="m_draft") 撤回草稿 + RemoveMessage(id="never_streamed") 清理内部消息
+    # 审核层发出 RemoveMessage(id="m_draft") 撤回违规草稿 + 合规替代回复 AIMessage
     review_events = _decode_events(  # _decode_events 的结果，结果存入review_events。
         translator.handle_chunk(  # 使用translator作为当前表达式的输入。
             (),  # 补充当前集合的这一项。
@@ -113,6 +113,7 @@ def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子
                     "messages": [  # 将消息序列加入当前映射。
                         RemoveMessage(id="m_draft"),  # 为调用传入 id。
                         RemoveMessage(id="never_streamed"),  # 为调用传入 id。
+                        AIMessage(id="review_blocked_1", content="当前回复因触发系统合规规则已被拦截，无法展示。"),  # 替代回复。
                     ]  # 结束当前集合。
                 }  # 结束当前键值映射。
             },  # 结束当前键值映射。
@@ -120,6 +121,7 @@ def test_translator_singledispatch_dedup_and_draft_removal():  # 覆盖重复子
     )  # 结束 _decode_events 的参数列表。
     assert review_events == [  # 验证review_events等于有序列表。
         ("message_remove", {"run_id": "r2", "message_id": "m_draft"}),  # 提供当前调用所需的文本或标识。
+        ("answer", {"run_id": "r2", "message_id": "review_blocked_1", "content": "当前回复因触发系统合规规则已被拦截，无法展示。"}),
     ]  # 结束当前集合。
 
 

@@ -52,7 +52,7 @@ class IntentRouter:  # 选择闲聊或正常分支，并按需生成会话标题
         messages = state.get("messages") or []  # 设置消息序列。
         context = runtime.context  # 设置运行上下文。
         needs_title = context.needs_title if context else False  # 未注入上下文时默认跳过命名。
-        user_query = find_latest_user_query(messages)  # 取实际用户输入，排除上一轮审核反馈。
+        user_query = find_latest_user_query(messages)  # 取实际用户输入，排除上一轮内部消息。
         decision: RouteDecision | None
         try:
             decision = await self._strategy(
@@ -77,12 +77,13 @@ class IntentRouter:  # 选择闲聊或正常分支，并按需生成会话标题
         logger.info("意图识别完成", branch=branch, reason=decision.reason)  # 记录关键运行进展。
         return Command(  # 返回创建 Command 实例。
             update={  # 为调用传入 update。
-                "response_branch": branch,  # 记录当前分支，供审核失败后退回同一路径。
+                "response_branch": branch,  # 记录当前回复分支。
                 "suggested_title": title,  # 将标题交给 SSE 适配器和会话服务持久化。
                 # 首次进入回复分支前重置本轮审核状态。
-                "revision_count": 0,  # 将当前回答的修订次数加入当前映射。
-                "review_passed": False,  # 本轮候选回复尚未经过审核。
+                "revision_count": 0,  # 单次合规审核模式下固定为 0。
+                "review_passed": False,  # 本轮候选回复尚未经过合规审核。
                 "review_comment": "",  # 清理上一轮的审核结论。
+                "review_violated_rules": [],  # 清理上一轮的违规规则列表。
                 "review_feedback_msg_id": "",  # 清空上一轮的内部反馈引用。
             },  # 结束当前键值映射。
             goto=branch,  # 将执行权交给意图选中的回复分支。

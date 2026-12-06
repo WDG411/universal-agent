@@ -66,7 +66,7 @@ async def lifespan(app: FastAPI):  # 声明异步 lifespan 入口，具体输入
         strategies = WorkflowStrategies(
             intent=ModelIntentStrategy(_resolve_agent_model),
             reply_model=_resolve_agent_model,
-            review=ModelReviewStrategy(_resolve_agent_model),
+            review=ModelReviewStrategy(_resolve_agent_model, policy_dir=settings.review.policy_path),
         )
         execution = RunExecution(
             build_main_graph(checkpointer, strategies=strategies),

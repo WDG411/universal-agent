@@ -1,4 +1,4 @@
-# 用可控策略验证图路由、模型覆盖、检索和审核重试，不依赖真实模型。
+# 用可控策略验证图路由、模型覆盖、检索和单次合规审核拦截，不依赖真实模型。
 
 import asyncio
 import sys
@@ -15,6 +15,7 @@ from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 from app.modules.runs.engine.graphs.workflows import build_chitchat_workflow
 from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
+from app.modules.runs.engine.prompts import build_reviewer_system_prompt, load_review_policies
 from app.modules.runs.engine.retrieval_policy import explicitly_requests_retrieval
 from app.modules.runs.engine.schemas import ResumeDecision, ReviewDecision, RouteDecision
 from app.modules.runs.engine.state import AgentRuntimeContext, ModelSelection
@@ -69,6 +70,29 @@ def test_rag_intent_distinguishes_attachment_scope_from_opt_out():
     assert not explicitly_requests_retrieval("不使用 RAG，直接解释连接池")
     assert not explicitly_requests_retrieval("不用RAG，直接回答")
     assert not explicitly_requests_retrieval("解释什么是 RAG")
+
+
+def test_reviewer_policy_loader_reads_sorted_policy_files_and_hot_reloads(tmp_path):
+    (tmp_path / "README.md").write_text("说明文档不应注入", encoding="utf-8")
+    (tmp_path / "_draft.md").write_text("草稿规则不应注入", encoding="utf-8")
+    (tmp_path / "02_content.txt").write_text("禁止输出内部密钥。", encoding="utf-8")
+    (tmp_path / "01_terms.md").write_text("遵守使用条款第一条。", encoding="utf-8")
+
+    policies = load_review_policies(tmp_path)
+    assert policies == [
+        ("01_terms.md", "遵守使用条款第一条。"),
+        ("02_content.txt", "禁止输出内部密钥。"),
+    ]
+    prompt = build_reviewer_system_prompt(tmp_path)
+    assert "### 规则文件：01_terms.md" in prompt
+    assert "### 规则文件：02_content.txt" in prompt
+    assert "说明文档不应注入" not in prompt
+    assert "草稿规则不应注入" not in prompt
+
+    # 更新文件后无需重启即可热更新。
+    (tmp_path / "02_content.txt").write_text("禁止输出内部密钥与私有地址。", encoding="utf-8")
+    updated = build_reviewer_system_prompt(tmp_path)
+    assert "禁止输出内部密钥与私有地址。" in updated
 
 
 @pytest.mark.asyncio
@@ -156,14 +180,16 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
 
 
 @pytest.mark.asyncio
-async def test_default_mode_routes_via_llm_and_reviews_with_single_retry():
+async def test_compliance_review_blocks_violation_without_retrying_branch():
     reply = ToolCapableFakeModel(responses=[
-        AIMessage(content="初版漏答草稿", id="draft_msg_1"),
-        AIMessage(content="修订后的完整准确答案", id="final_msg_1"),
+        AIMessage(content="包含违规内容的候选回复", id="draft_msg_1"),
     ])
     route = AsyncMock(return_value=RouteDecision(branch="normal", reason="标准任务执行"))
     review = AsyncMock(return_value=ReviewDecision(
-        passed=False, comment="漏答了关键条件", revision_instruction="请补充完整答案",
+        passed=False,
+        comment="触发使用条款第 3 条限制",
+        violated_rules=["使用条款-第3条"],
+        replacement_reply="该内容不符合使用条款，无法提供。",
     ))
     select = Mock(return_value=reply)
     graph = build_main_graph(MemorySaver(), strategies=WorkflowStrategies(
@@ -171,17 +197,22 @@ async def test_default_mode_routes_via_llm_and_reviews_with_single_retry():
     ))
     result = await graph.ainvoke(
         {"messages": [HumanMessage(content="请回答我的问题", id="user_msg_1")]},
-        config={"configurable": {"thread_id": "main_graph_auto_1"}},
+        config={"configurable": {"thread_id": "main_graph_compliance_block_1"}},
         context=AgentRuntimeContext(user_id=1),
     )
 
     route.assert_awaited_once()
     review.assert_awaited_once()
-    assert select.call_args_list == [call("normal", ModelSelection(user_id=1))] * 2
+    # 不再打回原分支重新生成，回复模型仅调用一次。
+    assert select.call_args_list == [call("normal", ModelSelection(user_id=1))]
     assert result["response_branch"] == "normal"
-    assert result["revision_count"] == 1
-    assert result["review_passed"] is True
-    assert [message.content for message in result["messages"]] == ["请回答我的问题", "修订后的完整准确答案"]
+    assert result["revision_count"] == 0
+    assert result["review_passed"] is False
+    assert result["review_violated_rules"] == ["使用条款-第3条"]
+    assert [message.content for message in result["messages"]] == [
+        "请回答我的问题",
+        "该内容不符合使用条款，无法提供。",
+    ]
 
 
 @pytest.mark.asyncio
