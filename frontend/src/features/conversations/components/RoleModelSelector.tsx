@@ -58,11 +58,13 @@ export function RoleModelSelector({
       <Popover.Trigger asChild>
         <button
           type="button"
-          className="flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-slate-700 transition-colors outline-none hover:bg-[#EFF6FF] hover:text-[#1D4ED8] focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
+          title="模型配置"
+          aria-label="模型配置"
+          className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-xs font-medium text-slate-600 transition-colors outline-none hover:bg-[#EFF6FF] hover:text-[#1D4ED8] focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 sm:w-auto sm:gap-1.5 sm:px-2.5 sm:text-slate-700"
         >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          模型配置
-          <ChevronDown className="h-3 w-3 text-slate-400" />
+          <SlidersHorizontal className="size-4 sm:size-3.5" />
+          <span className="hidden sm:inline">模型配置</span>
+          <ChevronDown className="hidden h-3 w-3 text-slate-400 sm:inline" />
         </button>
       </Popover.Trigger>
       <Popover.Portal>
