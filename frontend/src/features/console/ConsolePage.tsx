@@ -1,7 +1,8 @@
-// 控制台独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，按权限动态过滤。
+// 控制台独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，按权限表驱动动态过滤与渲染。
 
+import type { ComponentType } from 'react';
 import { ArrowLeft, BarChart3, FileText, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
-import { Navigate, NavLink, useLocation, useMatch, useNavigate } from 'react-router-dom';
+import { matchPath, Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import { cn } from '@/shared/lib/cn';
@@ -13,54 +14,110 @@ import { PromptManagement } from './PromptManagement';
 import { RoleManagement } from './RoleManagement';
 import { UserManagement } from './UserManagement';
 
-const SECTIONS = [
-  { key: 'analytics', to: '/console/analytics', label: '数据大屏', icon: BarChart3, permission: PERMISSIONS.CONSOLE_ANALYTICS_READ },
-  { key: 'users', to: '/console', label: '用户管理', icon: Users, permission: PERMISSIONS.CONSOLE_USERS_READ },
-  { key: 'roles', to: '/console/roles', label: '角色管理', icon: Shield, permission: PERMISSIONS.CONSOLE_ROLES_READ },
-  { key: 'apis', to: '/console/apis', label: '接口管理', icon: Plug, permission: PERMISSIONS.CONSOLE_APIS_READ },
-  { key: 'prompts', to: '/console/prompts', label: '提示词管理', icon: FileText, permission: PERMISSIONS.SYSTEM_SETTINGS_WRITE },
-  { key: 'mail', to: '/console/mail', label: '邮箱管理', icon: Mail, permission: PERMISSIONS.CONSOLE_MAIL_READ },
+type ConsolePermission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
+
+interface ConsoleSection {
+  key: string;
+  to: string;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+  permission: ConsolePermission;
+  layout: 'scroll' | 'table';
+  maxWidthClass: string;
+  Component: ComponentType;
+}
+
+const SECTIONS: readonly ConsoleSection[] = [
+  {
+    key: 'analytics',
+    to: '/console/analytics',
+    label: '数据大屏',
+    icon: BarChart3,
+    permission: PERMISSIONS.CONSOLE_ANALYTICS_READ,
+    layout: 'scroll',
+    maxWidthClass: 'max-w-6xl px-3 py-4 sm:px-6 sm:py-7 lg:px-8',
+    Component: AnalyticsDashboard,
+  },
+  {
+    key: 'users',
+    to: '/console',
+    label: '用户管理',
+    icon: Users,
+    permission: PERMISSIONS.CONSOLE_USERS_READ,
+    layout: 'table',
+    maxWidthClass: 'max-w-5xl px-2.5 py-2.5 sm:px-6 sm:py-5 lg:px-8',
+    Component: UserManagement,
+  },
+  {
+    key: 'roles',
+    to: '/console/roles',
+    label: '角色管理',
+    icon: Shield,
+    permission: PERMISSIONS.CONSOLE_ROLES_READ,
+    layout: 'table',
+    maxWidthClass: 'max-w-5xl px-2.5 py-2.5 sm:px-6 sm:py-5 lg:px-8',
+    Component: RoleManagement,
+  },
+  {
+    key: 'apis',
+    to: '/console/apis',
+    label: '接口管理',
+    icon: Plug,
+    permission: PERMISSIONS.CONSOLE_APIS_READ,
+    layout: 'scroll',
+    maxWidthClass: 'max-w-5xl px-3 py-4 sm:px-6 sm:py-8',
+    Component: ApiManagement,
+  },
+  {
+    key: 'prompts',
+    to: '/console/prompts',
+    label: '提示词管理',
+    icon: FileText,
+    permission: PERMISSIONS.SYSTEM_SETTINGS_WRITE,
+    layout: 'scroll',
+    maxWidthClass: 'max-w-6xl px-3 py-4 sm:px-6 sm:py-8',
+    Component: PromptManagement,
+  },
+  {
+    key: 'mail',
+    to: '/console/mail',
+    label: '邮箱管理',
+    icon: Mail,
+    permission: PERMISSIONS.CONSOLE_MAIL_READ,
+    layout: 'table',
+    maxWidthClass: 'max-w-5xl px-2.5 py-2.5 sm:px-6 sm:py-5 lg:px-8',
+    Component: MailManagement,
+  },
   {
     key: 'announcements',
     to: '/console/announcements',
     label: '公告管理',
     icon: Megaphone,
     permission: PERMISSIONS.CONSOLE_ANNOUNCEMENTS_READ,
+    layout: 'table',
+    maxWidthClass: 'max-w-5xl px-2.5 py-2.5 sm:px-6 sm:py-5 lg:px-8',
+    Component: AnnouncementManagement,
   },
-] as const;
+];
 
 export function ConsolePage() {
   const navigate = useNavigate();
   const location = useLocation();
   const user = useAuthStore((s) => s.user);
-  const isAnalyticsPage = Boolean(useMatch('/console/analytics'));
-  const isRolesPage = Boolean(useMatch('/console/roles'));
-  const isApisPage = Boolean(useMatch('/console/apis'));
-  const isPromptsPage = Boolean(useMatch('/console/prompts'));
-  const isMailPage = Boolean(useMatch('/console/mail'));
-  const isAnnouncementsPage = Boolean(useMatch('/console/announcements'));
   const state = location.state as { returnTo?: string } | null;
   const returnTo = state?.returnTo ?? '/';
 
   const allowedSections = SECTIONS.filter((section) => hasPermission(user, section.permission));
-  const currentKey = isAnalyticsPage
-    ? 'analytics'
-    : isRolesPage
-      ? 'roles'
-      : isApisPage
-        ? 'apis'
-        : isPromptsPage
-          ? 'prompts'
-          : isMailPage
-            ? 'mail'
-            : isAnnouncementsPage
-              ? 'announcements'
-              : 'users';
-  const currentAllowed = allowedSections.some((section) => section.key === currentKey);
+  const activeSection =
+    SECTIONS.find((section) => Boolean(matchPath({ path: section.to, end: true }, location.pathname)))
+    ?? SECTIONS[1];
+  const currentAllowed = allowedSections.some((section) => section.key === activeSection.key);
 
   if (!currentAllowed && allowedSections.length > 0) {
     return <Navigate to={allowedSections[0].to} replace state={location.state} />;
   }
+
+  const ActiveComponent = activeSection.Component;
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#F8FAFC] sm:flex-row">
@@ -113,36 +170,16 @@ export function ConsolePage() {
             <p className="text-xs text-[#64748B]">当前账号尚未分配控制台子模块读权限，请联系管理员配置角色权限</p>
           </div>
         </main>
-      ) : isAnalyticsPage ? (
+      ) : activeSection.layout === 'scroll' ? (
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
-          <div className="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-7 lg:px-8">
-            <AnalyticsDashboard />
-          </div>
-        </main>
-      ) : isApisPage ? (
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
-          <div className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-8">
-            <ApiManagement />
-          </div>
-        </main>
-      ) : isPromptsPage ? (
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
-          <div className="mx-auto max-w-6xl px-3 py-4 sm:px-6 sm:py-8">
-            <PromptManagement />
+          <div className={cn('mx-auto', activeSection.maxWidthClass)}>
+            <ActiveComponent />
           </div>
         </main>
       ) : (
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]">
-          <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-2.5 py-2.5 sm:px-6 sm:py-5 lg:px-8">
-            {isRolesPage ? (
-              <RoleManagement />
-            ) : isMailPage ? (
-              <MailManagement />
-            ) : isAnnouncementsPage ? (
-              <AnnouncementManagement />
-            ) : (
-              <UserManagement />
-            )}
+          <div className={cn('mx-auto flex min-h-0 w-full flex-1 flex-col', activeSection.maxWidthClass)}>
+            <ActiveComponent />
           </div>
         </main>
       )}

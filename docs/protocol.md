@@ -65,6 +65,9 @@
 | `POST /api/console/roles/delete` | `{ code }` | `{ ok: true }` | 删除自定义角色（需 `console:roles:write`；禁止删除系统内置角色） |
 | `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单（走 Redis 缓存；需 `console:apis:read`） |
 | `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `console:apis:write`） |
+| `GET /api/console/prompts` | Header JWT | `SystemPromptItem[]` | 获取各模型职责系统提示词与合规规则条款配置（走 Redis 缓存；需 `system:settings:write`） |
+| `POST /api/console/prompts/update` | `{ key, content }` | `SystemPromptItem` | 保存自定义系统提示词或合规规则条款（需 `system:settings:write`） |
+| `POST /api/console/prompts/reset` | `{ key }` | `SystemPromptItem` | 将指定系统提示词或规则重置为内置默认值（需 `system:settings:write`） |
 | `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，走 Redis 缓存；需 `console:announcements:read`） |
 | `POST /api/console/announcements/create` | `{ title, content, level, published }` | `AnnouncementItem` | 新建系统公告（需 `console:announcements:write`，支持 `Idempotency-Key`） |
 | `POST /api/console/announcements/update` | `{ id, title, content, level, published }` | `AnnouncementItem` | 更新系统公告内容与级别（需 `console:announcements:write`） |
@@ -88,7 +91,7 @@
 | `POST /api/chat-thread/create` | `{ title? }` | `ChatThread`（含 `thread_id`） | 创建新会话（支持 `Idempotency-Key`） |
 | `POST /api/chat-thread/rename` | `{ thread_id, title }` | `ChatThread` | 重命名会话 |
 | `POST /api/chat-thread/delete` | `{ thread_id }` | `{ ok: true }` | 删除会话及关联执行尝试 |
-| `GET /api/chat-thread/messages` | Query: `thread_id` | `{ thread_id, messages: MessageItem[], pending_interrupt: InterruptPayload \| null }` | 拉取历史消息与挂起的 HITL 中断态 |
+| `GET /api/chat-thread/messages` | Query: `thread_id` | `{ thread_id, messages: MessageItem[], pending_interrupt: InterruptPayload \| null }` | 拉取历史消息（含合规告警卡片字段 `compliance_violation`）与挂起的 HITL 中断态 |
 | `GET /api/chat-thread/state` | Query: `thread_id` | `{ thread_id, next_nodes: string[], checkpoint_id: string \| null, values: Record<string, any> }` | 获取当前 Graph State 快照 |
 
 ### 2.3 对话与 HITL 执行（`chat`）
@@ -253,10 +256,11 @@ data: <json_string>
 | `thread_title` | `{ run_id, thread_id, title }` | 意图节点在默认标题的会话中生成并写入标题后，立即刷新会话列表 |
 | `node_start` | `{ run_id, node, task_id? }` | 高亮当前正在执行的 Graph 节点 |
 | `node_end` | `{ run_id, node, task_id? }` | 标记节点完成 |
-| `token` | `{ run_id, message_id, content, reasoning?, provisional? }` | 模型原始分片。带 `provisional: true` 时只进入调试检查器 |
-| `answer` | `{ run_id, message_id, content }` | 模型步骤完成且无工具调用时发布正文，并收起本轮执行过程 |
+| `token` | `{ run_id, message_id, content, reasoning?, provisional? }` | 模型实时流式增量分片（当前默认 `provisional: false`，直接逐 Token 写入助手消息气泡） |
+| `answer` | `{ run_id, message_id, content }` | 模型步骤完成且无工具调用时发布完整正文，并收起本轮执行过程 |
 | `progress` | `{ run_id, message_id, progress_id, text }` | 追加模型主动发布的进度说明，运行结束后折叠到本轮执行过程 |
-| `message_remove` | `{ run_id, message_id }` | 审核层打回重答时撤回已流式输出的草稿消息气泡 |
+| `message_remove` | `{ run_id, message_id }` | 撤回指定消息气泡（保留协议兼容） |
+| `compliance_violation` | `{ run_id, message_id, blocked_message_id, violated_rules, reason, notice }` | 并行旁路合规审核命中违规：立即隐藏已流式输出的正文并替换为规则告警卡片（仅展示 `notice` 与 `violated_rules`，不向终端用户暴露内部 `reason`） |
 | `tool_call` | `{ run_id, message_id?, tool_call_id, name, args }` | 记录工具调用事件（状态：`running`） |
 | `tool_result` | `{ run_id, tool_call_id, name, output, is_error, sources? }` | 更新对应工具卡片为 `success` / `error` |
 | `interrupt` | `{ run_id, interrupt_id, kind, title, description?, payload }` | 挂起执行并按 `kind` 查前端注册表渲染 HITL 交互卡片 |
@@ -266,12 +270,12 @@ data: <json_string>
 
 ---
 
-节点起止来自 LangGraph 的 `tasks` 模式。主图节点为 `route_node`、`chitchat`、`normal` 和 `review_node`。标题由意图节点的 `updates` 先行发布，用户手动标题优先。同名节点可通过 `task_id` 区分。工具调用、结果与正文补发来自 `updates`，模型正文增量来自 `messages`。
-对话历史通过消息和 Checkpoint 恢复工具调用、返回结果与挂起的 HITL 卡片。节点起止用于当前流式状态和调试抽屉。
+节点起止来自 LangGraph 的 `tasks` 模式。当前主图节点为 `route_node`、`chitchat` 与 `normal`（`orchestrator-4`），合规审核由流式适配器旁路并行执行，不再作为串行图节点阻塞首字输出。标题由意图节点的 `updates` 先行发布，用户手动标题优先。同名节点可通过 `task_id` 区分。工具调用、结果与正文补发来自 `updates`，模型正文增量来自 `messages`。
+对话历史通过消息和 Checkpoint 恢复工具调用、返回结果、合规告警卡片（`MessageItem.compliance_violation`）与挂起的 HITL 卡片。节点起止用于当前流式状态和调试抽屉。
 模型可调用 `report_progress` 发布简短的用户可读说明。后端从 `updates` 提取该调用并发出 `progress`。历史消息的 `progress` 数组包含 `{ progress_id, text }`，供刷新后回看。进度文案与正文 token 分开归约。
 完成后的 `duration_ms` 为本轮从发送到完成的耗时，含人工等待时间。同一值保存在历史用户消息中。路由与审核模型的输出不会进入正文事件。
 
-`final_message_id` 仅在本轮完成且检查点中的最终助手回复含正文时下发。语音模式以这个字段触发朗读，包括最终完成的 HITL 恢复。审核期间的 `answer` 仍可由 `message_remove` 撤回。
+`final_message_id` 仅在本轮完成、合规审核通过（`review_passed=True`）且检查点中的最终助手回复含正文时下发。语音模式以这个字段触发朗读，包括最终完成的 HITL 恢复；触发 `compliance_violation` 拦截时不返回 `final_message_id`。
 
 知识库工具的 `sources` 是本次检索命中的来源快照数组。每项包含 `parent_id`、`kb_id`、`doc_id`、`file_name`、`section_path` 和 `content`。回答通过 `[来源](#source-<parent_id>)` 引用本轮来源，前端显示紧凑的编号并提供就近的来源预览。历史消息的 `tool_calls[].sources` 提供相同快照。
 明确要求运行 RAG 或检索知识库时，本轮至少尝试一次检索。传入 `kb_ids` 时检索限定在这些库。为空时检索当前用户拥有的可用知识库。引用取自实际召回结果。
