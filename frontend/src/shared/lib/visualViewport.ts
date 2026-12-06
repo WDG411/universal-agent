@@ -1,4 +1,4 @@
-// 监听移动端 visualViewport 变化，实时同步可见视口高度并仅在软键盘开关时启用平滑过渡动效。
+// 监听移动端 visualViewport 与 window 尺寸变化，实时同步可见视口高度并在软键盘开关时启用平滑过渡动效。
 
 export const KEYBOARD_RESIZE_EVENT = 'app:keyboard-resize';
 
@@ -8,21 +8,26 @@ export interface KeyboardResizeDetail {
 }
 
 const KEYBOARD_DELTA_THRESHOLD = 80;
-const KEYBOARD_TRANSITION_MS = 280;
+const KEYBOARD_TRANSITION_MS = 260;
 
 export function initVisualViewportSync(): () => void {
   if (typeof window === 'undefined') return () => {};
 
   const root = document.documentElement;
   const vv = window.visualViewport;
-  let lastWidth = vv ? Math.round(vv.width) : window.innerWidth;
-  let lastHeight = vv ? Math.round(vv.height) : window.innerHeight;
+
+  const readSize = () => {
+    const width = vv ? Math.round(vv.width) : window.innerWidth;
+    const height = vv ? Math.min(window.innerHeight, Math.round(vv.height)) : window.innerHeight;
+    return { width, height };
+  };
+
+  let { width: lastWidth, height: lastHeight } = readSize();
   let maxHeight = lastHeight;
   let transitionTimer: number | undefined;
 
   const syncHeight = () => {
-    const width = vv ? Math.round(vv.width) : window.innerWidth;
-    const height = vv ? Math.round(vv.height) : window.innerHeight;
+    const { width, height } = readSize();
     if (height <= 0) return;
 
     const sameOrientation = Math.abs(width - lastWidth) < 2;
@@ -47,11 +52,6 @@ export function initVisualViewportSync(): () => void {
     const keyboardOpen = maxHeight - height >= KEYBOARD_DELTA_THRESHOLD;
     root.dataset.keyboardOpen = keyboardOpen ? 'true' : 'false';
 
-    // 软键盘弹起时部分移动端浏览器会平移可视视口，及时归零避免顶栏被顶出屏幕。
-    if (vv && vv.offsetTop > 0) {
-      window.scrollTo(0, 0);
-    }
-
     if (isKeyboardTransition) {
       window.dispatchEvent(
         new CustomEvent<KeyboardResizeDetail>(KEYBOARD_RESIZE_EVENT, {
@@ -68,7 +68,6 @@ export function initVisualViewportSync(): () => void {
   window.addEventListener('resize', syncHeight);
   window.addEventListener('orientationchange', syncHeight);
   vv?.addEventListener('resize', syncHeight);
-  vv?.addEventListener('scroll', syncHeight);
 
   return () => {
     window.clearTimeout(transitionTimer);
@@ -76,6 +75,5 @@ export function initVisualViewportSync(): () => void {
     window.removeEventListener('resize', syncHeight);
     window.removeEventListener('orientationchange', syncHeight);
     vv?.removeEventListener('resize', syncHeight);
-    vv?.removeEventListener('scroll', syncHeight);
   };
 }
