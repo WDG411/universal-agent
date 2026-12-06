@@ -24,7 +24,7 @@ class ModelSelection:
 
 # 当前执行可见的用户、知识库范围和覆盖模型。检索回调只在运行时存在。
 @dataclass(frozen=True, slots=True)  # 生成数据结构的初始化方法，并按声明约束实例。
-class AgentRuntimeContext:  # 注入本轮用户范围、知识检索及模型覆盖信息。
+class AgentRuntimeContext:  # 注入本轮用户范围、知识检索、模型覆盖与系统提示词覆盖信息。
     """主图运行期上下文（对应架构图中的 RuntimeContext：承载用户信息与挂载的知识库）"""
 
     user_id: int  # 声明账户 ID的类型约束。
@@ -34,11 +34,19 @@ class AgentRuntimeContext:  # 注入本轮用户范围、知识检索及模型�
     # 应用层仅在发送且标题来源为默认值时请求自动命名。
     needs_title: bool = False  # 设置是否需要自动命名会话并声明其类型。
     default_models: WorkflowModelDefaults | None = None
+    # 控制台配置的系统提示词覆盖（按 key 映射，未配置时回落到代码内置默认值）。
+    system_prompts: dict[str, str] = field(default_factory=dict)
 
     def model_for(self, role: WorkflowModelRole) -> ModelSelection:
         if model_id := self.models.get(role):
             return ModelSelection(model_id, is_override=True, user_id=self.user_id)
         return ModelSelection(self.default_models.get(role) if self.default_models is not None else None, user_id=self.user_id)
+
+    def prompt_for(self, key: str, default: str) -> str:
+        custom = self.system_prompts.get(key)
+        if custom is None:
+            return default
+        return custom.strip() or default
 
 
 # 与用户消息一起保存的配置。旧检查点允许没有 models 字段。

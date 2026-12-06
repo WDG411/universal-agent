@@ -23,6 +23,7 @@ class IntentStrategy(Protocol):
         *,
         needs_title: bool,
         model: ModelSelection,
+        system_prompt: str | None = None,
     ) -> RouteDecision: ...
 
 
@@ -35,6 +36,8 @@ class ReviewStrategy(Protocol):
         candidate_text: str,
         tool_context: list[str],
         model: ModelSelection,
+        system_prompt: str | None = None,
+        inline_rules: str | None = None,
     ) -> ReviewDecision: ...
 
 

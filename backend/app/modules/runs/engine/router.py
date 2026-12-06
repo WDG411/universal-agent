@@ -55,11 +55,17 @@ class IntentRouter:  # 选择闲聊或正常分支，并按需生成会话标题
         user_query = find_latest_user_query(messages)  # 取实际用户输入，排除上一轮内部消息。
         decision: RouteDecision | None
         try:
+            extra_kwargs = (
+                {"system_prompt": context.system_prompts["router"]}
+                if context and "router" in context.system_prompts
+                else {}
+            )
             decision = await self._strategy(
                 user_query,
                 _previous_reply(messages),
                 needs_title=needs_title,
                 model=context.model_for("router") if context else ModelSelection(),
+                **extra_kwargs,
             )
         except Exception:  # noqa: BLE001
             logger.warning("意图识别失败，进入正常分支", exc_info=True)

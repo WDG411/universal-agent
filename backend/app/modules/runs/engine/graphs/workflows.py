@@ -60,16 +60,24 @@ async def honor_explicit_retrieval(request: ModelRequest[AgentRuntimeContext], h
     return await handler(request)
 
 
+# 闲聊分支每次请求动态读取控制台自定义提示词，未配置时回落默认提示词。
+@dynamic_prompt  # 由 dynamic_prompt 为下方定义注册运行行为。
+def chitchat_prompt_for_request(request: ModelRequest[AgentRuntimeContext]) -> str:  # 声明 chitchat_prompt_for_request 入口，具体输入和返回值由签名约束。
+    context = request.runtime.context  # 设置运行上下文。
+    return context.prompt_for("chitchat", CHITCHAT_PROMPT) if context else CHITCHAT_PROMPT
+
+
 # 挂载知识库时限定范围，否则搜索当前用户拥有的全部可用知识库。
 @dynamic_prompt  # 由 dynamic_prompt 为下方定义注册运行行为。
 def normal_prompt_for_request(request: ModelRequest[AgentRuntimeContext]) -> str:  # 声明 normal_prompt_for_request 入口，具体输入和返回值由签名约束。
     context = request.runtime.context  # 设置运行上下文。
+    base_prompt = context.prompt_for("normal", NORMAL_PROMPT) if context else NORMAL_PROMPT
     attached = len(context.kb_ids) if context else 0  # 按当前条件为attached选择对应值。
     scope = (  # 按当前条件为scope选择对应值。
         f"仅检索本轮挂载的 {attached} 个知识库。"  # 使用attached作为当前表达式的输入。
         if attached else "未挂载指定知识库，检索范围是当前用户拥有的全部可用知识库。"  # 为当前结果应用过滤条件。
     )  # 结束参数声明，进入函数体。
-    return f"{NORMAL_PROMPT}\n\n{scope}\n{KNOWLEDGE_TOOL_POLICY}\n\n{PROGRESS_TOOL_POLICY}"  # 返回带运行值的文本。
+    return f"{base_prompt}\n\n{scope}\n{KNOWLEDGE_TOOL_POLICY}\n\n{PROGRESS_TOOL_POLICY}"  # 返回带运行值的文本。
 
 
 def build_chitchat_workflow(reply_model: ReplyModelStrategy) -> CompiledStateGraph:
@@ -77,8 +85,7 @@ def build_chitchat_workflow(reply_model: ReplyModelStrategy) -> CompiledStateGra
     return create_agent(  # 返回组装 agent。
         model=DeferredChatModel(),  # 提供模型客户端。
         tools=[],  # 提供可绑定的工具集合。
-        system_prompt=CHITCHAT_PROMPT,  # 提供模型系统提示词。
-        middleware=[_select_response_model("chitchat", reply_model)],
+        middleware=[chitchat_prompt_for_request, _select_response_model("chitchat", reply_model)],
         context_schema=AgentRuntimeContext,  # 提供注入运行依赖的类型。
         checkpointer=None,  # 提供图检查点存储器。
         name="chitchat",  # 为调用传入 name。

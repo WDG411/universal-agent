@@ -1,4 +1,4 @@
-# 系统控制台统一门面（Facade）：按子域组合用户、角色、受控接口、公告与发信邮箱池服务。
+# 系统控制台统一门面（Facade）：按子域组合用户、角色、受控接口、系统提示词、公告与发信邮箱池服务。
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,6 +7,7 @@ from app.modules.auth.models import User
 from .announcements_service import ConsoleAnnouncementsService
 from .apis_service import ConsoleApisService, MANAGED_APIS
 from .mail_service import ConsoleMailService
+from .prompts_service import ConsolePromptsService
 from .repository import ConsoleRepository, get_system_setting, upsert_system_setting
 from .roles_service import ADMIN_CORE_PERMISSIONS, ConsoleRolesService, permission_group
 from .schemas import (
@@ -22,11 +23,13 @@ from .schemas import (
     MailAccountItem,
     ManagedApiItem,
     PermissionItem,
+    ResetSystemPromptRequest,
     RevokeSessionsResponse,
     RevokeUserSessionsRequest,
     RoleItem,
     SetUserRolesRequest,
     SetUserStatusRequest,
+    SystemPromptItem,
     TestMailAccountRequest,
     ToggleAnnouncementRequest,
     ToggleMailAccountRequest,
@@ -34,6 +37,7 @@ from .schemas import (
     UpdateAnnouncementRequest,
     UpdateMailAccountRequest,
     UpdateRoleRequest,
+    UpdateSystemPromptRequest,
     UpdateUserRequest,
 )
 from .users_service import ConsoleUsersService
@@ -65,6 +69,7 @@ class ConsoleService:
         self.users = ConsoleUsersService(value)
         self.roles = ConsoleRolesService(value)
         self.apis = ConsoleApisService(value)
+        self.prompts = ConsolePromptsService(value)
         self.announcements = ConsoleAnnouncementsService(value)
         self.mail = ConsoleMailService(value)
 
@@ -111,6 +116,16 @@ class ConsoleService:
 
     async def toggle_managed_api(self, actor: User, request: ToggleManagedApiRequest) -> ManagedApiItem:
         return await self.apis.toggle_managed_api(actor, request, upserter=upsert_system_setting)
+
+    # 系统提示词管理
+    async def list_prompts(self) -> list[SystemPromptItem]:
+        return await self.prompts.list_prompts()
+
+    async def update_prompt(self, actor: User, request: UpdateSystemPromptRequest) -> SystemPromptItem:
+        return await self.prompts.update_prompt(actor, request)
+
+    async def reset_prompt(self, actor: User, request: ResetSystemPromptRequest) -> SystemPromptItem:
+        return await self.prompts.reset_prompt(actor, request)
 
     # 系统公告管理
     async def list_announcements(self, *, published_only: bool = False) -> list[AnnouncementItem]:

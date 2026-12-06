@@ -1,4 +1,4 @@
-// 系统管理控制台 HTTP DTO（用户治理、RBAC 角色权限、受控接口、系统公告与发信邮箱池）。
+// 系统管理控制台 HTTP DTO（用户治理、RBAC 角色权限、受控接口、系统提示词、系统公告与发信邮箱池）。
 
 export type ConsoleUserStatus = 'active' | 'disabled';
 
@@ -93,6 +93,29 @@ export interface ManagedApiItem {
 export interface ToggleManagedApiRequest {
   key: string;
   enabled: boolean;
+}
+
+export type SystemPromptRole = 'router' | 'chitchat' | 'normal' | 'reviewer';
+
+export interface SystemPromptItem {
+  key: string;
+  name: string;
+  role: SystemPromptRole;
+  description: string;
+  content: string;
+  default_content: string;
+  is_customized: boolean;
+  allow_empty: boolean;
+  updated_at?: string | null;
+}
+
+export interface UpdateSystemPromptRequest {
+  key: string;
+  content: string;
+}
+
+export interface ResetSystemPromptRequest {
+  key: string;
 }
 
 export type AnnouncementLevel = 'info' | 'warning' | 'important';

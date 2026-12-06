@@ -23,11 +23,13 @@ from .schemas import (
     MailAccountItem,
     ManagedApiItem,
     PermissionItem,
+    ResetSystemPromptRequest,
     RevokeSessionsResponse,
     RevokeUserSessionsRequest,
     RoleItem,
     SetUserRolesRequest,
     SetUserStatusRequest,
+    SystemPromptItem,
     TestMailAccountRequest,
     ToggleAnnouncementRequest,
     ToggleMailAccountRequest,
@@ -35,6 +37,7 @@ from .schemas import (
     UpdateAnnouncementRequest,
     UpdateMailAccountRequest,
     UpdateRoleRequest,
+    UpdateSystemPromptRequest,
     UpdateUserRequest,
 )
 from .service import ConsoleService
@@ -229,6 +232,41 @@ async def toggle_managed_api(
     service: ConsoleService = Depends(get_console_service),
 ) -> ManagedApiItem:
     return await service.toggle_managed_api(actor, request)
+
+
+# -----------------------------------------------------------------------------
+# 系统提示词管理
+# -----------------------------------------------------------------------------
+
+
+@router.get(
+    "/prompts",
+    response_model=list[SystemPromptItem],
+    dependencies=[Depends(require_permission("system:settings:write"))],
+    summary="获取各模型职责系统提示词与合规规则配置",
+)
+async def list_prompts(
+    service: ConsoleService = Depends(get_console_service),
+) -> list[SystemPromptItem]:
+    return await service.list_prompts()
+
+
+@router.post("/prompts/update", response_model=SystemPromptItem, summary="保存自定义系统提示词或合规规则")
+async def update_prompt(
+    request: UpdateSystemPromptRequest,
+    actor: User = Depends(require_permission("system:settings:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> SystemPromptItem:
+    return await service.update_prompt(actor, request)
+
+
+@router.post("/prompts/reset", response_model=SystemPromptItem, summary="恢复指定系统提示词为内置默认值")
+async def reset_prompt(
+    request: ResetSystemPromptRequest,
+    actor: User = Depends(require_permission("system:settings:write")),
+    service: ConsoleService = Depends(get_console_service),
+) -> SystemPromptItem:
+    return await service.reset_prompt(actor, request)
 
 
 # -----------------------------------------------------------------------------

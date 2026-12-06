@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 UserStatus = Literal["active", "disabled"]
 AnnouncementLevel = Literal["info", "warning", "important"]
+PromptRole = Literal["router", "chitchat", "normal", "reviewer"]
 
 
 class ConsoleUserItem(BaseModel):
@@ -122,6 +123,31 @@ class ToggleManagedApiRequest(BaseModel):
 
     key: str = Field(min_length=1, max_length=80)
     enabled: bool
+
+
+class SystemPromptItem(BaseModel):
+    key: str
+    name: str
+    role: PromptRole
+    description: str
+    content: str
+    default_content: str
+    is_customized: bool
+    allow_empty: bool = False
+    updated_at: datetime | None = None
+
+
+class UpdateSystemPromptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=40)
+    content: str = Field(max_length=20000)
+
+
+class ResetSystemPromptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=40)
 
 
 class AnnouncementItem(BaseModel):

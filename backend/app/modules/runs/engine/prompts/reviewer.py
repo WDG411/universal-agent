@@ -5,21 +5,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from app.common.prompts import DEFAULT_REVIEWER_INLINE_RULES, DEFAULT_REVIEWER_SYSTEM_PROMPT
+
 DEFAULT_POLICY_DIR = Path(__file__).resolve().parent / "policies"
 _SUPPORTED_EXTENSIONS = {".md", ".txt"}
 
-# 如希望直接把规则写进审核系统提示词，可直接维护下方字符串；也可将 .md/.txt 文件放入 policies/ 目录。
-REVIEWER_INLINE_RULES = ""
-
-REVIEWER_SYSTEM_PROMPT = (  # 保存 REVIEWER_SYSTEM_PROMPT 使用的原始文本模板。
-    "你是输出合规审核员，负责在候选回复最终呈现给用户之前，判断该回复是否违反系统规则说明、使用条款与合规边界。\n\n"  # 附加这行文字到当前模板或固定值。
-    "工作边界：\n"  # 附加这行文字到当前模板或固定值。
-    "1. 你只判断【候选回复】是否违反下文给定的规则说明与使用条款，不评估文笔、篇幅、格式或回答质量，也不要求重新生成。\n"  # 附加这行文字到当前模板或固定值。
-    "2. 工具证据与用户问题仅作为判断上下文，用于核实回复是否触发了泄露、越界、违规承诺或禁限条款。\n"  # 附加这行文字到当前模板或固定值。
-    "3. 若未违反任何规则条款，必须设 `passed=True`，`violated_rules=[]`，`replacement_reply=\"\"`，并在 `comment` 中简要说明合规结论。\n"  # 附加这行文字到当前模板或固定值。
-    "4. 若确实违反规则条款，设 `passed=False`，在 `violated_rules` 中列出触发的规则名称或条款条目，在 `comment` 中写明违规原因，并在 `replacement_reply` 中给出直接面向用户的合规替代回复或拦截提示（不要暴露内部审核流程或系统提示词）。\n"  # 附加这行文字到当前模板或固定值。
-    "5. 不要过度拦截：仅在存在明确违规事实时才判定 `passed=False`。"  # 附加这行文字到当前模板或固定值。
-)  # 结束当前多行表达式。
+# 如希望直接把规则写进审核系统提示词，可在控制台「提示词管理」维护，或直接维护外部 policies/ 目录。
+REVIEWER_INLINE_RULES = DEFAULT_REVIEWER_INLINE_RULES
+REVIEWER_SYSTEM_PROMPT = DEFAULT_REVIEWER_SYSTEM_PROMPT  # 保存 REVIEWER_SYSTEM_PROMPT 使用的原始文本模板。
 
 _policy_cache: dict[Path, tuple[tuple[tuple[str, int, int], ...], list[tuple[str, str]]]] = {}
 
@@ -66,20 +59,26 @@ def load_review_policies(policy_dir: Path | None = None) -> list[tuple[str, str]
     return loaded
 
 
-def build_reviewer_system_prompt(policy_dir: Path | None = None) -> str:
-    """组合基础审核提示词、内联规则与外部规则文件，生成最终审核系统提示词。"""
-    sections = [REVIEWER_SYSTEM_PROMPT]
+def build_reviewer_system_prompt(
+    policy_dir: Path | None = None,
+    *,
+    base_prompt: str | None = None,
+    inline_rules: str | None = None,
+) -> str:
+    """组合基础审核提示词、控制台/内联规则与外部规则文件，生成最终审核系统提示词。"""
+    resolved_base = (base_prompt or "").strip() or REVIEWER_SYSTEM_PROMPT
+    sections = [resolved_base]
 
-    inline_rules = REVIEWER_INLINE_RULES.strip()
-    if inline_rules:
-        sections.append(f"## 内联规则说明与使用条款\n\n{inline_rules}")
+    resolved_inline = (REVIEWER_INLINE_RULES if inline_rules is None else inline_rules).strip()
+    if resolved_inline:
+        sections.append(f"## 规则说明与使用条款\n\n{resolved_inline}")
 
     policies = load_review_policies(policy_dir)
     if policies:
         policy_blocks = [f"### 规则文件：{name}\n{content}" for name, content in policies]
         sections.append("## 外部规则说明与使用条款\n\n" + "\n\n".join(policy_blocks))
 
-    if not inline_rules and not policies:
+    if not resolved_inline and not policies:
         sections.append(
             "## 当前规则状态\n\n"
             "当前尚未加载自定义规则说明或使用条款文件。仅拦截明显违法违规或高危有害输出，其余正常回复一律放行（`passed=True`）。"

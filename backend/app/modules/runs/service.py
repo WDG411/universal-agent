@@ -12,6 +12,7 @@ from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
 from app.infra.llm.registry import ModelNotFoundError, ModelRegistry
 from app.infra.llm.roles import list_model_role_options
+from app.infra.system_settings import get_system_prompt_overrides
 from app.modules.conversations.models import ChatThread
 from app.modules.conversations.service import ChatThreadService
 from app.modules.knowledge.retrieval.repository import ParentChunkRepository
@@ -194,6 +195,11 @@ class ChatService:
         lease: RunLease | None = None,
     ) -> AsyncGenerator[RunEvent, None]:
         is_new_message = isinstance(request, ChatStreamRequest)
+        try:
+            system_prompts = await get_system_prompt_overrides()
+        except Exception:
+            logger.warning("读取系统提示词覆盖失败，回落内置默认提示词", exc_info=True)
+            system_prompts = {}
         events = execution.events(
             message=request.message if is_new_message else None,
             resume=None if is_new_message else (request.interrupt_id, request.decision),
@@ -204,6 +210,7 @@ class ChatService:
                 default_models=None if is_new_message else request.default_models,
                 knowledge_lookup=self.knowledge_lookup,
                 needs_title=is_new_message and thread.title_source == "default",
+                system_prompts=system_prompts,
             ),
             run_id=run_id,
             thread_id=thread.id,
