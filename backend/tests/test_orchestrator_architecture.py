@@ -172,7 +172,7 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
         thread_id=thread_id,
         message="请回答我的问题",
         context=AgentRuntimeContext(
-            user_id=1, models={"router": "route-model", "normal": "answer-model", "reviewer": "review-model"}, system_prompts={"reviewer_rules": "禁止违规。"},
+            user_id=1, models={"router": "route-model", "normal": "answer-model", "reviewer": "review-model"},
         ),
     )]
 

@@ -39,7 +39,7 @@ export function RegisterForm() {
     verifyEmail,
   } = useAvailabilityCheck({ username, onFieldError: setFieldError });
 
-  const { sendingCode, cooldown, notice, sendCode } = useEmailCodeCooldown();
+  const { sendingCode, cooldown, notice, setNotice, sendCode } = useEmailCodeCooldown();
 
   const passwordMismatch = confirmPassword.length > 0 && password !== confirmPassword;
   const confirmPasswordError = passwordMismatch ? '两次输入的密码不一致' : fieldErrors.confirmPassword;
@@ -169,6 +169,7 @@ export function RegisterForm() {
               setEmail(e.target.value);
               setEmailStatus('idle');
               setFieldError('email', undefined);
+              setNotice(null);
               setFormError(null);
             }}
             onBlur={() => void verifyEmail(email)}

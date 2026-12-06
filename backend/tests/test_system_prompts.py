@@ -1,4 +1,4 @@
-# 验证控制台系统提示词覆盖、空规则跳过与并行合规审核频控，不依赖真实数据库或模型。
+# 验证控制台系统提示词覆盖、并行合规审核频控与跨消息预算一致性，不依赖真实数据库或模型。
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -13,7 +13,7 @@ from app.modules.runs.engine.compliance_monitor import StreamingComplianceMonito
 from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
-from app.modules.runs.engine.prompts import build_reviewer_system_prompt, has_active_review_rules
+from app.modules.runs.engine.prompts import build_reviewer_system_prompt
 from app.modules.runs.engine.schemas import ReviewDecision, RouteDecision
 from app.modules.runs.engine.state import AgentRuntimeContext
 from app.modules.runs.engine.strategies import WorkflowStrategies
@@ -81,26 +81,7 @@ async def test_runtime_system_prompt_overrides_propagate_to_router_reply_and_rev
 
 
 @pytest.mark.asyncio
-async def test_compliance_monitor_skips_llm_when_no_rules_configured(tmp_path):
-    assert not has_active_review_rules(tmp_path)
-    reviewer_model = MagicMock()
-    reviewer_invoke = AsyncMock(return_value=ReviewDecision(passed=True, comment="ok"))
-    reviewer_model.with_structured_output.return_value.ainvoke = reviewer_invoke
-    strategy = ModelReviewStrategy(Mock(return_value=reviewer_model), policy_dir=tmp_path)
-
-    monitor = StreamingComplianceMonitor(
-        review_strategy=strategy,
-        user_query="请介绍一下 Debian 系统",
-        context=AgentRuntimeContext(user_id=1),
-    )
-    monitor.feed_token("m1", "这是一段很长的正常技术回复。" * 40)
-    verdict = await monitor.finalize_check()
-    assert verdict is not None and verdict.passed is True
-    reviewer_invoke.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_compliance_monitor_caps_mid_stream_checks():
+async def test_compliance_monitor_caps_mid_stream_checks_across_messages():
     calls = 0
 
     async def fake_review(**_kwargs):
@@ -111,13 +92,13 @@ async def test_compliance_monitor_caps_mid_stream_checks():
     monitor = StreamingComplianceMonitor(
         review_strategy=fake_review,
         user_query="请写长文",
-        context=AgentRuntimeContext(user_id=1, system_prompts={"reviewer_rules": "禁止违规。"}),
+        context=AgentRuntimeContext(user_id=1),
     )
-    for _ in range(10):
-        monitor.feed_token("m1", "测试长文内容片段，确保触发增量审核窗口检查。" * 25)
+    for idx in range(10):
+        # 即使同一轮切换多个 message_id，单轮中途审核总次数也不应重置。
+        monitor.feed_token(f"m{idx // 3}", "测试长文内容片段，确保触发增量审核窗口检查。" * 25)
         await asyncio.sleep(0)
     await monitor.finalize_check()
-    # 中途最多 3 次 + 收口 1 次，不会每 200 字高频轰炸审核模型。
     assert calls <= 4
 
 
