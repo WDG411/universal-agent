@@ -59,6 +59,22 @@ def load_review_policies(policy_dir: Path | None = None) -> list[tuple[str, str]
     return loaded
 
 
+def has_active_review_rules(
+    policy_dir: Path | None = None,
+    *,
+    base_prompt: str | None = None,
+    inline_rules: str | None = None,
+) -> bool:
+    """判断当前是否配置了任何有效规则条款或自定义审核提示词；全未配置时跳过无效审核调用。"""
+    resolved_inline = (REVIEWER_INLINE_RULES if inline_rules is None else inline_rules).strip()
+    if resolved_inline:
+        return True
+    if load_review_policies(policy_dir):
+        return True
+    resolved_base = (base_prompt or "").strip()
+    return bool(resolved_base and resolved_base != REVIEWER_SYSTEM_PROMPT.strip())
+
+
 def build_reviewer_system_prompt(
     policy_dir: Path | None = None,
     *,
