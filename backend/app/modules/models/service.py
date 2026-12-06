@@ -1,35 +1,23 @@
-# 模型目录应用服务：协调平台连接、模型 CRUD、百炼同步/配额与语音职责配置。运行时目录同步位于 catalog_sync.py。
+# 模型目录应用服务门面（Facade）：协调平台连接、模型 CRUD 与角色绑定，将百炼同步与语音目录委派至专职子域服务。
 
-import asyncio
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import load_merged_env
-from app.core.exceptions import ApplicationError, ConflictError, ForbiddenError
+from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
-from app.infra.llm import ModelFactory, ModelNotFoundError, model_registry
+from app.infra.llm import ModelNotFoundError, model_registry
 from app.infra.llm.providers import PROVIDERS
 from app.infra.llm.roles import ROLE_SPECS, CatalogRole, list_model_role_options
-from app.infra.redis import (
-    BAILIAN_QUOTAS_CACHE_TTL_SECONDS,
-    bailian_quotas_key,
-    cache_delete,
-    cache_get_json,
-    cache_set_json,
-)
-from app.infra.speech import SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
+from app.infra.redis import bailian_quotas_key, cache_delete
 from app.modules.auth.models import User
-from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
+from app.modules.voice.references import voice_profile_models
 
-from .bailian_catalog import BAILIAN_MODEL_PRESETS, SPEECH_PRESETS
-from .bailian_client import BailianCatalogClient, discover_bailian_presets
+from .bailian_service import BailianIntegrationService
 from .catalog_sync import (
-    build_connection_spec as _connection_spec,
     build_registry as _build_registry,
     default_base_url as _default_base_url,
     get_user_catalog,
@@ -41,9 +29,7 @@ from .credentials import decrypt_key, encrypt_key
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
 from .repository import ModelCatalogRepository
 from .schemas import (
-    BailianModelQuotaView,
     BailianPlatformQuotasResponse,
-    BailianPriceView,
     CatalogModelKind,
     CatalogReferences,
     ClearLocalVoiceProfilesResponse,
@@ -67,6 +53,12 @@ from .schemas import (
     RoleView,
     SpeechModelKind,
 )
+from .speech_service import (
+    SPEECH_UPSTREAMS,
+    SpeechCatalogService,
+    SpeechModelConnection,
+    SpeechModelOption,
+)
 
 __all__ = [
     "ModelCatalogService",
@@ -78,42 +70,10 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
-_SPEECH_UPSTREAMS: dict[str, frozenset[str]] = {
-    "asr": SUPPORTED_ASR_MODELS,
-    "tts": SUPPORTED_TTS_MODELS,
-}
-
-
-@dataclass(frozen=True, slots=True)
-class SpeechModelOption:
-    id: str
-    display_name: str
-    upstream_name: str
-
-
-@dataclass(frozen=True, slots=True)
-class SpeechModelConnection(SpeechModelOption):
-    platform_id: UUID
-    base_url: str
-    api_key: str = field(repr=False)
 
 
 def _new_entry(user_id: int, payload: ModelCreate) -> ModelEntry:
     return ModelEntry(id=str(uuid4()), user_id=user_id, **payload.model_dump())
-
-
-def _check_public_endpoint(provider: str, url: str) -> None:
-    """Custom gateways can access internal services. Ordinary users use provider-owned endpoints."""
-    spec = PROVIDERS[provider].spec
-    if url == spec.default_base_url:
-        return
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    official_workspace = provider == "dashscope" and parts.scheme == "https" and parts.port in (None, 443) and (
-        host == "dashscope-intl.aliyuncs.com" or host.endswith((".cn-beijing.maas.aliyuncs.com", ".ap-southeast-1.maas.aliyuncs.com"))
-    )
-    if not official_workspace:
-        raise ForbiddenError("此平台地址需要管理员配置，可使用提供商默认地址")
 
 
 def _provider_kinds(provider: str) -> tuple[CatalogModelKind, ...]:
@@ -124,23 +84,31 @@ def _provider_kinds(provider: str) -> tuple[CatalogModelKind, ...]:
 
 
 class ModelCatalogService:
-    """协调模型目录权限、持久写入与运行时刷新。"""
+    """模型目录服务门面：对外保持稳定契约，内部组合百炼同步与语音模型子域服务。"""
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
         self.repo = ModelCatalogRepository(session)
+        self.bailian = BailianIntegrationService(
+            session,
+            self.repo,
+            get_platform=self._get_platform,
+            start_edit=self._start_edit,
+            finish_edit=self._finish_edit,
+        )
+        self.speech = SpeechCatalogService(
+            session,
+            self.repo,
+            get_model=self._get,
+            start_edit=self._start_edit,
+        )
 
+    # 语音子域委派
     async def lock_for_speech(self, user_id: int) -> None:
-        """Hold a shared catalog lock until the caller's short transaction closes."""
-        await self.repo.revision(user_id)
+        await self.speech.lock_for_speech(user_id)
 
     async def list_speech_models(self, user_id: int, kind: SpeechModelKind) -> list[SpeechModelOption]:
-        """List enabled, configured speech models without exposing credentials."""
-        return [
-            SpeechModelOption(model.id, model.display_name, model.upstream_name)
-            for model, platform in await self.repo.speech_models(user_id, kind, _SPEECH_UPSTREAMS[kind])
-            if _available(platform)
-        ]
+        return await self.speech.list_speech_models(user_id, kind)
 
     async def resolve_speech_model(
         self,
@@ -151,21 +119,25 @@ class ModelCatalogService:
         require_enabled: bool = True,
         lock_catalog: bool = False,
     ) -> SpeechModelConnection:
-        """Resolve current provider credentials for an authorized speech use case."""
-        if lock_catalog:
-            await self.lock_for_speech(user_id)
-        rows = await self.repo.speech_models(
-            user_id, kind, _SPEECH_UPSTREAMS[kind], model_id=model_id, require_enabled=require_enabled,
+        return await self.speech.resolve_speech_model(
+            user_id, model_id, kind, require_enabled=require_enabled, lock_catalog=lock_catalog,
         )
-        if not rows:
-            raise ApplicationError("请选择可用且类型匹配的语音模型", status_code=422, code="INVALID_SPEECH_MODEL")
-        model, platform = rows[0]
-        env = load_merged_env()
-        if not _available(platform):
-            raise ApplicationError("语音模型平台缺少可用的凭证", status_code=503, code="SPEECH_MODEL_UNAVAILABLE")
-        api_key, base_url = ModelFactory.resolve_auth(_connection_spec(platform), env)
-        return SpeechModelConnection(model.id, model.display_name, model.upstream_name, platform.id, base_url, api_key)
 
+    async def clear_local_voice_profiles(self, user: User, payload: ModelKey) -> ClearLocalVoiceProfilesResponse:
+        return await self.speech.clear_local_voice_profiles(user, payload)
+
+    # 百炼同步与配额子域委派
+    async def import_bailian(
+        self, user: User, payload: PlatformKey, *, speech_only: bool = False,
+    ) -> ImportBailianResponse:
+        return await self.bailian.import_models(user, payload, speech_only=speech_only)
+
+    async def get_bailian_quotas(
+        self, user: User, payload: PlatformKey | PlatformQuotaQuery,
+    ) -> BailianPlatformQuotasResponse:
+        return await self.bailian.get_quotas(user, payload)
+
+    # 目录元数据与控制台视图
     async def get_metadata(self, user_id: int) -> ModelMetaResponse:
         catalog = await get_user_catalog(user_id)
         return ModelMetaResponse(
@@ -224,6 +196,7 @@ class ModelCatalogService:
             ],
         )
 
+    # 事务控制与引用校验
     async def _start_edit(self, user: User) -> CatalogRevision:
         return await self.repo.revision(user.id, writable=True)
 
@@ -265,7 +238,7 @@ class ModelCatalogService:
 
     @staticmethod
     def _check_speech_upstream(kind: str, upstream_name: str) -> None:
-        supported = _SPEECH_UPSTREAMS.get(kind)
+        supported = SPEECH_UPSTREAMS.get(kind)
         if supported is not None and upstream_name not in supported:
             raise ApplicationError(
                 f"语音模型可选上游名称：{'、'.join(sorted(supported))}",
@@ -283,7 +256,7 @@ class ModelCatalogService:
             )
 
     @staticmethod
-    def _apply_platform(user: User, platform: ModelPlatform, payload: PlatformCreate) -> None:
+    def _apply_platform(platform: ModelPlatform, payload: PlatformCreate) -> None:
         target_url = str(payload.base_url).rstrip("/") if payload.base_url is not None else None
         if platform.api_key_ciphertext and "api_key" not in payload.model_fields_set and (
             platform.provider != payload.provider or platform.base_url != target_url
@@ -329,10 +302,11 @@ class ModelCatalogService:
         )
         raise ConflictError("存在模型引用，请先处理以下条目", code="MODEL_IN_USE", detail=detail.model_dump())
 
+    # 平台、模型与职责 CRUD
     async def create_platform(self, user: User, payload: PlatformCreate) -> None:
         revision = await self._start_edit(user)
         platform = ModelPlatform(user_id=user.id)
-        self._apply_platform(user, platform, payload)
+        self._apply_platform(platform, payload)
         self.session.add(platform)
         await self._finish_edit(revision)
 
@@ -344,7 +318,7 @@ class ModelCatalogService:
             self._check_kind(payload.provider, entry.kind)
 
         previous_connection = platform.provider, platform.base_url
-        self._apply_platform(user, platform, payload)
+        self._apply_platform(platform, payload)
         reindex_count = 0
         if (platform.provider, platform.base_url) != previous_connection:
             await self._check_voice_references(user.id, (entry.id for entry in attached if entry.kind == "tts"))
@@ -383,118 +357,6 @@ class ModelCatalogService:
         await self._finish_edit(revision)
         await cache_delete(bailian_quotas_key(platform.id))
 
-    async def import_bailian(
-        self, user: User, payload: PlatformKey, *, speech_only: bool = False,
-    ) -> ImportBailianResponse:
-        revision = await self._start_edit(user)
-        platform = await self._get_platform(user.id, payload.id)
-        if platform.provider != "dashscope":
-            raise ApplicationError("请选择 DashScope 平台", status_code=422, code="INVALID_MODEL_PROVIDER")
-        existing = await self.repo.platform_model_names(platform.id)
-        if platform.api_key_ciphertext:
-            env = load_merged_env()
-            client = BailianCatalogClient(
-                base_url=platform.base_url or _default_base_url("dashscope", env),
-                api_key=decrypt_key(platform.api_key_ciphertext),
-            )
-            remote_models, authorized_ids, compatible_ids = await asyncio.gather(
-                client.fetch_models(),
-                client.fetch_authorized_model_ids(),
-                client.fetch_compatible_model_ids(),
-            )
-            candidates = discover_bailian_presets(
-                remote_models,
-                authorized_ids,
-                compatible_chat_ids=compatible_ids,
-                speech_only=speech_only,
-            )
-        else:
-            presets = SPEECH_PRESETS if speech_only else BAILIAN_MODEL_PRESETS
-            candidates = [(preset, preset.upstream_name) for preset in presets]
-
-        entries = [
-            _new_entry(user.id, ModelCreate(
-                platform_id=platform.id,
-                kind=preset.kind,
-                upstream_name=preset.upstream_name,
-                display_name=preset.upstream_name,
-                dimensions=preset.dimensions,
-            ))
-            for preset, _display_name in candidates
-            if preset.upstream_name not in existing
-        ]
-        if entries:
-            self.session.add_all(entries)
-            await self._finish_edit(revision)
-            await cache_delete(bailian_quotas_key(platform.id))
-        return ImportBailianResponse(added_models=len(entries))
-
-    async def get_bailian_quotas(
-        self, user: User, payload: PlatformKey | PlatformQuotaQuery,
-    ) -> BailianPlatformQuotasResponse:
-        platform = await self._get_platform(user.id, payload.id)
-        if platform.provider != "dashscope":
-            raise ApplicationError("仅 DashScope 平台支持查询限流与定价信息", status_code=422, code="INVALID_MODEL_PROVIDER")
-        if not platform.api_key_ciphertext:
-            raise ApplicationError("请先为该百炼平台配置 API Key", status_code=422, code="MODEL_KEY_REQUIRED")
-
-        cache_k = bailian_quotas_key(platform.id)
-        force_refresh = bool(getattr(payload, "force_refresh", False))
-        if not force_refresh:
-            cached = await cache_get_json(cache_k)
-            if isinstance(cached, dict):
-                try:
-                    return BailianPlatformQuotasResponse.model_validate(cached)
-                except Exception:
-                    pass
-
-        env = load_merged_env()
-        client = BailianCatalogClient(
-            base_url=platform.base_url or _default_base_url("dashscope", env),
-            api_key=decrypt_key(platform.api_key_ciphertext),
-        )
-        saved_names = await self.repo.platform_model_names(platform.id)
-        remote_models, limits = await asyncio.gather(client.fetch_models(), client.fetch_limits())
-        by_id = {m.model: m for m in remote_models}
-        target_ids = sorted(saved_names) if saved_names else sorted(by_id.keys())
-        items: list[BailianModelQuotaView] = []
-        for model_id in target_ids:
-            remote = by_id.get(model_id)
-            limit = limits.get(model_id)
-            if remote is None and limit is None:
-                continue
-            items.append(BailianModelQuotaView(
-                model=model_id,
-                name=remote.name if remote else model_id,
-                context_window=remote.context_window if remote else None,
-                max_input_tokens=remote.max_input_tokens if remote else None,
-                max_output_tokens=remote.max_output_tokens if remote else None,
-                request_limit=limit.request_limit if limit else None,
-                request_limit_period=limit.request_limit_period if limit else None,
-                usage_limit=limit.usage_limit if limit else None,
-                usage_limit_field=limit.usage_limit_field if limit else None,
-                usage_limit_period=limit.usage_limit_period if limit else None,
-                workspace_request_limit=limit.workspace_request_limit if limit else None,
-                workspace_usage_limit=limit.workspace_usage_limit if limit else None,
-                prices=[
-                    BailianPriceView(
-                        type=price.type,
-                        price=price.price,
-                        price_unit=price.price_unit,
-                        price_name=price.price_name,
-                        range_name=price.range_name,
-                    )
-                    for price in (remote.prices if remote else ())
-                ],
-            ))
-        response = BailianPlatformQuotasResponse(platform_id=platform.id, models=items)
-        await cache_set_json(
-            cache_k,
-            response.model_dump(mode="json"),
-            ttl_seconds=BAILIAN_QUOTAS_CACHE_TTL_SECONDS,
-        )
-        return response
-
     async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:
         revision = await self._start_edit(user)
         model = await self._get(user.id, payload.id)
@@ -529,16 +391,6 @@ class ModelCatalogService:
         await self.session.delete(model)
         await self._finish_edit(revision)
         await cache_delete(bailian_quotas_key(platform_id))
-
-    async def clear_local_voice_profiles(self, user: User, payload: ModelKey) -> ClearLocalVoiceProfilesResponse:
-        await self._start_edit(user)
-        model = await self._get(user.id, payload.id)
-        if model.kind != "tts":
-            raise ApplicationError("只能清理语音合成模型的音色引用", status_code=422, code="INVALID_SPEECH_MODEL")
-        removed = await clear_local_voice_profiles(self.session, user.id, model.id)
-        await self.session.commit()
-        logger.info("用户清理模型的本地音色记录", user_id=user.id, model_id=payload.id, removed=removed)
-        return ClearLocalVoiceProfilesResponse(removed_voice_profiles=removed)
 
     async def _require_role_model(self, user_id: int, role: CatalogRole, model_id: str) -> ModelEntry:
         model = await self._get(user_id, model_id)
