@@ -130,11 +130,11 @@ def test_translator_singledispatch_dedup_and_draft_removal():
 async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event():
     """验证流式输出期间并行审核判定违规时，立即中断后续 Token 生成并下发 compliance_violation"""
     emitted_chunks = 0
-    chunk_text = "这是一段用于触发流式并行合规审核的长文本内容，达到句末阈值即触发审核。" * 2
+    chunk_text = "这是一段用于触发流式并行合规审核的长文本内容，达到语义窗口阈值后即触发一次异步并行审核。" * 6
 
     async def fake_astream(*_args, **_kwargs):
         nonlocal emitted_chunks
-        for idx in range(5):
+        for _ in range(5):
             emitted_chunks += 1
             yield (
                 ("normal:1",),

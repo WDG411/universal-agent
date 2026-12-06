@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 
 from app.core.logging import get_logger
 
+from .model_strategies import ModelReviewStrategy
+from .prompts import has_active_review_rules
 from .schemas import ResponseBranch, ReviewDecision
 from .state import AgentRuntimeContext, ModelSelection
 from .strategies import ReviewStrategy
@@ -15,10 +17,11 @@ from .strategies import ReviewStrategy
 logger = get_logger(__name__)
 
 DEFAULT_VIOLATION_NOTICE = "该回复因违反系统规则或使用条款已被中断并隐藏"
-_FIRST_CHECK_MIN_CHARS = 120
-_SENTENCE_CHECK_MIN_CHARS = 60
-_NEXT_CHECK_DELTA_CHARS = 200
-_SENTENCE_BREAKS = ("\n", "。", "！", "？", ".", "!", "?")
+_FIRST_CHECK_MIN_CHARS = 400
+_PARAGRAPH_CHECK_MIN_CHARS = 240
+_NEXT_CHECK_DELTA_CHARS = 600
+_MAX_MID_STREAM_CHECKS = 3
+_PARAGRAPH_BREAKS = ("\n\n", "。", "！", "？")
 
 
 def build_violation_notice(verdict: ReviewDecision) -> tuple[list[str], str]:
@@ -37,10 +40,11 @@ def build_violation_notice(verdict: ReviewDecision) -> tuple[list[str], str]:
 class StreamingComplianceMonitor:
     """流式输出并行合规监护器（类 ChatGPT 实时风控机制）：
 
-    - 主模型逐 Token 直出前端的同时，将文本副本旁路喂入本监护器；
-    - 达到增量阈值时异步发起合规审核，不阻塞前端流式渲染；
-    - 一旦任意一次并行审核判定 `passed=False`，立即置位 `violation_event` 通知流翻译器中断生成并下发违规卡片信号；
-    - 生成自然结束时对剩余尾部文本补做一次收口核验，确保短文本和尾段同样受检。
+    - 若未配置任何自定义规则条款（`reviewer_rules` / `policies/*.md` / 自定义 `reviewer` 提示词），直接跳过模型审核；
+    - 已配置规则时，主模型逐 Token 直出前端的同时将文本副本旁路喂入本监护器；
+    - 达到较大语义窗口阈值（首段 240~400 字、后续每增 600 字，单轮流式最多 3 次）时异步拉起审核；
+    - 一旦任意一次并行审核判定 `passed=False`，立即置位 `violation_event` 中断生成并下发违规卡片信号；
+    - 生成自然结束时对剩余尾部文本补做一次收口核验。
     """
 
     review_strategy: ReviewStrategy
@@ -52,6 +56,7 @@ class StreamingComplianceMonitor:
     _buffer: list[str] = field(default_factory=list, init=False)
     _buffered_len: int = field(default=0, init=False)
     _last_checked_len: int = field(default=0, init=False)
+    _mid_stream_checks: int = field(default=0, init=False)
     _tool_context: list[str] = field(default_factory=list, init=False)
     _inflight_task: asyncio.Task[ReviewDecision | None] | None = field(default=None, init=False)
     _violation: ReviewDecision | None = field(default=None, init=False)
@@ -73,6 +78,17 @@ class StreamingComplianceMonitor:
     def active_message_id(self) -> str | None:
         return self._active_message_id
 
+    def _should_skip_review(self) -> bool:
+        """真实模型策略在尚未配置任何规则说明与使用条款时直接放行，避免空跑与误报。"""
+        if not isinstance(self.review_strategy, ModelReviewStrategy):
+            return False
+        prompts = self.context.system_prompts if self.context else {}
+        return not has_active_review_rules(
+            self.review_strategy.policy_dir,
+            base_prompt=prompts.get("reviewer"),
+            inline_rules=prompts.get("reviewer_rules"),
+        )
+
     def set_branch(self, branch: ResponseBranch) -> None:
         self.response_branch = branch
 
@@ -85,20 +101,21 @@ class StreamingComplianceMonitor:
 
     def feed_token(self, message_id: str, chunk_text: str) -> None:
         """接收一份流式增量副本；若满足增量阈值且当前无在途审核，则并行拉起异步审核任务。"""
-        if self.is_violated or not chunk_text:
+        if self.is_violated or not chunk_text or self._should_skip_review():
             return
         if self._active_message_id != message_id:
             self._active_message_id = message_id
             self._buffer.clear()
             self._buffered_len = 0
             self._last_checked_len = 0
+            self._mid_stream_checks = 0
         self._buffer.append(chunk_text)
         self._buffered_len += len(chunk_text)
         self._maybe_schedule_check(chunk_text)
 
     def feed_answer(self, message_id: str, full_text: str) -> None:
         """兼容未逐 Token 流式输出、仅在 updates 中返回完整正文的模型。"""
-        if self.is_violated or not full_text.strip():
+        if self.is_violated or not full_text.strip() or self._should_skip_review():
             return
         if self._active_message_id != message_id or len(full_text) > self._buffered_len:
             self._active_message_id = message_id
@@ -106,14 +123,16 @@ class StreamingComplianceMonitor:
             self._buffered_len = len(full_text)
 
     def _maybe_schedule_check(self, latest_chunk: str) -> None:
+        if self._mid_stream_checks >= _MAX_MID_STREAM_CHECKS:
+            return
         if self._inflight_task is not None and not self._inflight_task.done():
             return
         should_trigger = False
         if self._last_checked_len == 0:
             if self._buffered_len >= _FIRST_CHECK_MIN_CHARS:
                 should_trigger = True
-            elif self._buffered_len >= _SENTENCE_CHECK_MIN_CHARS and any(
-                sep in latest_chunk for sep in _SENTENCE_BREAKS
+            elif self._buffered_len >= _PARAGRAPH_CHECK_MIN_CHARS and any(
+                sep in latest_chunk for sep in _PARAGRAPH_BREAKS
             ):
                 should_trigger = True
         elif self._buffered_len - self._last_checked_len >= _NEXT_CHECK_DELTA_CHARS:
@@ -123,6 +142,7 @@ class StreamingComplianceMonitor:
             snapshot = self._current_text().strip()
             if snapshot:
                 self._last_checked_len = self._buffered_len
+                self._mid_stream_checks += 1
                 self._inflight_task = asyncio.create_task(self._run_check(snapshot))
 
     async def _run_check(self, candidate_text: str) -> ReviewDecision | None:
@@ -166,6 +186,9 @@ class StreamingComplianceMonitor:
 
     async def finalize_check(self) -> ReviewDecision | None:
         """主回复流自然结束后等待在途审核并对未审尾部做收口核验。"""
+        if self._should_skip_review():
+            return ReviewDecision(passed=True, comment="未配置自定义合规规则，默认放行")
+
         if self._inflight_task is not None:
             with suppress(asyncio.CancelledError):
                 await self._inflight_task
