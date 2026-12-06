@@ -1,4 +1,4 @@
-// 前端 ESLint 入口。共用 JS 与 TS 规则，补充 React Hooks 和 Vite 热更新约束。
+// 前端 ESLint 入口。共用 JS 与 TS 规则，补充 React Hooks、Vite 热更新及分层单向依赖门禁。
 
 import js from '@eslint/js'  // 引入 @eslint/js 提供的能力。
 import globals from 'globals'  // 引入 globals 提供的能力。
@@ -23,4 +23,38 @@ export default defineConfig([  // 补全当前数据结构或表达式的这一�
       globals: globals.browser,  // 提供 globals 的值或类型约束。
     },  // 结束或衔接当前声明、表达式或组件参数。
   },  // 结束或衔接当前声明、表达式或组件参数。
+  {
+    // 分层门禁：shared 禁止反向依赖 features 或 app。
+    files: ['src/shared/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/features/*', '@/app/*'],
+              message: '分层架构红线：shared 层禁止反向依赖 features 或 app',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // 分层门禁：protocol 仅承载纯契约类型，禁止反向依赖上层模块。
+    files: ['src/protocol/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/features/*', '@/app/*', '@/shared/*'],
+              message: '分层架构红线：protocol 层禁止反向依赖 features、app 或 shared',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ])  // 结束或衔接当前声明、表达式或组件参数。
