@@ -16,19 +16,6 @@ const ROLE_LABELS: Record<SystemPromptRole, string> = {
   reviewer: '合规审核',
 };
 
-function formatUpdatedAt(iso: string | null | undefined): string {
-  if (!iso) return '内置默认';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(date);
-}
-
 export function PromptManagement() {
   const promptsQuery = useConsolePrompts();
   const updateMutation = useUpdateConsolePrompt();
@@ -101,121 +88,87 @@ export function PromptManagement() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="font-headline text-lg font-semibold text-[#0F172A]">提示词管理</h1>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <div className="flex flex-row gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+        {items.map((item) => {
+          const isActive = item.key === activeItem?.key;
+          const itemDirty = (drafts[item.key] ?? item.content).trim() !== item.content.trim();
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setSelectedKey(item.key)}
+              className={cn(
+                'flex min-w-[180px] shrink-0 cursor-pointer flex-col gap-1.5 rounded-xl border p-3.5 text-left transition-colors lg:min-w-0',
+                isActive
+                  ? 'border-[#1D4ED8] bg-[#EFF6FF]/70 shadow-[0_1px_2px_rgba(29,78,216,0.08)]'
+                  : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1] hover:bg-[#F8FAFC]',
+              )}
+            >
+              <span className="truncate text-[13px] font-semibold text-[#0F172A]">{item.name}</span>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B]">
+                <span className="font-mono">{ROLE_LABELS[item.role]}</span>
+                {itemDirty ? <span className="font-medium text-[#D97706]">未保存</span> : null}
+              </div>
+            </button>
+          );
+        })}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
-        <div className="flex flex-row gap-2 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
-          {items.map((item) => {
-            const isActive = item.key === activeItem?.key;
-            const itemDirty = (drafts[item.key] ?? item.content).trim() !== item.content.trim();
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => setSelectedKey(item.key)}
-                className={cn(
-                  'flex min-w-[200px] shrink-0 cursor-pointer flex-col gap-1.5 rounded-xl border p-3.5 text-left transition-colors lg:min-w-0',
-                  isActive
-                    ? 'border-[#1D4ED8] bg-[#EFF6FF]/70 shadow-[0_1px_2px_rgba(29,78,216,0.08)]'
-                    : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1] hover:bg-[#F8FAFC]',
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[13px] font-semibold text-[#0F172A]">{item.name}</span>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium',
-                      item.is_customized
-                        ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                        : 'bg-[#F1F5F9] text-[#475569]',
-                    )}
-                  >
-                    {item.is_customized ? '已自定义' : '默认'}
+      {activeItem ? (
+        <section className="flex flex-col gap-4 rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F1F5F9] pb-4">
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#1D4ED8]">
+                <FileText aria-hidden="true" className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">{activeItem.name}</h2>
+                  <span className="rounded bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#475569]">
+                    {activeItem.key}
                   </span>
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B]">
-                  <span className="font-mono">{ROLE_LABELS[item.role]}</span>
-                  {itemDirty ? <span className="font-medium text-[#D97706]">未保存</span> : null}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {activeItem ? (
-          <section className="flex flex-col gap-4 rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F1F5F9] pb-4">
-              <div className="flex min-w-0 items-start gap-3">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#1D4ED8]">
-                  <FileText aria-hidden="true" className="size-4" />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">{activeItem.name}</h2>
-                    <span className="rounded bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#475569]">
-                      {activeItem.key}
-                    </span>
-                    <span
-                      className={cn(
-                        'rounded-full px-2 py-0.5 text-[11px] font-medium',
-                        activeItem.is_customized
-                          ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                          : 'bg-[#F1F5F9] text-[#475569]',
-                      )}
-                    >
-                      {activeItem.is_customized ? '已自定义' : '默认'}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-[#64748B]">{activeItem.description}</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!activeItem.is_customized || busy}
-                  onClick={() => { void handleReset(); }}
-                >
-                  <RotateCcw aria-hidden="true" className="size-3.5" />
-                  重置默认
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={!isDirty || isEmptyInvalid || busy}
-                  onClick={() => { void handleSave(); }}
-                >
-                  {updateMutation.isPending
-                    ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-                    : <Save aria-hidden="true" className="size-3.5" />}
-                  保存
-                </Button>
+                <p className="mt-1 text-xs text-[#64748B]">{activeItem.description}</p>
               </div>
             </div>
 
-            <div className="flex flex-col gap-2">
-              <textarea
-                aria-label={activeItem.name}
-                value={currentDraft}
-                onChange={(event) => {
-                  const nextValue = event.target.value;
-                  setDrafts((prev) => ({ ...prev, [activeItem.key]: nextValue }));
-                }}
-                placeholder={activeItem.allow_empty ? '在此输入规则说明或使用条款正文，留空表示不启用内联条款' : '请输入系统提示词内容'}
-                rows={14}
-                className="min-h-[300px] w-full resize-y rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 font-mono text-[13px] leading-relaxed text-[#0F172A] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/15"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
-                <span>{currentDraft.length} 字</span>
-                <span>更新：{formatUpdatedAt(activeItem.updated_at)}</span>
-              </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!activeItem.is_customized || busy}
+                onClick={() => { void handleReset(); }}
+              >
+                <RotateCcw aria-hidden="true" className="size-3.5" />
+                重置默认
+              </Button>
+              <Button
+                size="sm"
+                disabled={!isDirty || isEmptyInvalid || busy}
+                onClick={() => { void handleSave(); }}
+              >
+                {updateMutation.isPending
+                  ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                  : <Save aria-hidden="true" className="size-3.5" />}
+                保存
+              </Button>
             </div>
-          </section>
-        ) : null}
-      </div>
+          </div>
+
+          <textarea
+            aria-label={activeItem.name}
+            value={currentDraft}
+            onChange={(event) => {
+              const nextValue = event.target.value;
+              setDrafts((prev) => ({ ...prev, [activeItem.key]: nextValue }));
+            }}
+            placeholder={activeItem.allow_empty ? '在此输入规则说明或使用条款正文，留空表示不启用内联条款' : '请输入系统提示词内容'}
+            rows={14}
+            className="min-h-[300px] w-full resize-y rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 font-mono text-[13px] leading-relaxed text-[#0F172A] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/15"
+          />
+        </section>
+      ) : null}
     </div>
   );
 }
