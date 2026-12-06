@@ -2,7 +2,6 @@
 
 from datetime import date, datetime, timedelta, timezone
 
-from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,88 +18,39 @@ from app.modules.knowledge.models import KnowledgeBase, KnowledgeDocument
 from app.modules.models.models import ModelEntry, ModelPlatform
 from app.modules.runs.repository import RunAttempt
 
+from .analytics_metrics import (
+    apply_stored_daily_rows,
+    build_document_metrics,
+    build_run_metrics,
+    build_top_active_users,
+    init_daily_buckets,
+    merge_daily_run_rows,
+    normalize_days,
+    overlay_today_realtime,
+)
+from .analytics_schemas import (
+    AnalyticsOverviewResponse,
+    AnalyticsRealtimeSummary,
+    AnalyticsTotalsSummary,
+    CategoryCountItem,
+    DailyMetricPoint,
+    DocumentStatusBreakdown,
+    RunStatusBreakdown,
+    TopUserUsageItem,
+)
 from .models import SystemAnnouncement, SystemDailyMetric, SystemMailAccount
 
-
-class AnalyticsRealtimeSummary(BaseModel):
-    online_users_5m: int
-    today_dau: int
-    today_chat_runs: int
-    today_api_requests: int
-    active_sessions: int
-    redis_connected: bool
-
-
-class AnalyticsTotalsSummary(BaseModel):
-    total_users: int
-    active_users: int
-    total_threads: int
-    total_runs: int
-    total_knowledge_bases: int
-    total_documents: int
-    ready_documents: int
-    enabled_mail_accounts: int
-    published_announcements: int
-    total_parent_chunks: int = 0
-    total_child_chunks: int = 0
-    total_storage_bytes: int = 0
-    total_models: int = 0
-    total_platforms: int = 0
-    avg_run_duration_ms: int = 0
-
-
-class RunStatusBreakdown(BaseModel):
-    completed: int = 0
-    interrupted: int = 0
-    cancelled: int = 0
-    error: int = 0
-    running: int = 0
-
-
-class DocumentStatusBreakdown(BaseModel):
-    ready: int = 0
-    processing: int = 0
-    uploaded: int = 0
-    failed: int = 0
-
-
-class CategoryCountItem(BaseModel):
-    key: str
-    count: int
-
-
-class TopUserUsageItem(BaseModel):
-    user_id: int
-    username: str
-    run_count: int = 0
-    thread_count: int = 0
-    kb_count: int = 0
-
-
-class DailyMetricPoint(BaseModel):
-    date: str
-    active_users: int = 0
-    new_users: int = 0
-    chat_runs: int = 0
-    chat_runs_completed: int = 0
-    chat_runs_failed: int = 0
-    documents_uploaded: int = 0
-    mail_sent: int = 0
-    mail_failed: int = 0
-    api_requests: int = 0
-
-
-class AnalyticsOverviewResponse(BaseModel):
-    days: int
-    generated_at: datetime
-    realtime: AnalyticsRealtimeSummary
-    totals: AnalyticsTotalsSummary
-    run_status_breakdown: RunStatusBreakdown
-    document_status_breakdown: DocumentStatusBreakdown = Field(default_factory=DocumentStatusBreakdown)
-    model_kind_distribution: list[CategoryCountItem] = Field(default_factory=list)
-    provider_distribution: list[CategoryCountItem] = Field(default_factory=list)
-    top_active_users: list[TopUserUsageItem] = Field(default_factory=list)
-    daily_series: list[DailyMetricPoint]
+__all__ = [
+    "AnalyticsOverviewResponse",
+    "AnalyticsRealtimeSummary",
+    "AnalyticsTotalsSummary",
+    "CategoryCountItem",
+    "ConsoleAnalyticsService",
+    "DailyMetricPoint",
+    "DocumentStatusBreakdown",
+    "RunStatusBreakdown",
+    "TopUserUsageItem",
+]
 
 
 class ConsoleAnalyticsService:
@@ -109,41 +59,16 @@ class ConsoleAnalyticsService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def get_overview(self, *, days: int = 14, force_refresh: bool = False) -> AnalyticsOverviewResponse:
-        normalized_days = 7 if days <= 7 else (30 if days >= 30 else 14)
-        cache_k = analytics_overview_cache_key(normalized_days)
-        if not force_refresh:
-            cached = await cache_get_json(cache_k)
-            if isinstance(cached, dict):
-                try:
-                    return AnalyticsOverviewResponse.model_validate(cached)
-                except Exception:
-                    pass
+    async def _try_read_cache(self, cache_key: str) -> AnalyticsOverviewResponse | None:
+        cached = await cache_get_json(cache_key)
+        if not isinstance(cached, dict):
+            return None
+        try:
+            return AnalyticsOverviewResponse.model_validate(cached)
+        except Exception:  # noqa: BLE001
+            return None
 
-        today = datetime.now(timezone.utc).date()
-        start_day = today - timedelta(days=normalized_days - 1)
-        start_dt = datetime.combine(start_day, datetime.min.time(), tzinfo=timezone.utc)
-
-        # 1. 读取 Redis 实时快照；强制刷新时顺带把当日实时计数落盘到 PG
-        snapshot = await read_realtime_snapshot(today)
-        if force_refresh and snapshot.redis_connected and (
-            snapshot.today_dau > 0 or any(v > 0 for v in snapshot.today_counters.values())
-        ):
-            await upsert_daily_metric_row(
-                self.session,
-                day=today,
-                active_users=snapshot.today_dau,
-                counters=snapshot.today_counters,
-            )
-            await self.session.commit()
-
-        # 2. 单次扫描用户表同时获取用户总数、活跃用户数与 Top 5 榜单基础信息
-        all_users_basic = (
-            await self.session.execute(select(User.id, User.username, User.status).order_by(User.id.asc()))
-        ).all()
-        total_users = len(all_users_basic)
-        active_users_count = sum(1 for _, _, st in all_users_basic if st == "active")
-
+    async def _load_scalar_counts(self) -> tuple[int, int, int]:
         active_sessions = int(
             await self.session.scalar(
                 select(func.count(LoginSession.id)).where(
@@ -165,9 +90,10 @@ class ConsoleAnalyticsService:
             )
             or 0
         )
+        return active_sessions, enabled_mail, published_ann
 
-        # 3. 单次 GROUP BY 聚合对话执行状态分布与已完成平均耗时
-        run_status_rows = (
+    async def _load_run_metrics(self) -> tuple[int, int, RunStatusBreakdown]:
+        rows = (
             await self.session.execute(
                 select(
                     RunAttempt.status,
@@ -178,25 +104,10 @@ class ConsoleAnalyticsService:
                 ).group_by(RunAttempt.status)
             )
         ).all()
-        status_map: dict[str, int] = {}
-        avg_completed_sec: float | None = None
-        for st, cnt, avg_sec in run_status_rows:
-            key = str(st)
-            status_map[key] = int(cnt)
-            if key == "completed" and avg_sec is not None:
-                avg_completed_sec = float(avg_sec)
-        avg_run_duration_ms = max(0, int(round(avg_completed_sec * 1000))) if avg_completed_sec else 0
-        total_runs = sum(status_map.values())
-        breakdown = RunStatusBreakdown(
-            completed=status_map.get("completed", 0),
-            interrupted=status_map.get("interrupted", 0),
-            cancelled=status_map.get("cancelled", 0),
-            error=status_map.get("error", 0),
-            running=status_map.get("running", 0),
-        )
+        return build_run_metrics(rows)
 
-        # 4. 单次 GROUP BY 聚合文档状态分布、父子分块总量与存储占用
-        doc_agg_rows = (
+    async def _load_document_metrics(self) -> tuple[int, int, int, int, int, DocumentStatusBreakdown]:
+        rows = (
             await self.session.execute(
                 select(
                     KnowledgeDocument.status,
@@ -207,34 +118,17 @@ class ConsoleAnalyticsService:
                 ).group_by(KnowledgeDocument.status)
             )
         ).all()
-        doc_status_map: dict[str, int] = {}
-        total_parent_chunks = 0
-        total_child_chunks = 0
-        total_storage_bytes = 0
-        for st, cnt, p_sum, c_sum, b_sum in doc_agg_rows:
-            doc_status_map[str(st)] = int(cnt)
-            total_parent_chunks += int(p_sum or 0)
-            total_child_chunks += int(c_sum or 0)
-            total_storage_bytes += int(b_sum or 0)
-        total_docs = sum(doc_status_map.values())
-        ready_docs = doc_status_map.get("ready", 0)
-        doc_breakdown = DocumentStatusBreakdown(
-            ready=ready_docs,
-            processing=doc_status_map.get("processing", 0),
-            uploaded=doc_status_map.get("uploaded", 0),
-            failed=doc_status_map.get("failed", 0),
-        )
+        return build_document_metrics(rows)
 
-        # 5. 模型模态与供应商分布（同时复用求总量，消除重复全表扫描）
-        model_kind_rows = (
+    async def _load_model_distributions(self) -> tuple[list[CategoryCountItem], int, list[CategoryCountItem], int]:
+        kind_rows = (
             await self.session.execute(
                 select(ModelEntry.kind, func.count(ModelEntry.id))
                 .group_by(ModelEntry.kind)
                 .order_by(func.count(ModelEntry.id).desc())
             )
         ).all()
-        model_kind_distribution = [CategoryCountItem(key=str(k), count=int(c)) for k, c in model_kind_rows]
-        total_models = sum(item.count for item in model_kind_distribution)
+        kinds = [CategoryCountItem(key=str(k), count=int(c)) for k, c in kind_rows]
 
         provider_rows = (
             await self.session.execute(
@@ -243,10 +137,13 @@ class ConsoleAnalyticsService:
                 .order_by(func.count(ModelPlatform.id).desc())
             )
         ).all()
-        provider_distribution = [CategoryCountItem(key=str(p), count=int(c)) for p, c in provider_rows]
-        total_platforms = sum(item.count for item in provider_distribution)
+        providers = [CategoryCountItem(key=str(p), count=int(c)) for p, c in provider_rows]
+        return kinds, sum(i.count for i in kinds), providers, sum(i.count for i in providers)
 
-        # 6. 活跃用户 Top 5（同时复用会话与知识库按用户分组结果求总量）
+    async def _load_user_rankings(self) -> tuple[int, int, int, int, list[TopUserUsageItem]]:
+        users_basic = (
+            await self.session.execute(select(User.id, User.username, User.status).order_by(User.id.asc()))
+        ).all()
         thread_counts = {
             int(uid): int(cnt)
             for uid, cnt in (
@@ -255,7 +152,6 @@ class ConsoleAnalyticsService:
                 )
             ).all()
         }
-        total_threads = sum(thread_counts.values())
         run_counts = {
             int(uid): int(cnt)
             for uid, cnt in (
@@ -274,53 +170,33 @@ class ConsoleAnalyticsService:
                 )
             ).all()
         }
-        total_kbs = sum(kb_counts.values())
-        top_active_users = sorted(
-            (
-                TopUserUsageItem(
-                    user_id=int(uid),
-                    username=str(uname),
-                    run_count=run_counts.get(int(uid), 0),
-                    thread_count=thread_counts.get(int(uid), 0),
-                    kb_count=kb_counts.get(int(uid), 0),
-                )
-                for uid, uname, _ in all_users_basic
-            ),
-            key=lambda item: (item.run_count, item.thread_count, item.kb_count, -item.user_id),
-            reverse=True,
-        )[:5]
-
-        # 7. 读取 system.daily_metrics 持久历史 + 与源表历史/Redis 今日实时数据融合
-        stored_rows = list(
-            (
-                await self.session.scalars(
-                    select(SystemDailyMetric)
-                    .where(SystemDailyMetric.metric_date >= start_day)
-                    .order_by(SystemDailyMetric.metric_date.asc())
-                )
-            ).all()
+        top_users = build_top_active_users(
+            users_basic, run_counts=run_counts, thread_counts=thread_counts, kb_counts=kb_counts,
         )
-        by_day: dict[date, DailyMetricPoint] = {}
-        for offset in range(normalized_days):
-            d = start_day + timedelta(days=offset)
-            by_day[d] = DailyMetricPoint(date=d.isoformat())
+        active_users_count = sum(1 for _, _, st in users_basic if st == "active")
+        return len(users_basic), active_users_count, sum(thread_counts.values()), sum(kb_counts.values()), top_users
 
-        for row in stored_rows:
-            if row.metric_date in by_day:
-                by_day[row.metric_date] = DailyMetricPoint(
-                    date=row.metric_date.isoformat(),
-                    active_users=row.active_users,
-                    new_users=row.new_users,
-                    chat_runs=row.chat_runs,
-                    chat_runs_completed=row.chat_runs_completed,
-                    chat_runs_failed=row.chat_runs_failed,
-                    documents_uploaded=row.documents_uploaded,
-                    mail_sent=row.mail_sent,
-                    mail_failed=row.mail_failed,
-                    api_requests=row.api_requests,
-                )
+    async def _load_daily_series(
+        self,
+        *,
+        start_day: date,
+        days: int,
+        today: date,
+        today_dau: int,
+        today_counters: dict[str, int],
+    ) -> list[DailyMetricPoint]:
+        start_dt = datetime.combine(start_day, datetime.min.time(), tzinfo=timezone.utc)
+        by_day = init_daily_buckets(start_day, days)
 
-        # 从核心业务表按日补充历史基准（确保新表刚上线时也能立刻展示已有历史曲线）
+        stored_rows = (
+            await self.session.scalars(
+                select(SystemDailyMetric)
+                .where(SystemDailyMetric.metric_date >= start_day)
+                .order_by(SystemDailyMetric.metric_date.asc())
+            )
+        ).all()
+        apply_stored_daily_rows(by_day, stored_rows)
+
         user_day_col = func.date(func.timezone("UTC", User.created_at))
         for d, cnt in (
             await self.session.execute(
@@ -333,26 +209,14 @@ class ConsoleAnalyticsService:
                 by_day[d].new_users = max(by_day[d].new_users, int(cnt))
 
         run_day_col = func.date(func.timezone("UTC", RunAttempt.created_at))
-        run_daily_rows = (
+        run_rows = (
             await self.session.execute(
                 select(run_day_col, RunAttempt.status, func.count(RunAttempt.id))
                 .where(RunAttempt.created_at >= start_dt)
                 .group_by(run_day_col, RunAttempt.status)
             )
         ).all()
-        run_totals_by_day: dict[date, dict[str, int]] = {}
-        for d, st, cnt in run_daily_rows:
-            if d in by_day:
-                bucket = run_totals_by_day.setdefault(d, {"all": 0, "completed": 0, "error": 0})
-                bucket["all"] += int(cnt)
-                if st == "completed":
-                    bucket["completed"] += int(cnt)
-                elif st == "error":
-                    bucket["error"] += int(cnt)
-        for d, bucket in run_totals_by_day.items():
-            by_day[d].chat_runs = max(by_day[d].chat_runs, bucket["all"])
-            by_day[d].chat_runs_completed = max(by_day[d].chat_runs_completed, bucket["completed"])
-            by_day[d].chat_runs_failed = max(by_day[d].chat_runs_failed, bucket["error"])
+        merge_daily_run_rows(by_day, run_rows)
 
         doc_day_col = func.date(func.timezone("UTC", KnowledgeDocument.created_at))
         for d, cnt in (
@@ -365,21 +229,53 @@ class ConsoleAnalyticsService:
             if d in by_day:
                 by_day[d].documents_uploaded = max(by_day[d].documents_uploaded, int(cnt))
 
-        # 融合今日 Redis 实时指标（取 max，兼顾秒级实时与持久化不回退）
-        today_point = by_day[today]
-        today_point.active_users = max(today_point.active_users, snapshot.today_dau)
-        today_point.new_users = max(today_point.new_users, snapshot.today_counters["new_users"])
-        today_point.chat_runs = max(today_point.chat_runs, snapshot.today_counters["chat_runs"])
-        today_point.chat_runs_completed = max(
-            today_point.chat_runs_completed, snapshot.today_counters["chat_runs_completed"]
+        overlay_today_realtime(by_day[today], today_dau=today_dau, today_counters=today_counters)
+        return [by_day[start_day + timedelta(days=i)] for i in range(days)]
+
+    async def get_overview(self, *, days: int = 14, force_refresh: bool = False) -> AnalyticsOverviewResponse:
+        normalized_days = normalize_days(days)
+        cache_k = analytics_overview_cache_key(normalized_days)
+        if not force_refresh:
+            if cached := await self._try_read_cache(cache_k):
+                return cached
+
+        today = datetime.now(timezone.utc).date()
+        start_day = today - timedelta(days=normalized_days - 1)
+
+        # 1. 读取 Redis 实时快照；强制刷新时顺带把当日实时计数落盘到 PG
+        snapshot = await read_realtime_snapshot(today)
+        if force_refresh and snapshot.redis_connected and (
+            snapshot.today_dau > 0 or any(v > 0 for v in snapshot.today_counters.values())
+        ):
+            await upsert_daily_metric_row(
+                self.session,
+                day=today,
+                active_users=snapshot.today_dau,
+                counters=snapshot.today_counters,
+            )
+            await self.session.commit()
+
+        # 2. 分别聚合各域指标并拼装响应
+        active_sessions, enabled_mail, published_ann = await self._load_scalar_counts()
+        total_runs, avg_run_duration_ms, run_breakdown = await self._load_run_metrics()
+        (
+            total_docs,
+            ready_docs,
+            total_parent_chunks,
+            total_child_chunks,
+            total_storage_bytes,
+            doc_breakdown,
+        ) = await self._load_document_metrics()
+        model_kinds, total_models, providers, total_platforms = await self._load_model_distributions()
+        total_users, active_users_count, total_threads, total_kbs, top_active_users = await self._load_user_rankings()
+        daily_series = await self._load_daily_series(
+            start_day=start_day,
+            days=normalized_days,
+            today=today,
+            today_dau=snapshot.today_dau,
+            today_counters=snapshot.today_counters,
         )
-        today_point.chat_runs_failed = max(today_point.chat_runs_failed, snapshot.today_counters["chat_runs_failed"])
-        today_point.documents_uploaded = max(
-            today_point.documents_uploaded, snapshot.today_counters["documents_uploaded"]
-        )
-        today_point.mail_sent = max(today_point.mail_sent, snapshot.today_counters["mail_sent"])
-        today_point.mail_failed = max(today_point.mail_failed, snapshot.today_counters["mail_failed"])
-        today_point.api_requests = max(today_point.api_requests, snapshot.today_counters["api_requests"])
+        today_point = daily_series[-1]
 
         response = AnalyticsOverviewResponse(
             days=normalized_days,
@@ -409,12 +305,12 @@ class ConsoleAnalyticsService:
                 total_platforms=total_platforms,
                 avg_run_duration_ms=avg_run_duration_ms,
             ),
-            run_status_breakdown=breakdown,
+            run_status_breakdown=run_breakdown,
             document_status_breakdown=doc_breakdown,
-            model_kind_distribution=model_kind_distribution,
-            provider_distribution=provider_distribution,
+            model_kind_distribution=model_kinds,
+            provider_distribution=providers,
             top_active_users=top_active_users,
-            daily_series=[by_day[start_day + timedelta(days=i)] for i in range(normalized_days)],
+            daily_series=daily_series,
         )
         await cache_set_json(
             cache_k,
