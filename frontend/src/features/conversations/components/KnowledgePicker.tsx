@@ -31,17 +31,19 @@ export function KnowledgePicker({  // 声明 KnowledgePicker 的调用入口及�
         <button /* 显示可操作按钮。 */
           type="button" /* 设置声明控件语义或载荷类型。 */
           disabled={disabled} /* 设置当前是否禁止交互。 */
+          title="知识库"
+          aria-label={count > 0 ? `知识库（已选 ${count} 个）` : '知识库'}
           className={cn(  // 设置保持组件基础样式并合并局部样式。
-            'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50',  // 使用这段固定文本、标签或类名。
+            'relative inline-flex size-8 shrink-0 items-center justify-center rounded-lg border text-xs font-medium transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:gap-1.5 sm:px-2.5',
             count > 0  // 补全当前数据结构或表达式的这一项。
               ? 'border-emerald-200 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100/70'  // 补全当前数据结构或表达式的这一项。
-              : 'border-zinc-200/80 bg-zinc-50/70 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-900',  // 补全当前数据结构或表达式的这一项。
+              : 'border-transparent bg-transparent text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 sm:border-zinc-200/80 sm:bg-zinc-50/70 sm:hover:border-zinc-300',
           )} /* 结束或衔接当前声明、表达式或组件参数。 */
         >{/* 结束或衔接当前声明、表达式或组件参数。 */}
-          <BookOpen className={cn('h-3.5 w-3.5', count > 0 ? 'text-emerald-600' : 'text-zinc-500')} />{/* 渲染 BookOpen 组件或元素。 */}
-          <span>知识库</span>{/* 渲染行内文字或图标。 */}
+          <BookOpen className={cn('size-4 sm:size-3.5', count > 0 ? 'text-emerald-600' : 'text-zinc-500')} />{/* 渲染 BookOpen 组件或元素。 */}
+          <span className="hidden sm:inline">知识库</span>{/* 移动端隐藏文字，仅保留图标。 */}
           {count > 0 && (  // 补全当前数据结构或表达式的这一项。
-            <span className="rounded-full bg-emerald-600 px-1.5 py-0.2 text-[10px] font-semibold text-white">{/* 渲染行内文字或图标。 */}
+            <span className="absolute -top-1 -right-1 flex size-4 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-semibold text-white sm:static sm:size-auto sm:px-1.5 sm:py-0.2">{/* 渲染行内文字或图标。 */}
               {count}{/* 将表达式计算的值放入当前界面区域。 */}
             </span>  // 结束 span 对应的界面区域。
           )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
@@ -54,7 +56,7 @@ export function KnowledgePicker({  // 声明 KnowledgePicker 的调用入口及�
             initial={{ opacity: 0, y: 4, scale: 0.98 }} /* 提供 initial 的值或类型约束。 */
             animate={{ opacity: 1, y: 0, scale: 1 }} /* 提供 animate 的值或类型约束。 */
             transition={{ duration: 0.14 }} /* 提供 transition 的值或类型约束。 */
-            className="w-76 overflow-hidden rounded-2xl border border-zinc-200/90 bg-white p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.1)]" /* 设置保持组件基础样式并合并局部样式。 */
+            className="w-76 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-zinc-200/90 bg-white p-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.1)]" /* 设置保持组件基础样式并合并局部样式。 */
           >{/* 结束或衔接当前声明、表达式或组件参数。 */}
             <div className="flex items-center justify-between px-2.5 py-1.5">{/* 用容器组织本组内容和布局。 */}
               <span className="text-[11px] font-medium text-zinc-500">挂载对话检索知识库</span>{/* 渲染行内文字或图标。 */}

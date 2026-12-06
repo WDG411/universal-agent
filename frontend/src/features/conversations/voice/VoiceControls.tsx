@@ -167,9 +167,10 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
     else status = speaking ? '正在收听' : '请说话';
   }
   const message = settingsError ?? error ?? playbackError;
+  const feedback = message ?? status;
 
   return (
-    <div className="flex min-w-0 items-center gap-0.5">
+    <div className="flex shrink-0 items-center gap-0.5">
       <Button
         variant={phase === 'off' ? 'ghost' : 'secondary'} size="icon" className="size-8 shrink-0"
         title={phase === 'off' ? '开启语音对话' : '关闭语音对话'} aria-label={phase === 'off' ? '开启语音对话' : '关闭语音对话'}
@@ -177,7 +178,14 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
       >
         {phase === 'off' ? <Mic className="size-4" /> : <MicOff className="size-4" />}
       </Button>
-      <Button variant="ghost" size="icon" className="size-8 shrink-0" title="打开语音设置" aria-label="打开语音设置" onClick={openSettings}>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="hidden size-8 shrink-0 sm:inline-flex"
+        title="打开语音设置"
+        aria-label="打开语音设置"
+        onClick={openSettings}
+      >
         <Settings2 className="size-4" />
       </Button>
       {(playingKey || (completedReply && voiceId)) && (
@@ -189,9 +197,19 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
           {playingKey ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
         </Button>
       )}
-      <span role={message ? 'alert' : 'status'} title={message ?? status} className={message ? 'ml-1 max-w-20 truncate text-xs text-red-700 sm:max-w-48' : 'ml-1 max-w-24 truncate text-xs text-slate-500'}>
-        {message ?? status}
-      </span>
+      {feedback ? (
+        <span
+          role={message ? 'alert' : 'status'}
+          title={feedback}
+          className={
+            message
+              ? 'ml-1 max-w-18 truncate text-xs text-red-700 sm:max-w-40'
+              : 'ml-1 max-w-18 truncate text-xs text-slate-500 sm:max-w-32'
+          }
+        >
+          {feedback}
+        </span>
+      ) : null}
     </div>
   );
 }

@@ -16,13 +16,14 @@
     --surface: #ffffff;  /* 卡片与主交互面板背景色。 */
     --ink-primary: #0f172a;  /* 主要正文颜色。 */
     --brand-primary: #1d4ed8;  /* 主强调色。 */
+    --app-viewport-height: 100dvh;  /* 由 visualViewport 实时同步，避免移动端软键盘遮挡底部输入框。 */
     font-family: var(--font-sans);  /* 统一使用全局无衬线字体栈。 */
   }  /* 结束当前样式规则或层。 */
 
   html,  /* 让这一层页面容器参与填满视口的布局。 */
   body,  /* 让这一层页面容器参与填满视口的布局。 */
   #root {  /* 让这一层页面容器参与填满视口的布局。 */
-    height: 100%;  /* 控制容器或滚动条高度。 */
+    height: var(--app-viewport-height, 100dvh);  /* 跟随移动端可视视口动态收缩。 */
     margin: 0;  /* 设置元素外侧留白。 */
     background-color: var(--canvas);  /* 设置背景表面颜色。 */
     color: var(--ink-primary);  /* 设置当前区块的前景文字色。 */

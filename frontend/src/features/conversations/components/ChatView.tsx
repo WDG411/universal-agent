@@ -100,13 +100,14 @@ export function ChatView({
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-white">
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-3.5 backdrop-blur-md sm:px-5">
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-3 backdrop-blur-md md:h-14 md:px-5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <h2 className="truncate text-sm font-semibold tracking-tight text-slate-950">
+          {/* 移动端顶栏已展示会话标题，此处隐藏避免双标题占用纵深 */}
+          <h2 className="hidden truncate text-sm font-semibold tracking-tight text-slate-950 md:block">
             {threadTitle ?? '新对话'}
           </h2>
           {attachedKbIds.length > 0 && (
-            <span className="hidden items-center gap-1 rounded-md border border-slate-200/90 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 sm:inline-flex">
+            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200/90 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">
               <Database className="size-3 text-slate-400" />
               已挂载 {attachedKbIds.length} 个知识库
             </span>
@@ -120,7 +121,7 @@ export function ChatView({
             title={isInspectorOpen ? '收起调试面板' : '展开调试面板'}
             aria-expanded={isInspectorOpen}
             className={cn(
-              'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors active:scale-95',
+              'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors active:scale-95 md:h-8 md:px-3',
               isInspectorOpen
                 ? 'bg-[#1D4ED8] text-white hover:bg-[#2563EB]'
                 : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]',
@@ -136,7 +137,7 @@ export function ChatView({
         <div
           ref={viewportRef}
           onScroll={onHistoryScroll}
-          className={cn('min-w-0 flex-1 overflow-y-auto px-5 pt-6 pb-8', showNavigator && 'pl-11')}
+          className={cn('min-w-0 flex-1 overflow-y-auto px-3.5 pt-4 pb-6 sm:px-5 sm:pt-6 sm:pb-8', showNavigator && 'pl-11')}
         >
           <div className="mx-auto max-w-3xl">
             {runtime.messages.length === 0 && !isStreaming && (
@@ -195,7 +196,7 @@ export function ChatView({
         )}
       </div>
 
-      <div className="shrink-0 bg-gradient-to-t from-[#f8fafc] via-[#f8fafc] to-transparent px-5 pt-1 pb-5">
+      <div className="shrink-0 bg-gradient-to-t from-[#f8fafc] via-[#f8fafc] to-transparent px-2.5 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
         <NodeStatusBar activeNode={runtime.activeTasks.at(-1)?.node ?? null} status={runtime.status} />
 
         <div className="mx-auto max-w-3xl">
@@ -224,6 +225,7 @@ export function ChatView({
             onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace}
             onSendMessage={sendMessage}
             onStopStreaming={onStopStreaming}
+            onFocusInput={followLatestReply}
             isStreaming={isStreaming}
             isInterrupted={isInterrupted}
             voiceControls={accountId !== undefined && (
