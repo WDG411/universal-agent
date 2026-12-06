@@ -126,12 +126,6 @@ export function ConversationHistory({ runtime, turns, kbNameMap }: ConversationH
                             <p className="text-[13.5px] leading-relaxed text-amber-900/90">
                               {reply.compliance_violation.notice}
                             </p>
-                            {reply.compliance_violation.reason &&
-                            reply.compliance_violation.reason.trim() !== reply.compliance_violation.notice.trim() ? (
-                              <p className="text-xs leading-relaxed text-amber-800/80">
-                                判定说明：{reply.compliance_violation.reason}
-                              </p>
-                            ) : null}
                             {reply.compliance_violation.violated_rules.length > 0 ? (
                               <div className="flex flex-wrap gap-1.5 pt-0.5">
                                 {reply.compliance_violation.violated_rules.map((rule) => (

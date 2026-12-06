@@ -12,6 +12,8 @@ from .compliance_monitor import build_violation_notice
 from .schemas import ReviewDecision
 from .turn_timing import complete_turn_message, latest_assistant_reply
 
+_TERMINAL_REPLY_NODES = frozenset({"chitchat", "normal"})
+
 
 async def persist_compliance_violation(
     graph: CompiledStateGraph,
@@ -60,16 +62,20 @@ async def persist_compliance_violation(
         patch_messages.append(completed_turn)
 
     if hasattr(graph, "aupdate_state"):
-        await graph.aupdate_state(
-            config,
-            {
-                "messages": patch_messages,
-                "review_passed": False,
-                "review_comment": verdict.comment,
-                "review_violated_rules": violated_rules,
-                "review_feedback_msg_id": "",
-            },
-        )
+        update_values: dict[str, Any] = {
+            "messages": patch_messages,
+            "review_passed": False,
+            "review_comment": verdict.comment,
+            "review_violated_rules": violated_rules,
+            "review_feedback_msg_id": "",
+        }
+        next_nodes = list(snapshot.next) if snapshot and getattr(snapshot, "next", None) else []
+        pending_reply_node = next((node for node in next_nodes if node in _TERMINAL_REPLY_NODES), None)
+        if pending_reply_node is not None:
+            # 流中途被取消时检查点仍停在回复节点；以该节点身份回写，将图状态干净推进至 END。
+            await graph.aupdate_state(config, update_values, as_node=pending_reply_node)
+        else:
+            await graph.aupdate_state(config, update_values)
 
     return {
         "message_id": resolved_target_id,

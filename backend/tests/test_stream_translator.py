@@ -128,7 +128,7 @@ def test_translator_singledispatch_dedup_and_draft_removal():
 
 @pytest.mark.asyncio
 async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event():
-    """验证流式输出期间并行审核判定违规时，立即中断后续 Token 生成并下发 compliance_violation"""
+    """验证流式输出期间并行审核判定违规时，立即中断后续 Token 生成、推进挂起节点并下发 compliance_violation"""
     emitted_chunks = 0
     chunk_text = "这是一段用于触发流式并行合规审核的长文本内容，达到语义窗口阈值后即触发一次异步并行审核。" * 6
 
@@ -150,7 +150,9 @@ async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event()
         replacement_reply="该内容违反网络安全规则，已中断展示",
     ))
     snapshot = SimpleNamespace(
-        tasks=(), next=(), values={"messages": [HumanMessage(id="u1", content="测试")], "review_passed": False},
+        tasks=(),
+        next=("normal",),
+        values={"messages": [HumanMessage(id="u1", content="测试")], "review_passed": False},
     )
     graph = SimpleNamespace(
         astream=fake_astream,
@@ -166,8 +168,10 @@ async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event()
         )
     ]
 
-    # 应在后续 chunk 全部输出前就被并行审核中断。
+    # 应在后续 chunk 全部输出前就被并行审核中断，且以 normal 节点身份回写清空挂起态。
     assert emitted_chunks < 5
+    graph.aupdate_state.assert_awaited_once()
+    assert graph.aupdate_state.await_args.kwargs.get("as_node") == "normal"
     violation = next(e for e in events if e.event == "compliance_violation")
     assert violation.data["message_id"] == "m_stream"
     assert violation.data["violated_rules"] == ["网络安全条款"]
