@@ -31,6 +31,14 @@
     -moz-osx-font-smoothing: grayscale;  /* 在 macOS Firefox 启用灰度字体平滑。 */
   }  /* 结束当前样式规则或层。 */
 
+  /* 仅在移动端软键盘弹起/收起瞬间启用平滑高度过渡，使对话区与输入框整体丝滑上移。 */
+  html[data-kb-animating="true"],
+  html[data-kb-animating="true"] body,
+  html[data-kb-animating="true"] #root {
+    transition: height 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: height;
+  }
+
   /* 精致细滚动条 */
   * {  /* 提供全应用滚动条的基础外观。 */
     scrollbar-width: thin;  /* 使用细型滚动条。 */
