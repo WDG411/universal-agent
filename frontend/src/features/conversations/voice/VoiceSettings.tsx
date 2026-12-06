@@ -1,17 +1,18 @@
+// 语音对话配置页：管理 ASR 模型、播报音色选择/试听/删除，并组合私有音色复刻子组件。
+
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { BookOpen, Mic, RefreshCw, Square, Trash2, Upload, Volume2 } from 'lucide-react';
+import { Square, Trash2, Volume2 } from 'lucide-react';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
-import { Input } from '@/shared/components/ui/Input';
 import { Select } from '@/shared/components/ui/Select';
 import {
-  deleteVoice, enrollVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
+  deleteVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
 import { isVoiceAvailable, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget } from './preferences';
-import { SAMPLE_READING_SCRIPTS } from './sampleScripts';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSample } from './useVoiceSample';
+import { VoiceEnrollmentSection } from './VoiceEnrollmentSection';
 
 const cardClass = 'overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]';
 const cardHeaderClass = 'border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs font-semibold tracking-wide text-slate-600';
@@ -28,26 +29,10 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const { asrId, voiceId } = resolveVoiceSelection(config, preference);
   const { playingKey, error: playbackError, play, stopPlayback, unlockPlayback } = useVoicePlayback();
   const audio = useVoiceSample();
-  const [name, setName] = useState('我的声音');
-  const [ttsId, setTtsId] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
   const [deleteId, setDeleteId] = useState<string>();
-  const [scriptIndex, setScriptIndex] = useState(0);
-  const currentScript = SAMPLE_READING_SCRIPTS[scriptIndex] ?? SAMPLE_READING_SCRIPTS[0];
-  const ttsModel = config?.tts_models.find(({ id }) => id === ttsId)?.id ?? config?.tts_models[0]?.id;
   const recording = audio.phase === 'recording';
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: voiceConfigurationKey(accountId) });
-  const createProfile = useMutation({
-    mutationFn: ({ modelId, voiceName, sample }: { modelId: string; voiceName: string; sample: Blob }) =>
-      enrollVoice(modelId, voiceName, sample),
-    onSuccess: (voice) => {
-      select(accountId, { voiceId: voice.id });
-      audio.clear();
-      setConfirmed(false);
-      void refresh();
-    },
-  });
   const removeProfile = useMutation({
     mutationFn: deleteVoice,
     onSuccess: () => {
@@ -55,7 +40,6 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
       void refresh();
     },
   });
-  const canEditSample = audio.phase === 'idle' && !createProfile.isPending;
 
   useEffect(() => {
     if (!playingKey || voicePlaybackTarget(config, playingKey)) return;
@@ -80,11 +64,6 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
         throw error;
       }
     });
-  }
-
-  function create() {
-    if (!canEditSample || !ttsModel || !audio.sample || !name.trim() || !confirmed) return;
-    createProfile.mutate({ modelId: ttsModel, voiceName: name.trim(), sample: audio.sample });
   }
 
   if (query.isPending) {
@@ -267,149 +246,15 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
         </div>
       </section>
 
-      <section className={cardClass} aria-labelledby="voice-enrollment-title">
-        <h2 id="voice-enrollment-title" className={cardHeaderClass}>复刻我的声音</h2>
-        {!ttsModel ? (
-          <p className="px-5 py-6 text-center text-sm text-slate-500">启用支持音色复刻的模型后即可创建个人音色</p>
-        ) : (
-          <form className="divide-y divide-slate-100" onSubmit={(event) => { event.preventDefault(); create(); }}>
-            <div className={rowClass}>
-              <div>
-                <h3 className={titleClass}>声音样本</h3>
-                <p className={helpClass}>在安静环境自然朗读，推荐 10–20 秒，最长 60 秒</p>
-              </div>
-              <div className="min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant={recording ? 'danger' : 'outline'}
-                    size="sm"
-                    disabled={!recording && !canEditSample}
-                    onClick={() => {
-                      if (recording) {
-                        audio.stopRecording();
-                        return;
-                      }
-                      setConfirmed(false);
-                      stopPlayback();
-                      void audio.startRecording();
-                    }}
-                  >
-                    {recording ? <Square className="size-3.5" /> : <Mic className="size-3.5" />}
-                    {recording ? '结束录音' : audio.phase === 'opening' ? '等待麦克风' : '录制样本'}
-                  </Button>
-                  <label className="relative inline-flex">
-                    <input
-                      type="file"
-                      accept="audio/*,.wav,.mp3,.m4a,.webm"
-                      disabled={!canEditSample}
-                      className="peer sr-only"
-                      aria-label="上传音频"
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = '';
-                        if (!file) return;
-                        setConfirmed(false);
-                        stopPlayback();
-                        void audio.prepare(file);
-                      }}
-                    />
-                    <span className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-3 text-xs font-medium text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-colors hover:border-slate-300 hover:bg-slate-50 peer-focus-visible:outline-2 peer-focus-visible:outline-blue-600 peer-disabled:cursor-not-allowed peer-disabled:opacity-50">
-                      <Upload aria-hidden="true" className="size-3.5" /> 上传音频
-                    </span>
-                  </label>
-                </div>
-                {recording && <p className="text-xs tabular-nums text-slate-600">已录制 {audio.seconds} 秒</p>}
-                {(audio.phase === 'preparing' || audio.sample) && (
-                  <p role="status" className="text-xs text-emerald-700">{audio.sample ? '样本已准备好' : '正在处理音频…'}</p>
-                )}
-                {audio.error && <p role="alert" className="text-xs text-red-700">{audio.error}</p>}
-              </div>
-            </div>
-
-            <div className="px-5 py-4">
-              <div
-                className={`rounded-xl border p-4 transition-colors ${
-                  recording
-                    ? 'border-blue-300 bg-blue-50/60 shadow-[0_1px_3px_rgba(37,99,235,0.08)]'
-                    : 'border-slate-200/80 bg-slate-50/70'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <BookOpen aria-hidden="true" className={`size-4 ${recording ? 'text-blue-600' : 'text-slate-500'}`} />
-                    <span className="text-xs font-semibold text-slate-800">
-                      {recording ? '请按自然语速朗读以下参考文本' : '参考朗读文本'}
-                    </span>
-                    <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-200/80">
-                      {currentScript.label} · {currentScript.durationHint}
-                    </span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={recording}
-                    onClick={() => setScriptIndex((index) => (index + 1) % SAMPLE_READING_SCRIPTS.length)}
-                  >
-                    <RefreshCw aria-hidden="true" className="size-3.5" /> 换一段
-                  </Button>
-                </div>
-                <p className="mt-2.5 text-sm leading-7 text-slate-800 select-text">
-                  {currentScript.text}
-                </p>
-                <p className="mt-2 text-[11px] leading-5 text-slate-500">
-                  建议距离麦克风 20–30 厘米，吐字清晰、语调平稳，避免背景杂音与突然停顿
-                </p>
-              </div>
-            </div>
-
-            <div className={rowClass}>
-              <div>
-                <label htmlFor="voice-enrollment-name" className={titleClass}>音色名称</label>
-                <p className={helpClass}>用于区分你的不同个人音色</p>
-              </div>
-              <Input
-                id="voice-enrollment-name"
-                className="rounded-lg"
-                maxLength={64}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </div>
-
-            <div className={rowClass}>
-              <div>
-                <label htmlFor="voice-enrollment-model" className={titleClass}>语音合成模型</label>
-                <p className={helpClass}>复刻音色将绑定至所选百炼合成模型</p>
-              </div>
-              <Select
-                id="voice-enrollment-model"
-                value={ttsModel}
-                options={config.tts_models.map(({ id, label }) => ({ value: id, label }))}
-                onValueChange={setTtsId}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-              <label className="flex max-w-xl cursor-pointer items-start gap-2 text-xs leading-5 text-slate-600">
-                <input
-                  className="mt-0.5 shrink-0 accent-blue-600"
-                  type="checkbox"
-                  checked={confirmed}
-                  onChange={(event) => setConfirmed(event.target.checked)}
-                />
-                这是我自己的声音，我同意将样本发送给阿里云百炼用于音色复刻
-              </label>
-              <div className="shrink-0 text-right">
-                <Button type="submit" variant="primary" size="sm" disabled={!canEditSample || !confirmed || !audio.sample || !name.trim()}>
-                  {createProfile.isPending ? '正在创建…' : '创建音色'}
-                </Button>
-                {createProfile.error && <p role="alert" className="mt-1.5 text-xs text-red-700">{createProfile.error.message}</p>}
-              </div>
-            </div>
-          </form>
-        )}
-      </section>
+      <VoiceEnrollmentSection
+        ttsModels={config.tts_models}
+        audio={audio}
+        onStopPlayback={stopPlayback}
+        onEnrolled={(voice) => {
+          select(accountId, { voiceId: voice.id });
+          void refresh();
+        }}
+      />
     </div>
   );
 }
