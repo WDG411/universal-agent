@@ -1,4 +1,4 @@
-"""Static AST gate for internal `app.*` imports plus Deploy v1.1 runtime contract checks."""
+"""Static AST gate for internal `app.*` imports, layer boundaries, and Deploy v1.1 runtime contract checks."""
 
 from __future__ import annotations
 
@@ -76,16 +76,28 @@ def _exported_names(file_path: Path) -> set[str]:
 
 def _resolve_relative_module(file_path: Path, level: int, module: str | None) -> str:
     rel = file_path.relative_to(BACKEND_ROOT).with_suffix("")
-    parts = list(rel.parts)
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    else:
-        parts = parts[:-1]
+    parts = list(rel.parts)[:-1]
     up = level - 1
     base = parts[:-up] if up > 0 else parts
     if module:
         return ".".join([*base, *module.split(".")])
     return ".".join(base)
+
+
+def _iter_imported_modules(py_file: Path) -> list[tuple[int, str]]:
+    """Return `(lineno, imported_module_name)` for every import statement in `py_file`."""
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                found.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                found.append((node.lineno, _resolve_relative_module(py_file, node.level, node.module)))
+            elif node.module:
+                found.append((node.lineno, node.module))
+    return found
 
 
 def test_all_internal_app_imports_resolve() -> None:
@@ -131,6 +143,35 @@ def test_all_internal_app_imports_resolve() -> None:
                     )
 
     assert not errors, "发现失效的内部模块导入:\n" + "\n".join(errors)
+
+
+def test_layer_dependency_boundaries() -> None:
+    """Enforce unidirectional architecture boundaries across core/common/infra/engine/auth."""
+    violations: list[str] = []
+
+    for py_file in sorted(APP_ROOT.rglob("*.py")):
+        rel = py_file.relative_to(APP_ROOT)
+        parts = rel.parts
+        top = parts[0] if parts else ""
+        imports = _iter_imported_modules(py_file)
+
+        for lineno, target in imports:
+            if top in {"core", "common"}:
+                if target.startswith(("app.modules", "app.infra")):
+                    violations.append(f"app/{rel}:{lineno}: `{top}` 层禁止反向依赖 `{target}`")
+            elif top == "infra":
+                if target.startswith("app.modules"):
+                    violations.append(f"app/{rel}:{lineno}: `infra` 层禁止反向依赖业务模块 `{target}`")
+            elif parts[:2] == ("modules", "auth"):
+                if target.startswith("app.modules.console"):
+                    violations.append(f"app/{rel}:{lineno}: `auth` 模块禁止反向依赖 `console` (`{target}`)")
+            elif parts[:3] == ("modules", "runs", "engine"):
+                if target == "fastapi" or target.startswith("fastapi."):
+                    violations.append(f"app/{rel}:{lineno}: `runs/engine` 禁止依赖 Web 框架 `{target}`")
+                if target.startswith("app.modules.") and not target.startswith("app.modules.runs"):
+                    violations.append(f"app/{rel}:{lineno}: `runs/engine` 禁止直接依赖其他业务模块 `{target}`")
+
+    assert not violations, "发现违反单向分层架构边界的导入:\n" + "\n".join(violations)
 
 
 def test_main_enforces_graceful_shutdown_and_health_version_fields() -> None:

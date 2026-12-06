@@ -1,6 +1,6 @@
 # Universal Agent (`agent-react`)
 
-面向真实生产场景的全栈通用 AI Agent 工作台，基于 **FastAPI + LangChain / LangGraph + PostgreSQL 16 + Milvus 3.0 + Redis + React 19 + TypeScript** 构建，覆盖自动编排、人工介入（HITL）、高精度 RAG 知识库、实时语音对话与音色复刻、多租户模型目录以及 RBAC 管理控制台。
+面向真实生产场景的全栈通用 AI Agent 工作台，基于 **FastAPI + LangChain / LangGraph + PostgreSQL 16 + Milvus 3.0 + Redis + React 19 + TypeScript** 构建，覆盖自动编排、实时流式输出与并行旁路合规拦截、人工介入（HITL）、高精度 RAG 知识库、实时语音对话与音色复刻、多租户模型目录以及 RBAC 管理控制台。
 
 ## 在线体验
 
@@ -11,11 +11,11 @@
 
 ### 线上已开放能力
 
-- **智能对话与可观测执行**：主图按 `意图 → 闲聊 / 正常 → 审核` 自动编排，支持工具调用、执行过程实时可视化、POST-SSE 弱网断线续传（`Last-Event-ID`）与 HITL 人工决策/补充输入卡片。
+- **智能对话、实时流式与并行合规拦截**：主图按 `意图 → 闲聊 / 正常 → END` 自动编排，逐 Token 实时直出前端的同时由旁路合规监护器并行审查，命中规则条款时立即中断输出并替换为合规告警卡片；支持工具调用、执行过程实时可视化、POST-SSE 弱网断线续传（`Last-Event-ID`）与 HITL 人工决策/补充输入卡片。
 - **知识库与高精度检索（RAG）**：支持 Markdown/纯文本直读与 MinerU 富版式解析（PDF / Office / 图片），提供父子分块、多查询扩展、RRF 融合与重排、独立召回测试面板及回答来源溯源。
 - **语音对话与私有音色复刻**：支持浏览器端 VAD 录音转写、DashScope ASR/TTS 接入、系统音色及 10–20 秒个人录音复刻音色播报。
 - **多租户个人模型控制台**：按账号加密隔离保存模型平台连接与默认职责，支持一键同步百炼模型与查看实时限流定价。
-- **RBAC 系统管理控制台**：面向管理员提供 Recharts 数据大屏（DAU、运行明细、RAG 入库流水线、模型资产分布）、用户/角色/接口权限矩阵、多发信邮箱池轮询与顶部公告栏。
+- **RBAC 系统管理控制台**：面向管理员提供 Recharts 数据大屏（DAU、运行明细、RAG 入库流水线、模型资产分布）、用户/角色/接口权限矩阵、系统提示词与合规规则管理、多发信邮箱池轮询与顶部公告栏。
 
 > **使用提示**：站点支持邮箱验证码自主注册。服务端**不提供**公共模型 API Key 或公共 `MINERU_TOKEN` 兜底，所有云端凭据均按账号可逆加密隔离存库；注册登录后前往左下角头像 → **通用 → 模型控制台**（`/settings`）添加个人模型平台即可开始对话（解析 PDF/Office/图片需在 **通用 → 知识库** 配置个人 MinerU Token）。
 
@@ -31,7 +31,7 @@
 
 ```text
 agent-react/
-├── backend/    # 后端服务（FastAPI + LangGraph 编排 + RAG 检索 + 语音对话 + RBAC/控制台 + 异步入库 Worker）
+├── backend/    # 后端服务（FastAPI + LangGraph 编排 + 并行合规审查 + RAG 检索 + 语音对话 + RBAC/控制台 + 异步入库 Worker）
 ├── frontend/   # 前端工作台（React 19 + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts）
 ├── deploy/     # 容器化部署编排（PostgreSQL 16 + Milvus 3.0 + MinIO + Etcd + Attu + Redis）与 SQL 迁移脚本
 ├── docs/       # 架构规范、数据库字典、前后端通信协议与对外发布契约

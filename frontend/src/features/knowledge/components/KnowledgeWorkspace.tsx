@@ -1,6 +1,6 @@
 // 装配知识库导航、上传入库与库级策略配置，提供独立的召回测试入口（兼容桌面双栏与移动端上下布局）。
 
-import { useCallback, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useState, type FormEvent } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useDropzone } from 'react-dropzone';
 import {
@@ -26,6 +26,7 @@ import {
   useUpdateKnowledgeConfig,
   useUploadKnowledgeDocument,
 } from '../api';
+import { useQueuedKnowledgeConfig } from '../hooks/useQueuedKnowledgeConfig';
 import { DocumentIngestDialog } from './DocumentIngestDialog';
 import { KnowledgeBaseSidebar } from './KnowledgeBaseSidebar';
 import { KnowledgeDocumentList } from './KnowledgeDocumentList';
@@ -160,44 +161,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
     },
   });
 
-  const latestConfigDraftRef = useRef<Record<string, KnowledgeBaseItem['config']>>({});
-  const configQueueRef = useRef<Record<string, Promise<void>>>({});
-
-  function handlePatchConfig(patch: Partial<KnowledgeBaseItem['config']>) {
-    if (!activeKb) return;
-    const kbId = activeKb.kb_id;
-    const baseConfig = latestConfigDraftRef.current[kbId] ?? activeKb.config;
-    const mergedConfig = { ...baseConfig, ...patch };
-    latestConfigDraftRef.current[kbId] = mergedConfig;
-
-    const prev = configQueueRef.current[kbId] ?? Promise.resolve();
-    const next = prev
-      .catch(() => undefined)
-      .then(async () => {
-        const updated = await updateConfigMutation.mutateAsync({
-          kb_id: kbId,
-          config: mergedConfig,
-        });
-        if (latestConfigDraftRef.current[kbId] === mergedConfig) {
-          latestConfigDraftRef.current[kbId] = updated.config;
-        }
-      })
-      .catch((err: unknown) => {
-        if (latestConfigDraftRef.current[kbId] === mergedConfig) {
-          delete latestConfigDraftRef.current[kbId];
-        }
-        toast.error(err instanceof ApiError ? err.message : '更新检索配置失败');
-      })
-      .finally(() => {
-        if (configQueueRef.current[kbId] === next) {
-          delete configQueueRef.current[kbId];
-          if (latestConfigDraftRef.current[kbId] === mergedConfig) {
-            delete latestConfigDraftRef.current[kbId];
-          }
-        }
-      });
-    configQueueRef.current[kbId] = next;
-  }
+  const handlePatchConfig = useQueuedKnowledgeConfig(activeKb, updateConfigMutation.mutateAsync);
 
   const roles = modelCatalog.data?.role_options ?? [];
   const labelForModel = (id: string) => modelCatalog.data?.model_labels?.[id] ?? '未命名模型';

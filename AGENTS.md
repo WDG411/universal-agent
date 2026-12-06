@@ -35,14 +35,14 @@ agent-react/
   - `identity.users.email` 为必填唯一字段，注册提供实时查重（`GET /api/auth/check-availability`）并强制校验 6 位 Redis 邮箱验证码；用户密码采用 `AES-256-GCM`（`aesgcm$`）可逆加密存库（兼容历史 Argon2 并在登录时自动升级）。
   - 系统级治理表统一放在独立 `system` schema 下（`settings`、`announcements`、`mail_accounts`、`daily_metrics`、`schema_migrations`）；跨模块共享的 Fernet 凭据加解密原语统一位于 `app/core/crypto.py`（模型平台 API Key、SMTP 发信密码、个人 MinerU Token 共用）。
   - **基线 + 增量迁移**：`deploy/postgres/init/01-schema.sql` 作为 v1.0 空库初始化基线；后续表结构演进统一向 `deploy/postgres/migrations/NNN_desc.sql` 追加只增不改的编号 SQL，通过 `python3 scripts/db_migrate.py up` 事务执行。
-- **分层与设计模式铁律**：
-  1. 模块内部遵循 `router -> service -> repository`。复杂模块按单一职责（SRP）拆分并对外提供 Facade（如 `modules/console/service.py` 组合 5 个子域服务，`modules/models/catalog_sync.py` 独立承载运行时同步）。
-  2. `modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块。运行时依赖由装配层通过上下文注入。
+- **分层与设计模式铁律**（由 `backend/tests/test_internal_imports.py` 自动化 AST 门禁强制校验）：
+  1. 模块内部遵循 `router -> service -> repository`。复杂模块按单一职责（SRP）拆分并对外提供 Facade（如 `modules/console/service.py` 组合 6 个子域服务，`modules/models/service.py` 组合百炼与语音子域服务，`modules/knowledge/service.py` 组合文档与向量清理协作者，`infra/speech/dashscope.py` 组合 `audio_codec.py` 与 `ws_protocol.py`）。
+  2. 禁止 `core` / `common` / `infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；`modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块，运行时依赖由装配层通过上下文注入。
   3. `app/main.py` 负责应用工厂和路由挂载，`app/bootstrap.py` 装配依赖与后台维护任务，`app/worker.py` 为独立入库 Worker 入口。统一执行图由 `build_main_graph(checkpointer)` 构建。
 - **模型、凭证与编排约束**：
   - `app/infra/llm/` 获取模型必须显式传参，禁止隐式默认模型；启动期预热加载并输出结构化日志。
   - **严格多租户凭证隔离**：服务端禁止提供云端模型 API Key 或 `MINERU_TOKEN` 的环境变量兜底；平台密钥加密保存在 `model_catalog.platforms`，个人 MinerU Token 加密保存在 `knowledge.user_settings`。
-  - 统一主图 `START → route_node → [chitchat | normal] → review_node → END`。
+  - 统一主图 `START → route_node → [chitchat | normal] → END`（`orchestrator-4`），回复实时逐 Token 直出前端，合规审核由 `StreamingComplianceMonitor` 在流式输出期间并行旁路执行并在命中违规时中断替换。
   - 富版式文档（PDF / Office / 图片）严格使用 `mineru-open-sdk` 解析，未配置个人 MinerU Token 时明确报错。
 - **防腐层（ACL）**：严禁向前端透传 LangChain / LangGraph 原始对象。
 
@@ -61,7 +61,7 @@ agent-react/
 - **界面、字体、文案、统一表格与表单交互规范**：
   - 遵循亮色控制台矩阵视觉令牌（主色 `#1D4ED8`，画布 `#F8FAFC`），图表统一使用 **Recharts**，不引入重型 UI 组件库。
   - **字体与文案规范**：全站统一使用 `globals.css` 定义的 `--font-sans` / `--font-mono` 本地字体栈（等宽字体含中文回退，`font-mono` 输入框加 `placeholder:font-sans`）；不添加冗余说明文案，界面可见文案句尾不加中文句号。
-  - 控制台菜单包含：数据大屏（`/console/analytics`，顶部采用「数据概览 / 运行明细」Tab）、用户管理、角色管理、接口管理、邮箱管理、公告管理，均按 RBAC 权限动态过滤。
+  - 控制台菜单包含 7 大模块：数据大屏（`/console/analytics`，顶部采用「数据概览 / 运行明细」Tab）、用户管理、角色管理、接口管理、提示词管理（`/console/prompts`）、邮箱管理、公告管理，均按 RBAC 权限表驱动动态过滤。
   - 下拉选择统一使用 `@/shared/components/ui/Select`，弹窗统一使用 `@/shared/components/ui/Dialog`，全局 Toast（Sonner）自适应宽度居中展示。
   - **统一表格规范 (`DataTable`)**：全站列表统一复用 `@/shared/components/ui/DataTable` + `ColumnFilter`（基于 `@tanstack/react-table`），默认限制最大视口高度（`max-h-[calc(100dvh-13.5rem)]`）、表头粘性固定、分页栏常驻且默认 10 条/页；搜索框按需开启，启用时仅搜索单一最常用主字段（如用户名、角色、发件邮箱、公告标题、模型名、平台名）。
   - **表单校验规范**：字段级校验错误与服务端字段冲突错误统一渲染在对应输入框下方小字（含红框与 `aria-invalid`），不堆叠在顶部横幅。
@@ -85,7 +85,7 @@ agent-react/
 1. **仓库放持久化工作区**：克隆在会话持久化目录（如 `repo/`），禁止放 `/tmp`。
 2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码、文档或 PR 正文。
 3. **严格分离“本地校验”与“远端发版”**：
-   - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest`（含 `backend/tests/test_internal_imports.py` 导包门禁）+ `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
+   - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest`（含 `backend/tests/test_internal_imports.py` 导包与分层边界门禁）+ `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
    - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`（使用 `"message"`、`"base": "main"`、`"deploy": "auto"` 或指定动作、`"push": true`、`"sync_base": true`），再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并至 `main`、删远端分支与同步本地 `main`。
 4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件（`TOKEN=$(cat ...)`）、禁止把 token 拼入 URL、禁止使用 `git reset --hard`、`git branch -D`、`git push --force` 或 `rm -rf`。
 5. **单一主干 `main` 提 PR 合并**：不再维护 `dev` 分支；所有改动基于 `origin/main` 切特性分支开发，最终单次 `pr-ship` 提 PR 合并到 `main`（自动附带 `[deploy: ...]` 标签触发 Webhook 部署）。
