@@ -78,6 +78,8 @@ async def test_runtime_system_prompt_overrides_propagate_to_router_reply_and_rev
     reviewer_messages = reviewer_invoke.await_args.args[0]
     assert "自定义合规审核系统提示词" in reviewer_messages[0].content
     assert "禁止输出测试密钥。" in reviewer_messages[0].content
+    assert "【用户输入】" in reviewer_messages[1].content
+    assert "【候选回复】" in reviewer_messages[1].content
 
 
 @pytest.mark.asyncio
@@ -112,3 +114,12 @@ def test_build_reviewer_system_prompt_merges_console_rules_and_policy_files(tmp_
     assert merged.startswith("自定义基础审核提示词")
     assert "控制台内联条款 B。" in merged
     assert "外部文件条款 A。" in merged
+
+
+def test_default_reviewer_prompt_audits_both_user_input_and_reply(tmp_path):
+    merged = build_reviewer_system_prompt(
+        tmp_path,
+        inline_rules="禁止诋毁指定对象。",
+    )
+    assert "同时审核【用户输入】与【候选回复】" in merged
+    assert "禁止诋毁指定对象。" in merged

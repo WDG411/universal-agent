@@ -97,17 +97,55 @@ def test_reviewer_policy_loader_reads_sorted_policy_files_and_hot_reloads(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
-    bound_tools = []
+async def test_no_kb_attached_disables_rag_tool_and_skips_retrieval():
+    bound_tools: list[set[str]] = []
+    recorded_prompts: list[str] = []
+
+    class ToolAndPromptRecordingModel(ToolCapableFakeModel):
+        def bind_tools(self, tools, **kwargs):
+            bound_tools.append({tool.name for tool in tools})
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            if messages:
+                recorded_prompts.append(str(messages[0].content))
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    reply = ToolAndPromptRecordingModel(responses=[AIMessage(content="直接回答连接池配置要点。")])
+    retrieve = AsyncMock(return_value=[])
+    review = AsyncMock(return_value=ReviewDecision(passed=True, comment="通过"))
+    strategies = WorkflowStrategies(
+        intent=AsyncMock(return_value=RouteDecision(branch="normal", reason="标准问答")),
+        reply_model=Mock(return_value=reply),
+        review=review,
+    )
+    execution = RunExecution(build_main_graph(MemorySaver(), strategies=strategies), review_strategy=review)
+    events = [event async for event in execution.events(
+        run_id="no-kb-no-rag",
+        thread_id=uuid4(),
+        message="请使用RAG查资料，数据库连接池怎么配置？",
+        context=AgentRuntimeContext(user_id=71, kb_ids=(), knowledge_lookup=retrieve),
+    )]
+
+    assert events[-1].data["status"] == "completed"
+    assert not any(event.event == "tool_call" for event in events)
+    assert bound_tools == [{"ask_human", "report_progress"}]
+    assert recorded_prompts and "search_knowledge_base" not in recorded_prompts[0]
+    retrieve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_explicit_retrieval_with_attached_kb_uses_selected_scope():
+    bound_tools: list[set[str]] = []
 
     class ToolRecordingModel(ToolCapableFakeModel):
         def bind_tools(self, tools, **kwargs):
             bound_tools.append({tool.name for tool in tools})
             return self
 
-    # 模型直接回答，工作流仍须先尝试一次检索。
+    kb_id = uuid4()
     source = RetrievedChunk(
-        parent_id=uuid4(), kb_id=uuid4(), doc_id=uuid4(),
+        parent_id=uuid4(), kb_id=kb_id, doc_id=uuid4(),
         file_name="数据库.md", section_path=["连接池"], content="按负载调整连接池。", score=0.9,
     )
     answer = f"按负载调整连接池。[来源](#source-{source.parent_id})"
@@ -127,6 +165,7 @@ async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
         message=question,
         context=AgentRuntimeContext(
             user_id=71,
+            kb_ids=(str(kb_id),),
             knowledge_lookup=retrieve,
             models={"embedding": "another-embedding", "rerank": "another-reranker", "query_expansion": "another-chat"},
         ),
@@ -141,7 +180,7 @@ async def test_explicit_retrieval_with_no_attachment_uses_owned_scope():
     assert events[-1].data["status"] == "completed"
     assert bound_tools == [{tool.name for tool in get_default_tools()}]
     retrieve.assert_awaited_once_with(
-        user_id=71, query=question, kb_ids=None, top_k=None,
+        user_id=71, query=question, kb_ids=[kb_id], top_k=None,
         embedding_model="another-embedding", rerank_model="another-reranker", query_model="another-chat",
     )
 
