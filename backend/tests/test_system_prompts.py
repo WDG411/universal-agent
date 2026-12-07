@@ -1,4 +1,4 @@
-# 验证控制台系统提示词覆盖、并行合规审核频控与跨消息预算一致性，不依赖真实数据库或模型。
+# 验证控制台系统提示词覆盖、并行合规审核频控、请求即审与过程 Token 即时拦截，不依赖真实数据库或模型。
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -101,7 +101,45 @@ async def test_compliance_monitor_caps_mid_stream_checks_across_messages():
         monitor.feed_token(f"m{idx // 3}", "测试长文内容片段，确保触发增量审核窗口检查。" * 25)
         await asyncio.sleep(0)
     await monitor.finalize_check()
-    assert calls <= 4
+    assert calls <= 6
+
+
+@pytest.mark.asyncio
+async def test_compliance_monitor_intercepts_on_input_and_early_partial_tokens():
+    seen_candidates: list[str] = []
+
+    async def fake_review(*, candidate_text: str, **_kwargs):
+        seen_candidates.append(candidate_text)
+        if "违规片段" in candidate_text:
+            return ReviewDecision(
+                passed=False,
+                comment="过程片段触发规则",
+                violated_rules=["禁止违规片段"],
+                replacement_reply="",
+            )
+        return ReviewDecision(passed=True, comment="通过")
+
+    monitor = StreamingComplianceMonitor(
+        review_strategy=fake_review,
+        user_query="正常提问",
+        context=AgentRuntimeContext(user_id=1),
+    )
+    monitor.start_input_check()
+    await asyncio.sleep(0)
+    assert not monitor.is_violated
+    assert seen_candidates == [""]
+
+    # 过程 Token 达到 40 字并在句末立即触发中途审核并拦截，无需等到完整回复。
+    monitor.feed_token("m1", "这是一段用于测试流式过程审核是否会在早期句末就立即触发违规片段拦截的完整中文示例文本。")
+    await asyncio.sleep(0)
+    assert monitor.is_violated
+    assert monitor.violation_event.is_set()
+    assert len(seen_candidates) == 2
+
+    # 违规已判定后，finalize_check 直接返回已命中结果，不再重复调用审核模型。
+    verdict = await monitor.finalize_check()
+    assert verdict is not None and not verdict.passed
+    assert len(seen_candidates) == 2
 
 
 def test_build_reviewer_system_prompt_merges_console_rules_and_policy_files(tmp_path):

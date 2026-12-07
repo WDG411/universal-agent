@@ -215,11 +215,11 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
         ),
     )]
 
-    assert resolve.call_args_list == [
-        call("router", ModelSelection(model_id="route-model", is_override=True, user_id=1)),
-        call("normal", ModelSelection(model_id="answer-model", is_override=True, user_id=1)),
-        call("reviewer", ModelSelection(model_id="review-model", is_override=True, user_id=1)),
-    ]
+    assert call("router", ModelSelection(model_id="route-model", is_override=True, user_id=1)) in resolve.call_args_list
+    assert call("normal", ModelSelection(model_id="answer-model", is_override=True, user_id=1)) in resolve.call_args_list
+    assert call("reviewer", ModelSelection(model_id="review-model", is_override=True, user_id=1)) in resolve.call_args_list
+    # 请求发起时先并行预审用户输入，流结束时再对未审正文做收口核验。
+    assert reviewer.with_structured_output.return_value.ainvoke.await_count == 2
     assert [e.data["content"] for e in events if e.event == "answer"] == ["所选模型的回复"]
     assert events[-1].data["status"] == "completed"
 
@@ -249,9 +249,8 @@ async def test_parallel_compliance_review_emits_violation_signal_and_persists_ca
         context=AgentRuntimeContext(user_id=1),
     )]
 
-    route.assert_awaited_once()
+    # 输入预审即刻命中违规时无需再次调用审核收口。
     review.assert_awaited_once()
-    assert select.call_args_list == [call("normal", ModelSelection(user_id=1))]
 
     violation_events = [e for e in events if e.event == "compliance_violation"]
     assert len(violation_events) == 1
@@ -259,9 +258,10 @@ async def test_parallel_compliance_review_emits_violation_signal_and_persists_ca
     assert violation_events[0].data["notice"] == "该内容不符合使用条款，已隐藏"
     assert "final_message_id" not in events[-1].data
 
-    # 刷新历史时只看到合规拦截卡片，绝不回显已拦截原文。
+    # 刷新历史时只看到用户消息与合规拦截卡片，绝不回显已拦截原文。
     history = await CheckpointHistory(execution).get_messages(thread_id)
     assert len(history.messages) == 2
+    assert history.messages[0].content == "请回答我的问题"
     assert history.messages[1].content == ""
     assert history.messages[1].compliance_violation is not None
     assert history.messages[1].compliance_violation.violated_rules == ["使用条款-第3条"]
@@ -293,7 +293,7 @@ async def test_chitchat_has_no_tools_and_graph_has_no_serial_review_node():
 
     select.assert_called_once_with("chitchat", ModelSelection(model_id="greeting-model", is_override=True, user_id=1))
     classify.assert_awaited_once()
-    evaluate.assert_awaited_once()
+    assert evaluate.await_count == 2
     assert [e.data["content"] for e in events if e.event == "answer"] == ["你好！"]
     assert events[-1].data["status"] == "completed"
 
@@ -329,7 +329,7 @@ async def test_normal_branch_resumes_hitl_without_reclassifying():
     )]
 
     route.assert_awaited_once()
-    audit.assert_awaited_once()
+    assert audit.await_count == 2
     assert select.call_args_list == [
         call("normal", ModelSelection(model_id="chosen-model", is_override=True, user_id=1)),
     ] * 2

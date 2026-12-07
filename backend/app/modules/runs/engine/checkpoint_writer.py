@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
-from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage
 from langgraph.graph.state import CompiledStateGraph
 
 from .compliance_monitor import build_violation_notice
 from .schemas import ReviewDecision
-from .turn_timing import complete_turn_message, latest_assistant_reply
+from .turn_timing import complete_turn_message, latest_assistant_reply, latest_user_message
 
 _TERMINAL_REPLY_NODES = frozenset({"chitchat", "normal"})
 
@@ -21,6 +21,7 @@ async def persist_compliance_violation(
     *,
     verdict: ReviewDecision,
     target_message_id: str = "",
+    incoming_user_message: HumanMessage | None = None,
 ) -> dict[str, Any]:
     """从检查点移除违规原文并落盘合规告警卡片占位，返回下发给前端的事件载荷字段。"""
     violated_rules, notice = build_violation_notice(verdict)
@@ -32,6 +33,26 @@ async def persist_compliance_violation(
     messages: list[BaseMessage] = list(values.get("messages") or [])
 
     patch_messages: list[BaseMessage] = []
+    # 先写入/更新本轮用户消息（放在违规卡片之前），确保即使在 __start__ 挂起写尚未落库时历史顺序仍为 [user, assistant]。
+    completed_turn = complete_turn_message(messages)
+    if completed_turn is not None:
+        patch_messages.append(completed_turn)
+    elif incoming_user_message is not None:
+        existing_latest_user = latest_user_message(messages)
+        already_persisted = (
+            existing_latest_user is not None
+            and (
+                (incoming_user_message.id and existing_latest_user.id == incoming_user_message.id)
+                or existing_latest_user.content == incoming_user_message.content
+                and existing_latest_user.additional_kwargs.get("turn_started_at")
+                == incoming_user_message.additional_kwargs.get("turn_started_at")
+            )
+        )
+        if not already_persisted:
+            completed_incoming = complete_turn_message([incoming_user_message])
+            patch_messages.append(completed_incoming or incoming_user_message)
+            messages.append(incoming_user_message)
+
     latest_ai = latest_assistant_reply(messages)
     removed_ids: set[str] = set()
     if latest_ai is not None and latest_ai.id:
@@ -57,9 +78,6 @@ async def persist_compliance_violation(
             },
         )
     )
-    completed_turn = complete_turn_message(messages)
-    if completed_turn is not None:
-        patch_messages.append(completed_turn)
 
     if hasattr(graph, "aupdate_state"):
         update_values: dict[str, Any] = {
@@ -72,8 +90,10 @@ async def persist_compliance_violation(
         next_nodes = list(snapshot.next) if snapshot and getattr(snapshot, "next", None) else []
         pending_reply_node = next((node for node in next_nodes if node in _TERMINAL_REPLY_NODES), None)
         if pending_reply_node is not None:
-            # 流中途被取消时检查点仍停在回复节点；以该节点身份回写，将图状态干净推进至 END。
             await graph.aupdate_state(config, update_values, as_node=pending_reply_node)
+        elif next_nodes or not values.get("messages"):
+            # 在路由阶段或首帧前即被输入预审拦截时，以终态回复节点身份落盘并将图推进至 END。
+            await graph.aupdate_state(config, update_values, as_node="normal")
         else:
             await graph.aupdate_state(config, update_values)
 
