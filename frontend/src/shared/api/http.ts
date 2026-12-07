@@ -61,6 +61,7 @@ export async function httpGet<T>(
   path: string,
   params?: Record<string, string | number | undefined>,
   signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<T> {
   const search = new URLSearchParams();
   if (params) {
@@ -77,7 +78,7 @@ export async function httpGet<T>(
     url,
     {
       method: 'GET',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...extraHeaders },
       signal,
     },
     !PUBLIC_AUTH_PATHS.has(path),
@@ -93,17 +94,23 @@ export async function httpPost<TReq, TRes>(
   path: string,
   body: TReq,
   signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<TRes> {
-  const response = await httpPostResponse(path, body, signal);
+  const response = await httpPostResponse(path, body, signal, extraHeaders);
   return (await response.json()) as TRes;
 }
 
-export async function httpPostResponse<TReq>(path: string, body: TReq, signal?: AbortSignal): Promise<Response> {
+export async function httpPostResponse<TReq>(
+  path: string,
+  body: TReq,
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
+): Promise<Response> {
   const response = await authorizedFetch(
     `${APP_CONFIG.apiBase}${path}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...extraHeaders },
       body: JSON.stringify(body),
       signal,
     },

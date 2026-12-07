@@ -30,6 +30,7 @@ import type {
   UpdateUserRequest,
 } from '@/protocol/api';
 import { httpGet, httpPost } from '@/shared/api/http';
+import { decryptTransportSecret, getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
 const CONSOLE_USERS_STALE_MS = 30_000;
 const CONSOLE_LIST_STALE_MS = 2 * 60_000;
@@ -46,10 +47,22 @@ export const consoleQueryKeys = {
   mailAccounts: ['console', 'mail-accounts'] as const,
 };
 
+async function decryptPasswordField<T extends { password?: string | null }>(item: T): Promise<T> {
+  if (item.password === undefined || item.password === null) return item;
+  return {
+    ...item,
+    password: await decryptTransportSecret(item.password),
+  };
+}
+
 export function useConsoleUsers() {
   return useQuery({
     queryKey: consoleQueryKeys.users,
-    queryFn: () => httpGet<ConsoleUserItem[]>('/console/users'),
+    queryFn: async ({ signal }) => {
+      const headers = await getClientPubkeyHeaders();
+      const list = await httpGet<ConsoleUserItem[]>('/console/users', undefined, signal, headers);
+      return Promise.all(list.map(decryptPasswordField));
+    },
     staleTime: CONSOLE_USERS_STALE_MS,
   });
 }
@@ -57,8 +70,11 @@ export function useConsoleUsers() {
 export function useUpdateConsoleUser() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: UpdateUserRequest) =>
-      httpPost<UpdateUserRequest, ConsoleUserItem>('/console/users/update', body),
+    mutationFn: async (body: UpdateUserRequest) => {
+      const headers = await getClientPubkeyHeaders();
+      const updated = await httpPost<UpdateUserRequest, ConsoleUserItem>('/console/users/update', body, undefined, headers);
+      return decryptPasswordField(updated);
+    },
     onSuccess: (updated) => {
       queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
         prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
@@ -72,8 +88,11 @@ export function useUpdateConsoleUser() {
 export function useSetConsoleUserStatus() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: SetUserStatusRequest) =>
-      httpPost<SetUserStatusRequest, ConsoleUserItem>('/console/users/set-status', body),
+    mutationFn: async (body: SetUserStatusRequest) => {
+      const headers = await getClientPubkeyHeaders();
+      const updated = await httpPost<SetUserStatusRequest, ConsoleUserItem>('/console/users/set-status', body, undefined, headers);
+      return decryptPasswordField(updated);
+    },
     onSuccess: (updated) => {
       queryClient.setQueryData<ConsoleUserItem[]>(consoleQueryKeys.users, (prev) =>
         prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
@@ -289,7 +308,11 @@ export function useDeleteAnnouncement() {
 export function useConsoleMailAccounts() {
   return useQuery({
     queryKey: consoleQueryKeys.mailAccounts,
-    queryFn: () => httpGet<MailAccountItem[]>('/console/mail-accounts'),
+    queryFn: async ({ signal }) => {
+      const headers = await getClientPubkeyHeaders();
+      const list = await httpGet<MailAccountItem[]>('/console/mail-accounts', undefined, signal, headers);
+      return Promise.all(list.map(decryptPasswordField));
+    },
     staleTime: CONSOLE_LIST_STALE_MS,
   });
 }
@@ -297,8 +320,11 @@ export function useConsoleMailAccounts() {
 export function useCreateMailAccount() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: CreateMailAccountRequest) =>
-      httpPost<CreateMailAccountRequest, MailAccountItem>('/console/mail-accounts/create', body),
+    mutationFn: async (body: CreateMailAccountRequest) => {
+      const headers = await getClientPubkeyHeaders();
+      const created = await httpPost<CreateMailAccountRequest, MailAccountItem>('/console/mail-accounts/create', body, undefined, headers);
+      return decryptPasswordField(created);
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
     },
@@ -308,8 +334,11 @@ export function useCreateMailAccount() {
 export function useUpdateMailAccount() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: UpdateMailAccountRequest) =>
-      httpPost<UpdateMailAccountRequest, MailAccountItem>('/console/mail-accounts/update', body),
+    mutationFn: async (body: UpdateMailAccountRequest) => {
+      const headers = await getClientPubkeyHeaders();
+      const updated = await httpPost<UpdateMailAccountRequest, MailAccountItem>('/console/mail-accounts/update', body, undefined, headers);
+      return decryptPasswordField(updated);
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
     },
@@ -319,8 +348,11 @@ export function useUpdateMailAccount() {
 export function useToggleMailAccount() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: ToggleMailAccountRequest) =>
-      httpPost<ToggleMailAccountRequest, MailAccountItem>('/console/mail-accounts/toggle', body),
+    mutationFn: async (body: ToggleMailAccountRequest) => {
+      const headers = await getClientPubkeyHeaders();
+      const updated = await httpPost<ToggleMailAccountRequest, MailAccountItem>('/console/mail-accounts/toggle', body, undefined, headers);
+      return decryptPasswordField(updated);
+    },
     onSuccess: (updated) => {
       queryClient.setQueryData<MailAccountItem[]>(consoleQueryKeys.mailAccounts, (prev) =>
         prev ? prev.map((item) => (item.id === updated.id ? updated : item)) : prev,
@@ -344,8 +376,11 @@ export function useDeleteMailAccount() {
 export function useTestMailAccount() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: TestMailAccountRequest) =>
-      httpPost<TestMailAccountRequest, MailAccountItem>('/console/mail-accounts/test', body),
+    mutationFn: async (body: TestMailAccountRequest) => {
+      const headers = await getClientPubkeyHeaders();
+      const tested = await httpPost<TestMailAccountRequest, MailAccountItem>('/console/mail-accounts/test', body, undefined, headers);
+      return decryptPasswordField(tested);
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: consoleQueryKeys.mailAccounts });
     },

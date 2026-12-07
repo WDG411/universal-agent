@@ -1,0 +1,110 @@
+// 浏览器会话级临时密钥对（WebCrypto RSA-OAEP 2048 + AES-256-GCM），用于敏感凭据响应体密文传输与前端本地解密。
+// 私钥以 extractable: false 仅驻留内存，零硬编码静态密钥，页面刷新即自动轮换。
+
+const TRANSPORT_SECRET_PREFIX = 'enc:v1:';
+export const CLIENT_PUBKEY_HEADER = 'X-Client-Pubkey';
+
+interface EphemeralKeyPair {
+  privateKey: CryptoKey;
+  publicKeySpkiB64: string;
+}
+
+let keyPairPromise: Promise<EphemeralKeyPair | null> | null = null;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+function getOrCreateKeyPair(): Promise<EphemeralKeyPair | null> {
+  if (typeof globalThis.crypto?.subtle === 'undefined') {
+    return Promise.resolve(null);
+  }
+  if (!keyPairPromise) {
+    keyPairPromise = (async () => {
+      try {
+        const pair = await globalThis.crypto.subtle.generateKey(
+          {
+            name: 'RSA-OAEP',
+            modulusLength: 2048,
+            publicExponent: new Uint8Array([1, 0, 1]),
+            hash: 'SHA-256',
+          },
+          false,
+          ['encrypt', 'decrypt'],
+        );
+        const spki = await globalThis.crypto.subtle.exportKey('spki', pair.publicKey);
+        return {
+          privateKey: pair.privateKey,
+          publicKeySpkiB64: bytesToBase64(new Uint8Array(spki)),
+        };
+      } catch {
+        keyPairPromise = null;
+        return null;
+      }
+    })();
+  }
+  return keyPairPromise;
+}
+
+/** 生成用于请求头的客户端临时公钥（不支持 WebCrypto 的非安全上下文自动降级为空头）。 */
+export async function getClientPubkeyHeaders(): Promise<Record<string, string>> {
+  const pair = await getOrCreateKeyPair();
+  if (!pair) return {};
+  return { [CLIENT_PUBKEY_HEADER]: pair.publicKeySpkiB64 };
+}
+
+/** 解密后端使用客户端临时公钥封装的 `enc:v1:...` 混合密文；非密文值原样透传。 */
+export async function decryptTransportSecret(value: string | null | undefined): Promise<string | null> {
+  if (value === null || value === undefined) return null;
+  if (!value.startsWith(TRANSPORT_SECRET_PREFIX)) return value;
+
+  const pair = await getOrCreateKeyPair();
+  if (!pair) return null;
+
+  const parts = value.slice(TRANSPORT_SECRET_PREFIX.length).split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const wrappedKey = base64ToBytes(parts[0]);
+    const iv = base64ToBytes(parts[1]);
+    const ciphertext = base64ToBytes(parts[2]);
+
+    const rawAesKey = await globalThis.crypto.subtle.decrypt(
+      { name: 'RSA-OAEP' },
+      pair.privateKey,
+      toArrayBuffer(wrappedKey),
+    );
+    const aesKey = await globalThis.crypto.subtle.importKey(
+      'raw',
+      rawAesKey,
+      { name: 'AES-GCM' },
+      false,
+      ['decrypt'],
+    );
+    const plainBuffer = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+      aesKey,
+      toArrayBuffer(ciphertext),
+    );
+    return new TextDecoder().decode(plainBuffer);
+  } catch {
+    return null;
+  }
+}

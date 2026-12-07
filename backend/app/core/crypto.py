@@ -1,12 +1,21 @@
-# 跨模块共享的对称凭据加解密原语（模型平台 API Key、SMTP 发信密码、个人 MinerU Token 共用）。
+# 跨模块共享的凭据加解密原语（存库 Fernet 对称加密 + 响应传输 RSA-OAEP/AES-256-GCM 混合封装）。
 
-from base64 import urlsafe_b64encode
+from __future__ import annotations
+
+from base64 import b64decode, b64encode, urlsafe_b64encode
 from hashlib import sha256
+import os
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
+
+CLIENT_PUBKEY_HEADER = "X-Client-Pubkey"
+TRANSPORT_SECRET_PREFIX = "enc:v1:"
 
 
 def _cipher() -> Fernet:
@@ -36,3 +45,52 @@ def decrypt_key(value: bytes) -> str:
             "无法读取已加密凭据，请检查服务端 MODEL_API_KEY_ENCRYPTION_SECRET 配置",
             code="MODEL_KEY_DECRYPTION_FAILED",
         ) from exc
+
+
+def _load_client_rsa_pubkey(pubkey_b64: str) -> rsa.RSAPublicKey:
+    try:
+        der = b64decode(pubkey_b64.strip(), validate=True)
+        pub = serialization.load_der_public_key(der)
+    except Exception as exc:  # noqa: BLE001
+        raise ApplicationError(
+            "无效的客户端传输公钥格式",
+            status_code=400,
+            code="INVALID_CLIENT_PUBKEY",
+        ) from exc
+    if not isinstance(pub, rsa.RSAPublicKey) or pub.key_size < 2048:
+        raise ApplicationError(
+            "客户端传输公钥必须是不少于 2048 位的 RSA 公钥",
+            status_code=400,
+            code="INVALID_CLIENT_PUBKEY",
+        )
+    return pub
+
+
+def seal_secret_for_client(plaintext: str | None, client_pubkey_b64: str | None) -> str | None:
+    """使用客户端会话临时 RSA-OAEP 公钥 + 随机 AES-256-GCM 密钥封装敏感文本，避免响应体明文传输。
+
+    信封格式：`enc:v1:<b64(rsa_oaep_wrapped_aes_key)>.<b64(gcm_nonce_12B)>.<b64(aes_gcm_ciphertext_with_tag)>`
+    """
+    if plaintext is None:
+        return None
+    if not client_pubkey_b64 or not client_pubkey_b64.strip():
+        return plaintext
+
+    pub = _load_client_rsa_pubkey(client_pubkey_b64)
+    aes_key = os.urandom(32)
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(aes_key).encrypt(nonce, plaintext.encode("utf-8"), None)
+    wrapped_key = pub.encrypt(
+        aes_key,
+        padding.OAEP(
+            mgf=padding.MGF1(algorithm=hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=None,
+        ),
+    )
+    return (
+        f"{TRANSPORT_SECRET_PREFIX}"
+        f"{b64encode(wrapped_key).decode('ascii')}."
+        f"{b64encode(nonce).decode('ascii')}."
+        f"{b64encode(ciphertext).decode('ascii')}"
+    )
