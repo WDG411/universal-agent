@@ -17,6 +17,7 @@ import { modelRoleGroups } from './labels';
 import { ModelEditor } from './ModelEditor';
 import { BailianQuotaDialog } from './BailianQuotaDialog';
 import { PlatformEditor } from './PlatformEditor';
+import { useAutoSelectDefaultRoles } from './useAutoSelectDefaultRoles';
 import { VoiceReferenceRecovery } from './VoiceReferenceRecovery';
 
 export type ModelSettingsTab = 'platforms' | 'models' | 'roles';
@@ -66,6 +67,7 @@ function RoleRow({
 
 export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   const query = useModelConsole();
+  useAutoSelectDefaultRoles();
   const action = useModelConsoleAction();
   const bailianImport = useImportBailian();
   const voiceCleanup = useClearLocalVoiceProfiles();

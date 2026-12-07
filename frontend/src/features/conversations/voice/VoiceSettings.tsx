@@ -42,6 +42,16 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   });
 
   useEffect(() => {
+    if (!config) return;
+    const next: { asrId?: string; voiceId?: string } = {};
+    if (!preference?.asrId && asrId) next.asrId = asrId;
+    if (!preference?.voiceId && voiceId) next.voiceId = voiceId;
+    if (next.asrId || next.voiceId) {
+      select(accountId, next);
+    }
+  }, [accountId, asrId, config, preference?.asrId, preference?.voiceId, select, voiceId]);
+
+  useEffect(() => {
     if (!playingKey || voicePlaybackTarget(config, playingKey)) return;
     let cancelled = false;
     queueMicrotask(() => { if (!cancelled) stopPlayback(); });

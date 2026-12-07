@@ -12,7 +12,7 @@ from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota
 from app.infra.speech import MAX_TTS_TEXT_CHARS, DashScopeSpeech, SpeechInputError, SpeechProviderError, get_tts_spec
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
-from app.modules.models.service import ModelCatalogService, SpeechModelConnection
+from app.modules.models.service import ModelCatalogService, SpeechModelConnection, SpeechModelOption
 
 from .repository import VoiceProfile, VoiceProfileRepository
 from .schemas import (
@@ -37,6 +37,19 @@ def _provider(model: SpeechModelConnection) -> DashScopeSpeech:
 
 def _voice_item(profile: VoiceProfile) -> VoiceProfileItem:
     return VoiceProfileItem(id=profile.id, model_id=profile.model_id, name=profile.name, status=profile.status)
+
+
+def _voice_model_option(model: SpeechModelOption) -> VoiceModelOption:
+    return VoiceModelOption(
+        id=model.id,
+        label=model.display_name,
+        quota_total=model.quota_total,
+        quota_used=model.quota_used,
+        quota_remaining=model.quota_remaining,
+        quota_reset_policy=model.quota_reset_policy,
+        quota_expires_at=model.quota_expires_at,
+        quota_exhausted=model.quota_exhausted,
+    )
 
 
 def _spoken_text(content: str) -> str:
@@ -85,9 +98,9 @@ class VoiceService:
             if spec is None:
                 continue
             options = system_voices if spec.system_preview is not None else enrollment_models
-            options.append(VoiceModelOption(id=model.id, label=model.display_name))
+            options.append(_voice_model_option(model))
         return VoiceConfig(
-            asr_models=[VoiceModelOption(id=model.id, label=model.display_name) for model in asr_models],
+            asr_models=[_voice_model_option(model) for model in asr_models],
             tts_models=enrollment_models,
             voices=[_voice_item(profile) for profile in profiles],
             system_voices=system_voices,

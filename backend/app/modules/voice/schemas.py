@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -12,6 +13,12 @@ VoiceStatus = Literal["pending", "ready", "failed"]
 class VoiceModelOption(BaseModel):
     id: str
     label: str
+    quota_total: int | None = None
+    quota_used: int = 0
+    quota_remaining: int | None = None
+    quota_reset_policy: str | None = None
+    quota_expires_at: datetime | None = None
+    quota_exhausted: bool = False
 
 
 class VoiceProfileItem(BaseModel):

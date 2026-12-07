@@ -22,6 +22,7 @@ import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/atta
 import { useDiagnostics } from '@/features/diagnostics/controller';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
 import { KnowledgeWorkspace } from '@/features/knowledge/components/KnowledgeWorkspace';
+import { useAutoSelectDefaultRoles } from '@/features/models/useAutoSelectDefaultRoles';
 import { logoutAuthSession } from '@/shared/api/token';
 import { cn } from '@/shared/lib/cn';
 import { clearWorkspaceSession } from './session';
@@ -37,6 +38,7 @@ export function AppLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const user = useAuthStore((s) => s.user);
+  useAutoSelectDefaultRoles();
   const { isInspectorOpen, toggleInspector } = useDiagnostics();
   const { data: knowledgeBases = [] } = useKnowledgeBaseList();
   useKnowledgeIngestionEvents();
