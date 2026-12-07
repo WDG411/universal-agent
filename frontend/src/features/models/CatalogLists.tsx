@@ -33,15 +33,6 @@ function RowActions({ name, onEdit, onDelete, children }: {
   );
 }
 
-function EntryStatus({ label, color, textTone }: { label: string; color: string; textTone: string }) {
-  return (
-    <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap', textTone)}>
-      <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', color)} />
-      {label}
-    </span>
-  );
-}
-
 function formatQuotaCount(value: number): string {
   if (value >= 1_000_000) {
     const m = value / 1_000_000;
@@ -54,44 +45,90 @@ function formatQuotaCount(value: number): string {
   return String(value);
 }
 
+// 参考百炼官方视觉：上方主题色圆角进度条，下方紧贴左对齐无衬线「剩 X / 共 Y」文案；耗尽时显示「免费额度已用尽」。
 function QuotaCell({ model }: { model: ModelEntry }) {
+  const exhausted = Boolean(model.quota_exhausted);
   const total = model.quota_total;
+
+  if (exhausted) {
+    return (
+      <div className="mx-auto flex w-full max-w-[168px] flex-col gap-1.5 text-left">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#FEE2E2]">
+          <div className="h-full w-0 rounded-full bg-[#DC2626]" />
+        </div>
+        <span className="text-xs font-medium text-[#DC2626]">免费额度已用尽</span>
+      </div>
+    );
+  }
+
   if (total == null || total <= 0) {
     return <span className="text-xs text-[#94A3B8]">—</span>;
   }
+
   const used = Math.max(0, model.quota_used ?? 0);
   const remaining = model.quota_remaining ?? Math.max(0, total - used);
+  if (remaining <= 0) {
+    return (
+      <div className="mx-auto flex w-full max-w-[168px] flex-col gap-1.5 text-left">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#FEE2E2]" />
+        <span className="text-xs font-medium text-[#DC2626]">免费额度已用尽</span>
+      </div>
+    );
+  }
+
   const pct = Math.max(0, Math.min(100, Math.round((remaining / total) * 100)));
-  const barColor = pct <= 10 ? 'bg-[#DC2626]' : pct <= 30 ? 'bg-[#D97706]' : 'bg-[#1D4ED8]';
+  const barColor = pct <= 10 ? 'bg-[#DC2626]' : pct <= 25 ? 'bg-[#D97706]' : 'bg-[#1D4ED8]';
 
   return (
-    <div className="mx-auto flex w-full max-w-[152px] flex-col gap-1">
-      <div className="flex items-center justify-between gap-1.5 font-mono text-[11px] tabular-nums">
-        <span className={cn('font-medium', pct <= 10 ? 'text-[#DC2626]' : 'text-[#0F172A]')}>
-          剩 {formatQuotaCount(remaining)}
-        </span>
-        <span className="text-[#64748B]">/ {formatQuotaCount(total)}</span>
-      </div>
+    <div className="mx-auto flex w-full max-w-[168px] flex-col gap-1.5 text-left">
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
         <div className={cn('h-full rounded-full transition-all', barColor)} style={{ width: `${pct}%` }} />
       </div>
-      {model.quota_reset_policy === 'monthly' && (
-        <span className="text-[10px] text-[#64748B]">每月1日重置</span>
+      <div className="text-xs leading-none tabular-nums text-[#475569]">
+        <span className="font-medium text-[#0F172A]">剩 {formatQuotaCount(remaining)}</span>
+        <span className="mx-1 text-[#94A3B8]">/</span>
+        <span>共 {formatQuotaCount(total)}</span>
+      </div>
+    </div>
+  );
+}
+
+function formatExpiryDate(iso: string): { dateText: string; daysLeft: number } | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const daysLeft = Math.ceil((date.getTime() - Date.now()) / 86_400_000);
+  return { dateText: `${year}/${month}/${day}`, daysLeft };
+}
+
+function ExpiryCell({ model }: { model: ModelEntry }) {
+  if (model.quota_reset_policy === 'monthly') {
+    return <span className="text-xs font-medium text-[#0F766E]">每月刷新</span>;
+  }
+  if (!model.quota_expires_at) {
+    return <span className="text-xs text-[#94A3B8]">—</span>;
+  }
+  const parsed = formatExpiryDate(model.quota_expires_at);
+  if (!parsed) {
+    return <span className="text-xs text-[#94A3B8]">—</span>;
+  }
+  return (
+    <div className="flex flex-col items-center gap-0.5 text-xs tabular-nums">
+      <span className="text-[#0F172A]">{parsed.dateText}</span>
+      {parsed.daysLeft <= 0 ? (
+        <span className="text-[11px] font-medium text-[#DC2626]">已过期</span>
+      ) : (
+        <span className={cn('text-[11px]', parsed.daysLeft <= 7 ? 'font-medium text-[#D97706]' : 'text-[#64748B]')}>
+          剩余 {parsed.daysLeft} 天
+        </span>
       )}
     </div>
   );
 }
 
 const byName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-
-const modelStatuses = {
-  enabled: { label: '已启用', color: 'bg-[#059669]', textTone: 'text-[#0F766E]' },
-  disabled: { label: '已停用', color: 'bg-slate-400', textTone: 'text-[#64748B]' },
-};
-
-function modelStatus(model: ModelEntry): keyof typeof modelStatuses {
-  return model.enabled ? 'enabled' : 'disabled';
-}
 
 export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatform }: ListActions<ModelEntry> & {
   catalog: ModelConsoleResponse;
@@ -105,12 +142,10 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
     ([value, label]) => ({ value, label }),
   );
   const typeOptions = Object.entries(modelKindLabel).map(([value, label]) => ({ value, label }));
-  const statusOptions = Object.entries(modelStatuses).map(([value, { label }]) => ({ value, label }));
 
   const filters: CatalogFilter<ModelEntry>[] = [
     { column: 'platform', label: '平台', options: platformOptions, valueOf: (row) => row.platform_id },
     { column: 'kind', label: '类型', options: typeOptions, valueOf: (row) => row.kind },
-    { column: 'status', label: '状态', options: statusOptions, valueOf: (row) => modelStatus(row) },
   ];
 
   const columns: ColumnDef<ModelEntry, unknown>[] = [
@@ -120,7 +155,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       accessorKey: 'display_name',
       enableSorting: true,
       sortingFn: (a, b) => byName.compare(a.original.display_name, b.original.display_name),
-      meta: { widthClass: 'w-[28%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[26%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => (
         <span className="font-mono text-[13px] font-medium text-[#0F172A]">{row.original.display_name}</span>
       ),
@@ -136,7 +171,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       id: 'kind',
       header: '类型',
       enableSorting: false,
-      meta: { widthClass: 'w-[12%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[10%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => <span className="text-[13px] text-[#475569]">{modelKindLabel[row.original.kind]}</span>,
     },
     {
@@ -144,15 +179,22 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       header: '剩余额度',
       enableSorting: true,
       sortingFn: (a, b) => (a.original.quota_remaining ?? -1) - (b.original.quota_remaining ?? -1),
-      meta: { widthClass: 'w-[20%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[22%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => <QuotaCell model={row.original} />,
     },
     {
-      id: 'status',
-      header: '状态',
-      enableSorting: false,
-      meta: { widthClass: 'w-[12%]' } satisfies CatalogColumnMeta,
-      cell: ({ row }) => <EntryStatus {...modelStatuses[modelStatus(row.original)]} />,
+      id: 'expiry',
+      header: '到期时间',
+      enableSorting: true,
+      sortingFn: (a, b) => {
+        const score = (m: ModelEntry) => {
+          if (m.quota_reset_policy === 'monthly') return Number.MAX_SAFE_INTEGER;
+          return m.quota_expires_at ? new Date(m.quota_expires_at).getTime() : -1;
+        };
+        return score(a.original) - score(b.original);
+      },
+      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <ExpiryCell model={row.original} />,
     },
   ];
 
@@ -161,7 +203,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       id: 'actions',
       header: '操作',
       enableSorting: false,
-      meta: { widthClass: 'w-[14%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[12%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => (
         <RowActions
           name={row.original.display_name}

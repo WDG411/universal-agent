@@ -52,11 +52,13 @@ class ModelEntry(Base):
     disable_thinking: Mapped[bool] = mapped_column(Boolean, default=False)
     # 仅向量型有维度，修改后生成新索引身份并重新入库。
     dimensions: Mapped[int | None] = mapped_column(Integer)
-    # 初始免费总额度、累计已用额度、计量单位与重置策略（后续可对接百炼官方实时额度接口同步）。
+    # 初始免费总额度、累计已用额度、计量单位、重置策略、到期时间与耗尽标记。
     quota_total: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
     quota_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     quota_unit: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     quota_reset_policy: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    quota_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    quota_exhausted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 

@@ -208,6 +208,8 @@ export interface ModelEntry extends ModelCreate {
   quota_remaining?: number | null;
   quota_unit?: string | null;
   quota_reset_policy?: string | null;
+  quota_expires_at?: string | null;
+  quota_exhausted?: boolean;
 }
 
 export interface PlatformCreate {
