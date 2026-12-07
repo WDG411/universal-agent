@@ -1,7 +1,9 @@
-// 模型自动选型排序器：未配置职责或语音模型时，按「同步可用 → 剩余额度最大 → 过期/刷新最快 → 名称排序」挑出默认候选。
+// 模型自动选型排序器：按模型所属领域（对话 / 向量 / 重排 / 语音）过滤专用或异步子类型后，
+// 再按「剩余额度最大 → 过期/刷新最快 → 名称排序」挑选默认候选，不修改目录本身。
 
 export interface AutoSelectableModel {
   id: string;
+  kind?: string;
   display_name?: string;
   upstream_name?: string;
   label?: string;
@@ -13,9 +15,28 @@ export interface AutoSelectableModel {
   quota_exhausted?: boolean;
 }
 
-function isAsyncBatchModel(model: AutoSelectableModel): boolean {
-  const target = (model.upstream_name ?? model.display_name ?? model.label ?? '').toLowerCase();
-  return /-async(?:-|$)/.test(target);
+const SPECIALIZED_CHAT_PATTERN = /^(?:decision-model|gui-|tongyi-intent-detect)|-(?:ocr|mt|realtime|character)(?:-|$)/i;
+const SPECIALIZED_EMBEDDING_PATTERN = /-(?:async|vision|vl)(?:-|$)/i;
+const SPECIALIZED_RERANK_PATTERN = /-vl(?:-|$)/i;
+
+function domainSuitabilityTier(model: AutoSelectableModel): number {
+  const target = (model.upstream_name ?? model.display_name ?? model.label ?? '').trim().toLowerCase();
+  if (!target) return 0;
+
+  // 0: 领域内通用同步模型优先；1: 专用/异步/视觉变体降权垫底（仍保留在目录中供手动选用）。
+  if (model.kind === 'chat') {
+    return SPECIALIZED_CHAT_PATTERN.test(target) ? 1 : 0;
+  }
+  if (model.kind === 'embedding') {
+    return SPECIALIZED_EMBEDDING_PATTERN.test(target) ? 1 : 0;
+  }
+  if (model.kind === 'rerank') {
+    return SPECIALIZED_RERANK_PATTERN.test(target) ? 1 : 0;
+  }
+  if (/-async(?:-|$)/i.test(target)) {
+    return 1;
+  }
+  return 0;
 }
 
 function resolveRemainingQuota(model: AutoSelectableModel): number | null {
@@ -63,9 +84,8 @@ export function compareAutoSelectableModels(
   right: AutoSelectableModel,
   nowMs: number = Date.now(),
 ): number {
-  // 异步批处理模型（如 text-embedding-async-v2）不适用于实时同步接口，自动选型时降权垫底。
-  const asyncDiff = Number(isAsyncBatchModel(left)) - Number(isAsyncBatchModel(right));
-  if (asyncDiff !== 0) return asyncDiff;
+  const domainDiff = domainSuitabilityTier(left) - domainSuitabilityTier(right);
+  if (domainDiff !== 0) return domainDiff;
 
   const leftRemaining = resolveRemainingQuota(left);
   const rightRemaining = resolveRemainingQuota(right);
