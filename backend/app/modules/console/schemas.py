@@ -6,10 +6,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.common.prompts import SystemPromptRole
+
 
 UserStatus = Literal["active", "disabled"]
 AnnouncementLevel = Literal["info", "warning", "important"]
-PromptRole = Literal["router", "chitchat", "normal", "reviewer"]
+PromptRole = SystemPromptRole
 
 
 class ConsoleUserItem(BaseModel):

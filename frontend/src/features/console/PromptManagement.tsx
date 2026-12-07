@@ -14,6 +14,7 @@ const ROLE_LABELS: Record<SystemPromptRole, string> = {
   chitchat: '闲聊模型',
   normal: '通用模型',
   reviewer: '合规审核',
+  document_repair: '解析修复',
 };
 
 export function PromptManagement() {

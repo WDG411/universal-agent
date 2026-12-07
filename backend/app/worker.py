@@ -12,6 +12,7 @@ from app.infra.llm import model_registry  # 关闭此进程持有的模型客户
 from app.infra.milvus import close_milvus_store  # 关闭当前 Worker 的向量客户端。
 from app.modules.knowledge.ingestion.adapters import open_vector_index
 from app.modules.knowledge.ingestion.parsers import parse_document_to_markdown
+from app.modules.knowledge.ingestion.repairer import repair_parsed_markdown
 from app.modules.knowledge.ingestion.splitter import ParentChildSplitter
 from app.modules.knowledge.ingestion.strategies import IngestionStrategies
 from app.modules.knowledge.ingestion.titles import normalize_document_headings
@@ -33,6 +34,7 @@ async def main() -> None:  # 在单独进程管理队列资源。
         strategies = IngestionStrategies(
             parse=parse_document_to_markdown,
             normalize_titles=normalize_document_headings,
+            repair_markdown=repair_parsed_markdown,
             chunker=ParentChildSplitter(),
             open_index=open_vector_index,
         )

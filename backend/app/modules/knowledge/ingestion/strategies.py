@@ -36,6 +36,17 @@ class DocumentParser(Protocol):
 TitleNormalizer = Callable[[Path, str, int], Awaitable[str]]
 
 
+class MarkdownRepairer(Protocol):
+    async def __call__(
+        self,
+        file_path: Path,
+        raw_markdown: str,
+        user_id: int,
+        *,
+        checkpoint: ParseCheckpoint | None = None,
+    ) -> str: ...
+
+
 class Chunker(Protocol):
     def split(
         self,
@@ -78,3 +89,4 @@ class IngestionStrategies:
     normalize_titles: TitleNormalizer
     chunker: Chunker
     open_index: OpenVectorIndex
+    repair_markdown: MarkdownRepairer | None = None

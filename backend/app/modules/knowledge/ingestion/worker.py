@@ -138,13 +138,20 @@ async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategie
     checkpoint.check_stop()
 
     try:
-        markdown = await strategies.normalize_titles(source, raw, user_id)
+        if strategies.repair_markdown is not None:
+            params = inspect.signature(strategies.repair_markdown).parameters
+            if "checkpoint" in params:
+                markdown = await strategies.repair_markdown(source, raw, user_id, checkpoint=checkpoint)
+            else:
+                markdown = await strategies.repair_markdown(source, raw, user_id)
+        else:
+            markdown = await strategies.normalize_titles(source, raw, user_id)
         if not isinstance(markdown, str) or not markdown.strip():
-            raise ValueError("标题整理未返回有效正文")
+            raise ValueError("解析修复未返回有效正文")
     except ParsePaused:
         raise
     except Exception:
-        logger.warning("标题整理失败，使用已保存的解析原文", file_name=source.name, exc_info=True)
+        logger.warning("文档解析 LLM 修复失败，使用已保存的解析原文", file_name=source.name, exc_info=True)
         markdown = raw
     await asyncio.to_thread(checkpoint.save_markdown, markdown)
     return markdown

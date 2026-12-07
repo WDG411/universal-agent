@@ -28,11 +28,6 @@ export interface SetUserStatusRequest {
   status: ConsoleUserStatus;
 }
 
-export interface SetUserRolesRequest {
-  user_id: number;
-  role_codes: string[];
-}
-
 export interface RevokeUserSessionsRequest {
   user_id: number;
 }
@@ -44,6 +39,11 @@ export interface RevokeSessionsResponse {
 
 export interface DeleteUserRequest {
   user_id: number;
+}
+
+export interface SetUserRolesRequest {
+  user_id: number;
+  role_codes: string[];
 }
 
 export interface PermissionItem {
@@ -95,7 +95,7 @@ export interface ToggleManagedApiRequest {
   enabled: boolean;
 }
 
-export type SystemPromptRole = 'router' | 'chitchat' | 'normal' | 'reviewer';
+export type SystemPromptRole = 'router' | 'chitchat' | 'normal' | 'reviewer' | 'document_repair';
 
 export interface SystemPromptItem {
   key: string;
