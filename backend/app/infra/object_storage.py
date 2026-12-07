@@ -9,8 +9,10 @@ import io
 from pathlib import Path
 import tempfile
 import threading
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
+
+from anyio import to_thread
 
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
@@ -88,13 +90,17 @@ class ObjectStorage:
     def _ensure_bucket_sync(self, bucket: str) -> None:
         if bucket in self._ensured_buckets:
             return
+        client = self._get_client()
         with self._lock:
             if bucket in self._ensured_buckets:
                 return
-            client = self._get_client()
             if not client.bucket_exists(bucket):
-                client.make_bucket(bucket)
-                logger.info("已自动创建 MinIO 业务桶", bucket=bucket)
+                try:
+                    client.make_bucket(bucket)
+                    logger.info("已自动创建 MinIO 业务桶", bucket=bucket)
+                except Exception as exc:
+                    if getattr(exc, "code", None) != "BucketAlreadyOwnedByYou":
+                        raise
             self._ensured_buckets.add(bucket)
 
     def _put_file_sync(self, bucket: str, object_key: str, local_path: Path, content_type: str) -> str:
@@ -113,6 +119,32 @@ class ObjectStorage:
             tmp_file.write_bytes(data)
             client.fput_object(bucket, object_key, str(tmp_file), content_type=content_type)
         return build_minio_uri(bucket, object_key)
+
+    def _put_stream_sync(self, bucket: str, object_key: str, source: BinaryIO, content_type: str) -> str:
+        self._ensure_bucket_sync(bucket)
+        length = source.seek(0, io.SEEK_END)
+        source.seek(0)
+        self._get_client().put_object(
+            bucket, object_key, source, length=length, content_type=content_type, num_parallel_uploads=1,
+        )
+        return build_minio_uri(bucket, object_key)
+
+    async def put_stream(
+        self, object_key: str, source: BinaryIO, *, content_type: str = "application/octet-stream", bucket: str | None = None,
+    ) -> str:
+        """上传调用方持有的可定位文件，由调用方负责关闭。"""
+        target_bucket = bucket or settings.minio.knowledge_bucket
+        try:
+            return await to_thread.run_sync(self._put_stream_sync, target_bucket, object_key, source, content_type)
+        except ApplicationError:
+            raise
+        except Exception as exc:
+            logger.error("上传对象至 MinIO 失败", bucket=target_bucket, object_key=object_key, exc_info=True)
+            raise ApplicationError(
+                "对象存储暂不可用，文件上传失败，请稍后重试",
+                status_code=503,
+                code="OBJECT_STORAGE_UNAVAILABLE",
+            ) from exc
 
     async def put_file(
         self,
@@ -200,7 +232,7 @@ class ObjectStorage:
         with tempfile.TemporaryDirectory(prefix="minio_obj_") as tmp_dir:
             dest_path = Path(tmp_dir) / filename
             try:
-                await asyncio.to_thread(self._download_to_sync, storage_path, dest_path)
+                await to_thread.run_sync(self._download_to_sync, storage_path, dest_path)
             except Exception as exc:  # noqa: BLE001
                 if getattr(exc, "code", None) in _NOT_FOUND_CODES:
                     raise FileNotFoundError(storage_path) from exc
@@ -211,11 +243,6 @@ class ObjectStorage:
                     code="OBJECT_STORAGE_UNAVAILABLE",
                 ) from exc
             yield dest_path
-
-    async def get_bytes(self, storage_path: str) -> bytes:
-        """读取指定对象的全部字节；对象不存在时抛出 FileNotFoundError。"""
-        async with self.open_local_copy(storage_path) as local_path:
-            return await asyncio.to_thread(local_path.read_bytes)
 
     def _delete_object_sync(self, storage_path: str) -> None:
         if not is_minio_uri(storage_path):

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 import io
 import json
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
 import zipfile
 
 from .audio_codec import SpeechInputError
@@ -130,10 +130,10 @@ class VoicePackageRegistry:
     def get(self, model_id: str) -> VoicePackageHandler | None:
         return self._by_model_id.get(model_id)
 
-    def inspect_and_validate(self, zip_bytes: bytes) -> DetectedVoicePackage:
-        """在内存中自动识别音色包类型并完成完整性、Zip Slip、Zip Bomb 与资产校验。"""
+    def inspect_and_validate(self, archive: bytes | BinaryIO) -> DetectedVoicePackage:
+        """逐块读取音色包，完成完整性、解压限制与资产校验。"""
         try:
-            zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+            zf = zipfile.ZipFile(io.BytesIO(archive) if isinstance(archive, bytes) else archive)
         except zipfile.BadZipFile as exc:
             raise SpeechInputError("请上传有效的 .zip 音色模型包") from exc
 

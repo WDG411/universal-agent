@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import io
 from pathlib import Path
 import sys
+from threading import Thread
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -69,6 +70,27 @@ class _FakeMinioClient:
             for (b, key) in list(self.objects)
             if b == bucket and key.startswith(prefix)
         ]
+
+
+def test_first_put_initializes_lazy_client_without_waiting_on_its_bucket_lock(monkeypatch, tmp_path):
+    client = _FakeMinioClient()
+    module = ModuleType("minio")
+    module.Minio = lambda *args, **kwargs: client
+    monkeypatch.setitem(sys.modules, "minio", module)
+    store = MinioDocumentStore()
+    source = tmp_path / "first.txt"
+    source.write_bytes(b"first object")
+
+    upload = Thread(
+        target=store._put_file_sync,
+        args=("first-bucket", "first.txt", source, "text/plain"),
+        daemon=True,
+    )
+    upload.start()
+    upload.join(timeout=2)
+
+    assert not upload.is_alive()
+    assert client.objects[("first-bucket", "first.txt")] == b"first object"
 
 
 @pytest.mark.asyncio

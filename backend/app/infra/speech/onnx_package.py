@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from pathlib import Path
 import shutil
+from typing import BinaryIO
 import zipfile
 
 from .audio_codec import SpeechInputError, SpeechProviderError
@@ -38,7 +39,7 @@ def _iter_safe_entries(zf: zipfile.ZipFile, *, max_files: int) -> list[tuple[zip
 
 
 def extract_voice_zip(
-    zip_bytes: bytes,
+    archive: bytes | Path | BinaryIO,
     target_dir: Path,
     *,
     max_uncompressed_bytes: int = MAX_ONNX_UNCOMPRESSED_BYTES,
@@ -47,7 +48,7 @@ def extract_voice_zip(
 ) -> Path:
     """通用安全流式解压任意已注册音色包（防 Zip Slip 路径穿越与 Zip Bomb 解压炸弹）。"""
     try:
-        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+        zf = zipfile.ZipFile(io.BytesIO(archive) if isinstance(archive, bytes) else archive)
     except zipfile.BadZipFile as exc:
         raise SpeechInputError("请上传有效的 .zip 音色模型包") from exc
 
@@ -157,13 +158,17 @@ def extract_onnx_voice_zip(
         raise
 
 
-def pack_onnx_voice_zip(voice_dir: Path) -> bytes:
-    """将本地存量音色包目录打包为可下载的 .zip 文件（用于兼容历史本地路径）。"""
+def write_onnx_voice_zip(voice_dir: Path, destination: Path | BinaryIO) -> None:
+    """将本地存量音色写入可下载的 ZIP。"""
     if not voice_dir.is_dir():
         raise SpeechProviderError("本地音色模型文件已丢失")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(voice_dir.rglob("*")):
             if file_path.is_file():
                 zf.write(file_path, arcname=file_path.relative_to(voice_dir).as_posix())
-    return buf.getvalue()
+
+
+def pack_onnx_voice_zip(voice_dir: Path) -> bytes:
+    buffer = io.BytesIO()
+    write_onnx_voice_zip(voice_dir, buffer)
+    return buffer.getvalue()

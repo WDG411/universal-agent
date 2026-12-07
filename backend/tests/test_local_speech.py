@@ -333,9 +333,9 @@ async def test_import_download_synthesize_and_delete_onnx_voice_in_minio(monkeyp
     assert not (tmp_path / "cache" / "10" / str(created.id)).exists()
 
     # 下载直接返回 MinIO 原始归档
-    filename, downloaded = await svc.download_onnx_voice(10, created.id)
-    assert filename == "我的音色.zip"
-    assert downloaded == archive
+    async with svc.open_onnx_voice_download(10, created.id) as (filename, downloaded):
+        assert filename == "我的音色.zip"
+        assert downloaded.read_bytes() == archive
 
     # 推理时按需拉取至本地可重建缓存目录
     synthesized_dirs: list[Path] = []
@@ -359,5 +359,6 @@ async def test_import_download_synthesize_and_delete_onnx_voice_in_minio(monkeyp
     assert not cache_dir.exists()
 
     with pytest.raises(ApplicationError) as exc_info:
-        await svc.download_onnx_voice(10, created.id)
+        async with svc.open_onnx_voice_download(10, created.id):
+            pytest.fail("已删除音色的下载不能进入上下文")
     assert exc_info.value.code == "VOICE_NOT_FOUND"

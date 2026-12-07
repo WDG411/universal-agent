@@ -1,11 +1,14 @@
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
+from functools import partial
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
+from typing import BinaryIO
 from uuid import UUID, uuid4
 
-from anyio import CancelScope, move_on_after
+from anyio import CancelScope, move_on_after, to_thread
 
 from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
@@ -38,11 +41,11 @@ from app.infra.speech import (
     is_gptsovits_dir_ready,
     is_offline_tts_ready,
     is_self_owned_voice,
-    pack_onnx_voice_zip,
     remove_onnx_voice_dir,
     synthesize_edge_tts,
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
+    write_onnx_voice_zip,
 )
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
@@ -244,25 +247,24 @@ class VoiceService:
                 raise
         return _voice_item(profile)
 
-    async def import_onnx_voice(self, user_id: int, name: str, zip_bytes: bytes) -> VoiceProfileItem:
+    async def import_onnx_voice(self, user_id: int, name: str, archive: bytes | BinaryIO) -> VoiceProfileItem:
         """通过音色包注册表自动识别引擎（ONNX / GPT-SoVITS / 后续扩展）并安全校验后持久化存入 MinIO。"""
         name = name.strip()
         if not name:
             raise ApplicationError("请输入音色名称", status_code=422, code="INVALID_VOICE_NAME")
         try:
-            detected = await asyncio.to_thread(VOICE_PACKAGE_REGISTRY.inspect_and_validate, zip_bytes)
+            detected = await to_thread.run_sync(VOICE_PACKAGE_REGISTRY.inspect_and_validate, archive)
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
 
         voice_id = uuid4()
         storage = get_object_storage()
         object_key = make_voice_object_key(user_id, voice_id, ".zip")
-        minio_uri = await storage.put_bytes(
-            object_key,
-            zip_bytes,
-            content_type="application/zip",
-            bucket=settings.minio.voice_bucket,
-        )
+        bucket = settings.minio.voice_bucket
+        if isinstance(archive, bytes):
+            minio_uri = await storage.put_bytes(object_key, archive, content_type="application/zip", bucket=bucket)
+        else:
+            minio_uri = await storage.put_stream(object_key, archive, content_type="application/zip", bucket=bucket)
 
         with CancelScope(shield=True):
             try:
@@ -289,8 +291,9 @@ class VoiceService:
         )
         return _voice_item(profile)
 
-    async def download_onnx_voice(self, user_id: int, voice_id: UUID) -> tuple[str, bytes]:
-        """下载用户自有的音色压缩包（优先直读 MinIO 原始归档，兼容历史本地目录）。"""
+    @asynccontextmanager
+    async def open_onnx_voice_download(self, user_id: int, voice_id: UUID) -> AsyncGenerator[tuple[str, Path], None]:
+        """在响应发送期间保留授权用户的音色 ZIP 文件。"""
         async with open_session() as session:
             profile = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
         if profile is None:
@@ -298,18 +301,23 @@ class VoiceService:
         if not is_self_owned_voice(profile.model_id):
             raise ApplicationError("仅自有导入的音色支持导出模型文件", status_code=422, code="VOICE_NOT_LOCAL")
 
+        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
+        filename = f"{safe_name}.zip"
         if is_minio_uri(profile.upstream_voice_id):
             try:
-                archive = await get_object_storage().get_bytes(profile.upstream_voice_id)
+                async with get_object_storage().open_local_copy(profile.upstream_voice_id) as archive:
+                    yield filename, archive
             except FileNotFoundError as exc:
                 raise ApplicationError("音色模型包在对象存储中已丢失", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
-        else:
+            return
+
+        with TemporaryDirectory(prefix="voice_export_") as directory:
+            archive = Path(directory) / "voice.zip"
             try:
-                archive = await asyncio.to_thread(pack_onnx_voice_zip, _legacy_local_voice_dir(user_id, voice_id))
+                await to_thread.run_sync(write_onnx_voice_zip, _legacy_local_voice_dir(user_id, voice_id), archive)
             except SpeechProviderError as exc:
                 raise speech_error(exc) from exc
-        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
-        return f"{safe_name}.zip", archive
+            yield filename, archive
 
     async def _ensure_voice_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
         """为本地或同机推理引擎准备可重建缓存目录；MinIO 音色按需安全解压，历史本地音色直接返回原目录。"""
@@ -325,21 +333,19 @@ class VoiceService:
         if ready:
             return cache_dir
 
-        try:
-            archive_bytes = await get_object_storage().get_bytes(profile.upstream_voice_id)
-        except FileNotFoundError as exc:
-            raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
-
         handler = VOICE_PACKAGE_REGISTRY.get(profile.model_id)
         try:
-            await asyncio.to_thread(
-                extract_voice_zip,
-                archive_bytes,
-                cache_dir,
-                max_uncompressed_bytes=handler.max_uncompressed_bytes if handler else 512 * 1024 * 1024,
-                max_single_file_bytes=handler.max_single_file_bytes if handler else 300 * 1024 * 1024,
-                max_files=handler.max_files if handler else 2000,
-            )
+            async with get_object_storage().open_local_copy(profile.upstream_voice_id) as archive:
+                await to_thread.run_sync(partial(
+                    extract_voice_zip,
+                    archive,
+                    cache_dir,
+                    max_uncompressed_bytes=handler.max_uncompressed_bytes if handler else 512 * 1024 * 1024,
+                    max_single_file_bytes=handler.max_single_file_bytes if handler else 300 * 1024 * 1024,
+                    max_files=handler.max_files if handler else 2000,
+                ))
+        except FileNotFoundError as exc:
+            raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
         return cache_dir
