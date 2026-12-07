@@ -17,7 +17,7 @@ ACTIVE_INGESTION_STATUSES = ("queued", "parsing", "indexing")
 
 
 class KnowledgeBase(TimestampMixin, Base):
-    """拥有一套有效检索配置和一个确定的 Milvus 向量模型。"""
+    """文档集合容器，保存可选的默认分块与检索偏好；具体索引向量模型按文档独立记录。"""
 
     __tablename__ = "bases"
     __table_args__ = {"schema": "knowledge"}
@@ -26,7 +26,8 @@ class KnowledgeBase(TimestampMixin, Base):
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)  # 逻辑外键 -> identity.users.id
     name: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(String(500), default="")
-    embedding_model: Mapped[str] = mapped_column(Text)  # 逻辑外键 -> model_catalog.models.id
+    # 可选的默认向量模型偏好（逻辑外键 -> model_catalog.models.id），留空时入库按文档或全局默认职责选取。
+    embedding_model: Mapped[str] = mapped_column(Text, default="", server_default="")
     config: Mapped[dict[str, Any]] = mapped_column(JSONB)
     rerank_model: Mapped[str | None] = mapped_column(
         Text, Computed("NULLIF(config->>'rerank_model', '')", persisted=True),
@@ -53,7 +54,7 @@ class KnowledgeDocument(TimestampMixin, Base):
 
 
 class IngestionJob(Base):
-    """一次确认入库或主动重试，分块参数和向量模型在入队时固定。"""
+    """一次确认入库或主动重试，分块参数和向量模型在入队时固定并独立归属于该文档。"""
 
     __tablename__ = "ingestion_jobs"
     __table_args__ = {"schema": "knowledge"}

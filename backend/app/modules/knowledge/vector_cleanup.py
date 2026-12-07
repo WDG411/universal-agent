@@ -17,12 +17,12 @@ logger = get_logger(__name__)
 
 
 def to_kb_config(kb: KnowledgeBase) -> KnowledgeRetrievalConfig:
-    """运行时重组公共 API 配置，数据库把向量模型单独保存。"""
-    return KnowledgeRetrievalConfig.model_validate({**kb.config, "embedding_model": kb.embedding_model})
+    """运行时重组公共 API 配置，数据库把可选默认向量模型单独保存。"""
+    return KnowledgeRetrievalConfig.model_validate({**kb.config, "embedding_model": kb.embedding_model or ""})
 
 
 def to_doc_item(doc: KnowledgeDocument, job: IngestionJob | None = None) -> KnowledgeDocumentItem:
-    """构造前端文档视图，内部路径和完整入库快照由服务端保存。"""
+    """构造前端文档视图，透出该文档入库时实际使用的向量模型。"""
     stage = job.status if job is not None else None
     return KnowledgeDocumentItem(
         doc_id=doc.id,
@@ -33,6 +33,7 @@ def to_doc_item(doc: KnowledgeDocument, job: IngestionJob | None = None) -> Know
         child_chunks=doc.child_chunks,
         enabled=doc.enabled,
         status=doc.status,  # type: ignore[arg-type]
+        embedding_model=job.embedding_model if job is not None else None,
         error_message=job.error_message if job is not None else None,
         ingest_stage=stage if stage in ("queued", "parsing", "indexing") else None,
         uploaded_at=doc.created_at,
@@ -43,7 +44,7 @@ def to_kb_item(
     kb: KnowledgeBase,
     docs: list[tuple[KnowledgeDocument, IngestionJob | None]],
 ) -> KnowledgeBaseItem:
-    """返回知识库配置及文档汇总，向量字段以实际索引绑定为准。"""
+    """返回知识库配置及文档汇总。"""
     return KnowledgeBaseItem(
         kb_id=kb.id,
         name=kb.name,
@@ -73,22 +74,26 @@ async def delete_vectors_before_pg(
             collections.append(col)
 
     fallback_store = None
-    try:
-        catalog = await get_user_catalog(user_id)
-        current_col = collection_name_for_model(model_name, catalog.embedding_index_key(model_name))
-        if current_col not in seen:
-            seen.add(current_col)
+    if model_name:
+        try:
+            catalog = await get_user_catalog(user_id)
+            current_col = collection_name_for_model(model_name, catalog.embedding_index_key(model_name))
+            if current_col not in seen:
+                seen.add(current_col)
+                if not collections:
+                    fallback_store = await get_embedding_store(model_name, catalog=catalog)
+                else:
+                    collections.append(current_col)
+        except ModelNotFoundError:
             if not collections:
-                fallback_store = await get_embedding_store(model_name, catalog=catalog)
-            else:
-                collections.append(current_col)
-    except ModelNotFoundError:
-        if not collections:
-            logger.warning(
-                "删除资源时关联向量模型已不可用且无历史代际记录，跳过 Milvus 清理",
-                user_id=user_id, resource=resource, resource_id=resource_id, model=model_name,
-            )
-            return
+                logger.warning(
+                    "删除资源时关联向量模型已不可用且无历史代际记录，跳过 Milvus 清理",
+                    user_id=user_id, resource=resource, resource_id=resource_id, model=model_name,
+                )
+                return
+
+    if fallback_store is None and not collections:
+        return
 
     try:
         if fallback_store is not None:

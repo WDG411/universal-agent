@@ -334,6 +334,7 @@ export interface KnowledgeDocumentItem {
   child_chunks: number;
   enabled: boolean;
   status: DocumentIndexStatus;
+  embedding_model?: string | null;
   error_message?: string | null;
   ingest_stage?: 'queued' | 'parsing' | 'indexing' | null;
   pages_done?: number | null;
@@ -381,6 +382,7 @@ export interface DeleteDocumentRequest {
 
 export interface RetryDocumentRequest {
   doc_id: string;
+  embedding_model?: string;
 }
 
 export interface RecommendChunkingRequest {
@@ -392,10 +394,11 @@ export interface ChunkingRecommendation {
   reason: string;
 }
 
-// 缺省 chunking 表示使用库当前预设，显式值仅影响此文档。
+// 缺省 chunking 与 embedding_model 时使用库当前预设或全局默认向量职责；显式值仅影响此文档。
 export interface IngestDocumentRequest {
   doc_id: string;
   chunking?: ChunkingConfig;
+  embedding_model?: string;
 }
 
 export interface RetrievePreviewRequest {

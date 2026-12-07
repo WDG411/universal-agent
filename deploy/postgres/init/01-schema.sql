@@ -233,7 +233,7 @@ CREATE TABLE knowledge.bases (
     user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id
     name varchar(120) NOT NULL,
     description varchar(500) NOT NULL DEFAULT '',
-    embedding_model text NOT NULL CHECK (length(embedding_model) > 0), -- 逻辑外键 -> model_catalog.models.id
+    embedding_model text NOT NULL DEFAULT '', -- 逻辑外键 -> model_catalog.models.id（选填默认向量模型，单文档入库可覆盖）
     config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),

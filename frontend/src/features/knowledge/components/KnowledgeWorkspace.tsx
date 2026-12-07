@@ -1,4 +1,4 @@
-// 装配知识库导航、上传入库与库级策略配置，提供独立的召回测试入口（兼容桌面双栏与移动端上下布局）。
+// 装配知识库导航、上传入库与库级默认策略配置，提供独立的召回测试入口（兼容桌面双栏与移动端上下布局）。
 
 import { useCallback, useState, type FormEvent } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -88,7 +88,6 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
     knowledgeBases.find((item) => item.kb_id === selectedKbId) ?? knowledgeBases[0];
   const activeDocs = Array.isArray(activeKb?.documents) ? activeKb.documents : [];
   const ingestDoc = activeDocs.find((doc) => doc.doc_id === ingestDocId);
-  const hasSubmittedDocuments = activeDocs.some((doc) => doc.status !== 'uploaded');
 
   const chunkSettings = activeKb && (chunkDraft?.kbId === activeKb.kb_id ? chunkDraft : {
     kbId: activeKb.kb_id,
@@ -170,13 +169,23 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
   const defaultReranker = rerankRole?.default_model && rerankModels.includes(rerankRole.default_model)
     ? rerankRole.default_model
     : rerankModels[0];
-  const embeddingModels = roles.find((item) => item.kind === 'embedding')?.models ?? [];
+  const embeddingRole = roles.find((item) => item.kind === 'embedding');
+  const embeddingModels = embeddingRole?.models ?? [];
+  const activeEmbeddingOptions: SelectOption[] = embeddingModels.map((model) => ({
+    value: model,
+    label: labelForModel(model),
+  }));
+  const defaultEmbeddingForIngest = (activeKb?.config.embedding_model && embeddingModels.includes(activeKb.config.embedding_model))
+    ? activeKb.config.embedding_model
+    : (embeddingRole?.default_model && embeddingModels.includes(embeddingRole.default_model))
+      ? embeddingRole.default_model
+      : embeddingModels[0] ?? '';
   const rerankOptions = ensureCurrentOption(
     rerankModels.map((model) => ({ value: model, label: labelForModel(model) })), activeKb?.config.rerank_model,
     activeKb ? labelForModel(activeKb.config.rerank_model) : undefined,
   );
   const embeddingOptions = ensureCurrentOption(
-    embeddingModels.map((model) => ({ value: model, label: labelForModel(model) })), activeKb?.config.embedding_model,
+    activeEmbeddingOptions, activeKb?.config.embedding_model,
     activeKb ? labelForModel(activeKb.config.embedding_model) : undefined,
   );
 
@@ -251,16 +260,14 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                         />
                       </div>
                       <div>
-                        <div className="mb-1.5 text-xs font-medium text-zinc-700">向量模型</div>
+                        <div className="mb-1.5 text-xs font-medium text-zinc-700">默认向量模型（选填）</div>
                         <Select
                           value={chunkSettings.embeddingModel}
-                          disabled={hasSubmittedDocuments || !embeddingModels.length}
+                          disabled={!embeddingModels.length}
+                          placeholder={embeddingModels.length ? '入库时选择或沿用默认职责' : '尚未配置向量模型'}
                           options={embeddingOptions}
                           onValueChange={(value) => setChunkDraft({ ...chunkSettings, embeddingModel: value })}
                         />
-                        {hasSubmittedDocuments && (
-                          <p className="mt-1.5 text-xs text-zinc-500">库中已有提交入库的文档，更换向量模型需重建索引</p>
-                        )}
                       </div>
                       <label className="text-xs font-medium text-zinc-700">
                         子块最大长度
@@ -287,7 +294,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                         />
                       </label>
                       <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
-                        <p className="text-xs text-zinc-500">确认入库时可使用这些默认设置</p>
+                        <p className="text-xs text-zinc-500">仅作为新文档入库预设，单份文档确认入库时可独立选择向量模型</p>
                         <Button type="submit" size="sm" disabled={!hasChunkChanges}>
                           {updateConfigMutation.isPending ? '保存中…' : '保存入库设置'}
                         </Button>
@@ -363,7 +370,8 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
           key={ingestDoc.doc_id}
           document={ingestDoc}
           defaults={activeKb.config}
-          embeddingModel={labelForModel(activeKb.config.embedding_model)}
+          defaultEmbeddingModel={defaultEmbeddingForIngest}
+          embeddingOptions={activeEmbeddingOptions}
           onClose={() => setIngestDocId(undefined)}
         />
       )}

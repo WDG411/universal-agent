@@ -1,20 +1,20 @@
 # 知识库应用服务门面（Facade）：协调知识库 CRUD、个人 MinerU 设置与混合检索，文档生命周期委派至 KnowledgeDocumentService。
 
-from __future__ import annotations  # 引入 annotations，供下文使用。
+from __future__ import annotations
 
-import asyncio  # 使用 Python 异步任务与事件循环。
-from pathlib import Path  # 以结构化路径访问本地存储。
-import shutil  # 引入 shutil，供下文使用。
-from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
+import asyncio
+from pathlib import Path
+import shutil
+from uuid import UUID
 
-from fastapi import UploadFile  # 引入 UploadFile，供下文使用。
-from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
+from fastapi import UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.schemas import OkResponse  # 引入 OkResponse，供下文使用。
-from app.core.config import settings  # 引入 settings，供下文使用。
+from app.common.schemas import OkResponse
+from app.core.config import settings
 from app.core.crypto import decrypt_key, encrypt_key
-from app.core.exceptions import ApplicationError, ConflictError  # 引入供本文件共用的 ApplicationError、ConflictError。
-from app.core.logging import get_logger  # 获取结构化日志器。
+from app.core.exceptions import ApplicationError, ConflictError
+from app.core.logging import get_logger
 from app.modules.knowledge.ingestion.chunking import ChunkingRecommendation
 from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
 from app.modules.models.service import get_user_catalog
@@ -62,7 +62,7 @@ class KnowledgeService:
 
     # 知识库元信息与检索配置
     async def list_knowledge_bases(self, user_id: int) -> list[KnowledgeBaseItem]:
-        """获取当前用户的全部知识库及其下属文档列表"""
+        """获取当前用户的全部知识库及其下属文档列表。"""
         kbs = await self.repo.list_kbs_by_user(user_id)
         docs = await self.repo.list_documents_with_jobs(user_id)
 
@@ -86,15 +86,26 @@ class KnowledgeService:
         user_id: int,
         request: CreateKnowledgeBaseRequest,
     ) -> KnowledgeBaseItem:
-        catalog = await get_user_catalog(user_id)
-        embedding_model = catalog.list_roles().get("embedding")
-        if embedding_model is None or embedding_model not in catalog.list_embeddings():
-            raise ApplicationError("请先配置可用的默认向量模型", code="MODEL_ROLE_UNAVAILABLE", status_code=422)
-        rerank_model = catalog.list_roles().get("rerank", "")
+        """创建知识库不强依赖任何模型；若用户已配置默认向量/重排职责，则作为可选默认偏好填入。"""
+        embedding_model = ""
+        rerank_model = ""
+        rerank_enabled = False
+        try:
+            catalog = await get_user_catalog(user_id)
+            candidate_embedding = catalog.list_roles().get("embedding", "")
+            if candidate_embedding in catalog.list_embeddings():
+                embedding_model = candidate_embedding
+            candidate_rerank = catalog.list_roles().get("rerank", "")
+            if candidate_rerank in catalog.list_rerankers():
+                rerank_model = candidate_rerank
+                rerank_enabled = True
+        except Exception:
+            logger.debug("建库时未读取到默认模型目录，使用空模型偏好", user_id=user_id, exc_info=True)
+
         defaults = KnowledgeRetrievalConfig(
             embedding_model=embedding_model,
             rerank_model=rerank_model,
-            rerank_enabled=rerank_model in catalog.list_rerankers(),
+            rerank_enabled=rerank_enabled,
         )
         kb = await self.repo.create_kb(
             user_id=user_id,
@@ -128,19 +139,17 @@ class KnowledgeService:
         user_id: int,
         request: UpdateKnowledgeConfigRequest,
     ) -> KnowledgeBaseItem:
+        """更新知识库默认分块、向量与检索偏好；切换默认向量模型不影响已入库文档的既有索引。"""
         kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=True)
         if kb is None:
             raise KnowledgeBaseNotFoundError()
 
         catalog = await get_user_catalog(user_id)
-        embedding_model = request.config.embedding_model
-        if embedding_model != kb.embedding_model:
-            if embedding_model not in catalog.list_embeddings():
-                raise ApplicationError(
-                    f"向量模型 {embedding_model!r} 未加载或不可用", code="INVALID_ROLE_MODEL", status_code=422,
-                )
-            if any(doc.status != "uploaded" for doc in await self.repo.list_docs_by_kb(kb.id)):
-                raise ConflictError("已有文档的知识库更换向量模型需要重建索引", code="EMBEDDING_INDEX_CONFLICT")
+        embedding_model = request.config.embedding_model.strip()
+        if embedding_model and embedding_model != kb.embedding_model and embedding_model not in catalog.list_embeddings():
+            raise ApplicationError(
+                f"向量模型 {embedding_model!r} 未加载或不可用", code="INVALID_ROLE_MODEL", status_code=422,
+            )
         if (
             (request.config.rerank_enabled or request.config.rerank_model)
             and request.config.rerank_model not in catalog.list_rerankers()
@@ -218,14 +227,15 @@ class KnowledgeService:
         """加密保存或清除当前账号的 MinerU Token。"""
         cleaned = request.mineru_token.strip()
         ciphertext = encrypt_key(cleaned) if cleaned else None
-        record = await self.repo.save_mineru_token(user_id, ciphertext)
+        record = await self.repo.upsert_user_settings(user_id, ciphertext)
+        logger.info("更新用户 MinerU Token 配置", user_id=user_id, configured=bool(cleaned))
         return KnowledgeSettingsResponse(
             has_mineru_token=bool(cleaned),
             mineru_token=cleaned or None,
             updated_at=record.updated_at,
         )
 
-    # 文档生命周期子域委派
+    # 文档生命周期委派至 KnowledgeDocumentService
     async def upload_document(self, user_id: int, kb_id: UUID, upload_file: UploadFile) -> KnowledgeDocumentItem:
         return await self.documents.upload_document(user_id, kb_id, upload_file)
 
@@ -246,39 +256,32 @@ class KnowledgeService:
     async def delete_document(self, user_id: int, request: DeleteDocumentRequest) -> OkResponse:
         return await self.documents.delete_document(user_id, request)
 
-    # 显式混合检索预览
+    # 在线混合检索与召回测试
     async def retrieve_preview(
         self,
         user_id: int,
         request: RetrievePreviewRequest,
     ) -> list[RetrievedChunkItem]:
-        """校验知识库归属权后，使用与 Agent 一致的检索配置。"""
-        unique_kb_ids = list(dict.fromkeys(request.kb_ids))
-        owned_kbs = await self.repo.list_owned_kbs_by_ids(user_id, unique_kb_ids)
-        if len(owned_kbs) != len(unique_kb_ids):
+        """在线召回测试：强制过滤归属知识库并复用 Agent 同一套 HybridParentRetriever"""
+        owned_kbs = await self.repo.list_owned_kbs_by_ids(user_id, request.kb_ids)
+        if not owned_kbs:
             raise KnowledgeBaseNotFoundError()
 
-        primary = next(kb for kb in owned_kbs if kb.id == unique_kb_ids[0])
-        primary_cfg = to_kb_config(primary)
         chunks = await self.retriever.retrieve(
             user_id=user_id,
-            query=request.query.strip(),
-            kb_ids=unique_kb_ids,
-            top_k=request.top_k or primary_cfg.top_k,
-            hybrid_bm25=primary_cfg.hybrid_bm25,
-            rerank_enabled=primary_cfg.rerank_enabled,
-            rerank_model=primary_cfg.rerank_model,
-            query_strategy=primary_cfg.query_strategy,
+            query=request.query,
+            kb_ids=[kb.id for kb in owned_kbs],
+            top_k=request.top_k,
         )
         return [
             RetrievedChunkItem(
-                parent_id=c.parent_id,
-                kb_id=c.kb_id,
-                doc_id=c.doc_id,
-                file_name=c.file_name,
-                section_path=c.section_path,
-                content=c.content,
-                score=c.score,
+                parent_id=chunk.parent_id,
+                kb_id=chunk.kb_id,
+                doc_id=chunk.doc_id,
+                file_name=chunk.file_name,
+                section_path=chunk.section_path,
+                content=chunk.content,
+                score=chunk.score,
             )
-            for c in chunks
+            for chunk in chunks
         ]
