@@ -129,6 +129,16 @@ class ReviewSettings(EnvSettings):
         return path if path.is_absolute() else (APP_ROOT / path)
 
 
+class MinioSettings(EnvSettings):
+    """MinIO 对象存储配置（与 deploy/docker-compose.yml 共用实例，知识库原始文件使用独立业务桶）。"""
+
+    endpoint: str = Field(alias="MINIO_ENDPOINT", default="127.0.0.1:9000")
+    access_key: str = Field(alias="MINIO_ROOT_USER", default="minioadmin")
+    secret_key: str = Field(alias="MINIO_ROOT_PASSWORD", default="minioadmin2026")
+    secure: bool = Field(alias="MINIO_SECURE", default=False)
+    knowledge_bucket: str = Field(alias="MINIO_KNOWLEDGE_BUCKET", default="knowledge-documents")
+
+
 class RAGSettings(EnvSettings):
     """RAG 知识库与 Milvus 向量库配置（MinerU Token 由各账号在控制台自行配置）"""
 
@@ -193,6 +203,7 @@ class Settings(BaseSettings):
     model_credentials: ModelCredentialsSettings = Field(default_factory=ModelCredentialsSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     review: ReviewSettings = Field(default_factory=ReviewSettings)
+    minio: MinioSettings = Field(default_factory=MinioSettings)
     rag: RAGSettings = Field(default_factory=RAGSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
 

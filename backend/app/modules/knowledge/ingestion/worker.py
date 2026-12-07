@@ -1,4 +1,4 @@
-# 独立消费文档入库队列，延续原文件、解析检查点和父块写入协议。
+# 独立消费文档入库队列，支持从 MinIO 或存量本地路径拉取原文件，延续解析检查点和父块写入协议。
 
 import asyncio
 import inspect  # 并发消费、等待通知和后台续租。
@@ -19,6 +19,7 @@ from app.core.config import settings  # 提供 PostgreSQL 连接配置。
 from app.core.crypto import decrypt_key
 from app.core.logging import get_logger  # 记录任务阶段与异常。
 from app.infra.database import engine, open_session  # 长连接只持锁，业务状态使用短事务。
+from app.infra.object_storage import checkpoint_anchor_for_document, get_document_store
 from app.modules.models.models import ModelEntry  # 最终提交时核对数据库代际。
 
 from ..exceptions import DocumentParseError  # 将无可用正文转为用户可读失败。
@@ -123,7 +124,13 @@ async def _resolve_user_mineru_token(user_id: int) -> str:
     return ""
 
 
-async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategies: IngestionStrategies, user_id: int) -> str:
+async def _prepare_markdown(
+    storage_path: str,
+    file_name: str,
+    checkpoint: ParseCheckpoint,
+    strategies: IngestionStrategies,
+    user_id: int,
+) -> str:
     markdown = await asyncio.to_thread(checkpoint.load_markdown)
     if markdown is not None:
         return markdown
@@ -131,27 +138,32 @@ async def _prepare_markdown(source: Path, checkpoint: ParseCheckpoint, strategie
     raw = await asyncio.to_thread(checkpoint.load_raw_markdown)
     if raw is None:
         mineru_token = await _resolve_user_mineru_token(user_id)
-        raw = await strategies.parse(source, checkpoint=checkpoint, mineru_token=mineru_token)
+        try:
+            async with get_document_store().open_local_copy(storage_path) as source:
+                raw = await strategies.parse(source, checkpoint=checkpoint, mineru_token=mineru_token)
+        except FileNotFoundError as exc:
+            raise DocumentParseError("原始文档文件已丢失，请重新上传") from exc
         if not raw.strip():
             raise DocumentParseError("文档解析结果为空")
         await asyncio.to_thread(checkpoint.save_raw_markdown, raw)
     checkpoint.check_stop()
 
+    display_path = Path(file_name)
     try:
         if strategies.repair_markdown is not None:
             params = inspect.signature(strategies.repair_markdown).parameters
             if "checkpoint" in params:
-                markdown = await strategies.repair_markdown(source, raw, user_id, checkpoint=checkpoint)
+                markdown = await strategies.repair_markdown(display_path, raw, user_id, checkpoint=checkpoint)
             else:
-                markdown = await strategies.repair_markdown(source, raw, user_id)
+                markdown = await strategies.repair_markdown(display_path, raw, user_id)
         else:
-            markdown = await strategies.normalize_titles(source, raw, user_id)
+            markdown = await strategies.normalize_titles(display_path, raw, user_id)
         if not isinstance(markdown, str) or not markdown.strip():
             raise ValueError("解析修复未返回有效正文")
     except ParsePaused:
         raise
     except Exception:
-        logger.warning("文档解析 LLM 修复失败，使用已保存的解析原文", file_name=source.name, exc_info=True)
+        logger.warning("文档解析 LLM 修复失败，使用已保存的解析原文", file_name=file_name, exc_info=True)
         markdown = raw
     await asyncio.to_thread(checkpoint.save_markdown, markdown)
     return markdown
@@ -164,8 +176,8 @@ async def _index_document(
     refresh_catalog: Callable[[int], Awaitable[None]],
     strategies: IngestionStrategies,
 ) -> None:
-    source = Path(doc.storage_path)  # 解析与检查点的共享存储路径。
-    checkpoint = ParseCheckpoint(source, stop, partial(from_thread.run, _publish_progress, doc.user_id))  # 提供协作停止和进度回调。
+    checkpoint_anchor = checkpoint_anchor_for_document(doc.id, doc.storage_path)
+    checkpoint = ParseCheckpoint(checkpoint_anchor, stop, partial(from_thread.run, _publish_progress, doc.user_id))
     store: VectorIndex | None = None
     try:  # 管理特殊的挂起、代际变化和租约失效路径。
         try:  # 将实际文档错误映射到对应任务历史。
@@ -181,7 +193,7 @@ async def _index_document(
                 children = await asyncio.to_thread(strategies.chunker.split_children, parents, **child_parameters)
             else:  # 常规入库可复用已经完成的解析检查点。
                 await refresh_catalog(doc.user_id)
-                markdown = await _prepare_markdown(source, checkpoint, strategies, doc.user_id)
+                markdown = await _prepare_markdown(doc.storage_path, doc.file_name, checkpoint, strategies, doc.user_id)
                 checkpoint.check_stop()  # 关停时保留刚完成的正文。
                 await _set_indexing(job, doc.user_id)  # 将解析后的阶段推送给页面。
                 parents, children = await asyncio.to_thread(  # 对合并后的原文统一切分。

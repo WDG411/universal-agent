@@ -10,9 +10,9 @@ backend/app/
 ├── bootstrap.py             # 应用生命周期与依赖装配（含后台维护、指标刷盘与本地语音模型非阻塞预热）
 ├── worker.py                # 独立入库 Worker 进程入口与优雅停机
 ├── http.py                  # 请求日志、错误映射、CORS
-├── core/                    # 配置（含 VoiceSettings / RAGSettings）、日志、错误、安全与共享加解密原语（crypto.py）
+├── core/                    # 配置（含 MinioSettings / VoiceSettings / RAGSettings）、日志、错误、安全与共享加解密原语（crypto.py）
 ├── common/                  # 可跨模块复用的类型与精简解耦的默认系统提示词元数据（prompts.py）
-├── infra/                   # PostgreSQL、system_models/system_settings、Checkpoint、Redis、限流/幂等、指标采集、发信邮箱池、Milvus、LLM（strategies + factory + registry）、model_quota 与语音（speech/local + audio_codec + ws_protocol + dashscope）
+├── infra/                   # PostgreSQL、MinIO 对象存储（object_storage.py）、system_models/system_settings、Checkpoint、Redis、限流/幂等、指标采集、发信邮箱池、Milvus、LLM（strategies + factory + registry）、model_quota 与语音（speech/local + audio_codec + ws_protocol + dashscope）
 └── modules/
     ├── auth/                # 账户、实时查重、邮箱验证码注册、JWT、可撤销会话、刷新轮换与 RBAC 权限
     ├── console/             # 系统管理控制台（service.py 门面 + 6 子域服务 + users/roles/content 拆分页仓储 + analytics / analytics_metrics / analytics_schemas）
@@ -30,8 +30,8 @@ backend/app/
   - `console/service.py` 组合 6 个子域服务（用户、角色、受控接口、系统提示词、公告、发信邮箱池），`console/analytics.py` 拆出 `analytics_metrics.py` 与 `analytics_schemas.py`；
   - `models/service.py` 组合 `bailian_service.py`（131 个百炼免费额度模型全量去重导入、限流定价同步与有效期计算）与 `speech_service.py`（含额度透出），`models/catalog_sync.py` 独立负责运行时 `ModelRegistry` 快照构建与 `LISTEN/NOTIFY` 失效同步；删除模型与平台采用两步确认，`force=true` 时在同一事务内清理职责绑定、知识库重排引用、关联入库任务与本地音色记录后再删除；
   - `infra/llm/strategies.py` 采用 Strategy + Registry + Template Method 模式对接四大平台官方包（`langchain-ollama` / `langchain-openai` / `langchain-deepseek` / `langchain-qwq`），`ModelFactory` 统一委派至平台策略对象；`infra/model_quota.py` 负责调用额度消耗累加及百炼 403 `AllocationQuota.FreeTierOnly` 即时熔断标记；
-  - `knowledge/service.py` 组合 `document_service.py` 与 `vector_cleanup.py`；建库与上传文件完全不依赖模型（`005_kb_optional_embedding.sql` 解除 `knowledge.bases.embedding_model` 非空约束），向量模型下沉至单文档确认入库/重试阶段记录于 `ingestion_jobs.embedding_model`；`ParentChunkRepository.fetch_scoped_configs` 按范围内已启用就绪文档的实际向量模型动态聚合，支持同一知识库内多向量模型并存并自动多集合 RRF 融合检索；
-  - `infra/speech/local.py` 通过统一 `_ModelArchiveManager` 管理 `SenseVoiceSmall`（离线 CPU 语音识别）与 `zh_CN-huayan-medium`（纯离线中文兜底 TTS）的单飞镜像下载与原子落盘，并在 `bootstrap.py` 启动时后台非阻塞预热；支持 `edge-tts` 免费播报（异常时自动无缝降级到本地离线 ONNX）、自有 Piper `.onnx` 音色包安全导入/导出（防 Zip Slip）以及全链路语速调节（0.8×~1.4×）；`infra/speech/dashscope.py` 保留云端扩展能力。
+  - `knowledge/service.py` 组合 `document_service.py` 与 `vector_cleanup.py`；建库为纯容器操作，不读取模型目录也不自动填入任何模型；上传原始文件存 MinIO 独立业务桶（`infra/object_storage.py`，PG `documents.storage_path` 记录 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{ext}`，同时兼容存量本地路径，Worker 按需拉取至临时目录解析并自动清理）；向量模型下沉至单文档确认入库/重试阶段记录于 `ingestion_jobs.embedding_model`；`ParentChunkRepository.fetch_scoped_configs` 按范围内已启用就绪文档的实际向量模型动态聚合，支持同一知识库内多向量模型并存并自动多集合 RRF 融合检索；
+  - `infra/speech/local.py` 通过统一 `_ModelArchiveManager` 管理 `SenseVoiceSmall`（离线 CPU 语音识别）与 `zh_CN-huayan-medium`（纯离线中文兜底 TTS）的单飞国内镜像直拉（`hf-mirror.com` 文件树优先、GitHub 回退）、原子落盘与按需后台重试，并在 `bootstrap.py` 启动时后台非阻塞预热；依赖锁定 `sherpa-onnx>=1.10.0,<2.0.0` 以保留 Piper 中文 VITS 所需的内置 `espeak-ng` 前端；支持 `edge-tts` 免费播报（异常时自动无缝降级到本地离线 ONNX）、自有 Piper `.onnx` 音色包安全导入/导出（防 Zip Slip）以及全链路语速调节（0.8×~1.4×）；`infra/speech/dashscope.py` 保留云端扩展能力。
 - **依赖方向严格单向且由静态 AST 测试强制门禁**（`backend/tests/test_internal_imports.py` 的 `test_layer_dependency_boundaries`）：
   - `modules -> (core, common, infra)`，禁止 `core`/`common`/`infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；
   - `modules/runs/engine/` 禁止依赖 `fastapi` 或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止依赖 `fastapi`；

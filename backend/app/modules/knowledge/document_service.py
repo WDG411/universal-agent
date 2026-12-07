@@ -1,4 +1,4 @@
-# 知识库文档生命周期子域服务：负责文件上传、分块建议、按文档选择向量模型入库、重试、启停与安全删除。
+# 知识库文档生命周期子域服务：负责文件上传至 MinIO、分块建议、按文档选择向量模型入库、重试、启停与安全删除。
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 import shutil
+import tempfile
 from uuid import UUID, uuid4
 
 from fastapi import UploadFile
@@ -14,6 +15,11 @@ from app.common.schemas import OkResponse
 from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
+from app.infra.object_storage import (
+    checkpoint_anchor_for_document,
+    get_document_store,
+    make_knowledge_object_key,
+)
 from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation, recommend_chunking
 from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
 from app.modules.models.service import get_user_catalog
@@ -36,7 +42,7 @@ logger = get_logger(__name__)
 
 
 class KnowledgeDocumentService:
-    """封装文档从上传、建议分块、入队入库、失败重试到启停与删除的完整生命周期。"""
+    """封装文档从上传至 MinIO、建议分块、入队入库、失败重试到启停与删除的完整生命周期。"""
 
     def __init__(
         self,
@@ -53,7 +59,7 @@ class KnowledgeDocumentService:
         kb_id: UUID,
         upload_file: UploadFile,
     ) -> KnowledgeDocumentItem:
-        """保存待确认的原始文件（上传阶段不依赖任何模型）。"""
+        """原始文件写入 MinIO 对象存储，元数据写入 PostgreSQL（上传阶段不依赖任何模型）。"""
         kb = await self.repo.get_owned_kb(user_id, kb_id, lock=True)
         if kb is None:
             raise KnowledgeBaseNotFoundError()
@@ -62,14 +68,14 @@ class KnowledgeDocumentService:
         file_type = validate_upload_supported(safe_name, require_parser=False)
 
         doc_id = uuid4()
-        dest_dir = settings.rag.storage_path / str(user_id) / str(kb_id)
-        dest_path = dest_dir / f"{doc_id}{Path(safe_name).suffix.lower()}"
+        suffix = Path(safe_name).suffix.lower()
+        object_key = make_knowledge_object_key(user_id, kb_id, doc_id, suffix)
         max_bytes = settings.rag.max_upload_size_bytes
+        content_type = upload_file.content_type or "application/octet-stream"
 
-        def save_original() -> int:
-            dest_dir.mkdir(parents=True, exist_ok=True)
+        def spool_upload(tmp_file: Path) -> int:
             written = 0
-            with dest_path.open("xb") as output:
+            with tmp_file.open("wb") as output:
                 while chunk := upload_file.file.read(1024 * 1024):
                     written += len(chunk)
                     if written > max_bytes:
@@ -82,11 +88,18 @@ class KnowledgeDocumentService:
                     output.write(chunk)
                 return written
 
+        storage_uri: str | None = None
         try:
             await upload_file.seek(0)
-            size_bytes = await asyncio.to_thread(save_original)
-            if not size_bytes:
-                raise DocumentParseError("上传文件为空")
+            with tempfile.TemporaryDirectory(prefix="kb_upload_") as tmp_dir:
+                tmp_path = Path(tmp_dir) / f"{doc_id}{suffix}"
+                size_bytes = await asyncio.to_thread(spool_upload, tmp_path)
+                if not size_bytes:
+                    raise DocumentParseError("上传文件为空")
+                storage_uri = await get_document_store().put_file(
+                    object_key, tmp_path, content_type=content_type,
+                )
+
             doc = await self.repo.create_document(
                 KnowledgeDocument(
                     id=doc_id,
@@ -95,13 +108,14 @@ class KnowledgeDocumentService:
                     file_name=safe_name,
                     file_type=file_type,
                     size_bytes=size_bytes,
-                    storage_path=str(dest_path),
+                    storage_path=storage_uri,
                     enabled=True,
                     status="uploaded",
                 )
             )
         except Exception:
-            dest_path.unlink(missing_ok=True)
+            if storage_uri is not None:
+                await get_document_store().delete_object(storage_uri)
             raise
 
         return to_doc_item(doc)
@@ -118,16 +132,18 @@ class KnowledgeDocumentService:
         if kb is None:
             raise KnowledgeBaseNotFoundError()
 
-        source = Path(doc.storage_path)
+        storage_path = doc.storage_path
         file_type, size_bytes = doc.file_type, doc.size_bytes
         defaults = to_kb_config(kb).chunking()
         await self.repo.session.rollback()
-        if not await asyncio.to_thread(source.is_file):
-            raise ConflictError("原始文件已丢失，请重新上传", code="DOCUMENT_SOURCE_MISSING")
         await get_user_catalog(user_id)
-        return await recommend_chunking(
-            source, user_id=user_id, file_type=file_type, size_bytes=size_bytes, defaults=defaults,
-        )
+        try:
+            async with get_document_store().open_local_copy(storage_path) as source:
+                return await recommend_chunking(
+                    source, user_id=user_id, file_type=file_type, size_bytes=size_bytes, defaults=defaults,
+                )
+        except FileNotFoundError:
+            raise ConflictError("原始文件已丢失，请重新上传", code="DOCUMENT_SOURCE_MISSING") from None
 
     async def _lock_document_for_queue(self, user_id: int, doc_id: UUID) -> tuple[KnowledgeBase, KnowledgeDocument]:
         doc = await self.repo.get_owned_doc(user_id, doc_id)
@@ -142,7 +158,7 @@ class KnowledgeDocumentService:
         return kb, doc
 
     async def _validate_ingestion_source(self, user_id: int, doc: KnowledgeDocument) -> None:
-        if not await asyncio.to_thread(Path(doc.storage_path).is_file):
+        if not await get_document_store().exists(doc.storage_path):
             raise ConflictError("原始文件已丢失，请重新上传", code="DOCUMENT_SOURCE_MISSING")
         token = await self._resolve_mineru_token(user_id)
         validate_upload_supported(doc.file_name, mineru_token=token)
@@ -228,7 +244,7 @@ class KnowledgeDocumentService:
         if doc.status == "processing":
             raise ConflictError("文档仍在等待或执行入库", code="DOCUMENT_INGESTION_ACTIVE")
         doc_id = doc.id
-        storage_file = Path(doc.storage_path)
+        storage_path = doc.storage_path
         job = await self.repo.latest_job(doc_id)
         generations = await self.repo.list_vector_generations_for_doc(doc_id)
         if job is not None or generations:
@@ -241,7 +257,8 @@ class KnowledgeDocumentService:
                 generations=generations,
             )
         await self.repo.delete_document(doc)
-        await asyncio.to_thread(storage_file.unlink, missing_ok=True)
-        await asyncio.to_thread(shutil.rmtree, ParseCheckpoint(storage_file).path, ignore_errors=True)
+        await get_document_store().delete_object(storage_path)
+        checkpoint_dir = ParseCheckpoint(checkpoint_anchor_for_document(doc_id, storage_path)).path
+        await asyncio.to_thread(shutil.rmtree, checkpoint_dir, ignore_errors=True)
         logger.info("删除知识库文档完成", user_id=user_id, doc_id=str(doc_id))
         return OkResponse()
