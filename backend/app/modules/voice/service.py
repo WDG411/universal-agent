@@ -364,6 +364,7 @@ class VoiceService:
                     spoken,
                     num_threads=settings.voice.num_threads,
                     speed=speed,
+                    is_builtin_huayan=True,
                 )
                 return self._wrap_local_stream(fallback), "audio/wav"
             if isinstance(exc, SpeechProviderError):
@@ -387,6 +388,7 @@ class VoiceService:
                     spoken,
                     num_threads=settings.voice.num_threads,
                     speed=speed,
+                    is_builtin_huayan=True,
                 )
                 return self._wrap_local_stream(stream), "audio/wav"
 
