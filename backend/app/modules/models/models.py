@@ -1,4 +1,4 @@
-# 目录表保存每个模型的连接和运行参数。自定义密钥列只存密文。
+# 目录表保存每个模型的连接、运行参数与免费额度消耗状态。自定义密钥列只存密文。
 # 全库遵循逻辑外键规范，不声明物理 ForeignKey / ForeignKeyConstraint。
 
 from datetime import datetime
@@ -41,7 +41,7 @@ class ModelEntry(Base):
     upstream_name: Mapped[str] = mapped_column(Text)
     # 逻辑外键 -> model_catalog.platforms.id
     platform_id: Mapped[UUID] = mapped_column()
-    # 对话、向量或重排。不同模态有不同的配置约束。
+    # 对话、向量、重排、语音识别、语音合成或视觉模型。
     kind: Mapped[str] = mapped_column(Text)
     # 禁用后保留配置记录，并从候选列表中移除。
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -52,6 +52,11 @@ class ModelEntry(Base):
     disable_thinking: Mapped[bool] = mapped_column(Boolean, default=False)
     # 仅向量型有维度，修改后生成新索引身份并重新入库。
     dimensions: Mapped[int | None] = mapped_column(Integer)
+    # 初始免费总额度、累计已用额度、计量单位与重置策略（后续可对接百炼官方实时额度接口同步）。
+    quota_total: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
+    quota_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    quota_unit: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    quota_reset_policy: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 

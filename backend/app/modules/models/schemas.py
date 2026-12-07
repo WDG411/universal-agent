@@ -4,14 +4,25 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from app.common.schemas import OkResponse
 from app.infra.llm.roles import CatalogRole, ModelKind, ModelRoleGroup, ModelRoleOptions
 
 ProviderName = Literal["ollama", "dashscope", "openai", "deepseek"]
 SpeechModelKind = Literal["asr", "tts"]
-CatalogModelKind = ModelKind | SpeechModelKind
+VisionModelKind = Literal["vision"]
+CatalogModelKind = ModelKind | SpeechModelKind | VisionModelKind
 ModelId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180, pattern=r"^[\w./:-]+$")]
 ModelName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -60,6 +71,17 @@ class RoleUpdate(BaseModel):
 class ModelView(ModelParameters):
     model_config = ConfigDict(from_attributes=True)
     id: ModelId
+    quota_total: int | None = None
+    quota_used: int = 0
+    quota_unit: str | None = None
+    quota_reset_policy: str | None = None
+
+    @computed_field
+    @property
+    def quota_remaining(self) -> int | None:
+        if self.quota_total is None:
+            return None
+        return max(0, self.quota_total - max(0, self.quota_used))
 
 
 class PlatformParameters(BaseModel):

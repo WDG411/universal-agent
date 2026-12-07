@@ -178,7 +178,7 @@ export interface ModelMetaResponse {
 }
 
 // 模型 ID 只用于引用。连接和模型参数均从设置页管理。
-export type ModelKind = ModelRoleOptions['kind'] | 'asr' | 'tts';
+export type ModelKind = ModelRoleOptions['kind'] | 'asr' | 'tts' | 'vision';
 export type CatalogRole = ModelRole | 'chunking_advisor' | 'document_repair';
 export type ModelProvider = 'ollama' | 'dashscope' | 'openai' | 'deepseek';
 
@@ -203,6 +203,11 @@ export interface ModelUpdate extends ModelCreate {
 
 export interface ModelEntry extends ModelCreate {
   id: string;
+  quota_total?: number | null;
+  quota_used?: number;
+  quota_remaining?: number | null;
+  quota_unit?: string | null;
+  quota_reset_policy?: string | null;
 }
 
 export interface PlatformCreate {
