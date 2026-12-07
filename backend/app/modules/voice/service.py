@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from pathlib import Path
@@ -238,14 +239,14 @@ class VoiceService:
         return _voice_item(profile)
 
     async def import_onnx_voice(self, user_id: int, name: str, zip_bytes: bytes) -> VoiceProfileItem:
-        """导入用户在 Colab 训练导出的 Piper .onnx 音色模型压缩包，本地落盘即刻可用。"""
+        """导入用户在 Colab 训练导出的 Piper .onnx 音色模型压缩包，后台线程解压落盘避免阻塞事件循环。"""
         name = name.strip()
         if not name:
             raise ApplicationError("请输入音色名称", status_code=422, code="INVALID_VOICE_NAME")
         voice_id = uuid4()
         target_dir = _local_voice_dir(user_id, voice_id)
         try:
-            extract_onnx_voice_zip(zip_bytes, target_dir)
+            await asyncio.to_thread(extract_onnx_voice_zip, zip_bytes, target_dir)
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
 
@@ -262,7 +263,7 @@ class VoiceService:
                     )
                     await session.commit()
             except Exception:
-                remove_onnx_voice_dir(target_dir)
+                await asyncio.to_thread(remove_onnx_voice_dir, target_dir)
                 raise
         logger.info("用户导入本地 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id), name=name)
         return _voice_item(profile)
@@ -276,7 +277,7 @@ class VoiceService:
         if not is_local_onnx_voice(profile.model_id):
             raise ApplicationError("仅本地导入的 ONNX 音色支持导出模型文件", status_code=422, code="VOICE_NOT_LOCAL")
         try:
-            archive = pack_onnx_voice_zip(_local_voice_dir(user_id, voice_id))
+            archive = await asyncio.to_thread(pack_onnx_voice_zip, _local_voice_dir(user_id, voice_id))
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
         safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
@@ -309,7 +310,7 @@ class VoiceService:
                     async with open_session() as session:
                         await VoiceProfileRepository(session).delete(user_id, voice_id)
                         await session.commit()
-                    remove_onnx_voice_dir(_local_voice_dir(user_id, voice_id))
+                    await asyncio.to_thread(remove_onnx_voice_dir, _local_voice_dir(user_id, voice_id))
                 logger.info("用户删除本地 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id))
                 return VoiceDeleteResponse(remote_deleted=True)
 
@@ -329,7 +330,7 @@ class VoiceService:
                 if local_only and not removed:
                     raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
                 await session.commit()
-            remove_onnx_voice_dir(_local_voice_dir(user_id, voice_id))
+            await asyncio.to_thread(remove_onnx_voice_dir, _local_voice_dir(user_id, voice_id))
         if local_only:
             logger.info("用户移除本地音色记录", user_id=user_id, voice_id=str(voice_id))
         return VoiceDeleteResponse(remote_deleted=not local_only)

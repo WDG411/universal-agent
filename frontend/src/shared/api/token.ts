@@ -103,7 +103,7 @@ function revisionMatches(revision: number): boolean {
   return revision === localRevision;
 }
 
-function refreshAccessToken(observed: string | null = getAccessToken()): Promise<string | null> {
+export function refreshAccessToken(observed: string | null = getAccessToken()): Promise<string | null> {
   const current = getAccessToken();
   const expected = sessionId(observed);
   const accept = (token: string | null) => (!observed || (expected && sessionId(token) === expected)) ? token : null;
