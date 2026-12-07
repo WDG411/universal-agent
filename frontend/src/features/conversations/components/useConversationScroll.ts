@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { ThreadChatRuntime } from '../runtime/reducer';
 
 const TURN_SELECTOR = '[data-conversation-turn]';
@@ -27,6 +27,30 @@ export function useConversationScroll(threadId: string | undefined, runtime: Thr
     });
     return () => cancelAnimationFrame(frame);
   }, [messages, pendingInterrupt, threadId]);
+
+  // 监听对话滚动容器高度变化（软键盘弹起、多行输入增高、HITL 卡片展开等）：
+  // 容器每帧缩小时同步补偿 scrollTop，使回复正文与底部输入框作为一个整体同步上移，不被键盘或输入框遮挡。
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || typeof ResizeObserver === 'undefined') return;
+
+    let prevHeight = viewport.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const nextHeight = viewport.clientHeight;
+      const delta = prevHeight - nextHeight;
+      prevHeight = nextHeight;
+      if (delta <= 0) return;
+
+      if (followingLatest.current) {
+        viewport.scrollTop = Math.max(0, viewport.scrollHeight - nextHeight);
+      } else {
+        viewport.scrollTop += delta;
+      }
+    });
+
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [threadId]);
 
   function onHistoryScroll() {
     const viewport = viewportRef.current;
@@ -63,11 +87,15 @@ export function useConversationScroll(threadId: string | undefined, runtime: Thr
     setActiveTurnId(id);
   }
 
-  function followLatestReply() {
+  const followLatestReply = useCallback(() => {
     jumpPosition.current = null;
     followingLatest.current = true;
     setActiveTurnId(undefined);
-  }
+    const viewport = viewportRef.current;
+    if (viewport) {
+      viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+    }
+  }, []);
 
   return { viewportRef, activeTurnId, onHistoryScroll, navigateToTurn, followLatestReply };
 }
