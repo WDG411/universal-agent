@@ -62,6 +62,7 @@ class ModelUpdate(ModelCreate):
 
 class ModelKey(BaseModel):
     id: ModelId
+    force: bool = False
 
 
 class RoleUpdate(BaseModel):
@@ -151,6 +152,7 @@ class PlatformQuotaQuery(PlatformKey):
 
 class PlatformDelete(PlatformKey):
     model_ids: list[ModelId] = Field(default_factory=list)
+    force: bool = False
 
 
 class IngestionReference(BaseModel):

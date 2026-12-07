@@ -226,6 +226,7 @@ export interface PlatformUpdate extends PlatformCreate {
 export interface PlatformDelete {
   id: string;
   model_ids: string[];
+  force?: boolean;
 }
 
 export interface CatalogReferences {

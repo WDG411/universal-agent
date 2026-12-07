@@ -106,6 +106,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
     ? <VoiceReferenceRecovery models={targets} cleanup={voiceCleanup} />
     : undefined;
   const references = catalogReferences(action.error);
+  const canForceDelete = Boolean(references) || targets.length > 0;
   const deleteFeedback = references
     ? <CatalogReferenceList references={references} />
     : error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>;
@@ -214,8 +215,11 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
             <div className="flex justify-end gap-2">
               <Button variant="outline" disabled={dialogPending} onClick={() => open(null)}>取消</Button>
               <Button variant="danger" disabled={dialogPending} onClick={() => {
-                action.mutate({ kind: 'delete', body: { id: editor.item.id } }, { onSuccess: () => showSaved('已删除模型') });
-              }}>删除</Button>
+                action.mutate(
+                  { kind: 'delete', body: { id: editor.item.id, force: canForceDelete } },
+                  { onSuccess: () => showSaved('已删除模型') },
+                );
+              }}>{action.isPending ? '正在删除…' : canForceDelete ? '仍然删除' : '删除'}</Button>
             </div>
           </DialogContent>
         )}
@@ -263,10 +267,13 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
               <Button variant="outline" disabled={dialogPending} onClick={() => open(null)}>取消</Button>
               <Button variant="danger" disabled={dialogPending} onClick={() => {
                 action.mutate(
-                  { kind: 'platform-delete', body: { id: editor.item.id, model_ids: modelsToDelete.map(({ id }) => id) } },
+                  {
+                    kind: 'platform-delete',
+                    body: { id: editor.item.id, model_ids: modelsToDelete.map(({ id }) => id), force: canForceDelete },
+                  },
                   { onSuccess: () => showSaved(modelsToDelete.length ? '已删除平台及关联模型' : '已删除平台') },
                 );
-              }}>{action.isPending ? '正在删除…' : '删除'}</Button>
+              }}>{action.isPending ? '正在删除…' : canForceDelete ? '仍然删除' : '删除'}</Button>
             </div>
           </DialogContent>
         )}

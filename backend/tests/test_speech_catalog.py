@@ -164,6 +164,32 @@ async def test_voice_reference_blocks_catalog_change(bound_catalog, monkeypatch,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["delete", "platform_delete"])
+async def test_force_delete_cleans_references_and_completes(bound_catalog, monkeypatch, operation):
+    catalog, model, platform = bound_catalog
+    actor = User(id=2)
+    catalog.repo.clear_model_references = AsyncMock()
+    catalog.repo.delete_platform_models = AsyncMock()
+    clear_voice = AsyncMock(return_value=1)
+    monkeypatch.setattr(service, "clear_local_voice_profiles", clear_voice)
+    monkeypatch.setattr(service, "cache_delete", AsyncMock())
+
+    if operation == "delete":
+        await catalog.delete(actor, ModelKey(id=model.id, force=True))
+        catalog.repo.clear_model_references.assert_awaited_once_with((model.id,), actor.id)
+        catalog.session.delete.assert_awaited_once_with(model)
+    else:
+        await catalog.delete_platform(actor, PlatformDelete(id=platform.id, model_ids=[model.id], force=True))
+        catalog.repo.clear_model_references.assert_awaited_once_with({model.id}, actor.id)
+        catalog.repo.delete_platform_models.assert_awaited_once_with(platform.id, actor.id, {model.id})
+        catalog.session.delete.assert_awaited_once_with(platform)
+
+    clear_voice.assert_awaited_once_with(catalog.session, actor.id, model.id)
+    catalog._check_unused.assert_not_awaited()
+    catalog._finish_edit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_owner_recovery_clears_only_the_named_tts_model_under_write_lock(bound_catalog, monkeypatch):
     catalog, model, _ = bound_catalog
     owner = User(id=2)

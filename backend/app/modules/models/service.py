@@ -14,7 +14,7 @@ from app.infra.llm.providers import PROVIDERS
 from app.infra.llm.roles import ROLE_SPECS, CatalogRole, list_model_role_options
 from app.infra.redis import bailian_quotas_key, cache_delete
 from app.modules.auth.models import User
-from app.modules.voice.references import voice_profile_models
+from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
 
 from .bailian_service import BailianIntegrationService
 from .catalog_sync import (
@@ -261,6 +261,13 @@ class ModelCatalogService:
                 detail={"dependency": "voice_profiles", "model_ids": referenced},
             )
 
+    async def _cleanup_references(
+        self, user_id: int, model_ids: Collection[str], tts_model_ids: Iterable[str],
+    ) -> None:
+        await self.repo.clear_model_references(model_ids, user_id)
+        for tts_id in tts_model_ids:
+            await clear_local_voice_profiles(self.session, user_id, tts_id)
+
     @staticmethod
     def _apply_platform(platform: ModelPlatform, payload: PlatformCreate) -> None:
         target_url = str(payload.base_url).rstrip("/") if payload.base_url is not None else None
@@ -343,8 +350,12 @@ class ModelCatalogService:
         if model_ids != set(payload.model_ids):
             raise ConflictError("关联模型列表已变化，请核对后重新确认", code="MODEL_PLATFORM_MODELS_CHANGED")
         if model_ids:
-            await self._check_unused(model_ids, user.id)
-            await self._check_voice_references(user.id, (model.id for model in attached if model.kind == "tts"))
+            tts_ids = [model.id for model in attached if model.kind == "tts"]
+            if payload.force:
+                await self._cleanup_references(user.id, model_ids, tts_ids)
+            else:
+                await self._check_unused(model_ids, user.id)
+                await self._check_voice_references(user.id, tts_ids)
             try:
                 await self.repo.delete_platform_models(platform_id, user.id, model_ids)
             except IntegrityError as exc:
@@ -391,9 +402,13 @@ class ModelCatalogService:
         revision = await self._start_edit(user)
         model = await self._get(user.id, payload.id)
         platform_id = model.platform_id
-        await self._check_unused((model.id,), user.id)
-        if model.kind == "tts":
-            await self._check_voice_references(user.id, (model.id,))
+        tts_ids = (model.id,) if model.kind == "tts" else ()
+        if payload.force:
+            await self._cleanup_references(user.id, (model.id,), tts_ids)
+        else:
+            await self._check_unused((model.id,), user.id)
+            if tts_ids:
+                await self._check_voice_references(user.id, tts_ids)
         await self.session.delete(model)
         await self._finish_edit(revision)
         await cache_delete(bailian_quotas_key(platform_id))

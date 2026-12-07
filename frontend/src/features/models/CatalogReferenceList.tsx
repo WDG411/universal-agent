@@ -25,8 +25,8 @@ export function CatalogReferenceList({ references }: { references: CatalogRefere
 
   return (
     <div className="mb-4 space-y-2">
-      <p role="alert" className="text-sm font-medium text-slate-800">请先处理以下模型引用</p>
-      <div className="max-h-52 divide-y divide-slate-200 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-slate-50/60" tabIndex={0} role="region" aria-label="阻止删除的引用">
+      <p role="alert" className="text-sm font-medium text-amber-800">继续删除将解除或影响以下引用</p>
+      <div className="max-h-52 divide-y divide-slate-200 overflow-y-auto overscroll-contain rounded-lg border border-amber-200/80 bg-amber-50/40" tabIndex={0} role="region" aria-label="受影响的模型引用">
         {sections.filter(({ entries }) => entries.length).map(({ label, entries }) => (
           <section key={label} className="px-3 py-2">
             <h3 className="mb-1 text-xs font-semibold text-slate-600">{label}</h3>
