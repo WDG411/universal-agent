@@ -157,6 +157,7 @@ class VoiceSettings(EnvSettings):
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
     max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=200 * 1024 * 1024, ge=1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
+    auto_download_sensevoice: bool = Field(alias="VOICE_AUTO_DOWNLOAD_SENSEVOICE", default=True)
 
     @property
     def storage_path(self) -> Path:

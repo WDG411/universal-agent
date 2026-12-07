@@ -1,4 +1,4 @@
-# 验证本地免费语音模块：ONNX 音色包校验/解压/打包防穿越、免费内置配置列表与本地音色导入/导出/删除。
+# 验证本地免费语音模块：ONNX 音色包校验/解压/打包防穿越、免费内置配置列表、SenseVoice 自动预热与本地音色导入/导出/删除。
 
 from contextlib import asynccontextmanager
 import io
@@ -15,7 +15,9 @@ from app.infra.speech import (
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ONNX_TTS_MODEL_ID,
     SpeechInputError,
+    ensure_sensevoice_model_downloaded,
     extract_onnx_voice_zip,
+    is_sensevoice_ready,
     pack_onnx_voice_zip,
 )
 from app.modules.voice import service
@@ -27,6 +29,17 @@ def _make_zip(entries: dict[str, bytes]) -> bytes:
         for name, data in entries.items():
             zf.writestr(name, data)
     return buf.getvalue()
+
+
+def test_sensevoice_ready_check_and_noop_when_present(tmp_path):
+    model_dir = tmp_path / "sensevoice"
+    assert not is_sensevoice_ready(model_dir)
+    model_dir.mkdir()
+    (model_dir / "model.int8.onnx").write_bytes(b"onnx")
+    (model_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+    assert is_sensevoice_ready(model_dir)
+    # 已有模型时直接返回 True，不触发任何网络下载。
+    assert ensure_sensevoice_model_downloaded(model_dir, urls=()) is True
 
 
 def test_extract_and_pack_onnx_voice_zip_roundtrip(tmp_path):

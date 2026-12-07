@@ -9,7 +9,10 @@ from dataclasses import dataclass
 import io
 from pathlib import Path
 import shutil
+import tarfile
+import tempfile
 import threading
+import urllib.request
 import wave
 import zipfile
 
@@ -21,6 +24,12 @@ logger = get_logger(__name__)
 
 LOCAL_ASR_SENSEVOICE_ID = "local:sensevoice-small"
 LOCAL_ONNX_TTS_MODEL_ID = "local:sherpa-onnx"
+
+_SENSEVOICE_ARCHIVE = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
+_SENSEVOICE_DOWNLOAD_URLS = (
+    f"https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/{_SENSEVOICE_ARCHIVE}",
+    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSEVOICE_ARCHIVE}",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +61,8 @@ _tts_cache_lock = threading.Lock()
 _tts_cache: OrderedDict[tuple[str, int], object] = OrderedDict()
 _asr_lock = threading.Lock()
 _asr_recognizer: tuple[str, object] | None = None
+_sensevoice_download_lock = threading.Lock()
+_sensevoice_downloading = False
 
 
 def get_builtin_edge_voice(model_id: str) -> BuiltinEdgeVoice | None:
@@ -60,6 +71,85 @@ def get_builtin_edge_voice(model_id: str) -> BuiltinEdgeVoice | None:
 
 def is_local_onnx_voice(model_id: str) -> bool:
     return model_id == LOCAL_ONNX_TTS_MODEL_ID
+
+
+def is_sensevoice_ready(model_dir: Path) -> bool:
+    if not model_dir.is_dir():
+        return False
+    has_onnx = (model_dir / "model.int8.onnx").is_file() or (model_dir / "model.onnx").is_file() or any(
+        p.is_file() for p in model_dir.glob("*.onnx")
+    )
+    return has_onnx and (model_dir / "tokens.txt").is_file()
+
+
+def ensure_sensevoice_model_downloaded(
+    model_dir: Path,
+    *,
+    urls: tuple[str, ...] = _SENSEVOICE_DOWNLOAD_URLS,
+) -> bool:
+    """若本地尚未准备 SenseVoiceSmall，则从镜像/官方源原子下载并解压到目标目录。"""
+    global _sensevoice_downloading
+    if is_sensevoice_ready(model_dir):
+        return True
+    if not _sensevoice_download_lock.acquire(blocking=False):
+        return False
+    _sensevoice_downloading = True
+    try:
+        if is_sensevoice_ready(model_dir):
+            return True
+        model_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="sensevoice_") as tmp:
+            tmp_path = Path(tmp)
+            archive_path = tmp_path / _SENSEVOICE_ARCHIVE
+            downloaded_url: str | None = None
+            for url in urls:
+                try:
+                    logger.info("开始自动下载本地 SenseVoiceSmall 语音识别模型", url=url)
+                    req = urllib.request.Request(url, headers={"User-Agent": "agent-react-downloader/1.0"})
+                    with urllib.request.urlopen(req, timeout=180) as resp, archive_path.open("wb") as out:
+                        shutil.copyfileobj(resp, out)
+                    downloaded_url = url
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("SenseVoiceSmall 下载源不可用，尝试下一个镜像", url=url, reason=str(exc))
+            if downloaded_url is None:
+                logger.warning("SenseVoiceSmall 自动下载失败，稍后可在服务端手动重试")
+                return False
+
+            with tarfile.open(archive_path, "r:bz2") as tar:
+                tar.extractall(path=tmp_path)
+
+            extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+            if not extracted_dirs:
+                logger.warning("SenseVoiceSmall 压缩包结构异常，未找到模型目录")
+                return False
+
+            src_dir = extracted_dirs[0]
+            for filename in ("model.int8.onnx", "tokens.txt"):
+                src = src_dir / filename
+                if not src.is_file():
+                    continue
+                staging = model_dir / f".{filename}.tmp"
+                shutil.copy2(src, staging)
+                staging.replace(model_dir / filename)
+
+        ready = is_sensevoice_ready(model_dir)
+        if ready:
+            logger.info("本地 SenseVoiceSmall 语音识别模型已自动就绪", model_dir=str(model_dir))
+        return ready
+    except Exception:  # noqa: BLE001
+        logger.warning("SenseVoiceSmall 自动下载流程异常", exc_info=True)
+        return False
+    finally:
+        _sensevoice_downloading = False
+        _sensevoice_download_lock.release()
+
+
+async def warmup_sensevoice_model(model_dir: Path) -> None:
+    """应用启动后台非阻塞预热：缺失时自动下载 SenseVoiceSmall，绝不阻塞部署与启动。"""
+    if is_sensevoice_ready(model_dir):
+        return
+    await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
 
 
 def _decode_wav_mono_float32(audio_bytes: bytes) -> tuple[list[float], int]:
@@ -107,23 +197,19 @@ def _encode_wav_pcm16(samples: list[float] | object, sample_rate: int) -> bytes:
 
 
 def _find_sensevoice_files(model_dir: Path) -> tuple[Path, Path]:
-    if not model_dir.is_dir():
+    if not is_sensevoice_ready(model_dir):
+        if _sensevoice_downloading:
+            raise SpeechProviderError("本地 SenseVoiceSmall 语音识别模型正在后台自动下载中，请稍候片刻再试")
         raise SpeechProviderError(
-            f"本地 SenseVoiceSmall 模型尚未下载到 {model_dir}，"
-            "请在服务端运行 `python3 backend/scripts/download_sensevoice.py` 完成一次性下载"
+            "本地 SenseVoiceSmall 语音识别模型尚未就绪，后端将自动重试下载，也可手动执行 `python3 backend/scripts/download_sensevoice.py`"
         )
     onnx_candidates = [
         model_dir / "model.int8.onnx",
         model_dir / "model.onnx",
         *sorted(model_dir.glob("*.onnx")),
     ]
-    model_file = next((p for p in onnx_candidates if p.is_file()), None)
+    model_file = next(p for p in onnx_candidates if p.is_file())
     tokens_file = model_dir / "tokens.txt"
-    if model_file is None or not tokens_file.is_file():
-        raise SpeechProviderError(
-            f"SenseVoiceSmall 模型目录缺少 .onnx 或 tokens.txt（{model_dir}），"
-            "请运行 `python3 backend/scripts/download_sensevoice.py` 重新下载"
-        )
     return model_file, tokens_file
 
 
@@ -208,7 +294,6 @@ def extract_onnx_voice_zip(zip_bytes: bytes, target_dir: Path) -> tuple[Path, Pa
         target_dir.mkdir(parents=True, exist_ok=True)
         try:
             for info in infos:
-                # 忽略 macOS 隐藏元数据
                 parts = Path(info.filename).parts
                 if not parts or any(part in ("..", "") for part in parts) or parts[0] == "__MACOSX":
                     continue
