@@ -1,4 +1,4 @@
-# 验证本地免费语音模块：ONNX 音色包校验/解压/打包防穿越、免费内置配置列表、SenseVoice 与离线兜底 TTS 自动预热/降级、语速与自定义试听。
+# 验证本地免费语音模块：ONNX 音色包校验/解压/打包防穿越、免费内置配置列表、SenseVoice 与离线兜底 TTS 自动预热/降级/按需重试、语速与自定义试听。
 
 from contextlib import asynccontextmanager
 import io
@@ -23,7 +23,9 @@ from app.infra.speech import (
     is_offline_tts_ready,
     is_sensevoice_ready,
     pack_onnx_voice_zip,
+    synthesize_local_onnx_wav,
 )
+from app.infra.speech import local as local_speech
 from app.modules.voice import service
 from app.modules.voice.schemas import PlaybackRequest
 
@@ -52,6 +54,22 @@ def test_sensevoice_and_offline_tts_ready_check_noop_when_present(tmp_path):
     (tts_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
     assert is_offline_tts_ready(tts_dir)
     assert ensure_offline_tts_model_downloaded(tts_dir, urls=()) is True
+
+
+@pytest.mark.asyncio
+async def test_huayan_not_ready_triggers_background_retry_with_friendly_message(monkeypatch, tmp_path):
+    empty_dir = tmp_path / "missing_huayan"
+    triggered: list = []
+    monkeypatch.setattr(
+        local_speech._ModelArchiveManager,
+        "schedule_background_download",
+        lambda _self, model_dir: triggered.append(model_dir) or True,
+    )
+
+    with pytest.raises(SpeechProviderError, match="华研语音模型正在后台下载中"):
+        async for _ in synthesize_local_onnx_wav(empty_dir, "测试", is_builtin_huayan=True):
+            pass
+    assert triggered == [empty_dir]
 
 
 def test_extract_and_pack_onnx_voice_zip_roundtrip(tmp_path):
@@ -118,10 +136,11 @@ async def test_edge_tts_failure_auto_falls_back_to_local_offline_onnx_with_custo
 
     captured = {}
 
-    async def fake_offline_wav(voice_dir, text, *, num_threads=2, speed=1.0):
+    async def fake_offline_wav(voice_dir, text, *, num_threads=2, speed=1.0, is_builtin_huayan=False):
         captured["voice_dir"] = voice_dir
         captured["text"] = text
         captured["speed"] = speed
+        captured["is_builtin_huayan"] = is_builtin_huayan
         yield b"RIFFfakewav"
 
     monkeypatch.setattr(service, "synthesize_edge_tts", failing_edge)
@@ -136,7 +155,12 @@ async def test_edge_tts_failure_auto_falls_back_to_local_offline_onnx_with_custo
     chunks = [chunk async for chunk in stream]
     assert media_type == "audio/wav"
     assert chunks == [b"RIFFfakewav"]
-    assert captured == {"voice_dir": offline_dir, "text": "自定义试听台词", "speed": 1.2}
+    assert captured == {
+        "voice_dir": offline_dir,
+        "text": "自定义试听台词",
+        "speed": 1.2,
+        "is_builtin_huayan": True,
+    }
 
 
 @pytest.mark.asyncio

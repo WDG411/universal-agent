@@ -5,13 +5,16 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import io
+import json
 from pathlib import Path
 import shutil
 import tarfile
 import tempfile
 import threading
+import urllib.parse
 import urllib.request
 import wave
 import zipfile
@@ -29,15 +32,18 @@ LOCAL_OFFLINE_TTS_HUAYAN_ID = "local:sherpa-onnx:zh_CN-huayan-medium"
 LOCAL_OFFLINE_TTS_HUAYAN_LABEL = "华研"
 LOCAL_OFFLINE_TTS_PREVIEW = "你好，我是你的语音助手，你可以直接跟我说话。"
 
+_HF_MIRROR_BASE = "https://hf-mirror.com"
+_DOWNLOAD_HEADERS = {"User-Agent": "agent-react-downloader/1.0"}
+
+_SENSEVOICE_HF_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 _SENSEVOICE_ARCHIVE = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
 _SENSEVOICE_DOWNLOAD_URLS = (
-    f"https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/{_SENSEVOICE_ARCHIVE}",
     f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSEVOICE_ARCHIVE}",
 )
 
+_OFFLINE_TTS_HF_REPO = "csukuangfj/vits-piper-zh_CN-huayan-medium"
 _OFFLINE_TTS_ARCHIVE = "vits-piper-zh_CN-huayan-medium.tar.bz2"
 _OFFLINE_TTS_DOWNLOAD_URLS = (
-    f"https://hf-mirror.com/csukuangfj/vits-piper-zh_CN-huayan-medium/resolve/main/{_OFFLINE_TTS_ARCHIVE}",
     f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{_OFFLINE_TTS_ARCHIVE}",
 )
 
@@ -69,19 +75,35 @@ _EDGE_VOICE_BY_ID: dict[str, BuiltinEdgeVoice] = {v.id: v for v in BUILTIN_EDGE_
 
 @dataclass(slots=True)
 class _ModelArchiveManager:
-    """统一管理本地 tar.bz2 模型包的单飞下载、镜像回退、原子落盘与就绪检测。"""
+    """统一管理本地语音模型的单飞下载（优先 hf-mirror 直拉文件树，回退 GitHub 压缩包）、原子落盘与按需后台重试。"""
 
     display_name: str
     archive_name: str
     default_urls: tuple[str, ...]
     ready_check: Callable[[Path], bool]
     copy_files: tuple[str, ...] | None = None
+    hf_repo: str | None = None
+    hf_files: tuple[str, ...] = ()
+    hf_dirs: tuple[str, ...] = ()
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _downloading: bool = field(default=False, init=False)
 
     @property
     def is_downloading(self) -> bool:
         return self._downloading
+
+    def schedule_background_download(self, model_dir: Path) -> bool:
+        """若模型尚未就绪且当前没有进行中的下载，启动守护线程按需重试。"""
+        if self.ready_check(model_dir) or self._downloading:
+            return False
+        thread = threading.Thread(
+            target=self.ensure_downloaded,
+            args=(model_dir,),
+            name=f"voice-dl-{self.display_name}",
+            daemon=True,
+        )
+        thread.start()
+        return True
 
     def ensure_downloaded(self, model_dir: Path, *, urls: tuple[str, ...] | None = None) -> bool:
         if self.ready_check(model_dir):
@@ -93,22 +115,33 @@ class _ModelArchiveManager:
             if self.ready_check(model_dir):
                 return True
             model_dir.mkdir(parents=True, exist_ok=True)
-            resolved_urls = self.default_urls if urls is None else urls
             with tempfile.TemporaryDirectory(prefix="voice_model_") as tmp:
                 tmp_path = Path(tmp)
-                archive_path = tmp_path / self.archive_name
-                if not self._fetch_archive(archive_path, resolved_urls):
-                    logger.warning("本地语音模型自动下载失败", model=self.display_name)
-                    return False
+                staged_dir: Path | None = None
 
-                with tarfile.open(archive_path, "r:bz2") as tar:
-                    tar.extractall(path=tmp_path)
+                # 默认优先通过国内 hf-mirror 直拉仓库文件（避免 .tar.bz2 404 及无用 fp32 大文件）
+                if urls is None and self.hf_repo:
+                    hf_stage = tmp_path / "hf_stage"
+                    if self._fetch_hf_repo(hf_stage):
+                        staged_dir = hf_stage
 
-                extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-                if not extracted_dirs:
-                    logger.warning("语音模型压缩包结构异常，未找到模型目录", model=self.display_name)
-                    return False
-                self._commit_files(extracted_dirs[0], model_dir)
+                if staged_dir is None:
+                    resolved_urls = self.default_urls if urls is None else urls
+                    archive_path = tmp_path / self.archive_name
+                    if not resolved_urls or not self._fetch_archive(archive_path, resolved_urls):
+                        logger.warning("本地语音模型自动下载失败", model=self.display_name)
+                        return False
+                    extract_root = tmp_path / "extract"
+                    extract_root.mkdir(parents=True, exist_ok=True)
+                    with tarfile.open(archive_path, "r:bz2") as tar:
+                        tar.extractall(path=extract_root)
+                    extracted_dirs = [p for p in extract_root.iterdir() if p.is_dir()]
+                    if not extracted_dirs:
+                        logger.warning("语音模型压缩包结构异常，未找到模型目录", model=self.display_name)
+                        return False
+                    staged_dir = extracted_dirs[0]
+
+                self._commit_files(staged_dir, model_dir)
 
             ready = self.ready_check(model_dir)
             if ready:
@@ -121,11 +154,59 @@ class _ModelArchiveManager:
             self._downloading = False
             self._lock.release()
 
+    def _list_hf_dir_files(self, subdir: str) -> list[str]:
+        assert self.hf_repo is not None
+        quoted_dir = urllib.parse.quote(subdir, safe="/")
+        api_url = f"{_HF_MIRROR_BASE}/api/models/{self.hf_repo}/tree/main/{quoted_dir}?recursive=true"
+        req = urllib.request.Request(api_url, headers=_DOWNLOAD_HEADERS)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            items = json.loads(resp.read().decode("utf-8"))
+        return [str(item["path"]) for item in items if item.get("type") == "file" and item.get("path")]
+
+    def _download_hf_file(self, rel_path: str, stage_dir: Path) -> None:
+        assert self.hf_repo is not None
+        quoted_path = urllib.parse.quote(rel_path, safe="/")
+        url = f"{_HF_MIRROR_BASE}/{self.hf_repo}/resolve/main/{quoted_path}"
+        dest = stage_dir / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        req = urllib.request.Request(url, headers=_DOWNLOAD_HEADERS)
+        with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as out:
+            shutil.copyfileobj(resp, out)
+
+    def _fetch_hf_repo(self, stage_dir: Path) -> bool:
+        try:
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            rel_paths = list(self.hf_files)
+            for subdir in self.hf_dirs:
+                rel_paths.extend(self._list_hf_dir_files(subdir))
+            if not rel_paths:
+                return False
+            logger.info(
+                "开始从国内镜像下载本地语音模型",
+                model=self.display_name,
+                repo=self.hf_repo,
+                file_count=len(rel_paths),
+            )
+            max_workers = min(6, len(rel_paths))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(self._download_hf_file, rel_path, stage_dir) for rel_path in rel_paths]
+                for future in futures:
+                    future.result()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "国内镜像直拉模型文件失败，将回退至压缩包源",
+                model=self.display_name,
+                repo=self.hf_repo,
+                reason=str(exc),
+            )
+            return False
+
     def _fetch_archive(self, archive_path: Path, urls: tuple[str, ...]) -> bool:
         for url in urls:
             try:
-                logger.info("开始自动下载本地语音模型", model=self.display_name, url=url)
-                req = urllib.request.Request(url, headers={"User-Agent": "agent-react-downloader/1.0"})
+                logger.info("开始下载本地语音模型压缩包", model=self.display_name, url=url)
+                req = urllib.request.Request(url, headers=_DOWNLOAD_HEADERS)
                 with urllib.request.urlopen(req, timeout=180) as resp, archive_path.open("wb") as out:
                     shutil.copyfileobj(resp, out)
                 return True
@@ -134,8 +215,10 @@ class _ModelArchiveManager:
         return False
 
     def _commit_files(self, src_dir: Path, model_dir: Path) -> None:
+        """先落盘数据目录与权重，最后原子提交 tokens.txt，确保就绪检测具备原子性。"""
         if self.copy_files is not None:
-            for filename in self.copy_files:
+            ordered = sorted(self.copy_files, key=lambda name: name == "tokens.txt")
+            for filename in ordered:
                 src = src_dir / filename
                 if not src.is_file():
                     continue
@@ -144,7 +227,8 @@ class _ModelArchiveManager:
                 staging.replace(model_dir / filename)
             return
 
-        for item in src_dir.iterdir():
+        items = sorted(src_dir.iterdir(), key=lambda p: p.name == "tokens.txt")
+        for item in items:
             dest = model_dir / item.name
             if item.is_dir():
                 shutil.copytree(item, dest, dirs_exist_ok=True)
@@ -177,12 +261,17 @@ _sensevoice_manager = _ModelArchiveManager(
     default_urls=_SENSEVOICE_DOWNLOAD_URLS,
     ready_check=is_sensevoice_ready,
     copy_files=("model.int8.onnx", "tokens.txt"),
+    hf_repo=_SENSEVOICE_HF_REPO,
+    hf_files=("model.int8.onnx", "tokens.txt"),
 )
 _offline_tts_manager = _ModelArchiveManager(
     display_name="zh_CN-huayan-medium",
     archive_name=_OFFLINE_TTS_ARCHIVE,
     default_urls=_OFFLINE_TTS_DOWNLOAD_URLS,
     ready_check=is_offline_tts_ready,
+    hf_repo=_OFFLINE_TTS_HF_REPO,
+    hf_files=("zh_CN-huayan-medium.onnx", "zh_CN-huayan-medium.onnx.json", "tokens.txt"),
+    hf_dirs=("espeak-ng-data",),
 )
 
 _TTS_CACHE_MAX = 4
@@ -203,7 +292,7 @@ def is_local_onnx_voice(model_id: str) -> bool:
 def ensure_sensevoice_model_downloaded(
     model_dir: Path,
     *,
-    urls: tuple[str, ...] = _SENSEVOICE_DOWNLOAD_URLS,
+    urls: tuple[str, ...] | None = None,
 ) -> bool:
     return _sensevoice_manager.ensure_downloaded(model_dir, urls=urls)
 
@@ -211,7 +300,7 @@ def ensure_sensevoice_model_downloaded(
 def ensure_offline_tts_model_downloaded(
     model_dir: Path,
     *,
-    urls: tuple[str, ...] = _OFFLINE_TTS_DOWNLOAD_URLS,
+    urls: tuple[str, ...] | None = None,
 ) -> bool:
     return _offline_tts_manager.ensure_downloaded(model_dir, urls=urls)
 
@@ -276,11 +365,8 @@ def _encode_wav_pcm16(samples: list[float] | object, sample_rate: int) -> bytes:
 
 def _find_sensevoice_files(model_dir: Path) -> tuple[Path, Path]:
     if not is_sensevoice_ready(model_dir):
-        if _sensevoice_manager.is_downloading:
-            raise SpeechProviderError("语音识别模型正在后台下载中，请稍候片刻再试")
-        raise SpeechProviderError(
-            "语音识别模型尚未就绪，后端将自动重试下载，也可手动执行 `python3 backend/scripts/download_sensevoice.py`"
-        )
+        _sensevoice_manager.schedule_background_download(model_dir)
+        raise SpeechProviderError("语音识别模型正在后台下载中，请稍候片刻再试")
     onnx_candidates = [
         model_dir / "model.int8.onnx",
         model_dir / "model.onnx",
@@ -419,11 +505,17 @@ def remove_onnx_voice_dir(voice_dir: Path) -> None:
     shutil.rmtree(voice_dir, ignore_errors=True)
 
 
-def _load_local_onnx_tts(voice_dir: Path, num_threads: int) -> object:
+def _load_local_onnx_tts(
+    voice_dir: Path,
+    num_threads: int,
+    *,
+    is_builtin_huayan: bool = False,
+) -> object:
     if not is_offline_tts_ready(voice_dir):
-        if _offline_tts_manager.is_downloading:
-            raise SpeechProviderError("语音模型正在后台下载中，请稍候片刻再试")
-        raise SpeechProviderError("本地 ONNX 语音模型文件尚未就绪")
+        if is_builtin_huayan:
+            _offline_tts_manager.schedule_background_download(voice_dir)
+            raise SpeechProviderError("华研语音模型正在后台下载中，请稍候片刻再试")
+        raise SpeechProviderError("该音色模型文件已缺失，请重新导入")
     onnx_file, tokens_file, espeak_dir = find_onnx_voice_assets(voice_dir)
     cache_key = (str(voice_dir.resolve()), onnx_file.stat().st_mtime_ns)
     with _tts_cache_lock:
@@ -463,15 +555,16 @@ async def synthesize_local_onnx_wav(
     *,
     num_threads: int = 2,
     speed: float = 1.0,
+    is_builtin_huayan: bool = False,
 ) -> AsyncGenerator[bytes, None]:
     """使用本地 sherpa-onnx OfflineTts 合成 WAV 音频字节，支持语速调节（0.8x~1.4x）。"""
     def _run() -> bytes:
-        engine = _load_local_onnx_tts(voice_dir, num_threads)
+        engine = _load_local_onnx_tts(voice_dir, num_threads, is_builtin_huayan=is_builtin_huayan)
         audio = engine.generate(text, sid=0, speed=speed)  # type: ignore[attr-defined]
         samples = getattr(audio, "samples", None)
         sample_rate = int(getattr(audio, "sample_rate", 22050))
         if not samples:
-            raise SpeechProviderError("本地 ONNX 音色模型未产出音频")
+            raise SpeechProviderError("语音模型未产出音频，请重试")
         return _encode_wav_pcm16(samples, sample_rate)
 
     wav_bytes = await asyncio.to_thread(_run)
