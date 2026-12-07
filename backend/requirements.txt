@@ -33,6 +33,8 @@ redis>=6,<8
 psycopg[binary,pool]>=3.2.6
 # Docker 中的静态检查点 DDL 与该版本的 Saver 匹配。
 langgraph-checkpoint-postgres==3.2.1
+# 连接 MinIO 对象存储保存知识库原始上传文档。
+minio>=7.2.0
 
 # Agent & LLM
 # 模型调用、工具绑定和内容适配使用 LangChain，执行与恢复由 LangGraph 管理。
@@ -63,8 +65,9 @@ langgraph>=1.0.0
 langgraph-checkpoint>=2.0.0
 
 # Speech (Local CPU ASR/TTS + Free Edge TTS)
-# 本地纯 CPU 离线语音识别（SenseVoiceSmall）与自定义 .onnx 音色推理引擎。
-sherpa-onnx>=1.10.0
+# 本地纯 CPU 离线语音识别（SenseVoiceSmall）与 Piper .onnx 音色推理引擎。
+# 锁定 <2.0.0：sherpa-onnx 2.0 移除了内置 espeak-ng/piper-phonemize，会导致华研与自有 Piper 中文音色产出空音频。
+sherpa-onnx>=1.10.0,<2.0.0
 # 免费微软 Edge 神经语音合成（免 API Key，零本地算力）。
 edge-tts>=7.0.0
 # 语音 PCM 采样数组转换。

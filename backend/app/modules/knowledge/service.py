@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 import shutil
 from uuid import UUID
 
@@ -15,6 +14,7 @@ from app.core.config import settings
 from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
+from app.infra.object_storage import checkpoint_anchor_for_document, get_document_store
 from app.modules.knowledge.ingestion.chunking import ChunkingRecommendation
 from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
 from app.modules.models.service import get_user_catalog
@@ -71,9 +71,13 @@ class KnowledgeService:
             docs_by_kb.setdefault(doc.kb_id, []).append((doc, job))
 
         items = [to_kb_item(kb, docs_by_kb.get(kb.id, [])) for kb in kbs]
-        paths = {doc.id: Path(doc.storage_path) for doc, _ in docs if doc.status in {"processing", "failed"}}
+        anchors = {
+            doc.id: checkpoint_anchor_for_document(doc.id, doc.storage_path)
+            for doc, _ in docs
+            if doc.status in {"processing", "failed"}
+        }
         progress = await asyncio.to_thread(
-            lambda: {doc_id: ParseCheckpoint(path).progress() for doc_id, path in paths.items()}
+            lambda: {doc_id: ParseCheckpoint(anchor).progress() for doc_id, anchor in anchors.items()}
         )
         for item in items:
             for doc in item.documents:
@@ -86,33 +90,18 @@ class KnowledgeService:
         user_id: int,
         request: CreateKnowledgeBaseRequest,
     ) -> KnowledgeBaseItem:
-        """创建知识库不强依赖任何模型；若用户已配置默认向量/重排职责，则作为可选默认偏好填入。"""
-        embedding_model = ""
-        rerank_model = ""
-        rerank_enabled = False
-        try:
-            catalog = await get_user_catalog(user_id)
-            candidate_embedding = catalog.list_roles().get("embedding", "")
-            if candidate_embedding in catalog.list_embeddings():
-                embedding_model = candidate_embedding
-            candidate_rerank = catalog.list_roles().get("rerank", "")
-            if candidate_rerank in catalog.list_rerankers():
-                rerank_model = candidate_rerank
-                rerank_enabled = True
-        except Exception:
-            logger.debug("建库时未读取到默认模型目录，使用空模型偏好", user_id=user_id, exc_info=True)
-
+        """创建纯容器知识库，不读取也不自动填入任何向量或精排模型。"""
         defaults = KnowledgeRetrievalConfig(
-            embedding_model=embedding_model,
-            rerank_model=rerank_model,
-            rerank_enabled=rerank_enabled,
+            embedding_model="",
+            rerank_model="",
+            rerank_enabled=False,
         )
         kb = await self.repo.create_kb(
             user_id=user_id,
             name=request.name.strip(),
             description=request.description.strip(),
             config=defaults.model_dump(exclude={"embedding_model"}),
-            embedding_model=defaults.embedding_model,
+            embedding_model="",
         )
         logger.info("创建知识库", user_id=user_id, kb_id=str(kb.id), name=kb.name)
         return to_kb_item(kb, [])
@@ -180,6 +169,10 @@ class KnowledgeService:
 
         kb_id = kb.id
         model_name = kb.embedding_model
+        checkpoint_dirs = [
+            ParseCheckpoint(checkpoint_anchor_for_document(doc.id, doc.storage_path)).path
+            for doc in docs
+        ]
         generations = await self.repo.list_vector_generations_for_kb(kb_id)
         if generations or any(doc.status == "ready" for doc in docs):
             await delete_vectors_before_pg(
@@ -192,6 +185,9 @@ class KnowledgeService:
             )
         await self.repo.delete_kb(kb)
 
+        await get_document_store().delete_prefix(f"{user_id}/{kb_id}/")
+        for cp_dir in checkpoint_dirs:
+            await asyncio.to_thread(shutil.rmtree, cp_dir, ignore_errors=True)
         kb_dir = settings.rag.storage_path / str(user_id) / str(kb_id)
         if kb_dir.exists():
             await asyncio.to_thread(shutil.rmtree, kb_dir, ignore_errors=True)
