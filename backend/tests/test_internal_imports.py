@@ -146,13 +146,14 @@ def test_all_internal_app_imports_resolve() -> None:
 
 
 def test_layer_dependency_boundaries() -> None:
-    """Enforce unidirectional architecture boundaries across core/common/infra/engine/auth."""
+    """Enforce unidirectional architecture boundaries across core/common/infra/engine/auth/repositories."""
     violations: list[str] = []
 
     for py_file in sorted(APP_ROOT.rglob("*.py")):
         rel = py_file.relative_to(APP_ROOT)
         parts = rel.parts
         top = parts[0] if parts else ""
+        stem = py_file.stem
         imports = _iter_imported_modules(py_file)
 
         for lineno, target in imports:
@@ -170,6 +171,11 @@ def test_layer_dependency_boundaries() -> None:
                     violations.append(f"app/{rel}:{lineno}: `runs/engine` 禁止依赖 Web 框架 `{target}`")
                 if target.startswith("app.modules.") and not target.startswith("app.modules.runs"):
                     violations.append(f"app/{rel}:{lineno}: `runs/engine` 禁止直接依赖其他业务模块 `{target}`")
+
+            # 仓储层（repository*）严禁反向依赖 FastAPI，保持数据访问与 HTTP 层彻底解耦。
+            if top == "modules" and "repository" in stem:
+                if target == "fastapi" or target.startswith("fastapi."):
+                    violations.append(f"app/{rel}:{lineno}: 仓储层禁止依赖 Web 框架 `{target}`")
 
     assert not violations, "发现违反单向分层架构边界的导入:\n" + "\n".join(violations)
 

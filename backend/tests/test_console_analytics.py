@@ -128,8 +128,8 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
 
     today = datetime.now(timezone.utc).date()
     session = AsyncMock()
-    # 15 次 scalar 查询：基础 9 项 + parent_chunks, child_chunks, storage_bytes, models, platforms, avg_duration_sec
-    session.scalar.side_effect = [12, 11, 3, 25, 4, 18, 15, 2, 1, 120, 860, 10485760, 8, 3, 2.35]
+    # 3 次 scalar 查询：active_sessions, enabled_mail, published_ann
+    session.scalar.side_effect = [3, 2, 1]
 
     stored_row = SimpleNamespace(
         metric_date=today,
@@ -153,18 +153,20 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
         return m
 
     # 11 次 execute：
-    # 1. run status, 2. doc status, 3. model kinds, 4. providers,
-    # 5. thread counts, 6. run counts, 7. kb counts, 8. all users basic,
+    # 1. run metrics (status, count, avg_sec)
+    # 2. doc metrics (status, count, parent_chunks, child_chunks, size_bytes)
+    # 3. model kinds, 4. providers
+    # 5. users_basic (id, username, status), 6. thread counts, 7. run counts, 8. kb counts
     # 9. user_day, 10. run_day, 11. doc_day
     session.execute.side_effect = [
-        _exec([("completed", 20), ("error", 2), ("interrupted", 1)]),
-        _exec([("ready", 15), ("processing", 2), ("failed", 1)]),
+        _exec([("completed", 20, 2.35), ("error", 2, None), ("interrupted", 1, None)]),
+        _exec([("ready", 15, 100, 700, 8000000), ("processing", 2, 15, 120, 2000000), ("failed", 1, 5, 40, 485760)]),
         _exec([("chat", 5), ("embedding", 2), ("rerank", 1)]),
         _exec([("dashscope", 2), ("openai", 1)]),
+        _exec([(1, "admin", "active"), (2, "alice", "active")]),
         _exec([(1, 10), (2, 5)]),
         _exec([(1, 18), (2, 4)]),
         _exec([(1, 3), (2, 1)]),
-        _exec([(1, "admin"), (2, "alice")]),
         _exec([]),
         _exec([]),
         _exec([]),
@@ -177,7 +179,7 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
     assert overview.realtime.redis_connected is True
     assert overview.realtime.online_users_5m == 1
     assert overview.realtime.today_chat_runs == 5  # 取 max(PG=2, Redis=5)
-    assert overview.totals.total_users == 12
+    assert overview.totals.total_users == 2
     assert overview.totals.total_runs == 23
     assert overview.totals.total_child_chunks == 860
     assert overview.totals.avg_run_duration_ms == 2350
@@ -192,8 +194,8 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
 
     # 二次查询应直接命中 30s 概览缓存，不再查库
     cached_overview = await service.get_overview(days=7)
-    assert cached_overview.totals.total_users == 12
-    assert session.scalar.await_count == 15
+    assert cached_overview.totals.total_users == 2
+    assert session.scalar.await_count == 3
 
 
 @pytest.mark.asyncio

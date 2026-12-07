@@ -277,6 +277,7 @@ async def test_p1_3_delete_vectors_cleans_all_old_and_new_generations_and_retrie
     from app.infra.llm.registry import ModelNotFoundError
     from app.infra.milvus import collection_name_for_model
     from app.modules.knowledge import service as kb_service
+    from app.modules.knowledge import vector_cleanup
 
     old_cid, new_cid = uuid4(), uuid4()
     old_col = collection_name_for_model("embed-1", str(old_cid))
@@ -297,8 +298,8 @@ async def test_p1_3_delete_vectors_cleans_all_old_and_new_generations_and_retrie
                 raise ModelNotFoundError("model connection changed or disabled")
         return MissingCatalog()
 
-    monkeypatch.setattr(kb_service, "delete_vectors_for_collection", fake_delete_collection)
-    monkeypatch.setattr(kb_service, "get_user_catalog", fake_catalog)
+    monkeypatch.setattr(vector_cleanup, "delete_vectors_for_collection", fake_delete_collection)
+    monkeypatch.setattr(vector_cleanup, "get_user_catalog", fake_catalog)
 
     doc_expr = 'doc_id == "doc-1"'
     # 首次删除遇 Milvus 瞬断：返回 503 中止，保留 PG 记录以便重试

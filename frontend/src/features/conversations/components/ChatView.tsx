@@ -96,7 +96,10 @@ export function ChatView({
 
   const isStreaming = runtime.status === 'streaming';
   const isInterrupted = runtime.pendingInterrupt !== null;
-  const kbNameMap = new Map(knowledgeBases.map((kb) => [kb.kb_id, kb.name]));
+  const kbNameMap = useMemo(
+    () => new Map(knowledgeBases.map((kb) => [kb.kb_id, kb.name])),
+    [knowledgeBases],
+  );
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-white">
