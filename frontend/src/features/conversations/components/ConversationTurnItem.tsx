@@ -171,22 +171,23 @@ function ConversationTurnItemBase({
                   </span>
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="text-[13.5px] font-semibold text-amber-950">
-                      内容已触发合规规则
+                      内容违反世界和平
                     </div>
-                    <p className="text-[13.5px] leading-relaxed text-amber-900/90">
-                      {reply.compliance_violation.notice}
-                    </p>
                     {reply.compliance_violation.violated_rules.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      <div className="flex flex-wrap gap-1.5">
                         {reply.compliance_violation.violated_rules.map((rule) => (
                           <span
                             key={rule}
-                            className="inline-flex items-center rounded-md border border-amber-300/80 bg-white/80 px-2 py-0.5 text-[11.5px] font-medium text-amber-800"
+                            className="inline-flex items-center rounded-md border border-amber-300/80 bg-white/80 px-2.5 py-1 text-[12.5px] font-medium leading-relaxed text-amber-900"
                           >
                             {rule}
                           </span>
                         ))}
                       </div>
+                    ) : reply.compliance_violation.notice ? (
+                      <p className="text-[13.5px] leading-relaxed text-amber-900/90">
+                        {reply.compliance_violation.notice}
+                      </p>
                     ) : null}
                   </div>
                 </div>
