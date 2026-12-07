@@ -1,8 +1,8 @@
-// 管理 JSON 与表单请求的认证头、状态和统一错误处理。
+// 管理 JSON 与表单请求的认证头、状态、上传进度回调和统一错误处理。
 
 import type { ApiErrorBody } from '@/protocol/api';
 import { APP_CONFIG } from '@/shared/config/env';
-import { authorizedFetch } from './token';
+import { authorizedFetch, getAccessToken, notifyUnauthorized, refreshAccessToken } from './token';
 
 const PUBLIC_AUTH_PATHS = new Set([
   '/auth/login',
@@ -10,6 +10,13 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/auth/send-email-code',
   '/auth/registration-status',
 ]);
+
+export interface UploadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+  phase: 'uploading' | 'processing';
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -30,6 +37,24 @@ async function parseError(response: Response): Promise<ApiError> {
   const message = body?.message ?? `请求失败 (${response.status})`;
   const code = body?.code ?? 'API_ERROR';
   return new ApiError(message, response.status, code, body?.detail);
+}
+
+function tryParseErrorBody(responseText: string): Partial<ApiErrorBody> | null {
+  try {
+    return JSON.parse(responseText) as Partial<ApiErrorBody>;
+  } catch {
+    return null;
+  }
+}
+
+function parseXhrError(status: number, responseText: string): ApiError {
+  const body = tryParseErrorBody(responseText);
+  if (status === 413 && !body?.message) {
+    return new ApiError('上传文件超过网关体积限制 (413)', status, 'PAYLOAD_TOO_LARGE');
+  }
+  const message = body?.message ?? `请求失败 (${status})`;
+  const code = body?.code ?? 'API_ERROR';
+  return new ApiError(message, status, code, body?.detail);
 }
 
 export async function httpGet<T>(
@@ -106,4 +131,87 @@ export async function httpPostForm<TRes>(
     throw await parseError(response);
   }
   return (await response.json()) as TRes;
+}
+
+function sendFormXhr(
+  url: string,
+  formData: FormData,
+  token: string | null,
+  onProgress?: (progress: UploadProgress) => void,
+  signal?: AbortSignal,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    const onAbort = () => xhr.abort();
+    if (signal) {
+      if (signal.aborted) {
+        reject(new DOMException('上传已取消', 'AbortError'));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+
+    let lastTotal = 0;
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || event.total <= 0) return;
+      lastTotal = event.total;
+      const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+      onProgress?.({ loaded: event.loaded, total: event.total, percent, phase: 'uploading' });
+    };
+    xhr.upload.onload = () => {
+      onProgress?.({ loaded: lastTotal, total: lastTotal, percent: 100, phase: 'processing' });
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      resolve({ status: xhr.status, text: xhr.responseText });
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new ApiError('网络中断或网关拒绝了本次上传，请检查网络或文件体积后重试', 0, 'NETWORK_ERROR'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException('上传已取消', 'AbortError'));
+    };
+    xhr.send(formData);
+  });
+}
+
+/** 带实时上传进度（上传百分比 → 服务端处理阶段）的表单上传，支持 401 自动刷新令牌重试。 */
+export async function httpPostFormWithProgress<TRes>(
+  path: string,
+  formData: FormData,
+  options?: {
+    onProgress?: (progress: UploadProgress) => void;
+    signal?: AbortSignal;
+  },
+): Promise<TRes> {
+  const url = `${APP_CONFIG.apiBase}${path}`;
+  const sentToken = getAccessToken();
+  let result = await sendFormXhr(url, formData, sentToken, options?.onProgress, options?.signal);
+
+  if (result.status === 401) {
+    const replacement = await refreshAccessToken(sentToken);
+    if (!replacement) {
+      if (getAccessToken() === sentToken) notifyUnauthorized();
+      throw parseXhrError(result.status, result.text);
+    }
+    result = await sendFormXhr(url, formData, replacement, options?.onProgress, options?.signal);
+    if (result.status === 401 && getAccessToken() === replacement) {
+      notifyUnauthorized();
+    }
+  }
+
+  if (result.status < 200 || result.status >= 300) {
+    throw parseXhrError(result.status, result.text);
+  }
+  return JSON.parse(result.text) as TRes;
 }

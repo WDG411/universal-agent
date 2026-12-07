@@ -9,7 +9,15 @@ import type {
   VoiceTranscript,
 } from '@/protocol/voice';
 import { voiceConfigKey } from '@/protocol/voice';
-import { ApiError, httpGet, httpPost, httpPostForm, httpPostResponse } from '@/shared/api/http';
+import {
+  ApiError,
+  httpGet,
+  httpPost,
+  httpPostForm,
+  httpPostFormWithProgress,
+  httpPostResponse,
+  type UploadProgress,
+} from '@/shared/api/http';
 import { authorizedFetch } from '@/shared/api/token';
 import { APP_CONFIG } from '@/shared/config/env';
 
@@ -44,11 +52,15 @@ export function enrollVoice(modelId: string, name: string, audio: Blob) {
   return httpPostForm<VoiceProfile>('/voice/enroll', form);
 }
 
-export function importOnnxVoice(name: string, file: File) {
+export function importOnnxVoice(
+  name: string,
+  file: File,
+  onProgress?: (progress: UploadProgress) => void,
+) {
   const form = new FormData();
   form.set('name', name);
   form.set('package', file, file.name);
-  return httpPostForm<VoiceProfile>('/voice/import-onnx', form);
+  return httpPostFormWithProgress<VoiceProfile>('/voice/import-onnx', form, { onProgress });
 }
 
 export async function downloadOnnxVoice(voiceId: string, voiceName: string) {
