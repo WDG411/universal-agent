@@ -1,10 +1,11 @@
-"""知识库原始文件对象存储封装（MinIO）：元数据存 PostgreSQL，原始文件存 MinIO 独立业务桶，平滑兼容存量本地路径。"""
+"""通用对象存储封装（MinIO）：按独立业务桶持久化知识库原始文档与自有语音模型包，平滑兼容存量本地路径。"""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+import io
 from pathlib import Path
 import tempfile
 import threading
@@ -44,6 +45,10 @@ def make_knowledge_object_key(user_id: int, kb_id: UUID, doc_id: UUID, suffix: s
     return f"{user_id}/{kb_id}/{doc_id}{suffix.lower()}"
 
 
+def make_voice_object_key(user_id: int, voice_id: UUID, suffix: str = ".zip") -> str:
+    return f"{user_id}/{voice_id}{suffix.lower()}"
+
+
 def checkpoint_anchor_for_document(doc_id: UUID, storage_path: str) -> Path:
     """为解析断点检查点提供稳定的本地锚点路径；存量本地路径沿用原文件同级目录，MinIO 文档落入 checkpoints 子目录。"""
     if is_minio_uri(storage_path):
@@ -51,8 +56,8 @@ def checkpoint_anchor_for_document(doc_id: UUID, storage_path: str) -> Path:
     return Path(storage_path)
 
 
-class MinioDocumentStore:
-    """面向知识库原始文档的 MinIO 对象存储客户端（线程安全懒加载，兼容存量本地路径）。"""
+class ObjectStorage:
+    """通用 MinIO 对象存储客户端（线程安全懒加载，按业务桶隔离，兼容存量本地路径）。"""
 
     def __init__(self, client: Any | None = None) -> None:
         self._client = client
@@ -89,12 +94,24 @@ class MinioDocumentStore:
             client = self._get_client()
             if not client.bucket_exists(bucket):
                 client.make_bucket(bucket)
-                logger.info("已自动创建 MinIO 知识库业务桶", bucket=bucket)
+                logger.info("已自动创建 MinIO 业务桶", bucket=bucket)
             self._ensured_buckets.add(bucket)
 
     def _put_file_sync(self, bucket: str, object_key: str, local_path: Path, content_type: str) -> str:
         self._ensure_bucket_sync(bucket)
         self._get_client().fput_object(bucket, object_key, str(local_path), content_type=content_type)
+        return build_minio_uri(bucket, object_key)
+
+    def _put_bytes_sync(self, bucket: str, object_key: str, data: bytes, content_type: str) -> str:
+        self._ensure_bucket_sync(bucket)
+        client = self._get_client()
+        if hasattr(client, "put_object"):
+            client.put_object(bucket, object_key, io.BytesIO(data), length=len(data), content_type=content_type)
+            return build_minio_uri(bucket, object_key)
+        with tempfile.TemporaryDirectory(prefix="minio_put_") as tmp_dir:
+            tmp_file = Path(tmp_dir) / (Path(object_key).name or "object.bin")
+            tmp_file.write_bytes(data)
+            client.fput_object(bucket, object_key, str(tmp_file), content_type=content_type)
         return build_minio_uri(bucket, object_key)
 
     async def put_file(
@@ -111,9 +128,30 @@ class MinioDocumentStore:
         except ApplicationError:
             raise
         except Exception as exc:  # noqa: BLE001
-            logger.error("上传文档至 MinIO 失败", bucket=target_bucket, object_key=object_key, exc_info=True)
+            logger.error("上传对象至 MinIO 失败", bucket=target_bucket, object_key=object_key, exc_info=True)
             raise ApplicationError(
-                "对象存储暂不可用，文档上传失败，请稍后重试",
+                "对象存储暂不可用，文件上传失败，请稍后重试",
+                status_code=503,
+                code="OBJECT_STORAGE_UNAVAILABLE",
+            ) from exc
+
+    async def put_bytes(
+        self,
+        object_key: str,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+        bucket: str | None = None,
+    ) -> str:
+        target_bucket = bucket or settings.minio.knowledge_bucket
+        try:
+            return await asyncio.to_thread(self._put_bytes_sync, target_bucket, object_key, data, content_type)
+        except ApplicationError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.error("上传字节对象至 MinIO 失败", bucket=target_bucket, object_key=object_key, exc_info=True)
+            raise ApplicationError(
+                "对象存储暂不可用，文件上传失败，请稍后重试",
                 status_code=503,
                 code="OBJECT_STORAGE_UNAVAILABLE",
             ) from exc
@@ -136,7 +174,7 @@ class MinioDocumentStore:
         except ApplicationError:
             raise
         except Exception as exc:  # noqa: BLE001
-            logger.error("检查 MinIO 文档对象存在性失败", storage_path=storage_path, exc_info=True)
+            logger.error("检查 MinIO 对象存在性失败", storage_path=storage_path, exc_info=True)
             raise ApplicationError(
                 "对象存储暂不可用，请稍后重试",
                 status_code=503,
@@ -149,7 +187,7 @@ class MinioDocumentStore:
 
     @asynccontextmanager
     async def open_local_copy(self, storage_path: str) -> AsyncGenerator[Path, None]:
-        """按需提供可供本地解析器/结构统计读取的文件路径；MinIO 对象拉取到临时目录并在退出时自动清理。"""
+        """按需提供可供本地读取的临时文件路径；MinIO 对象拉取到临时目录并在退出时自动清理。"""
         if not is_minio_uri(storage_path):
             local_path = Path(storage_path)
             if not await asyncio.to_thread(local_path.is_file):
@@ -158,21 +196,26 @@ class MinioDocumentStore:
             return
 
         _, key = parse_minio_uri(storage_path)
-        filename = Path(key).name or "document"
-        with tempfile.TemporaryDirectory(prefix="minio_doc_") as tmp_dir:
+        filename = Path(key).name or "object"
+        with tempfile.TemporaryDirectory(prefix="minio_obj_") as tmp_dir:
             dest_path = Path(tmp_dir) / filename
             try:
                 await asyncio.to_thread(self._download_to_sync, storage_path, dest_path)
             except Exception as exc:  # noqa: BLE001
                 if getattr(exc, "code", None) in _NOT_FOUND_CODES:
                     raise FileNotFoundError(storage_path) from exc
-                logger.error("从 MinIO 拉取文档失败", storage_path=storage_path, exc_info=True)
+                logger.error("从 MinIO 拉取对象失败", storage_path=storage_path, exc_info=True)
                 raise ApplicationError(
-                    "对象存储暂不可用，读取原始文档失败，请稍后重试",
+                    "对象存储暂不可用，读取文件失败，请稍后重试",
                     status_code=503,
                     code="OBJECT_STORAGE_UNAVAILABLE",
                 ) from exc
             yield dest_path
+
+    async def get_bytes(self, storage_path: str) -> bytes:
+        """读取指定对象的全部字节；对象不存在时抛出 FileNotFoundError。"""
+        async with self.open_local_copy(storage_path) as local_path:
+            return await asyncio.to_thread(local_path.read_bytes)
 
     def _delete_object_sync(self, storage_path: str) -> None:
         if not is_minio_uri(storage_path):
@@ -190,7 +233,7 @@ class MinioDocumentStore:
         try:
             await asyncio.to_thread(self._delete_object_sync, storage_path)
         except Exception:  # noqa: BLE001
-            logger.warning("清理文档对象失败（已记录待后续巡检）", storage_path=storage_path, exc_info=True)
+            logger.warning("清理对象失败（已记录待后续巡检）", storage_path=storage_path, exc_info=True)
 
     def _delete_prefix_sync(self, bucket: str, prefix: str) -> None:
         client = self._get_client()
@@ -206,11 +249,17 @@ class MinioDocumentStore:
         try:
             await asyncio.to_thread(self._delete_prefix_sync, target_bucket, prefix)
         except Exception:  # noqa: BLE001
-            logger.warning("按前缀清理 MinIO 文档失败", bucket=target_bucket, prefix=prefix, exc_info=True)
+            logger.warning("按前缀清理 MinIO 对象失败", bucket=target_bucket, prefix=prefix, exc_info=True)
 
 
-_document_store = MinioDocumentStore()
+# 向后兼容别名：知识库等存量调用方仍可无缝使用 MinioDocumentStore / get_document_store
+MinioDocumentStore = ObjectStorage
+_object_storage = ObjectStorage()
 
 
-def get_document_store() -> MinioDocumentStore:
-    return _document_store
+def get_object_storage() -> ObjectStorage:
+    return _object_storage
+
+
+def get_document_store() -> ObjectStorage:
+    return _object_storage

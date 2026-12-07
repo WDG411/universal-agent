@@ -12,6 +12,7 @@ from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota_exhausted, record_model_quota_usage
+from app.infra.object_storage import get_object_storage, is_minio_uri, make_voice_object_key
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
@@ -22,8 +23,12 @@ from app.infra.speech import (
     LOCAL_ONNX_TTS_MODEL_ID,
     MAX_TTS_TEXT_CHARS,
     DashScopeSpeech,
+    EdgeTtsAdapter,
+    SherpaOnnxTtsAdapter,
     SpeechInputError,
     SpeechProviderError,
+    TtsFallbackChain,
+    TtsRequest,
     extract_onnx_voice_zip,
     get_builtin_edge_voice,
     get_tts_spec,
@@ -34,6 +39,7 @@ from app.infra.speech import (
     synthesize_edge_tts,
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
+    validate_onnx_voice_zip,
 )
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
@@ -83,8 +89,12 @@ def _voice_model_option(model: SpeechModelOption) -> VoiceModelOption:
     )
 
 
-def _local_voice_dir(user_id: int, voice_id: UUID) -> Path:
+def _legacy_local_voice_dir(user_id: int, voice_id: UUID) -> Path:
     return settings.voice.storage_path / "profiles" / str(user_id) / str(voice_id)
+
+
+def _cached_onnx_voice_dir(user_id: int, voice_id: UUID) -> Path:
+    return settings.voice.storage_path / "cache" / str(user_id) / str(voice_id)
 
 
 def _spoken_text(content: str) -> str:
@@ -108,13 +118,6 @@ def _spoken_text(content: str) -> str:
     if endings:
         prefix = prefix[:boundary_start + endings[-1].end()]
     return prefix.rstrip("。！？!?；; .\n\t") + _TRUNCATED_NOTICE
-
-
-async def _prepend_chunk(first: bytes, rest: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
-    yield first
-    async with aclosing(rest):
-        async for chunk in rest:
-            yield chunk
 
 
 class VoiceService:
@@ -239,16 +242,24 @@ class VoiceService:
         return _voice_item(profile)
 
     async def import_onnx_voice(self, user_id: int, name: str, zip_bytes: bytes) -> VoiceProfileItem:
-        """导入用户在 Colab 训练导出的 Piper .onnx 音色模型压缩包，后台线程解压落盘避免阻塞事件循环。"""
+        """校验自有 .onnx 音色压缩包（防 Zip Slip 与 Zip Bomb）并持久化存入 MinIO，不在本地落盘主副本。"""
         name = name.strip()
         if not name:
             raise ApplicationError("请输入音色名称", status_code=422, code="INVALID_VOICE_NAME")
-        voice_id = uuid4()
-        target_dir = _local_voice_dir(user_id, voice_id)
         try:
-            await asyncio.to_thread(extract_onnx_voice_zip, zip_bytes, target_dir)
+            await asyncio.to_thread(validate_onnx_voice_zip, zip_bytes)
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
+
+        voice_id = uuid4()
+        storage = get_object_storage()
+        object_key = make_voice_object_key(user_id, voice_id, ".zip")
+        minio_uri = await storage.put_bytes(
+            object_key,
+            zip_bytes,
+            content_type="application/zip",
+            bucket=settings.minio.voice_bucket,
+        )
 
         with CancelScope(shield=True):
             try:
@@ -257,31 +268,63 @@ class VoiceService:
                         user_id,
                         LOCAL_ONNX_TTS_MODEL_ID,
                         name,
-                        f"local:{voice_id}",
+                        minio_uri,
                         status="ready",
                         voice_id=voice_id,
                     )
                     await session.commit()
             except Exception:
-                await asyncio.to_thread(remove_onnx_voice_dir, target_dir)
+                await storage.delete_object(minio_uri)
                 raise
-        logger.info("用户导入本地 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id), name=name)
+        logger.info("用户导入自有 ONNX 音色包至 MinIO", user_id=user_id, voice_id=str(voice_id), name=name)
         return _voice_item(profile)
 
     async def download_onnx_voice(self, user_id: int, voice_id: UUID) -> tuple[str, bytes]:
-        """打包并下载用户自有的本地 .onnx 音色模型压缩包。"""
+        """下载用户自有的 ONNX 音色压缩包（优先直读 MinIO 原始归档，兼容历史本地目录）。"""
         async with open_session() as session:
             profile = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
         if profile is None:
             raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
         if not is_local_onnx_voice(profile.model_id):
             raise ApplicationError("仅本地导入的 ONNX 音色支持导出模型文件", status_code=422, code="VOICE_NOT_LOCAL")
-        try:
-            archive = await asyncio.to_thread(pack_onnx_voice_zip, _local_voice_dir(user_id, voice_id))
-        except SpeechProviderError as exc:
-            raise speech_error(exc) from exc
+
+        if is_minio_uri(profile.upstream_voice_id):
+            try:
+                archive = await get_object_storage().get_bytes(profile.upstream_voice_id)
+            except FileNotFoundError as exc:
+                raise ApplicationError("音色模型包在对象存储中已丢失", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
+        else:
+            try:
+                archive = await asyncio.to_thread(pack_onnx_voice_zip, _legacy_local_voice_dir(user_id, voice_id))
+            except SpeechProviderError as exc:
+                raise speech_error(exc) from exc
         safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
         return f"{safe_name}.zip", archive
+
+    async def _ensure_onnx_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
+        """为 sherpa-onnx 推理准备本地可重建缓存目录；MinIO 音色按需拉取解压，历史本地音色直接返回原目录。"""
+        if not is_minio_uri(profile.upstream_voice_id):
+            return _legacy_local_voice_dir(user_id, profile.id)
+
+        cache_dir = _cached_onnx_voice_dir(user_id, profile.id)
+        if is_offline_tts_ready(cache_dir):
+            return cache_dir
+
+        try:
+            archive_bytes = await get_object_storage().get_bytes(profile.upstream_voice_id)
+        except FileNotFoundError as exc:
+            raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
+        try:
+            await asyncio.to_thread(extract_onnx_voice_zip, archive_bytes, cache_dir)
+        except SpeechProviderError as exc:
+            raise speech_error(exc) from exc
+        return cache_dir
+
+    async def _cleanup_local_voice_artifacts(self, user_id: int, voice_id: UUID, upstream_voice_id: str | None) -> None:
+        if upstream_voice_id and is_minio_uri(upstream_voice_id):
+            await get_object_storage().delete_object(upstream_voice_id)
+        await asyncio.to_thread(remove_onnx_voice_dir, _cached_onnx_voice_dir(user_id, voice_id))
+        await asyncio.to_thread(remove_onnx_voice_dir, _legacy_local_voice_dir(user_id, voice_id))
 
     async def _voice_model(
         self, user_id: int, voice_id: UUID, *, for_playback: bool,
@@ -300,18 +343,20 @@ class VoiceService:
         return profile, model
 
     async def delete(self, user_id: int, voice_id: UUID, *, local_only: bool = False) -> VoiceDeleteResponse:
+        upstream_ref: str | None = None
         if not local_only:
             async with open_session() as session:
                 owned = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
             if owned is None:
                 raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
+            upstream_ref = owned.upstream_voice_id
             if is_local_onnx_voice(owned.model_id):
                 with CancelScope(shield=True):
                     async with open_session() as session:
                         await VoiceProfileRepository(session).delete(user_id, voice_id)
                         await session.commit()
-                    await asyncio.to_thread(remove_onnx_voice_dir, _local_voice_dir(user_id, voice_id))
-                logger.info("用户删除本地 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id))
+                    await self._cleanup_local_voice_artifacts(user_id, voice_id, upstream_ref)
+                logger.info("用户删除自有 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id))
                 return VoiceDeleteResponse(remote_deleted=True)
 
             try:
@@ -326,11 +371,13 @@ class VoiceService:
                 ) from exc
         with CancelScope(shield=True):
             async with open_session() as session:
+                owned = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
+                upstream_ref = owned.upstream_voice_id if owned is not None else upstream_ref
                 removed = await VoiceProfileRepository(session).delete(user_id, voice_id)
                 if local_only and not removed:
                     raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
                 await session.commit()
-            await asyncio.to_thread(remove_onnx_voice_dir, _local_voice_dir(user_id, voice_id))
+            await self._cleanup_local_voice_artifacts(user_id, voice_id, upstream_ref)
         if local_only:
             logger.info("用户移除本地音色记录", user_id=user_id, voice_id=str(voice_id))
         return VoiceDeleteResponse(remote_deleted=not local_only)
@@ -346,32 +393,16 @@ class VoiceService:
             raise NotFoundError("这条消息没有已完成的助手回复", code="VOICE_REPLY_NOT_FOUND")
         return await self._prepare_synthesis(user_id, payload, _spoken_text(content), speed=payload.speed)
 
-    async def _synthesize_edge_with_fallback(
+    async def _run_tts_chain(
         self,
-        voice_name: str,
-        spoken: str,
-        *,
-        speed: float,
+        chain: TtsFallbackChain,
+        request: TtsRequest,
     ) -> tuple[AsyncGenerator[bytes, None], str]:
-        edge_stream = synthesize_edge_tts(voice_name, spoken, speed=speed)
         try:
-            first = await anext(edge_stream)
-        except (SpeechProviderError, StopAsyncIteration) as exc:
-            await edge_stream.aclose()
-            if is_offline_tts_ready(settings.voice.offline_tts_path):
-                logger.warning("edge-tts 暂不可用，自动降级为本地离线 ONNX 音色", voice=voice_name, reason=str(exc))
-                fallback = synthesize_local_onnx_wav(
-                    settings.voice.offline_tts_path,
-                    spoken,
-                    num_threads=settings.voice.num_threads,
-                    speed=speed,
-                    is_builtin_huayan=True,
-                )
-                return self._wrap_local_stream(fallback), "audio/wav"
-            if isinstance(exc, SpeechProviderError):
-                raise speech_error(exc) from exc
-            raise ApplicationError("未收到语音音频，请重试", status_code=502, code="VOICE_EMPTY_AUDIO") from exc
-        return self._wrap_local_stream(_prepend_chunk(first, edge_stream)), "audio/mpeg"
+            result = await chain.synthesize(request)
+        except SpeechProviderError as exc:
+            raise speech_error(exc) from exc
+        return self._wrap_local_stream(result.stream), result.media_type
 
     async def _prepare_synthesis(
         self,
@@ -384,19 +415,27 @@ class VoiceService:
         if target.system_model_id is not None:
             if target.system_model_id == LOCAL_OFFLINE_TTS_HUAYAN_ID:
                 spoken = text if text is not None else LOCAL_OFFLINE_TTS_PREVIEW
-                stream = synthesize_local_onnx_wav(
+                adapter = SherpaOnnxTtsAdapter(
                     settings.voice.offline_tts_path,
-                    spoken,
                     num_threads=settings.voice.num_threads,
-                    speed=speed,
                     is_builtin_huayan=True,
+                    synthesizer=synthesize_local_onnx_wav,
                 )
-                return self._wrap_local_stream(stream), "audio/wav"
+                return self._wrap_local_stream(adapter.synthesize(TtsRequest(text=spoken, speed=speed))), adapter.media_type
 
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
-                return await self._synthesize_edge_with_fallback(builtin_edge.voice_name, spoken, speed=speed)
+                chain = TtsFallbackChain([
+                    EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts),
+                    SherpaOnnxTtsAdapter(
+                        settings.voice.offline_tts_path,
+                        num_threads=settings.voice.num_threads,
+                        is_builtin_huayan=True,
+                        synthesizer=synthesize_local_onnx_wav,
+                    ),
+                ])
+                return await self._run_tts_chain(chain, TtsRequest(text=spoken, speed=speed))
 
         if target.voice_id is not None:
             async with open_session() as session:
@@ -407,13 +446,13 @@ class VoiceService:
                 raise ConflictError("这个音色尚未就绪", code="VOICE_NOT_READY")
             if is_local_onnx_voice(owned.model_id):
                 spoken = text if text is not None else _PREVIEW_TEXT
-                stream = synthesize_local_onnx_wav(
-                    _local_voice_dir(user_id, owned.id),
-                    spoken,
+                runtime_dir = await self._ensure_onnx_runtime_dir(user_id, owned)
+                adapter = SherpaOnnxTtsAdapter(
+                    runtime_dir,
                     num_threads=settings.voice.num_threads,
-                    speed=speed,
+                    synthesizer=synthesize_local_onnx_wav,
                 )
-                return self._wrap_local_stream(stream), "audio/wav"
+                return self._wrap_local_stream(adapter.synthesize(TtsRequest(text=spoken, speed=speed))), adapter.media_type
 
         return self._synthesize_dashscope(user_id, target, text), "audio/mpeg"
 
