@@ -1,0 +1,226 @@
+# 提供商客户端构造策略与注册表（Strategy + Registry + Template Method 模式）。
+# 四大平台（Ollama / DashScope / OpenAI / DeepSeek）各自封装认证、思考参数、向量与重排构造逻辑，
+# 新增平台只需注册对应 Strategy 子类，无需修改 ModelFactory 核心代码（遵循开闭原则）。
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from importlib.util import find_spec
+from typing import TYPE_CHECKING, Any
+
+from langchain_core.embeddings import Embeddings
+from langchain_ollama import OllamaEmbeddings
+from langchain_openai import OpenAIEmbeddings
+
+from .rerank import DashScopeReranker
+
+if TYPE_CHECKING:
+    from .factory import EmbeddingSpec, ModelSpec, RerankSpec
+
+
+def _has_package(module_name: str) -> bool:
+    """检测可选 LangChain 厂商驱动包是否已安装，避免运行期缺包报错。"""
+    return find_spec(module_name) is not None
+
+
+class ProviderStrategy(ABC):
+    """单个模型平台的客户端构造策略基类。"""
+
+    provider_name: str
+
+    @property
+    @abstractmethod
+    def sdk_provider(self) -> str:
+        """返回传给 LangChain init_chat_model 的底层驱动名。"""
+
+    def build_chat_kwargs(
+        self,
+        spec: ModelSpec,
+        *,
+        api_key: str,
+        base_url: str,
+    ) -> dict[str, Any]:
+        """模板方法：组装公共对话参数，再交由各平台子类适配鉴权与特有参数。"""
+        kwargs: dict[str, Any] = {
+            "model": spec.upstream_name or spec.name,
+            "model_provider": self.sdk_provider,
+            **spec.extra_kwargs,
+        }
+        if spec.temperature is not None:
+            kwargs["temperature"] = spec.temperature
+        if base_url:
+            kwargs["base_url"] = base_url
+        if api_key:
+            self._apply_auth(kwargs, api_key)
+        self._apply_model_params(spec, kwargs)
+        return kwargs
+
+    def _apply_auth(self, kwargs: dict[str, Any], api_key: str) -> None:
+        kwargs["api_key"] = api_key
+
+    def _apply_model_params(self, spec: ModelSpec, kwargs: dict[str, Any]) -> None:
+        if spec.max_tokens is not None:
+            kwargs["max_tokens"] = spec.max_tokens
+
+    def create_embedding(
+        self,
+        spec: EmbeddingSpec,
+        *,
+        api_key: str,
+        base_url: str,
+    ) -> Embeddings:
+        raise ValueError(f"平台 '{self.provider_name}' 暂不支持向量模型")
+
+    def create_reranker(
+        self,
+        spec: RerankSpec,
+        *,
+        api_key: str,
+        base_url: str,
+    ) -> DashScopeReranker:
+        raise ValueError(f"平台 '{self.provider_name}' 暂不支持重排模型")
+
+
+class OllamaStrategy(ProviderStrategy):
+    """本地 / 远程 Ollama 平台策略。"""
+
+    provider_name = "ollama"
+
+    @property
+    def sdk_provider(self) -> str:
+        return "ollama"
+
+    def _apply_auth(self, kwargs: dict[str, Any], api_key: str) -> None:
+        kwargs["client_kwargs"] = {"headers": {"Authorization": f"Bearer {api_key}"}}
+
+    def _apply_model_params(self, spec: ModelSpec, kwargs: dict[str, Any]) -> None:
+        if spec.max_tokens is not None:
+            kwargs["num_predict"] = spec.max_tokens
+        if spec.disable_thinking:
+            kwargs["reasoning"] = False
+
+    def create_embedding(
+        self,
+        spec: EmbeddingSpec,
+        *,
+        api_key: str,
+        base_url: str,
+    ) -> Embeddings:
+        kwargs: dict[str, Any] = {
+            "model": spec.upstream_name or spec.name,
+            "dimensions": spec.dimensions,
+        }
+        if api_key:
+            kwargs["client_kwargs"] = {"headers": {"Authorization": f"Bearer {api_key}"}}
+        if base_url:
+            kwargs["base_url"] = base_url
+        return OllamaEmbeddings(**kwargs)
+
+
+class OpenAIStrategy(ProviderStrategy):
+    """OpenAI 官方及标准 OpenAI 兼容网关策略。"""
+
+    provider_name = "openai"
+
+    @property
+    def sdk_provider(self) -> str:
+        return "openai"
+
+    def _apply_model_params(self, spec: ModelSpec, kwargs: dict[str, Any]) -> None:
+        super()._apply_model_params(spec, kwargs)
+        if spec.disable_thinking:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            extra_body.setdefault("thinking", {"type": "disabled"})
+            kwargs["extra_body"] = extra_body
+
+    def create_embedding(
+        self,
+        spec: EmbeddingSpec,
+        *,
+        api_key: str,
+        base_url: str,
+    ) -> Embeddings:
+        kwargs: dict[str, Any] = {
+            "model": spec.upstream_name or spec.name,
+            "dimensions": spec.dimensions,
+            # 必须关闭本地 tiktoken 预分词（OpenAI 兼容厂商 Embeddings 仅接受字符串数组）
+            "check_embedding_ctx_length": False,
+            "chunk_size": 10,
+        }
+        if api_key:
+            kwargs["api_key"] = api_key
+        if base_url:
+            kwargs["base_url"] = base_url
+        return OpenAIEmbeddings(**kwargs)
+
+
+class DashScopeStrategy(OpenAIStrategy):
+    """阿里云百炼（DashScope）平台策略：支持兼容模式对话/向量与原生 Rerank。"""
+
+    provider_name = "dashscope"
+
+    def _apply_model_params(self, spec: ModelSpec, kwargs: dict[str, Any]) -> None:
+        if spec.max_tokens is not None:
+            kwargs["max_tokens"] = spec.max_tokens
+        if spec.disable_thinking:
+            extra_body = dict(kwargs.get("extra_body") or {})
+            # 百炼 Qwen3/Qwen4 系列通过 enable_thinking 控制思考开关。
+            extra_body.setdefault("enable_thinking", False)
+            kwargs["extra_body"] = extra_body
+
+    def create_reranker(
+        self,
+        spec: RerankSpec,
+        *,
+        api_key: str,
+        base_url: str,
+    ) -> DashScopeReranker:
+        return DashScopeReranker(
+            model_name=spec.upstream_name or spec.name,
+            api_key=api_key,
+            base_url=base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        )
+
+
+class DeepSeekStrategy(OpenAIStrategy):
+    """DeepSeek 平台策略：优先复用已安装的原生驱动，默认走 OpenAI 兼容协议。"""
+
+    provider_name = "deepseek"
+
+    @property
+    def sdk_provider(self) -> str:
+        return "deepseek" if _has_package("langchain_deepseek") else "openai"
+
+    def create_embedding(
+        self,
+        spec: EmbeddingSpec,
+        *,
+        api_key: str,
+        base_url: str,
+    ) -> Embeddings:
+        raise ValueError("平台 'deepseek' 暂不支持向量模型")
+
+
+_PROVIDER_STRATEGIES: dict[str, ProviderStrategy] = {}
+
+
+def register_provider_strategy(strategy: ProviderStrategy) -> None:
+    """向全局策略表注册平台客户端适配器。"""
+    _PROVIDER_STRATEGIES[strategy.provider_name] = strategy
+
+
+def get_provider_strategy(provider_name: str) -> ProviderStrategy:
+    """按平台标识获取客户端构造策略；未知平台抛出清晰错误。"""
+    strategy = _PROVIDER_STRATEGIES.get(provider_name)
+    if strategy is None:
+        raise ValueError(f"暂不支持平台 '{provider_name}' 的客户端适配策略")
+    return strategy
+
+
+for _strategy in (
+    OllamaStrategy(),
+    DashScopeStrategy(),
+    OpenAIStrategy(),
+    DeepSeekStrategy(),
+):
+    register_provider_strategy(_strategy)

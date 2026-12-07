@@ -1,8 +1,9 @@
-// 模型自动选型排序器：未配置职责或语音模型时，按「剩余额度最大 → 过期/刷新最快 → 名称排序」挑出默认候选。
+// 模型自动选型排序器：未配置职责或语音模型时，按「同步可用 → 剩余额度最大 → 过期/刷新最快 → 名称排序」挑出默认候选。
 
 export interface AutoSelectableModel {
   id: string;
   display_name?: string;
+  upstream_name?: string;
   label?: string;
   quota_total?: number | null;
   quota_used?: number;
@@ -10,6 +11,11 @@ export interface AutoSelectableModel {
   quota_reset_policy?: string | null;
   quota_expires_at?: string | null;
   quota_exhausted?: boolean;
+}
+
+function isAsyncBatchModel(model: AutoSelectableModel): boolean {
+  const target = (model.upstream_name ?? model.display_name ?? model.label ?? '').toLowerCase();
+  return /-async(?:-|$)/.test(target);
 }
 
 function resolveRemainingQuota(model: AutoSelectableModel): number | null {
@@ -57,6 +63,10 @@ export function compareAutoSelectableModels(
   right: AutoSelectableModel,
   nowMs: number = Date.now(),
 ): number {
+  // 异步批处理模型（如 text-embedding-async-v2）不适用于实时同步接口，自动选型时降权垫底。
+  const asyncDiff = Number(isAsyncBatchModel(left)) - Number(isAsyncBatchModel(right));
+  if (asyncDiff !== 0) return asyncDiff;
+
   const leftRemaining = resolveRemainingQuota(left);
   const rightRemaining = resolveRemainingQuota(right);
   const tierDiff = quotaTier(leftRemaining) - quotaTier(rightRemaining);
