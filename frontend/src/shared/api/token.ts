@@ -134,17 +134,25 @@ export async function logoutAuthSession(): Promise<void> {
   });
 }
 
-export async function authorizedFetch(url: string, init: RequestInit, auth = true): Promise<Response> {
-  const send = (token: string | null) => {
-    const headers = new Headers(init.headers);
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-    return fetch(url, { ...init, headers, credentials: 'same-origin' });
-  };
+export interface AuthorizedRequestOptions<T> {
+  send: (token: string | null) => Promise<T>;
+  getStatus: (result: T) => number;
+  discard?: (result: T) => Promise<void> | void;
+  auth?: boolean;
+  signal?: AbortSignal | null;
+}
 
+/** 统一鉴权与 401 刷新重试状态机（fetch 与 XHR 上传共用），同时守护跨标签页身份切换。 */
+export async function authorizedRequest<T>({
+  send,
+  getStatus,
+  discard,
+  auth = true,
+  signal,
+}: AuthorizedRequestOptions<T>): Promise<T> {
   const sent = auth ? getAccessToken() : null;
   const startedSessionKey = boundSessionKey;
 
-  // 若共享存储中的令牌已切换为其他账号，禁止旧页面直接携带新令牌发出请求，先触发标签页身份切换。
   if (auth && startedSessionKey !== null && getSessionKey(sent) !== startedSessionKey) {
     sessionChangedHandler?.(sent);
     throw new SessionChangedError();
@@ -152,19 +160,18 @@ export async function authorizedFetch(url: string, init: RequestInit, auth = tru
 
   const response = await send(sent);
 
-  // 请求在途期间若本页已切换身份，丢弃迟到响应，防止旧账号数据污染新账号缓存。
   if (auth && startedSessionKey !== null && boundSessionKey !== startedSessionKey) {
-    await response.body?.cancel();
+    await discard?.(response);
     throw new SessionChangedError();
   }
 
-  if (!auth || response.status !== 401) return response;
+  if (!auth || getStatus(response) !== 401) return response;
 
   const replacement = await refreshAccessToken(sent);
-  init.signal?.throwIfAborted();
+  signal?.throwIfAborted();
 
   if (startedSessionKey !== null && boundSessionKey !== startedSessionKey) {
-    await response.body?.cancel();
+    await discard?.(response);
     throw new SessionChangedError();
   }
 
@@ -174,20 +181,36 @@ export async function authorizedFetch(url: string, init: RequestInit, auth = tru
       notifyUnauthorized();
     } else if (getSessionKey(latest) !== startedSessionKey) {
       sessionChangedHandler?.(latest);
-      await response.body?.cancel();
+      await discard?.(response);
       throw new SessionChangedError();
     }
     return response;
   }
 
-  await response.body?.cancel();
+  await discard?.(response);
   const retried = await send(replacement);
 
   if (startedSessionKey !== null && boundSessionKey !== startedSessionKey) {
-    await retried.body?.cancel();
+    await discard?.(retried);
     throw new SessionChangedError();
   }
 
-  if (retried.status === 401 && getAccessToken() === replacement) notifyUnauthorized();
+  if (getStatus(retried) === 401 && getAccessToken() === replacement) {
+    notifyUnauthorized();
+  }
   return retried;
+}
+
+export function authorizedFetch(url: string, init: RequestInit, auth = true): Promise<Response> {
+  return authorizedRequest({
+    auth,
+    signal: init.signal,
+    send: (token) => {
+      const headers = new Headers(init.headers);
+      if (token) headers.set('Authorization', `Bearer ${token}`);
+      return fetch(url, { ...init, headers, credentials: 'same-origin' });
+    },
+    getStatus: (response) => response.status,
+    discard: (response) => response.body?.cancel(),
+  });
 }
