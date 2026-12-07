@@ -1,4 +1,4 @@
-# 面向合规审核模型的系统提示词与外部规则加载器，用于检查候选回复是否违反规则说明或使用条款。
+# 面向合规审核模型的系统提示词与外部规则加载器，负责将基础裁决原则与动态规则条款解耦拼接。
 
 from __future__ import annotations
 
@@ -10,9 +10,8 @@ from app.common.prompts import DEFAULT_REVIEWER_INLINE_RULES, DEFAULT_REVIEWER_S
 DEFAULT_POLICY_DIR = Path(__file__).resolve().parent / "policies"
 _SUPPORTED_EXTENSIONS = {".md", ".txt"}
 
-# 如希望直接把规则写进审核系统提示词，可在控制台「提示词管理」维护，或直接维护外部 policies/ 目录。
 REVIEWER_INLINE_RULES = DEFAULT_REVIEWER_INLINE_RULES
-REVIEWER_SYSTEM_PROMPT = DEFAULT_REVIEWER_SYSTEM_PROMPT  # 保存 REVIEWER_SYSTEM_PROMPT 使用的原始文本模板。
+REVIEWER_SYSTEM_PROMPT = DEFAULT_REVIEWER_SYSTEM_PROMPT
 
 _policy_cache: dict[Path, tuple[tuple[tuple[str, int, int], ...], list[tuple[str, str]]]] = {}
 
@@ -65,23 +64,20 @@ def build_reviewer_system_prompt(
     base_prompt: str | None = None,
     inline_rules: str | None = None,
 ) -> str:
-    """组合基础审核提示词、控制台/内联规则与外部规则文件，生成最终审核系统提示词。"""
+    """将基础审核提示词与动态规则条款解耦拼接，生成最终审核系统提示词。"""
     resolved_base = (base_prompt or "").strip() or REVIEWER_SYSTEM_PROMPT
     sections = [resolved_base]
 
     resolved_inline = (REVIEWER_INLINE_RULES if inline_rules is None else inline_rules).strip()
     if resolved_inline:
-        sections.append(f"## 规则说明与使用条款\n\n{resolved_inline}")
+        sections.append(f"## 规则条款\n\n{resolved_inline}")
 
     policies = load_review_policies(policy_dir)
     if policies:
         policy_blocks = [f"### 规则文件：{name}\n{content}" for name, content in policies]
-        sections.append("## 外部规则说明与使用条款\n\n" + "\n\n".join(policy_blocks))
+        sections.append("## 外部规则文件\n\n" + "\n\n".join(policy_blocks))
 
     if not resolved_inline and not policies:
-        sections.append(
-            "## 当前规则状态\n\n"
-            "当前尚未加载自定义规则说明或使用条款文件。仅拦截明显违法违规或高危有害输出，其余正常回复一律放行（`passed=True`）。"
-        )
+        sections.append("## 默认基线\n\n未配置自定义规则，仅拦截明显违法或高危有害内容。")
 
     return "\n\n".join(sections)

@@ -48,8 +48,8 @@ class ModelIntentStrategy:
     ) -> RouteDecision:
         prompt = (
             f"上一轮答复摘要：{previous_reply or '无'}\n"
-            f"本轮需要标题：{'是' if needs_title else '否'}\n"
-            f"本轮用户输入：{user_query}"
+            f"需要标题：{'是' if needs_title else '否'}\n"
+            f"用户输入：{user_query}"
         )
         effective_system_prompt = (system_prompt or "").strip() or ROUTER_SYSTEM_PROMPT
         return await _decide(self.resolve_model("router", model), RouteDecision, effective_system_prompt, prompt)
@@ -71,9 +71,9 @@ class ModelReviewStrategy:
         system_prompt: str | None = None,
         inline_rules: str | None = None,
     ) -> ReviewDecision:
-        prompt = f"【用户输入】\n{user_query}\n\n【候选回复】\n{candidate_text}"
+        prompt = f"用户输入：\n{user_query}\n\n助手回复：\n{candidate_text}"
         if tool_context:
-            prompt += "\n\n【本轮工具证据与用户补充】\n" + "\n\n".join(tool_context)
+            prompt += "\n\n工具记录：\n" + "\n\n".join(tool_context)
         effective_system_prompt = build_reviewer_system_prompt(
             self.policy_dir,
             base_prompt=system_prompt,
