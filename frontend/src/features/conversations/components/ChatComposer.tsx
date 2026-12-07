@@ -38,7 +38,6 @@ export function ChatComposer({
   onStopStreaming, isStreaming, isInterrupted, voiceControls, onFocusInput,
 }: ChatComposerProps) {
   const [input, setInput] = useState('');
-  const composerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachedKbs = knowledgeBases.filter((kb) => attachedKbIds.includes(kb.kb_id));
 
@@ -49,14 +48,6 @@ export function ChatComposer({
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [input]);
-
-  function handleFocus() {
-    onFocusInput?.();
-    // 软键盘动画结束后将输入框滚入可视区底部，避免被遮挡。
-    window.setTimeout(() => {
-      composerRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    }, 120);
-  }
 
   function handleSend() {
     const content = input.trim();
@@ -76,7 +67,6 @@ export function ChatComposer({
 
   return (
     <motion.div
-      ref={composerRef}
       key="composer"
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
@@ -123,7 +113,7 @@ export function ChatComposer({
           ref={textareaRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          onFocus={handleFocus}
+          onFocus={onFocusInput}
           onKeyDown={handleKeyDown}
           rows={1}
           disabled={isStreaming || isInterrupted}

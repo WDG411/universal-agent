@@ -1,6 +1,6 @@
 // 组合会话标题、历史、人工输入卡片和输入框。运行数据由会话状态仓库提供。
 
-import { useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
@@ -15,7 +15,6 @@ import { NodeStatusBar } from '@/features/conversations/execution/components/Nod
 import { HitlInterruptRenderer } from '@/features/conversations/hitl/registry';
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';
 import { cn } from '@/shared/lib/cn';
-import { KEYBOARD_RESIZE_EVENT, type KeyboardResizeDetail } from '@/shared/lib/visualViewport';
 import { EMPTY_THREAD_RUNTIME } from '../runtime/reducer';
 import { useChatStore } from '../runtime/store';
 import { groupTurns, isAnswer } from '../turns';
@@ -89,21 +88,6 @@ export function ChatView({
   const showNavigator = Boolean(threadId && navigatorItems.length > 1);
   const { viewportRef, activeTurnId, onHistoryScroll, navigateToTurn, followLatestReply } =
     useConversationScroll(threadId, runtime);
-
-  // 软键盘弹起引发视口整体平滑上移时，同步将对话内容平滑滚至底部，使最新回复紧贴输入框上方。
-  useEffect(() => {
-    const handleKeyboardResize = (event: Event) => {
-      const detail = (event as CustomEvent<KeyboardResizeDetail>).detail;
-      if (!detail?.open) return;
-      const el = viewportRef.current;
-      if (!el) return;
-      window.requestAnimationFrame(() => {
-        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-      });
-    };
-    window.addEventListener(KEYBOARD_RESIZE_EVENT, handleKeyboardResize);
-    return () => window.removeEventListener(KEYBOARD_RESIZE_EVENT, handleKeyboardResize);
-  }, [viewportRef]);
 
   function sendMessage(content: string) {
     followLatestReply();
