@@ -179,7 +179,6 @@ export function AppLayout() {
             >
               <ThreadSidebar
                 {...sidebarProps}
-                onClose={() => setMobileMenuOpen(false)}
                 className="h-full w-[280px] max-w-[85vw] overscroll-contain shadow-2xl"
               />
             </motion.div>
