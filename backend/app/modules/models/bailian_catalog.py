@@ -1,4 +1,4 @@
-"""阿里云百炼平台全量 132 个免费额度模型目录与初始满额配额及有效期定义（导入时按完整初始额度与起算日计算到期时间）。"""
+"""阿里云百炼平台全量 131 个免费额度模型目录与初始满额配额及有效期定义（导入时按完整初始额度与起算日计算到期时间）。"""
 
 from dataclasses import dataclass
 
@@ -17,20 +17,19 @@ class BailianModelPreset:
 
 
 # ---------------------------------------------------------------------------
-# 1. 大语言模型（27）+ 多模态模型（5）= 32 个对话类模型，初始免费额度统一 1M tokens / 90 天
+# 1. 大语言模型（26）+ 多模态模型（5）= 31 个对话类模型，初始免费额度统一 1M tokens / 90 天
 # ---------------------------------------------------------------------------
 _CHAT_MODELS: tuple[BailianModelPreset, ...] = tuple(
     BailianModelPreset(
         name, "chat", quota_total=1_000_000, quota_unit="tokens", quota_reset_policy="once", quota_validity_days=90,
     )
     for name in (
-        # 大语言模型（27）
+        # 大语言模型（26，已剔除已下线的 decision-model）
         "gui-plus",
         "qwen4-max",
         "qwen-mt-lite",
         "qwen3.7-plus",
         "tongyi-intent-detect-v3",
-        "decision-model",
         "qwen3-vl-plus",
         "qwen-mt-flash",
         "tongyi-xiaomi-analysis-flash",
@@ -191,7 +190,7 @@ _VECTOR_MODELS: tuple[BailianModelPreset, ...] = (
     BailianModelPreset("qwen3-vl-rerank", "rerank", quota_total=1_000_000, quota_unit="tokens", quota_reset_policy="once", quota_validity_days=90),
 )
 
-# 百炼全量 132 个免费额度模型清单（32 chat + 18 vision + 72 speech + 10 embedding/rerank = 132）
+# 百炼全量 131 个免费额度模型清单（31 chat + 18 vision + 72 speech + 10 embedding/rerank = 131）
 BAILIAN_MODEL_PRESETS: tuple[BailianModelPreset, ...] = (
     *_CHAT_MODELS,
     *_VISION_MODELS,

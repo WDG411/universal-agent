@@ -1,4 +1,4 @@
-"""验证百炼全量 132 个免费额度模型目录、大小写去重导入、到期时间计算、剩余额度与 403 耗尽熔断标记。"""
+"""验证百炼全量 131 个免费额度模型目录、大小写去重导入、到期时间计算、剩余额度与 403 耗尽熔断标记。"""
 
 from __future__ import annotations
 
@@ -16,10 +16,11 @@ from app.modules.models.models import ModelEntry, ModelPlatform
 from app.modules.models.schemas import ModelView, PlatformKey
 
 
-def test_bailian_free_quota_catalog_contains_all_132_unique_models() -> None:
+def test_bailian_free_quota_catalog_contains_all_131_unique_models() -> None:
     names = [preset.upstream_name.lower() for preset in BAILIAN_MODEL_PRESETS]
-    assert len(names) == 132
-    assert len(set(names)) == 132
+    assert len(names) == 131
+    assert len(set(names)) == 131
+    assert "decision-model" not in BAILIAN_FREE_QUOTA_BY_NAME
     assert all(preset.quota_total is not None and preset.quota_total > 0 for preset in BAILIAN_MODEL_PRESETS)
     assert BAILIAN_FREE_QUOTA_BY_NAME["qwen4-max"].quota_validity_days == 90
     assert BAILIAN_FREE_QUOTA_BY_NAME["qwen3-asr-flash"].quota_validity_days == 180
@@ -61,13 +62,13 @@ async def test_bailian_full_import_deduplicates_case_insensitively_and_sets_expi
     catalog.bailian._finish_edit = catalog._finish_edit
 
     resp = await catalog.import_bailian(User(id=5), PlatformKey(id=platform.id))
-    assert resp.added_models == 131
+    assert resp.added_models == 130
     session.delete.assert_awaited_once_with(existing_dup)
     assert existing_primary.quota_total == 1_000_000
     assert existing_primary.quota_expires_at is not None
 
     inserted = session.add_all.call_args.args[0]
-    assert len(inserted) == 131
+    assert len(inserted) == 130
     monthly_rows = [row for row in inserted if row.quota_reset_policy == "monthly"]
     timed_rows = [row for row in inserted if row.quota_reset_policy == "once"]
     assert all(row.quota_expires_at is None for row in monthly_rows)

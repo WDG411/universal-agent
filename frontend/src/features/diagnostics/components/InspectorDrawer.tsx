@@ -28,15 +28,13 @@ function getDesktopMediaSnapshot() {
 interface InspectorDrawerProps {
   threadId?: string;
   serverState?: ThreadStateResponse;
-  isStateLoading: boolean;
-  onRefreshState: () => void;
+  isStateLoading?: boolean;
+  onRefreshState?: () => void;
 }
 
 export function InspectorDrawer({
   threadId,
   serverState,
-  isStateLoading,
-  onRefreshState,
 }: InspectorDrawerProps) {
   const [resizing, setResizing] = useState(false);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
@@ -52,7 +50,6 @@ export function InspectorDrawer({
   const closeTab = useInspectorStore((s) => s.closeTab);
   const turns = useInspectorStore((state) => (threadId ? state.turnsByThread[threadId] : undefined));
   const liveState = useInspectorStore((state) => (threadId ? state.liveStateByThread[threadId] : undefined));
-  const clearThreadEvents = useInspectorStore((s) => s.clearThreadEvents);
   const isDesktop = useSyncExternalStore(subscribeDesktopMedia, getDesktopMediaSnapshot, () => true);
 
   useEffect(() => {
@@ -186,9 +183,6 @@ export function InspectorDrawer({
           threadId={threadId}
           turns={turns}
           displayState={displayState}
-          isStateLoading={isStateLoading}
-          onRefreshState={onRefreshState}
-          onClearThreadEvents={clearThreadEvents}
         />
       )}
     </div>
