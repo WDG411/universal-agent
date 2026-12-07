@@ -1,10 +1,11 @@
-// 按需查看事件、token 合并内容和服务端图快照，桌面端分栏展开，移动端与会话列表对称侧滑覆盖。
+// 内置多标签页右侧工作面板：桌面端与聊天区共用容器且支持自由拖拽控制宽度，移动端保持侧滑抽屉覆盖。
 
-import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import {
+  Activity,
   ChevronRight,
-  Eye,
+  FileText,
   RefreshCw,
   Trash2,
   X,
@@ -15,10 +16,11 @@ import { Badge } from '@/shared/components/ui/Badge';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
 import type { DiagnosticTurn, RecordedSseEvent } from '../eventLog';
-import { useInspectorStore } from '../store';
+import { MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, SSE_TAB_ID, useInspectorStore } from '../store';
+import { SourceTabView } from './SourceTabView';
 
 const DRAWER_EASE = [0.22, 1, 0.36, 1] as const;
-const DESKTOP_MEDIA_QUERY = '(min-width: 1024px)';
+const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
 
 function subscribeDesktopMedia(onStoreChange: () => void) {
   if (typeof window === 'undefined' || !window.matchMedia) return () => {};
@@ -193,9 +195,19 @@ export function InspectorDrawer({
   isStateLoading,
   onRefreshState,
 }: InspectorDrawerProps) {
-  const [tab, setTab] = useState<'events' | 'state'>('events');
+  const [sseSubTab, setSseSubTab] = useState<'events' | 'state'>('events');
+  const [resizing, setResizing] = useState(false);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
   const isOpen = useInspectorStore((s) => s.isOpen);
+  const panelWidth = useInspectorStore((s) => s.panelWidth);
+  const activeTabId = useInspectorStore((s) => s.activeTabId);
+  const tabs = useInspectorStore((s) => s.tabs);
   const toggleOpen = useInspectorStore((s) => s.toggleOpen);
+  const setPanelWidth = useInspectorStore((s) => s.setPanelWidth);
+  const setActiveTab = useInspectorStore((s) => s.setActiveTab);
+  const closeTab = useInspectorStore((s) => s.closeTab);
   const turns = useInspectorStore((state) => threadId ? state.turnsByThread[threadId] : undefined);
   const liveState = useInspectorStore((state) => threadId ? state.liveStateByThread[threadId] : undefined);
   const clearThreadEvents = useInspectorStore((s) => s.clearThreadEvents);
@@ -212,145 +224,234 @@ export function InspectorDrawer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, isDesktop, toggleOpen]);
 
+  function handleResizePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!isDesktop) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragStateRef.current = { startX: event.clientX, startWidth: panelWidth };
+    setResizing(true);
+    setDragWidth(panelWidth);
+  }
+
+  function handleResizePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragStateRef.current;
+    if (!drag) return;
+    const maxAllowed = Math.min(MAX_PANEL_WIDTH, Math.round(window.innerWidth * 0.62));
+    const nextWidth = Math.min(maxAllowed, Math.max(MIN_PANEL_WIDTH, Math.round(drag.startWidth + (drag.startX - event.clientX))));
+    setDragWidth(nextWidth);
+  }
+
+  function handleResizePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!dragStateRef.current) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const finalWidth = dragWidth ?? panelWidth;
+    dragStateRef.current = null;
+    setResizing(false);
+    setDragWidth(null);
+    setPanelWidth(finalWidth);
+  }
+
+  const effectiveWidth = dragWidth ?? panelWidth;
   const displayState = serverState ?? liveState;
+  const activeSourceTab = tabs.find((tab) => tab.id === activeTabId);
 
   const panelContent = (
-    <>
-      {/* 面板顶栏 */}
-      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white/95 px-3.5 backdrop-blur-sm sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <Eye className="size-4 shrink-0 text-[#1D4ED8]" />
-          <h2 className="font-headline truncate text-[15px] font-semibold text-[#0F172A]">SSE 调试检查器</h2>
-          {threadId && (
-            <span className="hidden shrink-0 rounded-md bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10px] text-[#475569] sm:inline-block">
-              {threadId.slice(0, 8)}
-            </span>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {tab === 'events' && threadId && (
-            <Button
-              size="icon"
-              variant="ghost"
-              onClick={() => clearThreadEvents(threadId)}
-              title="清空事件记录"
-              className="h-8 w-8 text-[#64748B] hover:text-[#0F172A] lg:h-7 lg:w-7"
-            >
-              <Trash2 className="size-3.5" />
-            </Button>
-          )}
-          {tab === 'state' && threadId && (
-            <Button
-              size="icon"
-              variant="ghost"
-              onClick={onRefreshState}
-              disabled={isStateLoading}
-              title="刷新后端快照"
-              className="h-8 w-8 text-[#64748B] hover:text-[#0F172A] lg:h-7 lg:w-7"
-            >
-              <RefreshCw className={`size-3.5 ${isStateLoading ? 'animate-spin' : ''}`} />
-            </Button>
-          )}
-          <Button
-            size="icon"
-            variant="ghost"
-            onClick={toggleOpen}
-            title="收起调试面板"
-            aria-label="收起调试面板"
-            className="h-8 w-8 lg:h-7 lg:w-7"
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[#F8FAFC]">
+      {/* 类内置浏览器顶部标签栏：首位固定 SSE 调试（不可关闭），后续为可关闭动态标签页 */}
+      <div className="flex h-11 shrink-0 items-center border-b border-[#E2E8F0] bg-[#F1F5F9]/80 px-1.5 md:h-12">
+        <div
+          role="tablist"
+          aria-label="侧边栏标签页"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTabId === SSE_TAB_ID}
+            onClick={() => setActiveTab(SSE_TAB_ID)}
+            className={cn(
+              'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors',
+              activeTabId === SSE_TAB_ID
+                ? 'bg-white text-[#1D4ED8] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                : 'text-[#475569] hover:bg-white/60 hover:text-[#0F172A]',
+            )}
           >
-            <X className="size-4 lg:size-3.5" />
-          </Button>
+            <Activity aria-hidden="true" className="size-3.5 shrink-0" />
+            <span>SSE 调试</span>
+          </button>
+
+          {tabs.map((tab) => {
+            const active = activeTabId === tab.id;
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={active}
+                className={cn(
+                  'group inline-flex h-8 max-w-44 shrink-0 items-center gap-1 rounded-lg pl-2.5 pr-1 text-xs font-medium transition-colors',
+                  active
+                    ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                    : 'text-[#475569] hover:bg-white/60 hover:text-[#0F172A]',
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  title={tab.title}
+                  className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                >
+                  <FileText aria-hidden="true" className={cn('size-3.5 shrink-0', active ? 'text-[#1D4ED8]' : 'text-[#64748B]')} />
+                  <span className="truncate">{tab.title}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`关闭 ${tab.title}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    closeTab(tab.id);
+                  }}
+                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#94A3B8] transition-colors hover:bg-[#E2E8F0] hover:text-[#0F172A]"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            );
+          })}
         </div>
+
+        <Button
+          size="icon"
+          variant="ghost"
+          onClick={toggleOpen}
+          title="收起侧边栏"
+          aria-label="收起侧边栏"
+          className="ml-1 size-7 shrink-0 text-[#64748B] hover:text-[#0F172A]"
+        >
+          <X className="size-3.5" />
+        </Button>
       </div>
 
-      <Tabs.Root
-        value={tab}
-        onValueChange={(value) => setTab(value as 'events' | 'state')}
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        <div className="shrink-0 px-3 py-2.5">
-          <Tabs.List className="relative grid grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1">
-            <span
-              aria-hidden="true"
-              className={cn(
-                'pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-white shadow-sm transition-transform duration-200 ease-out',
-                tab === 'state' && 'translate-x-full',
-              )}
-            />
-            <Tabs.Trigger
-              value="events"
-              className={cn(
-                'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
-                tab === 'events' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
-              )}
-            >
-              事件流
-            </Tabs.Trigger>
-            <Tabs.Trigger
-              value="state"
-              className={cn(
-                'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
-                tab === 'state' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
-              )}
-            >
-              图状态
-            </Tabs.Trigger>
-          </Tabs.List>
-        </div>
-
-        <Tabs.Content
-          value="events"
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
+      {/* 标签页正文 */}
+      {activeSourceTab ? (
+        <SourceTabView key={activeSourceTab.id} payload={activeSourceTab.payload} />
+      ) : (
+        <Tabs.Root
+          value={sseSubTab}
+          onValueChange={(value) => setSseSubTab(value as 'events' | 'state')}
+          className="flex min-h-0 flex-1 flex-col"
         >
-          {!threadId ? (
-            <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
-          ) : !turns?.length ? (
-            <div className="py-10 text-center text-[#64748B]">暂无 SSE 事件流</div>
-          ) : (
-            <div key={threadId} className="space-y-2">
-              {turns.map((turn, index) => (
-                <TurnEventGroup key={turn.id} turn={turn} defaultExpanded={index === turns.length - 1} />
-              ))}
-            </div>
-          )}
-        </Tabs.Content>
-
-        <Tabs.Content
-          value="state"
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
-        >
-          {!threadId ? (
-            <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
-          ) : displayState ? (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-[#475569]">服务端 LangGraph 快照</span>
-                {displayState.next_nodes.length === 0 ? (
-                  <Badge>END</Badge>
-                ) : (
-                  displayState.next_nodes.map((node) => (
-                    <span
-                      key={node}
-                      className="rounded-full bg-[#DBEAFE] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1D4ED8]"
-                    >
-                      {node}
-                    </span>
-                  ))
+          <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2.5">
+            <Tabs.List className="relative grid flex-1 grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-white shadow-sm transition-transform duration-200 ease-out',
+                  sseSubTab === 'state' && 'translate-x-full',
                 )}
+              />
+              <Tabs.Trigger
+                value="events"
+                className={cn(
+                  'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
+                  sseSubTab === 'events' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
+                )}
+              >
+                事件流
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                value="state"
+                className={cn(
+                  'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
+                  sseSubTab === 'state' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
+                )}
+              >
+                图状态
+              </Tabs.Trigger>
+            </Tabs.List>
+
+            {sseSubTab === 'events' && threadId && (
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={() => clearThreadEvents(threadId)}
+                title="清空事件记录"
+                aria-label="清空事件记录"
+                className="size-7 shrink-0 text-[#64748B] hover:text-[#0F172A]"
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            )}
+            {sseSubTab === 'state' && threadId && (
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={onRefreshState}
+                disabled={isStateLoading}
+                title="刷新后端快照"
+                aria-label="刷新后端快照"
+                className="size-7 shrink-0 text-[#64748B] hover:text-[#0F172A]"
+              >
+                <RefreshCw className={`size-3.5 ${isStateLoading ? 'animate-spin' : ''}`} />
+              </Button>
+            )}
+          </div>
+
+          <Tabs.Content
+            value="events"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
+          >
+            {!threadId ? (
+              <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
+            ) : !turns?.length ? (
+              <div className="py-10 text-center text-[#64748B]">暂无 SSE 事件流</div>
+            ) : (
+              <div key={threadId} className="space-y-2">
+                {turns.map((turn, index) => (
+                  <TurnEventGroup key={turn.id} turn={turn} defaultExpanded={index === turns.length - 1} />
+                ))}
               </div>
-              <pre className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[#0F172A]">
-                {JSON.stringify(displayState, null, 2)}
-              </pre>
-            </div>
-          ) : (
-            <div className="py-10 text-center text-[#64748B]">当前会话尚无持久化 State</div>
-          )}
-        </Tabs.Content>
-      </Tabs.Root>
-    </>
+            )}
+          </Tabs.Content>
+
+          <Tabs.Content
+            value="state"
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
+          >
+            {!threadId ? (
+              <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
+            ) : displayState ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-[#475569]">服务端 LangGraph 快照</span>
+                  {displayState.next_nodes.length === 0 ? (
+                    <Badge>END</Badge>
+                  ) : (
+                    displayState.next_nodes.map((node) => (
+                      <span
+                        key={node}
+                        className="rounded-full bg-[#DBEAFE] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1D4ED8]"
+                      >
+                        {node}
+                      </span>
+                    ))
+                  )}
+                </div>
+                <pre className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[#0F172A]">
+                  {JSON.stringify(displayState, null, 2)}
+                </pre>
+              </div>
+            ) : (
+              <div className="py-10 text-center text-[#64748B]">当前会话尚无持久化 State</div>
+            )}
+          </Tabs.Content>
+        </Tabs.Root>
+      )}
+    </div>
   );
 
+  // 移动端保持右侧滑出抽屉，不共用聊天容器。
   if (!isDesktop) {
     return (
       <AnimatePresence>
@@ -368,12 +469,12 @@ export function InspectorDrawer({
             <motion.aside
               role="dialog"
               aria-modal="true"
-              aria-label="SSE 调试检查器"
+              aria-label="侧边工作面板"
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
               transition={{ duration: 0.28, ease: DRAWER_EASE }}
-              className="relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col border-l border-[#E2E8F0] bg-[#F8FAFC] shadow-2xl will-change-transform sm:w-[360px]"
+              className="relative z-10 flex h-full w-[90vw] max-w-[380px] flex-col border-l border-[#E2E8F0] bg-[#F8FAFC] shadow-2xl will-change-transform"
             >
               {panelContent}
             </motion.aside>
@@ -383,21 +484,39 @@ export function InspectorDrawer({
     );
   }
 
+  // 桌面端与聊天区共用容器，支持左侧手柄自由拖拽调节宽度。
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence initial={false}>
-      {isOpen && (
-        <motion.aside
-          initial={{ width: 0, opacity: 0 }}
-          animate={{ width: 360, opacity: 1 }}
-          exit={{ width: 0, opacity: 0 }}
-          transition={{ duration: 0.24, ease: DRAWER_EASE }}
-          className="h-full shrink-0 overflow-hidden border-l border-[#E2E8F0] bg-[#F8FAFC]"
-        >
-          <div className="flex h-full w-[360px] flex-col">
-            {panelContent}
-          </div>
-        </motion.aside>
+    <aside
+      aria-label="侧边工作面板"
+      style={{ width: effectiveWidth }}
+      className={cn(
+        'relative flex h-full shrink-0 border-l border-[#E2E8F0] bg-[#F8FAFC]',
+        !resizing && 'transition-[width] duration-150 ease-out',
       )}
-    </AnimatePresence>
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖拽调节侧边栏宽度"
+        onPointerDown={handleResizePointerDown}
+        onPointerMove={handleResizePointerMove}
+        onPointerUp={handleResizePointerUp}
+        onPointerCancel={handleResizePointerUp}
+        className={cn(
+          'group absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none select-none',
+          resizing && 'bg-[#1D4ED8]/15',
+        )}
+      >
+        <div
+          className={cn(
+            'mx-auto h-full w-0.5 transition-colors',
+            resizing ? 'bg-[#1D4ED8]' : 'bg-transparent group-hover:bg-[#1D4ED8]/60',
+          )}
+        />
+      </div>
+      {panelContent}
+    </aside>
   );
 }

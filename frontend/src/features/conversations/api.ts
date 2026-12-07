@@ -1,6 +1,7 @@
 // 封装会话列表、历史、诊断快照与写操作。按查询键更新需要刷新的具体范围。
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
+import { toast } from 'sonner';
 import type {  // 导入下方列出的共享依赖。
   ChatThreadItem,  // 补全当前数据结构或表达式的这一项。
   CreateThreadRequest,  // 补全当前数据结构或表达式的这一项。
@@ -60,16 +61,34 @@ export function usePinThread() {
   });
 }
 
-export function useDeleteThread() {  // 声明 useDeleteThread 的调用入口及其输入约定。
-  const queryClient = useQueryClient();  // 从 Hook 取得并跟踪访问与失效服务端数据缓存。
-  return useMutation({  // 以当前分支的结果结束本步骤。
-    mutationFn: (payload: DeleteThreadRequest) =>  // 提供 mutationFn 的值或类型约束。
-      httpPost<DeleteThreadRequest, OkResponse>('/chat-thread/delete', payload),  // 补全当前数据结构或表达式的这一项。
-    onSuccess: () => {  // 记录在请求成功后更新界面或缓存。
-      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });  // 补全当前数据结构或表达式的这一项。
-    },  // 结束或衔接当前声明、表达式或组件参数。
-  });  // 结束或衔接当前声明、表达式或组件参数。
-}  // 结束或衔接当前声明、表达式或组件参数。
+// 乐观删除：点击立即从列表缓存移除，请求失败时回滚并提示错误。
+export function useDeleteThread() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: DeleteThreadRequest) =>
+      httpPost<DeleteThreadRequest, OkResponse>('/chat-thread/delete', payload),
+    onMutate: async (payload) => {
+      await queryClient.cancelQueries({ queryKey: threadQueryKeys.list });
+      const previous = queryClient.getQueryData<ChatThreadItem[]>(threadQueryKeys.list);
+      queryClient.setQueryData<ChatThreadItem[]>(
+        threadQueryKeys.list,
+        (old) => (old ? old.filter((item) => item.thread_id !== payload.thread_id) : old),
+      );
+      queryClient.removeQueries({ queryKey: threadQueryKeys.messages(payload.thread_id) });
+      queryClient.removeQueries({ queryKey: threadQueryKeys.state(payload.thread_id) });
+      return { previous };
+    },
+    onError: (error, _payload, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(threadQueryKeys.list, context.previous);
+      }
+      toast.error(error instanceof Error ? error.message : '删除会话失败');
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
+    },
+  });
+}
 
 // 历史包含未决 HITL，键只依赖稳定的会话 ID。
 export function useThreadMessages(threadId: string | undefined) {  // 声明 useThreadMessages 的调用入口及其输入约定。
