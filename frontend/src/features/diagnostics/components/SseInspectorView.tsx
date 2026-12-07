@@ -1,11 +1,9 @@
-// SSE 调试标签页正文：承接实时事件流（按轮次分组折叠）与服务端 LangGraph 图状态快照查看。
+// SSE 调试标签页正文：承接实时事件流（按轮次分组折叠）与服务端 LangGraph 图状态查看。
 
 import { useId, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
-import { ChevronRight, RefreshCw, Trash2 } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { ThreadStateResponse } from '@/protocol/api';
-import { Badge } from '@/shared/components/ui/Badge';
-import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
 import type { DiagnosticTurn, RecordedSseEvent } from '../eventLog';
 
@@ -13,9 +11,6 @@ interface SseInspectorViewProps {
   threadId?: string;
   turns?: DiagnosticTurn[];
   displayState?: Pick<ThreadStateResponse, 'next_nodes' | 'values'>;
-  isStateLoading: boolean;
-  onRefreshState: () => void;
-  onClearThreadEvents: (threadId: string) => void;
 }
 
 function eventPillClass(eventName: RecordedSseEvent['event']['event']) {
@@ -170,9 +165,6 @@ export function SseInspectorView({
   threadId,
   turns,
   displayState,
-  isStateLoading,
-  onRefreshState,
-  onClearThreadEvents,
 }: SseInspectorViewProps) {
   const [sseSubTab, setSseSubTab] = useState<'events' | 'state'>('events');
 
@@ -182,7 +174,7 @@ export function SseInspectorView({
       onValueChange={(value) => setSseSubTab(value as 'events' | 'state')}
       className="flex min-h-0 flex-1 flex-col"
     >
-      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2.5">
+      <div className="flex shrink-0 items-center px-3 py-2.5">
         <Tabs.List className="relative grid flex-1 grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1">
           <span
             aria-hidden="true"
@@ -210,32 +202,6 @@ export function SseInspectorView({
             图状态
           </Tabs.Trigger>
         </Tabs.List>
-
-        {sseSubTab === 'events' && threadId && (
-          <Button
-            size="icon"
-            variant="ghost"
-            onClick={() => onClearThreadEvents(threadId)}
-            title="清空事件记录"
-            aria-label="清空事件记录"
-            className="size-7 shrink-0 text-[#64748B] hover:text-[#0F172A]"
-          >
-            <Trash2 className="size-3.5" />
-          </Button>
-        )}
-        {sseSubTab === 'state' && threadId && (
-          <Button
-            size="icon"
-            variant="ghost"
-            onClick={onRefreshState}
-            disabled={isStateLoading}
-            title="刷新后端快照"
-            aria-label="刷新后端快照"
-            className="size-7 shrink-0 text-[#64748B] hover:text-[#0F172A]"
-          >
-            <RefreshCw className={`size-3.5 ${isStateLoading ? 'animate-spin' : ''}`} />
-          </Button>
-        )}
       </div>
 
       <Tabs.Content
@@ -262,26 +228,9 @@ export function SseInspectorView({
         {!threadId ? (
           <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
         ) : displayState ? (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-[#475569]">服务端 LangGraph 快照</span>
-              {displayState.next_nodes.length === 0 ? (
-                <Badge>END</Badge>
-              ) : (
-                displayState.next_nodes.map((node) => (
-                  <span
-                    key={node}
-                    className="rounded-full bg-[#DBEAFE] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1D4ED8]"
-                  >
-                    {node}
-                  </span>
-                ))
-              )}
-            </div>
-            <pre className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[#0F172A]">
-              {JSON.stringify(displayState, null, 2)}
-            </pre>
-          </div>
+          <pre className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[#0F172A]">
+            {JSON.stringify(displayState, null, 2)}
+          </pre>
         ) : (
           <div className="py-10 text-center text-[#64748B]">当前会话尚无持久化 State</div>
         )}
