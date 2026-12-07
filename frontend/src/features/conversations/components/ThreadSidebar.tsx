@@ -1,4 +1,4 @@
-// 负责会话导航、置顶、标题草稿和删除确认，兼容桌面固定侧栏与移动端抽屉关闭交互。
+// 负责会话导航、置顶、标题草稿和删除确认，兼容桌面固定侧栏与移动端抽屉交互。
 
 import { useState } from 'react';
 import {
@@ -38,7 +38,6 @@ interface ThreadSidebarProps {
   onOpenConsole?: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
-  onClose?: () => void;
   className?: string;
 }
 
@@ -57,7 +56,6 @@ export function ThreadSidebar({
   onOpenConsole,
   onOpenSettings,
   onLogout,
-  onClose,
   className,
 }: ThreadSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -91,23 +89,13 @@ export function ThreadSidebar({
       )}
     >
       {/* 品牌顶栏 */}
-      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-4">
+      <div className="flex h-14 shrink-0 items-center border-b border-[#E2E8F0] px-4">
         <div className="flex items-center gap-2.5">
           <BrandLogo size="xs" />
           <span className="font-headline text-[15px] font-semibold tracking-tight text-[#0F172A]">
             Universal Agent
           </span>
         </div>
-        {onClose && (
-          <button
-            type="button"
-            aria-label="关闭侧栏"
-            onClick={onClose}
-            className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] md:hidden"
-          >
-            <X aria-hidden="true" className="size-4" />
-          </button>
-        )}
       </div>
 
       {/* 主操作：开启新对话 */}

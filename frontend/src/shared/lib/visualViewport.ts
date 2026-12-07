@@ -1,14 +1,4 @@
-// 监听移动端 visualViewport 与 window 尺寸变化，实时同步可见视口高度并在软键盘开关时启用平滑过渡动效。
-
-export const KEYBOARD_RESIZE_EVENT = 'app:keyboard-resize';
-
-export interface KeyboardResizeDetail {
-  open: boolean;
-  height: number;
-}
-
-const KEYBOARD_DELTA_THRESHOLD = 80;
-const KEYBOARD_TRANSITION_MS = 260;
+// 监听移动端 visualViewport 与 window 尺寸变化，零延迟实时同步可见视口高度，紧贴软键盘弹起。
 
 export function initVisualViewportSync(): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -16,52 +6,11 @@ export function initVisualViewportSync(): () => void {
   const root = document.documentElement;
   const vv = window.visualViewport;
 
-  const readSize = () => {
-    const width = vv ? Math.round(vv.width) : window.innerWidth;
-    const height = vv ? Math.min(window.innerHeight, Math.round(vv.height)) : window.innerHeight;
-    return { width, height };
-  };
-
-  let { width: lastWidth, height: lastHeight } = readSize();
-  let maxHeight = lastHeight;
-  let transitionTimer: number | undefined;
-
   const syncHeight = () => {
-    const { width, height } = readSize();
-    if (height <= 0) return;
-
-    const sameOrientation = Math.abs(width - lastWidth) < 2;
-    if (!sameOrientation) {
-      maxHeight = height;
-    } else if (height > maxHeight) {
-      maxHeight = height;
+    const height = vv ? Math.min(window.innerHeight, Math.round(vv.height)) : window.innerHeight;
+    if (height > 0) {
+      root.style.setProperty('--app-viewport-height', `${height}px`);
     }
-
-    const delta = Math.abs(height - lastHeight);
-    const isKeyboardTransition = sameOrientation && delta >= KEYBOARD_DELTA_THRESHOLD;
-
-    if (isKeyboardTransition) {
-      root.dataset.kbAnimating = 'true';
-      window.clearTimeout(transitionTimer);
-      transitionTimer = window.setTimeout(() => {
-        delete root.dataset.kbAnimating;
-      }, KEYBOARD_TRANSITION_MS);
-    }
-
-    root.style.setProperty('--app-viewport-height', `${height}px`);
-    const keyboardOpen = maxHeight - height >= KEYBOARD_DELTA_THRESHOLD;
-    root.dataset.keyboardOpen = keyboardOpen ? 'true' : 'false';
-
-    if (isKeyboardTransition) {
-      window.dispatchEvent(
-        new CustomEvent<KeyboardResizeDetail>(KEYBOARD_RESIZE_EVENT, {
-          detail: { open: keyboardOpen, height },
-        }),
-      );
-    }
-
-    lastWidth = width;
-    lastHeight = height;
   };
 
   syncHeight();
@@ -70,8 +19,6 @@ export function initVisualViewportSync(): () => void {
   vv?.addEventListener('resize', syncHeight);
 
   return () => {
-    window.clearTimeout(transitionTimer);
-    delete root.dataset.kbAnimating;
     window.removeEventListener('resize', syncHeight);
     window.removeEventListener('orientationchange', syncHeight);
     vv?.removeEventListener('resize', syncHeight);
