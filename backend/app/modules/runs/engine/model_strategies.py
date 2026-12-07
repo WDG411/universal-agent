@@ -71,7 +71,7 @@ class ModelReviewStrategy:
         system_prompt: str | None = None,
         inline_rules: str | None = None,
     ) -> ReviewDecision:
-        prompt = f"【用户问题】\n{user_query}\n\n【候选回复】\n{candidate_text}"
+        prompt = f"【用户输入】\n{user_query}\n\n【候选回复】\n{candidate_text}"
         if tool_context:
             prompt += "\n\n【本轮工具证据与用户补充】\n" + "\n\n".join(tool_context)
         effective_system_prompt = build_reviewer_system_prompt(

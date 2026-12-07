@@ -36,7 +36,7 @@ class RouteDecision(BaseModel):  # 定义 RouteDecision 的数据结构与行为
 class ReviewDecision(BaseModel):  # 定义 ReviewDecision 的数据结构与行为。
     """ReviewNode 合规审核结构化结果"""
 
-    passed: bool = Field(description="候选回复是否符合所有规则说明与使用条款；未违规为 True，违规为 False")  # 为passed声明字段约束、默认值或环境别名。
+    passed: bool = Field(description="本轮用户输入与候选回复是否均符合所有规则说明与使用条款；均未违规为 True，任一方违规为 False")  # 为passed声明字段约束、默认值或环境别名。
     comment: str = Field(description="合规审核结论摘要")  # 为comment声明字段约束、默认值或环境别名。
     violated_rules: list[str] = Field(  # 为violated_rules声明字段约束、默认值或环境别名。
         default_factory=list,  # 提供字段的默认值。
