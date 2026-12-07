@@ -8,6 +8,7 @@ from anyio import CancelScope, move_on_after
 from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.database import open_session
+from app.infra.model_quota import record_model_quota_usage
 from app.infra.speech import MAX_TTS_TEXT_CHARS, DashScopeSpeech, SpeechInputError, SpeechProviderError, get_tts_spec
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
@@ -120,6 +121,9 @@ class VoiceService:
             text = await _provider(model).transcribe(model.upstream_name, audio)
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
+        # 按 16kHz 16-bit 单声道估算音频秒数并记录 ASR 额度消耗。
+        estimated_seconds = max(1, round(len(audio) / 32_000))
+        await record_model_quota_usage(user_id=user_id, model_ref=model.id, amount=estimated_seconds)
         return Transcription(text=text)
 
     async def enroll(self, user_id: int, model_id: str, name: str, audio: bytes) -> VoiceProfileItem:
@@ -220,10 +224,14 @@ class VoiceService:
                 raise ApplicationError("请选择可用的系统音色", status_code=422, code="INVALID_SPEECH_MODEL")
             upstream_voice = None
             preview = spec.system_preview
+        spoken = text if text is not None else preview
         try:
-            stream = _provider(model).synthesize(model.upstream_name, upstream_voice, text if text is not None else preview)
+            stream = _provider(model).synthesize(model.upstream_name, upstream_voice, spoken)
             async with aclosing(stream):
                 async for chunk in stream:
                     yield chunk
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
+        else:
+            if spoken:
+                await record_model_quota_usage(user_id=user_id, model_ref=model.id, amount=len(spoken))

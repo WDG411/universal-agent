@@ -79,7 +79,7 @@ def _new_entry(user_id: int, payload: ModelCreate) -> ModelEntry:
 def _provider_kinds(provider: str) -> tuple[CatalogModelKind, ...]:
     kinds = PROVIDERS[provider].kinds
     if provider == "dashscope":
-        return (*kinds, "asr", "tts")
+        return (*kinds, "asr", "tts", "vision")
     return kinds
 
 
@@ -166,6 +166,10 @@ class ModelCatalogService:
                     max_tokens=model.max_tokens,
                     disable_thinking=model.disable_thinking,
                     dimensions=model.dimensions,
+                    quota_total=model.quota_total,
+                    quota_used=model.quota_used or 0,
+                    quota_unit=model.quota_unit,
+                    quota_reset_policy=model.quota_reset_policy,
                 )
                 for model in await self.repo.models(user.id)
             ],

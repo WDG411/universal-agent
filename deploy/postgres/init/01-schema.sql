@@ -154,12 +154,16 @@ CREATE TABLE model_catalog.models (
     display_name text NOT NULL CHECK (length(display_name) > 0),
     upstream_name text NOT NULL CHECK (length(btrim(upstream_name)) > 0),
     platform_id uuid NOT NULL,             -- 逻辑外键 -> model_catalog.platforms.id
-    kind text NOT NULL CHECK (kind IN ('chat', 'embedding', 'rerank', 'asr', 'tts')),
+    kind text NOT NULL CONSTRAINT models_kind_check CHECK (kind IN ('chat', 'embedding', 'rerank', 'asr', 'tts', 'vision')),
     enabled boolean NOT NULL DEFAULT true,
     temperature double precision CHECK (temperature BETWEEN 0 AND 2),
     max_tokens integer CHECK (max_tokens > 0),
     disable_thinking boolean NOT NULL DEFAULT false,
     dimensions integer CHECK (dimensions > 0),
+    quota_total bigint CHECK (quota_total IS NULL OR quota_total >= 0),
+    quota_used bigint NOT NULL DEFAULT 0 CHECK (quota_used >= 0),
+    quota_unit text,
+    quota_reset_policy text,
     updated_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (user_id, id),
     UNIQUE (user_id, id, kind),
@@ -203,7 +207,7 @@ CREATE TABLE identity.voice_profiles (
     user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id
     model_id text NOT NULL,                -- 逻辑外键 -> model_catalog.models.id
     name varchar(80) NOT NULL CHECK (length(btrim(name)) > 0),
-    upstream_voice_id text NOT NULL CHECK (length(upstream_voice_id) > 0),
+    upstream_voice_id text NOT NULL CHECK (length(btrim(upstream_voice_id)) > 0),
     status varchar(16) NOT NULL CHECK (status IN ('pending', 'ready', 'failed')),
     created_at timestamptz NOT NULL DEFAULT now()
 );

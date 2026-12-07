@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.modules.auth.models import User
 from app.modules.models import service, speech_service
+from app.modules.models.bailian_catalog import SPEECH_PRESETS
 from app.modules.models.credentials import encrypt_key
 from app.modules.models.models import ModelEntry, ModelPlatform
 from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformDelete, PlatformKey, PlatformUpdate
@@ -49,17 +50,19 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
     catalog.repo.revision = AsyncMock()
     existing = {"paraformer-realtime-v2", "cosyvoice-v3.5-flash"}
     catalog.repo.platform_model_names = AsyncMock(side_effect=lambda _: existing)
+    catalog.repo.platform_models = AsyncMock(return_value=[])
     catalog._finish_edit = AsyncMock()
     catalog.bailian._finish_edit = catalog._finish_edit
     actor = User(id=2)
 
     response = await catalog.import_bailian(actor, PlatformKey(id=platform.id), speech_only=True)
     inserted = session.add_all.call_args.args[0]
-    assert response.added_models == len(inserted) == 54
+    assert response.added_models == len(inserted) == len(SPEECH_PRESETS) - len(existing)
     keys = {(model.kind, model.upstream_name) for model in inserted}
     assert len(keys) == len(inserted)
     assert {name for _, name in keys}.isdisjoint(existing)
     assert all(model.enabled and model.platform_id == platform.id for model in inserted)
+    assert all(model.quota_total is not None and model.quota_used == 0 for model in inserted)
     assert ("tts", "sambert-zhichu-v1") in keys
     assert ("asr", "qwen3-asr-flash") in keys
 

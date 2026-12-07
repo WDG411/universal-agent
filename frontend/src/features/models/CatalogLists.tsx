@@ -42,6 +42,46 @@ function EntryStatus({ label, color, textTone }: { label: string; color: string;
   );
 }
 
+function formatQuotaCount(value: number): string {
+  if (value >= 1_000_000) {
+    const m = value / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(2).replace(/\.?0+$/, '')}M`;
+  }
+  if (value >= 1_000) {
+    const k = value / 1_000;
+    return `${Number.isInteger(k) ? k : k.toFixed(2).replace(/\.?0+$/, '')}K`;
+  }
+  return String(value);
+}
+
+function QuotaCell({ model }: { model: ModelEntry }) {
+  const total = model.quota_total;
+  if (total == null || total <= 0) {
+    return <span className="text-xs text-[#94A3B8]">—</span>;
+  }
+  const used = Math.max(0, model.quota_used ?? 0);
+  const remaining = model.quota_remaining ?? Math.max(0, total - used);
+  const pct = Math.max(0, Math.min(100, Math.round((remaining / total) * 100)));
+  const barColor = pct <= 10 ? 'bg-[#DC2626]' : pct <= 30 ? 'bg-[#D97706]' : 'bg-[#1D4ED8]';
+
+  return (
+    <div className="mx-auto flex w-full max-w-[152px] flex-col gap-1">
+      <div className="flex items-center justify-between gap-1.5 font-mono text-[11px] tabular-nums">
+        <span className={cn('font-medium', pct <= 10 ? 'text-[#DC2626]' : 'text-[#0F172A]')}>
+          剩 {formatQuotaCount(remaining)}
+        </span>
+        <span className="text-[#64748B]">/ {formatQuotaCount(total)}</span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+        <div className={cn('h-full rounded-full transition-all', barColor)} style={{ width: `${pct}%` }} />
+      </div>
+      {model.quota_reset_policy === 'monthly' && (
+        <span className="text-[10px] text-[#64748B]">每月1日重置</span>
+      )}
+    </div>
+  );
+}
+
 const byName = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
 const modelStatuses = {
@@ -80,7 +120,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       accessorKey: 'display_name',
       enableSorting: true,
       sortingFn: (a, b) => byName.compare(a.original.display_name, b.original.display_name),
-      meta: { widthClass: 'w-[34%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[28%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => (
         <span className="font-mono text-[13px] font-medium text-[#0F172A]">{row.original.display_name}</span>
       ),
@@ -89,21 +129,29 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       id: 'platform',
       header: '平台',
       enableSorting: false,
-      meta: { widthClass: 'w-[18%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[14%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => <span className="text-[13px] text-[#0F172A]">{platformName(row.original)}</span>,
     },
     {
       id: 'kind',
       header: '类型',
       enableSorting: false,
-      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[12%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => <span className="text-[13px] text-[#475569]">{modelKindLabel[row.original.kind]}</span>,
+    },
+    {
+      id: 'quota',
+      header: '剩余额度',
+      enableSorting: true,
+      sortingFn: (a, b) => (a.original.quota_remaining ?? -1) - (b.original.quota_remaining ?? -1),
+      meta: { widthClass: 'w-[20%]' } satisfies CatalogColumnMeta,
+      cell: ({ row }) => <QuotaCell model={row.original} />,
     },
     {
       id: 'status',
       header: '状态',
       enableSorting: false,
-      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[12%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => <EntryStatus {...modelStatuses[modelStatus(row.original)]} />,
     },
   ];
@@ -113,7 +161,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       id: 'actions',
       header: '操作',
       enableSorting: false,
-      meta: { widthClass: 'w-[16%]' } satisfies CatalogColumnMeta,
+      meta: { widthClass: 'w-[14%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => (
         <RowActions
           name={row.original.display_name}
