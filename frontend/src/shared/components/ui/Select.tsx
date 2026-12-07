@@ -1,4 +1,4 @@
-// 和 Radix 原语配合呈现受控选项，兼顾桌面端与移动端视口边界保护、触屏二次点击收回及全站统一品牌蓝主题。
+// 和 Radix 原语配合呈现受控选项，兼顾桌面端与移动端视口边界保护、触屏二次点击收回、徽章标识及全站统一品牌蓝主题。
 
 import { useRef, useState } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
@@ -8,6 +8,7 @@ import { cn } from '@/shared/lib/cn';
 export interface SelectOption {
   value: string;
   label: string;
+  badge?: string;
   description?: string;
 }
 
@@ -39,6 +40,7 @@ export function Select({
 }: SelectProps) {
   const [open, setOpen] = useState(false);
   const lastClosedAtRef = useRef(0);
+  const selectedOption = options.find((opt) => opt.value === value);
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
@@ -69,8 +71,15 @@ export function Select({
           className,
         )}
       >
-        <span className="truncate">
-          <SelectPrimitive.Value placeholder={placeholder} />
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate">
+            <SelectPrimitive.Value placeholder={placeholder} />
+          </span>
+          {selectedOption?.badge && (
+            <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium leading-none text-slate-600">
+              {selectedOption.badge}
+            </span>
+          )}
         </span>
         <SelectPrimitive.Icon className="shrink-0">
           <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
@@ -92,8 +101,15 @@ export function Select({
                 className="relative flex cursor-pointer items-center justify-between rounded-lg py-2 pr-8 pl-2.5 text-xs text-slate-800 transition-colors outline-none select-none data-[highlighted]:bg-[#EFF6FF] data-[highlighted]:text-[#1D4ED8] data-[state=checked]:bg-[#EFF6FF]/75 data-[state=checked]:font-semibold data-[state=checked]:text-[#1D4ED8]"
               >
                 <div className="min-w-0 flex-1">
-                  <div className="truncate">
-                    <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate">
+                      <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                    </span>
+                    {opt.badge && (
+                      <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium leading-none text-slate-600">
+                        {opt.badge}
+                      </span>
+                    )}
                   </div>
                   {opt.description && (
                     <div className="mt-0.5 text-[11px] leading-snug font-normal whitespace-normal break-words text-slate-500">

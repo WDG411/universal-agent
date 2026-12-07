@@ -22,6 +22,7 @@ const cardHeaderClass = 'border-b border-slate-100 bg-slate-50/70 px-5 py-3 text
 const rowClass = 'grid min-w-0 gap-2.5 px-5 py-4 md:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] md:items-center md:gap-x-6';
 const titleClass = 'text-sm font-medium text-slate-900';
 const helpClass = 'mt-0.5 text-xs leading-5 text-slate-500';
+const badgeClass = 'shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium leading-none text-slate-600';
 
 export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; onOpenModels: () => void }) {
   const queryClient = useQueryClient();
@@ -136,7 +137,11 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               ariaDescribedBy="voice-recognition-help"
               value={asrId ?? ''}
               placeholder={config.asr_models.length ? '请选择识别模型' : '尚未配置'}
-              options={config.asr_models.map(({ id, label }) => ({ value: id, label }))}
+              options={config.asr_models.map(({ id, label, is_free }) => ({
+                value: id,
+                label,
+                badge: is_free ? '免费' : undefined,
+              }))}
               onValueChange={(value) => select(accountId, { asrId: value })}
               disabled={!config.asr_models.length}
             />
@@ -185,7 +190,11 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                     className="min-w-0 flex-1"
                     value={systemVoiceId ?? ''}
                     placeholder="选择系统音色"
-                    options={config.system_voices.map(({ id, label }) => ({ value: id, label }))}
+                    options={config.system_voices.map(({ id, label, is_free }) => ({
+                      value: id,
+                      label,
+                      badge: is_free ? '免费' : undefined,
+                    }))}
                     onValueChange={(value) => select(accountId, { voiceId: value })}
                   />
                   {systemVoiceId && (
@@ -216,7 +225,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                     const previewing = playingKey === voice.id;
                     const remoteFailure = !voice.is_local && deleting && remoteDeleteFailed && removeProfile.variables?.voice_id === voice.id;
                     const modelLabel = voice.is_local
-                      ? '免费'
+                      ? undefined
                       : config.tts_models.find((model) => model.id === voice.model_id)?.label;
                     return (
                       <div
@@ -235,7 +244,10 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                             onChange={() => select(accountId, { voiceId: voice.id })}
                           />
                           <span className="min-w-0">
-                            <span className="block truncate text-sm font-medium text-slate-900" title={voice.name}>{voice.name}</span>
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-medium text-slate-900" title={voice.name}>{voice.name}</span>
+                              {voice.is_local && <span className={badgeClass}>免费</span>}
+                            </span>
                             {modelLabel && <span className="block truncate text-xs text-slate-500" title={modelLabel}>{modelLabel}</span>}
                           </span>
                         </label>

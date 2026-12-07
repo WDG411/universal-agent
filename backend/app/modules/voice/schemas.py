@@ -13,6 +13,7 @@ VoiceStatus = Literal["pending", "ready", "failed"]
 class VoiceModelOption(BaseModel):
     id: str
     label: str
+    is_free: bool = False
     quota_total: int | None = None
     quota_used: int = 0
     quota_remaining: int | None = None

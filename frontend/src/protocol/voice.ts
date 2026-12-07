@@ -3,6 +3,7 @@ export const voiceConfigKey = ['voice', 'config'] as const;
 export interface VoiceModelOption {
   id: string;
   label: string;
+  is_free?: boolean;
   quota_total?: number | null;
   quota_used?: number;
   quota_remaining?: number | null;
