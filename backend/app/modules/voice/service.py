@@ -8,7 +8,7 @@ from anyio import CancelScope, move_on_after
 from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.database import open_session
-from app.infra.model_quota import record_model_quota_usage
+from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota_exhausted, record_model_quota_usage
 from app.infra.speech import MAX_TTS_TEXT_CHARS, DashScopeSpeech, SpeechInputError, SpeechProviderError, get_tts_spec
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
@@ -120,6 +120,8 @@ class VoiceService:
         try:
             text = await _provider(model).transcribe(model.upstream_name, audio)
         except SpeechProviderError as exc:
+            if is_free_tier_exhausted_error(exc):
+                await mark_model_quota_exhausted(user_id=user_id, model_ref=model.id)
             raise speech_error(exc) from exc
         # 按 16kHz 16-bit 单声道估算音频秒数并记录 ASR 额度消耗。
         estimated_seconds = max(1, round(len(audio) / 32_000))
@@ -135,6 +137,8 @@ class VoiceService:
             provider = _provider(model)
             upstream_id = await provider.enroll(model.upstream_name, audio)
         except SpeechProviderError as exc:
+            if is_free_tier_exhausted_error(exc):
+                await mark_model_quota_exhausted(user_id=user_id, model_ref=model.id)
             raise speech_error(exc) from exc
 
         # 远端已经创建音色。提交本地记录，或用原连接清理远端音色。
@@ -231,6 +235,8 @@ class VoiceService:
                 async for chunk in stream:
                     yield chunk
         except SpeechProviderError as exc:
+            if is_free_tier_exhausted_error(exc):
+                await mark_model_quota_exhausted(user_id=user_id, model_ref=model.id)
             raise speech_error(exc) from exc
         else:
             if spoken:

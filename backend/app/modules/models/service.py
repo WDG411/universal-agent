@@ -170,6 +170,8 @@ class ModelCatalogService:
                     quota_used=model.quota_used or 0,
                     quota_unit=model.quota_unit,
                     quota_reset_policy=model.quota_reset_policy,
+                    quota_expires_at=model.quota_expires_at,
+                    quota_exhausted=bool(model.quota_exhausted),
                 )
                 for model in await self.repo.models(user.id)
             ],
@@ -218,7 +220,7 @@ class ModelCatalogService:
         except IntegrityError as exc:
             await self.session.rollback()
             constraint = getattr(getattr(exc.orig, "__cause__", None), "constraint_name", None)
-            if constraint == "models_owner_platform_upstream_key":
+            if constraint in ("models_owner_platform_upstream_key", "ux_models_owner_platform_upstream_lower"):
                 raise ConflictError("该平台已有同名上游模型", code="MODEL_ALREADY_EXISTS") from exc
             raise ConflictError("模型仍被引用，无法完成修改", code="MODEL_IN_USE") from exc
         model_registry.install(owner, version, replacement)

@@ -1,4 +1,4 @@
-# 对话应用服务负责命令校验、执行权、首轮标题、额度消耗记录和执行记录。LangGraph 对象与 SSE 编码分别位于引擎和 HTTP 层。
+# 对话应用服务负责命令校验、执行权、首轮标题、额度消耗记录、403 耗尽标记和执行记录。LangGraph 对象与 SSE 编码分别位于引擎和 HTTP 层。
 
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
@@ -12,7 +12,12 @@ from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
 from app.infra.llm.registry import ModelNotFoundError, ModelRegistry
 from app.infra.llm.roles import list_model_role_options
-from app.infra.model_quota import estimate_text_tokens, record_model_quota_usage
+from app.infra.model_quota import (
+    estimate_text_tokens,
+    is_free_tier_exhausted_error,
+    mark_model_quota_exhausted,
+    record_model_quota_usage,
+)
 from app.infra.system_settings import get_system_prompt_overrides
 from app.modules.conversations.models import ChatThread
 from app.modules.conversations.service import ChatThreadService
@@ -145,7 +150,7 @@ class ChatService:
         active_lease = lease if lease is not None else _CURRENT_LEASE.get()
         input_text = request.message if isinstance(request, ChatStreamRequest) else ""
         output_parts: list[str] = []
-        active_branch = "normal"
+        active_role = "router"
         try:
             if active_lease is not None:
                 active_lease.ensure_valid()
@@ -162,10 +167,12 @@ class ChatService:
                         raise RunLeaseLostError(active_lease.reason or "会话执行锁已失效")
                     if event.event == "node_start":
                         node_name = str(event.data.get("node") or "")
-                        if node_name.startswith("chitchat"):
-                            active_branch = "chitchat"
+                        if node_name.startswith("route"):
+                            active_role = "router"
+                        elif node_name.startswith("chitchat"):
+                            active_role = "chitchat"
                         elif node_name.startswith("normal"):
-                            active_branch = "normal"
+                            active_role = "normal"
                     elif event.event == "token":
                         chunk_text = event.data.get("content") or ""
                         reasoning_text = event.data.get("reasoning") or ""
@@ -173,6 +180,10 @@ class ChatService:
                             output_parts.append(chunk_text)
                         if isinstance(reasoning_text, str) and reasoning_text:
                             output_parts.append(reasoning_text)
+                    elif event.event == "error":
+                        err_msg = str(event.data.get("message") or "")
+                        if is_free_tier_exhausted_error(err_msg):
+                            await self._mark_role_exhausted(thread.user_id, request, active_role)
                     if event.event == "done":
                         status = event.data["status"]
                         recorded = await self._finish_attempt(run_id, status)
@@ -183,17 +194,48 @@ class ChatService:
             logger.warning("会话执行锁失效，中止旧流写入", thread_id=str(thread.id), run_id=str(run_id), reason=exc.message)
             yield RunEvent("error", {"run_id": run_id.hex, "code": exc.code, "message": exc.message})
             yield RunEvent("done", {"run_id": run_id.hex, "status": "error"})
-        except Exception:
+        except Exception as exc:
             status = "error"
+            if is_free_tier_exhausted_error(exc):
+                await self._mark_role_exhausted(thread.user_id, request, active_role)
             raise
         finally:
             if not recorded:
                 await self._finish_attempt(run_id, status)
             if output_parts:
-                await self._record_chat_quota(thread.user_id, request, active_branch, input_text, "".join(output_parts))
+                await self._record_chat_quota(thread.user_id, request, active_role, input_text, "".join(output_parts))
 
     @staticmethod
+    async def _resolve_role_model_ref(
+        user_id: int,
+        request: ChatStreamRequest | ChatResumeRequest,
+        role: str,
+    ) -> str | None:
+        model_ref = request.models.get(role) if isinstance(request.models, dict) else None
+        if not model_ref and isinstance(request, ChatResumeRequest) and isinstance(request.default_models, dict):
+            model_ref = request.default_models.get(role)
+        if not model_ref:
+            try:
+                catalog = await get_user_catalog(user_id)
+                model_ref = catalog.resolve_role(role)
+            except Exception:
+                model_ref = None
+        return model_ref
+
+    @classmethod
+    async def _mark_role_exhausted(
+        cls,
+        user_id: int,
+        request: ChatStreamRequest | ChatResumeRequest,
+        role: str,
+    ) -> None:
+        model_ref = await cls._resolve_role_model_ref(user_id, request, role)
+        if model_ref:
+            await mark_model_quota_exhausted(user_id=user_id, model_ref=model_ref)
+
+    @classmethod
     async def _record_chat_quota(
+        cls,
         user_id: int,
         request: ChatStreamRequest | ChatResumeRequest,
         branch: str,
@@ -204,15 +246,7 @@ class ChatService:
         if estimated <= 0:
             return
         role = "chitchat" if branch == "chitchat" else "normal"
-        model_ref = request.models.get(role) if isinstance(request.models, dict) else None
-        if not model_ref and isinstance(request, ChatResumeRequest) and isinstance(request.default_models, dict):
-            model_ref = request.default_models.get(role)
-        if not model_ref:
-            try:
-                catalog = await get_user_catalog(user_id)
-                model_ref = catalog.resolve_role(role)
-            except Exception:
-                model_ref = None
+        model_ref = await cls._resolve_role_model_ref(user_id, request, role)
         if model_ref:
             await record_model_quota_usage(user_id=user_id, model_ref=model_ref, amount=estimated)
 

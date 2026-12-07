@@ -164,6 +164,8 @@ CREATE TABLE model_catalog.models (
     quota_used bigint NOT NULL DEFAULT 0 CHECK (quota_used >= 0),
     quota_unit text,
     quota_reset_policy text,
+    quota_expires_at timestamptz,
+    quota_exhausted boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (user_id, id),
     UNIQUE (user_id, id, kind),
@@ -172,6 +174,7 @@ CREATE TABLE model_catalog.models (
     CHECK (kind = 'chat' OR (temperature IS NULL AND max_tokens IS NULL AND NOT disable_thinking))
 );
 CREATE INDEX ix_models_platform ON model_catalog.models (platform_id);
+CREATE UNIQUE INDEX ux_models_owner_platform_upstream_lower ON model_catalog.models (user_id, platform_id, lower(upstream_name));
 
 CREATE TABLE model_catalog.role_bindings (
     user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id

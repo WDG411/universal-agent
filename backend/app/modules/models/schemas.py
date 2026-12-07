@@ -1,5 +1,6 @@
 # 控制台模型配置。连接密码只出现在写请求，从响应模型及校验错误中排除。
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -75,10 +76,14 @@ class ModelView(ModelParameters):
     quota_used: int = 0
     quota_unit: str | None = None
     quota_reset_policy: str | None = None
+    quota_expires_at: datetime | None = None
+    quota_exhausted: bool = False
 
     @computed_field
     @property
     def quota_remaining(self) -> int | None:
+        if self.quota_exhausted:
+            return 0
         if self.quota_total is None:
             return None
         return max(0, self.quota_total - max(0, self.quota_used))

@@ -1,9 +1,10 @@
-# 百炼平台模型发现、全量免费额度模型导入与实时限流定价查询子域服务。
+# 百炼平台全量免费额度模型导入（严格去重、满额与到期时间初始化）与实时限流定价查询子域服务。
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +21,7 @@ from app.infra.redis import (
 from app.modules.auth.models import User
 
 from .bailian_catalog import BAILIAN_FREE_QUOTA_BY_NAME, BAILIAN_MODEL_PRESETS, SPEECH_PRESETS, BailianModelPreset
-from .bailian_client import BailianCatalogClient, discover_bailian_presets
+from .bailian_client import BailianCatalogClient
 from .catalog_sync import default_base_url
 from .credentials import decrypt_key
 from .models import CatalogRevision, ModelEntry, ModelPlatform
@@ -38,6 +39,12 @@ from .schemas import (
 StartEditFn = Callable[[User], Awaitable[CatalogRevision]]
 FinishEditFn = Callable[[CatalogRevision], Awaitable[None]]
 GetPlatformFn = Callable[[int, UUID], Awaitable[ModelPlatform]]
+
+
+def _compute_expires_at(preset: BailianModelPreset, now: datetime) -> datetime | None:
+    if preset.quota_reset_policy == "monthly" or not preset.quota_validity_days:
+        return None
+    return now + timedelta(days=preset.quota_validity_days)
 
 
 def _build_quota_view(model_id: str, remote: object | None, limit: object | None) -> BailianModelQuotaView:
@@ -69,7 +76,7 @@ def _build_quota_view(model_id: str, remote: object | None, limit: object | None
 
 
 class BailianIntegrationService:
-    """负责 DashScope 百炼平台的兼容模型发现、全量免费额度模型导入与限流定价查询（含 Redis 短时缓存）。"""
+    """负责 DashScope 百炼平台的全量免费额度模型导入、去重补齐与限流定价查询（含 Redis 短时缓存）。"""
 
     def __init__(
         self,
@@ -102,43 +109,37 @@ class BailianIntegrationService:
         if platform.provider != "dashscope":
             raise ApplicationError("请选择 DashScope 平台", status_code=422, code="INVALID_MODEL_PROVIDER")
 
-        existing = await self.repo.platform_model_names(platform.id)
+        now = datetime.now(timezone.utc)
+        existing_names = await self.repo.platform_model_names(platform.id)
+        existing_lower = {name.lower() for name in existing_names}
 
-        # 以全量 132 个百炼免费额度模型为基线（导入时均按完整初始免费额度初始化）；
-        # 若平台已配置 API Key，额外合并百炼接口动态发现的新增模型，保证既全量又不遗漏新上线模型。
-        base_presets = SPEECH_PRESETS if speech_only else BAILIAN_MODEL_PRESETS
-        merged: dict[str, BailianModelPreset] = {preset.upstream_name: preset for preset in base_presets}
+        # 严格按内置 132 个百炼免费额度模型全量去重导入，不混入非免费或重复快照模型。
+        target_presets = SPEECH_PRESETS if speech_only else BAILIAN_MODEL_PRESETS
 
-        if platform.api_key_ciphertext:
-            try:
-                client = self._build_client(platform)
-                remote_models, authorized_ids, compatible_ids = await asyncio.gather(
-                    client.fetch_models(),
-                    client.fetch_authorized_model_ids(),
-                    client.fetch_compatible_model_ids(),
-                )
-                for preset, _display_name in discover_bailian_presets(
-                    remote_models,
-                    authorized_ids,
-                    compatible_chat_ids=compatible_ids,
-                    speech_only=speech_only,
-                ):
-                    merged.setdefault(preset.upstream_name, preset)
-            except ApplicationError:
-                # 远程目录暂时不可达时，仍可完成内置 132 个免费额度模型的全量导入。
-                pass
-
-        # 为该平台下已有但尚未写入初始总额度的模型补齐满额免费配额。
-        backfilled = False
-        if existing and hasattr(self.repo, "platform_models"):
+        # 为该平台下已有但尚未写入初始额度或到期时间的条目补齐配置，并清理大小写重复行。
+        mutated = False
+        if existing_names and hasattr(self.repo, "platform_models"):
             existing_rows = await self.repo.platform_models(platform.id, user_id=user.id)
             if isinstance(existing_rows, list):
+                seen_keys: set[str] = set()
                 for row in existing_rows:
-                    if row.quota_total is None and (known := BAILIAN_FREE_QUOTA_BY_NAME.get(row.upstream_name)):
+                    lower_key = row.upstream_name.lower()
+                    if lower_key in seen_keys:
+                        await self.session.delete(row)
+                        mutated = True
+                        continue
+                    seen_keys.add(lower_key)
+                    known = BAILIAN_FREE_QUOTA_BY_NAME.get(lower_key)
+                    if known is None:
+                        continue
+                    if row.quota_total is None:
                         row.quota_total = known.quota_total
                         row.quota_unit = known.quota_unit
                         row.quota_reset_policy = known.quota_reset_policy
-                        backfilled = True
+                        mutated = True
+                    if row.quota_expires_at is None and known.quota_validity_days:
+                        row.quota_expires_at = _compute_expires_at(known, now)
+                        mutated = True
 
         entries = [
             ModelEntry(
@@ -155,11 +156,13 @@ class BailianIntegrationService:
                 quota_used=0,
                 quota_unit=preset.quota_unit,
                 quota_reset_policy=preset.quota_reset_policy,
+                quota_expires_at=_compute_expires_at(preset, now),
+                quota_exhausted=False,
             )
-            for preset in merged.values()
-            if preset.upstream_name not in existing
+            for preset in target_presets
+            if preset.upstream_name.lower() not in existing_lower
         ]
-        if entries or backfilled:
+        if entries or mutated:
             if entries:
                 self.session.add_all(entries)
             await self._finish_edit(revision)
