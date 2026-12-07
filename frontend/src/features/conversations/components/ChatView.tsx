@@ -100,10 +100,10 @@ export function ChatView({
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col bg-white">
-      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-3 backdrop-blur-md md:h-14 md:px-5">
+      {/* 仅桌面端展示会话顶栏；移动端由 AppLayout 顶栏统一承载标题与右侧面板图标 */}
+      <header className="hidden h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-5 backdrop-blur-md md:flex">
         <div className="flex min-w-0 items-center gap-2.5">
-          {/* 移动端顶栏已展示会话标题，此处隐藏避免双标题占用纵深 */}
-          <h2 className="hidden truncate text-sm font-semibold tracking-tight text-slate-950 md:block">
+          <h2 className="truncate text-sm font-semibold tracking-tight text-slate-950">
             {threadTitle ?? '新对话'}
           </h2>
           {attachedKbIds.length > 0 && (
@@ -118,17 +118,17 @@ export function ChatView({
           <button
             type="button"
             onClick={onToggleInspector}
-            title={isInspectorOpen ? '收起调试面板' : '展开调试面板'}
+            title={isInspectorOpen ? '收起侧边栏' : '展开侧边栏'}
+            aria-label={isInspectorOpen ? '收起侧边栏' : '展开侧边栏'}
             aria-expanded={isInspectorOpen}
             className={cn(
-              'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors active:scale-95 md:h-8 md:px-3',
+              'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors active:scale-95',
               isInspectorOpen
-                ? 'bg-[#1D4ED8] text-white hover:bg-[#2563EB]'
-                : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0] hover:text-[#0F172A]',
+                ? 'bg-[#DBEAFE] text-[#1D4ED8] hover:bg-[#BFDBFE]'
+                : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
             )}
           >
-            <PanelRight className="size-3.5" />
-            <span>SSE 调试</span>
+            <PanelRight className="size-4" />
           </button>
         </div>
       </header>

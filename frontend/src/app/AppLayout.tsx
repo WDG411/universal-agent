@@ -1,7 +1,7 @@
 // 登录后的工作台外壳：桌面端常驻侧栏，移动端切换为顶部导航条与带过渡动效的滑出抽屉。
 
 import { useEffect, useState } from 'react';
-import { Menu, Plus } from 'lucide-react';
+import { Menu, PanelRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -19,9 +19,11 @@ import {
 } from '@/features/conversations/api';
 import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/components/ThreadSidebar';
 import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/attachments';
+import { useDiagnostics } from '@/features/diagnostics/controller';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
 import { KnowledgeWorkspace } from '@/features/knowledge/components/KnowledgeWorkspace';
 import { logoutAuthSession } from '@/shared/api/token';
+import { cn } from '@/shared/lib/cn';
 import { clearWorkspaceSession } from './session';
 
 const DRAWER_EASE = [0.22, 1, 0.36, 1] as const;
@@ -35,6 +37,7 @@ export function AppLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const user = useAuthStore((s) => s.user);
+  const { isInspectorOpen, toggleInspector } = useDiagnostics();
   const { data: knowledgeBases = [] } = useKnowledgeBaseList();
   useKnowledgeIngestionEvents();
   const threadListQuery = useThreadList();
@@ -82,11 +85,12 @@ export function AppLayout() {
     }
   }
 
-  async function handleDeleteThread(targetId: string) {
-    await deleteThreadMutation.mutateAsync({ thread_id: targetId });
+  // 乐观删除：先立即切离已删会话并从缓存移除，后台异步执行删除。
+  function handleDeleteThread(targetId: string) {
     if (targetId === threadId) {
       navigate('/');
     }
+    deleteThreadMutation.mutate({ thread_id: targetId });
   }
 
   function handleSelectSection(section: WorkspaceSection) {
@@ -126,7 +130,7 @@ export function AppLayout() {
     onCreateThread: handleOpenNewThread,
     onRenameThread: (id: string, title: string) => void handleRenameThread(id, title),
     onPinThread: (id: string, pinned: boolean) => void handlePinThread(id, pinned),
-    onDeleteThread: (id: string) => void handleDeleteThread(id),
+    onDeleteThread: handleDeleteThread,
     onOpenConsole: hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
       ? () => {
           setMobileMenuOpen(false);
@@ -184,7 +188,7 @@ export function AppLayout() {
       </AnimatePresence>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 移动端顶部导航栏 */}
+        {/* 移动端顶部导航栏：左侧菜单，右侧为侧边工作面板纯图标按钮 */}
         <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 md:hidden">
           <button
             type="button"
@@ -196,14 +200,24 @@ export function AppLayout() {
             <Menu aria-hidden="true" className="size-4.5" />
           </button>
           <span className="truncate text-sm font-semibold text-[#0F172A]">{mobileTitle}</span>
-          <button
-            type="button"
-            aria-label="开启新对话"
-            onClick={handleOpenNewThread}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#1D4ED8] transition-colors active:scale-95 hover:bg-[#EFF6FF]"
-          >
-            <Plus aria-hidden="true" className="size-4.5" />
-          </button>
+          {activeSection === 'chat' ? (
+            <button
+              type="button"
+              aria-label={isInspectorOpen ? '收起侧边栏' : '展开侧边栏'}
+              aria-expanded={isInspectorOpen}
+              onClick={toggleInspector}
+              className={cn(
+                'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors active:scale-95',
+                isInspectorOpen
+                  ? 'bg-[#DBEAFE] text-[#1D4ED8]'
+                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
+              )}
+            >
+              <PanelRight aria-hidden="true" className="size-4.5" />
+            </button>
+          ) : (
+            <span className="size-8 shrink-0" aria-hidden="true" />
+          )}
         </header>
 
         <AnnouncementBanner />
