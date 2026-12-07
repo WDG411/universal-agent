@@ -213,6 +213,7 @@ async def test_bailian_quotas_cache_and_force_refresh(monkeypatch: pytest.Monkey
     session = AsyncMock()
     service = ModelCatalogService(session)
     service._get_platform = AsyncMock(return_value=platform)
+    service.bailian._get_platform = service._get_platform
     service.repo.platform_model_names = AsyncMock(return_value={"qwen-plus"})
 
     remote_models = [
@@ -241,7 +242,7 @@ async def test_bailian_quotas_cache_and_force_refresh(monkeypatch: pytest.Monkey
     fetch_models = AsyncMock(return_value=remote_models)
     fetch_limits = AsyncMock(return_value=limits)
 
-    with patch("app.modules.models.service.BailianCatalogClient") as client_cls:
+    with patch("app.modules.models.bailian_service.BailianCatalogClient") as client_cls:
         client_cls.return_value.fetch_models = fetch_models
         client_cls.return_value.fetch_limits = fetch_limits
 

@@ -37,7 +37,7 @@ agent-react/
   - **基线 + 增量迁移**：`deploy/postgres/init/01-schema.sql` 作为 v1.0 空库初始化基线；后续表结构演进统一向 `deploy/postgres/migrations/NNN_desc.sql` 追加只增不改的编号 SQL，通过 `python3 scripts/db_migrate.py up` 事务执行。
 - **分层与设计模式铁律**（由 `backend/tests/test_internal_imports.py` 自动化 AST 门禁强制校验）：
   1. 模块内部遵循 `router -> service -> repository`。复杂模块按单一职责（SRP）拆分并对外提供 Facade（如 `modules/console/service.py` 组合 6 个子域服务，`modules/models/service.py` 组合百炼与语音子域服务，`modules/knowledge/service.py` 组合文档与向量清理协作者，`infra/speech/dashscope.py` 组合 `audio_codec.py` 与 `ws_protocol.py`）。
-  2. 禁止 `core` / `common` / `infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；`modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块，运行时依赖由装配层通过上下文注入。
+  2. 禁止 `core` / `common` / `infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；`modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止导入 FastAPI，运行时依赖由装配层通过上下文注入。
   3. `app/main.py` 负责应用工厂和路由挂载，`app/bootstrap.py` 装配依赖与后台维护任务，`app/worker.py` 为独立入库 Worker 入口。统一执行图由 `build_main_graph(checkpointer)` 构建。
 - **模型、凭证与编排约束**：
   - `app/infra/llm/` 获取模型必须显式传参，禁止隐式默认模型；启动期预热加载并输出结构化日志。
@@ -51,21 +51,25 @@ agent-react/
 ## 3. 前端约束（`frontend/`）
 
 - **品牌名称**：前端可见品牌统一为 **Universal Agent**。
-- **分层铁律**：
+- **分层铁律**（由 `frontend/eslint.config.js` 的 `no-restricted-imports` 门禁强制校验）：
   1. 依赖方向：`app -> features -> (protocol, shared)`。
-  2. 禁止 `shared` 反向依赖 `features` 或 `app`；禁止 `features` 之间直接互相读写内部 Zustand store。
-- **状态与通信**：
-  - 服务端持久数据走 TanStack Query；实时流态与中断态走 Zustand，并由 `features/conversations/runtime/reducer.ts` 纯函数归约。
+  2. 禁止 `shared` 反向依赖 `features` 或 `app`，禁止 `protocol` 反向依赖 `features`/`app`/`shared`；禁止 `features` 之间直接互相读写内部 Zustand store。
+- **状态、性能与通信**：
+  - 服务端持久数据走 TanStack Query（会话删除采用乐观更新即时切离）；实时流态与中断态走 Zustand，并由 `features/conversations/runtime/reducer.ts` 纯函数归约。
+  - 对话历史采用记忆化单轮组件（`ConversationTurnItem`）与稳定 `kbNameMap`，流式输出期间不重绘已完成的历史轮次。
   - `src/protocol/` 按领域拆分（`api.ts`、`console.ts`、`events.ts`、`voice.ts`），**严禁使用 `any`**，字段与后端保持 `snake_case`。
   - POST-SSE 统一通过 `shared/api/sse.ts` 解析 `id` / `event` / `data`，`useChatStream.ts` 自动基于 `Last-Event-ID` 做最多 3 次弱网断线续传；401 自动尝试刷新会话，公开鉴权路径除外。
 - **界面、字体、文案、统一表格与表单交互规范**：
   - 遵循亮色控制台矩阵视觉令牌（主色 `#1D4ED8`，画布 `#F8FAFC`），图表统一使用 **Recharts**，不引入重型 UI 组件库。
-  - **字体与文案规范**：全站统一使用 `globals.css` 定义的 `--font-sans` / `--font-mono` 本地字体栈（等宽字体含中文回退，`font-mono` 输入框加 `placeholder:font-sans`）；不添加冗余说明文案，界面可见文案句尾不加中文句号。
-  - 控制台菜单包含 7 大模块：数据大屏（`/console/analytics`，顶部采用「数据概览 / 运行明细」Tab）、用户管理、角色管理、接口管理、提示词管理（`/console/prompts`）、邮箱管理、公告管理，均按 RBAC 权限表驱动动态过滤。
+  - **字体与文案规范**：全站统一使用 `globals.css` 定义的 `--font-sans` / `--font-mono` 本地字体栈（等宽字体含中文回退，`font-mono` 输入框加 `placeholder:font-sans`）；不添加冗余说明文案、无意义标题/字数/更新时间徽章，界面可见文案句尾不加中文句号。
+  - 控制台菜单包含 7 大模块：数据大屏（`/console/analytics`，顶部采用「数据概览 / 运行明细」Tab）、用户管理、角色管理、接口管理（检查按钮并行核验后端 `/health` 与线上前端构建版本）、提示词管理（`/console/prompts`）、邮箱管理、公告管理，均按 RBAC 权限表驱动动态过滤。
   - 下拉选择统一使用 `@/shared/components/ui/Select`，弹窗统一使用 `@/shared/components/ui/Dialog`，全局 Toast（Sonner）自适应宽度居中展示。
   - **统一表格规范 (`DataTable`)**：全站列表统一复用 `@/shared/components/ui/DataTable` + `ColumnFilter`（基于 `@tanstack/react-table`），默认限制最大视口高度（`max-h-[calc(100dvh-13.5rem)]`）、表头粘性固定、分页栏常驻且默认 10 条/页；搜索框按需开启，启用时仅搜索单一最常用主字段（如用户名、角色、发件邮箱、公告标题、模型名、平台名）。
   - **表单校验规范**：字段级校验错误与服务端字段冲突错误统一渲染在对应输入框下方小字（含红框与 `aria-invalid`），不堆叠在顶部横幅。
-  - **移动端优先适配**：工作台会话侧栏 `< md` 与 SSE 调试检查器 `< lg` 均走对称侧滑抽屉（`w-[280px] max-w-[85vw]` + 遮罩淡入淡出过渡动效），控制台与设置页 `< sm` 走顶部横向滑动菜单，知识库 `< md` 走上下布局。
+  - **响应式与移动端优先适配**：
+    - 桌面端（`>= md`）右侧工作面板（`InspectorDrawer`）与聊天区共用容器、支持拖拽调节宽度并持久化，顶部为类内置浏览器多标签栏（固定不可关闭的 `SseInspectorView` + 动态可关闭的 `SourceTabView`，所有引用溯源统一在此打开）；
+    - 移动端（`< md`）会话列表与右侧面板走侧滑抽屉（会话列表无冗余关闭 `×`），顶部导航右侧仅保留侧边栏图标，输入框收敛为紧凑单行自适应增高；
+    - `shared/lib/visualViewport.ts` 统一适配 Chrome / Safari / Firefox 软键盘视口收缩与偏移，`useConversationScroll` 通过 `ResizeObserver` 联动消息区同步上移；控制台与设置页 `< sm` 走顶部横向滑动菜单，知识库 `< md` 走上下布局。
 - **交付门禁**：每次修改前端代码后，必须确保 `tsc -b` 与 `eslint` 0 errors。
 
 ---

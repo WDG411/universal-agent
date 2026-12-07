@@ -104,7 +104,8 @@ async def test_cleanup_expired_sessions_deletes_sessions_and_used_tokens(monkeyp
 
     monkeypatch.setattr(auth_sessions, "open_session", fake_open_session)
     sessions_deleted, tokens_deleted = await auth_sessions.cleanup_expired_sessions()
-    assert (sessions_deleted, tokens_deleted) == (1, 2)
+    # 逻辑外键模式下先级联删除过期会话关联令牌（2 条），再清理超期已用令牌（2 条），合计 4 条。
+    assert (sessions_deleted, tokens_deleted) == (1, 4)
     assert committed is True
     assert any("DELETE FROM identity.sessions" in sql for sql in executed_sql)
     assert any("DELETE FROM identity.refresh_tokens" in sql for sql in executed_sql)
@@ -208,4 +209,3 @@ async def test_delete_thread_keeps_checkpoints_if_business_delete_fails():
             1, tid, gate=FakeGate(), delete_checkpoints=fail_delete_cp,
         )
     assert checkpoint_deleted is False
-

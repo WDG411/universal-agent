@@ -3,18 +3,18 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.modules.auth.models import User
-from app.modules.models import service
-from app.core.config import settings
+from app.modules.models import service, speech_service
 from app.modules.models.credentials import encrypt_key
+from app.modules.models.models import ModelEntry, ModelPlatform
+from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformDelete, PlatformKey, PlatformUpdate
 
 
 @pytest.fixture(autouse=True)
 def _encryption_secret(monkeypatch):
     monkeypatch.setattr(settings.model_credentials, 'secret', 'test-independent-encryption-secret')
-from app.modules.models.models import ModelEntry, ModelPlatform
-from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformDelete, PlatformKey, PlatformUpdate
 
 
 def test_speech_models_stay_out_of_llm_catalog(monkeypatch):
@@ -50,6 +50,7 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
     existing = {"paraformer-realtime-v2", "cosyvoice-v3.5-flash"}
     catalog.repo.platform_model_names = AsyncMock(side_effect=lambda _: existing)
     catalog._finish_edit = AsyncMock()
+    catalog.bailian._finish_edit = catalog._finish_edit
     actor = User(id=2)
 
     response = await catalog.import_bailian(actor, PlatformKey(id=platform.id), speech_only=True)
@@ -72,7 +73,7 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
 @pytest.mark.asyncio
 async def test_resolving_speech_model_respects_dashscope_platform_credentials(monkeypatch):
     env = {"DASHSCOPE_API_KEY": "fixture-default-key", "DASHSCOPE_BASE_URL": "https://default.test/compatible-mode/v1"}
-    monkeypatch.setattr(service, "load_merged_env", lambda: env)
+    monkeypatch.setattr(speech_service, "load_merged_env", lambda: env)
     platform = ModelPlatform(id=uuid4(), user_id=2, provider="dashscope")
     model = ModelEntry(id="speech", display_name="Speech", upstream_name="cosyvoice-v3.5-flash")
     catalog = service.ModelCatalogService(AsyncMock())
@@ -116,6 +117,7 @@ def bound_catalog():
     catalog.repo.revision = AsyncMock()
     catalog._get = AsyncMock(return_value=model)
     catalog._get_platform = AsyncMock(return_value=platform)
+    catalog.speech._get_model = catalog._get
     catalog._check_unused = AsyncMock()
     catalog._finish_edit = AsyncMock()
     catalog.session.scalars.return_value = [model]
@@ -171,7 +173,7 @@ async def test_owner_recovery_clears_only_the_named_tts_model_under_write_lock(b
         catalog.repo.revision.assert_awaited_once_with(2, writable=True)
         return 3
 
-    monkeypatch.setattr(service, "clear_local_voice_profiles", clear)
+    monkeypatch.setattr(speech_service, "clear_local_voice_profiles", clear)
     result = await catalog.clear_local_voice_profiles(owner, request)
     assert result.ok and result.removed_voice_profiles == 3
     catalog.session.commit.assert_awaited_once()
