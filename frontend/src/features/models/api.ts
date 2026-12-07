@@ -156,7 +156,7 @@ export function useModelConsole() {
 type ModelAction =
   | { kind: 'create'; body: ModelCreate }
   | { kind: 'update'; body: ModelUpdate }
-  | { kind: 'delete'; body: { id: string } }
+  | { kind: 'delete'; body: { id: string; force?: boolean } }
   | { kind: 'role'; body: { role: CatalogRole; model_id: string } }
   | { kind: 'platform-create'; body: PlatformCreate }
   | { kind: 'platform-update'; body: PlatformUpdate }

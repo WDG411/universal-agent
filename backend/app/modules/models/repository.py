@@ -3,11 +3,11 @@
 from collections.abc import Collection
 from uuid import UUID  # 传递固定的索引代际。
 
-from sqlalchemy import delete, or_, select, text  # 构建数据库查询。
+from sqlalchemy import delete, func, or_, select, text, update  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
 
 from app.modules.knowledge.repository import KnowledgeRepository  # 引入 notify_ingestion_change，供下文使用。
-from app.modules.knowledge.models import IngestionJob, KnowledgeBase, KnowledgeDocument
+from app.modules.knowledge.models import ACTIVE_INGESTION_STATUSES, IngestionJob, KnowledgeBase, KnowledgeDocument
 
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
 
@@ -100,6 +100,38 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
             .order_by(IngestionJob.id.desc())
         )
         return [(file_name, base_name, status) for file_name, base_name, status in await self.session.execute(stmt)]
+
+    async def clear_model_references(self, model_ids: Collection[str], user_id: int) -> None:
+        """强制删除模型前解除默认职责绑定、清理知识库重排引用并终止进行中的入库任务。"""
+        ids = tuple(model_ids)
+        if not ids:
+            return
+        await self.session.execute(
+            delete(RoleBinding).where(RoleBinding.user_id == user_id, RoleBinding.model_id.in_(ids))
+        )
+        bases = list(await self.session.scalars(
+            select(KnowledgeBase).where(KnowledgeBase.user_id == user_id, KnowledgeBase.rerank_model.in_(ids))
+        ))
+        for base in bases:
+            config = dict(base.config or {})
+            config["rerank_model"] = ""
+            config["rerank_enabled"] = False
+            base.config = config
+        await self.session.execute(
+            update(IngestionJob)
+            .where(
+                IngestionJob.user_id == user_id,
+                IngestionJob.embedding_model.in_(ids),
+                IngestionJob.status.in_(ACTIVE_INGESTION_STATUSES),
+            )
+            .values(
+                status="failed",
+                error_message="关联向量模型已删除",
+                finished_at=func.now(),
+                lease_token=None,
+                lease_until=None,
+            )
+        )
 
     async def queue_reindex(self, model_id: str, catalog_id: UUID) -> int:
         # 复用知识库仓储在同一数据库事务内完成文档状态切换、重建入队与通知。
