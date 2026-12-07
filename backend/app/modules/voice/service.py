@@ -14,6 +14,9 @@ from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
+    LOCAL_OFFLINE_TTS_HUAYAN_ID,
+    LOCAL_OFFLINE_TTS_HUAYAN_LABEL,
+    LOCAL_OFFLINE_TTS_PREVIEW,
     LOCAL_ONNX_TTS_MODEL_ID,
     MAX_TTS_TEXT_CHARS,
     DashScopeSpeech,
@@ -23,6 +26,7 @@ from app.infra.speech import (
     get_builtin_edge_voice,
     get_tts_spec,
     is_local_onnx_voice,
+    is_offline_tts_ready,
     pack_onnx_voice_zip,
     remove_onnx_voice_dir,
     synthesize_edge_tts,
@@ -104,6 +108,13 @@ def _spoken_text(content: str) -> str:
     return prefix.rstrip("。！？!?；; .\n\t") + _TRUNCATED_NOTICE
 
 
+async def _prepend_chunk(first: bytes, rest: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
+    yield first
+    async with aclosing(rest):
+        async for chunk in rest:
+            yield chunk
+
+
 class VoiceService:
     def __init__(self, read_completed_reply: Callable[[UUID, str], Awaitable[str | None]]) -> None:
         self.read_completed_reply = read_completed_reply
@@ -122,7 +133,8 @@ class VoiceService:
         await self._refresh_pending(user_id, profiles)
         enrollment_models: list[VoiceModelOption] = []
         system_voices: list[VoiceModelOption] = [
-            VoiceModelOption(id=v.id, label=v.label) for v in BUILTIN_EDGE_VOICES
+            *(VoiceModelOption(id=v.id, label=v.label) for v in BUILTIN_EDGE_VOICES),
+            VoiceModelOption(id=LOCAL_OFFLINE_TTS_HUAYAN_ID, label=LOCAL_OFFLINE_TTS_HUAYAN_LABEL),
         ]
         for model in tts_models:
             spec = get_tts_spec(model.upstream_name)
@@ -183,7 +195,6 @@ class VoiceService:
             if is_free_tier_exhausted_error(exc):
                 await mark_model_quota_exhausted(user_id=user_id, model_ref=model.id)
             raise speech_error(exc) from exc
-        # 按 16kHz 16-bit 单声道估算音频秒数并记录 ASR 额度消耗。
         estimated_seconds = max(1, round(len(audio) / 32_000))
         await record_model_quota_usage(user_id=user_id, model_ref=model.id, amount=estimated_seconds)
         return Transcription(text=text)
@@ -201,7 +212,6 @@ class VoiceService:
                 await mark_model_quota_exhausted(user_id=user_id, model_ref=model.id)
             raise speech_error(exc) from exc
 
-        # 远端已经创建音色。提交本地记录，或用原连接清理远端音色。
         with CancelScope(shield=True):
             try:
                 async with open_session() as session:
@@ -323,23 +333,60 @@ class VoiceService:
         return VoiceDeleteResponse(remote_deleted=not local_only)
 
     async def preview(self, user_id: int, payload: PlaybackRequest) -> tuple[AsyncGenerator[bytes, None], str]:
-        return await self._prepare_synthesis(user_id, payload)
+        custom_text = payload.text.strip() if payload.text and payload.text.strip() else None
+        return await self._prepare_synthesis(user_id, payload, custom_text, speed=payload.speed)
 
     async def synthesize(self, user_id: int, payload: SynthesizeRequest) -> tuple[AsyncGenerator[bytes, None], str]:
         await ChatThreadService().require_owned(user_id, payload.thread_id)
         content = await self.read_completed_reply(payload.thread_id, payload.message_id)
         if not content:
             raise NotFoundError("这条消息没有已完成的助手回复", code="VOICE_REPLY_NOT_FOUND")
-        return await self._prepare_synthesis(user_id, payload, _spoken_text(content))
+        return await self._prepare_synthesis(user_id, payload, _spoken_text(content), speed=payload.speed)
 
     async def _prepare_synthesis(
-        self, user_id: int, target: PlaybackRequest, text: str | None = None,
+        self,
+        user_id: int,
+        target: PlaybackRequest,
+        text: str | None = None,
+        *,
+        speed: float = 1.0,
     ) -> tuple[AsyncGenerator[bytes, None], str]:
         if target.system_model_id is not None:
+            if target.system_model_id == LOCAL_OFFLINE_TTS_HUAYAN_ID:
+                spoken = text if text is not None else LOCAL_OFFLINE_TTS_PREVIEW
+                stream = synthesize_local_onnx_wav(
+                    settings.voice.offline_tts_path,
+                    spoken,
+                    num_threads=settings.voice.num_threads,
+                    speed=speed,
+                )
+                return self._wrap_local_stream(stream), "audio/wav"
+
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
-                return self._wrap_local_stream(synthesize_edge_tts(builtin_edge.voice_name, spoken)), "audio/mpeg"
+                edge_stream = synthesize_edge_tts(builtin_edge.voice_name, spoken, speed=speed)
+                try:
+                    first = await anext(edge_stream)
+                except (SpeechProviderError, StopAsyncIteration) as exc:
+                    await edge_stream.aclose()
+                    if is_offline_tts_ready(settings.voice.offline_tts_path):
+                        logger.warning(
+                            "edge-tts 暂不可用，自动降级为纯本地离线中文 ONNX 音色",
+                            voice=builtin_edge.voice_name,
+                            reason=str(exc),
+                        )
+                        fallback = synthesize_local_onnx_wav(
+                            settings.voice.offline_tts_path,
+                            spoken,
+                            num_threads=settings.voice.num_threads,
+                            speed=speed,
+                        )
+                        return self._wrap_local_stream(fallback), "audio/wav"
+                    if isinstance(exc, SpeechProviderError):
+                        raise speech_error(exc) from exc
+                    raise ApplicationError("未收到语音音频，请重试", status_code=502, code="VOICE_EMPTY_AUDIO") from exc
+                return self._wrap_local_stream(_prepend_chunk(first, edge_stream)), "audio/mpeg"
 
         if target.voice_id is not None:
             async with open_session() as session:
@@ -354,6 +401,7 @@ class VoiceService:
                     _local_voice_dir(user_id, owned.id),
                     spoken,
                     num_threads=settings.voice.num_threads,
+                    speed=speed,
                 )
                 return self._wrap_local_stream(stream), "audio/wav"
 

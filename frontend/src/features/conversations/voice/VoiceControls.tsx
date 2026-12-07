@@ -5,7 +5,9 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '@/shared/components/ui/Button';
 import type { CompletedReply } from '../runtime/reducer';
 import { isVoiceSelectionError, synthesizeReply, useVoiceConfiguration, voiceConfigurationKey } from './api';
-import { matchesVoiceSelection, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget, type VoiceSelection } from './preferences';
+import {
+  matchesVoiceSelection, normalizeVoiceSpeed, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget, type VoiceSelection,
+} from './preferences';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSession } from './useVoiceSession';
 
@@ -30,7 +32,8 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
   const queryClient = useQueryClient();
   const config = useVoiceConfiguration(accountId);
   const savedSelection = useVoicePreferences((state) => state.byAccount[accountId]);
-  const { asrId, voiceId } = resolveVoiceSelection(config.data, savedSelection);
+  const { asrId, voiceId, speed: resolvedSpeed } = resolveVoiceSelection(config.data, savedSelection);
+  const speed = normalizeVoiceSpeed(resolvedSpeed);
   const { playingKey, error: playbackError, play, stopPlayback, unlockPlayback } = useVoicePlayback();
   const { phase, speaking, transcribing, error, start, stop } = useVoiceSession(
     threadId, busy || Boolean(playingKey) || !asrId || !voiceId, onTranscript,
@@ -81,13 +84,13 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
     }
     play('reply:' + playbackId, async (signal) => {
       try {
-        return await synthesizeReply(threadId, messageId, target, signal);
+        return await synthesizeReply(threadId, messageId, { ...target, speed }, signal);
       } catch (error) {
         if (!signal.aborted && isVoiceSelectionError(error)) onSelectionUnavailable();
         throw error;
       }
     });
-  }, [accountId, onSelectionUnavailable, play, queryClient, threadId]);
+  }, [accountId, onSelectionUnavailable, play, queryClient, speed, threadId]);
 
   useEffect(() => {
     const expected = activeSelection.current;

@@ -55,6 +55,8 @@ class VoiceDeleteResponse(OkResponse):
 class PlaybackRequest(BaseModel):
     voice_id: UUID | None = None
     system_model_id: ModelId | None = None
+    speed: float = Field(default=1.0, ge=0.8, le=1.4)
+    text: str | None = Field(default=None, max_length=300)
 
     @model_validator(mode="after")
     def validate_target(self) -> "PlaybackRequest":

@@ -1,4 +1,4 @@
-# 验证本地免费语音模块：ONNX 音色包校验/解压/打包防穿越、免费内置配置列表、SenseVoice 自动预热与本地音色导入/导出/删除。
+# 验证本地免费语音模块：ONNX 音色包校验/解压/打包防穿越、免费内置配置列表、SenseVoice 与离线兜底 TTS 自动预热/降级、语速与自定义试听。
 
 from contextlib import asynccontextmanager
 import io
@@ -13,14 +13,19 @@ from app.core.exceptions import ApplicationError
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
+    LOCAL_OFFLINE_TTS_HUAYAN_ID,
     LOCAL_ONNX_TTS_MODEL_ID,
     SpeechInputError,
+    SpeechProviderError,
+    ensure_offline_tts_model_downloaded,
     ensure_sensevoice_model_downloaded,
     extract_onnx_voice_zip,
+    is_offline_tts_ready,
     is_sensevoice_ready,
     pack_onnx_voice_zip,
 )
 from app.modules.voice import service
+from app.modules.voice.schemas import PlaybackRequest
 
 
 def _make_zip(entries: dict[str, bytes]) -> bytes:
@@ -31,15 +36,22 @@ def _make_zip(entries: dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
-def test_sensevoice_ready_check_and_noop_when_present(tmp_path):
-    model_dir = tmp_path / "sensevoice"
-    assert not is_sensevoice_ready(model_dir)
-    model_dir.mkdir()
-    (model_dir / "model.int8.onnx").write_bytes(b"onnx")
-    (model_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
-    assert is_sensevoice_ready(model_dir)
-    # 已有模型时直接返回 True，不触发任何网络下载。
-    assert ensure_sensevoice_model_downloaded(model_dir, urls=()) is True
+def test_sensevoice_and_offline_tts_ready_check_noop_when_present(tmp_path):
+    sv_dir = tmp_path / "sensevoice"
+    assert not is_sensevoice_ready(sv_dir)
+    sv_dir.mkdir()
+    (sv_dir / "model.int8.onnx").write_bytes(b"onnx")
+    (sv_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+    assert is_sensevoice_ready(sv_dir)
+    assert ensure_sensevoice_model_downloaded(sv_dir, urls=()) is True
+
+    tts_dir = tmp_path / "offline_tts"
+    assert not is_offline_tts_ready(tts_dir)
+    tts_dir.mkdir()
+    (tts_dir / "zh_CN-huayan-medium.onnx").write_bytes(b"onnx")
+    (tts_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+    assert is_offline_tts_ready(tts_dir)
+    assert ensure_offline_tts_model_downloaded(tts_dir, urls=()) is True
 
 
 def test_extract_and_pack_onnx_voice_zip_roundtrip(tmp_path):
@@ -72,7 +84,7 @@ def test_extract_onnx_voice_zip_rejects_missing_assets_and_bad_archive(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_voice_config_exposes_builtin_free_asr_and_tts_without_dashscope(monkeypatch):
+async def test_voice_config_exposes_builtin_free_asr_edge_and_offline_tts_without_dashscope(monkeypatch):
     session = SimpleNamespace()
     catalog = SimpleNamespace(list_speech_models=AsyncMock(return_value=[]))
     repo = SimpleNamespace(list_owned=AsyncMock(return_value=[]))
@@ -87,7 +99,44 @@ async def test_voice_config_exposes_builtin_free_asr_and_tts_without_dashscope(m
 
     cfg = await service.VoiceService(AsyncMock()).config(user_id=7)
     assert cfg.asr_models[0].id == LOCAL_ASR_SENSEVOICE_ID
-    assert [v.id for v in cfg.system_voices] == [v.id for v in BUILTIN_EDGE_VOICES]
+    assert [v.id for v in cfg.system_voices] == [
+        *(v.id for v in BUILTIN_EDGE_VOICES),
+        LOCAL_OFFLINE_TTS_HUAYAN_ID,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_edge_tts_failure_auto_falls_back_to_local_offline_onnx_with_custom_text_and_speed(monkeypatch, tmp_path):
+    offline_dir = tmp_path / "offline_tts"
+    offline_dir.mkdir()
+    (offline_dir / "zh_CN-huayan-medium.onnx").write_bytes(b"onnx")
+    (offline_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+
+    async def failing_edge(_voice, _text, *, speed=1.0):
+        raise SpeechProviderError("network unreachable")
+        yield b""  # pragma: no cover
+
+    captured = {}
+
+    async def fake_offline_wav(voice_dir, text, *, num_threads=2, speed=1.0):
+        captured["voice_dir"] = voice_dir
+        captured["text"] = text
+        captured["speed"] = speed
+        yield b"RIFFfakewav"
+
+    monkeypatch.setattr(service, "synthesize_edge_tts", failing_edge)
+    monkeypatch.setattr(service, "synthesize_local_onnx_wav", fake_offline_wav)
+    monkeypatch.setattr(service.settings.voice, "offline_tts_model_dir", str(offline_dir))
+
+    svc = service.VoiceService(AsyncMock())
+    stream, media_type = await svc.preview(
+        1,
+        PlaybackRequest(system_model_id=BUILTIN_EDGE_VOICES[0].id, speed=1.2, text="自定义试听台词"),
+    )
+    chunks = [chunk async for chunk in stream]
+    assert media_type == "audio/wav"
+    assert chunks == [b"RIFFfakewav"]
+    assert captured == {"voice_dir": offline_dir, "text": "自定义试听台词", "speed": 1.2}
 
 
 @pytest.mark.asyncio

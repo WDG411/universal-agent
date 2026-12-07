@@ -40,8 +40,8 @@ export interface VoiceDeleteResponse {
 }
 
 export type VoicePlaybackRequest =
-  | { voice_id: string; system_model_id?: never }
-  | { system_model_id: string; voice_id?: never };
+  | { voice_id: string; system_model_id?: never; speed?: number; text?: string }
+  | { system_model_id: string; voice_id?: never; speed?: number; text?: string };
 
 export type VoiceSynthesisRequest = VoicePlaybackRequest & {
   thread_id: string;
