@@ -130,13 +130,14 @@ class ReviewSettings(EnvSettings):
 
 
 class MinioSettings(EnvSettings):
-    """MinIO 对象存储配置（与 deploy/docker-compose.yml 共用实例，知识库原始文件使用独立业务桶）。"""
+    """MinIO 对象存储配置（与 deploy/docker-compose.yml 共用实例，知识库与语音模型包分别使用独立业务桶）。"""
 
     endpoint: str = Field(alias="MINIO_ENDPOINT", default="127.0.0.1:9000")
     access_key: str = Field(alias="MINIO_ROOT_USER", default="minioadmin")
     secret_key: str = Field(alias="MINIO_ROOT_PASSWORD", default="minioadmin2026")
     secure: bool = Field(alias="MINIO_SECURE", default=False)
     knowledge_bucket: str = Field(alias="MINIO_KNOWLEDGE_BUCKET", default="knowledge-documents")
+    voice_bucket: str = Field(alias="MINIO_VOICE_BUCKET", default="voice-models")
 
 
 class RAGSettings(EnvSettings):
@@ -161,7 +162,7 @@ class RAGSettings(EnvSettings):
 
 
 class VoiceSettings(EnvSettings):
-    """本地语音模型与自有 .onnx 音色包存储配置"""
+    """本地语音模型与自有音色包缓存配置（自有音色压缩包持久化存储于 MinIO，本地目录仅作推理缓存与内置模型目录）。"""
 
     storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="data/voice")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")

@@ -1,8 +1,8 @@
-// 语音对话配置页：管理 ASR 模型、播报音色、语速、自定义试听台词，以及本地 ONNX 音色导入/导出。
+// 语音对话配置页：管理 ASR 模型、播报音色、语速、自定义试听台词，以及自有音色导入/导出。
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Download, Square, Trash2, Volume2 } from 'lucide-react';
+import { Square, Volume2 } from 'lucide-react';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { Select } from '@/shared/components/ui/Select';
@@ -10,19 +10,19 @@ import {
   deleteVoice, downloadOnnxVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
 import {
-  isVoiceAvailable, normalizeVoiceSpeed, resolveVoiceSelection, useVoicePreferences, VOICE_SPEED_OPTIONS, voicePlaybackTarget,
+  normalizeVoiceSpeed, resolveVoiceSelection, useVoicePreferences, VOICE_SPEED_OPTIONS, voicePlaybackTarget,
 } from './preferences';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSample } from './useVoiceSample';
 import { VoiceEnrollmentSection } from './VoiceEnrollmentSection';
 import { VoiceOnnxImportSection } from './VoiceOnnxImportSection';
+import { VoiceProfileList } from './VoiceProfileList';
 
 const cardClass = 'overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]';
 const cardHeaderClass = 'border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs font-semibold tracking-wide text-slate-600';
 const rowClass = 'grid min-w-0 gap-2.5 px-5 py-4 md:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] md:items-center md:gap-x-6';
 const titleClass = 'text-sm font-medium text-slate-900';
 const helpClass = 'mt-0.5 text-xs leading-5 text-slate-500';
-const badgeClass = 'shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium leading-none text-slate-600';
 
 export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; onOpenModels: () => void }) {
   const queryClient = useQueryClient();
@@ -38,6 +38,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const [downloadError, setDownloadError] = useState<string>();
   const [previewText, setPreviewText] = useState('');
   const recording = audio.phase === 'recording';
+  const previewDisabled = recording || audio.phase === 'opening';
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: voiceConfigurationKey(accountId) });
   const removeProfile = useMutation({
@@ -201,7 +202,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                     <Button
                       variant="ghost" size="icon"
                       aria-label={playingKey === systemVoiceId ? '停止试听系统音色' : '试听系统音色'}
-                      disabled={recording || audio.phase === 'opening'}
+                      disabled={previewDisabled}
                       onClick={() => togglePreview(systemVoiceId)}
                     >
                       {playingKey === systemVoiceId ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
@@ -209,116 +210,25 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                   )}
                 </div>
               )}
-              {!config.voices.length ? (
-                !config.system_voices.length && (
-                  <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-center text-xs text-slate-500">
-                    尚未创建个人音色，可在下方导入模型或录制样本创建
-                  </p>
-                )
-              ) : (
-                <fieldset className="min-w-0 space-y-2">
-                  <legend className="sr-only">选择播报音色</legend>
-                  {config.voices.map((voice) => {
-                    const available = isVoiceAvailable(voice, config);
-                    const selected = voiceId === voice.id;
-                    const deleting = deleteId === voice.id;
-                    const previewing = playingKey === voice.id;
-                    const remoteFailure = !voice.is_local && deleting && remoteDeleteFailed && removeProfile.variables?.voice_id === voice.id;
-                    const modelLabel = voice.is_local
-                      ? undefined
-                      : config.tts_models.find((model) => model.id === voice.model_id)?.label;
-                    return (
-                      <div
-                        key={voice.id}
-                        className={`flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border px-3 py-2 transition-colors ${
-                          selected ? 'border-blue-200 bg-blue-50/40' : 'border-slate-200/80 bg-white'
-                        }`}
-                      >
-                        <label className="flex min-w-24 flex-1 cursor-pointer items-center gap-2.5">
-                          <input
-                            type="radio"
-                            name="voice-profile"
-                            className="shrink-0 accent-blue-600"
-                            checked={selected}
-                            disabled={!available}
-                            onChange={() => select(accountId, { voiceId: voice.id })}
-                          />
-                          <span className="min-w-0">
-                            <span className="flex items-center gap-1.5">
-                              <span className="truncate text-sm font-medium text-slate-900" title={voice.name}>{voice.name}</span>
-                              {voice.is_local && <span className={badgeClass}>免费</span>}
-                            </span>
-                            {modelLabel && <span className="block truncate text-xs text-slate-500" title={modelLabel}>{modelLabel}</span>}
-                          </span>
-                        </label>
-                        {!available && (
-                          <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
-                            {voice.status === 'pending' ? '处理中' : voice.status === 'failed' ? '创建失败' : '模型不可用'}
-                          </span>
-                        )}
-                        {available && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={(previewing ? '停止试听 ' : '试听 ') + voice.name}
-                            disabled={recording || audio.phase === 'opening'}
-                            onClick={() => togglePreview(voice.id)}
-                          >
-                            {previewing ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
-                          </Button>
-                        )}
-                        {voice.is_local && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={'下载模型包 ' + voice.name}
-                            onClick={() => void handleDownload(voice.id, voice.name)}
-                          >
-                            <Download className="size-4" />
-                          </Button>
-                        )}
-                        {deleting ? (
-                          <div className="flex shrink-0 items-center gap-1">
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              disabled={removeProfile.isPending}
-                              onClick={() => {
-                                if (previewing) stopPlayback();
-                                removeProfile.mutate({ voice_id: voice.id });
-                              }}
-                            >
-                              {remoteFailure ? '重试删除' : '确认删除'}
-                            </Button>
-                            <Button variant="ghost" size="sm" disabled={removeProfile.isPending} onClick={() => { setDeleteId(undefined); removeProfile.reset(); }}>
-                              取消
-                            </Button>
-                          </div>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="hover:text-red-700"
-                            aria-label={'删除 ' + voice.name}
-                            disabled={removeProfile.isPending}
-                            onClick={() => { removeProfile.reset(); setDeleteId(voice.id); }}
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        )}
-                        {remoteFailure && (
-                          <div className="mt-1 flex basis-full flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-950">
-                            <p role="alert">百炼未确认删除，仅移除本地记录后音色可能仍保留在百炼</p>
-                            <Button variant="outline" size="sm" disabled={removeProfile.isPending} onClick={() => removeProfile.mutate({ voice_id: voice.id, local_only: true })}>
-                              确认仅移除本地记录
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </fieldset>
-              )}
+              <VoiceProfileList
+                config={config}
+                selectedVoiceId={voiceId}
+                playingKey={playingKey}
+                previewDisabled={previewDisabled}
+                deleteId={deleteId}
+                isDeleting={removeProfile.isPending}
+                remoteDeleteFailed={remoteDeleteFailed}
+                deletingVoiceId={removeProfile.variables?.voice_id}
+                onSelect={(id) => select(accountId, { voiceId: id })}
+                onTogglePreview={togglePreview}
+                onDownload={(id, name) => void handleDownload(id, name)}
+                onRequestDelete={(id) => { removeProfile.reset(); setDeleteId(id); }}
+                onCancelDelete={() => { setDeleteId(undefined); removeProfile.reset(); }}
+                onConfirmDelete={(id, options) => {
+                  if (playingKey === id) stopPlayback();
+                  removeProfile.mutate(options?.localOnly ? { voice_id: id, local_only: true } : { voice_id: id });
+                }}
+              />
               {playbackError && <p role="alert" className="mt-2 text-xs text-red-700">{playbackError}</p>}
               {downloadError && <p role="alert" className="mt-2 text-xs text-red-700">{downloadError}</p>}
               {removeProfile.error && !remoteDeleteFailed && <p role="alert" className="mt-2 text-xs text-red-700">{removeProfile.error.message}</p>}
