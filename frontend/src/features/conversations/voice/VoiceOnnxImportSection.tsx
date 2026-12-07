@@ -1,4 +1,4 @@
-// 本地自有 ONNX 音色模型包导入卡片：上传 Colab 导出的 .zip（含 .onnx 与 tokens.txt）后立即离线可用。
+// 自有音色模型包导入卡片：上传导出的 .zip 模型包（含 .onnx 与 tokens.txt）后立即生效。
 
 import { useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
@@ -35,12 +35,12 @@ export function VoiceOnnxImportSection({
 
   return (
     <section className={cardClass} aria-labelledby="local-onnx-voice-heading">
-      <h2 id="local-onnx-voice-heading" className={cardHeaderClass}>导入本地音色模型（ONNX）</h2>
+      <h2 id="local-onnx-voice-heading" className={cardHeaderClass}>导入音色模型</h2>
       <div className="divide-y divide-slate-100">
         <div className={rowClass}>
           <div>
             <label htmlFor="local-onnx-voice-name" className="text-sm font-medium text-slate-900">音色名称</label>
-            <p className="mt-0.5 text-xs leading-5 text-slate-500">上传 Colab 导出的 .zip 模型包（含 .onnx 与 tokens.txt）</p>
+            <p className="mt-0.5 text-xs leading-5 text-slate-500">上传 .zip 模型包（含 .onnx 与 tokens.txt）</p>
           </div>
           <input
             id="local-onnx-voice-name"
@@ -56,7 +56,7 @@ export function VoiceOnnxImportSection({
         <div className={rowClass}>
           <div>
             <span className="text-sm font-medium text-slate-900">模型压缩包</span>
-            <p className="mt-0.5 text-xs leading-5 text-slate-500">本地 CPU 离线运行，支持随时重新下载备份</p>
+            <p className="mt-0.5 text-xs leading-5 text-slate-500">导入后支持随时下载备份</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <input

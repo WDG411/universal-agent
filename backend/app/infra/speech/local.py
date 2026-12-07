@@ -25,8 +25,8 @@ logger = get_logger(__name__)
 LOCAL_ASR_SENSEVOICE_ID = "local:sensevoice-small"
 LOCAL_ONNX_TTS_MODEL_ID = "local:sherpa-onnx"
 LOCAL_OFFLINE_TTS_HUAYAN_ID = "local:sherpa-onnx:zh_CN-huayan-medium"
-LOCAL_OFFLINE_TTS_HUAYAN_LABEL = "本地离线 · 华研女声（纯 CPU 离线）"
-LOCAL_OFFLINE_TTS_PREVIEW = "你好，这是纯本地离线运行的中文语音播报，断网也能正常发声。"
+LOCAL_OFFLINE_TTS_HUAYAN_LABEL = "免费 · 华研"
+LOCAL_OFFLINE_TTS_PREVIEW = "你好，我是你的语音助手，你可以直接跟我说话。"
 
 _SENSEVOICE_ARCHIVE = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
 _SENSEVOICE_DOWNLOAD_URLS = (
@@ -53,14 +53,14 @@ BUILTIN_EDGE_VOICES: tuple[BuiltinEdgeVoice, ...] = (
     BuiltinEdgeVoice(
         id="local:edge-tts:zh-CN-XiaoxiaoNeural",
         voice_name="zh-CN-XiaoxiaoNeural",
-        label="免费内置 · 晓晓（中文女声）",
-        preview_text="你好，我是晓晓。这是免费内置的中文语音播报效果。",
+        label="免费 · 晓晓",
+        preview_text="你好，我是晓晓，你可以直接跟我说话。",
     ),
     BuiltinEdgeVoice(
         id="local:edge-tts:zh-CN-YunxiNeural",
         voice_name="zh-CN-YunxiNeural",
-        label="免费内置 · 云希（中文男声）",
-        preview_text="你好，我是云希。这是免费内置的中文男声播报效果。",
+        label="免费 · 云希",
+        preview_text="你好，我是云希，你可以直接跟我说话。",
     ),
 )
 _EDGE_VOICE_BY_ID: dict[str, BuiltinEdgeVoice] = {v.id: v for v in BUILTIN_EDGE_VOICES}
