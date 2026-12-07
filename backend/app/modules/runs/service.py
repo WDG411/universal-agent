@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from anyio import move_on_after
 
-from app.common.knowledge import KnowledgeLookup
+from app.common.knowledge import KnowledgeLookup, ScopedEmbeddingsLookup
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
 from app.infra.llm.registry import ModelNotFoundError, ModelRegistry
@@ -21,7 +21,6 @@ from app.infra.model_quota import (
 from app.infra.system_settings import get_system_prompt_overrides
 from app.modules.conversations.models import ChatThread
 from app.modules.conversations.service import ChatThreadService
-from app.modules.knowledge.retrieval.repository import ParentChunkRepository
 from app.modules.models.service import get_user_catalog
 
 from .concurrency import RunGate, RunLease, RunLeaseLostError
@@ -50,15 +49,16 @@ class ChatService:
         gate: RunGate,
         knowledge_lookup: KnowledgeLookup | None = None,
         attempts: RunAttemptRepository | None = None,
+        scoped_embeddings_lookup: ScopedEmbeddingsLookup | None = None,
     ) -> None:
         self.thread_service = thread_service
         self.execution = execution
         self.gate = gate
         self.knowledge_lookup = knowledge_lookup
         self.attempts = attempts
+        self.scoped_embeddings_lookup = scoped_embeddings_lookup
 
-    @staticmethod
-    async def _validate_model_selections(user_id: int, request: ChatStreamRequest, catalog: ModelRegistry) -> None:
+    async def _validate_model_selections(self, user_id: int, request: ChatStreamRequest, catalog: ModelRegistry) -> None:
         if not request.models:
             return
         options = {item.role: item.models for item in list_model_role_options(catalog)}
@@ -68,9 +68,9 @@ class ChatService:
                     f"模型 {model!r} 不适用于职责 {role}", code="INVALID_ROLE_MODEL", status_code=422,
                 )
         embedding = request.models.get("embedding")
-        if embedding and request.kb_ids:
-            indexes = await ParentChunkRepository.fetch_scoped_configs(user_id, request.kb_ids)
-            if any(index.embedding_model != embedding for index in indexes):
+        if embedding and request.kb_ids and self.scoped_embeddings_lookup is not None:
+            scoped_models = await self.scoped_embeddings_lookup(user_id, request.kb_ids)
+            if any(model_name != embedding for model_name in scoped_models):
                 raise ConflictError(
                     "所选向量模型与挂载知识库的索引不兼容", code="EMBEDDING_INDEX_CONFLICT",
                 )

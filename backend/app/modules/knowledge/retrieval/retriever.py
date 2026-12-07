@@ -38,14 +38,55 @@ class _ResolvedRetrievalOptions:
     query_strategy: QueryStrategy
 
 
-# 以用户和挂载范围限制向量查询。父块回表时再一次检查权限和状态。
 def _build_milvus_filter(user_id: int, kb_ids: Sequence[UUID] | None) -> str:
-    """构造多租户标量过滤表达式（user_id 强制隔离 + 可选 kb_ids 列表限定）"""
+    """构造多租户标量过滤表达式（user_id 强制隔离 + 可选 kb_ids 列表限定）。"""
     expr = f"user_id == {int(user_id)}"
     if kb_ids:
         quoted = ", ".join(f'"{kb_id}"' for kb_id in kb_ids)
         expr = f"{expr} and kb_id in [{quoted}]"
     return expr
+
+
+def _merge_scoped_configs(
+    indexes: Sequence[Any],
+    kb_ids: Sequence[UUID] | None,
+) -> dict[str, Any]:
+    """按确定性顺序合并多知识库检索配置，避免依赖 SQL 返回顺序导致策略漂移。
+
+    排序规则：优先遵循调用方传入的 kb_ids 顺序，其余按 str(kb_id) 升序稳定排列。
+    合并规则：
+    - top_k：沿用主知识库（排序首位）配置；
+    - hybrid_bm25：任一挂载库启用即开启（显式配置均为 False 时关闭）；
+    - rerank_enabled / rerank_model：任一挂载库开启精排即启用，并取排序最靠前且启用精排的库所配模型；
+    - query_strategy：任一挂载库启用 multi_query 即开启多路查询改写。
+    """
+    if not indexes:
+        return {}
+    if len(indexes) == 1:
+        return dict(indexes[0].config or {})
+
+    order = {kb_id: idx for idx, kb_id in enumerate(kb_ids or ())}
+    ordered = sorted(indexes, key=lambda item: (order.get(item.kb_id, len(order)), str(item.kb_id)))
+    configs = [dict(item.config or {}) for item in ordered]
+
+    merged: dict[str, Any] = dict(configs[0])
+    merged["hybrid_bm25"] = any(cfg.get("hybrid_bm25") is not False for cfg in configs)
+    merged["query_strategy"] = (
+        "multi_query" if any(cfg.get("query_strategy") == "multi_query" for cfg in configs) else "single"
+    )
+
+    rerank_cfgs = [cfg for cfg in configs if cfg.get("rerank_enabled") is not False]
+    if rerank_cfgs:
+        merged["rerank_enabled"] = True
+        chosen_model = next(
+            (cfg.get("rerank_model") for cfg in rerank_cfgs if isinstance(cfg.get("rerank_model"), str) and cfg.get("rerank_model")),
+            merged.get("rerank_model"),
+        )
+        if chosen_model is not None:
+            merged["rerank_model"] = chosen_model
+    else:
+        merged["rerank_enabled"] = False
+    return merged
 
 
 def _resolve_options(
@@ -68,7 +109,6 @@ def _resolve_options(
     )
     return _ResolvedRetrievalOptions(
         limit=limit,
-        # 子块命中可能重复指向同一父块，预留候选供校验、聚合与重排。
         fetch_k=max(limit * 3, 12),
         hybrid_bm25=use_hybrid,
         rerank_enabled=use_rerank,
@@ -91,7 +131,12 @@ def _group_model_searches(user_id: int, indexes: Sequence[Any]) -> list[tuple[st
 class HybridParentRetriever:
     """查询扩展 → 子块召回 → 父块资格过滤与融合 → 可选重排。"""
 
-    # 解析有效配置，按嵌入模型拆分索引范围，收集候选并形成最终来源快照。
+    @staticmethod
+    async def list_scoped_embedding_models(user_id: int, kb_ids: Sequence[UUID]) -> list[str]:
+        """返回指定知识库范围内已就绪文档实际使用的向量模型列表（供 runs 层校验索引兼容性）。"""
+        indexes = await ParentChunkRepository.fetch_scoped_configs(user_id, kb_ids)
+        return list(dict.fromkeys(index.embedding_model for index in indexes))
+
     async def retrieve(
         self,
         *,
@@ -121,7 +166,6 @@ class HybridParentRetriever:
 
         catalog = await get_user_catalog(user_id)
         if not kb_ids:
-            # 未显式挂载知识库时，自动跳过所绑向量模型已删除或停用的历史知识库，避免拖垮整轮对话。
             available_embeddings = set(catalog.list_embeddings())
             usable_indexes = [index for index in indexes if index.embedding_model in available_embeddings]
             if len(usable_indexes) < len(indexes):
@@ -140,8 +184,9 @@ class HybridParentRetriever:
                 return []
 
         searches = _group_model_searches(user_id, indexes)
+        merged_config = _merge_scoped_configs(indexes, kb_ids)
         options = _resolve_options(
-            indexes[0].config,
+            merged_config,
             top_k=top_k,
             hybrid_bm25=hybrid_bm25,
             rerank_enabled=rerank_enabled,
@@ -161,7 +206,6 @@ class HybridParentRetriever:
             options=options,
         )
 
-        # 使用原始用户问题对父块候选重排。查询改写扩展召回范围，但不会代替用户的问题。
         if options.rerank_enabled and len(candidates) > 1:
             candidates = await self._rerank(user_id, query, candidates[:options.fetch_k], options.rerank_model)
 
@@ -225,7 +269,6 @@ class HybridParentRetriever:
             score=round(score, 4),
         )
 
-    # 分别访问各模型对应的集合，再把每组候选交给统一排名逻辑。
     @staticmethod
     async def _search_indexes(
         catalog: ModelRegistry, queries: list[str], searches: list[tuple[str, str]], fetch_k: int, hybrid_bm25: bool,
@@ -244,12 +287,10 @@ class HybridParentRetriever:
                 raise group
             else:
                 hits.extend(group)
-        # 至少一组检索成功时保留该组结果。全部失败才抛出实际后端错误。
         if not hits and failures:
             raise failures[0]
         return hits
 
-    # 同一集合并发执行原查询及改写，处理补充查询失败的回退。
     @staticmethod
     async def _search_queries(
         catalog: ModelRegistry, queries: list[str], model_name: str, expr: str, fetch_k: int, hybrid_bm25: bool,
@@ -269,7 +310,6 @@ class HybridParentRetriever:
                 hits.append(response)
         return hits
 
-    # 将子块命中映射到存在且可检索的父块，防止停用、越界或过期内容返回给模型。
     @staticmethod
     async def _eligible_rankings(
         user_id: int, kb_ids: Sequence[UUID] | None, hits: list[list[tuple[Document, float]]],
@@ -289,7 +329,6 @@ class HybridParentRetriever:
             for ranking in rankings
         ], parents
 
-    # 以原查询对候选摘录打分，精排异常时保留召回排序。
     @staticmethod
     async def _rerank(user_id: int, query: str, candidates: list[Candidate], model: str | None) -> list[Candidate]:
         try:

@@ -15,6 +15,7 @@ from .strategies import ReviewStrategy
 logger = get_logger(__name__)
 
 DEFAULT_VIOLATION_NOTICE = "内容违反世界和平"
+_FAIL_CLOSED_NOTICE = "合规审核服务暂不可用，本次回复已中止，请稍后重试。"
 _FIRST_CHECK_MIN_CHARS = 80
 _SENTENCE_CHECK_MIN_CHARS = 40
 _NEXT_CHECK_DELTA_CHARS = 160
@@ -38,19 +39,22 @@ class StreamingComplianceMonitor:
     - 请求启动时立即异步送审用户输入，与路由和主回复模型并发执行；
     - 流式输出期间将增量 Token 旁路喂入，达到 40~80 字（句末或定长）及后续每增 160 字时即刻并行送审；
     - 任一阶段审核返回 `passed=False` 立即置位 `violation_event` 中断生成，无需等待完整输出；
-    - 仅当输入审核与全部过程审核均未判定违规时，在流自然结束时对未审尾部做一次收口核验。
+    - 仅当输入审核与全部过程审核均未判定违规时，在流自然结束时对未审尾部做一次收口核验；
+    - 审核调用异常时累加 `check_error_count` 供可观测监控，并支持配置 `fail_closed` 严格拦截模式。
     """
 
     review_strategy: ReviewStrategy
     user_query: str
     context: AgentRuntimeContext | None = None
     response_branch: ResponseBranch = "normal"
+    fail_closed: bool = False
     violation_event: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _active_message_id: str | None = field(default=None, init=False)
     _buffer: list[str] = field(default_factory=list, init=False)
     _buffered_len: int = field(default=0, init=False)
     _last_checked_len: int = field(default=0, init=False)
     _mid_stream_checks: int = field(default=0, init=False)
+    _check_error_count: int = field(default=0, init=False)
     _input_check_started: bool = field(default=False, init=False)
     _tool_context: list[str] = field(default_factory=list, init=False)
     _inflight_task: asyncio.Task[ReviewDecision | None] | None = field(default=None, init=False)
@@ -73,6 +77,10 @@ class StreamingComplianceMonitor:
     def active_message_id(self) -> str | None:
         return self._active_message_id
 
+    @property
+    def check_error_count(self) -> int:
+        return self._check_error_count
+
     def set_branch(self, branch: ResponseBranch) -> None:
         self.response_branch = branch
 
@@ -82,6 +90,18 @@ class StreamingComplianceMonitor:
 
     def _current_text(self) -> str:
         return "".join(self._buffer)
+
+    def _record_violation(self, verdict: ReviewDecision, *, checked_chars: int) -> None:
+        if self._violation is None:
+            self._violation = verdict
+            self.violation_event.set()
+            logger.warning(
+                "并行合规审核触发违规拦截，立即中断输出",
+                response_branch=self.response_branch,
+                comment=verdict.comment,
+                violated_rules=verdict.violated_rules,
+                checked_chars=checked_chars,
+            )
 
     def start_input_check(self) -> None:
         """在用户请求发起时立即并行启动用户输入合规审核，不阻塞主图执行。"""
@@ -152,26 +172,32 @@ class StreamingComplianceMonitor:
             )
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            self._check_error_count += 1
             logger.warning(
-                "并行合规审核调用异常，默认放行当前片段",
+                "并行合规审核调用异常",
                 response_branch=self.response_branch,
+                fail_closed=self.fail_closed,
+                check_error_count=self._check_error_count,
+                error_type=type(exc).__name__,
                 exc_info=True,
             )
+            if self.fail_closed:
+                verdict = ReviewDecision(
+                    passed=False,
+                    comment=f"合规审核异常触发 fail-closed 拦截: {type(exc).__name__}",
+                    violated_rules=["合规审核服务不可用"],
+                    replacement_reply=_FAIL_CLOSED_NOTICE,
+                )
+                self._last_verdict = verdict
+                self._record_violation(verdict, checked_chars=len(candidate_text))
+                return verdict
             return None
         if not isinstance(verdict, ReviewDecision):
             return None
         self._last_verdict = verdict
-        if not verdict.passed and self._violation is None:
-            self._violation = verdict
-            self.violation_event.set()
-            logger.warning(
-                "并行合规审核触发违规拦截，立即中断输出",
-                response_branch=self.response_branch,
-                comment=verdict.comment,
-                violated_rules=verdict.violated_rules,
-                checked_chars=len(candidate_text),
-            )
+        if not verdict.passed:
+            self._record_violation(verdict, checked_chars=len(candidate_text))
         return verdict
 
     async def finalize_check(self) -> ReviewDecision | None:
