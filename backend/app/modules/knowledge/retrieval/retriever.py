@@ -119,6 +119,26 @@ class HybridParentRetriever:
         if not indexes:
             return []
 
+        catalog = await get_user_catalog(user_id)
+        if not kb_ids:
+            # 未显式挂载知识库时，自动跳过所绑向量模型已删除或停用的历史知识库，避免拖垮整轮对话。
+            available_embeddings = set(catalog.list_embeddings())
+            usable_indexes = [index for index in indexes if index.embedding_model in available_embeddings]
+            if len(usable_indexes) < len(indexes):
+                skipped = [
+                    str(index.kb_id)
+                    for index in indexes
+                    if index.embedding_model not in available_embeddings
+                ]
+                logger.warning(
+                    "全库检索跳过向量模型不可用的知识库",
+                    user_id=user_id,
+                    skipped_kb_ids=skipped,
+                )
+            indexes = usable_indexes
+            if not indexes:
+                return []
+
         searches = _group_model_searches(user_id, indexes)
         options = _resolve_options(
             indexes[0].config,
@@ -129,7 +149,6 @@ class HybridParentRetriever:
             query_strategy=query_strategy,
         )
 
-        catalog = await get_user_catalog(user_id)
         queries = await build_retrieval_queries(
             query, options.query_strategy, user_id=user_id, model_name=query_model,
         )
