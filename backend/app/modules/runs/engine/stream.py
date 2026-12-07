@@ -14,6 +14,10 @@ from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识
 from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, ToolMessage  # 识别或构造模型消息，并识别或构造工具执行结果。
 from langgraph.graph.state import CompiledStateGraph  # 引入 CompiledStateGraph，供下文使用。
 
+from app.core.logging import get_logger  # 获取结构化日志器。
+from app.infra.model_quota import is_free_tier_exhausted_error
+
+from ..events import DoneFields, RunEvent, RunEventName
 from .checkpoint_writer import persist_compliance_violation, persist_turn_approved
 from .compliance_monitor import StreamingComplianceMonitor
 from .router import find_latest_user_query
@@ -29,12 +33,35 @@ from .serialization import (  # 从 .serialization 引入下面这组依赖。
 from .state import AgentRuntimeContext
 from .strategies import ReviewStrategy
 from .turn_timing import latest_assistant_reply, latest_user_message, turn_duration_ms
-from app.core.logging import get_logger  # 获取结构化日志器。
-
-from ..events import DoneFields, RunEvent, RunEventName
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 _INTERNAL_MODEL_NODES = {"route_node", "review_node"}  # 设置_INTERNAL_MODEL_NODES。
+
+
+def classify_execution_error(exc: BaseException) -> tuple[str, str]:
+    """将上游模型/运行异常映射为稳定错误码与对用户可读的恢复提示。"""
+    if is_free_tier_exhausted_error(exc):
+        return (
+            "MODEL_QUOTA_EXHAUSTED",
+            "当前模型免费额度已用尽，请在模型控制台切换其他可用模型后重试（AllocationQuota.FreeTierOnly）。",
+        )
+
+    status_code = getattr(exc, "status_code", None)
+    details = f"{exc} {getattr(exc, 'body', '') or ''}".lower()
+
+    if status_code == 401 or "invalid_api_key" in details or "unauthorized" in details or "authentication" in details:
+        return ("MODEL_AUTH_ERROR", "模型平台鉴权失败，请检查平台 API Key 是否有效。")
+    if status_code == 404 or "model_not_found" in details or "does not exist" in details:
+        return ("MODEL_NOT_FOUND", "当前所选模型不存在或已下线，请在模型控制台切换可用模型。")
+    if status_code == 400 or any(
+        token in details for token in ("invalid_parameter", "tool_choice", "tools is not supported", "not support")
+    ):
+        return ("MODEL_UNSUPPORTED_REQUEST", "当前所选模型不支持本轮对话或工具调用，请在模型控制台切换通用对话模型。")
+    if status_code == 429 or isinstance(exc, TimeoutError) or any(
+        token in details for token in ("timeout", "timed out", "rate limit", "too many requests", "connect")
+    ):
+        return ("MODEL_UPSTREAM_UNAVAILABLE", "模型服务暂时繁忙或连接超时，请稍后重试。")
+    return ("AGENT_EXECUTION_ERROR", "本次回复未能完成，请重试。")
 
 
 def _subgraph_root(namespace: tuple[Any, ...]) -> str | None:  # 声明 _subgraph_root 入口，具体输入和返回值由签名约束。
@@ -359,15 +386,17 @@ class GraphStreamTranslator:  # 把 LangGraph 原始输出投影成稳定的浏�
         return events
 
     def handle_error(self, exc: Exception) -> list[RunEvent]:
-        """捕获运行异常并转换为协议约定的 error + done 事件对"""
+        """捕获运行异常并转换为协议约定的精准 error + done 事件对"""
+        code, message = classify_execution_error(exc)
         logger.exception(
             "SSE 执行流异常终止",
             run_id=self.run_id,
             thread_id=str(self.thread_id),
+            error_code=code,
             duration_ms=self._elapsed_ms(),
         )
         return [
-            self._event("error", code="AGENT_EXECUTION_ERROR", message="本次回复未能完成，请重试。"),
+            self._event("error", code=code, message=message),
             self._event("done", status="error"),
         ]
 

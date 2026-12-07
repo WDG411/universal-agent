@@ -10,7 +10,7 @@ import pytest
 
 from app.modules.runs.engine.history import CheckpointHistory
 from app.modules.runs.engine.schemas import ReviewDecision
-from app.modules.runs.engine.stream import GraphStreamTranslator  # 引入 GraphStreamTranslator，供下文使用。
+from app.modules.runs.engine.stream import GraphStreamTranslator, classify_execution_error
 
 
 # 将事件对象转成简单元组，方便对输出顺序与载荷作精确比较。
@@ -217,3 +217,21 @@ async def test_voice_uses_final_answer_from_completed_turn():
     assert "final_message_id" not in events[-1].data
     assert await history.get_completed_reply(thread_id, "unfinished") is None
     assert await history.get_completed_reply(thread_id, "final") == "最终回复"
+
+
+def test_classify_execution_error_maps_quota_auth_and_unsupported_requests():
+    quota_err = RuntimeError("Error code: 403 - AllocationQuota.FreeTierOnly")
+    code, msg = classify_execution_error(quota_err)
+    assert code == "MODEL_QUOTA_EXHAUSTED"
+    assert "AllocationQuota.FreeTierOnly" in msg
+
+    class HttpError(Exception):
+        def __init__(self, status_code: int, message: str):
+            super().__init__(message)
+            self.status_code = status_code
+
+    assert classify_execution_error(HttpError(401, "invalid_api_key"))[0] == "MODEL_AUTH_ERROR"
+    assert classify_execution_error(HttpError(404, "model_not_found"))[0] == "MODEL_NOT_FOUND"
+    assert classify_execution_error(HttpError(400, "tools is not supported"))[0] == "MODEL_UNSUPPORTED_REQUEST"
+    assert classify_execution_error(TimeoutError("timed out"))[0] == "MODEL_UPSTREAM_UNAVAILABLE"
+    assert classify_execution_error(RuntimeError("unexpected boom"))[0] == "AGENT_EXECUTION_ERROR"
