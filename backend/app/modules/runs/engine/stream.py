@@ -12,6 +12,7 @@ import time
 from typing import Any
 from uuid import UUID
 
+from anyio import CancelScope
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 
@@ -298,36 +299,29 @@ class GraphStreamTranslator:
         aiter: AsyncGenerator[tuple[tuple[Any, ...], str, Any], None],
         monitor: StreamingComplianceMonitor,
     ) -> AsyncGenerator[RunEvent, None]:
-        """边消费主图流边与并行合规信号竞速，一旦违规立即取消挂起的 next() 并退出流。"""
-        violation_waiter = asyncio.create_task(monitor.violation_event.wait())
-        try:
-            while True:
-                if monitor.is_violated:
-                    return
-                next_chunk_task = asyncio.create_task(anext(aiter))
-                done, _ = await asyncio.wait(
-                    {next_chunk_task, violation_waiter},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if violation_waiter in done:
-                    if not next_chunk_task.done():
-                        next_chunk_task.cancel()
-                        with suppress(asyncio.CancelledError, StopAsyncIteration):
-                            await next_chunk_task
-                    return
-                try:
-                    namespace, mode, chunk = next_chunk_task.result()
-                except StopAsyncIteration:
-                    return
-                for event in self.handle_chunk(namespace, mode, chunk):
+        """以单一 CancelScope + 单一违规监听协程消费主图流，消除每 Token 创建 Task 的调度开销。"""
+        if monitor.is_violated:
+            return
+
+        with CancelScope() as scope:
+            async def _watch_violation() -> None:
+                await monitor.violation_event.wait()
+                scope.cancel()
+
+            watcher = asyncio.create_task(_watch_violation())
+            try:
+                async for namespace, mode, chunk in aiter:
                     if monitor.is_violated:
                         return
-                    yield event
-        finally:
-            if not violation_waiter.done():
-                violation_waiter.cancel()
-                with suppress(asyncio.CancelledError):
-                    await violation_waiter
+                    for event in self.handle_chunk(namespace, mode, chunk):
+                        if monitor.is_violated:
+                            return
+                        yield event
+            finally:
+                if not watcher.done():
+                    watcher.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await watcher
 
     async def _settle_compliance(
         self,
