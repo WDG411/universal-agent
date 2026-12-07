@@ -1,9 +1,10 @@
-# 统一维护各模型职责的默认系统提示词元数据与默认值，供运行引擎与系统控制台共用（单向依赖：modules -> common）。
+# 统一维护各模型职责的默认系统提示词元数据与默认值，供运行引擎、入库管道与系统控制台共用（单向依赖：modules -> common）。
 
 from dataclasses import dataclass
 from typing import Literal
 
-SystemPromptKey = Literal["router", "chitchat", "normal", "reviewer", "reviewer_rules"]
+SystemPromptRole = Literal["router", "chitchat", "normal", "reviewer", "document_repair"]
+SystemPromptKey = Literal["router", "chitchat", "normal", "reviewer", "reviewer_rules", "document_repair"]
 
 DEFAULT_ROUTER_SYSTEM_PROMPT = (
     "根据本轮用户输入和上一轮答复摘要选择回复分支。\n"
@@ -37,6 +38,16 @@ DEFAULT_REVIEWER_SYSTEM_PROMPT = (
 
 DEFAULT_REVIEWER_INLINE_RULES = ""
 
+DEFAULT_DOCUMENT_REPAIR_PROMPT = (
+    "你是知识库文档解析修复专家，负责对 MinerU 或其他解析器产出的原始文档正文进行结构与文本质量修复，以便后续高精度语义分块与检索。\n\n"
+    "修复要求：\n"
+    "1. 修复明显的 OCR 错别字、断词、多余空格以及异常硬换行导致的断句，将被错误拆开的同一自然段顺畅合并。\n"
+    "2. 规范 Markdown 标题层级（`#` / `##` / `###`），清理重复出现的页眉、页脚、页码水印与无意义乱码噪声。\n"
+    "3. 修复破损的 Markdown 表格、列表缩进与数学公式排版，完整保留代码块内容与代码围栏不被破坏。\n"
+    "4. 严禁删减事实信息、关键数据、专有名词或主观扩写、改写、总结原文。\n"
+    "5. 直接输出修复后的完整 Markdown 正文，不要附加任何解释说明、前后缀或外层 ```markdown 围栏。"
+)
+
 
 @dataclass(frozen=True, slots=True)
 class SystemPromptDefinition:
@@ -44,7 +55,7 @@ class SystemPromptDefinition:
 
     key: SystemPromptKey
     name: str
-    role: Literal["router", "chitchat", "normal", "reviewer"]
+    role: SystemPromptRole
     description: str
     default_content: str
     allow_empty: bool = False
@@ -86,6 +97,13 @@ SYSTEM_PROMPT_DEFINITIONS: tuple[SystemPromptDefinition, ...] = (
         description="直接附加到合规审核系统提示词的规则说明与使用条款正文，可留空",
         default_content=DEFAULT_REVIEWER_INLINE_RULES,
         allow_empty=True,
+    ),
+    SystemPromptDefinition(
+        key="document_repair",
+        name="文档解析修复提示词",
+        role="document_repair",
+        description="对 MinerU 及其他文档解析器产出的原始内容执行 OCR 纠错、段落合并、标题与表格结构修复",
+        default_content=DEFAULT_DOCUMENT_REPAIR_PROMPT,
     ),
 )
 

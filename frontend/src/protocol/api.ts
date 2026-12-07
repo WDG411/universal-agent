@@ -179,7 +179,7 @@ export interface ModelMetaResponse {
 
 // 模型 ID 只用于引用。连接和模型参数均从设置页管理。
 export type ModelKind = ModelRoleOptions['kind'] | 'asr' | 'tts';
-export type CatalogRole = ModelRole | 'chunking_advisor';
+export type CatalogRole = ModelRole | 'chunking_advisor' | 'document_repair';
 export type ModelProvider = 'ollama' | 'dashscope' | 'openai' | 'deepseek';
 
 export interface ModelParameters {
