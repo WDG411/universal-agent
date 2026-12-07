@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import AsyncGenerator
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field
 import io
 from pathlib import Path
 import shutil
@@ -23,9 +23,10 @@ from .dashscope import SpeechInputError, SpeechProviderError
 logger = get_logger(__name__)
 
 LOCAL_ASR_SENSEVOICE_ID = "local:sensevoice-small"
+LOCAL_ASR_SENSEVOICE_LABEL = "SenseVoiceSmall"
 LOCAL_ONNX_TTS_MODEL_ID = "local:sherpa-onnx"
 LOCAL_OFFLINE_TTS_HUAYAN_ID = "local:sherpa-onnx:zh_CN-huayan-medium"
-LOCAL_OFFLINE_TTS_HUAYAN_LABEL = "免费 · 华研"
+LOCAL_OFFLINE_TTS_HUAYAN_LABEL = "华研"
 LOCAL_OFFLINE_TTS_PREVIEW = "你好，我是你的语音助手，你可以直接跟我说话。"
 
 _SENSEVOICE_ARCHIVE = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
@@ -53,35 +54,104 @@ BUILTIN_EDGE_VOICES: tuple[BuiltinEdgeVoice, ...] = (
     BuiltinEdgeVoice(
         id="local:edge-tts:zh-CN-XiaoxiaoNeural",
         voice_name="zh-CN-XiaoxiaoNeural",
-        label="免费 · 晓晓",
+        label="晓晓",
         preview_text="你好，我是晓晓，你可以直接跟我说话。",
     ),
     BuiltinEdgeVoice(
         id="local:edge-tts:zh-CN-YunxiNeural",
         voice_name="zh-CN-YunxiNeural",
-        label="免费 · 云希",
+        label="云希",
         preview_text="你好，我是云希，你可以直接跟我说话。",
     ),
 )
 _EDGE_VOICE_BY_ID: dict[str, BuiltinEdgeVoice] = {v.id: v for v in BUILTIN_EDGE_VOICES}
 
-_TTS_CACHE_MAX = 4
-_tts_cache_lock = threading.Lock()
-_tts_cache: OrderedDict[tuple[str, int], object] = OrderedDict()
-_asr_lock = threading.Lock()
-_asr_recognizer: tuple[str, object] | None = None
-_sensevoice_download_lock = threading.Lock()
-_sensevoice_downloading = False
-_offline_tts_download_lock = threading.Lock()
-_offline_tts_downloading = False
 
+@dataclass(slots=True)
+class _ModelArchiveManager:
+    """统一管理本地 tar.bz2 模型包的单飞下载、镜像回退、原子落盘与就绪检测。"""
 
-def get_builtin_edge_voice(model_id: str) -> BuiltinEdgeVoice | None:
-    return _EDGE_VOICE_BY_ID.get(model_id)
+    display_name: str
+    archive_name: str
+    default_urls: tuple[str, ...]
+    ready_check: Callable[[Path], bool]
+    copy_files: tuple[str, ...] | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
+    _downloading: bool = field(default=False, init=False)
 
+    @property
+    def is_downloading(self) -> bool:
+        return self._downloading
 
-def is_local_onnx_voice(model_id: str) -> bool:
-    return model_id == LOCAL_ONNX_TTS_MODEL_ID
+    def ensure_downloaded(self, model_dir: Path, *, urls: tuple[str, ...] | None = None) -> bool:
+        if self.ready_check(model_dir):
+            return True
+        if not self._lock.acquire(blocking=False):
+            return False
+        self._downloading = True
+        try:
+            if self.ready_check(model_dir):
+                return True
+            model_dir.mkdir(parents=True, exist_ok=True)
+            resolved_urls = self.default_urls if urls is None else urls
+            with tempfile.TemporaryDirectory(prefix="voice_model_") as tmp:
+                tmp_path = Path(tmp)
+                archive_path = tmp_path / self.archive_name
+                if not self._fetch_archive(archive_path, resolved_urls):
+                    logger.warning("本地语音模型自动下载失败", model=self.display_name)
+                    return False
+
+                with tarfile.open(archive_path, "r:bz2") as tar:
+                    tar.extractall(path=tmp_path)
+
+                extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+                if not extracted_dirs:
+                    logger.warning("语音模型压缩包结构异常，未找到模型目录", model=self.display_name)
+                    return False
+                self._commit_files(extracted_dirs[0], model_dir)
+
+            ready = self.ready_check(model_dir)
+            if ready:
+                logger.info("本地语音模型已自动就绪", model=self.display_name, model_dir=str(model_dir))
+            return ready
+        except Exception:  # noqa: BLE001
+            logger.warning("本地语音模型自动下载流程异常", model=self.display_name, exc_info=True)
+            return False
+        finally:
+            self._downloading = False
+            self._lock.release()
+
+    def _fetch_archive(self, archive_path: Path, urls: tuple[str, ...]) -> bool:
+        for url in urls:
+            try:
+                logger.info("开始自动下载本地语音模型", model=self.display_name, url=url)
+                req = urllib.request.Request(url, headers={"User-Agent": "agent-react-downloader/1.0"})
+                with urllib.request.urlopen(req, timeout=180) as resp, archive_path.open("wb") as out:
+                    shutil.copyfileobj(resp, out)
+                return True
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("本地语音模型下载源不可用，尝试下一个镜像", model=self.display_name, url=url, reason=str(exc))
+        return False
+
+    def _commit_files(self, src_dir: Path, model_dir: Path) -> None:
+        if self.copy_files is not None:
+            for filename in self.copy_files:
+                src = src_dir / filename
+                if not src.is_file():
+                    continue
+                staging = model_dir / f".{filename}.tmp"
+                shutil.copy2(src, staging)
+                staging.replace(model_dir / filename)
+            return
+
+        for item in src_dir.iterdir():
+            dest = model_dir / item.name
+            if item.is_dir():
+                shutil.copytree(item, dest, dirs_exist_ok=True)
+            elif item.is_file():
+                staging = model_dir / f".{item.name}.tmp"
+                shutil.copy2(item, staging)
+                staging.replace(dest)
 
 
 def is_sensevoice_ready(model_dir: Path) -> bool:
@@ -101,67 +171,41 @@ def is_offline_tts_ready(model_dir: Path) -> bool:
     )
 
 
+_sensevoice_manager = _ModelArchiveManager(
+    display_name="SenseVoiceSmall",
+    archive_name=_SENSEVOICE_ARCHIVE,
+    default_urls=_SENSEVOICE_DOWNLOAD_URLS,
+    ready_check=is_sensevoice_ready,
+    copy_files=("model.int8.onnx", "tokens.txt"),
+)
+_offline_tts_manager = _ModelArchiveManager(
+    display_name="zh_CN-huayan-medium",
+    archive_name=_OFFLINE_TTS_ARCHIVE,
+    default_urls=_OFFLINE_TTS_DOWNLOAD_URLS,
+    ready_check=is_offline_tts_ready,
+)
+
+_TTS_CACHE_MAX = 4
+_tts_cache_lock = threading.Lock()
+_tts_cache: OrderedDict[tuple[str, int], object] = OrderedDict()
+_asr_lock = threading.Lock()
+_asr_recognizer: tuple[str, object] | None = None
+
+
+def get_builtin_edge_voice(model_id: str) -> BuiltinEdgeVoice | None:
+    return _EDGE_VOICE_BY_ID.get(model_id)
+
+
+def is_local_onnx_voice(model_id: str) -> bool:
+    return model_id == LOCAL_ONNX_TTS_MODEL_ID
+
+
 def ensure_sensevoice_model_downloaded(
     model_dir: Path,
     *,
     urls: tuple[str, ...] = _SENSEVOICE_DOWNLOAD_URLS,
 ) -> bool:
-    """若本地尚未准备 SenseVoiceSmall，则从镜像/官方源原子下载并解压到目标目录。"""
-    global _sensevoice_downloading
-    if is_sensevoice_ready(model_dir):
-        return True
-    if not _sensevoice_download_lock.acquire(blocking=False):
-        return False
-    _sensevoice_downloading = True
-    try:
-        if is_sensevoice_ready(model_dir):
-            return True
-        model_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="sensevoice_") as tmp:
-            tmp_path = Path(tmp)
-            archive_path = tmp_path / _SENSEVOICE_ARCHIVE
-            downloaded_url: str | None = None
-            for url in urls:
-                try:
-                    logger.info("开始自动下载本地 SenseVoiceSmall 语音识别模型", url=url)
-                    req = urllib.request.Request(url, headers={"User-Agent": "agent-react-downloader/1.0"})
-                    with urllib.request.urlopen(req, timeout=180) as resp, archive_path.open("wb") as out:
-                        shutil.copyfileobj(resp, out)
-                    downloaded_url = url
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("SenseVoiceSmall 下载源不可用，尝试下一个镜像", url=url, reason=str(exc))
-            if downloaded_url is None:
-                logger.warning("SenseVoiceSmall 自动下载失败，稍后可在服务端手动重试")
-                return False
-
-            with tarfile.open(archive_path, "r:bz2") as tar:
-                tar.extractall(path=tmp_path)
-
-            extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-            if not extracted_dirs:
-                logger.warning("SenseVoiceSmall 压缩包结构异常，未找到模型目录")
-                return False
-
-            src_dir = extracted_dirs[0]
-            for filename in ("model.int8.onnx", "tokens.txt"):
-                src = src_dir / filename
-                if not src.is_file():
-                    continue
-                staging = model_dir / f".{filename}.tmp"
-                shutil.copy2(src, staging)
-                staging.replace(model_dir / filename)
-
-        ready = is_sensevoice_ready(model_dir)
-        if ready:
-            logger.info("本地 SenseVoiceSmall 语音识别模型已自动就绪", model_dir=str(model_dir))
-        return ready
-    except Exception:  # noqa: BLE001
-        logger.warning("SenseVoiceSmall 自动下载流程异常", exc_info=True)
-        return False
-    finally:
-        _sensevoice_downloading = False
-        _sensevoice_download_lock.release()
+    return _sensevoice_manager.ensure_downloaded(model_dir, urls=urls)
 
 
 def ensure_offline_tts_model_downloaded(
@@ -169,61 +213,7 @@ def ensure_offline_tts_model_downloaded(
     *,
     urls: tuple[str, ...] = _OFFLINE_TTS_DOWNLOAD_URLS,
 ) -> bool:
-    """若本地尚未准备纯离线中文兜底 TTS 模型（zh_CN-huayan-medium），则后台原子下载。"""
-    global _offline_tts_downloading
-    if is_offline_tts_ready(model_dir):
-        return True
-    if not _offline_tts_download_lock.acquire(blocking=False):
-        return False
-    _offline_tts_downloading = True
-    try:
-        if is_offline_tts_ready(model_dir):
-            return True
-        model_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="offline_tts_") as tmp:
-            tmp_path = Path(tmp)
-            archive_path = tmp_path / _OFFLINE_TTS_ARCHIVE
-            downloaded_url: str | None = None
-            for url in urls:
-                try:
-                    logger.info("开始自动下载本地离线中文兜底 TTS 模型", url=url)
-                    req = urllib.request.Request(url, headers={"User-Agent": "agent-react-downloader/1.0"})
-                    with urllib.request.urlopen(req, timeout=180) as resp, archive_path.open("wb") as out:
-                        shutil.copyfileobj(resp, out)
-                    downloaded_url = url
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("离线中文 TTS 下载源不可用，尝试下一个镜像", url=url, reason=str(exc))
-            if downloaded_url is None:
-                logger.warning("离线中文兜底 TTS 自动下载失败")
-                return False
-
-            with tarfile.open(archive_path, "r:bz2") as tar:
-                tar.extractall(path=tmp_path)
-
-            extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
-            if not extracted_dirs:
-                return False
-            src_dir = extracted_dirs[0]
-            for item in src_dir.iterdir():
-                dest = model_dir / item.name
-                if item.is_dir():
-                    shutil.copytree(item, dest, dirs_exist_ok=True)
-                elif item.is_file():
-                    staging = model_dir / f".{item.name}.tmp"
-                    shutil.copy2(item, staging)
-                    staging.replace(dest)
-
-        ready = is_offline_tts_ready(model_dir)
-        if ready:
-            logger.info("本地离线中文兜底 TTS 模型已自动就绪", model_dir=str(model_dir))
-        return ready
-    except Exception:  # noqa: BLE001
-        logger.warning("离线中文兜底 TTS 自动下载流程异常", exc_info=True)
-        return False
-    finally:
-        _offline_tts_downloading = False
-        _offline_tts_download_lock.release()
+    return _offline_tts_manager.ensure_downloaded(model_dir, urls=urls)
 
 
 async def warmup_sensevoice_model(model_dir: Path) -> None:
@@ -286,10 +276,10 @@ def _encode_wav_pcm16(samples: list[float] | object, sample_rate: int) -> bytes:
 
 def _find_sensevoice_files(model_dir: Path) -> tuple[Path, Path]:
     if not is_sensevoice_ready(model_dir):
-        if _sensevoice_downloading:
-            raise SpeechProviderError("本地 SenseVoiceSmall 语音识别模型正在后台自动下载中，请稍候片刻再试")
+        if _sensevoice_manager.is_downloading:
+            raise SpeechProviderError("语音识别模型正在后台下载中，请稍候片刻再试")
         raise SpeechProviderError(
-            "本地 SenseVoiceSmall 语音识别模型尚未就绪，后端将自动重试下载，也可手动执行 `python3 backend/scripts/download_sensevoice.py`"
+            "语音识别模型尚未就绪，后端将自动重试下载，也可手动执行 `python3 backend/scripts/download_sensevoice.py`"
         )
     onnx_candidates = [
         model_dir / "model.int8.onnx",
@@ -321,7 +311,7 @@ def _load_sensevoice_recognizer(model_dir: Path, num_threads: int) -> object:
             debug=False,
         )
         _asr_recognizer = (cache_key, recognizer)
-        logger.info("已加载本地 SenseVoiceSmall 离线语音识别模型", model_file=str(model_file))
+        logger.info("已加载本地 SenseVoiceSmall 语音识别模型", model_file=str(model_file))
         return recognizer
 
 
@@ -333,8 +323,7 @@ async def transcribe_local_sensevoice(model_dir: Path, audio_bytes: bytes, *, nu
         stream = recognizer.create_stream()  # type: ignore[attr-defined]
         stream.accept_waveform(sample_rate, samples)
         recognizer.decode_stream(stream)  # type: ignore[attr-defined]
-        text = str(getattr(stream.result, "text", "") or "").strip()
-        return text
+        return str(getattr(stream.result, "text", "") or "").strip()
 
     return await asyncio.to_thread(_run)
 
@@ -362,7 +351,7 @@ async def synthesize_edge_tts(
             if chunk.get("type") == "audio" and chunk.get("data"):
                 yield bytes(chunk["data"])
     except Exception as exc:  # noqa: BLE001
-        raise SpeechProviderError(f"免费内置语音合成失败：{exc}") from exc
+        raise SpeechProviderError(f"语音合成失败：{exc}") from exc
 
 
 def find_onnx_voice_assets(voice_dir: Path) -> tuple[Path, Path, Path | None]:
@@ -432,8 +421,8 @@ def remove_onnx_voice_dir(voice_dir: Path) -> None:
 
 def _load_local_onnx_tts(voice_dir: Path, num_threads: int) -> object:
     if not is_offline_tts_ready(voice_dir):
-        if _offline_tts_downloading:
-            raise SpeechProviderError("本地离线语音模型正在后台自动下载中，请稍候片刻再试")
+        if _offline_tts_manager.is_downloading:
+            raise SpeechProviderError("语音模型正在后台下载中，请稍候片刻再试")
         raise SpeechProviderError("本地 ONNX 语音模型文件尚未就绪")
     onnx_file, tokens_file, espeak_dir = find_onnx_voice_assets(voice_dir)
     cache_key = (str(voice_dir.resolve()), onnx_file.stat().st_mtime_ns)

@@ -14,6 +14,7 @@ from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
+    LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_OFFLINE_TTS_HUAYAN_ID,
     LOCAL_OFFLINE_TTS_HUAYAN_LABEL,
     LOCAL_OFFLINE_TTS_PREVIEW,
@@ -133,8 +134,8 @@ class VoiceService:
         await self._refresh_pending(user_id, profiles)
         enrollment_models: list[VoiceModelOption] = []
         system_voices: list[VoiceModelOption] = [
-            *(VoiceModelOption(id=v.id, label=v.label) for v in BUILTIN_EDGE_VOICES),
-            VoiceModelOption(id=LOCAL_OFFLINE_TTS_HUAYAN_ID, label=LOCAL_OFFLINE_TTS_HUAYAN_LABEL),
+            *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_EDGE_VOICES),
+            VoiceModelOption(id=LOCAL_OFFLINE_TTS_HUAYAN_ID, label=LOCAL_OFFLINE_TTS_HUAYAN_LABEL, is_free=True),
         ]
         for model in tts_models:
             spec = get_tts_spec(model.upstream_name)
@@ -145,7 +146,8 @@ class VoiceService:
 
         builtin_asr = VoiceModelOption(
             id=LOCAL_ASR_SENSEVOICE_ID,
-            label="免费 · SenseVoiceSmall",
+            label=LOCAL_ASR_SENSEVOICE_LABEL,
+            is_free=True,
         )
         return VoiceConfig(
             asr_models=[builtin_asr, *(_voice_model_option(model) for model in asr_models)],
@@ -343,6 +345,32 @@ class VoiceService:
             raise NotFoundError("这条消息没有已完成的助手回复", code="VOICE_REPLY_NOT_FOUND")
         return await self._prepare_synthesis(user_id, payload, _spoken_text(content), speed=payload.speed)
 
+    async def _synthesize_edge_with_fallback(
+        self,
+        voice_name: str,
+        spoken: str,
+        *,
+        speed: float,
+    ) -> tuple[AsyncGenerator[bytes, None], str]:
+        edge_stream = synthesize_edge_tts(voice_name, spoken, speed=speed)
+        try:
+            first = await anext(edge_stream)
+        except (SpeechProviderError, StopAsyncIteration) as exc:
+            await edge_stream.aclose()
+            if is_offline_tts_ready(settings.voice.offline_tts_path):
+                logger.warning("edge-tts 暂不可用，自动降级为本地离线 ONNX 音色", voice=voice_name, reason=str(exc))
+                fallback = synthesize_local_onnx_wav(
+                    settings.voice.offline_tts_path,
+                    spoken,
+                    num_threads=settings.voice.num_threads,
+                    speed=speed,
+                )
+                return self._wrap_local_stream(fallback), "audio/wav"
+            if isinstance(exc, SpeechProviderError):
+                raise speech_error(exc) from exc
+            raise ApplicationError("未收到语音音频，请重试", status_code=502, code="VOICE_EMPTY_AUDIO") from exc
+        return self._wrap_local_stream(_prepend_chunk(first, edge_stream)), "audio/mpeg"
+
     async def _prepare_synthesis(
         self,
         user_id: int,
@@ -365,28 +393,7 @@ class VoiceService:
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
-                edge_stream = synthesize_edge_tts(builtin_edge.voice_name, spoken, speed=speed)
-                try:
-                    first = await anext(edge_stream)
-                except (SpeechProviderError, StopAsyncIteration) as exc:
-                    await edge_stream.aclose()
-                    if is_offline_tts_ready(settings.voice.offline_tts_path):
-                        logger.warning(
-                            "edge-tts 暂不可用，自动降级为纯本地离线中文 ONNX 音色",
-                            voice=builtin_edge.voice_name,
-                            reason=str(exc),
-                        )
-                        fallback = synthesize_local_onnx_wav(
-                            settings.voice.offline_tts_path,
-                            spoken,
-                            num_threads=settings.voice.num_threads,
-                            speed=speed,
-                        )
-                        return self._wrap_local_stream(fallback), "audio/wav"
-                    if isinstance(exc, SpeechProviderError):
-                        raise speech_error(exc) from exc
-                    raise ApplicationError("未收到语音音频，请重试", status_code=502, code="VOICE_EMPTY_AUDIO") from exc
-                return self._wrap_local_stream(_prepend_chunk(first, edge_stream)), "audio/mpeg"
+                return await self._synthesize_edge_with_fallback(builtin_edge.voice_name, spoken, speed=speed)
 
         if target.voice_id is not None:
             async with open_session() as session:
