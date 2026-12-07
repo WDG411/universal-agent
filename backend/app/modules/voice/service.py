@@ -145,7 +145,7 @@ class VoiceService:
 
         builtin_asr = VoiceModelOption(
             id=LOCAL_ASR_SENSEVOICE_ID,
-            label="本地免费 · SenseVoiceSmall（离线 CPU）",
+            label="免费 · SenseVoiceSmall",
         )
         return VoiceConfig(
             asr_models=[builtin_asr, *(_voice_model_option(model) for model in asr_models)],

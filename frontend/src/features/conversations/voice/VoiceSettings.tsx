@@ -145,7 +145,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass}>
             <div>
               <label htmlFor="voice-playback-speed" className={titleClass}>播报语速</label>
-              <p id="voice-playback-speed-help" className={helpClass}>对本地 ONNX 音色与免费内置音色均生效</p>
+              <p id="voice-playback-speed-help" className={helpClass}>调整语音播报快慢</p>
             </div>
             <Select
               id="voice-playback-speed"
@@ -159,7 +159,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass}>
             <div>
               <label htmlFor="voice-preview-text" className={titleClass}>试听台词</label>
-              <p id="voice-preview-text-help" className={helpClass}>留空时使用默认欢迎语，点击下方小喇叭即可试听</p>
+              <p id="voice-preview-text-help" className={helpClass}>留空时使用默认欢迎语</p>
             </div>
             <input
               id="voice-preview-text"
@@ -175,7 +175,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass + ' md:items-start'}>
             <div>
               <h3 id="voice-profiles-title" className={titleClass}>播报音色</h3>
-              <p className={helpClass}>选择助手朗读回复时使用的免费内置音色或个人音色</p>
+              <p className={helpClass}>选择助手朗读回复时使用的系统音色或个人音色</p>
             </div>
             <div className="min-w-0 space-y-2">
               {config.system_voices.length > 0 && (
@@ -203,7 +203,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               {!config.voices.length ? (
                 !config.system_voices.length && (
                   <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-center text-xs text-slate-500">
-                    尚未创建个人音色，可在下方导入本地模型或录制样本创建
+                    尚未创建个人音色，可在下方导入模型或录制样本创建
                   </p>
                 )
               ) : (
@@ -216,7 +216,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                     const previewing = playingKey === voice.id;
                     const remoteFailure = !voice.is_local && deleting && remoteDeleteFailed && removeProfile.variables?.voice_id === voice.id;
                     const modelLabel = voice.is_local
-                      ? '本地 ONNX（离线 CPU）'
+                      ? '免费'
                       : config.tts_models.find((model) => model.id === voice.model_id)?.label;
                     return (
                       <div
