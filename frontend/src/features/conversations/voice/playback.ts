@@ -55,7 +55,9 @@ async function appendAudio(body: ReadableStream<Uint8Array<ArrayBuffer>>, media:
 
 export async function playVoiceStream(audio: HTMLAudioElement, response: Response, signal: AbortSignal) {
   const body = response.body;
-  const useStreaming = body && typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(MP3);
+  const contentType = response.headers.get('content-type') ?? MP3;
+  const isMp3 = contentType.toLowerCase().includes(MP3);
+  const useStreaming = isMp3 && body && typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(MP3);
   const media = useStreaming ? new MediaSource() : null;
   const source = media ?? await response.blob();
   signal.throwIfAborted();

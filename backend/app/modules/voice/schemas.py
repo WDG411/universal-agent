@@ -26,6 +26,7 @@ class VoiceProfileItem(BaseModel):
     model_id: str
     name: str
     status: VoiceStatus
+    is_local: bool = False
 
 
 class VoiceConfig(BaseModel):

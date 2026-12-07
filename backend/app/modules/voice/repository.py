@@ -41,10 +41,23 @@ class VoiceProfileRepository:
             select(VoiceProfile).where(VoiceProfile.user_id == user_id, VoiceProfile.id == voice_id)
         )
 
-    async def add(self, user_id: int, model_id: str, name: str, upstream_voice_id: str) -> VoiceProfile:
+    async def add(
+        self,
+        user_id: int,
+        model_id: str,
+        name: str,
+        upstream_voice_id: str,
+        *,
+        status: VoiceStatus = "pending",
+        voice_id: UUID | None = None,
+    ) -> VoiceProfile:
         profile = VoiceProfile(
-            id=uuid4(), user_id=user_id, model_id=model_id, name=name,
-            upstream_voice_id=upstream_voice_id, status="pending",
+            id=voice_id or uuid4(),
+            user_id=user_id,
+            model_id=model_id,
+            name=name,
+            upstream_voice_id=upstream_voice_id,
+            status=status,
         )
         self.session.add(profile)
         await self.session.flush()

@@ -1,15 +1,34 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
+from pathlib import Path
 import re
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from anyio import CancelScope, move_on_after
 
+from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota_exhausted, record_model_quota_usage
-from app.infra.speech import MAX_TTS_TEXT_CHARS, DashScopeSpeech, SpeechInputError, SpeechProviderError, get_tts_spec
+from app.infra.speech import (
+    BUILTIN_EDGE_VOICES,
+    LOCAL_ASR_SENSEVOICE_ID,
+    LOCAL_ONNX_TTS_MODEL_ID,
+    MAX_TTS_TEXT_CHARS,
+    DashScopeSpeech,
+    SpeechInputError,
+    SpeechProviderError,
+    extract_onnx_voice_zip,
+    get_builtin_edge_voice,
+    get_tts_spec,
+    is_local_onnx_voice,
+    pack_onnx_voice_zip,
+    remove_onnx_voice_dir,
+    synthesize_edge_tts,
+    synthesize_local_onnx_wav,
+    transcribe_local_sensevoice,
+)
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
 from app.modules.models.service import ModelCatalogService, SpeechModelConnection, SpeechModelOption
@@ -36,7 +55,13 @@ def _provider(model: SpeechModelConnection) -> DashScopeSpeech:
 
 
 def _voice_item(profile: VoiceProfile) -> VoiceProfileItem:
-    return VoiceProfileItem(id=profile.id, model_id=profile.model_id, name=profile.name, status=profile.status)
+    return VoiceProfileItem(
+        id=profile.id,
+        model_id=profile.model_id,
+        name=profile.name,
+        status=profile.status,
+        is_local=is_local_onnx_voice(profile.model_id),
+    )
 
 
 def _voice_model_option(model: SpeechModelOption) -> VoiceModelOption:
@@ -50,6 +75,10 @@ def _voice_model_option(model: SpeechModelOption) -> VoiceModelOption:
         quota_expires_at=model.quota_expires_at,
         quota_exhausted=model.quota_exhausted,
     )
+
+
+def _local_voice_dir(user_id: int, voice_id: UUID) -> Path:
+    return settings.voice.storage_path / "profiles" / str(user_id) / str(voice_id)
 
 
 def _spoken_text(content: str) -> str:
@@ -92,15 +121,22 @@ class VoiceService:
 
         await self._refresh_pending(user_id, profiles)
         enrollment_models: list[VoiceModelOption] = []
-        system_voices: list[VoiceModelOption] = []
+        system_voices: list[VoiceModelOption] = [
+            VoiceModelOption(id=v.id, label=v.label) for v in BUILTIN_EDGE_VOICES
+        ]
         for model in tts_models:
             spec = get_tts_spec(model.upstream_name)
             if spec is None:
                 continue
             options = system_voices if spec.system_preview is not None else enrollment_models
             options.append(_voice_model_option(model))
+
+        builtin_asr = VoiceModelOption(
+            id=LOCAL_ASR_SENSEVOICE_ID,
+            label="本地免费 · SenseVoiceSmall（离线 CPU）",
+        )
         return VoiceConfig(
-            asr_models=[_voice_model_option(model) for model in asr_models],
+            asr_models=[builtin_asr, *(_voice_model_option(model) for model in asr_models)],
             tts_models=enrollment_models,
             voices=[_voice_item(profile) for profile in profiles],
             system_voices=system_voices,
@@ -109,7 +145,7 @@ class VoiceService:
     async def _refresh_pending(self, user_id: int, profiles: list[VoiceProfile]) -> None:
         refreshed: dict[UUID, VoiceStatus] = {}
         for profile in profiles:
-            if profile.status != "pending":
+            if profile.status != "pending" or is_local_onnx_voice(profile.model_id):
                 continue
             try:
                 current, model = await self._voice_model(user_id, profile.id, for_playback=False)
@@ -129,6 +165,17 @@ class VoiceService:
                 profiles[:] = await repo.list_owned(user_id)
 
     async def transcribe(self, user_id: int, model_id: str, audio: bytes) -> Transcription:
+        if model_id == LOCAL_ASR_SENSEVOICE_ID:
+            try:
+                text = await transcribe_local_sensevoice(
+                    settings.voice.sensevoice_path,
+                    audio,
+                    num_threads=settings.voice.num_threads,
+                )
+            except SpeechProviderError as exc:
+                raise speech_error(exc) from exc
+            return Transcription(text=text)
+
         model = await self._resolve_model(user_id, model_id, "asr")
         try:
             text = await _provider(model).transcribe(model.upstream_name, audio)
@@ -178,6 +225,51 @@ class VoiceService:
                 raise
         return _voice_item(profile)
 
+    async def import_onnx_voice(self, user_id: int, name: str, zip_bytes: bytes) -> VoiceProfileItem:
+        """导入用户在 Colab 训练导出的 Piper .onnx 音色模型压缩包，本地落盘即刻可用。"""
+        name = name.strip()
+        if not name:
+            raise ApplicationError("请输入音色名称", status_code=422, code="INVALID_VOICE_NAME")
+        voice_id = uuid4()
+        target_dir = _local_voice_dir(user_id, voice_id)
+        try:
+            extract_onnx_voice_zip(zip_bytes, target_dir)
+        except SpeechProviderError as exc:
+            raise speech_error(exc) from exc
+
+        with CancelScope(shield=True):
+            try:
+                async with open_session() as session:
+                    profile = await VoiceProfileRepository(session).add(
+                        user_id,
+                        LOCAL_ONNX_TTS_MODEL_ID,
+                        name,
+                        f"local:{voice_id}",
+                        status="ready",
+                        voice_id=voice_id,
+                    )
+                    await session.commit()
+            except Exception:
+                remove_onnx_voice_dir(target_dir)
+                raise
+        logger.info("用户导入本地 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id), name=name)
+        return _voice_item(profile)
+
+    async def download_onnx_voice(self, user_id: int, voice_id: UUID) -> tuple[str, bytes]:
+        """打包并下载用户自有的本地 .onnx 音色模型压缩包。"""
+        async with open_session() as session:
+            profile = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
+        if profile is None:
+            raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
+        if not is_local_onnx_voice(profile.model_id):
+            raise ApplicationError("仅本地导入的 ONNX 音色支持导出模型文件", status_code=422, code="VOICE_NOT_LOCAL")
+        try:
+            archive = pack_onnx_voice_zip(_local_voice_dir(user_id, voice_id))
+        except SpeechProviderError as exc:
+            raise speech_error(exc) from exc
+        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
+        return f"{safe_name}.zip", archive
+
     async def _voice_model(
         self, user_id: int, voice_id: UUID, *, for_playback: bool,
     ) -> tuple[VoiceProfile, SpeechModelConnection]:
@@ -196,6 +288,19 @@ class VoiceService:
 
     async def delete(self, user_id: int, voice_id: UUID, *, local_only: bool = False) -> VoiceDeleteResponse:
         if not local_only:
+            async with open_session() as session:
+                owned = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
+            if owned is None:
+                raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
+            if is_local_onnx_voice(owned.model_id):
+                with CancelScope(shield=True):
+                    async with open_session() as session:
+                        await VoiceProfileRepository(session).delete(user_id, voice_id)
+                        await session.commit()
+                    remove_onnx_voice_dir(_local_voice_dir(user_id, voice_id))
+                logger.info("用户删除本地 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id))
+                return VoiceDeleteResponse(remote_deleted=True)
+
             try:
                 profile, model = await self._voice_model(user_id, voice_id, for_playback=False)
                 await _provider(model).delete_voice(profile.upstream_voice_id)
@@ -212,21 +317,58 @@ class VoiceService:
                 if local_only and not removed:
                     raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
                 await session.commit()
+            remove_onnx_voice_dir(_local_voice_dir(user_id, voice_id))
         if local_only:
             logger.info("用户移除本地音色记录", user_id=user_id, voice_id=str(voice_id))
         return VoiceDeleteResponse(remote_deleted=not local_only)
 
-    def preview(self, user_id: int, payload: PlaybackRequest) -> AsyncGenerator[bytes, None]:
-        return self._synthesize(user_id, payload)
+    async def preview(self, user_id: int, payload: PlaybackRequest) -> tuple[AsyncGenerator[bytes, None], str]:
+        return await self._prepare_synthesis(user_id, payload)
 
-    async def synthesize(self, user_id: int, payload: SynthesizeRequest) -> AsyncGenerator[bytes, None]:
+    async def synthesize(self, user_id: int, payload: SynthesizeRequest) -> tuple[AsyncGenerator[bytes, None], str]:
         await ChatThreadService().require_owned(user_id, payload.thread_id)
         content = await self.read_completed_reply(payload.thread_id, payload.message_id)
         if not content:
             raise NotFoundError("这条消息没有已完成的助手回复", code="VOICE_REPLY_NOT_FOUND")
-        return self._synthesize(user_id, payload, _spoken_text(content))
+        return await self._prepare_synthesis(user_id, payload, _spoken_text(content))
 
-    async def _synthesize(
+    async def _prepare_synthesis(
+        self, user_id: int, target: PlaybackRequest, text: str | None = None,
+    ) -> tuple[AsyncGenerator[bytes, None], str]:
+        if target.system_model_id is not None:
+            builtin_edge = get_builtin_edge_voice(target.system_model_id)
+            if builtin_edge is not None:
+                spoken = text if text is not None else builtin_edge.preview_text
+                return self._wrap_local_stream(synthesize_edge_tts(builtin_edge.voice_name, spoken)), "audio/mpeg"
+
+        if target.voice_id is not None:
+            async with open_session() as session:
+                owned = await VoiceProfileRepository(session).get_owned(user_id, target.voice_id)
+            if owned is None:
+                raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
+            if owned.status != "ready":
+                raise ConflictError("这个音色尚未就绪", code="VOICE_NOT_READY")
+            if is_local_onnx_voice(owned.model_id):
+                spoken = text if text is not None else _PREVIEW_TEXT
+                stream = synthesize_local_onnx_wav(
+                    _local_voice_dir(user_id, owned.id),
+                    spoken,
+                    num_threads=settings.voice.num_threads,
+                )
+                return self._wrap_local_stream(stream), "audio/wav"
+
+        return self._synthesize_dashscope(user_id, target, text), "audio/mpeg"
+
+    @staticmethod
+    async def _wrap_local_stream(stream: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
+        try:
+            async with aclosing(stream):
+                async for chunk in stream:
+                    yield chunk
+        except SpeechProviderError as exc:
+            raise speech_error(exc) from exc
+
+    async def _synthesize_dashscope(
         self, user_id: int, target: PlaybackRequest, text: str | None = None,
     ) -> AsyncGenerator[bytes, None]:
         if target.voice_id is not None:
@@ -234,7 +376,7 @@ class VoiceService:
             upstream_voice = profile.upstream_voice_id
             preview = _PREVIEW_TEXT
         else:
-            assert target.system_model_id is not None  # PlaybackRequest requires exactly one target.
+            assert target.system_model_id is not None
             model = await self._resolve_model(user_id, target.system_model_id, "tts")
             spec = get_tts_spec(model.upstream_name)
             if spec is None or spec.system_preview is None:

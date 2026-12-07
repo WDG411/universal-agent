@@ -1,18 +1,19 @@
-// 语音对话配置页：管理 ASR 模型、播报音色选择/试听/删除，并组合私有音色复刻子组件。
+// 语音对话配置页：管理 ASR 模型、播报音色选择/试听/下载/删除，并组合本地 ONNX 导入与云端复刻子组件。
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Square, Trash2, Volume2 } from 'lucide-react';
+import { Download, Square, Trash2, Volume2 } from 'lucide-react';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { Select } from '@/shared/components/ui/Select';
 import {
-  deleteVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
+  deleteVoice, downloadOnnxVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
 import { isVoiceAvailable, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget } from './preferences';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSample } from './useVoiceSample';
 import { VoiceEnrollmentSection } from './VoiceEnrollmentSection';
+import { VoiceOnnxImportSection } from './VoiceOnnxImportSection';
 
 const cardClass = 'overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]';
 const cardHeaderClass = 'border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs font-semibold tracking-wide text-slate-600';
@@ -30,6 +31,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const { playingKey, error: playbackError, play, stopPlayback, unlockPlayback } = useVoicePlayback();
   const audio = useVoiceSample();
   const [deleteId, setDeleteId] = useState<string>();
+  const [downloadError, setDownloadError] = useState<string>();
   const recording = audio.phase === 'recording';
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: voiceConfigurationKey(accountId) });
@@ -76,6 +78,15 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
     });
   }
 
+  async function handleDownload(id: string, name: string) {
+    setDownloadError(undefined);
+    try {
+      await downloadOnnxVoice(id, name);
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : '下载音色包失败');
+    }
+  }
+
   if (query.isPending) {
     return (
       <p role="status" className="rounded-xl border border-slate-200/80 bg-white px-5 py-8 text-center text-sm text-slate-500">
@@ -101,7 +112,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200/90 bg-amber-50/80 px-4 py-3">
           <div>
             <h3 className="text-sm font-medium text-amber-950">语音模型未配置完整</h3>
-            <p className="mt-0.5 text-xs text-amber-800">请先在「模型」标签页添加或启用 DashScope 的语音识别与语音合成模型</p>
+            <p className="mt-0.5 text-xs text-amber-800">请先在「模型」标签页启用语音识别与语音合成模型</p>
           </div>
           <Button size="sm" variant="outline" onClick={onOpenModels}>查看模型列表</Button>
         </div>
@@ -129,7 +140,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
           <div className={rowClass + ' md:items-start'}>
             <div>
               <h3 id="voice-profiles-title" className={titleClass}>播报音色</h3>
-              <p className={helpClass}>选择助手朗读回复时使用的系统音色或个人音色</p>
+              <p className={helpClass}>选择助手朗读回复时使用的免费内置音色或个人音色</p>
             </div>
             <div className="min-w-0 space-y-2">
               {config.system_voices.length > 0 && (
@@ -157,7 +168,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               {!config.voices.length ? (
                 !config.system_voices.length && (
                   <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-center text-xs text-slate-500">
-                    尚未创建个人音色，可在下方录制或上传样本创建
+                    尚未创建个人音色，可在下方导入本地模型或录制样本创建
                   </p>
                 )
               ) : (
@@ -168,8 +179,10 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                     const selected = voiceId === voice.id;
                     const deleting = deleteId === voice.id;
                     const previewing = playingKey === voice.id;
-                    const remoteFailure = deleting && remoteDeleteFailed && removeProfile.variables?.voice_id === voice.id;
-                    const modelLabel = config.tts_models.find((model) => model.id === voice.model_id)?.label;
+                    const remoteFailure = !voice.is_local && deleting && remoteDeleteFailed && removeProfile.variables?.voice_id === voice.id;
+                    const modelLabel = voice.is_local
+                      ? '本地 ONNX（离线 CPU）'
+                      : config.tts_models.find((model) => model.id === voice.model_id)?.label;
                     return (
                       <div
                         key={voice.id}
@@ -205,6 +218,16 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                             onClick={() => togglePreview(voice.id)}
                           >
                             {previewing ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
+                          </Button>
+                        )}
+                        {voice.is_local && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={'下载模型包 ' + voice.name}
+                            onClick={() => void handleDownload(voice.id, voice.name)}
+                          >
+                            <Download className="size-4" />
                           </Button>
                         )}
                         {deleting ? (
@@ -250,21 +273,31 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                 </fieldset>
               )}
               {playbackError && <p role="alert" className="mt-2 text-xs text-red-700">{playbackError}</p>}
+              {downloadError && <p role="alert" className="mt-2 text-xs text-red-700">{downloadError}</p>}
               {removeProfile.error && !remoteDeleteFailed && <p role="alert" className="mt-2 text-xs text-red-700">{removeProfile.error.message}</p>}
             </div>
           </div>
         </div>
       </section>
 
-      <VoiceEnrollmentSection
-        ttsModels={config.tts_models}
-        audio={audio}
-        onStopPlayback={stopPlayback}
-        onEnrolled={(voice) => {
+      <VoiceOnnxImportSection
+        onImported={(voice) => {
           select(accountId, { voiceId: voice.id });
           void refresh();
         }}
       />
+
+      {config.tts_models.length > 0 && (
+        <VoiceEnrollmentSection
+          ttsModels={config.tts_models}
+          audio={audio}
+          onStopPlayback={stopPlayback}
+          onEnrolled={(voice) => {
+            select(accountId, { voiceId: voice.id });
+            void refresh();
+          }}
+        />
+      )}
     </div>
   );
 }

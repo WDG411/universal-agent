@@ -10,6 +10,8 @@ import type {
 } from '@/protocol/voice';
 import { voiceConfigKey } from '@/protocol/voice';
 import { ApiError, httpGet, httpPost, httpPostForm, httpPostResponse } from '@/shared/api/http';
+import { authorizedFetch } from '@/shared/api/token';
+import { APP_CONFIG } from '@/shared/config/env';
 
 const selectionErrorCodes = new Set([
   'INVALID_SPEECH_MODEL',
@@ -40,6 +42,31 @@ export function enrollVoice(modelId: string, name: string, audio: Blob) {
   form.set('name', name);
   form.set('audio', audio, 'voice.wav');
   return httpPostForm<VoiceProfile>('/voice/enroll', form);
+}
+
+export function importOnnxVoice(name: string, file: File) {
+  const form = new FormData();
+  form.set('name', name);
+  form.set('package', file, file.name);
+  return httpPostForm<VoiceProfile>('/voice/import-onnx', form);
+}
+
+export async function downloadOnnxVoice(voiceId: string, voiceName: string) {
+  const response = await authorizedFetch(`${APP_CONFIG.apiBase}/voice/download/${voiceId}`, {
+    method: 'GET',
+  });
+  if (!response.ok) {
+    throw new ApiError(`下载音色包失败 (${response.status})`, response.status);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${voiceName || 'voice'}.zip`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function deleteVoice(request: VoiceDeleteRequest) {
