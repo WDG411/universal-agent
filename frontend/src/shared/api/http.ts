@@ -2,7 +2,7 @@
 
 import type { ApiErrorBody } from '@/protocol/api';
 import { APP_CONFIG } from '@/shared/config/env';
-import { authorizedFetch, getAccessToken, notifyUnauthorized, refreshAccessToken } from './token';
+import { authorizedFetch, authorizedRequest } from './token';
 
 const PUBLIC_AUTH_PATHS = new Set([
   '/auth/login',
@@ -185,7 +185,7 @@ function sendFormXhr(
   });
 }
 
-/** 带实时上传进度（上传百分比 → 服务端处理阶段）的表单上传，支持 401 自动刷新令牌重试。 */
+/** 带实时上传进度（上传百分比 → 服务端处理阶段）的表单上传，复用统一 401 刷新与跨标签页身份保护。 */
 export async function httpPostFormWithProgress<TRes>(
   path: string,
   formData: FormData,
@@ -195,20 +195,11 @@ export async function httpPostFormWithProgress<TRes>(
   },
 ): Promise<TRes> {
   const url = `${APP_CONFIG.apiBase}${path}`;
-  const sentToken = getAccessToken();
-  let result = await sendFormXhr(url, formData, sentToken, options?.onProgress, options?.signal);
-
-  if (result.status === 401) {
-    const replacement = await refreshAccessToken(sentToken);
-    if (!replacement) {
-      if (getAccessToken() === sentToken) notifyUnauthorized();
-      throw parseXhrError(result.status, result.text);
-    }
-    result = await sendFormXhr(url, formData, replacement, options?.onProgress, options?.signal);
-    if (result.status === 401 && getAccessToken() === replacement) {
-      notifyUnauthorized();
-    }
-  }
+  const result = await authorizedRequest({
+    signal: options?.signal,
+    send: (token) => sendFormXhr(url, formData, token, options?.onProgress, options?.signal),
+    getStatus: (res) => res.status,
+  });
 
   if (result.status < 200 || result.status >= 300) {
     throw parseXhrError(result.status, result.text);

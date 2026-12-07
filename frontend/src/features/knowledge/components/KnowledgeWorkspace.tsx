@@ -13,12 +13,11 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useModelCatalog } from '@/features/models/api';
-import type { ChunkStrategy, KnowledgeBaseItem, KnowledgeDocumentItem } from '@/protocol/api';
+import type { KnowledgeBaseItem, KnowledgeDocumentItem } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
-import { Input } from '@/shared/components/ui/Input';
-import { Select, type SelectOption } from '@/shared/components/ui/Select';
+import type { SelectOption } from '@/shared/components/ui/Select';
 import { cn } from '@/shared/lib/cn';
 import {
   useDeleteKnowledgeDocument,
@@ -29,22 +28,10 @@ import {
 import { useQueuedKnowledgeConfig } from '../hooks/useQueuedKnowledgeConfig';
 import { DocumentIngestDialog } from './DocumentIngestDialog';
 import { KnowledgeBaseSidebar } from './KnowledgeBaseSidebar';
+import { KnowledgeChunkSettingsForm, type ChunkDraft } from './KnowledgeChunkSettingsForm';
 import { KnowledgeDocumentList } from './KnowledgeDocumentList';
 import { KnowledgeRetrievalSettings } from './KnowledgeRetrievalSettings';
 import { KnowledgeRetrievePanel } from './KnowledgeRetrievePanel';
-
-const CHUNK_STRATEGY_OPTIONS = [
-  {
-    value: 'parent_child_markdown',
-    label: '父子分块（按章节层级切分）',
-    description: '适用于带标题层级的文档，兼顾精准检索与完整上下文',
-  },
-  {
-    value: 'recursive_character',
-    label: '固定窗口递归字符切分',
-    description: '适用于无明确标题层级的纯文本资料',
-  },
-];
 
 function ensureCurrentOption(options: SelectOption[], currentValue?: string, currentLabel = '未命名模型'): SelectOption[] {
   if (!currentValue || options.some((opt) => opt.value === currentValue)) {
@@ -58,14 +45,6 @@ function ensureCurrentOption(options: SelectOption[], currentValue?: string, cur
     },
   ];
 }
-
-type ChunkDraft = {
-  kbId: string;
-  strategy: ChunkStrategy;
-  size: string;
-  overlap: string;
-  embeddingModel: string;
-};
 
 export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBaseDeleted: (kbId: string) => void }) {
   const modelCatalog = useModelCatalog();
@@ -204,7 +183,6 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
         }}
       />
 
-      {/* 右侧知识库详情、分块配置与召回测试 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
         {!activeKb ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
@@ -244,63 +222,16 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
 
               <Tabs.Content value="documents" className="space-y-4 outline-none">
                 {chunkSettings && (
-                  <form onSubmit={(event) => void saveChunkSettings(event)}>
-                    <fieldset
-                      disabled={updateConfigMutation.isPending || uploadDocMutation.isPending}
-                      className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-200 bg-white p-4 sm:grid-cols-2 sm:gap-5 sm:p-5"
-                    >
-                      <div>
-                        <div className="mb-1.5 text-xs font-medium text-zinc-700">文档切分模式</div>
-                        <Select
-                          value={chunkSettings.strategy}
-                          onValueChange={(value) =>
-                            setChunkDraft({ ...chunkSettings, strategy: value as ChunkStrategy })
-                          }
-                          options={CHUNK_STRATEGY_OPTIONS}
-                        />
-                      </div>
-                      <div>
-                        <div className="mb-1.5 text-xs font-medium text-zinc-700">默认向量模型（选填）</div>
-                        <Select
-                          value={chunkSettings.embeddingModel}
-                          disabled={!embeddingModels.length}
-                          placeholder={embeddingModels.length ? '入库时选择或沿用默认职责' : '尚未配置向量模型'}
-                          options={embeddingOptions}
-                          onValueChange={(value) => setChunkDraft({ ...chunkSettings, embeddingModel: value })}
-                        />
-                      </div>
-                      <label className="text-xs font-medium text-zinc-700">
-                        子块最大长度
-                        <Input
-                          className="mt-1.5"
-                          type="number"
-                          min={128}
-                          max={2000}
-                          required
-                          value={chunkSettings.size}
-                          onChange={(event) => setChunkDraft({ ...chunkSettings, size: event.target.value })}
-                        />
-                      </label>
-                      <label className="text-xs font-medium text-zinc-700">
-                        子块重叠长度
-                        <Input
-                          className="mt-1.5"
-                          type="number"
-                          min={0}
-                          max={500}
-                          required
-                          value={chunkSettings.overlap}
-                          onChange={(event) => setChunkDraft({ ...chunkSettings, overlap: event.target.value })}
-                        />
-                      </label>
-                      <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
-                        <p className="text-xs text-zinc-500">仅作为新文档入库预设，单份文档确认入库时可独立选择向量模型</p>
-                        <Button type="submit" size="sm" disabled={!hasChunkChanges}>
-                          {updateConfigMutation.isPending ? '保存中…' : '保存入库设置'}
-                        </Button>
-                      </div>
-                    </fieldset>
-                  </form>
+                  <KnowledgeChunkSettingsForm
+                    draft={chunkSettings}
+                    disabled={updateConfigMutation.isPending || uploadDocMutation.isPending}
+                    isSaving={updateConfigMutation.isPending}
+                    hasChanges={hasChunkChanges}
+                    hasEmbeddingModels={embeddingModels.length > 0}
+                    embeddingOptions={embeddingOptions}
+                    onChange={setChunkDraft}
+                    onSubmit={(event) => void saveChunkSettings(event)}
+                  />
                 )}
                 <div
                   {...getRootProps()}
