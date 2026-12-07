@@ -1,4 +1,4 @@
-// 建立查询缓存、错误边界、认证恢复和跨标签页身份同步。
+// 建立查询缓存、错误边界、认证恢复、跨标签页身份同步与全局前端版本更新推送。
 
 import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -10,6 +10,7 @@ import {
   subscribeCrossTabSession,
 } from '@/shared/api/token';
 import { Button } from '@/shared/components/ui/Button';
+import { initFrontendUpdateWatcher } from '@/shared/lib/versionCheck';
 import { clearWorkspaceSession, switchWorkspaceSession } from './session';
 
 const queryClient = new QueryClient({
@@ -90,9 +91,11 @@ export function AppProviders({ children }: AppProvidersProps) {
       void switchWorkspaceSession(queryClient, nextToken);
     });
     const unsubscribeStorage = subscribeCrossTabSession();
+    const stopUpdateWatcher = initFrontendUpdateWatcher();
     void useAuthStore.getState().bootstrap();
 
     return () => {
+      stopUpdateWatcher();
       unsubscribeStorage();
       setSessionChangedHandler(null);
       setUnauthorizedHandler(null);
@@ -113,6 +116,7 @@ export function AppProviders({ children }: AppProvidersProps) {
               title: '!text-center !text-[13px] !font-medium !leading-snug',
               description: '!text-center !text-xs',
               icon: '!m-0 !shrink-0',
+              actionButton: '!bg-[#1D4ED8] !text-white !rounded-lg !px-2.5 !py-1 !text-xs !font-medium hover:!bg-[#1E40AF]',
             },
           }}
         />

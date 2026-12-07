@@ -8,22 +8,18 @@ import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { Switch } from '@/shared/components/ui/Switch';
 import { cn } from '@/shared/lib/cn';
+import {
+  fetchLatestFrontendVersion,
+  getLoadedFrontendVersion,
+  isTrackableSha,
+  notifyFrontendUpdateAvailable,
+} from '@/shared/lib/versionCheck';
 import { useConsoleApis, useToggleConsoleApi } from './api';
 
 interface HealthCheckPayload {
   status: string;
   git_sha?: string | null;
   deployed_at?: string | null;
-}
-
-interface FrontendVersionPayload {
-  git_sha: string | null;
-  deployed_at: string | null;
-}
-
-function readMetaContent(doc: Document, name: string): string | null {
-  const content = doc.querySelector(`meta[name="${name}"]`)?.getAttribute('content')?.trim();
-  return content || null;
 }
 
 function shortSha(sha: string | null | undefined): string {
@@ -53,22 +49,10 @@ async function fetchSystemHealth(): Promise<HealthCheckPayload> {
   return (await response.json()) as HealthCheckPayload;
 }
 
-async function fetchLatestFrontendVersion(): Promise<FrontendVersionPayload> {
-  const response = await fetch('/', { cache: 'no-store' });
-  if (!response.ok) {
-    throw new Error(`前端版本检查失败（HTTP ${response.status}）`);
-  }
-  const html = await response.text();
-  const parsed = new DOMParser().parseFromString(html, 'text/html');
-  return {
-    git_sha: readMetaContent(parsed, 'app-git-sha'),
-    deployed_at: readMetaContent(parsed, 'app-deployed-at'),
-  };
-}
-
 function SystemVersionCheckCard() {
-  const localFrontendSha = typeof document !== 'undefined' ? readMetaContent(document, 'app-git-sha') : null;
-  const localFrontendDeployedAt = typeof document !== 'undefined' ? readMetaContent(document, 'app-deployed-at') : null;
+  const loadedFrontend = getLoadedFrontendVersion();
+  const localFrontendSha = loadedFrontend.git_sha;
+  const localFrontendDeployedAt = loadedFrontend.deployed_at;
 
   const healthQuery = useQuery({
     queryKey: ['system', 'health'],
@@ -90,7 +74,7 @@ function SystemVersionCheckCard() {
   const remoteFrontendSha = frontendVersionQuery.data?.git_sha ?? localFrontendSha;
   const remoteFrontendDeployedAt = frontendVersionQuery.data?.deployed_at ?? localFrontendDeployedAt;
   const hasFrontendUpdate = Boolean(
-    localFrontendSha && remoteFrontendSha && localFrontendSha !== remoteFrontendSha,
+    isTrackableSha(localFrontendSha) && isTrackableSha(remoteFrontendSha) && localFrontendSha !== remoteFrontendSha,
   );
   const checking = healthQuery.isFetching || frontendVersionQuery.isFetching;
 
@@ -109,19 +93,14 @@ function SystemVersionCheckCard() {
     }
     const nextBackendSha = backendResult.data?.git_sha;
     const nextFrontendSha = frontendResult.data?.git_sha;
-    const frontendOutdated = Boolean(
-      localFrontendSha && nextFrontendSha && localFrontendSha !== nextFrontendSha,
-    );
+    if (isTrackableSha(localFrontendSha) && isTrackableSha(nextFrontendSha) && localFrontendSha !== nextFrontendSha) {
+      notifyFrontendUpdateAvailable(nextFrontendSha);
+      return;
+    }
     const parts: string[] = [];
     if (nextBackendSha) parts.push(`后端 ${shortSha(nextBackendSha)}`);
-    if (nextFrontendSha) {
-      parts.push(
-        frontendOutdated
-          ? `前端有新版本 ${shortSha(nextFrontendSha)}`
-          : `前端 ${shortSha(nextFrontendSha)}`,
-      );
-    }
-    toast.success(parts.length ? `检查通过 · ${parts.join(' / ')}` : '检查通过');
+    if (nextFrontendSha) parts.push(`前端 ${shortSha(nextFrontendSha)}`);
+    toast.success(parts.length ? `已是最新版本 · ${parts.join(' / ')}` : '检查通过');
   }
 
   return (
@@ -203,7 +182,7 @@ function SystemVersionCheckCard() {
                   onClick={() => window.location.reload()}
                   className="cursor-pointer rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-200"
                 >
-                  发现新版本 · 刷新
+                  刷新
                 </button>
               )}
               <span
@@ -216,7 +195,6 @@ function SystemVersionCheckCard() {
           </div>
           <p className="mt-1.5 font-mono text-[11px] text-[#64748B]">
             构建时间：{frontendVersionQuery.isPending && !localFrontendDeployedAt ? '…' : formatDeployedAt(remoteFrontendDeployedAt)}
-            {hasFrontendUpdate && localFrontendSha ? `（当前页 ${shortSha(localFrontendSha)}）` : ''}
           </p>
         </div>
       </div>
