@@ -1,4 +1,4 @@
-// 语音对话配置页：管理 ASR 模型、播报音色选择/试听/下载/删除，并组合本地 ONNX 导入与云端复刻子组件。
+// 语音对话配置页：管理 ASR 模型、播报音色、语速、自定义试听台词，以及本地 ONNX 音色导入/导出。
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -9,7 +9,9 @@ import { Select } from '@/shared/components/ui/Select';
 import {
   deleteVoice, downloadOnnxVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
-import { isVoiceAvailable, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget } from './preferences';
+import {
+  isVoiceAvailable, normalizeVoiceSpeed, resolveVoiceSelection, useVoicePreferences, VOICE_SPEED_OPTIONS, voicePlaybackTarget,
+} from './preferences';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSample } from './useVoiceSample';
 import { VoiceEnrollmentSection } from './VoiceEnrollmentSection';
@@ -27,11 +29,13 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const config = query.data;
   const preference = useVoicePreferences((state) => state.byAccount[accountId]);
   const select = useVoicePreferences((state) => state.select);
-  const { asrId, voiceId } = resolveVoiceSelection(config, preference);
+  const { asrId, voiceId, speed: resolvedSpeed } = resolveVoiceSelection(config, preference);
+  const speed = normalizeVoiceSpeed(resolvedSpeed);
   const { playingKey, error: playbackError, play, stopPlayback, unlockPlayback } = useVoicePlayback();
   const audio = useVoiceSample();
   const [deleteId, setDeleteId] = useState<string>();
   const [downloadError, setDownloadError] = useState<string>();
+  const [previewText, setPreviewText] = useState('');
   const recording = audio.phase === 'recording';
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: voiceConfigurationKey(accountId) });
@@ -67,10 +71,11 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
     }
     const target = voicePlaybackTarget(config, id);
     if (!target) return;
+    const customText = previewText.trim();
     unlockPlayback();
     play(id, async (signal) => {
       try {
-        return await previewVoice(target, signal);
+        return await previewVoice({ ...target, speed, ...(customText ? { text: customText } : {}) }, signal);
       } catch (error) {
         if (!signal.aborted && isVoiceSelectionError(error)) void refresh();
         throw error;
@@ -134,6 +139,36 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               options={config.asr_models.map(({ id, label }) => ({ value: id, label }))}
               onValueChange={(value) => select(accountId, { asrId: value })}
               disabled={!config.asr_models.length}
+            />
+          </div>
+
+          <div className={rowClass}>
+            <div>
+              <label htmlFor="voice-playback-speed" className={titleClass}>播报语速</label>
+              <p id="voice-playback-speed-help" className={helpClass}>对本地 ONNX 音色与免费内置音色均生效</p>
+            </div>
+            <Select
+              id="voice-playback-speed"
+              ariaDescribedBy="voice-playback-speed-help"
+              value={String(speed)}
+              options={VOICE_SPEED_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
+              onValueChange={(value) => select(accountId, { speed: normalizeVoiceSpeed(Number(value)) })}
+            />
+          </div>
+
+          <div className={rowClass}>
+            <div>
+              <label htmlFor="voice-preview-text" className={titleClass}>试听台词</label>
+              <p id="voice-preview-text-help" className={helpClass}>留空时使用默认欢迎语，点击下方小喇叭即可试听</p>
+            </div>
+            <input
+              id="voice-preview-text"
+              type="text"
+              maxLength={300}
+              placeholder="输入任意句子测试音色效果"
+              value={previewText}
+              onChange={(event) => setPreviewText(event.target.value)}
+              className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             />
           </div>
 

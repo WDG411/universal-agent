@@ -6,6 +6,21 @@ import type { VoiceConfiguration, VoicePlaybackRequest, VoiceProfile } from '@/p
 export interface VoiceSelection {
   asrId?: string;
   voiceId?: string;
+  speed?: number;
+}
+
+export const VOICE_SPEED_OPTIONS = [
+  { value: '0.8', label: '0.8×（较慢）' },
+  { value: '0.9', label: '0.9×（舒缓）' },
+  { value: '1', label: '1.0×（标准）' },
+  { value: '1.1', label: '1.1×（轻快）' },
+  { value: '1.2', label: '1.2×（较快）' },
+  { value: '1.4', label: '1.4×（快速）' },
+] as const;
+
+export function normalizeVoiceSpeed(speed?: number): number {
+  if (typeof speed !== 'number' || Number.isNaN(speed)) return 1.0;
+  return Math.min(1.4, Math.max(0.8, Math.round(speed * 10) / 10));
 }
 
 interface VoicePreferences {
@@ -44,6 +59,7 @@ export function resolveVoiceSelection(config?: VoiceConfiguration, selection?: V
     voiceId: voiceId
       ? (voicePlaybackTarget(config, voiceId) ? voiceId : undefined)
       : config.voices.find((voice) => isVoiceAvailable(voice, config))?.id ?? pickBestModel(config.system_voices)?.id,
+    speed: normalizeVoiceSpeed(selection?.speed),
   };
 }
 

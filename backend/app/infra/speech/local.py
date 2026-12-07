@@ -1,4 +1,4 @@
-"""本地免费语音能力：sherpa-onnx + SenseVoiceSmall 离线 ASR、edge-tts 免费播报，以及自有 Piper .onnx 音色包管理与推理。"""
+"""本地免费语音能力：sherpa-onnx + SenseVoiceSmall 离线 ASR、edge-tts 免费播报、离线 Piper 兜底音色及自有 .onnx 音色包管理。"""
 
 from __future__ import annotations
 
@@ -24,11 +24,20 @@ logger = get_logger(__name__)
 
 LOCAL_ASR_SENSEVOICE_ID = "local:sensevoice-small"
 LOCAL_ONNX_TTS_MODEL_ID = "local:sherpa-onnx"
+LOCAL_OFFLINE_TTS_HUAYAN_ID = "local:sherpa-onnx:zh_CN-huayan-medium"
+LOCAL_OFFLINE_TTS_HUAYAN_LABEL = "本地离线 · 华研女声（纯 CPU 离线）"
+LOCAL_OFFLINE_TTS_PREVIEW = "你好，这是纯本地离线运行的中文语音播报，断网也能正常发声。"
 
 _SENSEVOICE_ARCHIVE = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
 _SENSEVOICE_DOWNLOAD_URLS = (
     f"https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/{_SENSEVOICE_ARCHIVE}",
     f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSEVOICE_ARCHIVE}",
+)
+
+_OFFLINE_TTS_ARCHIVE = "vits-piper-zh_CN-huayan-medium.tar.bz2"
+_OFFLINE_TTS_DOWNLOAD_URLS = (
+    f"https://hf-mirror.com/csukuangfj/vits-piper-zh_CN-huayan-medium/resolve/main/{_OFFLINE_TTS_ARCHIVE}",
+    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{_OFFLINE_TTS_ARCHIVE}",
 )
 
 
@@ -63,6 +72,8 @@ _asr_lock = threading.Lock()
 _asr_recognizer: tuple[str, object] | None = None
 _sensevoice_download_lock = threading.Lock()
 _sensevoice_downloading = False
+_offline_tts_download_lock = threading.Lock()
+_offline_tts_downloading = False
 
 
 def get_builtin_edge_voice(model_id: str) -> BuiltinEdgeVoice | None:
@@ -80,6 +91,14 @@ def is_sensevoice_ready(model_dir: Path) -> bool:
         p.is_file() for p in model_dir.glob("*.onnx")
     )
     return has_onnx and (model_dir / "tokens.txt").is_file()
+
+
+def is_offline_tts_ready(model_dir: Path) -> bool:
+    if not model_dir.is_dir():
+        return False
+    return any(p.is_file() for p in model_dir.rglob("*.onnx")) and any(
+        p.is_file() for p in model_dir.rglob("tokens.txt")
+    )
 
 
 def ensure_sensevoice_model_downloaded(
@@ -145,11 +164,80 @@ def ensure_sensevoice_model_downloaded(
         _sensevoice_download_lock.release()
 
 
+def ensure_offline_tts_model_downloaded(
+    model_dir: Path,
+    *,
+    urls: tuple[str, ...] = _OFFLINE_TTS_DOWNLOAD_URLS,
+) -> bool:
+    """若本地尚未准备纯离线中文兜底 TTS 模型（zh_CN-huayan-medium），则后台原子下载。"""
+    global _offline_tts_downloading
+    if is_offline_tts_ready(model_dir):
+        return True
+    if not _offline_tts_download_lock.acquire(blocking=False):
+        return False
+    _offline_tts_downloading = True
+    try:
+        if is_offline_tts_ready(model_dir):
+            return True
+        model_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="offline_tts_") as tmp:
+            tmp_path = Path(tmp)
+            archive_path = tmp_path / _OFFLINE_TTS_ARCHIVE
+            downloaded_url: str | None = None
+            for url in urls:
+                try:
+                    logger.info("开始自动下载本地离线中文兜底 TTS 模型", url=url)
+                    req = urllib.request.Request(url, headers={"User-Agent": "agent-react-downloader/1.0"})
+                    with urllib.request.urlopen(req, timeout=180) as resp, archive_path.open("wb") as out:
+                        shutil.copyfileobj(resp, out)
+                    downloaded_url = url
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("离线中文 TTS 下载源不可用，尝试下一个镜像", url=url, reason=str(exc))
+            if downloaded_url is None:
+                logger.warning("离线中文兜底 TTS 自动下载失败")
+                return False
+
+            with tarfile.open(archive_path, "r:bz2") as tar:
+                tar.extractall(path=tmp_path)
+
+            extracted_dirs = [p for p in tmp_path.iterdir() if p.is_dir()]
+            if not extracted_dirs:
+                return False
+            src_dir = extracted_dirs[0]
+            for item in src_dir.iterdir():
+                dest = model_dir / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dest, dirs_exist_ok=True)
+                elif item.is_file():
+                    staging = model_dir / f".{item.name}.tmp"
+                    shutil.copy2(item, staging)
+                    staging.replace(dest)
+
+        ready = is_offline_tts_ready(model_dir)
+        if ready:
+            logger.info("本地离线中文兜底 TTS 模型已自动就绪", model_dir=str(model_dir))
+        return ready
+    except Exception:  # noqa: BLE001
+        logger.warning("离线中文兜底 TTS 自动下载流程异常", exc_info=True)
+        return False
+    finally:
+        _offline_tts_downloading = False
+        _offline_tts_download_lock.release()
+
+
 async def warmup_sensevoice_model(model_dir: Path) -> None:
     """应用启动后台非阻塞预热：缺失时自动下载 SenseVoiceSmall，绝不阻塞部署与启动。"""
     if is_sensevoice_ready(model_dir):
         return
     await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
+
+
+async def warmup_offline_tts_model(model_dir: Path) -> None:
+    """应用启动后台非阻塞预热：缺失时自动下载纯离线中文兜底 TTS 模型。"""
+    if is_offline_tts_ready(model_dir):
+        return
+    await asyncio.to_thread(ensure_offline_tts_model_downloaded, model_dir)
 
 
 def _decode_wav_mono_float32(audio_bytes: bytes) -> tuple[list[float], int]:
@@ -251,7 +339,17 @@ async def transcribe_local_sensevoice(model_dir: Path, audio_bytes: bytes, *, nu
     return await asyncio.to_thread(_run)
 
 
-async def synthesize_edge_tts(voice_name: str, text: str) -> AsyncGenerator[bytes, None]:
+def _edge_rate_from_speed(speed: float) -> str:
+    pct = round((speed - 1.0) * 100)
+    return f"{pct:+d}%"
+
+
+async def synthesize_edge_tts(
+    voice_name: str,
+    text: str,
+    *,
+    speed: float = 1.0,
+) -> AsyncGenerator[bytes, None]:
     """使用免费 edge-tts 流式合成 MP3 音频，无需 API Key 与本地 GPU。"""
     try:
         import edge_tts
@@ -259,7 +357,7 @@ async def synthesize_edge_tts(voice_name: str, text: str) -> AsyncGenerator[byte
         raise SpeechProviderError("后端尚未安装 edge-tts，请执行 pip install edge-tts") from exc
 
     try:
-        communicate = edge_tts.Communicate(text=text, voice=voice_name)
+        communicate = edge_tts.Communicate(text=text, voice=voice_name, rate=_edge_rate_from_speed(speed))
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
                 yield bytes(chunk["data"])
@@ -333,6 +431,10 @@ def remove_onnx_voice_dir(voice_dir: Path) -> None:
 
 
 def _load_local_onnx_tts(voice_dir: Path, num_threads: int) -> object:
+    if not is_offline_tts_ready(voice_dir):
+        if _offline_tts_downloading:
+            raise SpeechProviderError("本地离线语音模型正在后台自动下载中，请稍候片刻再试")
+        raise SpeechProviderError("本地 ONNX 语音模型文件尚未就绪")
     onnx_file, tokens_file, espeak_dir = find_onnx_voice_assets(voice_dir)
     cache_key = (str(voice_dir.resolve()), onnx_file.stat().st_mtime_ns)
     with _tts_cache_lock:
@@ -362,15 +464,21 @@ def _load_local_onnx_tts(voice_dir: Path, num_threads: int) -> object:
         _tts_cache[cache_key] = engine
         while len(_tts_cache) > _TTS_CACHE_MAX:
             _tts_cache.popitem(last=False)
-        logger.info("已加载本地自定义 ONNX 音色模型", model_file=str(onnx_file))
+        logger.info("已加载本地 ONNX 语音合成模型", model_file=str(onnx_file))
         return engine
 
 
-async def synthesize_local_onnx_wav(voice_dir: Path, text: str, *, num_threads: int = 2) -> AsyncGenerator[bytes, None]:
-    """使用本地 sherpa-onnx OfflineTts 合成 WAV 音频字节。"""
+async def synthesize_local_onnx_wav(
+    voice_dir: Path,
+    text: str,
+    *,
+    num_threads: int = 2,
+    speed: float = 1.0,
+) -> AsyncGenerator[bytes, None]:
+    """使用本地 sherpa-onnx OfflineTts 合成 WAV 音频字节，支持语速调节（0.8x~1.4x）。"""
     def _run() -> bytes:
         engine = _load_local_onnx_tts(voice_dir, num_threads)
-        audio = engine.generate(text, sid=0, speed=1.0)  # type: ignore[attr-defined]
+        audio = engine.generate(text, sid=0, speed=speed)  # type: ignore[attr-defined]
         samples = getattr(audio, "samples", None)
         sample_rate = int(getattr(audio, "sample_rate", 22050))
         if not samples:
