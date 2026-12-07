@@ -60,32 +60,27 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
       <form className="grid gap-4" onSubmit={submit}>
         <label className={fieldClass}>
           平台名称
-          <Input required value={name} maxLength={120} placeholder="例如自建模型网关" onChange={(event) => setName(event.target.value)} />
+          <Input required value={name} maxLength={120} placeholder="例如阿里云百炼" onChange={(event) => setName(event.target.value)} />
         </label>
         <div className={fieldClass}>
-          <span>提供商协议</span>
+          <span>平台厂商</span>
           <Select
-            ariaLabel="提供商协议"
+            ariaLabel="平台厂商"
             value={provider}
             options={providers.map((item) => ({ value: item.name, label: item.label }))}
             onValueChange={(value) => { setProvider(value as ModelProvider); setRemoveKey(false); }}
           />
         </div>
         <label className={fieldClass}>
-          Base URL
+          Base URL（选填）
           <Input
             type="text"
             inputMode="url"
             value={url}
             maxLength={2083}
-            placeholder={option?.default_base_url || '留空使用默认地址'}
+            placeholder={option?.default_base_url ? `默认：${option.default_base_url}` : '留空使用官方默认地址'}
             onChange={(event) => setUrl(event.target.value)}
           />
-          {provider === 'dashscope' && (
-            <span className="text-[11px] font-normal text-[#64748B]">
-              优先填写 OpenAI 兼容地址（.../compatible-mode/v1），贴入 API Host 或 /api/v1 会自动转换
-            </span>
-          )}
         </label>
         <label className={fieldClass}>
           API Key
