@@ -85,8 +85,7 @@ class ModelFactory:
     ) -> BaseChatModel:
         api_key, base_url = cls.resolve_auth(provider_spec, env)
         strategy = get_provider_strategy(provider_spec.model_provider)
-        kwargs = strategy.build_chat_kwargs(spec, api_key=api_key, base_url=base_url)
-        return init_chat_model(**kwargs)
+        return strategy.create_chat(spec, api_key=api_key, base_url=base_url, init_fn=init_chat_model)
 
     @classmethod
     def create_embedding(

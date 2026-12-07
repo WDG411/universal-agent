@@ -1,14 +1,16 @@
 # 提供商客户端构造策略与注册表（Strategy + Registry + Template Method 模式）。
-# 四大平台（Ollama / DashScope / OpenAI / DeepSeek）各自封装认证、思考参数、向量与重排构造逻辑，
+# 四大平台（Ollama / DashScope / OpenAI / DeepSeek）各自对接对应的 langchain-* 官方包，
 # 新增平台只需注册对应 Strategy 子类，无需修改 ModelFactory 核心代码（遵循开闭原则）。
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from importlib.util import find_spec
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.embeddings import Embeddings
+from langchain_core.language_models import BaseChatModel
 from langchain_ollama import OllamaEmbeddings
 from langchain_openai import OpenAIEmbeddings
 
@@ -19,7 +21,7 @@ if TYPE_CHECKING:
 
 
 def _has_package(module_name: str) -> bool:
-    """检测可选 LangChain 厂商驱动包是否已安装，避免运行期缺包报错。"""
+    """检测可选 LangChain 厂商驱动包是否已安装，便于离线单测环境安全降级。"""
     return find_spec(module_name) is not None
 
 
@@ -55,6 +57,18 @@ class ProviderStrategy(ABC):
         self._apply_model_params(spec, kwargs)
         return kwargs
 
+    def create_chat(
+        self,
+        spec: ModelSpec,
+        *,
+        api_key: str,
+        base_url: str,
+        init_fn: Callable[..., BaseChatModel],
+    ) -> BaseChatModel:
+        """默认通过 init_chat_model 构造对话客户端；拥有独立构造类的平台可重写。"""
+        kwargs = self.build_chat_kwargs(spec, api_key=api_key, base_url=base_url)
+        return init_fn(**kwargs)
+
     def _apply_auth(self, kwargs: dict[str, Any], api_key: str) -> None:
         kwargs["api_key"] = api_key
 
@@ -82,7 +96,7 @@ class ProviderStrategy(ABC):
 
 
 class OllamaStrategy(ProviderStrategy):
-    """本地 / 远程 Ollama 平台策略。"""
+    """本地 / 远程 Ollama 平台策略（langchain-ollama）。"""
 
     provider_name = "ollama"
 
@@ -118,7 +132,7 @@ class OllamaStrategy(ProviderStrategy):
 
 
 class OpenAIStrategy(ProviderStrategy):
-    """OpenAI 官方及标准 OpenAI 兼容网关策略。"""
+    """OpenAI 官方及标准 OpenAI 兼容网关策略（langchain-openai）。"""
 
     provider_name = "openai"
 
@@ -155,7 +169,7 @@ class OpenAIStrategy(ProviderStrategy):
 
 
 class DashScopeStrategy(OpenAIStrategy):
-    """阿里云百炼（DashScope）平台策略：支持兼容模式对话/向量与原生 Rerank。"""
+    """阿里云百炼（DashScope / Qwen）平台策略：优先使用 langchain-qwq (ChatQwen)，并支持原生 Rerank。"""
 
     provider_name = "dashscope"
 
@@ -164,9 +178,36 @@ class DashScopeStrategy(OpenAIStrategy):
             kwargs["max_tokens"] = spec.max_tokens
         if spec.disable_thinking:
             extra_body = dict(kwargs.get("extra_body") or {})
-            # 百炼 Qwen3/Qwen4 系列通过 enable_thinking 控制思考开关。
             extra_body.setdefault("enable_thinking", False)
             kwargs["extra_body"] = extra_body
+
+    def create_chat(
+        self,
+        spec: ModelSpec,
+        *,
+        api_key: str,
+        base_url: str,
+        init_fn: Callable[..., BaseChatModel],
+    ) -> BaseChatModel:
+        if _has_package("langchain_qwq"):
+            from langchain_qwq import ChatQwen
+
+            kwargs: dict[str, Any] = {
+                "model": spec.upstream_name or spec.name,
+                **spec.extra_kwargs,
+            }
+            if spec.temperature is not None:
+                kwargs["temperature"] = spec.temperature
+            if spec.max_tokens is not None:
+                kwargs["max_tokens"] = spec.max_tokens
+            if base_url:
+                kwargs["base_url"] = base_url
+            if api_key:
+                kwargs["api_key"] = api_key
+            if spec.disable_thinking:
+                kwargs["enable_thinking"] = False
+            return ChatQwen(**kwargs)
+        return super().create_chat(spec, api_key=api_key, base_url=base_url, init_fn=init_fn)
 
     def create_reranker(
         self,
@@ -183,7 +224,7 @@ class DashScopeStrategy(OpenAIStrategy):
 
 
 class DeepSeekStrategy(OpenAIStrategy):
-    """DeepSeek 平台策略：优先复用已安装的原生驱动，默认走 OpenAI 兼容协议。"""
+    """DeepSeek 平台策略（langchain-deepseek，缺失包时回退至 OpenAI 兼容协议）。"""
 
     provider_name = "deepseek"
 

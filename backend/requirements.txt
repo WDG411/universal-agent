@@ -39,10 +39,14 @@ langgraph-checkpoint-postgres==3.2.1
 langchain>=1.0.0
 # 提供消息、工具、模型客户端基类和结构化输出接口。
 langchain-core>=1.0.0
-# 接入 OpenAI 协议兼容的对话与向量模型。
+# 接入 OpenAI 官方及兼容协议的对话与向量模型。
 langchain-openai>=1.0.0
-# 连接本地 Ollama 聊天与向量服务。
+# 接入本地 / 远程 Ollama 对话与向量服务。
 langchain-ollama>=1.0.0
+# 接入 DeepSeek 官方 LangChain 驱动（ChatDeepSeek，原生支持推理思考内容）。
+langchain-deepseek>=1.0.0
+# 接入阿里云百炼（DashScope / Qwen）官方 LangChain 驱动（ChatQwen，原生支持 enable_thinking 与思考流）。
+langchain-qwq>=0.4.0
 # 实现 Markdown 章节切分和递归字符分块。
 langchain-text-splitters>=1.0.0
 # 维护知识库子块的向量存储、BM25 和检索元数据。
