@@ -1,9 +1,11 @@
 from collections.abc import AsyncGenerator
 from typing import Annotated
+from urllib.parse import quote
+from uuid import UUID
 
 from anyio import move_on_after
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.core.config import settings
@@ -36,13 +38,13 @@ ModelForm = Annotated[ModelId, Form()]
 AudioFile = Annotated[UploadFile, File()]
 
 
-async def _read_audio(file: UploadFile, limit: int) -> bytes:
+async def _read_upload(file: UploadFile, limit: int, *, too_large_message: str) -> bytes:
     try:
         if file.size is None or file.size <= limit:
-            audio = await file.read(limit + 1)
-            if len(audio) <= limit:
-                return audio
-        raise ApplicationError("语音文件超过大小限制", status_code=413, code="VOICE_AUDIO_TOO_LARGE")
+            data = await file.read(limit + 1)
+            if len(data) <= limit:
+                return data
+        raise ApplicationError(too_large_message, status_code=413, code="VOICE_AUDIO_TOO_LARGE")
     finally:
         await file.close()
 
@@ -52,7 +54,11 @@ async def _limit(operation: str, user_id: int) -> None:
 
 
 async def _audio_response(
-    request: Request, identity: AccessIdentity, source: AsyncGenerator[bytes, None],
+    request: Request,
+    identity: AccessIdentity,
+    source: AsyncGenerator[bytes, None],
+    *,
+    media_type: str = "audio/mpeg",
 ) -> StreamingResponse:
     revoked = False
 
@@ -91,7 +97,7 @@ async def _audio_response(
             await close_stream()
 
     return StreamingResponse(
-        body(), media_type="audio/mpeg", background=BackgroundTask(close_stream),
+        body(), media_type=media_type, background=BackgroundTask(close_stream),
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
@@ -106,16 +112,48 @@ async def transcribe(
     service: Service, user_id: UserId, model_id: ModelForm, audio: AudioFile,
 ) -> Transcription:
     await _limit("transcribe", user_id)
-    return await service.transcribe(user_id, model_id, await _read_audio(audio, MAX_ASR_WAV_BYTES))
+    data = await _read_upload(audio, MAX_ASR_WAV_BYTES, too_large_message="语音文件超过大小限制")
+    return await service.transcribe(user_id, model_id, data)
 
 
-@router.post("/enroll", response_model=VoiceProfileItem, summary="创建私有复刻音色")
+@router.post("/enroll", response_model=VoiceProfileItem, summary="创建云端私有复刻音色")
 async def enroll(
     service: Service, user_id: UserId, model_id: ModelForm,
     name: Annotated[str, Form(min_length=1, max_length=80)], audio: AudioFile,
 ) -> VoiceProfileItem:
     await _limit("enroll", user_id)
-    return await service.enroll(user_id, model_id, name, await _read_audio(audio, MAX_ENROLL_WAV_BYTES))
+    data = await _read_upload(audio, MAX_ENROLL_WAV_BYTES, too_large_message="语音文件超过大小限制")
+    return await service.enroll(user_id, model_id, name, data)
+
+
+@router.post("/import-onnx", response_model=VoiceProfileItem, summary="导入本地 .onnx 音色模型包")
+async def import_onnx_voice(
+    service: Service,
+    user_id: UserId,
+    name: Annotated[str, Form(min_length=1, max_length=80)],
+    package: AudioFile,
+) -> VoiceProfileItem:
+    await _limit("enroll", user_id)
+    data = await _read_upload(
+        package,
+        settings.voice.max_onnx_zip_bytes,
+        too_large_message="音色模型包超过大小限制（最大 200MB）",
+    )
+    return await service.import_onnx_voice(user_id, name, data)
+
+
+@router.get("/download/{voice_id}", summary="导出下载本地 .onnx 音色模型包")
+async def download_onnx_voice(service: Service, user_id: UserId, voice_id: UUID) -> Response:
+    filename, archive = await service.download_onnx_voice(user_id, voice_id)
+    encoded = quote(filename)
+    return Response(
+        content=archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"voice.zip\"; filename*=UTF-8''{encoded}",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/delete", response_model=VoiceDeleteResponse, summary="删除私有音色")
@@ -128,7 +166,8 @@ async def preview(
     request: Request, service: Service, identity: Identity, payload: PlaybackRequest,
 ) -> StreamingResponse:
     await _limit("synthesize", identity.user_id)
-    return await _audio_response(request, identity, service.preview(identity.user_id, payload))
+    source, media_type = await service.preview(identity.user_id, payload)
+    return await _audio_response(request, identity, source, media_type=media_type)
 
 
 @router.post("/synthesize", response_class=StreamingResponse, summary="朗读已完成的助手回复")
@@ -136,5 +175,5 @@ async def synthesize(
     request: Request, service: Service, identity: Identity, payload: SynthesizeRequest,
 ) -> StreamingResponse:
     await _limit("synthesize", identity.user_id)
-    source = await service.synthesize(identity.user_id, payload)
-    return await _audio_response(request, identity, source)
+    source, media_type = await service.synthesize(identity.user_id, payload)
+    return await _audio_response(request, identity, source, media_type=media_type)

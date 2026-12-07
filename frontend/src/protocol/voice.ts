@@ -16,6 +16,7 @@ export interface VoiceProfile {
   model_id: string;
   name: string;
   status: 'pending' | 'ready' | 'failed';
+  is_local?: boolean;
 }
 
 export interface VoiceConfiguration {

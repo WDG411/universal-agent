@@ -23,7 +23,9 @@ export const useVoicePreferences = create<VoicePreferences>()(
 );
 
 export function isVoiceAvailable(voice: VoiceProfile, config: VoiceConfiguration): boolean {
-  return voice.status === 'ready' && config.tts_models.some(({ id }) => id === voice.model_id);
+  if (voice.status !== 'ready') return false;
+  if (voice.is_local) return true;
+  return config.tts_models.some(({ id }) => id === voice.model_id);
 }
 
 export function voicePlaybackTarget(config: VoiceConfiguration | undefined, id: string): VoicePlaybackRequest | undefined {

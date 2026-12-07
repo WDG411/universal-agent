@@ -62,6 +62,14 @@ langgraph>=1.0.0
 # 提供检查点基础类型和内存测试存储器。
 langgraph-checkpoint>=2.0.0
 
+# Speech (Local CPU ASR/TTS + Free Edge TTS)
+# 本地纯 CPU 离线语音识别（SenseVoiceSmall）与自定义 .onnx 音色推理引擎。
+sherpa-onnx>=1.10.0
+# 免费微软 Edge 神经语音合成（免 API Key，零本地算力）。
+edge-tts>=7.0.0
+# 语音 PCM 采样数组转换。
+numpy>=1.26.0
+
 # Notebook & Test
 # 运行本仓库的 Jupyter 学习实验。
 ipykernel>=6.29.0
