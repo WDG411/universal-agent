@@ -71,7 +71,10 @@ class ModelReviewStrategy:
         system_prompt: str | None = None,
         inline_rules: str | None = None,
     ) -> ReviewDecision:
-        prompt = f"用户输入：\n{user_query}\n\n助手回复：\n{candidate_text}"
+        if candidate_text.strip():
+            prompt = f"用户输入：\n{user_query}\n\n助手回复：\n{candidate_text}"
+        else:
+            prompt = f"用户输入：\n{user_query}\n\n助手回复：（尚未生成，请先审核用户输入）"
         if tool_context:
             prompt += "\n\n工具记录：\n" + "\n\n".join(tool_context)
         effective_system_prompt = build_reviewer_system_prompt(

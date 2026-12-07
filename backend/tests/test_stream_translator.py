@@ -143,12 +143,17 @@ async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event()
             )
             await asyncio.sleep(0.05)
 
-    review = AsyncMock(return_value=ReviewDecision(
-        passed=False,
-        comment="命中网络安全红线",
-        violated_rules=["网络安全条款"],
-        replacement_reply="该内容违反网络安全规则，已中断展示",
-    ))
+    async def fake_review(*, candidate_text: str, **_kwargs):
+        # 输入预审放行，流式过程片段命中违规立即中断。
+        if not candidate_text.strip():
+            return ReviewDecision(passed=True, comment="输入合规")
+        return ReviewDecision(
+            passed=False,
+            comment="命中网络安全红线",
+            violated_rules=["网络安全条款"],
+            replacement_reply="该内容违反网络安全规则，已中断展示",
+        )
+
     snapshot = SimpleNamespace(
         tasks=(),
         next=("normal",),
@@ -159,7 +164,7 @@ async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event()
         aget_state=AsyncMock(return_value=snapshot),
         aupdate_state=AsyncMock(),
     )
-    translator = GraphStreamTranslator(run_id="r_abort", thread_id=uuid4(), review_strategy=review)
+    translator = GraphStreamTranslator(run_id="r_abort", thread_id=uuid4(), review_strategy=fake_review)
     events = [
         event async for event in translator.stream(
             graph=graph,

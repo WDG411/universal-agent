@@ -1,4 +1,4 @@
-# 并行流式合规审查器：与主回复模型并发运行，实时接收流式副本，一旦命中违规立即触发中断信号。
+# 并行流式合规审查器：用户发起请求时立即并行送审输入，流式输出期间按过程 Token 增量持续送审，任一阶段判定违规即立刻中断。
 
 from __future__ import annotations
 
@@ -15,11 +15,11 @@ from .strategies import ReviewStrategy
 logger = get_logger(__name__)
 
 DEFAULT_VIOLATION_NOTICE = "内容违反世界和平"
-_FIRST_CHECK_MIN_CHARS = 400
-_PARAGRAPH_CHECK_MIN_CHARS = 240
-_NEXT_CHECK_DELTA_CHARS = 600
-_MAX_MID_STREAM_CHECKS = 3
-_PARAGRAPH_BREAKS = ("\n\n", "。", "！", "？")
+_FIRST_CHECK_MIN_CHARS = 80
+_SENTENCE_CHECK_MIN_CHARS = 40
+_NEXT_CHECK_DELTA_CHARS = 160
+_MAX_MID_STREAM_CHECKS = 5
+_SENTENCE_BREAKS = ("\n\n", "\n", "。", "！", "？", ".", "!", "?")
 
 
 def build_violation_notice(verdict: ReviewDecision) -> tuple[list[str], str]:
@@ -33,12 +33,12 @@ def build_violation_notice(verdict: ReviewDecision) -> tuple[list[str], str]:
 
 @dataclass(slots=True)
 class StreamingComplianceMonitor:
-    """流式输出并行合规监护器（类 ChatGPT 实时风控机制）：
+    """全链路并行流式合规监护器：
 
-    - 主模型逐 Token 直出前端的同时将文本副本旁路喂入本监护器；
-    - 达到语义窗口阈值（首段 240~400 字、后续每增 600 字，单轮流式最多 3 次）时异步拉起审核；
-    - 一旦任意一次并行审核判定 `passed=False`，立即置位 `violation_event` 中断生成并下发违规卡片信号；
-    - 生成自然结束时对剩余尾部文本补做一次收口核验。
+    - 请求启动时立即异步送审用户输入，与路由和主回复模型并发执行；
+    - 流式输出期间将增量 Token 旁路喂入，达到 40~80 字（句末或定长）及后续每增 160 字时即刻并行送审；
+    - 任一阶段审核返回 `passed=False` 立即置位 `violation_event` 中断生成，无需等待完整输出；
+    - 仅当输入审核与全部过程审核均未判定违规时，在流自然结束时对未审尾部做一次收口核验。
     """
 
     review_strategy: ReviewStrategy
@@ -51,6 +51,7 @@ class StreamingComplianceMonitor:
     _buffered_len: int = field(default=0, init=False)
     _last_checked_len: int = field(default=0, init=False)
     _mid_stream_checks: int = field(default=0, init=False)
+    _input_check_started: bool = field(default=False, init=False)
     _tool_context: list[str] = field(default_factory=list, init=False)
     _inflight_task: asyncio.Task[ReviewDecision | None] | None = field(default=None, init=False)
     _violation: ReviewDecision | None = field(default=None, init=False)
@@ -82,8 +83,15 @@ class StreamingComplianceMonitor:
     def _current_text(self) -> str:
         return "".join(self._buffer)
 
+    def start_input_check(self) -> None:
+        """在用户请求发起时立即并行启动用户输入合规审核，不阻塞主图执行。"""
+        if self.is_violated or self._input_check_started or not self.user_query.strip():
+            return
+        self._input_check_started = True
+        self._inflight_task = asyncio.create_task(self._run_check(""))
+
     def feed_token(self, message_id: str, chunk_text: str) -> None:
-        """接收一份流式增量副本；若满足增量阈值且当前无在途审核，则并行拉起异步审核任务。"""
+        """接收一份流式增量副本；若满足增量阈值且当前无在途审核，则并行拉起过程 Token 审核任务。"""
         if self.is_violated or not chunk_text:
             return
         if self._active_message_id != message_id:
@@ -113,8 +121,8 @@ class StreamingComplianceMonitor:
         if self._last_checked_len == 0:
             if self._buffered_len >= _FIRST_CHECK_MIN_CHARS:
                 should_trigger = True
-            elif self._buffered_len >= _PARAGRAPH_CHECK_MIN_CHARS and any(
-                sep in latest_chunk for sep in _PARAGRAPH_BREAKS
+            elif self._buffered_len >= _SENTENCE_CHECK_MIN_CHARS and any(
+                sep in latest_chunk for sep in _SENTENCE_BREAKS
             ):
                 should_trigger = True
         elif self._buffered_len - self._last_checked_len >= _NEXT_CHECK_DELTA_CHARS:
@@ -167,7 +175,7 @@ class StreamingComplianceMonitor:
         return verdict
 
     async def finalize_check(self) -> ReviewDecision | None:
-        """主回复流自然结束后等待在途审核并对未审尾部做收口核验。"""
+        """主回复流自然结束后等待在途审核，仅在尚未判定违规且存在未审正文时做收口核验。"""
         if self._inflight_task is not None:
             with suppress(asyncio.CancelledError):
                 await self._inflight_task
