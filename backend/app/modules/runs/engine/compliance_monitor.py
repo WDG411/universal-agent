@@ -14,7 +14,7 @@ from .strategies import ReviewStrategy
 
 logger = get_logger(__name__)
 
-DEFAULT_VIOLATION_NOTICE = "该回复因违反系统规则或使用条款已被中断并隐藏"
+DEFAULT_VIOLATION_NOTICE = "内容违反世界和平"
 _FIRST_CHECK_MIN_CHARS = 400
 _PARAGRAPH_CHECK_MIN_CHARS = 240
 _NEXT_CHECK_DELTA_CHARS = 600
@@ -27,10 +27,7 @@ def build_violation_notice(verdict: ReviewDecision) -> tuple[list[str], str]:
     rules = [rule.strip() for rule in verdict.violated_rules if rule.strip()]
     notice = verdict.replacement_reply.strip()
     if not notice:
-        if rules:
-            notice = f"该回复因触发系统规则（{'、'.join(rules)}）已被中断并隐藏"
-        else:
-            notice = DEFAULT_VIOLATION_NOTICE
+        notice = "、".join(rules) if rules else DEFAULT_VIOLATION_NOTICE
     return rules, notice
 
 
