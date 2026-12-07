@@ -230,8 +230,11 @@ def test_classify_execution_error_maps_quota_auth_and_unsupported_requests():
             super().__init__(message)
             self.status_code = status_code
 
-    assert classify_execution_error(HttpError(401, "invalid_api_key"))[0] == "MODEL_AUTH_ERROR"
+    assert classify_execution_error(HttpError(401, "invalid_api_key sk-secret12345678"))[0] == "MODEL_AUTH_ERROR"
+    assert "[REDACTED]" in classify_execution_error(HttpError(401, "invalid_api_key sk-secret12345678"))[1]
     assert classify_execution_error(HttpError(404, "model_not_found"))[0] == "MODEL_NOT_FOUND"
+    # 非模型类 does not exist 不应误判为 MODEL_NOT_FOUND
+    assert classify_execution_error(HttpError(404, "collection kb_1 does not exist"))[0] == "AGENT_EXECUTION_ERROR"
     assert classify_execution_error(HttpError(400, "tools is not supported"))[0] == "MODEL_UNSUPPORTED_REQUEST"
     assert classify_execution_error(TimeoutError("timed out"))[0] == "MODEL_UPSTREAM_UNAVAILABLE"
     assert classify_execution_error(RuntimeError("unexpected boom"))[0] == "AGENT_EXECUTION_ERROR"

@@ -7,6 +7,7 @@ from collections.abc import AsyncGenerator, Iterator  # 引入供本文件共用
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field  # 引入供本文件共用的 dataclass、field。
 from functools import singledispatchmethod  # 引入 singledispatchmethod，供下文使用。
+import re
 import time  # 读取计时器或系统时钟。
 from typing import Any  # 引入 Any，供下文使用。
 from uuid import UUID  # 使用贯穿 API、数据库和检查点的标准标识类型。
@@ -15,6 +16,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, RemoveMessage, To
 from langgraph.graph.state import CompiledStateGraph  # 引入 CompiledStateGraph，供下文使用。
 
 from app.core.logging import get_logger  # 获取结构化日志器。
+from app.infra.llm.registry import ModelNotFoundError
 from app.infra.model_quota import is_free_tier_exhausted_error
 
 from ..events import DoneFields, RunEvent, RunEventName
@@ -36,10 +38,20 @@ from .turn_timing import latest_assistant_reply, latest_user_message, turn_durat
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 _INTERNAL_MODEL_NODES = {"route_node", "review_node"}  # 设置_INTERNAL_MODEL_NODES。
+_SECRET_TOKEN_RE = re.compile(r"\b(?:sk|Bearer)\s*[-_:]?\s*[A-Za-z0-9._-]{8,}", re.IGNORECASE)
+
+
+def _sanitize_error_detail(exc: BaseException, limit: int = 180) -> str:
+    raw = " ".join(str(exc).split())
+    if not raw:
+        return type(exc).__name__
+    cleaned = _SECRET_TOKEN_RE.sub("[REDACTED]", raw)
+    return cleaned[:limit] + ("..." if len(cleaned) > limit else "")
 
 
 def classify_execution_error(exc: BaseException) -> tuple[str, str]:
-    """将上游模型/运行异常映射为稳定错误码与对用户可读的恢复提示。"""
+    """将上游模型/运行异常映射为稳定错误码与对用户可读的恢复提示（附脱敏异常摘要便于排障）。"""
+    detail = _sanitize_error_detail(exc)
     if is_free_tier_exhausted_error(exc):
         return (
             "MODEL_QUOTA_EXHAUSTED",
@@ -50,18 +62,22 @@ def classify_execution_error(exc: BaseException) -> tuple[str, str]:
     details = f"{exc} {getattr(exc, 'body', '') or ''}".lower()
 
     if status_code == 401 or "invalid_api_key" in details or "unauthorized" in details or "authentication" in details:
-        return ("MODEL_AUTH_ERROR", "模型平台鉴权失败，请检查平台 API Key 是否有效。")
-    if status_code == 404 or "model_not_found" in details or "does not exist" in details:
-        return ("MODEL_NOT_FOUND", "当前所选模型不存在或已下线，请在模型控制台切换可用模型。")
+        return ("MODEL_AUTH_ERROR", f"模型平台鉴权失败，请检查平台 API Key 是否有效（{detail}）")
+    if (
+        isinstance(exc, ModelNotFoundError)
+        or "model_not_found" in details
+        or ("model" in details and ("does not exist" in details or "not found" in details))
+    ):
+        return ("MODEL_NOT_FOUND", f"当前所选模型不存在或已下线，请在模型控制台切换可用模型（{detail}）")
     if status_code == 400 or any(
         token in details for token in ("invalid_parameter", "tool_choice", "tools is not supported", "not support")
     ):
-        return ("MODEL_UNSUPPORTED_REQUEST", "当前所选模型不支持本轮对话或工具调用，请在模型控制台切换通用对话模型。")
+        return ("MODEL_UNSUPPORTED_REQUEST", f"当前所选模型不支持本轮对话或工具调用，请切换通用对话模型（{detail}）")
     if status_code == 429 or isinstance(exc, TimeoutError) or any(
         token in details for token in ("timeout", "timed out", "rate limit", "too many requests", "connect")
     ):
-        return ("MODEL_UPSTREAM_UNAVAILABLE", "模型服务暂时繁忙或连接超时，请稍后重试。")
-    return ("AGENT_EXECUTION_ERROR", "本次回复未能完成，请重试。")
+        return ("MODEL_UPSTREAM_UNAVAILABLE", f"模型服务暂时繁忙或连接超时，请稍后重试（{detail}）")
+    return ("AGENT_EXECUTION_ERROR", f"本次回复未能完成（{detail}）")
 
 
 def _subgraph_root(namespace: tuple[Any, ...]) -> str | None:  # 声明 _subgraph_root 入口，具体输入和返回值由签名约束。
