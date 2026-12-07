@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { BookOpen, Mic, RefreshCw, Square, Upload } from 'lucide-react';
+import { pickBestModel } from '@/features/models/autoSelect';
 import type { VoiceModelOption, VoiceProfile } from '@/protocol/voice';
 import { Button } from '@/shared/components/ui/Button';
 import { Input } from '@/shared/components/ui/Input';
@@ -36,7 +37,7 @@ export function VoiceEnrollmentSection({
   const [scriptIndex, setScriptIndex] = useState(0);
 
   const currentScript = SAMPLE_READING_SCRIPTS[scriptIndex] ?? SAMPLE_READING_SCRIPTS[0];
-  const ttsModel = ttsModels.find(({ id }) => id === ttsId)?.id ?? ttsModels[0]?.id;
+  const ttsModel = ttsModels.find(({ id }) => id === ttsId)?.id ?? pickBestModel(ttsModels)?.id;
   const recording = audio.phase === 'recording';
 
   const createProfile = useMutation({

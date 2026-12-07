@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { pickBestModel } from '@/features/models/autoSelect';
 import type { VoiceConfiguration, VoicePlaybackRequest, VoiceProfile } from '@/protocol/voice';
 
 export interface VoiceSelection {
@@ -34,13 +35,13 @@ export function resolveVoiceSelection(config?: VoiceConfiguration, selection?: V
   if (!config) return {};
   const asrId = selection?.asrId;
   const voiceId = selection?.voiceId;
+  const matchedAsr = asrId ? config.asr_models.find(({ id }) => id === asrId)?.id : undefined;
   return {
-    asrId: config.asr_models.find(({ id }) => !asrId || id === asrId)?.id,
-    // Keep the previous preference semantics. An explicitly selected but disabled
-    // voice requires a new choice, while a new account can start with a system voice.
+    asrId: matchedAsr ?? pickBestModel(config.asr_models)?.id,
+    // 已显式选择且仍可用时保持原选择；未配置时优先复用已就绪个人音色，否则按额度/到期/名称自动选最优系统音色。
     voiceId: voiceId
       ? (voicePlaybackTarget(config, voiceId) ? voiceId : undefined)
-      : config.voices.find((voice) => isVoiceAvailable(voice, config))?.id ?? config.system_voices[0]?.id,
+      : config.voices.find((voice) => isVoiceAvailable(voice, config))?.id ?? pickBestModel(config.system_voices)?.id,
   };
 }
 

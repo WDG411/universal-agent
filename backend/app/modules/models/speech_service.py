@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,11 +30,25 @@ SPEECH_UPSTREAMS: dict[str, frozenset[str]] = {
 }
 
 
+def _quota_remaining(model: ModelEntry) -> int | None:
+    if model.quota_exhausted:
+        return 0
+    if model.quota_total is None:
+        return None
+    return max(0, model.quota_total - max(0, model.quota_used or 0))
+
+
 @dataclass(frozen=True, slots=True)
 class SpeechModelOption:
     id: str
     display_name: str
     upstream_name: str
+    quota_total: int | None = field(default=None, kw_only=True)
+    quota_used: int = field(default=0, kw_only=True)
+    quota_remaining: int | None = field(default=None, kw_only=True)
+    quota_reset_policy: str | None = field(default=None, kw_only=True)
+    quota_expires_at: datetime | None = field(default=None, kw_only=True)
+    quota_exhausted: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +81,17 @@ class SpeechCatalogService:
     async def list_speech_models(self, user_id: int, kind: SpeechModelKind) -> list[SpeechModelOption]:
         """List enabled, configured speech models without exposing credentials."""
         return [
-            SpeechModelOption(model.id, model.display_name, model.upstream_name)
+            SpeechModelOption(
+                model.id,
+                model.display_name,
+                model.upstream_name,
+                quota_total=model.quota_total,
+                quota_used=model.quota_used or 0,
+                quota_remaining=_quota_remaining(model),
+                quota_reset_policy=model.quota_reset_policy,
+                quota_expires_at=model.quota_expires_at,
+                quota_exhausted=bool(model.quota_exhausted),
+            )
             for model, platform in await self.repo.speech_models(user_id, kind, SPEECH_UPSTREAMS[kind])
             if is_platform_available(platform)
         ]
