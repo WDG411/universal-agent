@@ -9,6 +9,7 @@ import type {
 import { voiceConfigKey } from '@/protocol/voice';
 import type { JsonValue } from '@/protocol/events';
 import { ApiError, httpGet, httpPost } from '@/shared/api/http';
+import { decryptTransportSecret, getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
 // 输入框消费轻量的运行时目录。
 const metaQueryKey = ['meta', 'models'] as const;
@@ -144,11 +145,21 @@ export function useSetRoleBinding() {
   return { saveRole: mutation.mutate, isSaving };
 }
 
-// 管理页读取完整目录与权限位。编辑完成后同步失效管理页和对话职责缓存。
+// 管理页读取完整目录与权限位：携带会话临时公钥接收加密后的平台 API Key，并在浏览器本地解密展示。
 export function useModelConsole() {
   return useQuery({
     queryKey: consoleQueryKey,
-    queryFn: ({ signal }) => httpGet<ModelConsoleResponse>('/models/list', undefined, signal),
+    queryFn: async ({ signal }) => {
+      const headers = await getClientPubkeyHeaders();
+      const data = await httpGet<ModelConsoleResponse>('/models/list', undefined, signal, headers);
+      const platforms = await Promise.all(
+        data.platforms.map(async (platform) => ({
+          ...platform,
+          api_key: await decryptTransportSecret(platform.api_key),
+        })),
+      );
+      return { ...data, platforms };
+    },
     staleTime: 60_000,
   });
 }
