@@ -1,4 +1,4 @@
-# 知识库文档生命周期子域服务：负责文件上传、分块建议、入库入队、重试、启停与安全删除。
+# 知识库文档生命周期子域服务：负责文件上传、分块建议、按文档选择向量模型入库、重试、启停与安全删除。
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ class KnowledgeDocumentService:
         kb_id: UUID,
         upload_file: UploadFile,
     ) -> KnowledgeDocumentItem:
-        """保存待确认的原始文件。"""
+        """保存待确认的原始文件（上传阶段不依赖任何模型）。"""
         kb = await self.repo.get_owned_kb(user_id, kb_id, lock=True)
         if kb is None:
             raise KnowledgeBaseNotFoundError()
@@ -147,6 +147,36 @@ class KnowledgeDocumentService:
         token = await self._resolve_mineru_token(user_id)
         validate_upload_supported(doc.file_name, mineru_token=token)
 
+    @staticmethod
+    async def _resolve_embedding_model(
+        user_id: int,
+        kb: KnowledgeBase,
+        *,
+        requested: str | None = None,
+        previous_model: str | None = None,
+    ) -> str:
+        """在入库/重试入队前解析并校验可用向量模型，避免排队后才在后台失败。"""
+        catalog = await get_user_catalog(user_id)
+        available = set(catalog.list_embeddings())
+        if requested is not None and requested.strip():
+            chosen = requested.strip()
+            if chosen not in available:
+                raise ApplicationError(
+                    f"向量模型 {chosen!r} 未加载或不可用，请选择其他可用向量模型",
+                    code="INVALID_ROLE_MODEL",
+                    status_code=422,
+                )
+            return chosen
+
+        for candidate in (kb.embedding_model, previous_model, catalog.list_roles().get("embedding", "")):
+            if candidate and candidate in available:
+                return candidate
+        raise ApplicationError(
+            "请先在模型控制台配置或在入库弹窗中选择可用的向量模型",
+            code="MODEL_ROLE_UNAVAILABLE",
+            status_code=422,
+        )
+
     async def ingest_document(self, user_id: int, request: IngestDocumentRequest) -> KnowledgeDocumentItem:
         kb, doc = await self._lock_document_for_queue(user_id, request.doc_id)
         if doc.status != "uploaded":
@@ -160,12 +190,13 @@ class KnowledgeDocumentService:
             raise ConflictError("文档已提交入库，已确认的分块策略不能更改", code="DOCUMENT_NOT_UPLOADED")
 
         await self._validate_ingestion_source(user_id, doc)
+        embedding_model = await self._resolve_embedding_model(user_id, kb, requested=request.embedding_model)
         chunking = request.chunking or to_kb_config(kb).chunking()
-        job = await self.repo.queue_document(doc, chunking.model_dump(), kb.embedding_model)
+        job = await self.repo.queue_document(doc, chunking.model_dump(), embedding_model)
         return to_doc_item(doc, job)
 
     async def retry_document(self, user_id: int, request: RetryDocumentRequest) -> KnowledgeDocumentItem:
-        _, doc = await self._lock_document_for_queue(user_id, request.doc_id)
+        kb, doc = await self._lock_document_for_queue(user_id, request.doc_id)
         if doc.status != "failed":
             raise ConflictError("只有入库失败的文档可以重试", code="DOCUMENT_NOT_FAILED")
         previous = await self.repo.latest_job(doc.id)
@@ -173,8 +204,11 @@ class KnowledgeDocumentService:
             raise RuntimeError("失败的文档缺少入库任务记录")
         if not previous.reuse_parent_chunks:
             await self._validate_ingestion_source(user_id, doc)
+        embedding_model = await self._resolve_embedding_model(
+            user_id, kb, requested=request.embedding_model, previous_model=previous.embedding_model,
+        )
         job = await self.repo.queue_document(
-            doc, previous.chunking, previous.embedding_model, reuse_parent_chunks=previous.reuse_parent_chunks,
+            doc, previous.chunking, embedding_model, reuse_parent_chunks=previous.reuse_parent_chunks,
         )
         return to_doc_item(doc, job)
 
