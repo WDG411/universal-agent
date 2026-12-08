@@ -1,5 +1,6 @@
 # Redis 提供可重建的会话缓存、热点业务缓存（RBAC/公告/系统配置/百炼配额/控制台列表）、滑动窗口限流与幂等键支持。
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from hashlib import sha256  # 限流键无需暴露用户名。
 import json
@@ -16,6 +17,7 @@ from app.core.logging import get_logger  # 记录缓存降级。
 
 logger = get_logger(__name__)  # Redis 基础设施日志。
 _client: Redis | None = None  # 每个 API 进程共用一组连接。
+_client_loop: asyncio.AbstractEventLoop | None = None  # 绑定事件循环，避免跨 loop 复用已关闭连接池。
 _T = TypeVar("_T")
 
 # 基于 ZSET 的原子滑动窗口限流 Lua 脚本：
@@ -45,11 +47,16 @@ BAILIAN_QUOTAS_CACHE_TTL_SECONDS = 1800
 
 
 def get_redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
-    global _client  # 当前进程共享客户端。
-    if _client is None:  # 上一个应用生命周期可能已经关闭连接。
+    global _client, _client_loop  # 当前进程共享客户端。
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    if _client is None or (_client_loop is not None and running_loop is not None and _client_loop is not running_loop):
         _client = Redis.from_url(  # 基础设施故障时保持等待有界。
             settings.redis.url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1,  # 返回字符串。
         )  # 完成客户端配置。
+        _client_loop = running_loop
     return _client  # 返回可复用客户端。
 
 

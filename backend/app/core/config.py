@@ -166,12 +166,10 @@ class VoiceSettings(EnvSettings):
 
     storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="data/voice")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
-    offline_tts_model_dir: str = Field(alias="VOICE_OFFLINE_TTS_MODEL_DIR", default="")
     max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=1024 * 1024 * 1024, ge=1024)
     cache_max_bytes: int = Field(alias="VOICE_CACHE_MAX_BYTES", default=2 * 1024 * 1024 * 1024, ge=64 * 1024 * 1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
     auto_download_sensevoice: bool = Field(alias="VOICE_AUTO_DOWNLOAD_SENSEVOICE", default=True)
-    auto_download_offline_tts: bool = Field(alias="VOICE_AUTO_DOWNLOAD_OFFLINE_TTS", default=True)
     # 逗号分隔的多端点优先级列表（例如：本机 RTX 3060 GPU 端点在前，Debian 本地 CPU 端点在后）
     gptsovits_endpoints_raw: str = Field(alias="VOICE_GPTSOVITS_ENDPOINTS", default="http://127.0.0.1:9880")
     gptsovits_api_token: str = Field(alias="VOICE_GPTSOVITS_API_TOKEN", default="")
@@ -199,14 +197,6 @@ class VoiceSettings(EnvSettings):
             path = Path(raw)
             return path if path.is_absolute() else (APP_ROOT / path)
         return self.storage_path / "models" / "sensevoice-small"
-
-    @property
-    def offline_tts_path(self) -> Path:
-        raw = self.offline_tts_model_dir.strip()
-        if raw:
-            path = Path(raw)
-            return path if path.is_absolute() else (APP_ROOT / path)
-        return self.storage_path / "models" / "kokoro-multi-lang-v1_1"
 
 
 class Settings(BaseSettings):

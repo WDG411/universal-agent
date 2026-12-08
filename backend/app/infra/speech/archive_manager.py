@@ -28,12 +28,6 @@ _SENSEVOICE_DOWNLOAD_URLS = (
     f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSEVOICE_ARCHIVE}",
 )
 
-_OFFLINE_TTS_HF_REPO = "csukuangfj/kokoro-multi-lang-v1_1"
-_OFFLINE_TTS_ARCHIVE = "kokoro-multi-lang-v1_1.tar.bz2"
-_OFFLINE_TTS_DOWNLOAD_URLS = (
-    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{_OFFLINE_TTS_ARCHIVE}",
-)
-
 
 @dataclass(slots=True)
 class _ModelArchiveManager:
@@ -217,18 +211,6 @@ def is_offline_tts_ready(model_dir: Path) -> bool:
     )
 
 
-def is_kokoro_tts_ready(model_dir: Path) -> bool:
-    """检查内置 Kokoro-82M v1.1-zh 离线语音模型目录是否完整就绪。"""
-    if not model_dir.is_dir():
-        return False
-    return (
-        (model_dir / "model.onnx").is_file()
-        and (model_dir / "voices.bin").is_file()
-        and (model_dir / "tokens.txt").is_file()
-        and (model_dir / "lexicon-zh.txt").is_file()
-        and (model_dir / "espeak-ng-data").is_dir()
-    )
-
 
 _sensevoice_manager = _ModelArchiveManager(
     display_name="SenseVoiceSmall",
@@ -238,24 +220,6 @@ _sensevoice_manager = _ModelArchiveManager(
     copy_files=("model.int8.onnx", "tokens.txt"),
     hf_repo=_SENSEVOICE_HF_REPO,
     hf_files=("model.int8.onnx", "tokens.txt"),
-)
-_offline_tts_manager = _ModelArchiveManager(
-    display_name="kokoro-multi-lang-v1_1",
-    archive_name=_OFFLINE_TTS_ARCHIVE,
-    default_urls=_OFFLINE_TTS_DOWNLOAD_URLS,
-    ready_check=is_kokoro_tts_ready,
-    hf_repo=_OFFLINE_TTS_HF_REPO,
-    hf_files=(
-        "model.onnx",
-        "voices.bin",
-        "tokens.txt",
-        "lexicon-us-en.txt",
-        "lexicon-zh.txt",
-        "date-zh.fst",
-        "number-zh.fst",
-        "phone-zh.fst",
-    ),
-    hf_dirs=("espeak-ng-data", "dict"),
 )
 
 
@@ -267,23 +231,9 @@ def ensure_sensevoice_model_downloaded(
     return _sensevoice_manager.ensure_downloaded(model_dir, urls=urls)
 
 
-def ensure_offline_tts_model_downloaded(
-    model_dir: Path,
-    *,
-    urls: tuple[str, ...] | None = None,
-) -> bool:
-    return _offline_tts_manager.ensure_downloaded(model_dir, urls=urls)
-
-
 async def warmup_sensevoice_model(model_dir: Path) -> None:
     """应用启动后台非阻塞预热：缺失时自动下载 SenseVoiceSmall，绝不阻塞部署与启动。"""
     if is_sensevoice_ready(model_dir):
         return
     await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
 
-
-async def warmup_offline_tts_model(model_dir: Path) -> None:
-    """应用启动后台非阻塞预热：缺失时自动下载 Kokoro-82M v1.1-zh 离线中文 TTS 模型。"""
-    if is_kokoro_tts_ready(model_dir):
-        return
-    await asyncio.to_thread(ensure_offline_tts_model_downloaded, model_dir)
