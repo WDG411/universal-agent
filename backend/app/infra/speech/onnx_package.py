@@ -1,4 +1,4 @@
-"""自有 ONNX 音色模型包安全校验、防 Zip Slip 与防 Zip Bomb 流式解压及打包工具。"""
+"""自有 ONNX / GPT-SoVITS 音色模型包安全校验、防 Zip Slip 与防 Zip Bomb 流式解压及打包工具。"""
 
 from __future__ import annotations
 
@@ -37,6 +37,47 @@ def _iter_safe_entries(zf: zipfile.ZipFile, *, max_files: int) -> list[tuple[zip
     return entries
 
 
+def extract_voice_zip(
+    zip_bytes: bytes,
+    target_dir: Path,
+    *,
+    max_uncompressed_bytes: int = MAX_ONNX_UNCOMPRESSED_BYTES,
+    max_single_file_bytes: int = MAX_ONNX_SINGLE_FILE_BYTES,
+    max_files: int = MAX_ONNX_ARCHIVE_FILES,
+) -> Path:
+    """通用安全流式解压任意已注册音色包（防 Zip Slip 路径穿越与 Zip Bomb 解压炸弹）。"""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    except zipfile.BadZipFile as exc:
+        raise SpeechInputError("请上传有效的 .zip 音色模型包") from exc
+
+    with zf:
+        entries = _iter_safe_entries(zf, max_files=max_files)
+        resolved_root = target_dir.resolve()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        total_bytes = 0
+        try:
+            for info, parts in entries:
+                dest = (resolved_root / Path(*parts)).resolve()
+                if resolved_root not in dest.parents and dest != resolved_root:
+                    raise SpeechInputError("音色包包含非法穿越路径")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                file_bytes = 0
+                with zf.open(info, "r") as src, dest.open("wb") as dst:
+                    while chunk := src.read(_COPY_CHUNK_SIZE):
+                        file_bytes += len(chunk)
+                        total_bytes += len(chunk)
+                        if file_bytes > max_single_file_bytes:
+                            raise SpeechInputError("音色包内单个文件解压体积超过安全上限")
+                        if total_bytes > max_uncompressed_bytes:
+                            raise SpeechInputError("音色包解压后总体积超过安全上限")
+                        dst.write(chunk)
+            return target_dir
+        except Exception:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            raise
+
+
 def validate_onnx_voice_zip(
     zip_bytes: bytes,
     *,
@@ -44,7 +85,7 @@ def validate_onnx_voice_zip(
     max_single_file_bytes: int = MAX_ONNX_SINGLE_FILE_BYTES,
     max_files: int = MAX_ONNX_ARCHIVE_FILES,
 ) -> None:
-    """在内存中流式校验音色压缩包完整性、路径安全、防解压炸弹及必需资产，不落盘持久化。"""
+    """在内存中流式校验 ONNX 音色压缩包完整性、路径安全、防解压炸弹及必需资产。"""
     try:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except zipfile.BadZipFile as exc:
@@ -102,36 +143,18 @@ def extract_onnx_voice_zip(
     max_files: int = MAX_ONNX_ARCHIVE_FILES,
 ) -> tuple[Path, Path, Path | None]:
     """安全校验并流式解压 .onnx 音色模型压缩包，防 Zip Slip 路径穿越与 Zip Bomb 解压炸弹。"""
+    extract_voice_zip(
+        zip_bytes,
+        target_dir,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+        max_single_file_bytes=max_single_file_bytes,
+        max_files=max_files,
+    )
     try:
-        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
-    except zipfile.BadZipFile as exc:
-        raise SpeechInputError("请上传有效的 .zip 音色模型包") from exc
-
-    with zf:
-        entries = _iter_safe_entries(zf, max_files=max_files)
-        resolved_root = target_dir.resolve()
-        target_dir.mkdir(parents=True, exist_ok=True)
-        total_bytes = 0
-        try:
-            for info, parts in entries:
-                dest = (resolved_root / Path(*parts)).resolve()
-                if resolved_root not in dest.parents and dest != resolved_root:
-                    raise SpeechInputError("音色包包含非法穿越路径")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                file_bytes = 0
-                with zf.open(info, "r") as src, dest.open("wb") as dst:
-                    while chunk := src.read(_COPY_CHUNK_SIZE):
-                        file_bytes += len(chunk)
-                        total_bytes += len(chunk)
-                        if file_bytes > max_single_file_bytes:
-                            raise SpeechInputError("音色包内单个文件解压体积超过安全上限")
-                        if total_bytes > max_uncompressed_bytes:
-                            raise SpeechInputError("音色包解压后总体积超过安全上限")
-                        dst.write(chunk)
-            return find_onnx_voice_assets(target_dir)
-        except Exception:
-            shutil.rmtree(target_dir, ignore_errors=True)
-            raise
+        return find_onnx_voice_assets(target_dir)
+    except Exception:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        raise
 
 
 def pack_onnx_voice_zip(voice_dir: Path) -> bytes:

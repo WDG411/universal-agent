@@ -1,4 +1,4 @@
-// 自有音色模型包导入卡片：支持实时上传进度条（上传百分比 → 服务端解压校验）与文件体积展示。
+// 自有音色模型包导入卡片：支持实时上传进度条（上传百分比 → 服务端校验落库）与文件体积展示，兼容 ONNX 与 GPT-SoVITS 权重包。
 
 import { useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
@@ -47,7 +47,7 @@ export function VoiceOnnxImportSection({
   const submitLabel = !mutation.isPending
     ? '导入音色'
     : progress?.phase === 'processing'
-      ? '正在解压…'
+      ? '正在校验…'
       : `正在上传 ${progress?.percent ?? 0}%`;
 
   return (
@@ -57,7 +57,7 @@ export function VoiceOnnxImportSection({
         <div className={rowClass}>
           <div>
             <label htmlFor="local-onnx-voice-name" className="text-sm font-medium text-slate-900">音色名称</label>
-            <p className="mt-0.5 text-xs leading-5 text-slate-500">上传 .zip 模型包（含 .onnx 与 tokens.txt）</p>
+            <p className="mt-0.5 text-xs leading-5 text-slate-500">上传 .zip 音色包（支持 ONNX 或 GPT-SoVITS 权重包）</p>
           </div>
           <input
             id="local-onnx-voice-name"
@@ -74,7 +74,7 @@ export function VoiceOnnxImportSection({
           <div>
             <span className="text-sm font-medium text-slate-900">模型压缩包</span>
             <p className="mt-0.5 text-xs leading-5 text-slate-500">
-              {file ? `${file.name}（${formatMb(file.size)}）` : '导入后支持随时下载备份'}
+              {file ? `${file.name}（${formatMb(file.size)}）` : '导入后持久化存对象存储，支持随时下载备份'}
             </p>
           </div>
           <div className="space-y-2">
@@ -120,7 +120,7 @@ export function VoiceOnnxImportSection({
                 <div className="flex items-center justify-between text-[11px] text-slate-500">
                   <span>
                     {progress.phase === 'processing'
-                      ? '上传完成，正在解压校验…'
+                      ? '上传完成，正在校验并保存…'
                       : `正在上传 ${progress.percent}%`}
                   </span>
                   {progress.total > 0 && (
