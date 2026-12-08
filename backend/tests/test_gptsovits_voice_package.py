@@ -170,16 +170,12 @@ async def test_import_download_fallback_synthesize_and_delete_gptsovits_voice_in
     monkeypatch.setattr(service.settings.voice, "storage_dir", str(tmp_path))
     monkeypatch.setattr(service.settings.voice, "gptsovits_endpoints_raw", "http://127.0.0.1:19880")
 
-    # 模拟 GPT-SoVITS 端点不可达时自动降级到 edge-tts
+    # 模拟 GPT-SoVITS 端点不可达时直接明确报错，不再盲目降级成其他音色
     async def failing_gptsovits(_self, _request):
-        raise SpeechProviderError("endpoint offline")
+        raise SpeechProviderError("GPT-SoVITS 服务暂不可达：http://127.0.0.1:19880")
         yield b""  # pragma: no cover
 
-    async def fake_edge(_voice, text, *, speed=1.0):
-        yield f"mp3:{text}:{speed}".encode("utf-8")
-
     monkeypatch.setattr(service.GptSovitsTtsAdapter, "synthesize", failing_gptsovits)
-    monkeypatch.setattr(service, "synthesize_edge_tts", fake_edge)
 
     archive = _make_zip({
         "my_voice_v2pro.ckpt": b"ckpt-bytes",
@@ -217,9 +213,9 @@ async def test_import_download_fallback_synthesize_and_delete_gptsovits_voice_in
     assert downloaded.content == archive
     assert fake_minio.downloaded_paths and not fake_minio.downloaded_paths[-1].exists()
 
-    stream, media_type = await svc.preview(12, PlaybackRequest(voice_id=created.id, text="你好世界", speed=1.1))
-    assert media_type == "audio/mpeg"
-    assert [chunk async for chunk in stream] == [b"mp3:\xe4\xbd\xa0\xe5\xa5\xbd\xe4\xb8\x96\xe7\x95\x8c:1.1"]
+    with pytest.raises(service.ApplicationError, match="GPT-SoVITS 服务暂不可达") as exc_info:
+        await svc.preview(12, PlaybackRequest(voice_id=created.id, text="你好世界", speed=1.1))
+    assert exc_info.value.status_code == 502
 
     deleted = await svc.delete(12, created.id)
     assert deleted.ok and deleted.remote_deleted

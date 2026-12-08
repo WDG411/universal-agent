@@ -202,10 +202,9 @@ class VoiceService:
         ]
         for model in tts_models:
             spec = get_tts_spec(model.upstream_name)
-            if spec is None:
+            if spec is None or spec.system_preview is not None:
                 continue
-            options = system_voices if spec.system_preview is not None else enrollment_models
-            options.append(_voice_model_option(model))
+            enrollment_models.append(_voice_model_option(model))
 
         builtin_asr = VoiceModelOption(
             id=LOCAL_ASR_SENSEVOICE_ID,
@@ -527,16 +526,8 @@ class VoiceService:
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
-                chain = TtsFallbackChain([
-                    EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts),
-                    SherpaOnnxTtsAdapter(
-                        settings.voice.offline_tts_path,
-                        num_threads=settings.voice.num_threads,
-                        is_builtin_huayan=True,
-                        synthesizer=synthesize_local_onnx_wav,
-                    ),
-                ])
-                return await self._run_tts_chain(chain, TtsRequest(text=spoken, speed=speed))
+                adapter = EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts)
+                return await self._run_tts_chain(TtsFallbackChain([adapter]), TtsRequest(text=spoken, speed=speed))
 
         if target.voice_id is not None:
             async with open_session() as session:
@@ -549,6 +540,12 @@ class VoiceService:
                 spoken = text if text is not None else _PREVIEW_TEXT
                 runtime_dir = await self._ensure_voice_runtime_dir(user_id, owned)
                 if owned.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID:
+                    if not settings.voice.gptsovits_endpoints:
+                        raise ApplicationError(
+                            "未配置 GPT-SoVITS 推理服务地址，请先在服务端配置 VOICE_GPTSOVITS_ENDPOINTS",
+                            status_code=503,
+                            code="VOICE_ENDPOINT_UNCONFIGURED",
+                        )
                     adapters: list[TtsAdapter] = [
                         GptSovitsTtsAdapter(
                             base_url=endpoint,
@@ -559,15 +556,6 @@ class VoiceService:
                         )
                         for endpoint in settings.voice.gptsovits_endpoints
                     ]
-                    adapters.append(EdgeTtsAdapter(BUILTIN_EDGE_VOICES[0].voice_name, synthesizer=synthesize_edge_tts))
-                    adapters.append(
-                        SherpaOnnxTtsAdapter(
-                            settings.voice.offline_tts_path,
-                            num_threads=settings.voice.num_threads,
-                            is_builtin_huayan=True,
-                            synthesizer=synthesize_local_onnx_wav,
-                        )
-                    )
                     return await self._run_tts_chain(TtsFallbackChain(adapters), TtsRequest(text=spoken, speed=speed))
 
                 adapter = SherpaOnnxTtsAdapter(

@@ -199,3 +199,78 @@ def test_voice_cache_lru_eviction(tmp_path: Path):
     assert not old_dir.exists()
     assert mid_dir.exists()
     assert new_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_system_voices_excludes_user_api_sambert_models(monkeypatch):
+    """系统音色列表仅保留内置免费音色，不得混入用户配置的付费 API（如 sambert-*）。"""
+    from app.modules.voice import service as voice_service_mod
+
+    @asynccontextmanager
+    async def fake_open_session():
+        yield object()
+
+    sambert_opt = SimpleNamespace(
+        id="tts-sambert-beth",
+        display_name="sambert-beth-v1",
+        upstream_name="sambert-beth-v1",
+        quota_total=None,
+        quota_used=0,
+        quota_remaining=None,
+        quota_reset_policy=None,
+        quota_expires_at=None,
+        quota_exhausted=False,
+    )
+    cosy_opt = SimpleNamespace(
+        id="tts-cosy",
+        display_name="CosyVoice",
+        upstream_name="cosyvoice-v3.5-flash",
+        quota_total=None,
+        quota_used=0,
+        quota_remaining=None,
+        quota_reset_policy=None,
+        quota_expires_at=None,
+        quota_exhausted=False,
+    )
+
+    class FakeCatalog:
+        def __init__(self, _session):
+            pass
+
+        async def list_speech_models(self, _user_id, kind):
+            return [sambert_opt, cosy_opt] if kind == "tts" else []
+
+    class FakeVoiceRepo:
+        def __init__(self, _session):
+            pass
+
+        async def list_owned(self, _user_id):
+            return []
+
+    monkeypatch.setattr(voice_service_mod, "open_session", fake_open_session)
+    monkeypatch.setattr(voice_service_mod, "ModelCatalogService", FakeCatalog)
+    monkeypatch.setattr(voice_service_mod, "VoiceProfileRepository", FakeVoiceRepo)
+
+    cfg = await VoiceService(AsyncMock()).config(1)
+    system_ids = [item.id for item in cfg.system_voices]
+    assert "tts-sambert-beth" not in system_ids
+    assert all(item.is_free for item in cfg.system_voices)
+    assert [item.id for item in cfg.tts_models] == ["tts-cosy"]
+
+
+@pytest.mark.asyncio
+async def test_edge_tts_failure_raises_without_silent_fallback(monkeypatch):
+    """Edge TTS 失败时必须直接明确报错，不得静默切换为华研音色。"""
+    from app.core.exceptions import ApplicationError
+    from app.infra.speech import BUILTIN_EDGE_VOICES, SpeechProviderError
+    from app.modules.voice import service as voice_service_mod
+
+    async def broken_edge(_voice, _text, *, speed=1.0):
+        raise SpeechProviderError("Edge 语音接口连接超时")
+        yield b""  # pragma: no cover
+
+    monkeypatch.setattr(voice_service_mod, "synthesize_edge_tts", broken_edge)
+    svc = VoiceService(AsyncMock())
+    with pytest.raises(ApplicationError, match="Edge 语音接口连接超时") as exc_info:
+        await svc.preview(1, PlaybackRequest(system_model_id=BUILTIN_EDGE_VOICES[0].id, text="你好"))
+    assert exc_info.value.status_code == 502
