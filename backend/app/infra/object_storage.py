@@ -51,6 +51,11 @@ def make_voice_object_key(user_id: int, voice_id: UUID, suffix: str = ".zip") ->
     return f"{user_id}/{voice_id}{suffix.lower()}"
 
 
+def make_checkpoint_prefix(doc_id: UUID) -> str:
+    """知识库解析断点在 MinIO 桶中的对象前缀（零本地磁盘持久化）。"""
+    return f"_checkpoints/{doc_id}/"
+
+
 def checkpoint_anchor_for_document(doc_id: UUID, storage_path: str) -> Path:
     """为解析断点检查点提供稳定的本地锚点路径；存量本地路径沿用原文件同级目录，MinIO 文档落入 checkpoints 子目录。"""
     if is_minio_uri(storage_path):
@@ -275,6 +280,43 @@ class ObjectStorage:
             await asyncio.to_thread(self._delete_object_sync, storage_path)
         except Exception:  # noqa: BLE001
             logger.warning("清理对象失败（已记录待后续巡检）", storage_path=storage_path, exc_info=True)
+
+    def default_knowledge_bucket(self) -> str:
+        return settings.minio.knowledge_bucket
+
+    def put_text_sync(self, object_key: str, text: str, *, bucket: str | None = None) -> str:
+        target_bucket = bucket or settings.minio.knowledge_bucket
+        return self._put_bytes_sync(target_bucket, object_key, text.encode("utf-8"), "text/plain; charset=utf-8")
+
+    def get_text_sync(self, object_key: str, *, bucket: str | None = None) -> str | None:
+        target_bucket = bucket or settings.minio.knowledge_bucket
+        client = self._get_client()
+        response = None
+        try:
+            response = client.get_object(target_bucket, object_key)
+            return response.read().decode("utf-8")
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "code", None) in _NOT_FOUND_CODES:
+                return None
+            raise
+        finally:
+            if response is not None:
+                if hasattr(response, "close"):
+                    response.close()
+                if hasattr(response, "release_conn"):
+                    response.release_conn()
+
+    def list_keys_sync(self, prefix: str, *, bucket: str | None = None) -> list[str]:
+        target_bucket = bucket or settings.minio.knowledge_bucket
+        client = self._get_client()
+        if not client.bucket_exists(target_bucket):
+            return []
+        keys: list[str] = []
+        for obj in client.list_objects(target_bucket, prefix=prefix, recursive=True):
+            object_name = getattr(obj, "object_name", None)
+            if object_name:
+                keys.append(str(object_name))
+        return sorted(keys)
 
     def _delete_prefix_sync(self, bucket: str, prefix: str) -> None:
         client = self._get_client()

@@ -30,7 +30,7 @@ backend/app/
   - `console/router.py` 拆分为 `routers/{deps,users_router,roles_router,content_router,mail_router}.py`，`console/service.py` 组合 6 个子域服务，`console/analytics.py` 拆出 `analytics_metrics.py` 与 `analytics_schemas.py`；
   - `models/service.py` 组合 `bailian_service.py` 与 `speech_service.py`，`models/catalog_sync.py` 负责运行时 `ModelRegistry` 快照构建与 `LISTEN/NOTIFY` 失效同步；
   - `infra/llm/strategies.py` 采用 Strategy + Registry + Template Method 对接四大平台官方包，`infra/model_quota.py` 负责调用额度消耗累加及百炼 403 `AllocationQuota.FreeTierOnly` 即时熔断标记；
-  - `knowledge/service.py` 组合 `document_service.py` 与 `vector_cleanup.py`；上传原始文件存 MinIO 独立业务桶（`infra/object_storage.py`，PG `documents.storage_path` 记录 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{ext}`，兼容存量本地路径）；`ParentChunkRepository.fetch_scoped_configs` 按范围内已启用就绪文档的实际向量模型动态聚合，采用确定性多库配置合并（`_merge_scoped_configs`）并执行多集合 RRF 融合检索；
+  - `knowledge/service.py` 组合 `document_service.py` 与 `vector_cleanup.py`；上传原始文件与解析断点（`_checkpoints/{doc_id}/`）均存 MinIO 独立业务桶（`infra/object_storage.py`，PG `documents.storage_path` 记录 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{ext}`，兼容存量本地路径），知识库实现零本地磁盘持久化；`ParentChunkRepository.fetch_scoped_configs` 按范围内已启用就绪文档的实际向量模型动态聚合，采用确定性多库配置合并（`_merge_scoped_configs`）并执行多集合 RRF 融合检索；
   - `infra/speech/` 与 `modules/voice/` 采用策略与存储分离设计：
     - `archive_manager.py` 通过 `_ModelArchiveManager` 单飞下载并预热 `SenseVoiceSmall`（离线 CPU 语音识别，优先 `hf-mirror.com`、回退 GitHub）；
     - `providers/edge_tts.py` 提供 6 个免费微软中文神经系统音色（晓晓、云希、晓伊、云健、云扬、云夏），系统音色不混入用户付费 API 模型，且不做跨音色静默降级；

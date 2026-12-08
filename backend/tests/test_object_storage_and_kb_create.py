@@ -204,3 +204,46 @@ async def test_upload_document_stores_object_in_minio_and_rolls_back_on_db_error
             user_id=9, kb_id=kb_id, upload_file=UploadFile(filename="fail.md", file=io.BytesIO(b"abc")),
         )
     assert len(fake_client.objects) == before_count
+
+
+def test_parse_checkpoint_persists_to_minio_without_local_files(tmp_path):
+    """MinIO 文档的解析断点全程读写 MinIO，不在本地磁盘创建任何文件。"""
+    import io
+    from types import SimpleNamespace
+    from app.infra.object_storage import ObjectStorage
+    from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
+
+    class _MinioTextClient(_FakeMinioClient):
+        def get_object(self, bucket, key):
+            if (bucket, key) not in self.objects:
+                raise _FakeMinioError("NoSuchKey")
+            return io.BytesIO(self.objects[(bucket, key)])
+
+        def list_objects(self, bucket, prefix="", recursive=True):
+            return [
+                SimpleNamespace(object_name=k)
+                for (b, k) in self.objects
+                if b == bucket and k.startswith(prefix)
+            ]
+
+    fake = _MinioTextClient()
+    storage = ObjectStorage(client=fake)
+    doc_id = uuid4()
+    uri = build_minio_uri("knowledge-documents", f"1/{uuid4()}/{doc_id}.pdf")
+
+    cp = ParseCheckpoint.for_document(doc_id, uri, storage=storage)
+    assert cp.path is None
+    cp.set_total_pages(10)
+    cp.save_batch(0, 5, "# 第一部分")
+    cp.save_raw_markdown("# 原始")
+    cp.save_markdown("# 终稿")
+
+    assert cp.progress() == (5, 10)
+    assert cp.batch_texts() == [(0, 5, "# 第一部分")]
+    assert cp.load_raw_markdown() == "# 原始"
+    assert cp.load_markdown() == "# 终稿"
+    assert list(tmp_path.iterdir()) == []
+
+    cp.clear()
+    assert cp.progress() == (None, None)
+    assert cp.load_markdown() is None
