@@ -24,7 +24,7 @@ export function LoginForm() {
     setFormError(null);
 
     const trimmedUsername = username.trim();
-    const nextUsernameError = trimmedUsername.length < 2 ? '用户名长度不能少于 2 个字符' : undefined;
+    const nextUsernameError = trimmedUsername.length < 2 ? '请输入用户名或邮箱' : undefined;
     const nextPasswordError = !password ? '请输入登录密码' : undefined;
     setUsernameError(nextUsernameError);
     setPasswordError(nextPasswordError);
@@ -45,7 +45,7 @@ export function LoginForm() {
     <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-4">
       <div>
         <label htmlFor="auth-username" className="mb-1.5 block text-xs font-medium text-[#0F172A]">
-          用户名
+          用户名或邮箱
         </label>
         <input
           id="auth-username"
@@ -61,10 +61,10 @@ export function LoginForm() {
           onBlur={() => {
             const trimmed = username.trim();
             if (trimmed.length > 0 && trimmed.length < 2) {
-              setUsernameError('用户名长度不能少于 2 个字符');
+              setUsernameError('请输入用户名或邮箱');
             }
           }}
-          placeholder="输入你的用户名"
+          placeholder="输入用户名或邮箱"
           autoFocus
           autoComplete="username"
           className={cn(

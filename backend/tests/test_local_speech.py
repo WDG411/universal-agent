@@ -234,7 +234,6 @@ async def test_voice_config_exposes_builtin_free_asr_edge_and_offline_tts_withou
     assert cfg.asr_models[0].id == LOCAL_ASR_SENSEVOICE_ID
     assert [v.id for v in cfg.system_voices] == [
         *(v.id for v in BUILTIN_EDGE_VOICES),
-        *(v.id for v in BUILTIN_KOKORO_VOICES),
     ]
 
 

@@ -122,9 +122,11 @@ class AuthService:
         return UserInfo.model_validate(user)
 
     async def login(self, request: LoginRequest) -> IssuedSession:
-        """验证账号和口令，历史不可逆哈希登录成功后自动升级为可逆密文，再创建可撤销会话"""
+        """验证账号（支持用户名或邮箱）和口令，历史不可逆哈希登录成功后自动升级为可逆密文，再创建可撤销会话"""
         username = request.username.strip()
         user = await self.repo.get_by_username(username)
+        if user is None and "@" in username:
+            user = await self.repo.get_by_email(username.lower())
         if user is None or user.status != "active":
             await to_thread.run_sync(
                 verify_password, request.password, _get_dummy_password_hash(), limiter=_password_limiter,

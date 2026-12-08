@@ -274,3 +274,31 @@ async def test_edge_tts_failure_raises_without_silent_fallback(monkeypatch):
     with pytest.raises(ApplicationError, match="Edge 语音接口连接超时") as exc_info:
         await svc.preview(1, PlaybackRequest(system_model_id=BUILTIN_EDGE_VOICES[0].id, text="你好"))
     assert exc_info.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_auth_login_supports_username_or_email(monkeypatch):
+    """登录接口支持用户名或邮箱（邮箱不区分大小写）。"""
+    from app.modules.auth.schemas import LoginRequest
+    from app.modules.auth.service import AuthService
+
+    pw_hash = security.hash_password("Secret!2026")
+    fake_user = SimpleNamespace(
+        id=42,
+        username="alice",
+        email="alice@example.com",
+        password_hash=pw_hash,
+        status="active",
+    )
+
+    svc = AuthService(session=object())  # type: ignore[arg-type]
+    svc.repo.get_by_username = AsyncMock(side_effect=lambda u: fake_user if u == "alice" else None)
+    svc.repo.get_by_email = AsyncMock(side_effect=lambda e: fake_user if e == "alice@example.com" else None)
+    svc.sessions.create = AsyncMock(return_value=SimpleNamespace(response=SimpleNamespace(user=fake_user)))
+
+    res_user = await svc.login(LoginRequest(username="alice", password="Secret!2026"))
+    assert res_user.response.user.id == 42
+
+    res_email = await svc.login(LoginRequest(username="Alice@Example.COM", password="Secret!2026"))
+    assert res_email.response.user.id == 42
+    svc.repo.get_by_email.assert_awaited_once_with("alice@example.com")
