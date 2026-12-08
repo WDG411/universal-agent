@@ -21,7 +21,7 @@ if "mineru" not in sys.modules:
 from app.infra.object_storage import (
     MinioDocumentStore,
     build_minio_uri,
-    checkpoint_anchor_for_document,
+    make_checkpoint_prefix,
     is_minio_uri,
     make_knowledge_object_key,
     parse_minio_uri,
@@ -150,14 +150,12 @@ async def test_minio_document_store_roundtrip_prefix_cleanup_and_legacy_local_co
         downloaded_path = downloaded
     assert not downloaded_path.exists()
 
-    anchor = checkpoint_anchor_for_document(doc_id, uri)
-    assert anchor.parent.name == "checkpoints"
+    assert make_checkpoint_prefix(doc_id) == f"_checkpoints/{doc_id}/"
 
     # 兼容存量本地文件路径
     assert await store.exists(str(src)) is True
     async with store.open_local_copy(str(src)) as legacy:
         assert legacy == src
-    assert checkpoint_anchor_for_document(doc_id, str(src)) == src
 
     await store.delete_prefix(f"3/{kb_id}/", bucket="knowledge-documents")
     assert await store.exists(uri) is False

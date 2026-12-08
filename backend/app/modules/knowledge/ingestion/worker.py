@@ -25,6 +25,7 @@ from ..exceptions import DocumentParseError  # 将无可用正文转为用户可
 from ..models import IngestionJob, KnowledgeBase, KnowledgeDocument, KnowledgeUserSettings  # 持久化文件和入库状态。
 from ..notifications import INGESTION_QUEUE_CHANNEL, notify_ingestion_change, notify_ingestion_queued  # 发布进度和队列通知。
 from ..repository import KnowledgeRepository  # 在一个事务中发布文档与任务状态。
+from .adapters import adapt_markdown_repairer
 from .chunking import ChunkingConfig  # 反序列化已确认的分块策略。
 from .parse_checkpoint import ParseCheckpoint, ParsePaused  # 原文解析可恢复并支持协作停机。
 from .queue import HEARTBEAT_SECONDS, LeaseLost, claim, renew, require_lease, unlock_document  # 领取和校验文档所有权。
@@ -149,12 +150,9 @@ async def _prepare_markdown(
 
     display_path = Path(file_name)
     try:
-        if strategies.repair_markdown is not None:
-            params = inspect.signature(strategies.repair_markdown).parameters
-            if "checkpoint" in params:
-                markdown = await strategies.repair_markdown(display_path, raw, user_id, checkpoint=checkpoint)
-            else:
-                markdown = await strategies.repair_markdown(display_path, raw, user_id)
+        repairer = adapt_markdown_repairer(strategies.repair_markdown)
+        if repairer is not None:
+            markdown = await repairer(display_path, raw, user_id, checkpoint=checkpoint)
         else:
             markdown = await strategies.normalize_titles(display_path, raw, user_id)
         if not isinstance(markdown, str) or not markdown.strip():

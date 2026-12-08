@@ -56,13 +56,6 @@ def make_checkpoint_prefix(doc_id: UUID) -> str:
     return f"_checkpoints/{doc_id}/"
 
 
-def checkpoint_anchor_for_document(doc_id: UUID, storage_path: str) -> Path:
-    """为解析断点检查点提供稳定的本地锚点路径；存量本地路径沿用原文件同级目录，MinIO 文档落入 checkpoints 子目录。"""
-    if is_minio_uri(storage_path):
-        return settings.rag.storage_path / "checkpoints" / f"{doc_id}.src"
-    return Path(storage_path)
-
-
 class ObjectStorage:
     """通用 MinIO 对象存储客户端（线程安全懒加载，按业务桶隔离，兼容存量本地路径）。"""
 
