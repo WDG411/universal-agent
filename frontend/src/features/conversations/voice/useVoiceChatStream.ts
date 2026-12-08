@@ -64,6 +64,7 @@ export interface VoiceTurnParams {
   speed: number;
   kbIds: string[];
   models: ModelSelections;
+  onRunStarted?: (runId: string) => void;
 }
 
 export function useVoiceChatStream() {
@@ -207,8 +208,15 @@ export function useVoiceChatStream() {
           if (parsed.message) setError(parsed.message);
           continue;
         }
+        if (raw.event === 'error') {
+          const parsed = JSON.parse(raw.data) as { message?: string };
+          if (parsed.message) setError(parsed.message);
+        }
         const chatEvent = decodeAgentSseEvent(raw.event, raw.data);
         if (chatEvent) {
+          if (chatEvent.event === 'run_start') {
+            params.onRunStarted?.(chatEvent.data.run_id);
+          }
           useChatStore.getState().dispatchEvent(params.threadId, chatEvent);
         }
       }
