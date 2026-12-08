@@ -123,7 +123,7 @@ class GraphStreamTranslator:
     run_id: str
     thread_id: UUID
     review_strategy: ReviewStrategy | None = None
-    skip_finalize_review: bool = False
+    skip_finalize_review: bool = True
     _started_at: float = field(default_factory=time.perf_counter, init=False)
     _interrupted: bool = field(default=False, init=False)
     _seen_tool_calls: set[str] = field(default_factory=set, init=False)
