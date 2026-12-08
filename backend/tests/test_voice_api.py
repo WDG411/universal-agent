@@ -30,10 +30,10 @@ def voice_api(monkeypatch):
     with connect(settings.db.checkpoint_url) as db:
         ids.owner, ids.other = [
             db.execute(
-                "INSERT INTO identity.users (username, password_hash) VALUES (%s, 'test') RETURNING id",
-                (f"voice_api_{uuid4().hex}",),
+                "INSERT INTO identity.users (username, email, password_hash) VALUES (%s, %s, 'test') RETURNING id",
+                (uname, f"{uname}@example.com"),
             ).fetchone()[0]
-            for _ in range(2)
+            for uname in (f"voice_api_{uuid4().hex}", f"voice_api_{uuid4().hex}")
         ]
         platform_id = db.execute(
             "INSERT INTO model_catalog.platforms (user_id, name, provider) VALUES (%s, 'Fixture', 'dashscope') RETURNING id",

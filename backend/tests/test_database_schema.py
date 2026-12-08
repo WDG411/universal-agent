@@ -23,8 +23,8 @@ def test_docker_schema_and_ingestion_constraints(insert_embedding_model):  # 验
         identifiers = [f"schema_{uuid4().hex}" for _ in range(2)]  # 设置identifiers。
         owner, another_user = [  # 设置(owner, another_user)。
             db.execute(  # 使用db作为当前表达式的输入。
-                "INSERT INTO identity.users (username, password_hash) VALUES (%s, 'test') RETURNING id",  # 附加这行文字到当前模板或固定值。
-                (name,),  # 使用name作为当前表达式的输入。
+                "INSERT INTO identity.users (username, email, password_hash) VALUES (%s, %s, 'test') RETURNING id",  # 附加这行文字到当前模板或固定值。
+                (name, f"{name}@example.com"),  # 使用name作为当前表达式的输入。
             ).fetchone()[0]  # 使用固定值明确本项参数。
             for name in identifiers  # 持续消费当前序列的元素。
         ]  # 上下文全部进入后执行下面的步骤。
@@ -83,9 +83,10 @@ def test_legacy_tokens_cannot_authenticate_against_new_user_ids():  # 验证 leg
 
 def test_docker_speech_schema_constraints():
     with connect(settings.db.checkpoint_url) as db:
+        speech_name = f"speech_schema_{uuid4().hex}"
         owner_id = db.execute(
-            "INSERT INTO identity.users (username, password_hash) VALUES (%s, 'test') RETURNING id",
-            (f"speech_schema_{uuid4().hex}",),
+            "INSERT INTO identity.users (username, email, password_hash) VALUES (%s, %s, 'test') RETURNING id",
+            (speech_name, f"{speech_name}@example.com"),
         ).fetchone()[0]
         platform_id = db.execute(
             "INSERT INTO model_catalog.platforms (user_id, name, provider) VALUES (%s, 'Fixture', 'dashscope') RETURNING id",

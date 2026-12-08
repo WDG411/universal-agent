@@ -6,7 +6,7 @@ from base64 import b64decode, b64encode, urlsafe_b64encode
 from hashlib import sha256
 import os
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -18,31 +18,45 @@ CLIENT_PUBKEY_HEADER = "X-Client-Pubkey"
 TRANSPORT_SECRET_PREFIX = "enc:v1:"
 
 
-def _cipher() -> Fernet:
-    # 强制使用独立的凭据加密材料，与 JWT_SECRET_KEY 彻底解耦，避免轮换 JWT 密钥导致存库密文无法解密。
-    source = settings.model_credentials.secret.strip()
-    if not source:
-        raise ApplicationError(
-            "服务端未配置独立的 MODEL_API_KEY_ENCRYPTION_SECRET，无法加解密敏感凭据",
-            status_code=500,
-            code="MODEL_KEY_SECRET_UNCONFIGURED",
-        )
-    key = sha256(b"agent-react:model-api-key:v1\0" + source.encode("utf-8")).digest()
+def _derive_fernet(secret: str) -> Fernet:
+    key = sha256(b"agent-react:model-api-key:v1\0" + secret.encode("utf-8")).digest()
     return Fernet(urlsafe_b64encode(key))
 
 
+def _secret_candidates() -> list[str]:
+    """返回主密钥及可选的历史遗留密文密钥（用于平滑解密存量密文，新写入统一使用应用主密钥）。"""
+    primary = settings.app_secret
+    legacy = (settings.model_credentials.secret or "").strip()
+    candidates: list[str] = []
+    if primary:
+        candidates.append(primary)
+    if legacy and legacy not in candidates:
+        candidates.append(legacy)
+    if not candidates:
+        raise ApplicationError(
+            "服务端未配置统一密钥 APP_SECRET_KEY，无法加解密敏感凭据",
+            status_code=500,
+            code="APP_SECRET_UNCONFIGURED",
+        )
+    return candidates
+
+
+def _cipher() -> MultiFernet:
+    return MultiFernet([_derive_fernet(secret) for secret in _secret_candidates()])
+
+
 def encrypt_key(value: str) -> bytes:
-    """使用应用级独立密钥加密敏感凭据文本。"""
+    """使用统一应用密钥加密敏感凭据文本。"""
     return _cipher().encrypt(value.encode("utf-8"))
 
 
 def decrypt_key(value: bytes) -> str:
-    """解密敏感凭据密文；密钥不匹配或密文损坏时抛出业务错误。"""
+    """解密敏感凭据密文（优先使用统一主密钥，并兼容解密历史独立密钥密文）。"""
     try:
         return _cipher().decrypt(value).decode("utf-8")
     except InvalidToken as exc:
         raise ApplicationError(
-            "无法读取已加密凭据，请检查服务端 MODEL_API_KEY_ENCRYPTION_SECRET 配置",
+            "无法读取已加密凭据，请检查服务端 APP_SECRET_KEY 配置",
             code="MODEL_KEY_DECRYPTION_FAILED",
         ) from exc
 

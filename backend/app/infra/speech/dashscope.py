@@ -259,7 +259,9 @@ class DashScopeSpeech:
     async def delete_voice(self, voice: str) -> None:
         await self._post_voice({"action": "delete_voice", "voice_id": voice}, ignore_missing=True)
 
-    async def synthesize(self, model: str, voice: str | None, text: str) -> AsyncGenerator[bytes, None]:
+    async def synthesize(
+        self, model: str, voice: str | None, text: str, *, speed: float = 1.0,
+    ) -> AsyncGenerator[bytes, None]:
         spec = get_tts_spec(model)
         if spec is None:
             raise SpeechInputError("当前语音合成模型暂不受支持")
@@ -267,7 +269,7 @@ class DashScopeSpeech:
             raise SpeechInputError("音色类型与语音合成模型不匹配")
         if not text.strip() or len(text) > MAX_TTS_TEXT_CHARS:
             raise SpeechInputError(f"请提供一段不超过 {MAX_TTS_TEXT_CHARS} 字的回复用于朗读")
-        stream = TTS_STRATEGIES[spec.family].synthesize(spec, voice, text, self._connection)
+        stream = TTS_STRATEGIES[spec.family].synthesize(spec, voice, text, self._connection, speed=speed)
         async with aclosing(stream):
             async for chunk in stream:
                 yield chunk

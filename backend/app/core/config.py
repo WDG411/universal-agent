@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from dotenv import dotenv_values
-from pydantic import Field, PostgresDsn, computed_field
+from pydantic import AliasChoices, Field, PostgresDsn, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -86,10 +86,10 @@ class DatabaseSettings(EnvSettings):
 
 
 class JWTSettings(EnvSettings):
-    """JWT 令牌签发与校验配置"""
+    """统一应用密钥与令牌有效期配置（优先读取 APP_SECRET_KEY，向后兼容 JWT_SECRET_KEY）"""
 
-    secret_key: str = Field(alias="JWT_SECRET_KEY")
-    algorithm: str = Field(alias="JWT_ALGORITHM")
+    secret_key: str = Field(validation_alias=AliasChoices("APP_SECRET_KEY", "JWT_SECRET_KEY"))
+    algorithm: str = Field(alias="JWT_ALGORITHM", default="HS256")
     expire_minutes: int = Field(alias="JWT_ACCESS_EXPIRE_MINUTES", default=15, ge=1, le=60)
     refresh_days: int = Field(alias="AUTH_REFRESH_DAYS", default=30, ge=1, le=90)
     secure_cookie: bool | None = Field(alias="AUTH_COOKIE_SECURE", default=None)
@@ -104,7 +104,7 @@ class RedisSettings(EnvSettings):
 
 
 class ModelCredentialsSettings(EnvSettings):
-    """数据库模型密钥的部署侧加密材料。"""
+    """历史遗留的独立密文密钥（可选，仅用于兼容解密存量密文；新加密统一使用 APP_SECRET_KEY）。"""
 
     secret: str = Field(alias="MODEL_API_KEY_ENCRYPTION_SECRET", default="")
 
@@ -168,6 +168,7 @@ class VoiceSettings(EnvSettings):
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
     offline_tts_model_dir: str = Field(alias="VOICE_OFFLINE_TTS_MODEL_DIR", default="")
     max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=1024 * 1024 * 1024, ge=1024)
+    cache_max_bytes: int = Field(alias="VOICE_CACHE_MAX_BYTES", default=2 * 1024 * 1024 * 1024, ge=64 * 1024 * 1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
     auto_download_sensevoice: bool = Field(alias="VOICE_AUTO_DOWNLOAD_SENSEVOICE", default=True)
     auto_download_offline_tts: bool = Field(alias="VOICE_AUTO_DOWNLOAD_OFFLINE_TTS", default=True)
@@ -185,6 +186,11 @@ class VoiceSettings(EnvSettings):
     def storage_path(self) -> Path:
         path = Path(self.storage_dir)
         return path if path.is_absolute() else (APP_ROOT / path)
+
+    @property
+    def tmp_path(self) -> Path:
+        """大文件语音包拉取与导出使用的磁盘临时目录，避免占满 /tmp tmpfs 内存盘。"""
+        return self.storage_path / "tmp"
 
     @property
     def sensevoice_path(self) -> Path:
@@ -216,6 +222,11 @@ class Settings(BaseSettings):
     minio: MinioSettings = Field(default_factory=MinioSettings)
     rag: RAGSettings = Field(default_factory=RAGSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
+
+    @property
+    def app_secret(self) -> str:
+        """应用级统一主密钥（用于令牌签名、用户密码加密及敏感凭据存库加密）。"""
+        return self.jwt.secret_key.strip()
 
 
 settings = Settings()

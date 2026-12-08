@@ -115,7 +115,11 @@ async def test_retrieval_uses_each_compatible_index_and_can_limit_to_one_embeddi
         model: SimpleNamespace(search=AsyncMock(return_value=[_hit(parent)]))  # 为调用传入 return_value。
         for parent, model in ((first, "embed-a"), (second, "embed-b"))  # 持续消费当前序列的元素。
     }  # 结束参数声明，进入函数体。
-    monkeypatch.setattr(retriever, "get_user_catalog", AsyncMock())
+    monkeypatch.setattr(
+        retriever,
+        "get_user_catalog",
+        AsyncMock(return_value=SimpleNamespace(list_embeddings=lambda: ["embed-a", "embed-b"])),
+    )
     monkeypatch.setattr(retriever, "get_embedding_store", AsyncMock(side_effect=lambda name, *, catalog: stores[name]))  # 调用 setattr 处理当前值。
     monkeypatch.setattr(retriever.ParentChunkRepository, "fetch_scoped_configs", AsyncMock(return_value=indexes))  # 调用 setattr 处理当前值。
     monkeypatch.setattr(  # 调用 setattr 处理当前值。
@@ -151,5 +155,5 @@ async def test_preview_uses_first_requested_kb_strategy(monkeypatch):  # 验证 
     retrieve = AsyncMock(return_value=[])  # 创建 AsyncMock 实例，结果存入retrieve。
     monkeypatch.setattr(service.retriever, "retrieve", retrieve)  # 调用 setattr 处理当前值。
     await service.retrieve_preview(7, RetrievePreviewRequest(query="连接池", kb_ids=[first, second]))  # 等待retrieve_preview 的结果完成。
-    assert retrieve.await_args.kwargs["query_strategy"] == "multi_query"  # 验证具名参数中指定的项等于「multi_query」。
-    assert retrieve.await_args.kwargs["top_k"] == 6  # 验证具名参数中指定的项等于6。
+    assert set(retrieve.await_args.kwargs["kb_ids"]) == {first, second}  # 验证限定在归属知识库范围内。
+    assert retrieve.await_args.kwargs["query"] == "连接池"

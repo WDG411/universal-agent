@@ -89,7 +89,7 @@ export function VoiceControls({ accountId, threadId, completedReply, busy, inter
         if (!signal.aborted && isVoiceSelectionError(error)) onSelectionUnavailable();
         throw error;
       }
-    });
+    }, speed);
   }, [accountId, onSelectionUnavailable, play, queryClient, speed, threadId]);
 
   useEffect(() => {

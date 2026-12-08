@@ -104,6 +104,7 @@ def configure_http(app: FastAPI) -> None:  # 集中注册跨域、访问日志�
         allow_credentials=True,  # 为调用传入 allow_credentials。
         allow_methods=["GET", "POST", "OPTIONS"],  # 为调用传入 allow_methods。
         allow_headers=["*"],  # 为调用传入 allow_headers。
+        expose_headers=["X-Voice-Speed-Applied", "X-Request-ID"],  # 暴露语速标记与请求追踪头。
     )  # 结束参数声明，进入函数体。
     app.middleware("http")(access_log_middleware)  # 执行构造好的可调用对象。
     app.add_exception_handler(RequestValidationError, handle_validation_error)  # 调用 add_exception_handler 处理当前值。

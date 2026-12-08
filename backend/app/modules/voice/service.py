@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
 from functools import partial
+import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -101,6 +102,58 @@ def _legacy_local_voice_dir(user_id: int, voice_id: UUID) -> Path:
 
 def _cached_voice_dir(user_id: int, voice_id: UUID) -> Path:
     return settings.voice.storage_path / "cache" / str(user_id) / str(voice_id)
+
+
+def _ensure_voice_tmp_dir() -> Path:
+    tmp_dir = settings.voice.tmp_path
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    return tmp_dir
+
+
+def _dir_size_bytes(root: Path) -> int:
+    total = 0
+    if not root.exists():
+        return 0
+    for item in root.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _enforce_voice_cache_limit(cache_root: Path, max_bytes: int, *, keep_dir: Path | None = None) -> None:
+    """按最近访问时间（mtime）淘汰超出容量上限的音色缓存目录，避免磁盘无限增长。"""
+    if not cache_root.is_dir() or max_bytes <= 0:
+        return
+    keep_resolved = keep_dir.resolve() if keep_dir is not None else None
+    entries: list[tuple[float, int, Path]] = []
+    total = 0
+    for user_dir in cache_root.iterdir():
+        if not user_dir.is_dir():
+            continue
+        for voice_dir in user_dir.iterdir():
+            if not voice_dir.is_dir():
+                continue
+            size = _dir_size_bytes(voice_dir)
+            total += size
+            try:
+                mtime = voice_dir.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            entries.append((mtime, size, voice_dir))
+    if total <= max_bytes:
+        return
+    entries.sort(key=lambda item: item[0])
+    for _, size, voice_dir in entries:
+        if total <= max_bytes:
+            break
+        if keep_resolved is not None and voice_dir.resolve() == keep_resolved:
+            continue
+        remove_onnx_voice_dir(voice_dir)
+        total -= size
+        logger.info("已按 LRU 淘汰过期音色缓存", voice_dir=str(voice_dir), freed_bytes=size)
 
 
 def _spoken_text(content: str) -> str:
@@ -303,15 +356,18 @@ class VoiceService:
 
         safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
         filename = f"{safe_name}.zip"
+        tmp_root = await to_thread.run_sync(_ensure_voice_tmp_dir)
         if is_minio_uri(profile.upstream_voice_id):
             try:
-                async with get_object_storage().open_local_copy(profile.upstream_voice_id) as archive:
+                async with get_object_storage().open_local_copy(
+                    profile.upstream_voice_id, temp_dir=tmp_root,
+                ) as archive:
                     yield filename, archive
             except FileNotFoundError as exc:
                 raise ApplicationError("音色模型包在对象存储中已丢失", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
             return
 
-        with TemporaryDirectory(prefix="voice_export_") as directory:
+        with TemporaryDirectory(prefix="voice_export_", dir=str(tmp_root)) as directory:
             archive = Path(directory) / "voice.zip"
             try:
                 await to_thread.run_sync(write_onnx_voice_zip, _legacy_local_voice_dir(user_id, voice_id), archive)
@@ -331,11 +387,18 @@ class VoiceService:
             else is_offline_tts_ready(cache_dir)
         )
         if ready:
+            try:
+                os.utime(cache_dir, None)
+            except OSError:
+                pass
             return cache_dir
 
         handler = VOICE_PACKAGE_REGISTRY.get(profile.model_id)
+        tmp_root = await to_thread.run_sync(_ensure_voice_tmp_dir)
         try:
-            async with get_object_storage().open_local_copy(profile.upstream_voice_id) as archive:
+            async with get_object_storage().open_local_copy(
+                profile.upstream_voice_id, temp_dir=tmp_root,
+            ) as archive:
                 await to_thread.run_sync(partial(
                     extract_voice_zip,
                     archive,
@@ -344,6 +407,14 @@ class VoiceService:
                     max_single_file_bytes=handler.max_single_file_bytes if handler else 300 * 1024 * 1024,
                     max_files=handler.max_files if handler else 2000,
                 ))
+            await to_thread.run_sync(
+                partial(
+                    _enforce_voice_cache_limit,
+                    settings.voice.storage_path / "cache",
+                    settings.voice.cache_max_bytes,
+                    keep_dir=cache_dir,
+                )
+            )
         except FileNotFoundError as exc:
             raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
         except SpeechProviderError as exc:
@@ -506,7 +577,7 @@ class VoiceService:
                 )
                 return self._wrap_local_stream(adapter.synthesize(TtsRequest(text=spoken, speed=speed))), adapter.media_type
 
-        return self._synthesize_dashscope(user_id, target, text), "audio/mpeg"
+        return self._synthesize_dashscope(user_id, target, text, speed=speed), "audio/mpeg"
 
     @staticmethod
     async def _wrap_local_stream(stream: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
@@ -518,7 +589,7 @@ class VoiceService:
             raise speech_error(exc) from exc
 
     async def _synthesize_dashscope(
-        self, user_id: int, target: PlaybackRequest, text: str | None = None,
+        self, user_id: int, target: PlaybackRequest, text: str | None = None, *, speed: float = 1.0,
     ) -> AsyncGenerator[bytes, None]:
         if target.voice_id is not None:
             profile, model = await self._voice_model(user_id, target.voice_id, for_playback=True)
@@ -534,7 +605,7 @@ class VoiceService:
             preview = spec.system_preview
         spoken = text if text is not None else preview
         try:
-            stream = _provider(model).synthesize(model.upstream_name, upstream_voice, spoken)
+            stream = _provider(model).synthesize(model.upstream_name, upstream_voice, spoken, speed=speed)
             async with aclosing(stream):
                 async for chunk in stream:
                     yield chunk
