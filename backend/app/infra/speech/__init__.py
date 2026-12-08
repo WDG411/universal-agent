@@ -38,7 +38,7 @@ from .local import (
     warmup_offline_tts_model,
     warmup_sensevoice_model,
 )
-from .onnx_package import extract_voice_zip
+from .onnx_package import extract_voice_zip, write_onnx_voice_zip
 from .package_registry import (
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
     VOICE_PACKAGE_REGISTRY,
@@ -128,6 +128,7 @@ __all__ = [
     "is_self_owned_voice",
     "is_sensevoice_ready",
     "pack_onnx_voice_zip",
+    "write_onnx_voice_zip",
     "remove_onnx_voice_dir",
     "reset_gptsovits_endpoint_state",
     "synthesize_edge_tts",

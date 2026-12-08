@@ -1,11 +1,13 @@
 from collections.abc import AsyncGenerator
+from io import SEEK_END
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-from anyio import move_on_after
+from anyio import move_on_after, to_thread
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from app.core.config import settings
@@ -134,21 +136,34 @@ async def import_onnx_voice(
     package: AudioFile,
 ) -> VoiceProfileItem:
     await _limit("enroll", user_id)
-    max_mb = max(1, settings.voice.max_onnx_zip_bytes // (1024 * 1024))
-    data = await _read_upload(
-        package,
-        settings.voice.max_onnx_zip_bytes,
-        too_large_message=f"音色模型包超过大小限制（最大 {max_mb} MB）",
-    )
-    return await service.import_onnx_voice(user_id, name, data)
+    limit = settings.voice.max_onnx_zip_bytes
+    try:
+        size = package.size
+        if size is None:
+            size = await to_thread.run_sync(package.file.seek, 0, SEEK_END)
+        if size > limit:
+            max_mb = max(1, limit // (1024 * 1024))
+            raise ApplicationError(
+                f"音色模型包超过大小限制（最大 {max_mb} MB）", status_code=413, code="VOICE_AUDIO_TOO_LARGE",
+            )
+        return await service.import_onnx_voice(user_id, name, package.file)
+    finally:
+        await package.close()
 
 
-@router.get("/download/{voice_id}", summary="导出下载自有音色模型包")
-async def download_onnx_voice(service: Service, user_id: UserId, voice_id: UUID) -> Response:
-    filename, archive = await service.download_onnx_voice(user_id, voice_id)
+async def _voice_download(service: Service, user_id: UserId, voice_id: UUID) -> AsyncGenerator[tuple[str, Path], None]:
+    async with service.open_onnx_voice_download(user_id, voice_id) as download:
+        yield download
+
+
+@router.get("/download/{voice_id}", response_class=FileResponse, summary="导出下载自有音色模型包")
+async def download_onnx_voice(
+    download: Annotated[tuple[str, Path], Depends(_voice_download, scope="request")],
+) -> FileResponse:
+    filename, archive = download
     encoded = quote(filename)
-    return Response(
-        content=archive,
+    return FileResponse(
+        archive,
         media_type="application/zip",
         headers={
             "Content-Disposition": f"attachment; filename=\"voice.zip\"; filename*=UTF-8''{encoded}",

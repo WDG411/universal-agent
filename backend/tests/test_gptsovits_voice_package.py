@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 import zipfile
 
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.infra.object_storage import ObjectStorage, is_minio_uri
@@ -25,8 +27,8 @@ from app.infra.speech import (
     is_self_owned_voice,
     reset_gptsovits_endpoint_state,
 )
-from app.modules.voice import service
-from app.modules.voice.schemas import PlaybackRequest
+from app.modules.voice import router, service
+from app.modules.voice.schemas import PlaybackRequest, VoiceProfileItem
 
 
 def _make_zip(entries: dict[str, bytes]) -> bytes:
@@ -47,6 +49,8 @@ class _FakeMinioClient:
     def __init__(self) -> None:
         self.buckets: set[str] = set()
         self.objects: dict[tuple[str, str], bytes] = {}
+        self.upload_streams: list[tuple[object, int]] = []
+        self.downloaded_paths: list[Path] = []
 
     def bucket_exists(self, bucket: str) -> bool:
         return bucket in self.buckets
@@ -54,8 +58,11 @@ class _FakeMinioClient:
     def make_bucket(self, bucket: str) -> None:
         self.buckets.add(bucket)
 
-    def put_object(self, bucket: str, key: str, data, length: int, content_type: str = "") -> None:
+    def put_object(
+        self, bucket: str, key: str, data, length: int, content_type: str = "", num_parallel_uploads: int = 3,
+    ) -> None:
         assert bucket in self.buckets
+        self.upload_streams.append((data, num_parallel_uploads))
         self.objects[(bucket, key)] = data.read(length)
 
     def stat_object(self, bucket: str, key: str) -> dict:
@@ -66,7 +73,9 @@ class _FakeMinioClient:
     def fget_object(self, bucket: str, key: str, dest_path: str) -> None:
         if (bucket, key) not in self.objects:
             raise _FakeMinioError("NoSuchKey")
-        Path(dest_path).write_bytes(self.objects[(bucket, key)])
+        path = Path(dest_path)
+        path.write_bytes(self.objects[(bucket, key)])
+        self.downloaded_paths.append(path)
 
     def remove_object(self, bucket: str, key: str) -> None:
         self.objects.pop((bucket, key), None)
@@ -178,16 +187,35 @@ async def test_import_download_fallback_synthesize_and_delete_gptsovits_voice_in
         "ref.wav": b"RIFFref",
     })
     svc = service.VoiceService(AsyncMock())
-    created = await svc.import_onnx_voice(12, "我的 GPT-SoVITS", archive)
+    app = FastAPI()
+    app.include_router(router.router)
+    app.dependency_overrides[router._get_service] = lambda: svc
+    app.dependency_overrides[router.get_stream_user_id] = lambda: 12
+    monkeypatch.setattr(router, "_limit", AsyncMock())
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        imported = await client.post(
+            "/api/voice/import-onnx",
+            data={"name": "我的 GPT-SoVITS"},
+            files={"package": ("voice.zip", archive, "application/zip")},
+        )
+        assert imported.status_code == 200
+        created = VoiceProfileItem.model_validate(imported.json())
+        downloaded = await client.get(f"/api/voice/download/{created.id}")
+
     assert created.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID
     assert created.is_local is True
     assert created.status == "ready"
     saved = stored_profiles[created.id]
     assert is_minio_uri(saved.upstream_voice_id)
 
-    filename, downloaded = await svc.download_onnx_voice(12, created.id)
-    assert filename == "我的 GPT-SoVITS.zip"
-    assert downloaded == archive
+    (uploaded_file, upload_workers), = fake_minio.upload_streams
+    assert not isinstance(uploaded_file, io.BytesIO)
+    assert uploaded_file.closed and upload_workers == 1
+
+    assert downloaded.status_code == 200
+    assert "GPT-SoVITS.zip" in downloaded.headers["content-disposition"]
+    assert downloaded.content == archive
+    assert fake_minio.downloaded_paths and not fake_minio.downloaded_paths[-1].exists()
 
     stream, media_type = await svc.preview(12, PlaybackRequest(voice_id=created.id, text="你好世界", speed=1.1))
     assert media_type == "audio/mpeg"
