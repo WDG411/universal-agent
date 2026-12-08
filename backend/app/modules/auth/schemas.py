@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 TrimmedUsername = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=80)]
 TrimmedEmail = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=255)]
+TrimmedLoginAccount = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=255)]
 
 
 class SendEmailCodeRequest(BaseModel):
@@ -32,9 +33,9 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    """用户登录请求体"""
+    """用户登录请求体（username 字段支持传入用户名或邮箱）"""
 
-    username: TrimmedUsername
+    username: TrimmedLoginAccount
     password: str = Field(min_length=1, max_length=128)
 
 

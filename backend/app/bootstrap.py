@@ -14,7 +14,7 @@ from app.infra.llm import get_chat_model, get_role_model, model_registry
 from app.infra.maintenance import MaintenanceJob, PeriodicMaintenanceRunner
 from app.infra.milvus import close_milvus_store
 from app.infra.redis import close_redis
-from app.infra.speech import warmup_offline_tts_model, warmup_sensevoice_model
+from app.infra.speech import warmup_sensevoice_model
 from app.modules.auth.sessions import cleanup_expired_sessions
 from app.modules.auth.streams import SessionRevocations
 from app.modules.knowledge.notifications import KnowledgeNotifications
@@ -97,8 +97,6 @@ async def lifespan(app: FastAPI):
         background_tasks: list[asyncio.Task[object]] = [listener, model_listener, revocation_listener, maintenance_task]
         if settings.voice.auto_download_sensevoice:
             background_tasks.append(asyncio.create_task(warmup_sensevoice_model(settings.voice.sensevoice_path)))
-        if settings.voice.auto_download_offline_tts:
-            background_tasks.append(asyncio.create_task(warmup_offline_tts_model(settings.voice.offline_tts_path)))
         try:
             yield
         finally:

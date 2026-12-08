@@ -199,7 +199,6 @@ class VoiceService:
         enrollment_models: list[VoiceModelOption] = []
         system_voices: list[VoiceModelOption] = [
             *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_EDGE_VOICES),
-            *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_KOKORO_VOICES),
         ]
         for model in tts_models:
             spec = get_tts_spec(model.upstream_name)
