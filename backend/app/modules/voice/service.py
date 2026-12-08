@@ -19,17 +19,16 @@ from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota
 from app.infra.object_storage import get_object_storage, is_minio_uri, make_voice_object_key
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
+    BUILTIN_KOKORO_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
-    LOCAL_OFFLINE_TTS_HUAYAN_ID,
-    LOCAL_OFFLINE_TTS_HUAYAN_LABEL,
-    LOCAL_OFFLINE_TTS_PREVIEW,
     MAX_TTS_TEXT_CHARS,
     VOICE_PACKAGE_REGISTRY,
     DashScopeSpeech,
     EdgeTtsAdapter,
     GptSovitsTtsAdapter,
+    KokoroTtsAdapter,
     SherpaOnnxTtsAdapter,
     SpeechInputError,
     SpeechProviderError,
@@ -38,12 +37,14 @@ from app.infra.speech import (
     TtsRequest,
     extract_voice_zip,
     get_builtin_edge_voice,
+    get_builtin_kokoro_voice,
     get_tts_spec,
     is_gptsovits_dir_ready,
     is_offline_tts_ready,
     is_self_owned_voice,
     remove_onnx_voice_dir,
     synthesize_edge_tts,
+    synthesize_local_kokoro_wav,
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
     write_onnx_voice_zip,
@@ -198,7 +199,7 @@ class VoiceService:
         enrollment_models: list[VoiceModelOption] = []
         system_voices: list[VoiceModelOption] = [
             *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_EDGE_VOICES),
-            VoiceModelOption(id=LOCAL_OFFLINE_TTS_HUAYAN_ID, label=LOCAL_OFFLINE_TTS_HUAYAN_LABEL, is_free=True),
+            *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_KOKORO_VOICES),
         ]
         for model in tts_models:
             spec = get_tts_spec(model.upstream_name)
@@ -513,13 +514,14 @@ class VoiceService:
         speed: float = 1.0,
     ) -> tuple[AsyncGenerator[bytes, None], str]:
         if target.system_model_id is not None:
-            if target.system_model_id == LOCAL_OFFLINE_TTS_HUAYAN_ID:
-                spoken = text if text is not None else LOCAL_OFFLINE_TTS_PREVIEW
-                adapter = SherpaOnnxTtsAdapter(
+            builtin_kokoro = get_builtin_kokoro_voice(target.system_model_id)
+            if builtin_kokoro is not None:
+                spoken = text if text is not None else builtin_kokoro.preview_text
+                adapter = KokoroTtsAdapter(
                     settings.voice.offline_tts_path,
+                    sid=builtin_kokoro.sid,
                     num_threads=settings.voice.num_threads,
-                    is_builtin_huayan=True,
-                    synthesizer=synthesize_local_onnx_wav,
+                    synthesizer=synthesize_local_kokoro_wav,
                 )
                 return self._wrap_local_stream(adapter.synthesize(TtsRequest(text=spoken, speed=speed))), adapter.media_type
 
