@@ -16,8 +16,9 @@ from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
 from app.infra.object_storage import (
-    checkpoint_anchor_for_document,
     get_document_store,
+    is_minio_uri,
+    make_checkpoint_prefix,
     make_knowledge_object_key,
 )
 from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation, recommend_chunking
@@ -257,8 +258,13 @@ class KnowledgeDocumentService:
                 generations=generations,
             )
         await self.repo.delete_document(doc)
-        await get_document_store().delete_object(storage_path)
-        checkpoint_dir = ParseCheckpoint(checkpoint_anchor_for_document(doc_id, storage_path)).path
-        await asyncio.to_thread(shutil.rmtree, checkpoint_dir, ignore_errors=True)
+        store = get_document_store()
+        await store.delete_object(storage_path)
+        if is_minio_uri(storage_path):
+            await store.delete_prefix(make_checkpoint_prefix(doc_id))
+        else:
+            checkpoint_dir = ParseCheckpoint.for_document(doc_id, storage_path).path
+            if checkpoint_dir is not None:
+                await asyncio.to_thread(shutil.rmtree, checkpoint_dir, ignore_errors=True)
         logger.info("删除知识库文档完成", user_id=user_id, doc_id=str(doc_id))
         return OkResponse()

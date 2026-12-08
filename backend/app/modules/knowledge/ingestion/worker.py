@@ -19,7 +19,7 @@ from app.core.config import settings  # 提供 PostgreSQL 连接配置。
 from app.core.crypto import decrypt_key
 from app.core.logging import get_logger  # 记录任务阶段与异常。
 from app.infra.database import engine, open_session  # 长连接只持锁，业务状态使用短事务。
-from app.infra.object_storage import checkpoint_anchor_for_document, get_document_store
+from app.infra.object_storage import get_document_store
 from app.modules.models.models import ModelEntry  # 最终提交时核对数据库代际。
 
 from ..exceptions import DocumentParseError  # 将无可用正文转为用户可读失败。
@@ -176,8 +176,9 @@ async def _index_document(
     refresh_catalog: Callable[[int], Awaitable[None]],
     strategies: IngestionStrategies,
 ) -> None:
-    checkpoint_anchor = checkpoint_anchor_for_document(doc.id, doc.storage_path)
-    checkpoint = ParseCheckpoint(checkpoint_anchor, stop, partial(from_thread.run, _publish_progress, doc.user_id))
+    checkpoint = ParseCheckpoint.for_document(
+        doc.id, doc.storage_path, stop, partial(from_thread.run, _publish_progress, doc.user_id),
+    )
     store: VectorIndex | None = None
     try:  # 管理特殊的挂起、代际变化和租约失效路径。
         try:  # 将实际文档错误映射到对应任务历史。

@@ -88,8 +88,8 @@ def _extract_long_pdf(  # 使用实际页数、顶层书签和上游限制规划
     if checkpoint is not None:  # 仅当条件成立时执行：checkpoint不指向空值。
         checkpoint.set_total_pages(page_count)  # 调用 set_total_pages 处理当前值。
         # 先按原文顺序装入连续完成的批次。最后一批的结束位置就是下一批的起始位置。
-        for _, start, path in checkpoint.batches():  # 逐项处理batches 的结果中的 有序元组。
-            sections.append(path.read_text(encoding="utf-8"))  # 把当前项追加到末尾。
+        for _, start, batch_md in checkpoint.batch_texts():  # 按原文顺序装入已完成的解析批次。
+            sections.append(batch_md)
     with TemporaryDirectory(prefix="mineru-") as directory:  # 在受控上下文中创建 TemporaryDirectory 实例，退出时自动清理。
         while start < page_count:  # 继续迭代，直到条件变化：start小于page_count。
             if checkpoint is not None:  # 仅当条件成立时执行：checkpoint不指向空值。

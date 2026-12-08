@@ -1,97 +1,201 @@
-# 在原文件旁记录 PDF 解析批次和合并结果。进度以连续完成的原页区间计算，支持重试和优雅停机。
+# 记录 PDF 解析批次和合并结果。生产环境（MinIO 文档）全程持久化至 MinIO `_checkpoints/{doc_id}/`，零本地落盘；
+# 仅在显式传入本地 Path（历史存量文件或本地离线单测）时回退至本地目录。
 
-from collections.abc import Callable  # 引入 Callable，供下文使用。
-from pathlib import Path  # 以结构化路径访问本地存储。
-import re  # 用正则匹配文本结构。
-from threading import Event  # 引入 Event，供下文使用。
+from __future__ import annotations
 
-_BATCH_STEM_RE = re.compile(r"^(\d+)-(\d+)$")  # 编译图并配置持久化，结果存入_BATCH_STEM_RE。
+from collections.abc import Callable
+from pathlib import Path
+import re
+import shutil
+from threading import Event
+from typing import Any
+from uuid import UUID
+
+from app.infra.object_storage import (
+    ObjectStorage,
+    get_document_store,
+    is_minio_uri,
+    make_checkpoint_prefix,
+)
+
+_BATCH_STEM_RE = re.compile(r"^(\d+)-(\d+)$")
 
 
-class ParsePaused(Exception):  # 定义 ParsePaused 的数据结构与行为。
+class ParsePaused(Exception):
     """后台任务在安全的批次边界暂停。"""
 
 
-class ParseCheckpoint:  # 定义 ParseCheckpoint 的数据结构与行为。
-    """原始文件旁的解析产物，批次提交后可供后续进程复用。"""
+class _LocalCheckpointBackend:
+    """本地目录后端（仅用于历史本地路径兼容及本地单测）。"""
 
-    def __init__(  # 初始化实例持有的依赖与内部状态。
-        self,  # 由 Python 传入当前实例。
-        source: Path,  # 接收参数 source，类型由签名约束。
-        stop: Event | None = None,  # 接收参数 stop，类型由签名约束。
-        on_progress: Callable[[], None] | None = None,  # 接收参数 on_progress，类型由签名约束。
-    ) -> None:  # 使用固定值明确本项参数。
-        self.path = source.with_suffix(".ingest")  # with_suffix 的结果，结果存入self.path。
-        self.stop = stop  # 设置self.stop。
-        self.on_progress = on_progress  # 设置self.on_progress。
+    def __init__(self, directory: Path) -> None:
+        self.path = directory
 
-    # 在批次边界识别 Worker 的停机信号，允许上层把任务恢复到队列。
-    def check_stop(self) -> None:  # 在批次边界识别 Worker 的停机信号，允许上层把任务恢复到队列。
-        if self.stop is not None and self.stop.is_set():  # 仅当条件成立时执行：当前实例的 stop不指向空值且is_set 的结果。
-            raise ParsePaused()  # 抛出创建 ParsePaused 实例，交由上层处理。
+    def write_text(self, name: str, content: str) -> None:
+        self.path.mkdir(parents=True, exist_ok=True)
+        target = self.path / name
+        staging = target.with_suffix(".tmp")
+        staging.write_text(content, encoding="utf-8")
+        staging.replace(target)
 
-    # 先写同目录临时文件，再替换正式结果，避免读取到不完整制品。
-    def _write(self, name: str, content: str) -> None:  # 先写同目录临时文件，再替换正式结果，避免读取到不完整制品。
-        self.path.mkdir(parents=True, exist_ok=True)  # 确保所需目录存在。
-        target = self.path / name  # 设置target。
-        staging = target.with_suffix(".tmp")  # with_suffix 的结果，结果存入staging。
-        staging.write_text(content, encoding="utf-8")  # 写入文本文件。
-        staging.replace(target)  # 调用 replace 处理当前值。
-
-    # 记录源文件总页数以支撑进度显示。
-    def set_total_pages(self, total: int) -> None:  # 记录源文件总页数以支撑进度显示。
-        self._write("pages.txt", str(total))  # 调用 _write 处理当前值。
-        if self.on_progress is not None:  # 仅当条件成立时执行：当前实例的 on_progress不指向空值。
-            self.on_progress()  # 执行 on_progress 步骤。
-
-    # 以原始页区间为键保存批次结果。重试可以读取已完成的连续批次。
-    def save_batch(self, start: int, end: int, markdown: str) -> None:  # 以原始页区间为键保存批次结果。重试可以读取已完成的连续批次。
-        self._write(f"{start:010d}-{end:010d}.md", markdown)  # 调用 _write 处理当前值。
-        if self.on_progress is not None:  # 仅当条件成立时执行：当前实例的 on_progress不指向空值。
-            self.on_progress()  # 执行 on_progress 步骤。
-
-    # 按原文顺序认领连续批次，忽略异常名称或缺失区间后的结果。
-    def batches(self) -> list[tuple[int, int, Path]]:  # 按原文顺序认领连续批次，忽略异常名称或缺失区间后的结果。
-        if not self.path.exists():  # 仅当条件成立时执行：未满足exists 的结果。
-            return []  # 返回有序列表。
-        batches = []  # 设置batches。
-        expected = 0  # 设置expected。
-        for path in sorted(self.path.glob("*-*.md")):  # 逐项处理按给定排序键整理结果中的 path。
-            match = _BATCH_STEM_RE.match(path.stem)  # match 的结果，结果存入match。
-            if match is None:  # 仅当条件成立时执行：match指向空值。
-                continue  # 结束当前项的处理并检查下一项。
-            start, end = int(match.group(1)), int(match.group(2))  # 设置(start, end)。
-            if start != expected or end <= start:  # 仅当条件成立时执行：start不同于expected或end最多为start。
-                break  # 已取得所需结果，结束当前循环。
-            batches.append((start, end, path))  # 把当前项追加到末尾。
-            expected = end  # 设置expected。
-        return batches  # 返回batches。
-
-    # 由已确认页区间和总页数重建前端进度。
-    def progress(self) -> tuple[int | None, int | None]:  # 由已确认页区间和总页数重建前端进度。
-        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            total = int((self.path / "pages.txt").read_text(encoding="utf-8").strip())  # 转换为整数，结果存入total。
-        except (FileNotFoundError, ValueError):  # 捕获有序元组并进入恢复或响应处理。
-            return None, None  # 返回有序元组。
-        batches = self.batches()  # batches 的结果，结果存入batches。
-        return batches[-1][1] if batches else 0, total  # 返回有序元组。
-
-    # 在做分块或向量化重试时优先复用已合并正文。
-    def load_markdown(self) -> str | None:  # 在做分块或向量化重试时优先复用已合并正文。
-        try:  # 在受保护的作用域执行下列步骤，退出时进入对应处理。
-            return (self.path / "parsed.md").read_text(encoding="utf-8")  # 返回按指定编码读取文本。
-        except FileNotFoundError:  # 捕获FileNotFoundError并进入恢复或响应处理。
-            return None  # 返回空值。
-
-    # 原子保存全部批次合并后的文本。
-    def save_markdown(self, markdown: str) -> None:  # 原子保存全部批次合并后的文本。
-        self._write("parsed.md", markdown)  # 调用 _write 处理当前值。
-
-    def load_raw_markdown(self) -> str | None:
+    def read_text(self, name: str) -> str | None:
         try:
-            return (self.path / "raw.md").read_text(encoding="utf-8")
+            return (self.path / name).read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
 
+    def list_batch_names(self) -> list[str]:
+        if not self.path.exists():
+            return []
+        return sorted(p.name for p in self.path.glob("*-*.md") if p.is_file())
+
+    def clear(self) -> None:
+        if self.path.exists():
+            shutil.rmtree(self.path, ignore_errors=True)
+
+
+class _MinioCheckpointBackend:
+    """MinIO 对象存储后端：将所有解析断点保存在 knowledge-documents 桶的 `_checkpoints/{doc_id}/` 前缀下。"""
+
+    def __init__(self, prefix: str, storage: ObjectStorage) -> None:
+        self.prefix = prefix if prefix.endswith("/") else f"{prefix}/"
+        self._storage = storage
+
+    def write_text(self, name: str, content: str) -> None:
+        self._storage.put_text_sync(f"{self.prefix}{name}", content)
+
+    def read_text(self, name: str) -> str | None:
+        return self._storage.get_text_sync(f"{self.prefix}{name}")
+
+    def list_batch_names(self) -> list[str]:
+        keys = self._storage.list_keys_sync(self.prefix)
+        names: list[str] = []
+        for key in keys:
+            if not key.startswith(self.prefix):
+                continue
+            name = key[len(self.prefix):]
+            if "/" not in name and name.endswith(".md") and "-" in name:
+                names.append(name)
+        return sorted(names)
+
+    def clear(self) -> None:
+        self._storage._delete_prefix_sync(self._storage.default_knowledge_bucket(), self.prefix)
+
+
+class ParseCheckpoint:
+    """文档解析检查点：批次提交后可供后续进程复用，生产环境直存 MinIO 无本地持久化文件。"""
+
+    def __init__(
+        self,
+        source: Path | str,
+        stop: Event | None = None,
+        on_progress: Callable[[], None] | None = None,
+        *,
+        minio_prefix: str | None = None,
+        storage: ObjectStorage | None = None,
+    ) -> None:
+        self.stop = stop
+        self.on_progress = on_progress
+        self.minio_prefix = minio_prefix
+        if minio_prefix is not None:
+            self.path: Path | None = None
+            self._backend: Any = _MinioCheckpointBackend(minio_prefix, storage or get_document_store())
+        else:
+            local_path = Path(source).with_suffix(".ingest")
+            self.path = local_path
+            self._backend = _LocalCheckpointBackend(local_path)
+
+    @classmethod
+    def for_document(
+        cls,
+        doc_id: UUID,
+        storage_path: str,
+        stop: Event | None = None,
+        on_progress: Callable[[], None] | None = None,
+        *,
+        storage: ObjectStorage | None = None,
+    ) -> ParseCheckpoint:
+        """按文档存储位置构造检查点：MinIO 文档存 MinIO，历史本地路径回退本地目录。"""
+        if is_minio_uri(storage_path):
+            return cls(
+                storage_path,
+                stop=stop,
+                on_progress=on_progress,
+                minio_prefix=make_checkpoint_prefix(doc_id),
+                storage=storage,
+            )
+        return cls(Path(storage_path), stop=stop, on_progress=on_progress)
+
+    def check_stop(self) -> None:
+        if self.stop is not None and self.stop.is_set():
+            raise ParsePaused()
+
+    def _write(self, name: str, content: str) -> None:
+        self._backend.write_text(name, content)
+
+    def set_total_pages(self, total: int) -> None:
+        self._write("pages.txt", str(total))
+        if self.on_progress is not None:
+            self.on_progress()
+
+    def save_batch(self, start: int, end: int, markdown: str) -> None:
+        self._write(f"{start:010d}-{end:010d}.md", markdown)
+        if self.on_progress is not None:
+            self.on_progress()
+
+    def _contiguous_batch_names(self) -> list[tuple[int, int, str]]:
+        batches: list[tuple[int, int, str]] = []
+        expected = 0
+        for name in self._backend.list_batch_names():
+            stem = name[:-3] if name.endswith(".md") else name
+            match = _BATCH_STEM_RE.match(stem)
+            if match is None:
+                continue
+            start, end = int(match.group(1)), int(match.group(2))
+            if start != expected or end <= start:
+                break
+            batches.append((start, end, name))
+            expected = end
+        return batches
+
+    def batches(self) -> list[tuple[int, int, Path]]:
+        """兼容本地路径检查点测试的批次列表（仅本地模式返回 Path）。"""
+        if self.path is None:
+            return [(start, end, Path(name)) for start, end, name in self._contiguous_batch_names()]
+        return [(start, end, self.path / name) for start, end, name in self._contiguous_batch_names()]
+
+    def batch_texts(self) -> list[tuple[int, int, str]]:
+        """按原文顺序读取连续已完成批次的 Markdown 文本（兼容 MinIO 与本地后端）。"""
+        result: list[tuple[int, int, str]] = []
+        for start, end, name in self._contiguous_batch_names():
+            text = self._backend.read_text(name)
+            if text is None:
+                break
+            result.append((start, end, text))
+        return result
+
+    def progress(self) -> tuple[int | None, int | None]:
+        raw_total = self._backend.read_text("pages.txt")
+        if raw_total is None:
+            return None, None
+        try:
+            total = int(raw_total.strip())
+        except ValueError:
+            return None, None
+        batches = self._contiguous_batch_names()
+        return batches[-1][1] if batches else 0, total
+
+    def load_markdown(self) -> str | None:
+        return self._backend.read_text("parsed.md")
+
+    def save_markdown(self, markdown: str) -> None:
+        self._write("parsed.md", markdown)
+
+    def load_raw_markdown(self) -> str | None:
+        return self._backend.read_text("raw.md")
+
     def save_raw_markdown(self, markdown: str) -> None:
         self._write("raw.md", markdown)
+
+    def clear(self) -> None:
+        self._backend.clear()
