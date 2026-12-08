@@ -465,10 +465,16 @@ class GraphStreamTranslator:
                     async for event in self._consume_monitored_stream(aiter, monitor):
                         yield event
 
-            if violation_event := await self._settle_compliance(
-                graph, config, monitor, incoming_user_message=incoming_user_message,
-            ):
-                yield violation_event
+            if monitor is not None and not self._interrupted and not monitor.is_violated:
+                yield self._event("node_start", node="review_node", task_id=f"review_{self.run_id}")
+            try:
+                if violation_event := await self._settle_compliance(
+                    graph, config, monitor, incoming_user_message=incoming_user_message,
+                ):
+                    yield violation_event
+            finally:
+                if monitor is not None and not self._interrupted:
+                    yield self._event("node_end", node="review_node", task_id=f"review_{self.run_id}")
             for event in await self.finalize(graph, config):
                 yield event
         except Exception as exc:  # noqa: BLE001
