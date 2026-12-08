@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Mic, MicOff, Settings2, Square, Volume2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import type { ModelSelections } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import type { CompletedReply } from '../runtime/reducer';
 import { isVoiceSelectionError, previewVoice, synthesizeReply, useVoiceConfiguration, voiceConfigurationKey } from './api';
@@ -9,6 +10,7 @@ import {
   matchesVoiceSelection, normalizeVoiceSpeed, resolveVoiceSelection, useVoicePreferences, voicePlaybackTarget, type VoiceSelection,
 } from './preferences';
 import { extractSpeakableSentences, useStreamingVoiceQueue } from './useStreamingVoiceQueue';
+import { useVoiceChatStream } from './useVoiceChatStream';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSession } from './useVoiceSession';
 
@@ -24,6 +26,8 @@ interface VoiceControlsProps {
   completedReply?: CompletedReply;
   streamingReply?: StreamingReplySnapshot;
   isStreaming?: boolean;
+  kbIds?: string[];
+  models?: ModelSelections;
   busy: boolean;
   interrupted: boolean;
   onTranscript: (text: string) => void;
@@ -37,6 +41,8 @@ export function VoiceControls({
   completedReply,
   streamingReply,
   isStreaming = false,
+  kbIds = [],
+  models = {},
   busy,
   interrupted,
   onTranscript,
@@ -57,9 +63,38 @@ export function VoiceControls({
   const speed = normalizeVoiceSpeed(resolvedSpeed);
   const { playingKey, error: playbackError, play, stopPlayback, unlockPlayback } = useVoicePlayback();
   const streamQueue = useStreamingVoiceQueue();
-  const isAnyPlaying = Boolean(playingKey) || streamQueue.isPlaying;
+  const { clear: clearStreamQueue } = streamQueue;
+  const voiceChatStream = useVoiceChatStream();
+  const { sendVoiceTurn, interrupt: interruptVoiceStream } = voiceChatStream;
+  const isAnyPlaying = Boolean(playingKey) || streamQueue.isPlaying || voiceChatStream.isPlaying;
+  const handleVoiceUtterance = useCallback(async (wav: Blob, signal: AbortSignal) => {
+    if (!threadId || !asrId || !voiceId) return;
+    const target = voicePlaybackTarget(queryClient.getQueryData(voiceConfigurationKey(accountId)), voiceId);
+    if (!target) {
+      activeSelection.current = null;
+      streamedMessageIdRef.current = undefined;
+      spokenCursorRef.current = 0;
+      streamedActiveReplyRef.current = false;
+      stopPlayback();
+      clearStreamQueue();
+      interruptVoiceStream();
+      setSettingsError(voiceSettingsChanged);
+      return;
+    }
+    streamedActiveReplyRef.current = true;
+    await sendVoiceTurn({
+      threadId,
+      audio: wav,
+      asrModelId: asrId,
+      voiceId: target.voice_id,
+      systemModelId: target.system_model_id,
+      speed,
+      kbIds,
+      models,
+    }, signal);
+  }, [accountId, asrId, clearStreamQueue, interruptVoiceStream, kbIds, models, queryClient, sendVoiceTurn, speed, stopPlayback, threadId, voiceId]);
   const { phase, speaking, transcribing, error, start, stop } = useVoiceSession(
-    threadId, busy || isAnyPlaying || !asrId || !voiceId, onTranscript,
+    threadId, busy || isAnyPlaying || voiceChatStream.isStreaming || !asrId || !voiceId, onTranscript, handleVoiceUtterance,
   );
 
   // 异步转写结束时读取最新配置，避免在 React 更新前提交旧选择的文字。
@@ -75,9 +110,10 @@ export function VoiceControls({
     streamedActiveReplyRef.current = false;
     stop();
     stopPlayback();
-    streamQueue.clear();
+    clearStreamQueue();
+    interruptVoiceStream();
     setSettingsError(message);
-  }, [stop, stopPlayback, streamQueue]);
+  }, [clearStreamQueue, interruptVoiceStream, stop, stopPlayback]);
 
   // 仅在从一个已有会话切换到另一个会话（或返回草稿新对话）时停止语音；草稿态首次发声建会话时保持连续体验。
   useEffect(() => {
@@ -132,6 +168,8 @@ export function VoiceControls({
 
   // 语音模式开启期间：边流式生成边按句切分并并发预取播报，合规拦截时立即停播清队。
   useEffect(() => {
+    // 当走单连接后端直推 voiceChatStream 时，音频帧已由后端直接下发，不重复走前端二次 HTTP 预取队列。
+    if (voiceChatStream.isStreaming || voiceChatStream.isPlaying) return;
     if (phase !== 'active' || !voiceId || !streamingReply) return;
     if (streamingReply.violated) {
       streamQueue.clear();
@@ -161,7 +199,7 @@ export function VoiceControls({
         previewVoice({ ...target, speed, text }, signal),
       );
     }
-  }, [accountId, isStreaming, phase, queryClient, selectionIsCurrent, speed, streamQueue, streamingReply, voiceId]);
+  }, [accountId, isStreaming, phase, queryClient, selectionIsCurrent, speed, streamQueue, streamingReply, voiceChatStream.isPlaying, voiceChatStream.isStreaming, voiceId]);
 
   useEffect(() => {
     if (phase !== 'active' || busy || !voiceId || !completedReply || !threadId) return;
@@ -211,6 +249,7 @@ export function VoiceControls({
       setSettingsError(undefined);
       unlockPlayback();
       streamQueue.unlock();
+      voiceChatStream.unlock();
       streamedMessageIdRef.current = undefined;
       spokenCursorRef.current = 0;
       streamedActiveReplyRef.current = false;
@@ -221,9 +260,10 @@ export function VoiceControls({
   }
 
   function toggleReply() {
-    if (isAnyPlaying) {
+    if (isAnyPlaying || voiceChatStream.isStreaming) {
       stopPlayback();
       streamQueue.clear();
+      voiceChatStream.interrupt();
     } else if (completedReply && voiceId && selectionIsCurrent({ asrId, voiceId })) {
       unlockPlayback();
       playReply(completedReply.messageId, voiceId);
@@ -239,7 +279,7 @@ export function VoiceControls({
     else if (transcribing) status = '正在转写';
     else status = speaking ? '正在收听' : '请说话';
   }
-  const message = settingsError ?? error ?? playbackError ?? streamQueue.error;
+  const message = settingsError ?? error ?? playbackError ?? streamQueue.error ?? voiceChatStream.error;
   const feedback = message ?? status;
 
   return (
@@ -261,13 +301,14 @@ export function VoiceControls({
       >
         <Settings2 className="size-4" />
       </Button>
-      {(isAnyPlaying || (completedReply && voiceId)) && (
+      {(isAnyPlaying || voiceChatStream.isStreaming || (completedReply && voiceId)) && (
         <Button
           variant="ghost" size="icon" className="size-8 shrink-0"
-          title={isAnyPlaying ? '停止播报' : '朗读最近回复'} aria-label={isAnyPlaying ? '停止播报' : '朗读最近回复'}
-          disabled={!isAnyPlaying && (busy || transcribing)} onClick={toggleReply}
+          title={(isAnyPlaying || voiceChatStream.isStreaming) ? '打断播报' : '朗读最近回复'}
+          aria-label={(isAnyPlaying || voiceChatStream.isStreaming) ? '打断播报' : '朗读最近回复'}
+          disabled={!isAnyPlaying && !voiceChatStream.isStreaming && (busy || transcribing)} onClick={toggleReply}
         >
-          {isAnyPlaying ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
+          {(isAnyPlaying || voiceChatStream.isStreaming) ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
         </Button>
       )}
       {feedback ? (

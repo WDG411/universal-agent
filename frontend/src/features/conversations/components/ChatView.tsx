@@ -247,6 +247,8 @@ export function ChatView({
                 completedReply={runtime.completedReply}
                 streamingReply={streamingReply}
                 isStreaming={isStreaming}
+                kbIds={attachedKbIds}
+                models={models}
                 busy={requestActive || isStreaming || isInterrupted}
                 interrupted={isInterrupted}
                 onTranscript={(text) => sendMessage(text, { voiceMode: true })}
