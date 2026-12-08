@@ -12,7 +12,12 @@ function isChatBusy(threadId?: string) {
   return Boolean(controllers[threadId] || byThread[threadId]?.status === 'streaming' || byThread[threadId]?.pendingInterrupt);
 }
 
-export function useVoiceSession(threadId: string | undefined, paused: boolean, onTranscript: (text: string) => void) {
+export function useVoiceSession(
+  threadId: string | undefined,
+  paused: boolean,
+  onTranscript: (text: string) => void,
+  onAudioUtterance?: (wav: Blob, signal: AbortSignal) => Promise<void>,
+) {
   const [phase, setPhase] = useState<VoicePhase>('off');
   const [speaking, setSpeaking] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -21,9 +26,11 @@ export function useVoiceSession(threadId: string | undefined, paused: boolean, o
   const pending = useRef<AbortController | null>(null);
   const microphone = useRef<VoiceMicrophone | null>(null);
   const transcriptCallback = useRef(onTranscript);
+  const audioUtteranceCallback = useRef(onAudioUtterance);
   const threadIdRef = useRef(threadId);
 
   useEffect(() => { transcriptCallback.current = onTranscript; }, [onTranscript]);
+  useEffect(() => { audioUtteranceCallback.current = onAudioUtterance; }, [onAudioUtterance]);
   useEffect(() => { threadIdRef.current = threadId; }, [threadId]);
 
   useEffect(() => () => {
@@ -65,7 +72,12 @@ export function useVoiceSession(threadId: string | undefined, paused: boolean, o
       setTranscribing(true);
       setError(undefined);
       try {
-        const text = (await transcribeSpeech(modelId, encodeVoiceWav(samples), transcription.signal)).trim();
+        const wav = encodeVoiceWav(samples);
+        if (audioUtteranceCallback.current && threadIdRef.current) {
+          await audioUtteranceCallback.current(wav, transcription.signal);
+          return;
+        }
+        const text = (await transcribeSpeech(modelId, wav, transcription.signal)).trim();
         if (transcription.signal.aborted || controller.signal.aborted || !isCurrent() || isChatBusy(threadIdRef.current)) return;
         if (text) transcriptCallback.current(text);
         else setError('没有识别到文字，请再说一次');
