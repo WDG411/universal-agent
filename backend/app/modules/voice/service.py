@@ -1,67 +1,66 @@
-import asyncio
+"""语音领域应用服务：编排语音配置、本地/云端转写、音色管理与多引擎流式语音合成。"""
+
+from __future__ import annotations
+
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
-from functools import partial
-import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
-from anyio import CancelScope, move_on_after, to_thread
+from anyio import CancelScope, move_on_after
 
 from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota_exhausted, record_model_quota_usage
-from app.infra.object_storage import get_object_storage, is_minio_uri, make_voice_object_key
+from app.infra.object_storage import get_object_storage
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
-    BUILTIN_KOKORO_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
     MAX_TTS_TEXT_CHARS,
-    VOICE_PACKAGE_REGISTRY,
     DashScopeSpeech,
     EdgeTtsAdapter,
     GptSovitsTtsAdapter,
-    KokoroTtsAdapter,
     SherpaOnnxTtsAdapter,
     SpeechInputError,
     SpeechProviderError,
     TtsAdapter,
     TtsFallbackChain,
     TtsRequest,
-    extract_voice_zip,
     get_builtin_edge_voice,
-    get_builtin_kokoro_voice,
     get_tts_spec,
-    is_gptsovits_dir_ready,
-    is_offline_tts_ready,
     is_self_owned_voice,
-    remove_onnx_voice_dir,
     synthesize_edge_tts,
-    synthesize_local_kokoro_wav,
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
-    write_onnx_voice_zip,
 )
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
 from app.modules.models.service import ModelCatalogService, SpeechModelConnection, SpeechModelOption
 
+from .package_store import VoicePackageStore, enforce_voice_cache_limit as _enforce_voice_cache_limit
 from .repository import VoiceProfile, VoiceProfileRepository
 from .schemas import (
-    PlaybackRequest, SynthesizeRequest, Transcription, VoiceConfig, VoiceDeleteResponse,
-    VoiceModelOption, VoiceProfileItem, VoiceStatus,
+    PlaybackRequest,
+    SynthesizeRequest,
+    Transcription,
+    VoiceConfig,
+    VoiceDeleteResponse,
+    VoiceModelOption,
+    VoiceProfileItem,
+    VoiceStatus,
 )
 
 logger = get_logger(__name__)
 _PREVIEW_TEXT = "你好，我是你的 AI 助手。你可以直接跟我说话，我会用这个音色回答。"
 _TRUNCATED_NOTICE = "。剩余内容请查看文字回复。"
+
+__all__ = ["VoiceService", "_enforce_voice_cache_limit", "speech_error"]
 
 
 def speech_error(error: SpeechProviderError) -> ApplicationError:
@@ -97,66 +96,6 @@ def _voice_model_option(model: SpeechModelOption) -> VoiceModelOption:
     )
 
 
-def _legacy_local_voice_dir(user_id: int, voice_id: UUID) -> Path:
-    return settings.voice.storage_path / "profiles" / str(user_id) / str(voice_id)
-
-
-def _cached_voice_dir(user_id: int, voice_id: UUID) -> Path:
-    return settings.voice.storage_path / "cache" / str(user_id) / str(voice_id)
-
-
-def _ensure_voice_tmp_dir() -> Path:
-    tmp_dir = settings.voice.tmp_path
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    return tmp_dir
-
-
-def _dir_size_bytes(root: Path) -> int:
-    total = 0
-    if not root.exists():
-        return 0
-    for item in root.rglob("*"):
-        if item.is_file():
-            try:
-                total += item.stat().st_size
-            except OSError:
-                continue
-    return total
-
-
-def _enforce_voice_cache_limit(cache_root: Path, max_bytes: int, *, keep_dir: Path | None = None) -> None:
-    """按最近访问时间（mtime）淘汰超出容量上限的音色缓存目录，避免磁盘无限增长。"""
-    if not cache_root.is_dir() or max_bytes <= 0:
-        return
-    keep_resolved = keep_dir.resolve() if keep_dir is not None else None
-    entries: list[tuple[float, int, Path]] = []
-    total = 0
-    for user_dir in cache_root.iterdir():
-        if not user_dir.is_dir():
-            continue
-        for voice_dir in user_dir.iterdir():
-            if not voice_dir.is_dir():
-                continue
-            size = _dir_size_bytes(voice_dir)
-            total += size
-            try:
-                mtime = voice_dir.stat().st_mtime
-            except OSError:
-                mtime = 0.0
-            entries.append((mtime, size, voice_dir))
-    if total <= max_bytes:
-        return
-    entries.sort(key=lambda item: item[0])
-    for _, size, voice_dir in entries:
-        if total <= max_bytes:
-            break
-        if keep_resolved is not None and voice_dir.resolve() == keep_resolved:
-            continue
-        remove_onnx_voice_dir(voice_dir)
-        total -= size
-        logger.info("已按 LRU 淘汰过期音色缓存", voice_dir=str(voice_dir), freed_bytes=size)
-
-
 def _spoken_text(content: str) -> str:
     content = re.sub(
         r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]{0,3}\1[ \t]*$|\Z)",
@@ -181,8 +120,14 @@ def _spoken_text(content: str) -> str:
 
 
 class VoiceService:
-    def __init__(self, read_completed_reply: Callable[[UUID, str], Awaitable[str | None]]) -> None:
+    def __init__(
+        self,
+        read_completed_reply: Callable[[UUID, str], Awaitable[str | None]],
+        *,
+        package_store: VoicePackageStore | None = None,
+    ) -> None:
         self.read_completed_reply = read_completed_reply
+        self.package_store = package_store or VoicePackageStore(get_storage=lambda: get_object_storage())
 
     async def _resolve_model(self, user_id: int, model_id: str, kind: SpeechModelKind) -> SpeechModelConnection:
         async with open_session() as session:
@@ -304,19 +249,9 @@ class VoiceService:
         name = name.strip()
         if not name:
             raise ApplicationError("请输入音色名称", status_code=422, code="INVALID_VOICE_NAME")
-        try:
-            detected = await to_thread.run_sync(VOICE_PACKAGE_REGISTRY.inspect_and_validate, archive)
-        except SpeechProviderError as exc:
-            raise speech_error(exc) from exc
 
         voice_id = uuid4()
-        storage = get_object_storage()
-        object_key = make_voice_object_key(user_id, voice_id, ".zip")
-        bucket = settings.minio.voice_bucket
-        if isinstance(archive, bytes):
-            minio_uri = await storage.put_bytes(object_key, archive, content_type="application/zip", bucket=bucket)
-        else:
-            minio_uri = await storage.put_stream(object_key, archive, content_type="application/zip", bucket=bucket)
+        detected, minio_uri = await self.package_store.import_archive(user_id, voice_id, archive)
 
         with CancelScope(shield=True):
             try:
@@ -331,7 +266,7 @@ class VoiceService:
                     )
                     await session.commit()
             except Exception:
-                await storage.delete_object(minio_uri)
+                await get_object_storage().delete_object(minio_uri)
                 raise
         logger.info(
             "用户导入自有音色包至 MinIO",
@@ -353,78 +288,8 @@ class VoiceService:
         if not is_self_owned_voice(profile.model_id):
             raise ApplicationError("仅自有导入的音色支持导出模型文件", status_code=422, code="VOICE_NOT_LOCAL")
 
-        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
-        filename = f"{safe_name}.zip"
-        tmp_root = await to_thread.run_sync(_ensure_voice_tmp_dir)
-        if is_minio_uri(profile.upstream_voice_id):
-            try:
-                async with get_object_storage().open_local_copy(
-                    profile.upstream_voice_id, temp_dir=tmp_root,
-                ) as archive:
-                    yield filename, archive
-            except FileNotFoundError as exc:
-                raise ApplicationError("音色模型包在对象存储中已丢失", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
-            return
-
-        with TemporaryDirectory(prefix="voice_export_", dir=str(tmp_root)) as directory:
-            archive = Path(directory) / "voice.zip"
-            try:
-                await to_thread.run_sync(write_onnx_voice_zip, _legacy_local_voice_dir(user_id, voice_id), archive)
-            except SpeechProviderError as exc:
-                raise speech_error(exc) from exc
-            yield filename, archive
-
-    async def _ensure_voice_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
-        """为本地或同机推理引擎准备可重建缓存目录；MinIO 音色按需安全解压，历史本地音色直接返回原目录。"""
-        if not is_minio_uri(profile.upstream_voice_id):
-            return _legacy_local_voice_dir(user_id, profile.id)
-
-        cache_dir = _cached_voice_dir(user_id, profile.id)
-        ready = (
-            is_gptsovits_dir_ready(cache_dir)
-            if profile.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID
-            else is_offline_tts_ready(cache_dir)
-        )
-        if ready:
-            try:
-                os.utime(cache_dir, None)
-            except OSError:
-                pass
-            return cache_dir
-
-        handler = VOICE_PACKAGE_REGISTRY.get(profile.model_id)
-        tmp_root = await to_thread.run_sync(_ensure_voice_tmp_dir)
-        try:
-            async with get_object_storage().open_local_copy(
-                profile.upstream_voice_id, temp_dir=tmp_root,
-            ) as archive:
-                await to_thread.run_sync(partial(
-                    extract_voice_zip,
-                    archive,
-                    cache_dir,
-                    max_uncompressed_bytes=handler.max_uncompressed_bytes if handler else 512 * 1024 * 1024,
-                    max_single_file_bytes=handler.max_single_file_bytes if handler else 300 * 1024 * 1024,
-                    max_files=handler.max_files if handler else 2000,
-                ))
-            await to_thread.run_sync(
-                partial(
-                    _enforce_voice_cache_limit,
-                    settings.voice.storage_path / "cache",
-                    settings.voice.cache_max_bytes,
-                    keep_dir=cache_dir,
-                )
-            )
-        except FileNotFoundError as exc:
-            raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
-        except SpeechProviderError as exc:
-            raise speech_error(exc) from exc
-        return cache_dir
-
-    async def _cleanup_local_voice_artifacts(self, user_id: int, voice_id: UUID, upstream_voice_id: str | None) -> None:
-        if upstream_voice_id and is_minio_uri(upstream_voice_id):
-            await get_object_storage().delete_object(upstream_voice_id)
-        await asyncio.to_thread(remove_onnx_voice_dir, _cached_voice_dir(user_id, voice_id))
-        await asyncio.to_thread(remove_onnx_voice_dir, _legacy_local_voice_dir(user_id, voice_id))
+        async with self.package_store.open_download(user_id, profile) as download:
+            yield download
 
     async def _voice_model(
         self, user_id: int, voice_id: UUID, *, for_playback: bool,
@@ -455,7 +320,7 @@ class VoiceService:
                     async with open_session() as session:
                         await VoiceProfileRepository(session).delete(user_id, voice_id)
                         await session.commit()
-                    await self._cleanup_local_voice_artifacts(user_id, voice_id, upstream_ref)
+                    await self.package_store.cleanup(user_id, voice_id, upstream_ref)
                 logger.info("用户删除自有音色模型", user_id=user_id, voice_id=str(voice_id), model_id=owned.model_id)
                 return VoiceDeleteResponse(remote_deleted=True)
 
@@ -477,7 +342,7 @@ class VoiceService:
                 if local_only and not removed:
                     raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
                 await session.commit()
-            await self._cleanup_local_voice_artifacts(user_id, voice_id, upstream_ref)
+            await self.package_store.cleanup(user_id, voice_id, upstream_ref)
         if local_only:
             logger.info("用户移除本地音色记录", user_id=user_id, voice_id=str(voice_id))
         return VoiceDeleteResponse(remote_deleted=not local_only)
@@ -513,17 +378,6 @@ class VoiceService:
         speed: float = 1.0,
     ) -> tuple[AsyncGenerator[bytes, None], str]:
         if target.system_model_id is not None:
-            builtin_kokoro = get_builtin_kokoro_voice(target.system_model_id)
-            if builtin_kokoro is not None:
-                spoken = text if text is not None else builtin_kokoro.preview_text
-                adapter = KokoroTtsAdapter(
-                    settings.voice.offline_tts_path,
-                    sid=builtin_kokoro.sid,
-                    num_threads=settings.voice.num_threads,
-                    synthesizer=synthesize_local_kokoro_wav,
-                )
-                return self._wrap_local_stream(adapter.synthesize(TtsRequest(text=spoken, speed=speed))), adapter.media_type
-
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
@@ -539,7 +393,7 @@ class VoiceService:
                 raise ConflictError("这个音色尚未就绪", code="VOICE_NOT_READY")
             if is_self_owned_voice(owned.model_id):
                 spoken = text if text is not None else _PREVIEW_TEXT
-                runtime_dir = await self._ensure_voice_runtime_dir(user_id, owned)
+                runtime_dir = await self.package_store.ensure_runtime_dir(user_id, owned)
                 if owned.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID:
                     if not settings.voice.gptsovits_endpoints:
                         raise ApplicationError(

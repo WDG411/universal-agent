@@ -1,30 +1,34 @@
 # Universal Agent (`agent-react`)
 
-面向真实生产场景的全栈通用 AI Agent 工作台，基于 **FastAPI + LangChain / LangGraph + PostgreSQL 16 + Milvus 3.0 + Redis + React 19 + TypeScript** 构建，覆盖自动编排、实时流式输出与并行旁路合规拦截、人工介入（HITL）、高精度 RAG 知识库、实时语音对话与音色复刻、多租户模型目录以及 RBAC 管理控制台。
+面向真实生产场景的全栈通用 AI Agent 工作台，基于 **FastAPI + LangChain / LangGraph + PostgreSQL 16 + Milvus 3.0 + MinIO + Redis + React 19 + TypeScript** 构建，覆盖自动编排、实时流式输出与并行旁路合规拦截、人工介入（HITL）、高精度 RAG 知识库、实时语音对话与多引擎个人音色管理、多租户模型目录以及 RBAC 管理控制台。
 
 ## 在线体验
 
 线上演示站点已部署并持续跟随 `main` 分支自动构建与验收上线：
 
 - **访问地址**：<https://agent.wdg.ccwu.cc:8444>
-- **健康检查与在线版本**：`GET https://agent.wdg.ccwu.cc:8444/health`
+- **存活探针与在线版本**：`GET https://agent.wdg.ccwu.cc:8444/health`
+- **全量依赖就绪探针**：`GET https://agent.wdg.ccwu.cc:8444/health/ready`（实测 PostgreSQL、Redis、MinIO、Milvus）
 
 ### 线上已开放能力
 
+- **账号与安全**：支持邮箱验证码注册、**用户名或邮箱**双模式登录；应用主密钥统一收口为 `APP_SECRET_KEY`（兼容旧 `JWT_SECRET_KEY`）；所有敏感凭据（模型 API Key、MinerU Token、用户密码、SMTP 密码）响应体采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:...`）端到端加密传输并由前端本地解密展示。
 - **智能对话、实时流式与并行合规拦截**：主图按 `意图 → 闲聊 / 正常 → END` 自动编排，逐 Token 实时直出前端的同时由旁路合规监护器并行审查，命中规则条款时立即中断输出并替换为合规告警卡片；支持工具调用、执行过程实时可视化、POST-SSE 弱网断线续传（`Last-Event-ID`）与 HITL 人工决策/补充输入卡片。
-- **知识库与高精度检索（RAG）**：支持 Markdown/纯文本直读与 MinerU 富版式解析（PDF / Office / 图片），提供父子分块、多查询扩展、RRF 融合与重排、独立召回测试面板及回答来源溯源。
-- **语音对话与私有音色复刻**：支持浏览器端 VAD 录音转写、DashScope ASR/TTS 接入、系统音色及 10–20 秒个人录音复刻音色播报。
+- **知识库与高精度检索（RAG）**：原始文档持久化至 MinIO 独立业务桶，支持 Markdown/纯文本直读与 MinerU 富版式解析（PDF / Office / 图片），提供父子分块、多查询扩展、RRF 融合与重排、独立召回测试面板及回答来源溯源。
+- **语音对话与多引擎个人音色**：
+  - 内置免费本地 `SenseVoiceSmall` 离线语音识别 + 6 个微软免费中文神经系统音色（晓晓、云希、晓伊、云健、云扬、云夏），支持全链路语速调节；
+  - 个人音色支持云端复刻（DashScope）以及自有模型包流式上传至 MinIO（基于 OCP 策略注册表自动识别 **Piper ONNX** 与 **GPT-SoVITS**），本地按需解压并由磁盘临时目录与 LRU 容量上限保护，无跨音色静默降级。
 - **多租户个人模型控制台**：按账号加密隔离保存模型平台连接与默认职责，支持一键同步百炼模型与查看实时限流定价。
 - **RBAC 系统管理控制台**：面向管理员提供 Recharts 数据大屏（DAU、运行明细、RAG 入库流水线、模型资产分布）、用户/角色/接口权限矩阵、系统提示词与合规规则管理、多发信邮箱池轮询与顶部公告栏。
 
-> **使用提示**：站点支持邮箱验证码自主注册。服务端**不提供**公共模型 API Key 或公共 `MINERU_TOKEN` 兜底，所有云端凭据均按账号可逆加密隔离存库；注册登录后前往左下角头像 → **通用 → 模型控制台**（`/settings`）添加个人模型平台即可开始对话（解析 PDF/Office/图片需在 **通用 → 知识库** 配置个人 MinerU Token）。
+> **使用提示**：站点支持邮箱验证码自主注册，可使用用户名或邮箱登录。服务端**不提供**公共模型 API Key 或公共 `MINERU_TOKEN` 兜底，所有云端凭据均按账号可逆加密隔离存库；登录后前往左下角头像 → **通用 → 模型控制台**（`/settings`）添加个人模型平台即可开始对话（解析 PDF/Office/图片需在 **通用 → 知识库** 配置个人 MinerU Token）。
 
 ## 技术栈
 
 | 层级 | 技术选型 |
 | --- | --- |
 | **后端服务** | FastAPI、LangChain / LangGraph（持久化 Checkpoint）、独立异步入库 Worker |
-| **数据与缓存** | PostgreSQL 16（6 Schema、全库逻辑外键规范）、Milvus 3.0、Redis（RBAC/列表缓存、限流、幂等、SSE Streams、实时指标） |
+| **数据与存储** | PostgreSQL 16（6 Schema、全库逻辑外键规范）、Milvus 3.0、MinIO（知识库原文与自有音色包双业务桶）、Redis（RBAC/列表缓存、限流、幂等、SSE Streams、实时指标） |
 | **前端工作台** | React 19、TypeScript（strict）、Vite 8、Tailwind CSS v4、Zustand、TanStack Query / Table、Recharts、Radix UI |
 
 ## 目录结构

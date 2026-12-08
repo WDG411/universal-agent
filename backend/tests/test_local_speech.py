@@ -15,20 +15,16 @@ from app.infra.object_storage import ObjectStorage, is_minio_uri
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
-    BUILTIN_KOKORO_VOICES,
     LOCAL_ONNX_TTS_MODEL_ID,
     SpeechInputError,
     SpeechProviderError,
     TtsFallbackChain,
     TtsRequest,
-    ensure_offline_tts_model_downloaded,
     ensure_sensevoice_model_downloaded,
     extract_onnx_voice_zip,
-    is_kokoro_tts_ready,
     is_offline_tts_ready,
     is_sensevoice_ready,
     pack_onnx_voice_zip,
-    synthesize_local_kokoro_wav,
     synthesize_local_onnx_wav,
     validate_onnx_voice_zip,
 )
@@ -94,31 +90,12 @@ def test_sensevoice_and_offline_tts_ready_check_noop_when_present(tmp_path):
     assert is_sensevoice_ready(sv_dir)
     assert ensure_sensevoice_model_downloaded(sv_dir, urls=()) is True
 
-    tts_dir = tmp_path / "kokoro_tts"
-    assert not is_kokoro_tts_ready(tts_dir)
-    (tts_dir / "espeak-ng-data").mkdir(parents=True)
-    (tts_dir / "model.onnx").write_bytes(b"onnx")
-    (tts_dir / "voices.bin").write_bytes(b"voices")
-    (tts_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
-    (tts_dir / "lexicon-zh.txt").write_text("你 ni3\n", encoding="utf-8")
-    assert is_kokoro_tts_ready(tts_dir)
-    assert ensure_offline_tts_model_downloaded(tts_dir, urls=()) is True
-
-
-@pytest.mark.asyncio
-async def test_kokoro_not_ready_triggers_background_retry_with_friendly_message(monkeypatch, tmp_path):
-    empty_dir = tmp_path / "missing_kokoro"
-    triggered: list = []
-    monkeypatch.setattr(
-        local_speech._ModelArchiveManager,
-        "schedule_background_download",
-        lambda _self, model_dir: triggered.append(model_dir) or True,
-    )
-
-    with pytest.raises(SpeechProviderError, match="Kokoro 离线语音模型正在后台下载中"):
-        async for _ in synthesize_local_kokoro_wav(empty_dir, "测试"):
-            pass
-    assert triggered == [empty_dir]
+    onnx_dir = tmp_path / "user_onnx_voice"
+    assert not is_offline_tts_ready(onnx_dir)
+    onnx_dir.mkdir()
+    (onnx_dir / "my_voice.onnx").write_bytes(b"onnx")
+    (onnx_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
+    assert is_offline_tts_ready(onnx_dir)
 
 
 def test_extract_and_pack_onnx_voice_zip_roundtrip(tmp_path):
@@ -235,43 +212,6 @@ async def test_voice_config_exposes_builtin_free_asr_edge_and_offline_tts_withou
     assert [v.id for v in cfg.system_voices] == [
         *(v.id for v in BUILTIN_EDGE_VOICES),
     ]
-
-
-@pytest.mark.asyncio
-async def test_kokoro_builtin_voice_synthesizes_with_sid_and_speed(monkeypatch, tmp_path):
-    offline_dir = tmp_path / "kokoro_tts"
-    (offline_dir / "espeak-ng-data").mkdir(parents=True)
-    (offline_dir / "model.onnx").write_bytes(b"onnx")
-    (offline_dir / "voices.bin").write_bytes(b"voices")
-    (offline_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
-    (offline_dir / "lexicon-zh.txt").write_text("你 ni3\n", encoding="utf-8")
-
-    captured = {}
-
-    async def fake_kokoro_wav(model_dir, text, *, sid=3, num_threads=2, speed=1.0):
-        captured["model_dir"] = model_dir
-        captured["text"] = text
-        captured["sid"] = sid
-        captured["speed"] = speed
-        yield b"RIFFkokorowav"
-
-    monkeypatch.setattr(service, "synthesize_local_kokoro_wav", fake_kokoro_wav)
-    monkeypatch.setattr(service.settings.voice, "offline_tts_model_dir", str(offline_dir))
-
-    svc = service.VoiceService(AsyncMock())
-    stream, media_type = await svc.preview(
-        1,
-        PlaybackRequest(system_model_id=BUILTIN_KOKORO_VOICES[1].id, speed=1.2, text="自定义试听台词"),
-    )
-    chunks = [chunk async for chunk in stream]
-    assert media_type == "audio/wav"
-    assert chunks == [b"RIFFkokorowav"]
-    assert captured == {
-        "model_dir": offline_dir,
-        "text": "自定义试听台词",
-        "sid": BUILTIN_KOKORO_VOICES[1].sid,
-        "speed": 1.2,
-    }
 
 
 @pytest.mark.asyncio

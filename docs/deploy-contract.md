@@ -25,20 +25,35 @@
 
 ---
 
-## 2. 版本注入契约（`APP_GIT_SHA` 与 `APP_DEPLOYED_AT`）
+## 2. 版本注入与健康探针契约
 
 为区分代码版本与产物哈希（例如仅改动后端或文档时前端 JS 文件名不变），前后端各自独立注入目标提交 SHA，并在切流时原子生效。
 
-### 2.1 后端运行时注入
+### 2.1 后端运行时注入与探针
 - **注入方式**：部署端在启动后端进程（`python -m app.main`）时通过运行环境注入：
   - `APP_GIT_SHA`：目标提交完整或短 SHA；
   - `APP_DEPLOYED_AT`：本次部署时间戳（ISO 8601，可选）。
-- **暴露接口**：`GET /health`（免鉴权）固定返回：
+- **存活探针**：`GET /health`（免鉴权，轻量无外部 I/O）固定返回：
   ```json
   {
     "status": "ok",
     "git_sha": "<APP_GIT_SHA 或 null>",
     "deployed_at": "<APP_DEPLOYED_AT 或 null>"
+  }
+  ```
+- **全量依赖就绪探针**：`GET /health/ready`（免鉴权，并发实测 PostgreSQL、Redis、MinIO、Milvus，单项 3 秒超时）：
+  - 全部通过返回 HTTP `200`；任一不可用返回 HTTP `503` 及具体故障项：
+  ```json
+  {
+    "status": "ok | degraded",
+    "git_sha": "<APP_GIT_SHA 或 null>",
+    "deployed_at": "<APP_DEPLOYED_AT 或 null>",
+    "checks": {
+      "postgres": "ok",
+      "redis": "ok",
+      "minio": "ok",
+      "milvus": "ok"
+    }
   }
   ```
 
@@ -73,7 +88,7 @@ timeout_graceful_shutdown=5
 
 | 发布动作 | 必须通过的公网验收条件 |
 | :--- | :--- |
-| `backend` | `GET /health` 返回 HTTP `200`，且响应 JSON 中的 `git_sha` 等于目标 SHA |
+| `backend` | `GET /health` 返回 HTTP `200` 且 `git_sha` 等于目标 SHA；建议同步校验 `GET /health/ready` 返回 HTTP `200` |
 | `frontend` | 首页 `index.html` 中 `<meta name="app-git-sha">` 等于目标 SHA，入口脚本可正常下载，且浏览器可实际渲染登录页 |
 | `frontend, backend` / `all` | 上述 `backend` 与 `frontend` 验收条件全部通过 |
 | `skip` | 无业务服务重启与静态切换，仅记录目标 SHA 已处理 |
@@ -83,6 +98,6 @@ timeout_graceful_shutdown=5
 ## 5. 合并前本地门禁（本仓库负责）
 
 每次向 `main` 合并前，发布侧必须先在本地通过以下校验：
-- **后端内部导包静态门禁**：`pytest backend/tests/test_internal_imports.py`（AST 校验 `backend/app/` 下全部 `app.*` 及相对导入的模块与符号存在性）；
-- **发布脚本与契约单测**：`pytest backend/tests/test_gitee_mcp_deploy.py backend/tests/test_db_orm_alignment.py` 及本次改动关联测试；
-- **前端类型与规范检查**：`npx tsc -b` 与 `npx eslint` 均 0 错误。
+- **后端内部导包与分层边界静态门禁**：`pytest backend/tests/test_internal_imports.py`（AST 校验 `backend/app/` 下全部 `app.*` 及相对导入的模块与符号存在性，以及单向分层依赖边界）；
+- **数据库与 ORM 对齐门禁**：`pytest backend/tests/test_db_orm_alignment.py` 与本次改动关联单测；
+- **前端类型与规范检查**：`npx tsc -b` 与 `npx eslint src` 均 0 错误。
