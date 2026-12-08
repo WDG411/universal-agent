@@ -43,7 +43,7 @@ export default defineConfig({
         rename: { stripBase: true },
       },
       {
-        src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm}',
+        src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded*.{mjs,wasm}',
         dest: 'voice',
         rename: { stripBase: true },
       },
