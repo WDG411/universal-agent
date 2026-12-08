@@ -162,15 +162,24 @@ class RAGSettings(EnvSettings):
 
 
 class VoiceSettings(EnvSettings):
-    """本地语音模型与自有音色包缓存配置（自有音色压缩包持久化存储于 MinIO，本地目录仅作推理缓存与内置模型目录）。"""
+    """本地语音模型、自有音色包缓存及 GPT-SoVITS 推理端点配置（压缩包持久化存 MinIO）。"""
 
     storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="data/voice")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
     offline_tts_model_dir: str = Field(alias="VOICE_OFFLINE_TTS_MODEL_DIR", default="")
-    max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=200 * 1024 * 1024, ge=1024)
+    max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=1024 * 1024 * 1024, ge=1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
     auto_download_sensevoice: bool = Field(alias="VOICE_AUTO_DOWNLOAD_SENSEVOICE", default=True)
     auto_download_offline_tts: bool = Field(alias="VOICE_AUTO_DOWNLOAD_OFFLINE_TTS", default=True)
+    # 逗号分隔的多端点优先级列表（例如：本机 RTX 3060 GPU 端点在前，Debian 本地 CPU 端点在后）
+    gptsovits_endpoints_raw: str = Field(alias="VOICE_GPTSOVITS_ENDPOINTS", default="http://127.0.0.1:9880")
+    gptsovits_api_token: str = Field(alias="VOICE_GPTSOVITS_API_TOKEN", default="")
+    gptsovits_connect_timeout: float = Field(alias="VOICE_GPTSOVITS_CONNECT_TIMEOUT", default=3.0, gt=0)
+    gptsovits_read_timeout: float = Field(alias="VOICE_GPTSOVITS_READ_TIMEOUT", default=180.0, gt=0)
+
+    @property
+    def gptsovits_endpoints(self) -> list[str]:
+        return [ep.strip().rstrip("/") for ep in self.gptsovits_endpoints_raw.split(",") if ep.strip()]
 
     @property
     def storage_path(self) -> Path:

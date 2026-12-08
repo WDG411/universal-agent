@@ -17,29 +17,32 @@ from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
+    LOCAL_GPTSOVITS_TTS_MODEL_ID,
     LOCAL_OFFLINE_TTS_HUAYAN_ID,
     LOCAL_OFFLINE_TTS_HUAYAN_LABEL,
     LOCAL_OFFLINE_TTS_PREVIEW,
-    LOCAL_ONNX_TTS_MODEL_ID,
     MAX_TTS_TEXT_CHARS,
+    VOICE_PACKAGE_REGISTRY,
     DashScopeSpeech,
     EdgeTtsAdapter,
+    GptSovitsTtsAdapter,
     SherpaOnnxTtsAdapter,
     SpeechInputError,
     SpeechProviderError,
+    TtsAdapter,
     TtsFallbackChain,
     TtsRequest,
-    extract_onnx_voice_zip,
+    extract_voice_zip,
     get_builtin_edge_voice,
     get_tts_spec,
-    is_local_onnx_voice,
+    is_gptsovits_dir_ready,
     is_offline_tts_ready,
+    is_self_owned_voice,
     pack_onnx_voice_zip,
     remove_onnx_voice_dir,
     synthesize_edge_tts,
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
-    validate_onnx_voice_zip,
 )
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
@@ -72,7 +75,7 @@ def _voice_item(profile: VoiceProfile) -> VoiceProfileItem:
         model_id=profile.model_id,
         name=profile.name,
         status=profile.status,
-        is_local=is_local_onnx_voice(profile.model_id),
+        is_local=is_self_owned_voice(profile.model_id),
     )
 
 
@@ -93,7 +96,7 @@ def _legacy_local_voice_dir(user_id: int, voice_id: UUID) -> Path:
     return settings.voice.storage_path / "profiles" / str(user_id) / str(voice_id)
 
 
-def _cached_onnx_voice_dir(user_id: int, voice_id: UUID) -> Path:
+def _cached_voice_dir(user_id: int, voice_id: UUID) -> Path:
     return settings.voice.storage_path / "cache" / str(user_id) / str(voice_id)
 
 
@@ -163,7 +166,7 @@ class VoiceService:
     async def _refresh_pending(self, user_id: int, profiles: list[VoiceProfile]) -> None:
         refreshed: dict[UUID, VoiceStatus] = {}
         for profile in profiles:
-            if profile.status != "pending" or is_local_onnx_voice(profile.model_id):
+            if profile.status != "pending" or is_self_owned_voice(profile.model_id):
                 continue
             try:
                 current, model = await self._voice_model(user_id, profile.id, for_playback=False)
@@ -242,12 +245,12 @@ class VoiceService:
         return _voice_item(profile)
 
     async def import_onnx_voice(self, user_id: int, name: str, zip_bytes: bytes) -> VoiceProfileItem:
-        """校验自有 .onnx 音色压缩包（防 Zip Slip 与 Zip Bomb）并持久化存入 MinIO，不在本地落盘主副本。"""
+        """通过音色包注册表自动识别引擎（ONNX / GPT-SoVITS / 后续扩展）并安全校验后持久化存入 MinIO。"""
         name = name.strip()
         if not name:
             raise ApplicationError("请输入音色名称", status_code=422, code="INVALID_VOICE_NAME")
         try:
-            await asyncio.to_thread(validate_onnx_voice_zip, zip_bytes)
+            detected = await asyncio.to_thread(VOICE_PACKAGE_REGISTRY.inspect_and_validate, zip_bytes)
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
 
@@ -266,7 +269,7 @@ class VoiceService:
                 async with open_session() as session:
                     profile = await VoiceProfileRepository(session).add(
                         user_id,
-                        LOCAL_ONNX_TTS_MODEL_ID,
+                        detected.model_id,
                         name,
                         minio_uri,
                         status="ready",
@@ -276,17 +279,24 @@ class VoiceService:
             except Exception:
                 await storage.delete_object(minio_uri)
                 raise
-        logger.info("用户导入自有 ONNX 音色包至 MinIO", user_id=user_id, voice_id=str(voice_id), name=name)
+        logger.info(
+            "用户导入自有音色包至 MinIO",
+            user_id=user_id,
+            voice_id=str(voice_id),
+            engine=detected.engine_label,
+            model_id=detected.model_id,
+            name=name,
+        )
         return _voice_item(profile)
 
     async def download_onnx_voice(self, user_id: int, voice_id: UUID) -> tuple[str, bytes]:
-        """下载用户自有的 ONNX 音色压缩包（优先直读 MinIO 原始归档，兼容历史本地目录）。"""
+        """下载用户自有的音色压缩包（优先直读 MinIO 原始归档，兼容历史本地目录）。"""
         async with open_session() as session:
             profile = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
         if profile is None:
             raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
-        if not is_local_onnx_voice(profile.model_id):
-            raise ApplicationError("仅本地导入的 ONNX 音色支持导出模型文件", status_code=422, code="VOICE_NOT_LOCAL")
+        if not is_self_owned_voice(profile.model_id):
+            raise ApplicationError("仅自有导入的音色支持导出模型文件", status_code=422, code="VOICE_NOT_LOCAL")
 
         if is_minio_uri(profile.upstream_voice_id):
             try:
@@ -301,21 +311,35 @@ class VoiceService:
         safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(voice_id)
         return f"{safe_name}.zip", archive
 
-    async def _ensure_onnx_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
-        """为 sherpa-onnx 推理准备本地可重建缓存目录；MinIO 音色按需拉取解压，历史本地音色直接返回原目录。"""
+    async def _ensure_voice_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
+        """为本地或同机推理引擎准备可重建缓存目录；MinIO 音色按需安全解压，历史本地音色直接返回原目录。"""
         if not is_minio_uri(profile.upstream_voice_id):
             return _legacy_local_voice_dir(user_id, profile.id)
 
-        cache_dir = _cached_onnx_voice_dir(user_id, profile.id)
-        if is_offline_tts_ready(cache_dir):
+        cache_dir = _cached_voice_dir(user_id, profile.id)
+        ready = (
+            is_gptsovits_dir_ready(cache_dir)
+            if profile.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID
+            else is_offline_tts_ready(cache_dir)
+        )
+        if ready:
             return cache_dir
 
         try:
             archive_bytes = await get_object_storage().get_bytes(profile.upstream_voice_id)
         except FileNotFoundError as exc:
             raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
+
+        handler = VOICE_PACKAGE_REGISTRY.get(profile.model_id)
         try:
-            await asyncio.to_thread(extract_onnx_voice_zip, archive_bytes, cache_dir)
+            await asyncio.to_thread(
+                extract_voice_zip,
+                archive_bytes,
+                cache_dir,
+                max_uncompressed_bytes=handler.max_uncompressed_bytes if handler else 512 * 1024 * 1024,
+                max_single_file_bytes=handler.max_single_file_bytes if handler else 300 * 1024 * 1024,
+                max_files=handler.max_files if handler else 2000,
+            )
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
         return cache_dir
@@ -323,7 +347,7 @@ class VoiceService:
     async def _cleanup_local_voice_artifacts(self, user_id: int, voice_id: UUID, upstream_voice_id: str | None) -> None:
         if upstream_voice_id and is_minio_uri(upstream_voice_id):
             await get_object_storage().delete_object(upstream_voice_id)
-        await asyncio.to_thread(remove_onnx_voice_dir, _cached_onnx_voice_dir(user_id, voice_id))
+        await asyncio.to_thread(remove_onnx_voice_dir, _cached_voice_dir(user_id, voice_id))
         await asyncio.to_thread(remove_onnx_voice_dir, _legacy_local_voice_dir(user_id, voice_id))
 
     async def _voice_model(
@@ -350,13 +374,13 @@ class VoiceService:
             if owned is None:
                 raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
             upstream_ref = owned.upstream_voice_id
-            if is_local_onnx_voice(owned.model_id):
+            if is_self_owned_voice(owned.model_id):
                 with CancelScope(shield=True):
                     async with open_session() as session:
                         await VoiceProfileRepository(session).delete(user_id, voice_id)
                         await session.commit()
                     await self._cleanup_local_voice_artifacts(user_id, voice_id, upstream_ref)
-                logger.info("用户删除自有 ONNX 音色模型", user_id=user_id, voice_id=str(voice_id))
+                logger.info("用户删除自有音色模型", user_id=user_id, voice_id=str(voice_id), model_id=owned.model_id)
                 return VoiceDeleteResponse(remote_deleted=True)
 
             try:
@@ -444,9 +468,31 @@ class VoiceService:
                 raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
             if owned.status != "ready":
                 raise ConflictError("这个音色尚未就绪", code="VOICE_NOT_READY")
-            if is_local_onnx_voice(owned.model_id):
+            if is_self_owned_voice(owned.model_id):
                 spoken = text if text is not None else _PREVIEW_TEXT
-                runtime_dir = await self._ensure_onnx_runtime_dir(user_id, owned)
+                runtime_dir = await self._ensure_voice_runtime_dir(user_id, owned)
+                if owned.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID:
+                    adapters: list[TtsAdapter] = [
+                        GptSovitsTtsAdapter(
+                            base_url=endpoint,
+                            voice_dir=runtime_dir,
+                            api_token=settings.voice.gptsovits_api_token,
+                            connect_timeout=settings.voice.gptsovits_connect_timeout,
+                            read_timeout=settings.voice.gptsovits_read_timeout,
+                        )
+                        for endpoint in settings.voice.gptsovits_endpoints
+                    ]
+                    adapters.append(EdgeTtsAdapter(BUILTIN_EDGE_VOICES[0].voice_name, synthesizer=synthesize_edge_tts))
+                    adapters.append(
+                        SherpaOnnxTtsAdapter(
+                            settings.voice.offline_tts_path,
+                            num_threads=settings.voice.num_threads,
+                            is_builtin_huayan=True,
+                            synthesizer=synthesize_local_onnx_wav,
+                        )
+                    )
+                    return await self._run_tts_chain(TtsFallbackChain(adapters), TtsRequest(text=spoken, speed=speed))
+
                 adapter = SherpaOnnxTtsAdapter(
                     runtime_dir,
                     num_threads=settings.voice.num_threads,

@@ -126,7 +126,7 @@ async def enroll(
     return await service.enroll(user_id, model_id, name, data)
 
 
-@router.post("/import-onnx", response_model=VoiceProfileItem, summary="导入本地 .onnx 音色模型包")
+@router.post("/import-onnx", response_model=VoiceProfileItem, summary="导入自有音色模型包（自动识别 ONNX / GPT-SoVITS）")
 async def import_onnx_voice(
     service: Service,
     user_id: UserId,
@@ -134,15 +134,16 @@ async def import_onnx_voice(
     package: AudioFile,
 ) -> VoiceProfileItem:
     await _limit("enroll", user_id)
+    max_mb = max(1, settings.voice.max_onnx_zip_bytes // (1024 * 1024))
     data = await _read_upload(
         package,
         settings.voice.max_onnx_zip_bytes,
-        too_large_message="音色模型包超过大小限制（最大 200MB）",
+        too_large_message=f"音色模型包超过大小限制（最大 {max_mb} MB）",
     )
     return await service.import_onnx_voice(user_id, name, data)
 
 
-@router.get("/download/{voice_id}", summary="导出下载本地 .onnx 音色模型包")
+@router.get("/download/{voice_id}", summary="导出下载自有音色模型包")
 async def download_onnx_voice(service: Service, user_id: UserId, voice_id: UUID) -> Response:
     filename, archive = await service.download_onnx_voice(user_id, voice_id)
     encoded = quote(filename)

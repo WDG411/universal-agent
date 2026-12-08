@@ -2,6 +2,7 @@
 
 from .base import TtsAdapter, TtsFallbackChain, TtsRequest, TtsStreamResult
 from .edge_tts import BUILTIN_EDGE_VOICES, BuiltinEdgeVoice, EdgeTtsAdapter, get_builtin_edge_voice, synthesize_edge_tts
+from .gptsovits import GptSovitsTtsAdapter, reset_gptsovits_endpoint_state
 from .sherpa_onnx import (
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
@@ -20,6 +21,7 @@ __all__ = [
     "BUILTIN_EDGE_VOICES",
     "BuiltinEdgeVoice",
     "EdgeTtsAdapter",
+    "GptSovitsTtsAdapter",
     "LOCAL_ASR_SENSEVOICE_ID",
     "LOCAL_ASR_SENSEVOICE_LABEL",
     "LOCAL_OFFLINE_TTS_HUAYAN_ID",
@@ -34,6 +36,7 @@ __all__ = [
     "get_builtin_edge_voice",
     "is_local_onnx_voice",
     "remove_onnx_voice_dir",
+    "reset_gptsovits_endpoint_state",
     "synthesize_edge_tts",
     "synthesize_local_onnx_wav",
     "transcribe_local_sensevoice",
