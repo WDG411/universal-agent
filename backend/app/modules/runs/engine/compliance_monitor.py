@@ -16,8 +16,8 @@ logger = get_logger(__name__)
 
 DEFAULT_VIOLATION_NOTICE = "内容违反世界和平"
 _FAIL_CLOSED_NOTICE = "合规审核服务暂不可用，本次回复已中止，请稍后重试。"
-_FIRST_CHECK_MIN_CHARS = 80
-_SENTENCE_CHECK_MIN_CHARS = 40
+_FIRST_CHECK_MIN_CHARS = 60
+_SENTENCE_CHECK_MIN_CHARS = 18
 _NEXT_CHECK_DELTA_CHARS = 160
 _MAX_MID_STREAM_CHECKS = 5
 _SENTENCE_BREAKS = ("\n\n", "\n", "。", "！", "？", ".", "!", "?")

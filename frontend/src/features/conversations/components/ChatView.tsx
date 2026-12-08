@@ -96,6 +96,14 @@ export function ChatView({
 
   const isStreaming = runtime.status === 'streaming';
   const isInterrupted = runtime.pendingInterrupt !== null;
+  const latestReply = turns.length > 0 ? turns[turns.length - 1].replies.find(isAnswer) : undefined;
+  const streamingReply = latestReply
+    ? {
+        messageId: latestReply.id,
+        content: latestReply.content,
+        violated: Boolean(latestReply.compliance_violation),
+      }
+    : undefined;
   const kbNameMap = useMemo(
     () => new Map(knowledgeBases.map((kb) => [kb.kb_id, kb.name])),
     [knowledgeBases],
@@ -237,6 +245,8 @@ export function ChatView({
                 accountId={accountId}
                 threadId={threadId}
                 completedReply={runtime.completedReply}
+                streamingReply={streamingReply}
+                isStreaming={isStreaming}
                 busy={requestActive || isStreaming || isInterrupted}
                 interrupted={isInterrupted}
                 onTranscript={sendMessage}
