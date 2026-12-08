@@ -145,7 +145,7 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
       onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace} /* 将 onOpenKnowledgeWorkspace 交给此控件处理交互。 */
       isInspectorOpen={isInspectorOpen} /* 提供 isInspectorOpen 的值或类型约束。 */
       onToggleInspector={toggleInspector} /* 将 onToggleInspector 交给此控件处理交互。 */
-      onSendMessage={(content) => void sendMessage(content)} /* 将 onSendMessage 交给此控件处理交互。 */
+      onSendMessage={(content, options) => void sendMessage(content, options)} /* 支持语音模式切入独立语音图。 */
       onResumeInterrupt={(interruptId, decision) =>  // 将 onResumeInterrupt 交给此控件处理交互。
         void resumeInterrupt(interruptId, decision)  // 补全当前数据结构或表达式的这一项。
       } /* 结束或衔接当前声明、表达式或组件参数。 */

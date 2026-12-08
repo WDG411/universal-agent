@@ -38,6 +38,7 @@ def checkpoint_config(thread_id: UUID) -> dict:  # 统一生成已有检查点�
 class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点读取。
     graph: CompiledStateGraph  # 声明已编译主图的类型约束。
     graph_version: str = GRAPH_VERSION  # 设置执行图版本并声明其类型。
+    voice_graph: CompiledStateGraph | None = field(default=None, kw_only=True)
     review_strategy: ReviewStrategy | None = field(default=None, kw_only=True)
     model_defaults: Callable[[int], WorkflowModelDefaults] | None = field(default=None, kw_only=True)
 
@@ -57,6 +58,7 @@ class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点
         context: AgentRuntimeContext,  # 传入运行上下文。
         message: str | None = None,  # 传入消息正文。
         resume: tuple[str, ResumeDecision] | None = None,  # 传入用于继续执行的人工决定。
+        voice_mode: bool = False,  # 语音模式：路由至独立低延迟 voice_graph 并跳过阻塞式终稿复审。
     ) -> AsyncGenerator[RunEvent, None]:  # 使用固定值明确本项参数。
         if resume is not None:  # 仅当条件成立时执行：用于继续执行的人工决定不指向空值。
             # 每张 HITL 卡片带精确的中断 ID，归约器可以在同轮中恢复其中一个任务。
@@ -76,11 +78,14 @@ class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点
                 "run_context": run_context,
             }  # 结束当前键值映射。
         # 每次发送或恢复建立自己的事件翻译器、去重状态和并行合规监护器。
+        use_voice_graph = voice_mode and resume is None and self.voice_graph is not None
+        target_graph = self.voice_graph if use_voice_graph else self.graph
         translator = GraphStreamTranslator(
             run_id=run_id,
             thread_id=thread_id,
             review_strategy=self.review_strategy,
+            skip_finalize_review=use_voice_graph,
         )
-        return translator.stream(  # 返回stream 的结果。
-            graph=self.graph, graph_input=graph_input, config=checkpoint_config(thread_id), context=context,  # 提供运行上下文。
-        )  # 结束 translator.stream 的参数列表。
+        return translator.stream(
+            graph=target_graph, graph_input=graph_input, config=checkpoint_config(thread_id), context=context,
+        )

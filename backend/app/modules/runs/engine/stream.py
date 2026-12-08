@@ -123,6 +123,7 @@ class GraphStreamTranslator:
     run_id: str
     thread_id: UUID
     review_strategy: ReviewStrategy | None = None
+    skip_finalize_review: bool = False
     _started_at: float = field(default_factory=time.perf_counter, init=False)
     _interrupted: bool = field(default=False, init=False)
     _seen_tool_calls: set[str] = field(default_factory=set, init=False)
@@ -336,6 +337,9 @@ class GraphStreamTranslator:
         if monitor is None:
             await persist_turn_approved(graph, config)
             return None
+        if self.skip_finalize_review and not monitor.is_violated:
+            await persist_turn_approved(graph, config, comment=monitor.last_verdict.comment if monitor.last_verdict else "")
+            return None
         verdict = monitor.violation if monitor.is_violated else await monitor.finalize_check()
         if monitor.violation is not None:
             payload = await persist_compliance_violation(
@@ -465,7 +469,8 @@ class GraphStreamTranslator:
                     async for event in self._consume_monitored_stream(aiter, monitor):
                         yield event
 
-            if monitor is not None and not self._interrupted and not monitor.is_violated:
+            emit_review_node = monitor is not None and not self._interrupted and not monitor.is_violated and not self.skip_finalize_review
+            if emit_review_node:
                 yield self._event("node_start", node="review_node", task_id=f"review_{self.run_id}")
             try:
                 if violation_event := await self._settle_compliance(
@@ -473,7 +478,7 @@ class GraphStreamTranslator:
                 ):
                     yield violation_event
             finally:
-                if monitor is not None and not self._interrupted:
+                if emit_review_node:
                     yield self._event("node_end", node="review_node", task_id=f"review_{self.run_id}")
             for event in await self.finalize(graph, config):
                 yield event

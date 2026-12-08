@@ -89,9 +89,9 @@ export function ChatView({
   const { viewportRef, activeTurnId, onHistoryScroll, navigateToTurn, followLatestReply } =
     useConversationScroll(threadId, runtime);
 
-  function sendMessage(content: string) {
+  function sendMessage(content: string, options?: { voiceMode?: boolean }) {
     followLatestReply();
-    onSendMessage(content);
+    onSendMessage(content, options);
   }
 
   const isStreaming = runtime.status === 'streaming';
@@ -249,7 +249,7 @@ export function ChatView({
                 isStreaming={isStreaming}
                 busy={requestActive || isStreaming || isInterrupted}
                 interrupted={isInterrupted}
-                onTranscript={sendMessage}
+                onTranscript={(text) => sendMessage(text, { voiceMode: true })}
               />
             )}
           />
