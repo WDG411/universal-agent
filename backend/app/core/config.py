@@ -206,7 +206,7 @@ class VoiceSettings(EnvSettings):
         if raw:
             path = Path(raw)
             return path if path.is_absolute() else (APP_ROOT / path)
-        return self.storage_path / "models" / "piper-zh-huayan-medium"
+        return self.storage_path / "models" / "kokoro-multi-lang-v1_1"
 
 
 class Settings(BaseSettings):
