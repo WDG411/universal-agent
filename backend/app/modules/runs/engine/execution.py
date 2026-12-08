@@ -84,7 +84,7 @@ class RunExecution:  # 复用同一图实例提供新消息、恢复和检查点
             run_id=run_id,
             thread_id=thread_id,
             review_strategy=self.review_strategy,
-            skip_finalize_review=use_voice_graph,
+            skip_finalize_review=True,
         )
         return translator.stream(
             graph=target_graph, graph_input=graph_input, config=checkpoint_config(thread_id), context=context,

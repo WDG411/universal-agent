@@ -74,7 +74,7 @@ async def test_voice_mode_dispatches_to_voice_graph_and_skips_blocking_finalize_
     assert any(ev.event == "done" and ev.data.get("status") == "completed" for ev in events)
     assert "口语" in VOICE_SYSTEM_PROMPT
 
-    # 文字模式（voice_mode=False）仍走主图且保留完整终稿收口核验
+    # 文字模式（voice_mode=False）走主图，同样采用非阻塞合规收口（输出完毕即结束，不等待终稿复审）
     text_events = [
         ev
         async for ev in execution.events(
@@ -86,7 +86,8 @@ async def test_voice_mode_dispatches_to_voice_graph_and_skips_blocking_finalize_
         )
     ]
     assert text_graph.called == 1
-    assert any(ev.event == "node_start" and ev.data.get("node") == "review_node" for ev in text_events)
+    assert not any(ev.event == "node_start" and ev.data.get("node") == "review_node" for ev in text_events)
+    assert any(ev.event == "done" and ev.data.get("status") == "completed" for ev in text_events)
 
 
 def test_chat_stream_request_defaults_voice_mode_false():

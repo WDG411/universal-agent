@@ -218,8 +218,8 @@ async def test_request_selects_router_workflow_and_reviewer_models_without_recom
     assert call("router", ModelSelection(model_id="route-model", is_override=True, user_id=1)) in resolve.call_args_list
     assert call("normal", ModelSelection(model_id="answer-model", is_override=True, user_id=1)) in resolve.call_args_list
     assert call("reviewer", ModelSelection(model_id="review-model", is_override=True, user_id=1)) in resolve.call_args_list
-    # 请求发起时先并行预审用户输入，流结束时再对未审正文做收口核验。
-    assert reviewer.with_structured_output.return_value.ainvoke.await_count == 2
+    # 请求发起时并行预审用户输入，流结束时不阻塞等待二次终稿复审。
+    assert reviewer.with_structured_output.return_value.ainvoke.await_count == 1
     assert [e.data["content"] for e in events if e.event == "answer"] == ["所选模型的回复"]
     assert events[-1].data["status"] == "completed"
 
@@ -293,7 +293,7 @@ async def test_chitchat_has_no_tools_and_graph_has_no_serial_review_node():
 
     select.assert_called_once_with("chitchat", ModelSelection(model_id="greeting-model", is_override=True, user_id=1))
     classify.assert_awaited_once()
-    assert evaluate.await_count == 2
+    assert evaluate.await_count == 1
     assert [e.data["content"] for e in events if e.event == "answer"] == ["你好！"]
     assert events[-1].data["status"] == "completed"
 
@@ -329,7 +329,7 @@ async def test_normal_branch_resumes_hitl_without_reclassifying():
     )]
 
     route.assert_awaited_once()
-    assert audit.await_count == 2
+    assert audit.await_count == 1
     assert select.call_args_list == [
         call("normal", ModelSelection(model_id="chosen-model", is_override=True, user_id=1)),
     ] * 2
