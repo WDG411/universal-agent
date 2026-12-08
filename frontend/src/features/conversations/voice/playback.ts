@@ -53,7 +53,12 @@ async function appendAudio(body: ReadableStream<Uint8Array<ArrayBuffer>>, media:
   }
 }
 
-export async function playVoiceStream(audio: HTMLAudioElement, response: Response, signal: AbortSignal) {
+export async function playVoiceStream(
+  audio: HTMLAudioElement,
+  response: Response,
+  signal: AbortSignal,
+  speed = 1,
+) {
   const body = response.body;
   const contentType = response.headers.get('content-type') ?? MP3;
   const isMp3 = contentType.toLowerCase().includes(MP3);
@@ -65,6 +70,10 @@ export async function playVoiceStream(audio: HTMLAudioElement, response: Respons
   try {
     const opened = media ? waitForEvent(media, 'sourceopen', signal) : undefined;
     audio.src = url;
+    const serverApplied = response.headers.get('x-voice-speed-applied')?.toLowerCase() === 'server';
+    const rate = !serverApplied && Number.isFinite(speed) && speed > 0 ? speed : 1;
+    audio.defaultPlaybackRate = rate;
+    audio.playbackRate = rate;
     const playing = audio.play();
     const buffering = media && body && opened ? opened.then(() => appendAudio(body, media, signal)) : undefined;
     await Promise.all([playing, buffering]);

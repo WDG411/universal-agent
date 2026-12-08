@@ -217,8 +217,18 @@ class ObjectStorage:
         bucket, key = parse_minio_uri(storage_path)
         self._get_client().fget_object(bucket, key, str(dest_path))
 
+    def _check_health_sync(self) -> None:
+        client = self._get_client()
+        client.list_buckets()
+
+    async def check_health(self) -> None:
+        """主动探测 MinIO 连通性与鉴权是否正常，供 /health/ready 就绪探针调用。"""
+        await to_thread.run_sync(self._check_health_sync)
+
     @asynccontextmanager
-    async def open_local_copy(self, storage_path: str) -> AsyncGenerator[Path, None]:
+    async def open_local_copy(
+        self, storage_path: str, *, temp_dir: Path | None = None,
+    ) -> AsyncGenerator[Path, None]:
         """按需提供可供本地读取的临时文件路径；MinIO 对象拉取到临时目录并在退出时自动清理。"""
         if not is_minio_uri(storage_path):
             local_path = Path(storage_path)
@@ -229,7 +239,11 @@ class ObjectStorage:
 
         _, key = parse_minio_uri(storage_path)
         filename = Path(key).name or "object"
-        with tempfile.TemporaryDirectory(prefix="minio_obj_") as tmp_dir:
+        tmp_root: str | None = None
+        if temp_dir is not None:
+            await to_thread.run_sync(lambda: temp_dir.mkdir(parents=True, exist_ok=True))
+            tmp_root = str(temp_dir)
+        with tempfile.TemporaryDirectory(prefix="minio_obj_", dir=tmp_root) as tmp_dir:
             dest_path = Path(tmp_dir) / filename
             try:
                 await to_thread.run_sync(self._download_to_sync, storage_path, dest_path)

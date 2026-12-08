@@ -64,7 +64,7 @@ export function VoiceProfileList({
     const voiceAvailable = isVoiceAvailable(voice, config);
     const statusBadge = !voiceAvailable
       ? (voice.status === 'pending' ? '处理中' : voice.status === 'failed' ? '创建失败' : '模型不可用')
-      : (voice.is_local ? '免费' : undefined);
+      : undefined;
     const modelLabel = voice.is_local
       ? undefined
       : config.tts_models.find((model) => model.id === voice.model_id)?.label;

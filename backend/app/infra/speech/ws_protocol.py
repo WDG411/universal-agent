@@ -158,9 +158,15 @@ async def _audio_chunks(socket: ClientConnection, task_id: str) -> AsyncIterator
             return
 
 
+def _clamp_dashscope_rate(speed: float) -> float:
+    """将应用层语速倍率夹紧至百炼 TTS 支持的 [0.5, 2.0] 区间。"""
+    return round(max(0.5, min(2.0, float(speed))), 2)
+
+
 class TTSStrategy(Protocol):
     def synthesize(
         self, spec: TTSModelSpec, voice: str | None, text: str, connect_ws: ConnectionFactory,
+        *, speed: float = 1.0,
     ) -> AsyncGenerator[bytes, None]: ...
 
 
@@ -169,6 +175,7 @@ class DuplexWebSocketTTSStrategy:
 
     async def synthesize(
         self, spec: TTSModelSpec, voice: str | None, text: str, connect_ws: ConnectionFactory,
+        *, speed: float = 1.0,
     ) -> AsyncGenerator[bytes, None]:
         task_id = str(uuid4())
         async with connect_ws() as socket:
@@ -177,6 +184,7 @@ class DuplexWebSocketTTSStrategy:
                 "voice": voice,
                 "format": "mp3",
                 "sample_rate": spec.sample_rate,
+                "rate": _clamp_dashscope_rate(speed),
                 "enable_markdown_filter": True,
             })
             await _send(socket, task_id, "continue-task", {"input": {"text": text}})
@@ -190,12 +198,18 @@ class SambertWebSocketTTSStrategy:
 
     async def synthesize(
         self, spec: TTSModelSpec, voice: str | None, text: str, connect_ws: ConnectionFactory,
+        *, speed: float = 1.0,
     ) -> AsyncGenerator[bytes, None]:
         task_id = str(uuid4())
         async with connect_ws() as socket:
             await _start(
                 socket, task_id, task="tts", function="SpeechSynthesizer", model=spec.name,
-                parameters={"text_type": "PlainText", "format": "mp3", "sample_rate": spec.sample_rate},
+                parameters={
+                    "text_type": "PlainText",
+                    "format": "mp3",
+                    "sample_rate": spec.sample_rate,
+                    "rate": _clamp_dashscope_rate(speed),
+                },
                 text=text,
             )
             async for chunk in _audio_chunks(socket, task_id):

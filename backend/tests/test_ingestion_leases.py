@@ -22,7 +22,7 @@ def test_concurrent_jobs_and_expired_lease_recovery(insert_embedding_model) -> N
     with TestClient(app) as client:  # 启动 PostgreSQL 和应用日志配置。
         with connect(settings.db.checkpoint_url) as db:  # 直接构造两份已确认入库文档。
             user_id = db.execute(  # 本用例无需校验密码。
-                "INSERT INTO identity.users(username, password_hash) VALUES (%s, 'testing') RETURNING id", (name,),  # 取账号 ID。
+                "INSERT INTO identity.users(username, email, password_hash) VALUES (%s, %s, 'testing') RETURNING id", (name, f"{name}@example.com"),  # 取账号 ID。
             ).fetchone()[0]  # 获取测试用户。
             embedding = insert_embedding_model(db, user_id)
             db.execute(  # 使用部署种子的向量模型。

@@ -82,7 +82,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
         if (!signal.aborted && isVoiceSelectionError(error)) void refresh();
         throw error;
       }
-    });
+    }, speed);
   }
 
   async function handleDownload(id: string, name: string) {

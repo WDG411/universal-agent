@@ -100,7 +100,7 @@ async def _audio_response(
 
     return StreamingResponse(
         body(), media_type=media_type, background=BackgroundTask(close_stream),
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-Voice-Speed-Applied": "server"},
     )
 
 

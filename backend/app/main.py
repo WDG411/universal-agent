@@ -1,9 +1,11 @@
 # FastAPI 进程入口。create_app 装配 HTTP 中间件与路由，实际连接和后台任务交给 lifespan。
 
+import asyncio  # 并发探测外部依赖就绪状态并设置超时上限。
 import os  # 读取部署注入的版本与时间环境变量。
 import sys  # 读取操作系统标识及模块运行环境。
 
 from fastapi import FastAPI  # 声明 ASGI 应用或使用其依赖注入。
+from fastapi.responses import JSONResponse  # 就绪探针降级时返回 503 状态码。
 import uvicorn  # 运行 ASGI 应用。
 
 from app.bootstrap import lifespan  # 在接收请求前装配依赖，停机后按顺序释放资源。
@@ -35,12 +37,50 @@ async def health_check() -> dict[str, str | None]:
     return build_health_payload()
 
 
+async def _probe_dependency(name: str, coro, *, timeout: float = 3.0) -> tuple[str, str]:
+    try:
+        async with asyncio.timeout(timeout):
+            await coro
+        return name, "ok"
+    except Exception as exc:  # noqa: BLE001
+        return name, f"error: {type(exc).__name__}"
+
+
+async def _probe_milvus_tcp() -> None:
+    _, writer = await asyncio.open_connection(settings.rag.milvus_host, settings.rag.milvus_port)
+    writer.close()
+    await writer.wait_closed()
+
+
+async def readiness_check() -> JSONResponse:
+    """全量依赖就绪探针：主动检测 PostgreSQL、Redis、MinIO 与 Milvus，任一故障返回 503。"""
+    from app.infra.database import check_database
+    from app.infra.object_storage import get_object_storage
+    from app.infra.redis import get_redis
+
+    results = await asyncio.gather(
+        _probe_dependency("postgres", check_database()),
+        _probe_dependency("redis", get_redis().ping()),
+        _probe_dependency("minio", get_object_storage().check_health()),
+        _probe_dependency("milvus", _probe_milvus_tcp()),
+    )
+    checks = dict(results)
+    all_ok = all(status == "ok" for status in checks.values())
+    payload: dict[str, object] = {
+        **build_health_payload(),
+        "status": "ok" if all_ok else "degraded",
+        "checks": checks,
+    }
+    return JSONResponse(content=payload, status_code=200 if all_ok else 503)
+
+
 # 应用工厂供正常启动与测试共用。所有业务路由使用自己的路径前缀与鉴权依赖。
 def create_app() -> FastAPI:
     configure_logging(settings.logging.level)
     application = FastAPI(title=settings.app.name, debug=settings.app.debug, lifespan=lifespan)
     configure_http(application)
     application.add_api_route("/health", health_check, methods=["GET"], summary="健康检查")
+    application.add_api_route("/health/ready", readiness_check, methods=["GET"], summary="全量依赖就绪检查")
     for router in (auth_router, console_router, announcements_router, conversations_router, runs_router, knowledge_router, models_router, voice_router):
         application.include_router(router)
     return application

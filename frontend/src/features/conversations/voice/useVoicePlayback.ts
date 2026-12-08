@@ -18,7 +18,7 @@ export function useVoicePlayback() {
     unlockVoicePlayer(audioRef.current);
   }, []);
 
-  const play = useCallback((key: string, load: (signal: AbortSignal) => Promise<Response>) => {
+  const play = useCallback((key: string, load: (signal: AbortSignal) => Promise<Response>, speed = 1) => {
     const audio = audioRef.current ?? new Audio();
     audioRef.current = audio;
     request.current?.abort();
@@ -29,7 +29,7 @@ export function useVoicePlayback() {
 
     void (async () => {
       try {
-        await playVoiceStream(audio, await load(controller.signal), controller.signal);
+        await playVoiceStream(audio, await load(controller.signal), controller.signal, speed);
       } catch (err) {
         if (request.current !== controller || controller.signal.aborted) return;
         const denied = err instanceof DOMException && err.name === 'NotAllowedError';
