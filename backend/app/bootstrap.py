@@ -10,6 +10,11 @@ from app.core.logging import get_logger
 from app.infra.analytics import flush_daily_metrics_to_db
 from app.infra.checkpointer import cleanup_orphan_checkpoints, close_checkpointer, init_checkpointer
 from app.infra.database import check_database, close_database
+from app.infra.garbage_collector import (
+    cleanup_expired_history_records,
+    cleanup_orphan_minio_objects,
+    cleanup_stale_voice_files,
+)
 from app.infra.llm import get_chat_model, get_role_model, model_registry
 from app.infra.maintenance import MaintenanceJob, PeriodicMaintenanceRunner
 from app.infra.milvus import close_milvus_store
@@ -92,6 +97,9 @@ async def lifespan(app: FastAPI):
             MaintenanceJob("stale_run_attempts", lambda: app.state.run_attempts.recover_stale_running(is_thread_active=app.state.run_gate.is_active)),
             MaintenanceJob("retired_model_registries", model_registry.drain_retired),
             MaintenanceJob("daily_metrics_flush", flush_daily_metrics_to_db),
+            MaintenanceJob("stale_voice_files", cleanup_stale_voice_files),
+            MaintenanceJob("orphan_minio_objects", cleanup_orphan_minio_objects),
+            MaintenanceJob("expired_history_records", cleanup_expired_history_records),
         ])
         maintenance_task = asyncio.create_task(maintenance.run_forever())
         background_tasks: list[asyncio.Task[object]] = [listener, model_listener, revocation_listener, maintenance_task]
