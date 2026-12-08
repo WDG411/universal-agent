@@ -18,6 +18,7 @@ class ChatStreamRequest(BaseModel):  # 定义 ChatStreamRequest 的数据结构�
     kb_ids: list[UUID] = Field(default_factory=list)  # 为知识库 ID 列表声明字段约束、默认值或环境别名。
     # 每次发送可按职责覆盖模型。未覆盖的职责交给服务端默认绑定。
     models: ModelSelections = Field(default_factory=dict)  # 为models声明字段约束、默认值或环境别名。
+    voice_mode: bool = False  # 语音对话模式：启用独立低延迟 voice_graph（零路由、口语短句、非阻塞收口）。
 
 
 # 模型覆盖保存在服务端私有属性中。反序列化客户端请求时只接收恢复所需的公开字段。

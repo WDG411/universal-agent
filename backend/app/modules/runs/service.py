@@ -173,6 +173,8 @@ class ChatService:
                             active_role = "chitchat"
                         elif node_name.startswith("normal"):
                             active_role = "normal"
+                        elif node_name.startswith("voice"):
+                            active_role = "normal" if request.kb_ids else "chitchat"
                     elif event.event == "token":
                         chunk_text = event.data.get("content") or ""
                         reasoning_text = event.data.get("reasoning") or ""
@@ -291,6 +293,7 @@ class ChatService:
             ),
             run_id=run_id,
             thread_id=thread.id,
+            voice_mode=bool(is_new_message and request.voice_mode),
         )
         async with aclosing(events):
             async for event in events:

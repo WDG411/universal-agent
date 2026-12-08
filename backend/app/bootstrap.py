@@ -28,6 +28,7 @@ from app.modules.models.service import listen_for_model_changes
 from app.modules.runs.concurrency import RedisRunGateBackend, RunGate
 from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
+from app.modules.runs.engine.graphs.voice_graph import build_voice_graph
 from app.modules.runs.engine.history import CheckpointHistory
 from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
 from app.modules.runs.engine.state import ModelSelection, WorkflowModelDefaults, WorkflowModelRole
@@ -74,6 +75,7 @@ async def lifespan(app: FastAPI):
         )
         execution = RunExecution(
             build_main_graph(checkpointer, strategies=strategies),
+            voice_graph=build_voice_graph(checkpointer, strategies=strategies),
             review_strategy=strategies.review,
             model_defaults=_workflow_model_defaults,
         )

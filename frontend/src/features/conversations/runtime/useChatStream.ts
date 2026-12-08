@@ -161,7 +161,7 @@ export function useChatStream({
   );
 
   const sendMessage = useCallback(
-    async (content: string) => {
+    async (content: string, options?: { voiceMode?: boolean }) => {
       const trimmed = content.trim();
       if (!trimmed) return;
 
@@ -186,6 +186,7 @@ export function useChatStream({
         message: trimmed,
         kb_ids: kbIds,
         models,
+        ...(options?.voiceMode ? { voice_mode: true } : {}),
       };
       await runStream(targetThreadId, '/chat/stream', body, { kind: 'message', prompt: trimmed });
     },
