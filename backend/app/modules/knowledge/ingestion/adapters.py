@@ -54,3 +54,21 @@ def adapt_document_parser(parser):
         return await parser(file_path, checkpoint=checkpoint)
 
     return _wrapped
+
+
+def adapt_markdown_repairer(repairer):
+    """在装配边界将不接收 checkpoint 的旧修复函数适配为标准 MarkdownRepairer 协议，避免执行热路径反射。"""
+    if repairer is None:
+        return None
+    import inspect
+    params = inspect.signature(repairer).parameters
+    accepts_checkpoint = "checkpoint" in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    if accepts_checkpoint:
+        return repairer
+
+    async def _wrapped(display_path, raw_markdown, user_id, *, checkpoint=None):
+        return await repairer(display_path, raw_markdown, user_id)
+
+    return _wrapped

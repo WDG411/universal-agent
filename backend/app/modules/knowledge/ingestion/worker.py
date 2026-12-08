@@ -1,7 +1,6 @@
 # 独立消费文档入库队列，支持从 MinIO 或存量本地路径拉取原文件，延续解析检查点和父块写入协议。
 
 import asyncio
-import inspect  # 并发消费、等待通知和后台续租。
 from collections.abc import Awaitable, Callable  # 类型化传入的模型目录刷新能力。
 from contextlib import suppress  # 消费停机时的正常取消。
 from functools import partial  # 将文档所有者绑定到解析回调。
