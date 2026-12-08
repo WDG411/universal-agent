@@ -24,6 +24,7 @@ export function useVoiceSession(
   const [error, setError] = useState<string>();
   const session = useRef<AbortController | null>(null);
   const pending = useRef<AbortController | null>(null);
+  const handlingStreamUtterance = useRef(false);
   const microphone = useRef<VoiceMicrophone | null>(null);
   const transcriptCallback = useRef(onTranscript);
   const audioUtteranceCallback = useRef(onAudioUtterance);
@@ -42,7 +43,7 @@ export function useVoiceSession(
   useEffect(() => {
     microphone.current?.setEnabled(phase === 'active' && !paused && !transcribing);
     // A typed request can start while an utterance is still being recognized.
-    if (paused && isChatBusy(threadId)) pending.current?.abort();
+    if (paused && isChatBusy(threadId) && !handlingStreamUtterance.current) pending.current?.abort();
   }, [paused, phase, threadId, transcribing]);
 
   const stop = useCallback(() => {
@@ -51,6 +52,7 @@ export function useVoiceSession(
     session.current = null;
     microphone.current = null;
     pending.current = null;
+    handlingStreamUtterance.current = false;
     setPhase('off');
     setTranscribing(false);
     setSpeaking(false);
@@ -74,7 +76,12 @@ export function useVoiceSession(
       try {
         const wav = encodeVoiceWav(samples);
         if (audioUtteranceCallback.current && threadIdRef.current) {
-          await audioUtteranceCallback.current(wav, transcription.signal);
+          handlingStreamUtterance.current = true;
+          try {
+            await audioUtteranceCallback.current(wav, transcription.signal);
+          } finally {
+            handlingStreamUtterance.current = false;
+          }
           return;
         }
         const text = (await transcribeSpeech(modelId, wav, transcription.signal)).trim();

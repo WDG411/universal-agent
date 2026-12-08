@@ -91,6 +91,9 @@ export function VoiceControls({
       speed,
       kbIds,
       models,
+      onRunStarted: (runId) => {
+        handledRun.current = runId;
+      },
     }, signal);
   }, [accountId, asrId, clearStreamQueue, interruptVoiceStream, kbIds, models, queryClient, sendVoiceTurn, speed, stopPlayback, threadId, voiceId]);
   const { phase, speaking, transcribing, error, start, stop } = useVoiceSession(

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { Bookmark } from 'lucide-react';
 import { cn } from '@/shared/lib/cn';
@@ -49,6 +49,8 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
   const ticks = useRef(new Map<string, HTMLButtonElement>());
   const bookmarkButton = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const touchScrub = useRef<{ pointerId: number; startY: number; moved: boolean; lastId?: string } | null>(null);
+  const suppressNextClick = useRef(false);
   const keyboardHelpId = useId();
   const activeIndex = items.findIndex(({ id }) => id === activeId);
 
@@ -71,6 +73,66 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
 
   function closePreview(id: string) {
     setPreviewId((open) => open === id ? undefined : open);
+  }
+
+  function findTickIdAtY(clientY: number): string | undefined {
+    let bestId: string | undefined;
+    let bestDistance = Infinity;
+    for (const item of items) {
+      const el = ticks.current.get(item.id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (clientY >= rect.top && clientY <= rect.bottom) return item.id;
+      const center = (rect.top + rect.bottom) / 2;
+      const dist = Math.abs(clientY - center);
+      if (dist < bestDistance) {
+        bestDistance = dist;
+        bestId = item.id;
+      }
+    }
+    return bestId;
+  }
+
+  function handleRailPointerDown(event: PointerEvent<HTMLOListElement>) {
+    if (event.pointerType !== 'touch') return;
+    const hitId = findTickIdAtY(event.clientY);
+    touchScrub.current = { pointerId: event.pointerId, startY: event.clientY, moved: false, lastId: hitId };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (hitId) openPreview(hitId);
+  }
+
+  function handleRailPointerMove(event: PointerEvent<HTMLOListElement>) {
+    const scrub = touchScrub.current;
+    if (!scrub || scrub.pointerId !== event.pointerId) return;
+    if (Math.abs(event.clientY - scrub.startY) > 6) scrub.moved = true;
+    const container = rail.current;
+    if (container && container.scrollHeight > container.clientHeight) {
+      const rect = container.getBoundingClientRect();
+      if (event.clientY < rect.top + 20) container.scrollTop -= 12;
+      else if (event.clientY > rect.bottom - 20) container.scrollTop += 12;
+    }
+    const hitId = findTickIdAtY(event.clientY);
+    if (hitId && hitId !== scrub.lastId) {
+      scrub.lastId = hitId;
+      openPreview(hitId);
+    }
+  }
+
+  function handleRailPointerEnd(event: PointerEvent<HTMLOListElement>) {
+    const scrub = touchScrub.current;
+    if (!scrub || scrub.pointerId !== event.pointerId) return;
+    touchScrub.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (scrub.moved) {
+      suppressNextClick.current = true;
+      if (scrub.lastId) {
+        openPreview(scrub.lastId);
+        onNavigate(scrub.lastId);
+      }
+      setTimeout(() => { suppressNextClick.current = false; }, 0);
+    }
   }
 
   function closeAfterPointerMove(id: string, element: HTMLElement) {
@@ -133,7 +195,14 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
   return (
     <nav aria-label="对话导航" className="pointer-events-auto flex max-h-[min(100%,50dvh,24rem)] w-8 flex-col [@media(pointer:coarse)]:w-9">
       <span className="sr-only" id={keyboardHelpId}>使用上下方向键选择对话轮次，按 Enter 跳转，按右方向键操作可用的书签</span>
-      <ol ref={rail} className="min-h-0 overflow-y-auto overscroll-contain rounded-lg p-0.5 [scrollbar-width:none]">
+      <ol
+        ref={rail}
+        onPointerDown={handleRailPointerDown}
+        onPointerMove={handleRailPointerMove}
+        onPointerUp={handleRailPointerEnd}
+        onPointerCancel={handleRailPointerEnd}
+        className="min-h-0 overflow-y-auto overscroll-contain rounded-lg p-0.5 [scrollbar-width:none] [@media(pointer:coarse)]:touch-none"
+      >
         {items.map((item, index) => {
           const active = activeId === item.id;
           const bookmarked = bookmarks.has(item.id) && item.bookmarkable !== false;
@@ -165,7 +234,7 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                       previewed && 'bg-slate-100',
                     )}
                     onPointerEnter={(event) => { if (event.pointerType !== 'touch') openPreview(item.id); }}
-                    onPointerLeave={(event) => closeAfterPointerMove(item.id, event.currentTarget)}
+                    onPointerLeave={(event) => { if (event.pointerType !== 'touch') closeAfterPointerMove(item.id, event.currentTarget); }}
                     onFocus={() => openPreview(item.id)}
                     onBlur={(event) => {
                       if (event.relatedTarget !== bookmarkButton.current && !event.currentTarget.matches(':hover')) {
@@ -174,6 +243,7 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                     }}
                     onKeyDown={(event) => onTickKeyDown(event, index, item.id)}
                     onClick={() => {
+                      if (suppressNextClick.current) return;
                       openPreview(item.id);
                       onNavigate(item.id);
                     }}
