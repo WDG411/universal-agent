@@ -6,7 +6,7 @@
 
 ```text
 backend/app/
-├── main.py                  # 应用工厂、路由挂载、/health 存活探针与 /health/ready 全量依赖就绪探针
+├── main.py                  # 应用工厂（proxy_headers=True, forwarded_allow_ips="127.0.0.1"）、路由挂载、/health 与 /health/ready 探针
 ├── bootstrap.py             # 应用生命周期与依赖装配（含后台维护、指标刷盘与 SenseVoiceSmall 非阻塞预热）
 ├── worker.py                # 独立入库 Worker 进程入口与优雅停机
 ├── http.py                  # 请求日志、错误映射、CORS（暴露 X-Voice-Speed-Applied 与 X-Request-ID）
@@ -19,7 +19,7 @@ backend/app/
     ├── conversations/       # 会话元数据、归属、标题、删除
     ├── runs/                # 执行校验、尝试记录、Redis Streams 断线续传缓冲和 SSE API
     │   └── engine/          # LangGraph 主图、按知识库动态裁剪工具的 workflows、模型策略、StreamingComplianceMonitor、checkpoint_writer、事件翻译与历史适配
-    ├── voice/               # 语音领域编排（service.py）+ 高内聚音色包资产与 LRU 缓存管理（package_store.py）
+    ├── voice/               # 语音领域编排（service.py）+ 高内聚音色包资产与 LRU 缓存管理（package_store.py + garbage_collector.py）
     ├── knowledge/           # 知识库门面（service.py）+ document_service.py + vector_cleanup.py
     │   ├── ingestion/       # 分块建议、MinerU 解析、parse 后 LLM 修复优化（repairer.py / document_repair）、分块、队列消费
     │   └── retrieval/       # 查询扩展、按文档向量模型动态聚合的多集合召回、RRF 融合与重排
@@ -32,9 +32,9 @@ backend/app/
   - `infra/llm/strategies.py` 采用 Strategy + Registry + Template Method 对接四大平台官方包，`infra/model_quota.py` 负责调用额度消耗累加及百炼 403 `AllocationQuota.FreeTierOnly` 即时熔断标记；
   - `knowledge/service.py` 组合 `document_service.py` 与 `vector_cleanup.py`；上传原始文件与解析断点（`_checkpoints/{doc_id}/`）均存 MinIO 独立业务桶（`infra/object_storage.py`，PG `documents.storage_path` 记录 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{ext}`，兼容存量本地路径），知识库实现零本地磁盘持久化；`ParentChunkRepository.fetch_scoped_configs` 按范围内已启用就绪文档的实际向量模型动态聚合，采用确定性多库配置合并（`_merge_scoped_configs`）并执行多集合 RRF 融合检索；
   - `infra/speech/` 与 `modules/voice/` 采用策略与存储分离设计：
-    - `archive_manager.py` 通过 `_ModelArchiveManager` 单飞下载并预热 `SenseVoiceSmall`（离线 CPU 语音识别，优先 `hf-mirror.com`、回退 GitHub）；
+    - `archive_manager.py` 通过 `_ModelArchiveManager` 优先从 MinIO（`voice-models/system/sensevoice-small/`）拉取 `SenseVoiceSmall`（离线 CPU 语音识别），缺失时单飞下载（`hf-mirror.com` / GitHub）并自动回写归档至 MinIO，本地缓存至 XDG 目录；
     - `providers/edge_tts.py` 提供 6 个免费微软中文神经系统音色（晓晓、云希、晓伊、云健、云扬、云夏），系统音色不混入用户付费 API 模型，且不做跨音色静默降级；
-    - `package_registry.py`（OCP 策略注册表）自动识别用户上传的自有 **Piper ONNX** 与 **GPT-SoVITS** 音色压缩包（含 Zip Bomb / Zip Slip 防护），`modules/voice/package_store.py`（`VoicePackageStore`）封装流式上传至 MinIO `voice-models` 桶、磁盘临时目录（`VOICE_STORAGE_DIR/tmp`，避开 `/tmp` tmpfs）、按需解压与 `VOICE_CACHE_MAX_BYTES`（默认 2 GiB）按 mtime LRU 淘汰；
+    - `package_registry.py`（OCP 策略注册表）自动识别用户上传的自有 **Piper ONNX** 与 **GPT-SoVITS** 音色压缩包（含 Zip Bomb / Zip Slip 防护），`modules/voice/package_store.py`（`VoicePackageStore`）封装流式上传至 MinIO `voice-models` 桶、临时目录（`VOICE_STORAGE_DIR/tmp`，避开 `/tmp` tmpfs）、按需解压至默认 XDG 缓存目录（`$XDG_CACHE_HOME/agent-react/voice`，默认 `~/.cache/agent-react/voice`）与 `VOICE_CACHE_MAX_BYTES`（默认 2 GiB）按 mtime LRU 淘汰；`garbage_collector.py` 豁免 `system/` 前缀；
     - `providers/gptsovits.py` 对接多端点 `api_v2.py` 推理服务（同引擎多端点切换 + 30s 短时熔断，全部不可达时直接明确报错）；全链路（Edge / Piper ONNX / GPT-SoVITS / DashScope CosyVoice & Sambert）统一透传语速参数，并下发 `X-Voice-Speed-Applied: server` 响应头。
 - **依赖方向严格单向且由静态 AST 测试强制门禁**（`backend/tests/test_internal_imports.py` 的 `test_layer_dependency_boundaries`）：
   - `modules -> (core, common, infra)`，禁止 `core`/`common`/`infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；
@@ -43,7 +43,7 @@ backend/app/
 - **统一主密钥与端到端密文传输**：
   - 应用主密钥统一配置为 `APP_SECRET_KEY`（兼容旧 `JWT_SECRET_KEY`），JWT 签名、用户密码（`AES-256-GCM`）与敏感凭据存库（`Fernet`）均从同一主密钥按用途派生，并平滑兼容历史独立密钥密文解密；
   - 模型 API Key、MinerU Token、控制台用户密码与 SMTP 密码在 HTTP 响应中通过 `core/crypto.py` 的 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:...`）信封加密，前端 `shared/lib/secretTransport.ts` 本地解密展示明文。
-- **就绪探针**：`GET /health` 保留轻量存活返回，`GET /health/ready` 并发实测 PostgreSQL、Redis、MinIO 与 Milvus，任一故障返回 `503` 并逐项标明异常。
+- **就绪探针与代理边界**：`GET /health` 保留轻量存活返回，`GET /health/ready` 并发实测 PostgreSQL、Redis、MinIO 与 Milvus，任一故障返回 `503` 并逐项标明异常；`uvicorn.run` 显式配置 `proxy_headers=True` 与 `forwarded_allow_ips="127.0.0.1"` 以安全还原代理客户端 IP。
 - `modules/runs/engine` 适配 LangGraph。未启用知识库（`kb_ids` 为空）时动态裁剪检索工具；主图单向无环链路 `START → route_node → [chitchat | normal] → END`，流式输出通过单一 `anyio.CancelScope` 与旁路 `StreamingComplianceMonitor` 并行合规审核（支持 `fail_closed` 策略）。
 - PostgreSQL 包含 6 个 Schema，全库统一遵循逻辑外键规范并由 `test_db_orm_alignment.py` 门禁守护；Redis 客户端绑定当前事件循环防止跨 loop 复用失效连接，故障时静默降级回源 PostgreSQL。
 
@@ -51,7 +51,7 @@ backend/app/
 
 ```text
 frontend/src/
-├── app/                     # 登录守卫、路由、AppLayout、SettingsLayout、Providers（含居中 Toast 与全局版本更新提示）与会话清理
+├── app/                     # 登录守卫、路由（router.tsx 对 ConsolePage 与 SettingsLayout 懒加载拆包）、AppLayout、SettingsLayout、Providers（含居中 Toast 与全局版本更新提示）与会话清理
 ├── assets/                  # 静态资源
 ├── features/
 │   ├── auth/                # 登录/注册（支持用户名或邮箱登录、实时查重、邮箱验证码倒计时）、会话状态与 RBAC 权限判定
