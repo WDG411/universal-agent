@@ -25,6 +25,7 @@ enum class TransportMode { SSE, WEBRTC }
 data class AppPreferences(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val accessToken: String = "",
+    val refreshToken: String = "",
     val username: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
@@ -43,6 +44,7 @@ class PreferencesStore(private val context: Context) {
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
         val ACCESS_TOKEN = stringPreferencesKey("access_token")
+        val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val USERNAME = stringPreferencesKey("username")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
@@ -76,6 +78,7 @@ class PreferencesStore(private val context: Context) {
         AppPreferences(
             serverUrl = normalizedUrl,
             accessToken = prefs[Keys.ACCESS_TOKEN] ?: "",
+            refreshToken = prefs[Keys.REFRESH_TOKEN] ?: "",
             username = prefs[Keys.USERNAME] ?: "",
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
@@ -94,17 +97,27 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.edit { it[Keys.SERVER_URL] = url.trim().trimEnd('/') }
     }
 
-    suspend fun saveSession(token: String, username: String) {
+    suspend fun saveSession(token: String, username: String, refreshToken: String = "") {
         context.dataStore.edit {
             it[Keys.ACCESS_TOKEN] = token
+            it[Keys.REFRESH_TOKEN] = refreshToken
             it[Keys.USERNAME] = username
+        }
+    }
+
+    suspend fun updateTokens(accessToken: String, refreshToken: String) {
+        context.dataStore.edit {
+            it[Keys.ACCESS_TOKEN] = accessToken
+            if (refreshToken.isNotBlank()) {
+                it[Keys.REFRESH_TOKEN] = refreshToken
+            }
         }
     }
 
     suspend fun clearSession() {
         context.dataStore.edit {
             it[Keys.ACCESS_TOKEN] = ""
-            it[Keys.USERNAME] = ""
+            it[Keys.REFRESH_TOKEN] = ""
         }
     }
 

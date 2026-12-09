@@ -13,11 +13,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.Dns
+import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -31,6 +33,11 @@ private object Ipv6PreferDns : Dns {
         return ipv6 + others
     }
 }
+
+data class LoginSessionResult(
+    val response: LoginResponse,
+    val refreshToken: String,
+)
 
 sealed interface ChatSseEvent {
     data class RunStart(val runId: String, val threadId: String) : ChatSseEvent
@@ -49,6 +56,9 @@ sealed interface ChatSseEvent {
 class AgentApiClient(
     private val baseUrlProvider: () -> String,
     private val tokenProvider: () -> String,
+    private val refreshTokenProvider: () -> String,
+    private val onTokensRefreshed: (accessToken: String, refreshToken: String) -> Unit,
+    private val onSessionExpired: () -> Unit,
 ) {
     val json = Json {
         ignoreUnknownKeys = true
@@ -64,6 +74,7 @@ class AgentApiClient(
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val wavMedia = "audio/wav".toMediaType()
+    private val refreshLock = Any()
 
     private fun apiUrl(path: String): String {
         val base = baseUrlProvider().trimEnd('/')
@@ -78,44 +89,151 @@ class AgentApiClient(
         return this
     }
 
-    suspend fun login(username: String, password: String): LoginResponse = withContext(Dispatchers.IO) {
+    private fun extractRefreshCookie(headers: Headers): String {
+        for (raw in headers.values("Set-Cookie")) {
+            val firstPair = raw.substringBefore(';').trim()
+            if (firstPair.startsWith("agent_refresh=")) {
+                return firstPair.removePrefix("agent_refresh=").trim()
+            }
+        }
+        return ""
+    }
+
+    /**
+     * 使用持久化的 agent_refresh Cookie 静默轮换双令牌（并发 401 时合并为单次刷新）。
+     */
+    private fun refreshSessionBlocking(failedAccessToken: String): Boolean {
+        synchronized(refreshLock) {
+            val latestToken = tokenProvider()
+            if (latestToken.isNotBlank() && latestToken != failedAccessToken) {
+                // 另一条并发请求已完成刷新，直接复用新令牌
+                return true
+            }
+            val currentRefresh = refreshTokenProvider()
+            if (currentRefresh.isBlank()) {
+                return false
+            }
+            val req = Request.Builder()
+                .url(apiUrl("/auth/refresh"))
+                .header("Cookie", "agent_refresh=$currentRefresh")
+                .post("".toRequestBody(jsonMedia))
+                .build()
+            return runCatching {
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val raw = resp.body?.string().orEmpty()
+                    val parsed = json.decodeFromString<LoginResponse>(raw)
+                    val rotatedRefresh = extractRefreshCookie(resp.headers).ifBlank { currentRefresh }
+                    onTokensRefreshed(parsed.accessToken, rotatedRefresh)
+                    true
+                }
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * 执行带鉴权自动续期的请求：
+     * - 收到 HTTP 401 时尝试用 agent_refresh 静默刷新并重试一次；
+     * - 若刷新失败则触发 onSessionExpired()，自动跳回登录页。
+     */
+    fun executeAuthorized(
+        onCallCreated: ((Call) -> Unit)? = null,
+        buildRequest: () -> Request,
+    ): Response {
+        val tokenBefore = tokenProvider()
+        val firstCall = httpClient.newCall(buildRequest())
+        onCallCreated?.invoke(firstCall)
+        val firstResp = firstCall.execute()
+        if (firstResp.code != 401) {
+            return firstResp
+        }
+        firstResp.close()
+
+        val refreshed = refreshSessionBlocking(tokenBefore)
+        if (!refreshed) {
+            onSessionExpired()
+            throw IOException("登录状态已过期，请重新登录")
+        }
+
+        val retryCall = httpClient.newCall(buildRequest())
+        onCallCreated?.invoke(retryCall)
+        val retryResp = retryCall.execute()
+        if (retryResp.code == 401) {
+            retryResp.close()
+            onSessionExpired()
+            throw IOException("登录状态已过期，请重新登录")
+        }
+        return retryResp
+    }
+
+    suspend fun login(username: String, password: String): LoginSessionResult = withContext(Dispatchers.IO) {
         val body = json.encodeToString(LoginRequest(username, password)).toRequestBody(jsonMedia)
         val req = Request.Builder().url(apiUrl("/auth/login")).post(body).build()
-        executeJson(req)
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
+            }
+            val parsed = json.decodeFromString<LoginResponse>(raw)
+            val refreshToken = extractRefreshCookie(resp.headers)
+            LoginSessionResult(response = parsed, refreshToken = refreshToken)
+        }
     }
 
     suspend fun fetchMe(): UserInfo = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(apiUrl("/auth/me")).withAuth().get().build()
-        executeJson(req)
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/auth/me")).withAuth().get().build()
+        }
     }
 
     suspend fun listThreads(): List<ChatThreadItem> = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(apiUrl("/chat-thread/list")).withAuth().get().build()
-        executeJson(req)
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/chat-thread/list")).withAuth().get().build()
+        }
     }
 
     suspend fun createThread(title: String? = null): ChatThreadItem = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(CreateThreadRequest(title)).toRequestBody(jsonMedia)
-        val req = Request.Builder().url(apiUrl("/chat-thread/create")).withAuth().post(body).build()
-        executeJson(req)
+        val payload = json.encodeToString(CreateThreadRequest(title))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/chat-thread/create"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
     }
 
     suspend fun renameThread(threadId: String, title: String): ChatThreadItem = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(RenameThreadRequest(threadId, title)).toRequestBody(jsonMedia)
-        val req = Request.Builder().url(apiUrl("/chat-thread/rename")).withAuth().post(body).build()
-        executeJson(req)
+        val payload = json.encodeToString(RenameThreadRequest(threadId, title))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/chat-thread/rename"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
     }
 
     suspend fun pinThread(threadId: String, pinned: Boolean): ChatThreadItem = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(PinThreadRequest(threadId, pinned)).toRequestBody(jsonMedia)
-        val req = Request.Builder().url(apiUrl("/chat-thread/pin")).withAuth().post(body).build()
-        executeJson(req)
+        val payload = json.encodeToString(PinThreadRequest(threadId, pinned))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/chat-thread/pin"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
     }
 
     suspend fun deleteThread(threadId: String) = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(DeleteThreadRequest(threadId)).toRequestBody(jsonMedia)
-        val req = Request.Builder().url(apiUrl("/chat-thread/delete")).withAuth().post(body).build()
-        httpClient.newCall(req).execute().use { resp ->
+        val payload = json.encodeToString(DeleteThreadRequest(threadId))
+        executeAuthorized {
+            Request.Builder()
+                .url(apiUrl("/chat-thread/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }.use { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(200)}")
             }
@@ -123,18 +241,21 @@ class AgentApiClient(
     }
 
     suspend fun fetchThreadMessages(threadId: String): ThreadMessagesResponse = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(apiUrl("/chat-thread/messages?thread_id=$threadId")).withAuth().get().build()
-        executeJson(req)
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/chat-thread/messages?thread_id=$threadId")).withAuth().get().build()
+        }
     }
 
     suspend fun listKnowledgeBases(): List<KnowledgeBaseItem> = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(apiUrl("/knowledge/list")).withAuth().get().build()
-        executeJson(req)
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/knowledge/list")).withAuth().get().build()
+        }
     }
 
     suspend fun fetchVoiceConfig(): VoiceConfiguration = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(apiUrl("/voice/config")).withAuth().get().build()
-        executeJson(req)
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/voice/config")).withAuth().get().build()
+        }
     }
 
     suspend fun fetchVoicePreview(
@@ -142,14 +263,20 @@ class AgentApiClient(
         systemModelId: String? = null,
         speed: Float = 1.0f,
     ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
-        val payload = VoicePreviewRequest(
-            voiceId = voiceId,
-            systemModelId = systemModelId,
-            speed = speed.coerceIn(0.8f, 1.4f),
+        val payload = json.encodeToString(
+            VoicePreviewRequest(
+                voiceId = voiceId,
+                systemModelId = systemModelId,
+                speed = speed.coerceIn(0.8f, 1.4f),
+            ),
         )
-        val body = json.encodeToString(payload).toRequestBody(jsonMedia)
-        val req = Request.Builder().url(apiUrl("/voice/preview")).withAuth().post(body).build()
-        httpClient.newCall(req).execute().use { resp ->
+        executeAuthorized {
+            Request.Builder()
+                .url(apiUrl("/voice/preview"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }.use { resp ->
             if (!resp.isSuccessful) {
                 val raw = resp.body?.string().orEmpty().take(200)
                 throw IOException("HTTP ${resp.code}: $raw")
@@ -166,14 +293,18 @@ class AgentApiClient(
         onCallCreated: (Call) -> Unit,
         onEvent: (ChatSseEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(request).toRequestBody(jsonMedia)
-        val httpReq = Request.Builder()
-            .url(apiUrl("/chat/stream"))
-            .withAuth()
-            .header("Accept", "text/event-stream")
-            .post(body)
-            .build()
-        consumeChatSse(httpReq, onCallCreated, onEvent)
+        val payload = json.encodeToString(request)
+        consumeChatSse(
+            onCallCreated = onCallCreated,
+            onEvent = onEvent,
+        ) {
+            Request.Builder()
+                .url(apiUrl("/chat/stream"))
+                .withAuth()
+                .header("Accept", "text/event-stream")
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
     }
 
     suspend fun resumeChat(
@@ -181,24 +312,26 @@ class AgentApiClient(
         onCallCreated: (Call) -> Unit,
         onEvent: (ChatSseEvent) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(request).toRequestBody(jsonMedia)
-        val httpReq = Request.Builder()
-            .url(apiUrl("/chat/resume"))
-            .withAuth()
-            .header("Accept", "text/event-stream")
-            .post(body)
-            .build()
-        consumeChatSse(httpReq, onCallCreated, onEvent)
+        val payload = json.encodeToString(request)
+        consumeChatSse(
+            onCallCreated = onCallCreated,
+            onEvent = onEvent,
+        ) {
+            Request.Builder()
+                .url(apiUrl("/chat/resume"))
+                .withAuth()
+                .header("Accept", "text/event-stream")
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
     }
 
     private fun consumeChatSse(
-        request: Request,
         onCallCreated: (Call) -> Unit,
         onEvent: (ChatSseEvent) -> Unit,
+        buildRequest: () -> Request,
     ) {
-        val call = httpClient.newCall(request)
-        onCallCreated(call)
-        call.execute().use { resp ->
+        executeAuthorized(onCallCreated = onCallCreated, buildRequest = buildRequest).use { resp ->
             if (!resp.isSuccessful) {
                 val raw = resp.body?.string().orEmpty().take(240)
                 throw IOException("HTTP ${resp.code}: $raw")
@@ -297,15 +430,16 @@ class AgentApiClient(
         wavBytes: ByteArray,
         speakingContext: String,
     ): VoiceBargeInResponse = withContext(Dispatchers.IO) {
-        val multipart = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("asr_model_id", asrModelId)
-            .addFormDataPart("speaking_context", speakingContext)
-            .addFormDataPart("models", "{}")
-            .addFormDataPart("audio", "barge-in.wav", wavBytes.toRequestBody(wavMedia))
-            .build()
-        val req = Request.Builder().url(apiUrl("/voice/barge-in")).withAuth().post(multipart).build()
-        executeJson(req)
+        executeAuthorizedJson {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("asr_model_id", asrModelId)
+                .addFormDataPart("speaking_context", speakingContext)
+                .addFormDataPart("models", "{}")
+                .addFormDataPart("audio", "barge-in.wav", wavBytes.toRequestBody(wavMedia))
+                .build()
+            Request.Builder().url(apiUrl("/voice/barge-in")).withAuth().post(multipart).build()
+        }
     }
 
     fun buildVoiceChatStreamRequest(
@@ -340,8 +474,8 @@ class AgentApiClient(
             .build()
     }
 
-    private inline fun <reified T> executeJson(request: Request): T {
-        httpClient.newCall(request).execute().use { resp ->
+    private inline fun <reified T> executeAuthorizedJson(noinline buildRequest: () -> Request): T {
+        executeAuthorized(buildRequest = buildRequest).use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}: ${raw.take(200)}")

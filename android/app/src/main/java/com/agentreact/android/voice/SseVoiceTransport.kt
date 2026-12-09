@@ -13,8 +13,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
-import java.io.BufferedReader
-import java.io.InputStreamReader
 
 class SseVoiceTransport(
     private val api: AgentApiClient,
@@ -27,38 +25,42 @@ class SseVoiceTransport(
 
     override fun streamTurn(request: VoiceTurnRequest): Flow<VoiceTransportEvent> = callbackFlow {
         cancelActiveTurn()
-        val httpReq = api.buildVoiceChatStreamRequest(
-            threadId = request.threadId,
-            asrModelId = request.asrModelId,
-            voiceId = request.voiceId,
-            systemModelId = request.systemModelId,
-            speed = request.speed,
-            kbIds = request.kbIds,
-            wavBytes = request.wavBytes,
-            text = request.preTranscribedText,
-        )
-        val call = api.httpClient.newCall(httpReq)
-        activeCall = call
 
         val job = launch(Dispatchers.IO) {
+            var currentCall: Call? = null
             try {
-                call.execute().use { resp ->
+                api.executeAuthorized(
+                    onCallCreated = { call ->
+                        currentCall = call
+                        activeCall = call
+                    },
+                ) {
+                    api.buildVoiceChatStreamRequest(
+                        threadId = request.threadId,
+                        asrModelId = request.asrModelId,
+                        voiceId = request.voiceId,
+                        systemModelId = request.systemModelId,
+                        speed = request.speed,
+                        kbIds = request.kbIds,
+                        wavBytes = request.wavBytes,
+                        text = request.preTranscribedText,
+                    )
+                }.use { resp ->
                     if (!resp.isSuccessful) {
                         trySend(VoiceTransportEvent.Error("语音服务返回 HTTP ${resp.code}"))
                         trySend(VoiceTransportEvent.Done)
                         return@use
                     }
-                    val body = resp.body ?: run {
+                    val source = resp.body?.source() ?: run {
                         trySend(VoiceTransportEvent.Error("服务端未返回事件流"))
                         trySend(VoiceTransportEvent.Done)
                         return@use
                     }
-                    val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8))
                     var eventName = ""
                     val dataBuilder = StringBuilder()
 
-                    while (true) {
-                        val line = reader.readLine() ?: break
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
                         if (line.isEmpty()) {
                             if (eventName.isNotEmpty() || dataBuilder.isNotEmpty()) {
                                 dispatchSseFrame(eventName, dataBuilder.toString(), ::trySend)
@@ -80,18 +82,18 @@ class SseVoiceTransport(
                     }
                 }
             } catch (exc: Exception) {
-                if (!call.isCanceled()) {
+                if (currentCall?.isCanceled() != true) {
                     trySend(VoiceTransportEvent.Error(exc.message ?: "语音连接异常"))
                     trySend(VoiceTransportEvent.Done)
                 }
             } finally {
-                if (activeCall === call) activeCall = null
+                if (activeCall === currentCall) activeCall = null
                 close()
             }
         }
 
         awaitClose {
-            call.cancel()
+            activeCall?.cancel()
             job.cancel()
         }
     }

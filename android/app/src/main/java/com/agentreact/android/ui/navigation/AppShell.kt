@@ -69,17 +69,8 @@ fun AppShell(prefsStore: PreferencesStore) {
     val prefsRef = remember { mutableStateOf(prefs) }
     prefsRef.value = prefs
 
-    val apiClient = remember {
-        AgentApiClient(
-            baseUrlProvider = { prefsRef.value.serverUrl },
-            tokenProvider = { prefsRef.value.accessToken },
-        )
-    }
     val appUpdater = remember { AppUpdater(context.applicationContext) }
     val previewPlayer = remember { VoicePreviewPlayer(context.applicationContext) }
-    val sseTransport = remember { SseVoiceTransport(apiClient) }
-    val webRtcTransport = remember { WebRtcVoiceTransport() }
-
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var activePage by remember { mutableStateOf(WorkspacePage.CHAT) }
 
@@ -110,6 +101,30 @@ fun AppShell(prefsStore: PreferencesStore) {
     var voiceConfig by remember { mutableStateOf<VoiceConfiguration?>(null) }
     var pendingCallThreadId by remember { mutableStateOf<String?>(null) }
 
+    val sessionExpiredHandlerRef = remember { mutableStateOf<() -> Unit>({}) }
+
+    val apiClient = remember {
+        AgentApiClient(
+            baseUrlProvider = { prefsRef.value.serverUrl },
+            tokenProvider = { prefsRef.value.accessToken },
+            refreshTokenProvider = { prefsRef.value.refreshToken },
+            onTokensRefreshed = { newAccess, newRefresh ->
+                prefsRef.value = prefsRef.value.copy(
+                    accessToken = newAccess,
+                    refreshToken = newRefresh.ifBlank { prefsRef.value.refreshToken },
+                )
+                scope.launch {
+                    prefsStore.updateTokens(newAccess, newRefresh)
+                }
+            },
+            onSessionExpired = {
+                sessionExpiredHandlerRef.value.invoke()
+            },
+        )
+    }
+    val sseTransport = remember { SseVoiceTransport(apiClient) }
+    val webRtcTransport = remember { WebRtcVoiceTransport() }
+
     val callController = remember {
         VoiceCallController(
             context = context.applicationContext,
@@ -133,6 +148,27 @@ fun AppShell(prefsStore: PreferencesStore) {
         previewPlayer.stop()
         previewLoadingVoiceId = null
         previewPlayingVoiceId = null
+    }
+
+    sessionExpiredHandlerRef.value = {
+        scope.launch(Dispatchers.Main) {
+            if (prefsRef.value.accessToken.isBlank()) return@launch
+            activeChatCall?.cancel()
+            activeChatCall = null
+            isStreaming = false
+            stopVoicePreview()
+            callController.hangUp()
+            prefsRef.value = prefsRef.value.copy(accessToken = "", refreshToken = "")
+            prefsStore.clearSession()
+            threads = emptyList()
+            activeThreadId = null
+            messages = emptyList()
+            knowledgeBases = emptyList()
+            voiceConfig = null
+            pendingInterrupt = null
+            streamError = null
+            loginError = "登录状态已过期，请重新登录"
+        }
     }
 
     fun startVoicePreview(voiceId: String, isSystem: Boolean) {
@@ -499,7 +535,9 @@ fun AppShell(prefsStore: PreferencesStore) {
             if (voiceConfig == null) {
                 runCatching { apiClient.fetchVoiceConfig() }.onSuccess { reconcileVoiceConfig(it) }
             }
-            callController.startCall(threadId)
+            if (prefsRef.value.accessToken.isNotBlank()) {
+                callController.startCall(threadId)
+            }
         }
     }
 
@@ -560,9 +598,18 @@ fun AppShell(prefsStore: PreferencesStore) {
                             prefsRef.value = prefsRef.value.copy(serverUrl = cleanedUrl)
                         }
                         runCatching {
-                            val tokenResp = apiClient.login(username.trim(), password)
-                            val resolvedName = tokenResp.user?.username ?: username.trim()
-                            prefsStore.saveSession(tokenResp.accessToken, resolvedName)
+                            val session = apiClient.login(username.trim(), password)
+                            val resolvedName = session.response.user?.username ?: username.trim()
+                            prefsRef.value = prefsRef.value.copy(
+                                accessToken = session.response.accessToken,
+                                refreshToken = session.refreshToken,
+                                username = resolvedName,
+                            )
+                            prefsStore.saveSession(
+                                token = session.response.accessToken,
+                                username = resolvedName,
+                                refreshToken = session.refreshToken,
+                            )
                         }.onSuccess {
                             activePage = WorkspacePage.CHAT
                             activeThreadId = null
@@ -651,6 +698,7 @@ fun AppShell(prefsStore: PreferencesStore) {
                                     knowledgeBases = emptyList()
                                     voiceConfig = null
                                     pendingInterrupt = null
+                                    loginError = null
                                 }
                             },
                         )
@@ -724,6 +772,7 @@ fun AppShell(prefsStore: PreferencesStore) {
                                     knowledgeBases = emptyList()
                                     voiceConfig = null
                                     pendingInterrupt = null
+                                    loginError = null
                                 }
                             },
                             onSelectAsr = { asrId ->

@@ -20,6 +20,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
@@ -27,26 +29,29 @@ enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
 /**
  * 原生 Android 通信级音频引擎：
  * - AudioManager.MODE_IN_COMMUNICATION + 硬件级 AcousticEchoCanceler / NoiseSuppressor / AGC
- * - 16kHz 单声道 PCM 采集 + 能量门控 VAD（后续可直接无缝替换为 sherpa-onnx Android AAR Silero VAD）
- * - 支持扬声器/听筒/蓝牙路由切换，以及插话检测期间的平滑音量闪避（Ducking）
+ * - 16kHz 单声道 PCM 采集 + 快速能量门控 VAD（480ms 尾静音切分）
+ * - 后台专用单线程准备与播放音频帧，避免阻塞主线程与 SSE 收包
  */
 class NativeAudioEngine(private val context: Context) {
 
     companion object {
         const val SAMPLE_RATE = 16_000
         private const val SPEECH_RMS_THRESHOLD = 0.022f
-        private const val SILENCE_END_MS = 650L
-        private const val MIN_UTTERANCE_MS = 350L
+        private const val SILENCE_END_MS = 480L
+        private const val MIN_UTTERANCE_MS = 320L
         private const val MAX_UTTERANCE_MS = 40_000L
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val playbackExecutor = Executors.newSingleThreadExecutor()
+    private val playbackGen = AtomicLong(0L)
     private var audioRecord: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
     private var agc: AutomaticGainControl? = null
     private var captureJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var activeTempFile: File? = null
 
     @Volatile
     private var muted: Boolean = false
@@ -185,41 +190,75 @@ class NativeAudioEngine(private val context: Context) {
     }
 
     fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) {
-        stopPlayback()
-        val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
-        val tempFile = File.createTempFile("voice_chunk_", ".$ext", context.cacheDir)
-        tempFile.writeBytes(bytes)
+        val gen = playbackGen.incrementAndGet()
+        playbackExecutor.execute {
+            if (playbackGen.get() != gen) return@execute
+            releasePlayerLocked()
+            val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
+            val tempFile = runCatching {
+                File.createTempFile("voice_chunk_", ".$ext", context.cacheDir).apply {
+                    writeBytes(bytes)
+                }
+            }.getOrNull() ?: run {
+                onFinished()
+                return@execute
+            }
+            if (playbackGen.get() != gen) {
+                tempFile.delete()
+                return@execute
+            }
+            activeTempFile = tempFile
 
-        val player = MediaPlayer().apply {
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            setDataSource(tempFile.absolutePath)
-            setVolume(currentVolume, currentVolume)
-            setOnCompletionListener {
+            runCatching {
+                val player = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    setDataSource(tempFile.absolutePath)
+                    setVolume(currentVolume, currentVolume)
+                    setOnCompletionListener {
+                        tempFile.delete()
+                        if (playbackGen.get() == gen) onFinished()
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        tempFile.delete()
+                        if (playbackGen.get() == gen) onFinished()
+                        true
+                    }
+                    prepare()
+                    if (playbackGen.get() == gen) {
+                        start()
+                    } else {
+                        release()
+                        tempFile.delete()
+                    }
+                }
+                if (playbackGen.get() == gen) {
+                    mediaPlayer = player
+                }
+            }.onFailure {
                 tempFile.delete()
-                onFinished()
+                if (playbackGen.get() == gen) onFinished()
             }
-            setOnErrorListener { _, _, _ ->
-                tempFile.delete()
-                onFinished()
-                true
-            }
-            prepare()
-            start()
         }
-        mediaPlayer = player
     }
 
     fun stopPlayback() {
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
+        playbackGen.incrementAndGet()
+        playbackExecutor.execute {
+            releasePlayerLocked()
         }
+    }
+
+    private fun releasePlayerLocked() {
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
         mediaPlayer = null
+        activeTempFile?.delete()
+        activeTempFile = null
     }
 
     fun stopCapture() {
