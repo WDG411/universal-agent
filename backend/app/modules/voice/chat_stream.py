@@ -103,7 +103,8 @@ async def stream_voice_chat_sse(
     *,
     user_id: int,
     thread_id: UUID,
-    audio_bytes: bytes,
+    audio_bytes: bytes | None = None,
+    text: str | None = None,
     asr_model_id: str,
     voice_id: UUID | None,
     system_model_id: str | None,
@@ -113,15 +114,19 @@ async def stream_voice_chat_sse(
     voice_service: VoiceService,
     chat_service: ChatService,
 ) -> AsyncGenerator[str, None]:
-    """单连接执行：ASR 转写 -> voice_graph 流式生成 -> 后端并发按句 TTS 推送音频帧。"""
-    try:
-        transcription = await voice_service.transcribe(user_id, asr_model_id, audio_bytes)
-    except ApplicationError as exc:
-        yield _encode_sse("error", {"code": exc.code, "message": exc.message})
-        yield _encode_sse("done", {"status": "error"})
-        return
-
-    user_text = transcription.text.strip()
+    """单连接执行：ASR 转写（或复用语义打断已转写文本）-> voice_graph 流式生成 -> 后端并发按句 TTS 推送音频帧。"""
+    if text is not None and text.strip():
+        user_text = text.strip()
+    elif audio_bytes is not None:
+        try:
+            transcription = await voice_service.transcribe(user_id, asr_model_id, audio_bytes)
+        except ApplicationError as exc:
+            yield _encode_sse("error", {"code": exc.code, "message": exc.message})
+            yield _encode_sse("done", {"status": "error"})
+            return
+        user_text = transcription.text.strip()
+    else:
+        user_text = ""
     if not user_text:
         yield _encode_sse("error", {"code": "VOICE_EMPTY_TRANSCRIPT", "message": "没有识别到清晰的语音，请再说一次"})
         yield _encode_sse("done", {"status": "error"})

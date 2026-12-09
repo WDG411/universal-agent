@@ -196,6 +196,7 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
         void resumeInterrupt(interruptId, decision)  // 补全当前数据结构或表达式的这一项。
       } /* 结束或衔接当前声明、表达式或组件参数。 */
       onStopStreaming={stopStreaming} /* 将 onStopStreaming 交给此控件处理交互。 */
+      onEnsureThread={ensureThreadWithAttachments}
     />{/* 结束或衔接当前声明、表达式或组件参数。 */}
 
     <InspectorDrawer /* 渲染 InspectorDrawer 组件或元素。 */

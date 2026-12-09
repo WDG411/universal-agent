@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
+import type { ModelSelections } from '@/protocol/api';
 import type {
+  VoiceBargeInResponse,
   VoiceConfiguration,
   VoiceDeleteRequest,
   VoiceDeleteResponse,
   VoiceProfile,
   VoicePlaybackRequest,
-  VoiceSynthesisRequest,
   VoiceTranscript,
 } from '@/protocol/voice';
 import { voiceConfigKey } from '@/protocol/voice';
@@ -92,14 +93,21 @@ export async function transcribeSpeech(modelId: string, audio: Blob, signal: Abo
   return (await httpPostForm<VoiceTranscript>('/voice/transcribe', form, signal)).text;
 }
 
-export function previewVoice(target: VoicePlaybackRequest, signal: AbortSignal) {
-  return httpPostResponse<VoicePlaybackRequest>('/voice/preview', target, signal);
+export function evaluateVoiceBargeIn(
+  asrModelId: string,
+  audio: Blob,
+  speakingContext: string,
+  models: ModelSelections,
+  signal: AbortSignal,
+) {
+  const form = new FormData();
+  form.set('asr_model_id', asrModelId);
+  form.set('audio', audio, 'barge-in.wav');
+  form.set('speaking_context', speakingContext);
+  form.set('models', JSON.stringify(models));
+  return httpPostForm<VoiceBargeInResponse>('/voice/barge-in', form, signal);
 }
 
-export function synthesizeReply(threadId: string, messageId: string, target: VoicePlaybackRequest, signal: AbortSignal) {
-  return httpPostResponse<VoiceSynthesisRequest>('/voice/synthesize', {
-    thread_id: threadId,
-    message_id: messageId,
-    ...target,
-  }, signal);
+export function previewVoice(target: VoicePlaybackRequest, signal: AbortSignal) {
+  return httpPostResponse<VoicePlaybackRequest>('/voice/preview', target, signal);
 }

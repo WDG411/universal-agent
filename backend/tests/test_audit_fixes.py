@@ -119,7 +119,7 @@ async def test_voice_service_forwards_speed_to_dashscope(monkeypatch):
             captured.update(model=model, voice=voice, text=text, speed=speed)
             yield b"fake-mp3"
 
-    service = VoiceService(AsyncMock(return_value="测试回复"))
+    service = VoiceService()
     voice_id = uuid4()
     profile = SimpleNamespace(
         id=voice_id,
@@ -251,7 +251,7 @@ async def test_system_voices_excludes_user_api_sambert_models(monkeypatch):
     monkeypatch.setattr(voice_service_mod, "ModelCatalogService", FakeCatalog)
     monkeypatch.setattr(voice_service_mod, "VoiceProfileRepository", FakeVoiceRepo)
 
-    cfg = await VoiceService(AsyncMock()).config(1)
+    cfg = await VoiceService().config(1)
     system_ids = [item.id for item in cfg.system_voices]
     assert "tts-sambert-beth" not in system_ids
     assert all(item.is_free for item in cfg.system_voices)
@@ -270,7 +270,7 @@ async def test_edge_tts_failure_raises_without_silent_fallback(monkeypatch):
         yield b""  # pragma: no cover
 
     monkeypatch.setattr(voice_service_mod, "synthesize_edge_tts", broken_edge)
-    svc = VoiceService(AsyncMock())
+    svc = VoiceService()
     with pytest.raises(ApplicationError, match="Edge 语音接口连接超时") as exc_info:
         await svc.preview(1, PlaybackRequest(system_model_id=BUILTIN_EDGE_VOICES[0].id, text="你好"))
     assert exc_info.value.status_code == 502

@@ -28,7 +28,7 @@ def deletion(monkeypatch):
     monkeypatch.setattr(service, "ModelCatalogService", Mock(return_value=catalog))
     monkeypatch.setattr(service, "_provider", Mock(return_value=provider))
     return SimpleNamespace(
-        svc=service.VoiceService(AsyncMock()),
+        svc=service.VoiceService(),
         user_id=42,
         voice_id=voice_id,
         session=session,

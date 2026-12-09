@@ -207,7 +207,7 @@ async def test_voice_config_exposes_builtin_free_asr_edge_and_offline_tts_withou
     monkeypatch.setattr(service, "ModelCatalogService", Mock(return_value=catalog))
     monkeypatch.setattr(service, "VoiceProfileRepository", Mock(return_value=repo))
 
-    cfg = await service.VoiceService(AsyncMock()).config(user_id=7)
+    cfg = await service.VoiceService().config(user_id=7)
     assert cfg.asr_models[0].id == LOCAL_ASR_SENSEVOICE_ID
     assert [v.id for v in cfg.system_voices] == [
         *(v.id for v in BUILTIN_EDGE_VOICES),
@@ -258,7 +258,7 @@ async def test_import_download_synthesize_and_delete_onnx_voice_in_minio(monkeyp
     monkeypatch.setattr(service, "get_object_storage", lambda: storage)
     monkeypatch.setattr(service.settings.voice, "storage_dir", str(tmp_path))
 
-    svc = service.VoiceService(AsyncMock())
+    svc = service.VoiceService()
     archive = _make_zip({"custom.onnx": b"onnx-bytes", "tokens.txt": b"a 0\n"})
     created = await svc.import_onnx_voice(10, "我的音色", archive)
     assert created.is_local is True

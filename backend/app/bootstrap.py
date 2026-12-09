@@ -29,7 +29,6 @@ from app.modules.runs.concurrency import RedisRunGateBackend, RunGate
 from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 from app.modules.runs.engine.graphs.voice_graph import build_voice_graph
-from app.modules.runs.engine.history import CheckpointHistory
 from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
 from app.modules.runs.engine.state import ModelSelection, WorkflowModelDefaults, WorkflowModelRole
 from app.modules.runs.engine.strategies import ChatModel, WorkflowStrategies
@@ -83,7 +82,7 @@ async def lifespan(app: FastAPI):
 
         app.state.checkpointer = checkpointer
         app.state.execution = execution
-        app.state.voice = VoiceService(CheckpointHistory(execution).get_completed_reply)
+        app.state.voice = VoiceService()
         app.state.run_gate = RunGate(RedisRunGateBackend())
         app.state.run_attempts = RunAttemptRepository()
         app.state.knowledge_retriever = HybridParentRetriever()

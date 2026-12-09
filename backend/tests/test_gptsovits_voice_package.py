@@ -182,7 +182,7 @@ async def test_import_download_fallback_synthesize_and_delete_gptsovits_voice_in
         "my_voice_v2pro.pth": b"pth-bytes",
         "ref.wav": b"RIFFref",
     })
-    svc = service.VoiceService(AsyncMock())
+    svc = service.VoiceService()
     app = FastAPI()
     app.include_router(router.router)
     app.dependency_overrides[router._get_service] = lambda: svc

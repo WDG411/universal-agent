@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
-import re
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
@@ -22,7 +21,6 @@ from app.infra.speech import (
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
-    MAX_TTS_TEXT_CHARS,
     DashScopeSpeech,
     EdgeTtsAdapter,
     GptSovitsTtsAdapter,
@@ -39,7 +37,6 @@ from app.infra.speech import (
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
 )
-from app.modules.conversations.service import ChatThreadService
 from app.modules.models.schemas import SpeechModelKind
 from app.modules.models.service import ModelCatalogService, SpeechModelConnection, SpeechModelOption
 
@@ -47,7 +44,6 @@ from .package_store import VoicePackageStore, enforce_voice_cache_limit as _enfo
 from .repository import VoiceProfile, VoiceProfileRepository
 from .schemas import (
     PlaybackRequest,
-    SynthesizeRequest,
     Transcription,
     VoiceConfig,
     VoiceDeleteResponse,
@@ -58,7 +54,6 @@ from .schemas import (
 
 logger = get_logger(__name__)
 _PREVIEW_TEXT = "你好，我是你的 AI 助手。你可以直接跟我说话，我会用这个音色回答。"
-_TRUNCATED_NOTICE = "。剩余内容请查看文字回复。"
 
 __all__ = ["VoiceService", "_enforce_voice_cache_limit", "speech_error"]
 
@@ -96,37 +91,12 @@ def _voice_model_option(model: SpeechModelOption) -> VoiceModelOption:
     )
 
 
-def _spoken_text(content: str) -> str:
-    content = re.sub(
-        r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]{0,3}\1[ \t]*$|\Z)",
-        "\n代码见文字回复。\n",
-        content,
-    )
-    content = re.sub(r"\[[^\]\n]+\]\(#source-[^)]+\)", "", content)
-    content = re.sub(r"!?\[([^\]\n]+)\]\([^)]+\)", r"\1", content)
-    content = re.sub(r"(?m)^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[*+-][ \t]+)", "", content)
-    text = content.replace("**", "").replace("`", "").strip()
-    if not any(character.isalnum() for character in text):
-        raise ApplicationError("这条回复没有可朗读的文字", status_code=422, code="VOICE_REPLY_EMPTY")
-    if len(text) <= MAX_TTS_TEXT_CHARS:
-        return text
-
-    prefix = text[:MAX_TTS_TEXT_CHARS - len(_TRUNCATED_NOTICE)]
-    boundary_start = max(0, len(prefix) - 240)
-    endings = list(re.finditer(r"[。！？!?；;\n]|\.(?=\s)", prefix[boundary_start:]))
-    if endings:
-        prefix = prefix[:boundary_start + endings[-1].end()]
-    return prefix.rstrip("。！？!?；; .\n\t") + _TRUNCATED_NOTICE
-
-
 class VoiceService:
     def __init__(
         self,
-        read_completed_reply: Callable[[UUID, str], Awaitable[str | None]],
         *,
         package_store: VoicePackageStore | None = None,
     ) -> None:
-        self.read_completed_reply = read_completed_reply
         self.package_store = package_store or VoicePackageStore(get_storage=lambda: get_object_storage())
 
     async def _resolve_model(self, user_id: int, model_id: str, kind: SpeechModelKind) -> SpeechModelConnection:
@@ -350,13 +320,6 @@ class VoiceService:
     async def preview(self, user_id: int, payload: PlaybackRequest) -> tuple[AsyncGenerator[bytes, None], str]:
         custom_text = payload.text.strip() if payload.text and payload.text.strip() else None
         return await self._prepare_synthesis(user_id, payload, custom_text, speed=payload.speed)
-
-    async def synthesize(self, user_id: int, payload: SynthesizeRequest) -> tuple[AsyncGenerator[bytes, None], str]:
-        await ChatThreadService().require_owned(user_id, payload.thread_id)
-        content = await self.read_completed_reply(payload.thread_id, payload.message_id)
-        if not content:
-            raise NotFoundError("这条消息没有已完成的助手回复", code="VOICE_REPLY_NOT_FOUND")
-        return await self._prepare_synthesis(user_id, payload, _spoken_text(content), speed=payload.speed)
 
     async def _run_tts_chain(
         self,
