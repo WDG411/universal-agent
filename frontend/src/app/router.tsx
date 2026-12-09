@@ -1,14 +1,15 @@
 // 统一登录和工作区的浏览器路由。认证恢复结束后再做跳转，避免刷新出现错误页面。
 
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AuthPage } from '@/features/auth/components/AuthPage';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
-import { ConsolePage } from '@/features/console/ConsolePage';
+const ConsolePage = lazy(() => import('@/features/console/ConsolePage').then((m) => ({ default: m.ConsolePage })));
 import { useAuthStore } from '@/features/auth/store';
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';
 import { AppLayout } from './AppLayout';
-import { SettingsLayout } from './SettingsLayout';
+const SettingsLayout = lazy(() => import('./SettingsLayout').then((m) => ({ default: m.SettingsLayout })));
 
 export function AppRouter() {
   const token = useAuthStore((s) => s.token);
@@ -31,6 +32,7 @@ export function AppRouter() {
 
   return (
     <BrowserRouter>
+      <Suspense fallback={<div className="flex h-full items-center justify-center bg-[#f8fafc]"><Loader2 className="h-5 w-5 animate-spin text-blue-600" /></div>}>
       <Routes>
         <Route
           path="/login"
@@ -66,6 +68,7 @@ export function AppRouter() {
         ))}
         <Route path="*" element={<Navigate to={isAuthenticated ? '/' : '/login'} replace />} />
       </Routes>
+      </Suspense>
     </BrowserRouter>
   );
 }

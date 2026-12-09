@@ -1,3 +1,5 @@
+import { ApiError } from '@/shared/api/http';
+import { SessionChangedError } from '@/shared/api/token';
 // 保存令牌、公开用户资料和启动状态。启动和跨标签页切换时均按令牌快照防竞态加载。
 
 import { create } from 'zustand';
@@ -66,15 +68,23 @@ export const useAuthStore = create<AuthState>((set) => ({
       }
       bindPageSession(latest);
       set({ token: latest, user, initialized: true });
-    } catch {
+    } catch (error) {
       if (seq !== bootstrapSeq) return;
-      // 仅当共享存储仍为本次失败的令牌时才清理，避免误清另一标签页刚登录的新账号。
-      if (getAccessToken() === snapshot) {
-        clearAccessToken();
+      const isAuthRejected =
+        error instanceof SessionChangedError ||
+        (error instanceof ApiError && (error.status === 401 || error.status === 403));
+      if (isAuthRejected) {
+        // 仅当共享存储仍为本次失败的令牌时才清理，避免误清另一标签页刚登录的新账号。
+        if (getAccessToken() === snapshot) {
+          clearAccessToken();
+        } else {
+          bindPageSession(null);
+        }
+        set({ token: null, user: null, initialized: true });
       } else {
-        bindPageSession(null);
+        // 网络抖动或网关 5xx 时保留令牌，避免把有效登录用户误踢出。
+        set({ token: getAccessToken(), user: null, initialized: true });
       }
-      set({ token: null, user: null, initialized: true });
     }
   },
 }));

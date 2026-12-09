@@ -185,7 +185,8 @@ async def stream_voice_chat_sse(
                     return
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("流式语音单句合成失败", seq=seq, reason=str(exc))
-                    await out_queue.put(_encode_sse("audio_error", {"seq": seq, "message": str(exc)}))
+                    safe_msg = exc.message if isinstance(exc, ApplicationError) else "语音合成失败"
+                    await out_queue.put(_encode_sse("audio_error", {"seq": seq, "message": safe_msg}))
                     continue
                 if tts_cancelled or result is None:
                     return
@@ -217,6 +218,7 @@ async def stream_voice_chat_sse(
                 models=models,  # type: ignore[arg-type]
                 voice_mode=True,
             )
+            done_payload: dict[str, object] | None = None
             async with chat_service.prepare_run(user_id, chat_req) as (execution, thread, prepared):
                 async with aclosing(chat_service.stream_run(execution, thread, prepared)) as events:
                     async for ev in events:
@@ -233,12 +235,15 @@ async def stream_voice_chat_sse(
                         elif ev.event == "done":
                             for tail in sentence_buf.flush():
                                 _schedule_sentence(tail)
-                            chat_finished.set()
-                            # 等有序音频帧全部推完后再发最终 done，保证前端收到完整语音
-                            await audio_drainer
-                            await out_queue.put(_encode_sse(ev.event, dict(ev.data)))
-                            return
+                            done_payload = dict(ev.data)
+                            break
                         await out_queue.put(_encode_sse(ev.event, dict(ev.data)))
+            if done_payload is not None:
+                chat_finished.set()
+                # 已释放 RunGate 锁，再等有序音频帧全部推完后发最终 done
+                await audio_drainer
+                await out_queue.put(_encode_sse("done", done_payload))
+                return
         except ApplicationError as exc:
             await _cancel_all_tts()
             await out_queue.put(_encode_sse("error", {"code": exc.code, "message": exc.message}))
@@ -246,10 +251,10 @@ async def stream_voice_chat_sse(
         except asyncio.CancelledError:
             await _cancel_all_tts()
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             logger.exception("流式语音对话主链路异常", thread_id=str(thread_id))
             await _cancel_all_tts()
-            await out_queue.put(_encode_sse("error", {"code": "VOICE_CHAT_ERROR", "message": str(exc)}))
+            await out_queue.put(_encode_sse("error", {"code": "VOICE_CHAT_ERROR", "message": "语音对话处理失败，请重试"}))
             await out_queue.put(_encode_sse("done", {"status": "error"}))
         finally:
             chat_finished.set()

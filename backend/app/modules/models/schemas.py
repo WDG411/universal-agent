@@ -2,8 +2,11 @@
 
 from datetime import datetime
 from typing import Annotated, Any, Literal
+import ipaddress
 from urllib.parse import urlsplit
 from uuid import UUID
+
+from app.core.config import settings
 
 from pydantic import (
     AnyHttpUrl,
@@ -118,6 +121,22 @@ class PlatformParameters(BaseModel):
             parts = urlsplit(str(value))
             if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
                 raise ValueError("Base URL 不能包含用户名、密码、查询参数或片段")
+            host = (parts.hostname or "").strip().lower().rstrip(".")
+            if not host:
+                raise ValueError("Base URL 缺少有效主机名")
+            try:
+                ip = ipaddress.ip_address(host)
+            except ValueError:
+                ip = None
+            if ip is not None:
+                if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+                    raise ValueError("Base URL 不允许指向保留或链路本地地址")
+                if not settings.app.debug and (ip.is_private or ip.is_loopback):
+                    raise ValueError("生产环境 Base URL 不允许指向回环或内网地址")
+            elif not settings.app.debug and (
+                host == "localhost" or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".internal")
+            ):
+                raise ValueError("生产环境 Base URL 不允许指向本地或内网域名")
         return value
 
     @model_validator(mode="after")

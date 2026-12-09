@@ -46,13 +46,14 @@ export function hydrateThreadRuntime(
   if (current.status === 'streaming') {
     return current;
   }
+  const keepError = !response.pending_interrupt && current.status === 'error' && Boolean(current.errorMessage);
   return {
     ...current,
     hydrated: true,
     messages: response.messages,
     pendingInterrupt: response.pending_interrupt,
-    status: response.pending_interrupt ? 'interrupted' : 'idle',
-    errorMessage: null,
+    status: response.pending_interrupt ? 'interrupted' : keepError ? 'error' : 'idle',
+    errorMessage: keepError ? current.errorMessage : null,
   };
 }
 
@@ -204,19 +205,22 @@ export function applySseEvent(
         };
       }
 
-      // 兜底：若未精确命中 ID，替换当前末尾纯正文助手气泡，否则追加。
-      const nextMessages = [...state.messages];
-      if (nextMessages.length > 0) {
-        const last = nextMessages[nextMessages.length - 1];
-        if (last.role === 'assistant' && !last.tool_calls.length && !last.compliance_violation) {
-          nextMessages[nextMessages.length - 1] = blockedItem;
-          return { ...state, messages: nextMessages };
+      // 仅当未指定原 message_id 时兜底替换末尾纯正文助手气泡；若指定了 ID 但未命中，则不误覆更新轮次。
+      if (!message_id) {
+        const nextMessages = [...state.messages];
+        if (nextMessages.length > 0) {
+          const last = nextMessages[nextMessages.length - 1];
+          if (last.role === 'assistant' && !last.tool_calls.length && !last.compliance_violation) {
+            nextMessages[nextMessages.length - 1] = blockedItem;
+            return { ...state, messages: nextMessages };
+          }
         }
+        return {
+          ...state,
+          messages: [...nextMessages, blockedItem],
+        };
       }
-      return {
-        ...state,
-        messages: [...nextMessages, blockedItem],
-      };
+      return state;
     }
 
     case 'tool_call': {
@@ -280,6 +284,7 @@ export function applySseEvent(
       return {
         ...state,
         status: 'error',
+        activeRunId: null,
         activeTasks: [],
         errorMessage: sseEvent.data.message,
       };
@@ -293,6 +298,7 @@ export function applySseEvent(
       return {
         ...state,
         completedReply,
+        activeRunId: null,
         activeTasks: [],
         status: status === 'interrupted' ? 'interrupted' : status === 'error' ? 'error' : 'idle',
       };

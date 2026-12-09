@@ -332,7 +332,7 @@ class VoiceService:
             except (ApplicationError, SpeechProviderError) as exc:
                 raise ApplicationError(
                     "百炼删除结果未确认，可重试或仅移除本地记录",
-                    status_code=502, code="VOICE_REMOTE_DELETE_FAILED", detail={"reason": str(exc)},
+                    status_code=502, code="VOICE_REMOTE_DELETE_FAILED", detail={"reason": type(exc).__name__},
                 ) from exc
         with CancelScope(shield=True):
             async with open_session() as session:

@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from io import SEEK_END
 import json
 from pathlib import Path
@@ -239,8 +240,13 @@ async def voice_chat_stream(
         voice_service=service,
         chat_service=chat_service,
     )
+    async def guarded_sse() -> AsyncGenerator[str, None]:
+        async with aclosing(guarded_stream(sse_gen, identity, request.app.state.session_revocations)) as stream:
+            async for frame in stream:
+                yield frame
+
     return StreamingResponse(
-        sse_gen,
+        guarded_sse(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
