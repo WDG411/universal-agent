@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { motion } from 'framer-motion';
+import { motion } from 'motion/react';
 import { Captions, CaptionsOff, Mic, MicOff, PhoneOff, Settings2, Square } from 'lucide-react';
 import type { VoiceCallPhase } from './useVoiceSession';
 

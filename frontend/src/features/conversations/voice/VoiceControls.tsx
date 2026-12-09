@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { AnimatePresence } from 'framer-motion';
+import { AnimatePresence } from 'motion/react';
 import { PhoneCall, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { ModelSelections } from '@/protocol/api';
