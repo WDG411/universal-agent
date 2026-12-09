@@ -13,7 +13,7 @@
 | PostgreSQL `system` | 全局系统治理配置（`system.settings`）、系统公告（`system.announcements`）、发信邮箱池（`system.mail_accounts`）、日维度指标（`system.daily_metrics`）与迁移记录（`system.schema_migrations`） | 管理员控制台、公开鉴权开关、发信调度与工作台顶部公告横幅 |
 | PostgreSQL `checkpoint` | LangGraph 快照与任务待写记录，承载对话消息、执行过程、未决 HITL 和来源快照 | LangGraph 继续执行、历史与诊断接口 |
 | Milvus | 子块正文、稠密向量、BM25 稀疏向量、用于归属过滤及回表的标量字段 | RAG 检索器 |
-| 原文件目录 | 上传的原文件、解析中间结果及长 PDF 页数进度 | MinerU 入库流程、失败重试、文档列表进度 |
+| MinIO 业务对象桶 | 知识库上传原文件、长 PDF 解析断点（`_checkpoints/{doc_id}/`）、自有音色压缩包及 `system/` 离线语音模型 | 知识库 API / Worker、语音服务 |
 | etcd / MinIO | Milvus 的元数据与对象数据，由 Milvus 管理 | Milvus |
 
 模型目录和角色默认值来自 PostgreSQL，每个平台可保存独立 Base URL 和加密的 API Key，同一平台提供多个模型。默认地址可由部署环境提供；云端模型 API Key、SMTP 发信密码与个人 MinerU Token 均通过 `app/core/crypto.py`（Fernet 对称加密）按账号/配置可逆加密保存在 PostgreSQL，用户账号密码通过 `app/core/security.py`（`AES-256-GCM`）可逆加密保存，服务端不提供公共凭证兜底。知识库的向量模型保存在独立列中，对话覆盖值保存在当前轮次的检查点上下文。JWT 由 API 签发并在请求时校验，登录状态依赖 `identity.users` 的当前账号状态。
@@ -45,7 +45,7 @@ erDiagram
 | 会话 → 图检查点 | `conversation.threads.id` 转成标准带连字符 UUID 字符串，作为 `checkpoint.*.thread_id`。 |
 | SSE 执行 → 尝试记录 | SSE `run_id` 是 `conversation.run_attempts.id` 的 32 个十六进制字符组成的无连字符表示。一次发送或一次恢复各有一个 ID。 |
 | 子块 → 父块 | Milvus `parent_id` 是 `knowledge.parent_chunks.id` 的字符串表示。多个子块可回到同一个父块。 |
-| 文档 → 原文件 | `knowledge.documents.storage_path` 指向原文件。正常路径为 `<KNOWLEDGE_STORAGE_DIR>/<user_id>/<kb_id>/<doc_id>.<ext>`。 |
+| 文档 → 原文件 | `knowledge.documents.storage_path` 指向对象存储 URI，正常格式为 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{ext}`（兼容存量本地文件路径）。 |
 
 跨存储关联与业务表级联清理均由后端应用层事务显式维护（详见 [7.4 全库逻辑外键规范](#74-全库逻辑外键规范已落地)）。
 
@@ -101,7 +101,7 @@ erDiagram
 | --- | --- | --- | --- |
 | `id` | `uuid` | 主键 | 本次执行尝试的 ID。SSE 使用同一个 UUID 的无连字符形式作为 `run_id`。 |
 | `thread_id` | `uuid` | 必填，逻辑外键 → `conversation.threads.id` | 本次发送或恢复所属的会话。 |
-| `graph_version` | `text` | 必填 | 本次使用的图版本，当前代码为 `orchestrator-3`。 |
+| `graph_version` | `text` | 必填 | 本次使用的图版本，当前主图为 `orchestrator-4`（语音流式对话为 `voice-orchestrator-1`）。 |
 | `operation` | `varchar(16)` | 必填，CHECK 限定 `start / resume` | 操作类型。应用写入 `start`（新一轮）或 `resume`（恢复）。 |
 | `status` | `varchar(16)` | 必填，CHECK 见下方 | 请求级执行状态。写入时为 `running`，收尾时记录终态。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 尝试记录创建时间，略早于对话流开始派发事件。 |
@@ -131,14 +131,14 @@ erDiagram
 | `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 文档所有者，由应用层保证文档与目标知识库同属一个账号。 |
 | `file_name` | `varchar(255)` | 必填 | 上传文件的基本名称，保留扩展名，用于列表和来源展示。 |
 | `file_type` | `varchar(30)` | 必填 | 由扩展名归类并规范为大写，例如 `PDF`、`DOCX` 或 `TXT`。 |
-| `size_bytes` | `bigint` | 必填，CHECK 要求大于 0 | 原文件实际落盘的字节数，由上传时累计。 |
-| `storage_path` | `text` | 必填，唯一 | 服务端原文件完整路径，解析、策略建议、重试与删除使用。 |
+| `size_bytes` | `bigint` | 必填，CHECK 要求大于 0 | 原文件的实际字节数，由上传时累计。 |
+| `storage_path` | `text` | 必填，唯一 | 原文件对象存储 URI（`minio://{bucket}/...`，兼容存量本地路径），解析、策略建议、重试与删除使用。 |
 | `enabled` | `boolean` | 必填，默认 `true` | 召回开关。回表时要求 `enabled = true` 且 `status = 'ready'`。关闭后保留切片和向量。 |
 | `status` | `varchar(30)` | 必填，默认 `uploaded`，CHECK 见下方 | 从上传到索引完成的文档状态。数据库约束要求 `ready` 有正的父子块计数，其他状态计数为零。 |
 | `parent_chunks` | `integer` | 必填，默认 `0` | 最近一次成功入库写入的父块数量。 |
 | `child_chunks` | `integer` | 必填，默认 `0` | 最近一次成功入库生成的 Milvus 子块数量。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 文档上传记录创建时间，API 对外名为 `uploaded_at`。 |
-| `updated_at` | `timestamptz` | 必填，默认当前时间 | 文档行最后一次状态或开关更新的时间。单批 PDF 的页数进度可仅更新磁盘检查点。 |
+| `updated_at` | `timestamptz` | 必填，默认当前时间 | 文档行最后一次状态或开关更新的时间。单批 PDF 的页数进度可仅更新解析检查点。 |
 
 | `status` | 含义 |
 | --- | --- |
@@ -361,17 +361,17 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 
 ### 文档入库和检索
 
-1. **上传**。保存原文件，创建 `uploaded` 记录。LLM 策略建议只读取文件元数据和结构统计，客户端可选择是否在确认时提交分块覆盖。
+1. **上传**。保存原文件至 MinIO 业务桶，创建 `uploaded` 记录。LLM 策略建议只读取文件元数据和结构统计，客户端可选择是否在确认时提交分块覆盖。
 2. **确认**。把文档 `status = 'processing'` 与独立的 `queued` 任务放进同一次提交。独立 Worker 按 `queued_at, id` 使用 `SKIP LOCKED` 并行领取。每份文档使用独立会话锁与 60 秒租约，每 15 秒续租。提交通知负责及时唤醒，周期性扫描兜底重领。
-3. **解析**。长 PDF 在原文件旁的 `<doc_id>.ingest/` 写入 `pages.txt`（总页数）、`<start>-<end>.md`（固定宽度的原页区间批次，0 起始、右端不包含）和 `parsed.md`（合并正文）。API 的 `pages_done` 从连续完成区间计算，`pages_total` 读取总页数。两者均是读取时计算的展示字段。
+3. **解析**。长 PDF 在对象存储 `_checkpoints/<doc_id>/`（兼容存量本地 `<doc_id>.ingest/`）写入 `pages.txt`（总页数）、`<start>-<end>.md`（固定宽度的原页区间批次，0 起始、右端不包含）和 `parsed.md`（合并正文）。API 的 `pages_done` 从连续完成区间计算，`pages_total` 读取总页数。两者均是读取时计算的展示字段。
 4. **索引**。按入库快照生成父子块，先清除同一文档遗留的向量并批量写入 Milvus，再用一个 PostgreSQL 事务替换父块、写入计数并同时把文档置为 `ready`、任务置为 `succeeded`。两个存储分别提交。Worker 在发布事务内核对模型代际和领取凭证。代际变化时清理该任务的旧集合写入，保留解析检查点并重排。召回以当前就绪且启用的文档过滤结果。
-5. **通知与删除**。入库事务通过 `knowledge_ingestion_changed` 发出 PostgreSQL 通知，载荷只有用户 ID。SSE 通知浏览器重新拉取最新快照。文档或库删除先清理 Milvus 向量确认无残留后再提交 PostgreSQL 业务删除，最后清理磁盘原文件目录。历史引用快照随会话检查点保存。
+5. **通知与删除**。入库事务通过 `knowledge_ingestion_changed` 发出 PostgreSQL 通知，载荷只有用户 ID。SSE 通知浏览器重新拉取最新快照。文档或库删除先清理 Milvus 向量确认无残留后再提交 PostgreSQL 业务删除，最后清理 MinIO 原文件与解析断点（兼容存量本地目录）。历史引用快照随会话检查点保存。
 
 ### 初始化与部署边界
 
 - Docker 在空 PostgreSQL 数据卷首次启动时按文件顺序执行 [初始化 SQL](../deploy/postgres/init)。已有卷启动时保留已部署的表结构。
 - API 建立连接并检查所需表是否存在。业务 DDL 和 LangGraph 检查点都由部署层准备。
-- PostgreSQL 卷保存应用各 Schema，Milvus 的数据依赖自身、etcd 和 MinIO 的卷，上传原件及解析检查点位于 `KNOWLEDGE_STORAGE_DIR`。多进程部署时，入库 Worker 与上传 API 需要访问同一个文件存储和路径布局。
+- PostgreSQL 卷保存应用各 Schema，Milvus 的数据依赖自身、etcd 和 MinIO 的卷；上传原件与解析断点均统一持久化至 MinIO 业务桶，多进程部署时入库 Worker 与上传 API 通过同一 MinIO 实例共享对象存储，无需共享本地磁盘。
 
 ## 6. 实现入口
 
@@ -380,7 +380,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | 启动、连接池、检查点初始化 | [bootstrap.py](../backend/app/bootstrap.py)、[database.py](../backend/app/infra/database.py)、[checkpointer.py](../backend/app/infra/checkpointer.py) |
 | 共享凭据加密与系统表模型 | [crypto.py](../backend/app/core/crypto.py)、[security.py](../backend/app/core/security.py)、[system_models.py](../backend/app/infra/system_models.py) |
 | 会话元数据、执行尝试和历史投影 | [会话仓储](../backend/app/modules/conversations/repository.py)、[执行尝试仓储](../backend/app/modules/runs/repository.py)、[历史投影](../backend/app/modules/runs/engine/history.py) |
-| 入库配置、队列与磁盘检查点 | [配置定义](../backend/app/modules/knowledge/schemas.py)、[业务服务](../backend/app/modules/knowledge/service.py)、[入库 Worker](../backend/app/modules/knowledge/ingestion/worker.py)、[解析检查点](../backend/app/modules/knowledge/ingestion/parse_checkpoint.py) |
+| 入库配置、队列与解析检查点 | [配置定义](../backend/app/modules/knowledge/schemas.py)、[业务服务](../backend/app/modules/knowledge/service.py)、[入库 Worker](../backend/app/modules/knowledge/ingestion/worker.py)、[解析检查点](../backend/app/modules/knowledge/ingestion/parse_checkpoint.py) |
 | Milvus 字段与检索回表 | [Milvus 封装](../backend/app/infra/milvus.py)、[父块切分](../backend/app/modules/knowledge/ingestion/splitter.py)、[检索仓储](../backend/app/modules/knowledge/retrieval/repository.py) |
 | 接口与 SSE 数据契约 | [protocol.md](protocol.md) |
 

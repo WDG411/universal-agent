@@ -7,7 +7,7 @@
 
 ## 1. 基础约定
 
-- **接口前缀**：统一 `/api/<模块>/<动作>`，**不使用 `/v1` 版本前缀**（健康探针 `GET /health` 挂载在根路径）。
+- **接口前缀**：统一 `/api/<模块>/<动作>`，**不使用 `/v1` 版本前缀**（健康探针 `GET /health` 与 `GET /health/ready` 挂载在根路径）。
 - **HTTP 方法**：采用 **RPC 风格，全站仅使用 `GET`（查询）和 `POST`（变更 / 流式执行）**，不使用 `PUT`、`PATCH`、`DELETE`。
 - **本地地址与代理**：
   - 后端：`http://127.0.0.1:8000`
@@ -27,7 +27,8 @@
 
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /health` | — | `{ status: "ok", git_sha, deployed_at }` | 公开健康探针，返回当前运行版本的 Git SHA 与部署时间（用于自动部署验收与接口管理页版本校验） |
+| `GET /health` | — | `{ status: "ok", git_sha, deployed_at }` | 公开存活探针，返回当前运行版本的 Git SHA 与部署时间（用于自动部署验收与接口管理页版本校验） |
+| `GET /health/ready` | — | `{ status: "ok" \| "degraded", git_sha, deployed_at, checks: { postgres, redis, minio, milvus } }` | 公开全量依赖就绪探针，并发实测四大依赖（均通过返回 200，任一异常返回 503） |
 
 ### 2.1 鉴权（`auth`）
 
@@ -120,17 +121,17 @@
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `GET /api/knowledge/list` | — | `KnowledgeBaseItem[]` | 获取当前用户全部知识库及下属文档清单 |
-| `GET /api/knowledge/events` | JWT Bearer | `text/event-stream` | 接收当前用户入库进度变化通知 |
+| `GET /api/knowledge/events` | JWT Bearer | `text/event-stream` | 接收当前用户入库进度变化通知（空闲每 25 秒发送 `: keepalive\n\n` 心跳帧防代理断连） |
 | `POST /api/knowledge/create` | `{ name, description? }` | `KnowledgeBaseItem` | 创建新知识库（支持 `Idempotency-Key`） |
 | `POST /api/knowledge/update` | `{ kb_id, name, description? }` | `KnowledgeBaseItem` | 更新知识库名称与用途说明 |
 | `POST /api/knowledge/update-config` | `{ kb_id, config }` | `KnowledgeBaseItem` | 更新分块、查询策略、混合检索和重排配置 |
-| `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与磁盘文件 |
-| `POST /api/knowledge/document-upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 保存原文件，状态为 `uploaded`（HTTP 201） |
+| `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与 MinIO 对象存储原文/检查点（兼容历史磁盘路径） |
+| `POST /api/knowledge/document-upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 流式保存原文件至 MinIO，状态为 `uploaded`（HTTP 201） |
 | `POST /api/knowledge/document-recommend-chunking` | `{ doc_id }` | `{ chunking: ChunkingConfig, reason: string }` | 基于待入库文件的元数据和结构统计生成建议 |
 | `POST /api/knowledge/document-ingest` | `{ doc_id, chunking?: ChunkingConfig }` | `KnowledgeDocumentItem` | 确认入库，提交后台队列（HTTP 202） |
 | `POST /api/knowledge/document-retry` | `{ doc_id }` | `KnowledgeDocumentItem` | 使用原文件重试失败任务（HTTP 202） |
 | `POST /api/knowledge/document-toggle` | `{ doc_id, enabled }` | `KnowledgeDocumentItem` | 启用或停用指定文档检索（即时生效） |
-| `POST /api/knowledge/document-delete` | `{ doc_id }` | `{ ok: true }` | 删除指定文档并清理 Milvus 子块与 PG 父块 |
+| `POST /api/knowledge/document-delete` | `{ doc_id }` | `{ ok: true }` | 删除指定文档并清理 Milvus 子块、PG 父块与 MinIO 对象 |
 | `POST /api/knowledge/retrieve` | `{ query, kb_ids, top_k? }` | `RetrievedChunkItem[]` | 查询扩展、混合召回与重排预览 |
 | `GET /api/knowledge/settings` | — | `{ has_mineru_token, mineru_token, updated_at }` | 获取当前账号的知识库解析设置（向本人回显已保存的 MinerU Token） |
 | `POST /api/knowledge/settings` | `{ mineru_token }` | `{ has_mineru_token, mineru_token, updated_at }` | 保存或更新当前账号的个人 MinerU Token；传空字符串清除 |
@@ -143,7 +144,7 @@
 
 确认和重试返回 `status: "processing"`，表示任务已提交给独立 Worker。Worker 使用 PostgreSQL 通知唤醒和租约回收。在途文档遇到向量代际切换时回到 `queued`，继续复用原解析检查点。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留文档 ID、确认入库时的设置和已完成批次。状态为 `uploaded` 的文档可以删除，排队或执行中的文档及其知识库删除请求返回 409。
 
-知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`。收到任一事件后读取 `GET /api/knowledge/list` 获取最新快照。断线重连使用相同流程补齐离线期间的状态变化。通知可合并，知识库事件不携带对话 `run_id`。
+知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`，并在空闲期间每 25 秒发送 `: keepalive\n\n` SSE 注释心跳帧防止代理超 600 秒强断。收到任一事件后读取 `GET /api/knowledge/list` 获取最新快照。断线重连使用相同流程补齐离线期间的状态变化。通知可合并，知识库事件不携带对话 `run_id`。
 
 ### 2.5 模型目录与设置
 
@@ -189,9 +190,12 @@
 | `GET /api/voice/config` | — | `{ asr_models, tts_models, voices, system_voices }` | 获取启用的语音模型、私有音色和系统音色 |
 | `POST /api/voice/transcribe` | `multipart/form-data` 的 `model_id`、`audio` | `{ text }` | 识别一轮语音，空文本表示没有识别结果 |
 | `POST /api/voice/enroll` | `multipart/form-data` 的 `model_id`、`name`、`audio` | `VoiceProfile` | 将本人样本提交百炼创建私有音色 |
-| `POST /api/voice/delete` | `{ voice_id, local_only? }` | `{ ok: true, remote_deleted }` | 删除当前用户的音色。默认先在百炼删除 |
-| `POST /api/voice/preview` | `{ voice_id }` 或 `{ system_model_id }` | 流式 `audio/mpeg` | 使用就绪音色播报试听文案 |
-| `POST /api/voice/synthesize` | `{ thread_id, message_id, voice_id }` 或 `{ thread_id, message_id, system_model_id }` | 流式 `audio/mpeg` | 朗读用户会话中已完成轮次的最终助手回复 |
+| `POST /api/voice/import-onnx` | `multipart/form-data` 的 `name`、`archive` | `VoiceProfile` | 导入自有音色模型包（自动识别 Piper ONNX / GPT-SoVITS 并流式上传至 MinIO） |
+| `GET /api/voice/download/{voice_id}` | 路径参数 `voice_id` | 二进制文件流（`FileResponse`） | 导出下载当前用户拥有的自有音色模型包 |
+| `POST /api/voice/delete` | `{ voice_id, local_only? }` | `{ ok: true, remote_deleted }` | 删除当前用户的音色。默认先在百炼或 MinIO 删除 |
+| `POST /api/voice/preview` | `{ voice_id }` 或 `{ system_model_id }` | 流式 `audio/mpeg` / `audio/wav` | 使用就绪音色播报试听文案 |
+| `POST /api/voice/synthesize` | `{ thread_id, message_id, voice_id }` 或 `{ thread_id, message_id, system_model_id }` | 流式 `audio/mpeg` / `audio/wav` | 朗读用户会话中已完成轮次的最终助手回复 |
+| `POST /api/voice/chat/stream` | `multipart/form-data`（`thread_id`、`audio`、`voice_id`/`system_model_id`、`kb_ids`、`models` 等） | `text/event-stream` | 单连接流式语音对话（服务端转写 + 主图生成 + 句级分段合成与直推音频帧，受 `guarded_stream` 保护） |
 
 模型列表项为 `{ id, label }`。`tts_models` 列出可用于音色复刻的模型，`system_voices` 列出以模型 ID 选择的 Sambert 系统音色，试听文案按音色支持的语种选择。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
 

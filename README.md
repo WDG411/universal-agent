@@ -6,18 +6,18 @@
 
 线上演示站点已部署并持续跟随 `main` 分支自动构建与验收上线：
 
-- **访问地址**：<https://agent.wdg.ccwu.cc:8444>
-- **存活探针与在线版本**：`GET https://agent.wdg.ccwu.cc:8444/health`
-- **全量依赖就绪探针**：`GET https://agent.wdg.ccwu.cc:8444/health/ready`（实测 PostgreSQL、Redis、MinIO、Milvus）
+- **访问地址**：<https://agent.wdg.ccwu.cc>（IPv6 主入口）/ <https://agent.wdg.ccwu.cc:8444>（IPv4 备用入口）
+- **存活探针与在线版本**：`GET https://agent.wdg.ccwu.cc/health`
+- **全量依赖就绪探针**：`GET https://agent.wdg.ccwu.cc/health/ready`（实测 PostgreSQL、Redis、MinIO、Milvus）
 
 ### 线上已开放能力
 
 - **账号与安全**：支持邮箱验证码注册、**用户名或邮箱**双模式登录；应用主密钥统一收口为 `APP_SECRET_KEY`（兼容旧 `JWT_SECRET_KEY`）；所有敏感凭据（模型 API Key、MinerU Token、用户密码、SMTP 密码）响应体采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:...`）端到端加密传输并由前端本地解密展示。
 - **智能对话、实时流式与并行合规拦截**：主图按 `意图 → 闲聊 / 正常 → END` 自动编排，逐 Token 实时直出前端的同时由旁路合规监护器并行审查，命中规则条款时立即中断输出并替换为合规告警卡片；支持工具调用、执行过程实时可视化、POST-SSE 弱网断线续传（`Last-Event-ID`）与 HITL 人工决策/补充输入卡片。
-- **知识库与高精度检索（RAG）**：原始文档持久化至 MinIO 独立业务桶，支持 Markdown/纯文本直读与 MinerU 富版式解析（PDF / Office / 图片），提供父子分块、多查询扩展、RRF 融合与重排、独立召回测试面板及回答来源溯源。
+- **知识库与高精度检索（RAG）**：原始文档与解析断点持久化至 MinIO 独立业务桶，支持 Markdown/纯文本直读与 MinerU 富版式解析（PDF / Office / 图片），提供父子分块、多查询扩展、RRF 融合与重排、独立召回测试面板及回答来源溯源。
 - **语音对话与多引擎个人音色**：
-  - 内置免费本地 `SenseVoiceSmall` 离线语音识别 + 6 个微软免费中文神经系统音色（晓晓、云希、晓伊、云健、云扬、云夏），支持全链路语速调节；
-  - 个人音色支持云端复刻（DashScope）以及自有模型包流式上传至 MinIO（基于 OCP 策略注册表自动识别 **Piper ONNX** 与 **GPT-SoVITS**），本地按需解压并由磁盘临时目录与 LRU 容量上限保护，无跨音色静默降级。
+  - 内置免费本地 `SenseVoiceSmall` 离线语音识别（系统模型归档于 MinIO `voice-models/system/sensevoice-small/`，免受 GC 清理，按需缓存至 XDG 缓存目录 `$XDG_CACHE_HOME/agent-react/voice`，默认 `~/.cache/agent-react/voice`）+ 6 个微软免费中文神经系统音色（晓晓、云希、晓伊、云健、云扬、云夏），支持全链路语速调节；
+  - 个人音色支持云端复刻（DashScope）以及自有模型包流式上传至 MinIO（基于 OCP 策略注册表自动识别 **Piper ONNX** 与 **GPT-SoVITS**），本地按需解压至 XDG 缓存目录并由临时目录与 LRU 容量上限保护，无跨音色静默降级。
 - **多租户个人模型控制台**：按账号加密隔离保存模型平台连接与默认职责，支持一键同步百炼模型与查看实时限流定价。
 - **RBAC 系统管理控制台**：面向管理员提供 Recharts 数据大屏（DAU、运行明细、RAG 入库流水线、模型资产分布）、用户/角色/接口权限矩阵、系统提示词与合规规则管理、多发信邮箱池轮询与顶部公告栏。
 
@@ -28,7 +28,7 @@
 | 层级 | 技术选型 |
 | --- | --- |
 | **后端服务** | FastAPI、LangChain / LangGraph（持久化 Checkpoint）、独立异步入库 Worker |
-| **数据与存储** | PostgreSQL 16（6 Schema、全库逻辑外键规范）、Milvus 3.0、MinIO（知识库原文与自有音色包双业务桶）、Redis（RBAC/列表缓存、限流、幂等、SSE Streams、实时指标） |
+| **数据与存储** | PostgreSQL 16（6 Schema、全库逻辑外键规范）、Milvus 3.0、MinIO（知识库原文/断点、自有音色包与系统语音模型）、Redis（RBAC/列表缓存、限流、幂等、SSE Streams、实时指标） |
 | **前端工作台** | React 19、TypeScript（strict）、Vite 8、Tailwind CSS v4、Zustand、TanStack Query / Table、Recharts、Radix UI |
 
 ## 目录结构
