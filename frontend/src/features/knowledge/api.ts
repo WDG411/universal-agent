@@ -23,6 +23,7 @@ import type {
 } from '@/protocol/api';
 import { KNOWLEDGE_INGESTION_EVENTS } from '@/protocol/events';
 import { ApiError, httpGet, httpPost, httpPostForm } from '@/shared/api/http';
+import { SessionChangedError } from '@/shared/api/token';
 import { getSseStream } from '@/shared/api/sse';
 import { decryptTransportSecret, getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
@@ -66,7 +67,7 @@ export function useKnowledgeIngestionEvents() {
           }
         });
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401) return;
+        if (error instanceof SessionChangedError || (error instanceof ApiError && error.status === 401)) return;
       }
       if (signal.aborted) return;
       timer = setTimeout(() => void connect(), retry);

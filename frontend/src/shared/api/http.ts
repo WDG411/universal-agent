@@ -9,6 +9,7 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/auth/register',
   '/auth/send-email-code',
   '/auth/registration-status',
+  '/auth/check-availability',
 ]);
 
 export interface UploadProgress {
@@ -81,7 +82,7 @@ export async function httpGet<T>(
       headers: { 'Content-Type': 'application/json', ...extraHeaders },
       signal,
     },
-    !PUBLIC_AUTH_PATHS.has(path),
+    !PUBLIC_AUTH_PATHS.has(path.split('?')[0]),
   );
 
   if (!response.ok) {
@@ -114,7 +115,7 @@ export async function httpPostResponse<TReq>(
       body: JSON.stringify(body),
       signal,
     },
-    !PUBLIC_AUTH_PATHS.has(path),
+    !PUBLIC_AUTH_PATHS.has(path.split('?')[0]),
   );
 
   if (!response.ok) {
@@ -211,5 +212,9 @@ export async function httpPostFormWithProgress<TRes>(
   if (result.status < 200 || result.status >= 300) {
     throw parseXhrError(result.status, result.text);
   }
-  return JSON.parse(result.text) as TRes;
+  try {
+    return JSON.parse(result.text) as TRes;
+  } catch {
+    throw new ApiError('服务端返回了无效响应格式', result.status || 502, 'INVALID_RESPONSE');
+  }
 }

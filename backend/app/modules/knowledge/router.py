@@ -1,3 +1,4 @@
+import asyncio
 # 知识库 HTTP 层区分文件上传、推荐配置和确认入库。列表、预览与事件订阅均受账号权限约束。
 
 from collections.abc import AsyncGenerator
@@ -75,7 +76,11 @@ async def knowledge_events(
         with request.app.state.knowledge_notifications.subscribe(identity.user_id) as pending:
             yield ServerSentEvent(event="knowledge_ready", data={})
             while True:
-                await pending.wait()
+                try:
+                    await asyncio.wait_for(pending.wait(), timeout=25.0)
+                except TimeoutError:
+                    yield ServerSentEvent(comment="keepalive")
+                    continue
                 pending.clear()
                 yield ServerSentEvent(event="knowledge_changed", data={})
 

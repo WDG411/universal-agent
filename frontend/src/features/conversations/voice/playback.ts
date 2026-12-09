@@ -45,11 +45,18 @@ async function appendAudio(body: ReadableStream<Uint8Array<ArrayBuffer>>, media:
       buffer.appendBuffer(value);
       await waitForEvent(buffer, 'updateend', signal);
     }
-    media.endOfStream();
+    if (media.readyState === 'open') {
+      media.endOfStream();
+    }
   } finally {
     // 失败或停止时通知 fetch 取消其流，避免继续消耗上游合成。
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
+    void reader.cancel().catch(() => {}).finally(() => {
+      try {
+        reader.releaseLock();
+      } catch {
+        // 已释放时忽略
+      }
+    });
   }
 }
 
@@ -82,8 +89,30 @@ export async function playVoiceStream(
   } finally {
     if (audio.getAttribute('src') === url) {
       audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
+    }
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function playVoiceBlob(
+  audio: HTMLAudioElement,
+  blob: Blob,
+  signal: AbortSignal,
+  speed = 1,
+) {
+  signal.throwIfAborted();
+  const url = URL.createObjectURL(blob);
+  try {
+    audio.src = url;
+    const rate = Number.isFinite(speed) && speed > 0 ? speed : 1;
+    audio.defaultPlaybackRate = rate;
+    audio.playbackRate = rate;
+    await audio.play();
+    if (audio.error) throw new Error('浏览器无法解码语音');
+    if (!audio.ended) await waitForEvent(audio, 'ended', signal);
+  } finally {
+    if (audio.getAttribute('src') === url) {
+      audio.pause();
     }
     URL.revokeObjectURL(url);
   }

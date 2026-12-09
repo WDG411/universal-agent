@@ -64,7 +64,7 @@ export function importOnnxVoice(
 }
 
 export async function downloadOnnxVoice(voiceId: string, voiceName: string) {
-  const response = await authorizedFetch(`${APP_CONFIG.apiBase}/voice/download/${voiceId}`, {
+  const response = await authorizedFetch(`${APP_CONFIG.apiBase}/voice/download/${encodeURIComponent(voiceId)}`, {
     method: 'GET',
   });
   if (!response.ok) {
@@ -78,7 +78,7 @@ export async function downloadOnnxVoice(voiceId: string, voiceName: string) {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function deleteVoice(request: VoiceDeleteRequest) {

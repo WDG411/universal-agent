@@ -96,6 +96,8 @@ if __name__ == "__main__":
         host=settings.app.host,
         port=settings.app.port,
         reload=False,
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
         timeout_graceful_shutdown=5,
         loop="asyncio:SelectorEventLoop" if sys.platform == "win32" else "auto",
     )

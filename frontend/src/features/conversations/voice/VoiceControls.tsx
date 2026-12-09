@@ -81,7 +81,9 @@ export function VoiceControls({
       setSettingsError(voiceSettingsChanged);
       return;
     }
-    streamedActiveReplyRef.current = true;
+    streamedActiveReplyRef.current = false;
+    streamedMessageIdRef.current = undefined;
+    spokenCursorRef.current = 0;
     await sendVoiceTurn({
       threadId,
       audio: wav,

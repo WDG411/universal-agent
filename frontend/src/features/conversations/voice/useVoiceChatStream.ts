@@ -3,14 +3,16 @@
 // 前端零二次 HTTP 请求，并支持随时一键打断（Barge-in）级联取消后端生成与本地播报。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/shared/api/http';
 import { parseSseBlock, type SseFrame } from '@/shared/api/sse';
-import { authorizedFetch } from '@/shared/api/token';
+import { authorizedFetch, SessionChangedError } from '@/shared/api/token';
 import { APP_CONFIG } from '@/shared/config/env';
 import type { ModelSelections } from '@/protocol/api';
 import { decodeAgentSseEvent } from '@/protocol/events';
 import { useChatStore } from '../runtime/store';
-import { playVoiceStream, unlockVoicePlayer } from './playback';
+import { playVoiceBlob, unlockVoicePlayer } from './playback';
+import { threadQueryKeys } from '../api';
 
 async function* iterSseFrames(
   body: ReadableStream<Uint8Array>,
@@ -70,7 +72,9 @@ export interface VoiceTurnParams {
 export function useVoiceChatStream() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<AudioFrame[]>([]);
+  const queryClient = useQueryClient();
   const drainingRef = useRef(false);
+  const drainGenRef = useRef(0);
   const streamControllerRef = useRef<AbortController | null>(null);
   const playControllerRef = useRef<AbortController | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -83,6 +87,7 @@ export function useVoiceChatStream() {
   }, []);
 
   const stopAudio = useCallback(() => {
+    drainGenRef.current += 1;
     playControllerRef.current?.abort();
     playControllerRef.current = null;
     queueRef.current = [];
@@ -100,26 +105,21 @@ export function useVoiceChatStream() {
 
   const drainAudio = useCallback(async () => {
     if (drainingRef.current) return;
+    const gen = drainGenRef.current;
     drainingRef.current = true;
     setIsPlaying(true);
     const audio = audioRef.current ?? new Audio();
     audioRef.current = audio;
 
     try {
-      while (queueRef.current.length > 0) {
+      while (gen === drainGenRef.current && queueRef.current.length > 0) {
         const frame = queueRef.current.shift()!;
         const controller = new AbortController();
         playControllerRef.current = controller;
         try {
-          const fakeResponse = new Response(frame.blob, {
-            headers: {
-              'content-type': frame.mediaType,
-              'x-voice-speed-applied': 'server',
-            },
-          });
-          await playVoiceStream(audio, fakeResponse, controller.signal, 1);
+          await playVoiceBlob(audio, frame.blob, controller.signal, 1);
         } catch (err) {
-          if (controller.signal.aborted) break;
+          if (controller.signal.aborted || gen !== drainGenRef.current) break;
           const denied = err instanceof DOMException && err.name === 'NotAllowedError';
           setError(denied ? '浏览器阻止了自动播放，请点击朗读或试听' : err instanceof Error ? err.message : '语音播放失败');
           stopAudio();
@@ -131,9 +131,11 @@ export function useVoiceChatStream() {
         }
       }
     } finally {
-      drainingRef.current = false;
-      if (queueRef.current.length === 0) {
-        setIsPlaying(false);
+      if (gen === drainGenRef.current) {
+        drainingRef.current = false;
+        if (queueRef.current.length === 0) {
+          setIsPlaying(false);
+        }
       }
     }
   }, [stopAudio]);
@@ -181,18 +183,27 @@ export function useVoiceChatStream() {
         throw new Error('服务端未返回语音事件流');
       }
 
+      let receivedDone = false;
+      const safeParse = <T,>(rawData: string): T | null => {
+        try {
+          return JSON.parse(rawData) as T;
+        } catch {
+          return null;
+        }
+      };
+
       for await (const raw of iterSseFrames(response.body, controller.signal)) {
         if (controller.signal.aborted) break;
         if (raw.event === 'transcript') {
-          const parsed = JSON.parse(raw.data) as { text?: string };
-          if (parsed.text) {
+          const parsed = safeParse<{ text?: string }>(raw.data);
+          if (parsed?.text) {
             useChatStore.getState().pushUserMessage(params.threadId, parsed.text);
           }
           continue;
         }
         if (raw.event === 'audio_chunk') {
-          const parsed = JSON.parse(raw.data) as { media_type?: string; audio_b64?: string };
-          if (parsed.audio_b64) {
+          const parsed = safeParse<{ media_type?: string; audio_b64?: string }>(raw.data);
+          if (parsed?.audio_b64) {
             const mediaType = parsed.media_type ?? 'audio/mpeg';
             queueRef.current.push({ blob: base64ToBlob(parsed.audio_b64, mediaType), mediaType });
             void drainAudio();
@@ -204,39 +215,56 @@ export function useVoiceChatStream() {
           continue;
         }
         if (raw.event === 'audio_error') {
-          const parsed = JSON.parse(raw.data) as { message?: string };
-          if (parsed.message) setError(parsed.message);
+          const parsed = safeParse<{ message?: string }>(raw.data);
+          if (parsed?.message) setError(parsed.message);
           continue;
         }
         if (raw.event === 'error') {
-          const parsed = JSON.parse(raw.data) as { message?: string };
-          if (parsed.message) setError(parsed.message);
+          const parsed = safeParse<{ message?: string }>(raw.data);
+          if (parsed?.message) setError(parsed.message);
         }
         const chatEvent = decodeAgentSseEvent(raw.event, raw.data);
         if (chatEvent) {
           if (chatEvent.event === 'run_start') {
             params.onRunStarted?.(chatEvent.data.run_id);
+          } else if (chatEvent.event === 'done') {
+            receivedDone = true;
           }
           useChatStore.getState().dispatchEvent(params.threadId, chatEvent);
         }
       }
+      if (!controller.signal.aborted && !receivedDone) {
+        const msg = '语音流意外中断，请重试';
+        setError(msg);
+        useChatStore.getState().setStreamError(params.threadId, msg);
+      }
     } catch (err) {
+      if (err instanceof SessionChangedError) {
+        return;
+      }
+      const ownsController = useChatStore.getState().controllers[params.threadId] === controller;
       if (controller.signal.aborted) {
-        useChatStore.getState().markCancelled(params.threadId);
+        if (ownsController) useChatStore.getState().markCancelled(params.threadId);
       } else {
         const msg = err instanceof Error ? err.message : '语音对话失败，请重试';
         setError(msg);
-        useChatStore.getState().setStreamError(params.threadId, msg);
+        if (ownsController) useChatStore.getState().setStreamError(params.threadId, msg);
       }
     } finally {
       externalSignal?.removeEventListener('abort', onExternalAbort);
       if (streamControllerRef.current === controller) {
         streamControllerRef.current = null;
       }
-      useChatStore.getState().setController(params.threadId, undefined);
+      const ownsController = useChatStore.getState().controllers[params.threadId] === controller;
+      if (ownsController) {
+        useChatStore.getState().setController(params.threadId, undefined);
+        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
+        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(params.threadId) });
+        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.state(params.threadId) });
+      }
       setIsStreaming(false);
     }
-  }, [drainAudio, interrupt, stopAudio]);
+  }, [drainAudio, interrupt, queryClient, stopAudio]);
 
   useEffect(() => () => {
     interrupt();

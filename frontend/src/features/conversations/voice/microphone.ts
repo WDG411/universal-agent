@@ -68,6 +68,9 @@ export async function startVoiceMicrophone(callbacks: UtteranceCallbacks, signal
     const tracks = input.getAudioTracks();
     tracks.forEach((track) => { track.enabled = false; });
     await resumed;
+    if (context.state === 'suspended') {
+      await context.resume().catch(() => {});
+    }
     const { MicVAD } = await library;
     signal.throwIfAborted();
     const assets = `${import.meta.env.BASE_URL}voice/`;
@@ -116,7 +119,14 @@ export async function startVoiceMicrophone(callbacks: UtteranceCallbacks, signal
         if (signal.aborted) return;
         enabled = active;
         tracks.forEach((track) => { track.enabled = active; });
-        if (!active) finishUtterance();
+        if (!active) {
+          finishUtterance();
+          if (vad && vad.listening) {
+            changeVad(async (instance) => {
+              if (!enabled && instance.listening) await instance.pause();
+            });
+          }
+        }
         if (active && vad && !vad.listening) changeVad(ensureListening);
       },
     };

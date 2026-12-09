@@ -79,6 +79,7 @@ export function useStreamingVoiceQueue() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<QueuedSentence[]>([]);
   const drainingRef = useRef(false);
+  const drainGenRef = useRef(0);
   const activeControllerRef = useRef<AbortController | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [error, setError] = useState<string>();
@@ -89,6 +90,7 @@ export function useStreamingVoiceQueue() {
   }, []);
 
   const clear = useCallback(() => {
+    drainGenRef.current += 1;
     activeControllerRef.current?.abort();
     activeControllerRef.current = null;
     for (const item of queueRef.current) {
@@ -101,13 +103,14 @@ export function useStreamingVoiceQueue() {
 
   const drain = useCallback(async () => {
     if (drainingRef.current) return;
+    const gen = drainGenRef.current;
     drainingRef.current = true;
     setIsPlaying(true);
     const audio = audioRef.current ?? new Audio();
     audioRef.current = audio;
 
     try {
-      while (queueRef.current.length > 0) {
+      while (gen === drainGenRef.current && queueRef.current.length > 0) {
         const next = queueRef.current.shift()!;
         if (next.controller.signal.aborted) continue;
         activeControllerRef.current = next.controller;
@@ -128,9 +131,11 @@ export function useStreamingVoiceQueue() {
         }
       }
     } finally {
-      drainingRef.current = false;
-      if (queueRef.current.length === 0) {
-        setIsPlaying(false);
+      if (gen === drainGenRef.current) {
+        drainingRef.current = false;
+        if (queueRef.current.length === 0) {
+          setIsPlaying(false);
+        }
       }
     }
   }, [clear]);

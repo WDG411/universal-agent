@@ -92,7 +92,9 @@ class KnowledgeDocumentService:
         storage_uri: str | None = None
         try:
             await upload_file.seek(0)
-            with tempfile.TemporaryDirectory(prefix="kb_upload_") as tmp_dir:
+            upload_tmp_root = settings.rag.storage_path / "tmp"
+            upload_tmp_root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="kb_upload_", dir=str(upload_tmp_root)) as tmp_dir:
                 tmp_path = Path(tmp_dir) / f"{doc_id}{suffix}"
                 size_bytes = await asyncio.to_thread(spool_upload, tmp_path)
                 if not size_bytes:
