@@ -82,14 +82,13 @@ def voice_api(monkeypatch):
     monkeypatch.setattr(ModelCatalogService, "resolve_speech_model", resolve)
     provider = SimpleNamespace(synthesize=audio, enroll=AsyncMock(return_value="new-voice"), delete_voice=AsyncMock())
     monkeypatch.setattr(voice_service, "_provider", lambda _connection: provider)
-    read_reply = AsyncMock(return_value="这是最终回复。")
-    app.state.voice = voice_service.VoiceService(read_reply)
+    app.state.voice = voice_service.VoiceService()
     app.state.session_revocations = streams.SessionRevocations()
     try:
         with TestClient(app, backend_options={"loop_factory": asyncio.SelectorEventLoop}) as client:
             yield SimpleNamespace(
                 client=client, ids=ids, provider=provider, resolve=resolve, connection=connection,
-                auth_check=auth_check, read_reply=read_reply,
+                auth_check=auth_check,
             )
     finally:
         with connect(settings.db.checkpoint_url) as db:
@@ -101,43 +100,17 @@ def test_voice_routes_enforce_ownership_and_readiness(voice_api):
     client, ids = voice_api.client, voice_api.ids
     outsider = {"X-Test-Account": "other"}
     voice = {"voice_id": str(ids.voice)}
-    reply = {**voice, "thread_id": str(ids.thread), "message_id": "reviewed"}
-
     assert client.post("/api/voice/preview", json=voice, headers=outsider).status_code == 404
-    assert client.post("/api/voice/synthesize", json=reply, headers=outsider).status_code == 404
-    reply["thread_id"] = str(ids.other_thread)
-    assert client.post("/api/voice/synthesize", json=reply, headers=outsider).status_code == 404
     assert client.post("/api/voice/delete", json={**voice, "local_only": True}, headers=outsider).status_code == 404
     pending = client.post("/api/voice/preview", json={"voice_id": str(ids.pending_voice)})
     assert (pending.status_code, pending.json()["code"]) == (409, "VOICE_NOT_READY")
 
 
-def test_synthesis_handles_markup_and_long_final_reply(voice_api):
-    ids = voice_api.ids
-    request = {"voice_id": str(ids.voice), "thread_id": str(ids.thread), "message_id": "reviewed"}
-    voice_api.read_reply.return_value = "---\n**[来源](#source-abc)**"
-    empty = voice_api.client.post("/api/voice/synthesize", json=request)
-    assert (empty.status_code, empty.json()["code"]) == (422, "VOICE_REPLY_EMPTY")
-
-    async def audio(_model, _voice, text):
-        assert len(text) <= MAX_TTS_TEXT_CHARS
-        assert text.endswith("。剩余内容请查看文字回复。")
-        assert "#source" not in text
-        yield text.encode("utf-8")
-
-    voice_api.read_reply.return_value = "这是审核后的回答。[来源](#source-abc)\n" + "测试段落。" * MAX_TTS_TEXT_CHARS
-    voice_api.provider.synthesize = audio
-    result = voice_api.client.post("/api/voice/synthesize", json=request)
-    assert result.status_code == 200
-    assert result.headers["content-type"] == "audio/mpeg"
-    assert result.content.decode("utf-8").startswith("这是审核后的回答。")
-
-
-def test_system_playback_uses_model_and_preserves_thread_ownership(voice_api):
+def test_system_playback_uses_model_for_preview(voice_api):
     voice_api.resolve.return_value = replace(voice_api.connection, upstream_name="sambert-beth-v1")
     played: list[str] = []
 
-    async def audio(model, voice, text):
+    async def audio(model, voice, text, *, speed=1.0):
         assert model == "sambert-beth-v1"
         assert voice is None
         played.append(text)
@@ -146,12 +119,9 @@ def test_system_playback_uses_model_and_preserves_thread_ownership(voice_api):
     voice_api.provider.synthesize = audio
     client, ids = voice_api.client, voice_api.ids
     target = {"system_model_id": ids.model}
-    reply = {**target, "thread_id": str(ids.thread), "message_id": "reviewed"}
     assert client.post("/api/voice/preview", json={**target, "voice_id": str(ids.voice)}).status_code == 422
     assert client.post("/api/voice/preview", json=target).content == b"audio"
-    assert client.post("/api/voice/synthesize", json=reply, headers={"X-Test-Account": "other"}).status_code == 404
-    assert client.post("/api/voice/synthesize", json=reply).content == b"audio"
-    assert played == ["Hello, I am your AI assistant.", voice_api.read_reply.return_value]
+    assert played == ["Hello, I am your AI assistant."]
 
 
 def test_transcribe_rejects_audio_over_limit_before_resolving_model(voice_api):

@@ -8,6 +8,7 @@ from app.common.schemas import OkResponse
 from app.modules.models.schemas import ModelId
 
 VoiceStatus = Literal["pending", "ready", "failed"]
+BargeInAction = Literal["interrupt", "ignore"]
 
 
 class VoiceModelOption(BaseModel):
@@ -41,6 +42,12 @@ class Transcription(BaseModel):
     text: str
 
 
+class BargeInResponse(BaseModel):
+    action: BargeInAction
+    text: str
+    reason: str
+
+
 class VoiceRequest(BaseModel):
     voice_id: UUID
 
@@ -64,8 +71,3 @@ class PlaybackRequest(BaseModel):
         if (self.voice_id is None) == (self.system_model_id is None):
             raise ValueError("请选择一个私有音色或系统音色")
         return self
-
-
-class SynthesizeRequest(PlaybackRequest):
-    thread_id: UUID
-    message_id: str = Field(min_length=1, max_length=255)

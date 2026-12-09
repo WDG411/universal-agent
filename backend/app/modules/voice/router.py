@@ -23,8 +23,9 @@ from app.modules.auth.streams import guarded_stream
 from app.modules.models.schemas import ModelId
 from app.modules.runs.router import get_chat_service
 
+from .barge_in import evaluate_barge_in
 from .schemas import (
-    PlaybackRequest, SynthesizeRequest, Transcription, VoiceConfig, VoiceDeleteRequest, VoiceDeleteResponse, VoiceProfileItem,
+    BargeInResponse, PlaybackRequest, Transcription, VoiceConfig, VoiceDeleteRequest, VoiceDeleteResponse, VoiceProfileItem,
 )
 from .chat_stream import stream_voice_chat_sse
 from .service import VoiceService
@@ -190,13 +191,30 @@ async def preview(
     return await _audio_response(request, identity, source, media_type=media_type)
 
 
-@router.post("/synthesize", response_class=StreamingResponse, summary="朗读已完成的助手回复")
-async def synthesize(
-    request: Request, service: Service, identity: Identity, payload: SynthesizeRequest,
-) -> StreamingResponse:
-    await _limit("synthesize", identity.user_id)
-    source, media_type = await service.synthesize(identity.user_id, payload)
-    return await _audio_response(request, identity, source, media_type=media_type)
+@router.post("/barge-in", response_model=BargeInResponse, summary="两层语义打断判定（快速转写 + 上下文意图识别）")
+async def voice_barge_in(
+    service: Service,
+    user_id: UserId,
+    audio: AudioFile,
+    asr_model_id: ModelForm,
+    speaking_context: Annotated[str, Form()] = "",
+    models: Annotated[str, Form()] = "{}",
+) -> BargeInResponse:
+    await _limit("transcribe", user_id)
+    audio_bytes = await _read_upload(audio, MAX_ASR_WAV_BYTES, too_large_message="语音文件超过大小限制")
+    try:
+        parsed_models = json.loads(models or "{}")
+        if not isinstance(parsed_models, dict):
+            raise ValueError("models 必须为 JSON 对象")
+    except (ValueError, TypeError) as exc:
+        raise ApplicationError("打断判定参数格式无效", status_code=422, code="INVALID_VOICE_CHAT_INPUT") from exc
+    transcription = await service.transcribe(user_id, asr_model_id, audio_bytes)
+    return await evaluate_barge_in(
+        user_id=user_id,
+        text=transcription.text,
+        speaking_context=speaking_context,
+        models=parsed_models,
+    )
 
 
 @router.post("/chat/stream", response_class=StreamingResponse, summary="单连接流式语音对话（转写+生成+后端直推音频帧）")
@@ -204,9 +222,10 @@ async def voice_chat_stream(
     request: Request,
     service: Service,
     identity: Identity,
-    audio: AudioFile,
     thread_id: Annotated[UUID, Form()],
     asr_model_id: Annotated[ModelId, Form()],
+    audio: Annotated[UploadFile | None, File()] = None,
+    text: Annotated[str | None, Form()] = None,
     voice_id: Annotated[UUID | None, Form()] = None,
     system_model_id: Annotated[str | None, Form()] = None,
     speed: Annotated[float, Form()] = 1.0,
@@ -214,7 +233,11 @@ async def voice_chat_stream(
     models: Annotated[str, Form()] = "{}",
 ) -> StreamingResponse:
     await _limit("synthesize", identity.user_id)
-    audio_bytes = await _read_upload(audio, MAX_ASR_WAV_BYTES, too_large_message="语音文件超过大小限制")
+    audio_bytes: bytes | None = None
+    if audio is not None:
+        audio_bytes = await _read_upload(audio, MAX_ASR_WAV_BYTES, too_large_message="语音文件超过大小限制")
+    elif not (text and text.strip()):
+        raise ApplicationError("请提供语音音频或已转写文本", status_code=422, code="INVALID_VOICE_CHAT_INPUT")
     try:
         parsed_kb_ids = [UUID(item) for item in json.loads(kb_ids or "[]")]
         parsed_models = json.loads(models or "{}")
@@ -231,6 +254,7 @@ async def voice_chat_stream(
         user_id=identity.user_id,
         thread_id=thread_id,
         audio_bytes=audio_bytes,
+        text=text,
         asr_model_id=asr_model_id,
         voice_id=voice_id,
         system_model_id=system_model_id or None,

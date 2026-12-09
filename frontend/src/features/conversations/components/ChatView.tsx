@@ -31,6 +31,7 @@ interface ChatViewProps extends ComposerOptions {
   isInspectorOpen: boolean;
   onToggleInspector: () => void;
   onResumeInterrupt: (interruptId: string, decision: ResumeDecision) => void;
+  onEnsureThread: () => Promise<string>;
 }
 
 const ORCHESTRATOR_PROMPTS = [
@@ -69,6 +70,7 @@ export function ChatView({
   onSendMessage,
   onResumeInterrupt,
   onStopStreaming,
+  onEnsureThread,
 }: ChatViewProps) {
   const runtime = useChatStore((state) =>
     threadId ? (state.byThread[threadId] ?? EMPTY_THREAD_RUNTIME) : EMPTY_THREAD_RUNTIME,
@@ -96,14 +98,6 @@ export function ChatView({
 
   const isStreaming = runtime.status === 'streaming';
   const isInterrupted = runtime.pendingInterrupt !== null;
-  const latestReply = turns.length > 0 ? turns[turns.length - 1].replies.find(isAnswer) : undefined;
-  const streamingReply = latestReply
-    ? {
-        messageId: latestReply.id,
-        content: latestReply.content,
-        violated: Boolean(latestReply.compliance_violation),
-      }
-    : undefined;
   const kbNameMap = useMemo(
     () => new Map(knowledgeBases.map((kb) => [kb.kb_id, kb.name])),
     [knowledgeBases],
@@ -244,14 +238,10 @@ export function ChatView({
                 key={accountId}
                 accountId={accountId}
                 threadId={threadId}
-                completedReply={runtime.completedReply}
-                streamingReply={streamingReply}
-                isStreaming={isStreaming}
                 kbIds={attachedKbIds}
                 models={models}
                 busy={requestActive || isStreaming || isInterrupted}
-                interrupted={isInterrupted}
-                onTranscript={(text) => sendMessage(text, { voiceMode: true })}
+                onEnsureThread={onEnsureThread}
               />
             )}
           />

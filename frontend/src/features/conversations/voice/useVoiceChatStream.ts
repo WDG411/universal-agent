@@ -1,6 +1,6 @@
 // 单连接后端直推流式语音对话 Hook：
-// 一次 POST /api/voice/chat/stream 完成 ASR 转写 + voice_graph 流式输出 + 后端直推音频帧，
-// 前端零二次 HTTP 请求，并支持随时一键打断（Barge-in）级联取消后端生成与本地播报。
+// 一次 POST /api/voice/chat/stream 完成 ASR 转写（或直接复用语义打断已转写文本）+ voice_graph 流式输出 + 后端直推音频帧，
+// 同时维护实时字幕、音量闪避（Ducking）以及随时打断（Barge-in）级联取消能力。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -59,14 +59,14 @@ interface AudioFrame {
 
 export interface VoiceTurnParams {
   threadId: string;
-  audio: Blob;
+  audio?: Blob;
+  text?: string;
   asrModelId: string;
   voiceId?: string;
   systemModelId?: string;
   speed: number;
   kbIds: string[];
   models: ModelSelections;
-  onRunStarted?: (runId: string) => void;
 }
 
 export function useVoiceChatStream() {
@@ -77,13 +77,29 @@ export function useVoiceChatStream() {
   const drainGenRef = useRef(0);
   const streamControllerRef = useRef<AbortController | null>(null);
   const playControllerRef = useRef<AbortController | null>(null);
+  const assistantCaptionRef = useRef('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [lastTranscript, setLastTranscript] = useState('');
+  const [assistantCaption, setAssistantCaption] = useState('');
   const [error, setError] = useState<string>();
 
   const unlock = useCallback(() => {
     audioRef.current ??= new Audio();
     unlockVoicePlayer(audioRef.current);
+  }, []);
+
+  const setVolume = useCallback((volume: number) => {
+    if (audioRef.current) {
+      audioRef.current.volume = Math.max(0, Math.min(1, volume));
+    }
+  }, []);
+
+  const resetCaptions = useCallback(() => {
+    assistantCaptionRef.current = '';
+    setLastTranscript('');
+    setAssistantCaption('');
+    setError(undefined);
   }, []);
 
   const stopAudio = useCallback(() => {
@@ -92,6 +108,9 @@ export function useVoiceChatStream() {
     playControllerRef.current = null;
     queueRef.current = [];
     drainingRef.current = false;
+    if (audioRef.current) {
+      audioRef.current.volume = 1;
+    }
     setIsPlaying(false);
   }, []);
 
@@ -121,7 +140,7 @@ export function useVoiceChatStream() {
         } catch (err) {
           if (controller.signal.aborted || gen !== drainGenRef.current) break;
           const denied = err instanceof DOMException && err.name === 'NotAllowedError';
-          setError(denied ? '浏览器阻止了自动播放，请点击朗读或试听' : err instanceof Error ? err.message : '语音播放失败');
+          setError(denied ? '浏览器阻止了自动播放，请重新开启通话或点击页面' : err instanceof Error ? err.message : '语音播放失败');
           stopAudio();
           return;
         } finally {
@@ -149,12 +168,21 @@ export function useVoiceChatStream() {
 
     setError(undefined);
     setIsStreaming(true);
+    assistantCaptionRef.current = '';
+    setAssistantCaption('');
+    if (params.text?.trim()) {
+      setLastTranscript(params.text.trim());
+    }
 
     const store = useChatStore.getState();
     store.setController(params.threadId, controller);
 
     const form = new FormData();
-    form.set('audio', params.audio, 'speech.wav');
+    if (params.text?.trim()) {
+      form.set('text', params.text.trim());
+    } else if (params.audio) {
+      form.set('audio', params.audio, 'speech.wav');
+    }
     form.set('thread_id', params.threadId);
     form.set('asr_model_id', params.asrModelId);
     if (params.voiceId) form.set('voice_id', params.voiceId);
@@ -197,6 +225,7 @@ export function useVoiceChatStream() {
         if (raw.event === 'transcript') {
           const parsed = safeParse<{ text?: string }>(raw.data);
           if (parsed?.text) {
+            setLastTranscript(parsed.text);
             useChatStore.getState().pushUserMessage(params.threadId, parsed.text);
           }
           continue;
@@ -225,8 +254,12 @@ export function useVoiceChatStream() {
         }
         const chatEvent = decodeAgentSseEvent(raw.event, raw.data);
         if (chatEvent) {
-          if (chatEvent.event === 'run_start') {
-            params.onRunStarted?.(chatEvent.data.run_id);
+          if (chatEvent.event === 'token' && chatEvent.data.content) {
+            assistantCaptionRef.current += chatEvent.data.content;
+            setAssistantCaption(assistantCaptionRef.current);
+          } else if (chatEvent.event === 'compliance_violation') {
+            assistantCaptionRef.current = '当前回复因内容安全策略已中止播报。';
+            setAssistantCaption(assistantCaptionRef.current);
           } else if (chatEvent.event === 'done') {
             receivedDone = true;
           }
@@ -275,8 +308,13 @@ export function useVoiceChatStream() {
   return {
     isStreaming,
     isPlaying,
+    lastTranscript,
+    assistantCaption,
+    assistantCaptionRef,
     error,
     unlock,
+    setVolume,
+    resetCaptions,
     sendVoiceTurn,
     interrupt,
   };
