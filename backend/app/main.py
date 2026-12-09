@@ -12,6 +12,7 @@ from app.bootstrap import lifespan  # 在接收请求前装配依赖，停机后
 from app.core.config import settings  # 获取环境解析后的服务名、端口和调试设置。
 from app.core.logging import configure_logging  # 初始化日志配置。
 from app.http import configure_http  # 安装跨域、日志与错误处理。
+from app.modules.app_updates.router import router as app_updates_router
 from app.modules.auth.router import router as auth_router
 from app.modules.console.router import announcements_router, router as console_router  # 注册登录、注册和当前用户查询。
 from app.modules.conversations.router import router as conversations_router  # 注册会话列表、历史及重命名。
@@ -81,7 +82,17 @@ def create_app() -> FastAPI:
     configure_http(application)
     application.add_api_route("/health", health_check, methods=["GET"], summary="健康检查")
     application.add_api_route("/health/ready", readiness_check, methods=["GET"], summary="全量依赖就绪检查")
-    for router in (auth_router, console_router, announcements_router, conversations_router, runs_router, knowledge_router, models_router, voice_router):
+    for router in (
+        auth_router,
+        console_router,
+        announcements_router,
+        conversations_router,
+        runs_router,
+        knowledge_router,
+        models_router,
+        voice_router,
+        app_updates_router,
+    ):
         application.include_router(router)
     return application
 
