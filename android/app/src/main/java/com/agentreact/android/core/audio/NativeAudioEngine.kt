@@ -29,17 +29,19 @@ enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
 /**
  * 原生 Android 通信级音频引擎：
  * - AudioManager.MODE_IN_COMMUNICATION + 硬件级 AcousticEchoCanceler / NoiseSuppressor / AGC
- * - 16kHz 单声道 PCM 采集 + 快速能量门控 VAD（480ms 尾静音切分）
- * - 后台专用单线程准备与播放音频帧，避免阻塞主线程与 SSE 收包
+ * - 16kHz 单声道 PCM 采集 + 100ms 预滚缓冲 + 快速能量门控 VAD（420ms 尾静音切分）
+ * - 支持边说话边吐出 20ms PCM 帧（用于 WebSocket 全双工实时推流）
+ * - 后台专用单线程准备与播放音频帧，避免阻塞主线程与收包线程
  */
 class NativeAudioEngine(private val context: Context) {
 
     companion object {
         const val SAMPLE_RATE = 16_000
         private const val SPEECH_RMS_THRESHOLD = 0.022f
-        private const val SILENCE_END_MS = 480L
+        private const val SILENCE_END_MS = 420L
         private const val MIN_UTTERANCE_MS = 320L
         private const val MAX_UTTERANCE_MS = 40_000L
+        private const val PRE_ROLL_FRAMES = 5 // 5 * 20ms = 100ms 预滚，避免首字被切
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -96,6 +98,7 @@ class NativeAudioEngine(private val context: Context) {
         scope: CoroutineScope,
         onAmplitude: (Float) -> Unit,
         onSpeakingChanged: (Boolean) -> Unit,
+        onPcmFrame: ((ByteArray) -> Unit)? = null,
         onUtteranceCaptured: (wavBytes: ByteArray, durationSec: Float, rms: Float) -> Unit,
     ) {
         stopCapture()
@@ -130,6 +133,7 @@ class NativeAudioEngine(private val context: Context) {
         captureJob = scope.launch(Dispatchers.IO) {
             val frameShorts = ShortArray(SAMPLE_RATE / 50) // 20ms 帧
             val pcmBuffer = ByteArrayOutputStream()
+            val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES)
             var inSpeech = false
             var speechStartMs = 0L
             var lastVoiceMs = 0L
@@ -146,6 +150,7 @@ class NativeAudioEngine(private val context: Context) {
                         pcmBuffer.reset()
                         onSpeakingChanged(false)
                     }
+                    preRoll.clear()
                     onAmplitude(0f)
                     continue
                 }
@@ -153,6 +158,7 @@ class NativeAudioEngine(private val context: Context) {
                 val rms = computeRms(frameShorts, read)
                 onAmplitude((rms * 8f).coerceIn(0f, 1f))
                 val now = System.currentTimeMillis()
+                val frameBytes = shortsToLittleEndianBytes(frameShorts, read)
 
                 if (rms >= SPEECH_RMS_THRESHOLD) {
                     if (!inSpeech) {
@@ -161,13 +167,19 @@ class NativeAudioEngine(private val context: Context) {
                         pcmBuffer.reset()
                         rmsSum = 0.0
                         rmsFrames = 0
+                        for (preFrame in preRoll) {
+                            pcmBuffer.write(preFrame)
+                            onPcmFrame?.invoke(preFrame)
+                        }
+                        preRoll.clear()
                         onSpeakingChanged(true)
                     }
                     lastVoiceMs = now
                 }
 
                 if (inSpeech) {
-                    writeShortsLittleEndian(pcmBuffer, frameShorts, read)
+                    pcmBuffer.write(frameBytes)
+                    onPcmFrame?.invoke(frameBytes)
                     rmsSum += rms
                     rmsFrames += 1
 
@@ -184,6 +196,11 @@ class NativeAudioEngine(private val context: Context) {
                             onUtteranceCaptured(encodeWav(pcm, SAMPLE_RATE), durationSec, avgRms)
                         }
                     }
+                } else {
+                    if (preRoll.size >= PRE_ROLL_FRAMES) {
+                        preRoll.removeFirst()
+                    }
+                    preRoll.addLast(frameBytes)
                 }
             }
         }
@@ -289,10 +306,10 @@ class NativeAudioEngine(private val context: Context) {
         return sqrt(sum / count).toFloat()
     }
 
-    private fun writeShortsLittleEndian(out: ByteArrayOutputStream, samples: ShortArray, count: Int) {
+    private fun shortsToLittleEndianBytes(samples: ShortArray, count: Int): ByteArray {
         val buf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until count) buf.putShort(samples[i])
-        out.write(buf.array())
+        return buf.array()
     }
 
     private fun encodeWav(pcm: ByteArray, sampleRate: Int): ByteArray {

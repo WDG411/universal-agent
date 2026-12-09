@@ -20,7 +20,7 @@ const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
-enum class TransportMode { SSE, WEBRTC }
+enum class TransportMode { WS, SSE, WEBRTC }
 
 data class AppPreferences(
     val serverUrl: String = DEFAULT_SERVER_URL,
@@ -35,7 +35,7 @@ data class AppPreferences(
     val selectedVoiceId: String = DEFAULT_SYSTEM_VOICE_ID,
     val selectedVoiceIsSystem: Boolean = true,
     val speechSpeed: Float = 1.0f,
-    val transportMode: TransportMode = TransportMode.SSE,
+    val transportMode: TransportMode = TransportMode.WS,
     val mountedKbIds: Set<String> = emptySet(),
 )
 
@@ -88,7 +88,7 @@ class PreferencesStore(private val context: Context) {
             selectedVoiceId = normalizedVoice,
             selectedVoiceIsSystem = prefs[Keys.SELECTED_VOICE_IS_SYSTEM] ?: true,
             speechSpeed = prefs[Keys.SPEECH_SPEED] ?: 1.0f,
-            transportMode = prefs[Keys.TRANSPORT_MODE]?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() } ?: TransportMode.SSE,
+            transportMode = prefs[Keys.TRANSPORT_MODE]?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() } ?: TransportMode.WS,
             mountedKbIds = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet(),
         )
     }

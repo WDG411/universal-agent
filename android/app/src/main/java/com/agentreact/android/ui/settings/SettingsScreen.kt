@@ -205,16 +205,17 @@ fun SettingsScreen(
                     FlSettingRow(
                         icon = Icons.Rounded.WifiTethering,
                         title = "语音传输协议",
-                        subtitle = if (prefs.transportMode == TransportMode.SSE) {
-                            "HTTP/2 单连接 SSE（当前可用）"
-                        } else {
-                            "WebRTC / LiveKit（二期规划）"
+                        subtitle = when (prefs.transportMode) {
+                            TransportMode.WS -> "全双工二进制 WebSocket（边说边传、首句快切、毫秒打断）"
+                            TransportMode.SSE -> "HTTP/2 单连接 SSE（兼容模式）"
+                            TransportMode.WEBRTC -> "WebRTC / LiveKit（二期规划）"
                         },
                     )
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         val modes = listOf(
+                            TransportMode.WS to "WebSocket",
                             TransportMode.SSE to "HTTP/2 SSE",
-                            TransportMode.WEBRTC to "WebRTC (二期)",
+                            TransportMode.WEBRTC to "WebRTC",
                         )
                         modes.forEachIndexed { index, (mode, label) ->
                             SegmentedButton(

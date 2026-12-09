@@ -8,7 +8,7 @@ from urllib.parse import quote
 from uuid import UUID
 
 from anyio import move_on_after, to_thread
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
@@ -29,6 +29,7 @@ from .schemas import (
 )
 from .chat_stream import stream_voice_chat_sse
 from .service import VoiceService
+from .ws_stream import handle_voice_websocket
 
 router = APIRouter(prefix="/api/voice", tags=["语音对话"])
 logger = get_logger(__name__)
@@ -274,3 +275,11 @@ async def voice_chat_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+@router.websocket("/ws")
+async def voice_websocket(websocket: WebSocket) -> None:
+    """全双工二进制实时语音 WebSocket 通道。"""
+    voice_service: VoiceService = websocket.app.state.voice
+    chat_service = get_chat_service(websocket)  # type: ignore[arg-type]
+    await handle_voice_websocket(websocket, voice_service, chat_service)

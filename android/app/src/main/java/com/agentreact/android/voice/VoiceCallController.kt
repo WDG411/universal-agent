@@ -38,7 +38,7 @@ data class VoiceCallUiState(
     val muted: Boolean = false,
     val audioRoute: AudioRoute = AudioRoute.SPEAKER,
     val amplitude: Float = 0f,
-    val transportLabel: String = "HTTP/2 SSE",
+    val transportLabel: String = "WebSocket 全双工",
     val bargeInHint: String? = null,
     val error: String? = null,
     val captions: List<CaptionEntry> = emptyList(),
@@ -46,7 +46,7 @@ data class VoiceCallUiState(
 
 /**
  * 实时语音通话状态机：
- * 统筹原生硬件 AEC 音频引擎、前台保活服务、传输层（SSE / WebRTC）与两层智能打断。
+ * 统筹原生硬件 AEC 音频引擎、前台保活服务、传输层（WebSocket / SSE / WebRTC）与两层智能打断。
  */
 class VoiceCallController(
     private val context: Context,
@@ -61,7 +61,9 @@ class VoiceCallController(
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
 
+    private var activeTransport: VoiceTransport? = null
     private var activeThreadId: String? = null
+    private var wsConnectJob: Job? = null
     private var activeTurnJob: Job? = null
     private var bargeInJob: Job? = null
     private var currentAssistantText = StringBuilder()
@@ -76,6 +78,7 @@ class VoiceCallController(
         if (_state.value.active) return
         activeThreadId = initialThreadId
         val transport = transportProvider()
+        activeTransport = transport
         _state.value = VoiceCallUiState(
             active = true,
             visualState = CallVisualState.CONNECTING,
@@ -85,6 +88,25 @@ class VoiceCallController(
         runCatching { VoiceCallForegroundService.start(context) }
         audioEngine.configureCommunicationAudio(AudioRoute.SPEAKER)
         audioEngine.setMuted(false)
+
+        if (transport is WsVoiceTransport) {
+            wsConnectJob?.cancel()
+            wsConnectJob = scope.launch {
+                val threadId = activeThreadId ?: runCatching { ensureThreadId() }.getOrElse { err ->
+                    _state.update { it.copy(error = err.message ?: "无法创建会话") }
+                    refreshVisualState(userSpeaking = false)
+                    return@launch
+                }
+                activeThreadId = threadId
+                transport.connect(
+                    threadId = threadId,
+                    prefs = prefsProvider(),
+                    onEvent = { event ->
+                        scope.launch { handleTransportEvent(event) }
+                    },
+                )
+            }
+        }
 
         audioEngine.startCapture(
             scope = scope,
@@ -96,6 +118,12 @@ class VoiceCallController(
                     audioEngine.setPlaybackVolume(if (speaking) 0.35f else 1.0f)
                 }
                 refreshVisualState(userSpeaking = speaking)
+            },
+            onPcmFrame = { pcm ->
+                val ws = activeTransport as? WsVoiceTransport
+                if (ws != null && !(isStreaming || isPlaying)) {
+                    ws.sendPcmFrame(pcm)
+                }
             },
             onUtteranceCaptured = { wavBytes, durationSec, rms ->
                 scope.launch { handleUtterance(wavBytes, durationSec, rms) }
@@ -129,7 +157,11 @@ class VoiceCallController(
     }
 
     fun hangUp() {
+        wsConnectJob?.cancel()
+        wsConnectJob = null
         cancelCurrentTurnAndAudio()
+        (activeTransport as? WsVoiceTransport)?.close()
+        activeTransport = null
         bargeInJob?.cancel()
         bargeInJob = null
         audioEngine.release()
@@ -140,6 +172,7 @@ class VoiceCallController(
     private suspend fun handleUtterance(wavBytes: ByteArray, durationSec: Float, rms: Float) {
         if (!_state.value.active || _state.value.muted) return
         val aiActive = isStreaming || isPlaying
+        val transport = activeTransport ?: transportProvider()
 
         if (aiActive) {
             // 第一层：声学门控，过滤短促杂音/咳嗽
@@ -153,7 +186,7 @@ class VoiceCallController(
                 _state.update { it.copy(visualState = CallVisualState.CHECKING_BARGE_IN) }
                 val prefs = prefsProvider()
                 val verdict = runCatching {
-                    transportProvider().evaluateBargeIn(
+                    transport.evaluateBargeIn(
                         asrModelId = prefs.selectedAsrId,
                         wavBytes = wavBytes,
                         speakingContext = currentAssistantText.toString(),
@@ -164,7 +197,11 @@ class VoiceCallController(
                 if (verdict != null && verdict.action == "interrupt" && verdict.text.isNotBlank()) {
                     cancelCurrentTurnAndAudio()
                     _state.update { it.copy(bargeInHint = "已切换至新问题") }
-                    launchVoiceTurn(wavBytes = null, preTranscribedText = verdict.text)
+                    if (transport is WsVoiceTransport) {
+                        startWsTurn { transport.sendTextTurn(verdict.text) }
+                    } else {
+                        launchVoiceTurn(wavBytes = null, preTranscribedText = verdict.text)
+                    }
                 } else {
                     val ignored = verdict?.text?.take(12).orEmpty()
                     if (ignored.isNotBlank()) {
@@ -176,7 +213,19 @@ class VoiceCallController(
             return
         }
 
-        launchVoiceTurn(wavBytes = wavBytes, preTranscribedText = null)
+        if (transport is WsVoiceTransport) {
+            startWsTurn { transport.commitSpeech() }
+        } else {
+            launchVoiceTurn(wavBytes = wavBytes, preTranscribedText = null)
+        }
+    }
+
+    private fun startWsTurn(trigger: () -> Unit) {
+        isStreaming = true
+        currentAssistantText = StringBuilder()
+        _state.update { it.copy(error = null) }
+        refreshVisualState(userSpeaking = false)
+        trigger()
     }
 
     private fun launchVoiceTurn(wavBytes: ByteArray?, preTranscribedText: String?) {
@@ -206,34 +255,38 @@ class VoiceCallController(
                 preTranscribedText = preTranscribedText,
             )
 
-            transportProvider().streamTurn(req).collect { event ->
-                when (event) {
-                    is VoiceTransportEvent.Transcript -> appendCaption("user", event.text)
-                    is VoiceTransportEvent.AssistantToken -> {
-                        currentAssistantText.append(event.delta)
-                        upsertLatestAssistantCaption(currentAssistantText.toString())
-                    }
-                    is VoiceTransportEvent.AudioChunk -> {
-                        playbackQueue.add(event.bytes to event.mediaType)
-                        drainPlaybackQueue()
-                    }
-                    is VoiceTransportEvent.AudioAbort -> {
-                        playbackQueue.clear()
-                        audioEngine.stopPlayback()
-                        isPlaying = false
-                        refreshVisualState(userSpeaking = false)
-                    }
-                    is VoiceTransportEvent.Error -> {
-                        _state.update { it.copy(error = event.message) }
-                    }
-                    is VoiceTransportEvent.Done -> {
-                        isStreaming = false
-                        refreshVisualState(userSpeaking = false)
-                    }
-                }
+            (activeTransport ?: transportProvider()).streamTurn(req).collect { event ->
+                handleTransportEvent(event)
             }
             isStreaming = false
             refreshVisualState(userSpeaking = false)
+        }
+    }
+
+    private fun handleTransportEvent(event: VoiceTransportEvent) {
+        when (event) {
+            is VoiceTransportEvent.Transcript -> appendCaption("user", event.text)
+            is VoiceTransportEvent.AssistantToken -> {
+                currentAssistantText.append(event.delta)
+                upsertLatestAssistantCaption(currentAssistantText.toString())
+            }
+            is VoiceTransportEvent.AudioChunk -> {
+                playbackQueue.add(event.bytes to event.mediaType)
+                drainPlaybackQueue()
+            }
+            is VoiceTransportEvent.AudioAbort -> {
+                playbackQueue.clear()
+                audioEngine.stopPlayback()
+                isPlaying = false
+                refreshVisualState(userSpeaking = false)
+            }
+            is VoiceTransportEvent.Error -> {
+                _state.update { it.copy(error = event.message) }
+            }
+            is VoiceTransportEvent.Done -> {
+                isStreaming = false
+                refreshVisualState(userSpeaking = false)
+            }
         }
     }
 
@@ -256,7 +309,7 @@ class VoiceCallController(
     private fun cancelCurrentTurnAndAudio() {
         activeTurnJob?.cancel()
         activeTurnJob = null
-        transportProvider().cancelActiveTurn()
+        (activeTransport ?: transportProvider()).cancelActiveTurn()
         playbackQueue.clear()
         audioEngine.stopPlayback()
         audioEngine.setPlaybackVolume(1.0f)

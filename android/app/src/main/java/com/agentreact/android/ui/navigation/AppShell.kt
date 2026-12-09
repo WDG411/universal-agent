@@ -54,6 +54,7 @@ import com.agentreact.android.ui.voice.VoiceCallScreen
 import com.agentreact.android.voice.SseVoiceTransport
 import com.agentreact.android.voice.VoiceCallController
 import com.agentreact.android.voice.WebRtcVoiceTransport
+import com.agentreact.android.voice.WsVoiceTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -122,6 +123,7 @@ fun AppShell(prefsStore: PreferencesStore) {
             },
         )
     }
+    val wsTransport = remember { WsVoiceTransport(apiClient) }
     val sseTransport = remember { SseVoiceTransport(apiClient) }
     val webRtcTransport = remember { WebRtcVoiceTransport() }
 
@@ -129,7 +131,11 @@ fun AppShell(prefsStore: PreferencesStore) {
         VoiceCallController(
             context = context.applicationContext,
             transportProvider = {
-                if (prefsRef.value.transportMode == TransportMode.WEBRTC) webRtcTransport else sseTransport
+                when (prefsRef.value.transportMode) {
+                    TransportMode.WS -> wsTransport
+                    TransportMode.SSE -> sseTransport
+                    TransportMode.WEBRTC -> webRtcTransport
+                }
             },
             prefsProvider = { prefsRef.value },
             ensureThreadId = {

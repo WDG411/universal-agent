@@ -68,8 +68,9 @@ class AgentApiClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(Ipv6PreferDns)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 SSE 流式读取
+        .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 SSE / WebSocket
         .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS) // WebSocket 心跳保活
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -102,11 +103,10 @@ class AgentApiClient(
     /**
      * 使用持久化的 agent_refresh Cookie 静默轮换双令牌（并发 401 时合并为单次刷新）。
      */
-    private fun refreshSessionBlocking(failedAccessToken: String): Boolean {
+    fun refreshSessionBlocking(failedAccessToken: String = tokenProvider()): Boolean {
         synchronized(refreshLock) {
             val latestToken = tokenProvider()
             if (latestToken.isNotBlank() && latestToken != failedAccessToken) {
-                // 另一条并发请求已完成刷新，直接复用新令牌
                 return true
             }
             val currentRefresh = refreshTokenProvider()
@@ -129,6 +129,23 @@ class AgentApiClient(
                 }
             }.getOrDefault(false)
         }
+    }
+
+    fun notifySessionExpired() {
+        onSessionExpired()
+    }
+
+    fun buildVoiceWebSocketRequest(): Request {
+        val base = baseUrlProvider().trimEnd('/')
+        val wsBase = when {
+            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
+            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
+            else -> "wss://$base"
+        }
+        return Request.Builder()
+            .url("$wsBase/api/voice/ws")
+            .withAuth()
+            .build()
     }
 
     /**
