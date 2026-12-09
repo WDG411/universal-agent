@@ -1,0 +1,277 @@
+package com.agentreact.android.core.audio
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.sqrt
+
+enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
+
+/**
+ * 原生 Android 通信级音频引擎：
+ * - AudioManager.MODE_IN_COMMUNICATION + 硬件级 AcousticEchoCanceler / NoiseSuppressor / AGC
+ * - 16kHz 单声道 PCM 采集 + 能量门控 VAD（后续可直接无缝替换为 sherpa-onnx Android AAR Silero VAD）
+ * - 支持扬声器/听筒/蓝牙路由切换，以及插话检测期间的平滑音量闪避（Ducking）
+ */
+class NativeAudioEngine(private val context: Context) {
+
+    companion object {
+        const val SAMPLE_RATE = 16_000
+        private const val SPEECH_RMS_THRESHOLD = 0.022f
+        private const val SILENCE_END_MS = 650L
+        private const val MIN_UTTERANCE_MS = 350L
+        private const val MAX_UTTERANCE_MS = 40_000L
+    }
+
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var audioRecord: AudioRecord? = null
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+    private var agc: AutomaticGainControl? = null
+    private var captureJob: Job? = null
+    private var mediaPlayer: MediaPlayer? = null
+
+    @Volatile
+    private var muted: Boolean = false
+
+    @Volatile
+    private var currentVolume: Float = 1.0f
+
+    fun configureCommunicationAudio(route: AudioRoute) {
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        @Suppress("DEPRECATION")
+        when (route) {
+            AudioRoute.SPEAKER -> {
+                audioManager.stopBluetoothSco()
+                audioManager.isBluetoothScoOn = false
+                audioManager.isSpeakerphoneOn = true
+            }
+            AudioRoute.EARPIECE -> {
+                audioManager.stopBluetoothSco()
+                audioManager.isBluetoothScoOn = false
+                audioManager.isSpeakerphoneOn = false
+            }
+            AudioRoute.BLUETOOTH -> {
+                audioManager.isSpeakerphoneOn = false
+                audioManager.startBluetoothSco()
+                audioManager.isBluetoothScoOn = true
+            }
+        }
+    }
+
+    fun setMuted(isMuted: Boolean) {
+        muted = isMuted
+    }
+
+    fun setPlaybackVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        currentVolume = clamped
+        runCatching { mediaPlayer?.setVolume(clamped, clamped) }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startCapture(
+        scope: CoroutineScope,
+        onAmplitude: (Float) -> Unit,
+        onSpeakingChanged: (Boolean) -> Unit,
+        onUtteranceCaptured: (wavBytes: ByteArray, durationSec: Float, rms: Float) -> Unit,
+    ) {
+        stopCapture()
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(SAMPLE_RATE / 5 * 2)
+
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf * 2,
+        )
+        audioRecord = record
+
+        val sessionId = record.audioSessionId
+        if (AcousticEchoCanceler.isAvailable()) {
+            aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+        }
+        if (NoiseSuppressor.isAvailable()) {
+            ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+        }
+        if (AutomaticGainControl.isAvailable()) {
+            agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+        }
+
+        record.startRecording()
+
+        captureJob = scope.launch(Dispatchers.IO) {
+            val frameShorts = ShortArray(SAMPLE_RATE / 50) // 20ms 帧
+            val pcmBuffer = ByteArrayOutputStream()
+            var inSpeech = false
+            var speechStartMs = 0L
+            var lastVoiceMs = 0L
+            var rmsSum = 0.0
+            var rmsFrames = 0
+
+            while (isActive) {
+                val read = record.read(frameShorts, 0, frameShorts.size)
+                if (read <= 0) continue
+
+                if (muted) {
+                    if (inSpeech) {
+                        inSpeech = false
+                        pcmBuffer.reset()
+                        onSpeakingChanged(false)
+                    }
+                    onAmplitude(0f)
+                    continue
+                }
+
+                val rms = computeRms(frameShorts, read)
+                onAmplitude((rms * 8f).coerceIn(0f, 1f))
+                val now = System.currentTimeMillis()
+
+                if (rms >= SPEECH_RMS_THRESHOLD) {
+                    if (!inSpeech) {
+                        inSpeech = true
+                        speechStartMs = now
+                        pcmBuffer.reset()
+                        rmsSum = 0.0
+                        rmsFrames = 0
+                        onSpeakingChanged(true)
+                    }
+                    lastVoiceMs = now
+                }
+
+                if (inSpeech) {
+                    writeShortsLittleEndian(pcmBuffer, frameShorts, read)
+                    rmsSum += rms
+                    rmsFrames += 1
+
+                    val elapsed = now - speechStartMs
+                    val silentFor = now - lastVoiceMs
+                    if (silentFor >= SILENCE_END_MS || elapsed >= MAX_UTTERANCE_MS) {
+                        inSpeech = false
+                        onSpeakingChanged(false)
+                        val pcm = pcmBuffer.toByteArray()
+                        pcmBuffer.reset()
+                        val durationSec = pcm.size / 2f / SAMPLE_RATE
+                        if (durationSec * 1000f >= MIN_UTTERANCE_MS) {
+                            val avgRms = if (rmsFrames > 0) (rmsSum / rmsFrames).toFloat() else 0f
+                            onUtteranceCaptured(encodeWav(pcm, SAMPLE_RATE), durationSec, avgRms)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) {
+        stopPlayback()
+        val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
+        val tempFile = File.createTempFile("voice_chunk_", ".$ext", context.cacheDir)
+        tempFile.writeBytes(bytes)
+
+        val player = MediaPlayer().apply {
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            setDataSource(tempFile.absolutePath)
+            setVolume(currentVolume, currentVolume)
+            setOnCompletionListener {
+                tempFile.delete()
+                onFinished()
+            }
+            setOnErrorListener { _, _, _ ->
+                tempFile.delete()
+                onFinished()
+                true
+            }
+            prepare()
+            start()
+        }
+        mediaPlayer = player
+    }
+
+    fun stopPlayback() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+    }
+
+    fun stopCapture() {
+        captureJob?.cancel()
+        captureJob = null
+        runCatching { audioRecord?.stop() }
+        runCatching { audioRecord?.release() }
+        audioRecord = null
+        runCatching { aec?.release() }; aec = null
+        runCatching { ns?.release() }; ns = null
+        runCatching { agc?.release() }; agc = null
+    }
+
+    fun release() {
+        stopCapture()
+        stopPlayback()
+        audioManager.mode = AudioManager.MODE_NORMAL
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = false
+    }
+
+    private fun computeRms(samples: ShortArray, count: Int): Float {
+        var sum = 0.0
+        for (i in 0 until count) {
+            val norm = samples[i] / 32768.0
+            sum += norm * norm
+        }
+        return sqrt(sum / count).toFloat()
+    }
+
+    private fun writeShortsLittleEndian(out: ByteArrayOutputStream, samples: ShortArray, count: Int) {
+        val buf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until count) buf.putShort(samples[i])
+        out.write(buf.array())
+    }
+
+    private fun encodeWav(pcm: ByteArray, sampleRate: Int): ByteArray {
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray())
+            putInt(36 + pcm.size)
+            put("WAVE".toByteArray())
+            put("fmt ".toByteArray())
+            putInt(16)
+            putShort(1) // PCM
+            putShort(1) // Mono
+            putInt(sampleRate)
+            putInt(sampleRate * 2)
+            putShort(2)
+            putShort(16)
+            put("data".toByteArray())
+            putInt(pcm.size)
+        }
+        return header.array() + pcm
+    }
+}

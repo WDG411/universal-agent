@@ -1,0 +1,119 @@
+package com.agentreact.android.core.network
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+enum class TransportMode { SSE, WEBRTC }
+
+data class AppPreferences(
+    val serverUrl: String = "https://agent.wdg.ccwu.cc",
+    val accessToken: String = "",
+    val username: String = "",
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
+    val amoledPureBlack: Boolean = false,
+    val accentKey: String = "ocean",
+    val selectedAsrId: String = "local/sensevoice-small",
+    val selectedVoiceId: String = "edge/zh-cn-xiaoxiao",
+    val selectedVoiceIsSystem: Boolean = true,
+    val speechSpeed: Float = 1.0f,
+    val transportMode: TransportMode = TransportMode.SSE,
+    val mountedKbIds: Set<String> = emptySet(),
+)
+
+class PreferencesStore(private val context: Context) {
+
+    private object Keys {
+        val SERVER_URL = stringPreferencesKey("server_url")
+        val ACCESS_TOKEN = stringPreferencesKey("access_token")
+        val USERNAME = stringPreferencesKey("username")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val AMOLED_PURE_BLACK = booleanPreferencesKey("amoled_pure_black")
+        val ACCENT_KEY = stringPreferencesKey("accent_key")
+        val SELECTED_ASR_ID = stringPreferencesKey("selected_asr_id")
+        val SELECTED_VOICE_ID = stringPreferencesKey("selected_voice_id")
+        val SELECTED_VOICE_IS_SYSTEM = booleanPreferencesKey("selected_voice_is_system")
+        val SPEECH_SPEED = floatPreferencesKey("speech_speed")
+        val TRANSPORT_MODE = stringPreferencesKey("transport_mode")
+        val MOUNTED_KB_IDS = stringSetPreferencesKey("mounted_kb_ids")
+    }
+
+    val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
+        AppPreferences(
+            serverUrl = prefs[Keys.SERVER_URL] ?: "https://agent.wdg.ccwu.cc",
+            accessToken = prefs[Keys.ACCESS_TOKEN] ?: "",
+            username = prefs[Keys.USERNAME] ?: "",
+            themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+            amoledPureBlack = prefs[Keys.AMOLED_PURE_BLACK] ?: false,
+            accentKey = prefs[Keys.ACCENT_KEY] ?: "ocean",
+            selectedAsrId = prefs[Keys.SELECTED_ASR_ID] ?: "local/sensevoice-small",
+            selectedVoiceId = prefs[Keys.SELECTED_VOICE_ID] ?: "edge/zh-cn-xiaoxiao",
+            selectedVoiceIsSystem = prefs[Keys.SELECTED_VOICE_IS_SYSTEM] ?: true,
+            speechSpeed = prefs[Keys.SPEECH_SPEED] ?: 1.0f,
+            transportMode = prefs[Keys.TRANSPORT_MODE]?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() } ?: TransportMode.SSE,
+            mountedKbIds = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet(),
+        )
+    }
+
+    suspend fun updateServerUrl(url: String) {
+        context.dataStore.edit { it[Keys.SERVER_URL] = url.trim().trimEnd('/') }
+    }
+
+    suspend fun saveSession(token: String, username: String) {
+        context.dataStore.edit {
+            it[Keys.ACCESS_TOKEN] = token
+            it[Keys.USERNAME] = username
+        }
+    }
+
+    suspend fun clearSession() {
+        context.dataStore.edit {
+            it[Keys.ACCESS_TOKEN] = ""
+            it[Keys.USERNAME] = ""
+        }
+    }
+
+    suspend fun updateTheme(mode: ThemeMode? = null, dynamicColor: Boolean? = null, amoledPureBlack: Boolean? = null, accentKey: String? = null) {
+        context.dataStore.edit { prefs ->
+            mode?.let { prefs[Keys.THEME_MODE] = it.name }
+            dynamicColor?.let { prefs[Keys.DYNAMIC_COLOR] = it }
+            amoledPureBlack?.let { prefs[Keys.AMOLED_PURE_BLACK] = it }
+            accentKey?.let { prefs[Keys.ACCENT_KEY] = it }
+        }
+    }
+
+    suspend fun updateVoiceSelection(asrId: String? = null, voiceId: String? = null, isSystem: Boolean? = null, speed: Float? = null) {
+        context.dataStore.edit { prefs ->
+            asrId?.let { prefs[Keys.SELECTED_ASR_ID] = it }
+            voiceId?.let { prefs[Keys.SELECTED_VOICE_ID] = it }
+            isSystem?.let { prefs[Keys.SELECTED_VOICE_IS_SYSTEM] = it }
+            speed?.let { prefs[Keys.SPEECH_SPEED] = it.coerceIn(0.8f, 1.4f) }
+        }
+    }
+
+    suspend fun updateTransportMode(mode: TransportMode) {
+        context.dataStore.edit { it[Keys.TRANSPORT_MODE] = mode.name }
+    }
+
+    suspend fun toggleKnowledgeBase(kbId: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet()
+            prefs[Keys.MOUNTED_KB_IDS] = if (kbId in current) current - kbId else current + kbId
+        }
+    }
+}
