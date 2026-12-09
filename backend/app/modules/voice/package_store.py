@@ -13,9 +13,10 @@ from functools import partial
 import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
+import shutil
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import BinaryIO
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from anyio import to_thread
 
@@ -85,7 +86,7 @@ def enforce_voice_cache_limit(cache_root: Path, max_bytes: int, *, keep_dir: Pat
         if not user_dir.is_dir():
             continue
         for voice_dir in user_dir.iterdir():
-            if not voice_dir.is_dir():
+            if not voice_dir.is_dir() or voice_dir.name.startswith("."):
                 continue
             size = _dir_size_bytes(voice_dir)
             total += size
@@ -107,11 +108,57 @@ def enforce_voice_cache_limit(cache_root: Path, max_bytes: int, *, keep_dir: Pat
         logger.info("已按 LRU 淘汰过期音色缓存", voice_dir=str(voice_dir), freed_bytes=size)
 
 
+def _extract_and_swap_atomic(
+    archive: Path,
+    cache_dir: Path,
+    *,
+    max_uncompressed_bytes: int,
+    max_single_file_bytes: int,
+    max_files: int,
+) -> Path:
+    """先解压至同级隐藏临时目录，校验完整后再原子 rename 切换至 cache_dir。"""
+    cache_dir.parent.mkdir(parents=True, exist_ok=True)
+    staged_dir = Path(mkdtemp(prefix=f".{cache_dir.name}.staging-", dir=str(cache_dir.parent)))
+    old_dir: Path | None = None
+    try:
+        extract_voice_zip(
+            archive,
+            staged_dir,
+            max_uncompressed_bytes=max_uncompressed_bytes,
+            max_single_file_bytes=max_single_file_bytes,
+            max_files=max_files,
+        )
+        if cache_dir.exists():
+            old_dir = cache_dir.with_name(f".{cache_dir.name}.old-{uuid4().hex[:8]}")
+            cache_dir.rename(old_dir)
+        staged_dir.rename(cache_dir)
+        return cache_dir
+    except Exception:
+        shutil.rmtree(staged_dir, ignore_errors=True)
+        if old_dir is not None and old_dir.exists() and not cache_dir.exists():
+            try:
+                old_dir.rename(cache_dir)
+            except OSError:
+                pass
+        raise
+    finally:
+        if old_dir is not None and old_dir.exists():
+            shutil.rmtree(old_dir, ignore_errors=True)
+
+
 class VoicePackageStore:
     """自有音色包资产存储与运行时缓存管理器。"""
 
     def __init__(self, *, get_storage: Callable[[], object] | None = None) -> None:
         self._get_storage = get_storage or get_object_storage
+        self._extract_locks: dict[tuple[int, UUID], asyncio.Lock] = {}
+
+    def _get_extract_lock(self, key: tuple[int, UUID]) -> asyncio.Lock:
+        lock = self._extract_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._extract_locks[key] = lock
+        return lock
 
     async def import_archive(
         self,
@@ -159,51 +206,62 @@ class VoicePackageStore:
                 raise _speech_error(exc) from exc
             yield filename, archive
 
+    @staticmethod
+    def _is_cache_ready(cache_dir: Path, model_id: str) -> bool:
+        return (
+            is_gptsovits_dir_ready(cache_dir)
+            if model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID
+            else is_offline_tts_ready(cache_dir)
+        )
+
     async def ensure_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
-        """为推理引擎准备可重建缓存目录；命中缓存刷新 mtime，未命中从 MinIO 安全解压并执行 LRU 淘汰。"""
+        """为推理引擎准备可重建缓存目录；按 (user_id, voice_id) 单飞加锁，先解压至同级临时目录再原子切换。"""
         if not is_minio_uri(profile.upstream_voice_id):
             return legacy_local_voice_dir(user_id, profile.id)
 
         cache_dir = cached_voice_dir(user_id, profile.id)
-        ready = (
-            is_gptsovits_dir_ready(cache_dir)
-            if profile.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID
-            else is_offline_tts_ready(cache_dir)
-        )
-        if ready:
+        if self._is_cache_ready(cache_dir, profile.model_id):
             try:
                 os.utime(cache_dir, None)
             except OSError:
                 pass
             return cache_dir
 
-        handler = VOICE_PACKAGE_REGISTRY.get(profile.model_id)
-        tmp_root = await to_thread.run_sync(ensure_voice_tmp_dir)
-        try:
-            async with self._get_storage().open_local_copy(
-                profile.upstream_voice_id, temp_dir=tmp_root,
-            ) as archive:
-                await to_thread.run_sync(partial(
-                    extract_voice_zip,
-                    archive,
-                    cache_dir,
-                    max_uncompressed_bytes=handler.max_uncompressed_bytes if handler else 512 * 1024 * 1024,
-                    max_single_file_bytes=handler.max_single_file_bytes if handler else 300 * 1024 * 1024,
-                    max_files=handler.max_files if handler else 2000,
-                ))
-            await to_thread.run_sync(
-                partial(
-                    enforce_voice_cache_limit,
-                    settings.voice.storage_path / "cache",
-                    settings.voice.cache_max_bytes,
-                    keep_dir=cache_dir,
+        async with self._get_extract_lock((user_id, profile.id)):
+            if self._is_cache_ready(cache_dir, profile.model_id):
+                try:
+                    os.utime(cache_dir, None)
+                except OSError:
+                    pass
+                return cache_dir
+
+            handler = VOICE_PACKAGE_REGISTRY.get(profile.model_id)
+            tmp_root = await to_thread.run_sync(ensure_voice_tmp_dir)
+            try:
+                async with self._get_storage().open_local_copy(
+                    profile.upstream_voice_id, temp_dir=tmp_root,
+                ) as archive:
+                    await to_thread.run_sync(partial(
+                        _extract_and_swap_atomic,
+                        archive,
+                        cache_dir,
+                        max_uncompressed_bytes=handler.max_uncompressed_bytes if handler else 512 * 1024 * 1024,
+                        max_single_file_bytes=handler.max_single_file_bytes if handler else 300 * 1024 * 1024,
+                        max_files=handler.max_files if handler else 2000,
+                    ))
+                await to_thread.run_sync(
+                    partial(
+                        enforce_voice_cache_limit,
+                        settings.voice.storage_path / "cache",
+                        settings.voice.cache_max_bytes,
+                        keep_dir=cache_dir,
+                    )
                 )
-            )
-        except FileNotFoundError as exc:
-            raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
-        except SpeechProviderError as exc:
-            raise _speech_error(exc) from exc
-        return cache_dir
+            except FileNotFoundError as exc:
+                raise ApplicationError("音色模型包已丢失，请重新导入", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
+            except SpeechProviderError as exc:
+                raise _speech_error(exc) from exc
+            return cache_dir
 
     async def cleanup(self, user_id: int, voice_id: UUID, upstream_voice_id: str | None) -> None:
         """清理 MinIO 持久化对象与本地可重建缓存/历史目录。"""

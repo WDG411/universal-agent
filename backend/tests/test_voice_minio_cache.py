@@ -1,13 +1,19 @@
-"""验证系统语音模型 MinIO 归档回源、XDG 默认缓存路径及 GC 豁免。"""
+"""验证系统语音模型 MinIO 归档回源、XDG 默认缓存路径、单飞并发解压与 GC 豁免。"""
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+import zipfile
 
 import pytest
 
-from app.core.config import VoiceSettings
+from app.core.config import VoiceSettings, settings
 from app.infra.speech.archive_manager import _ModelArchiveManager, is_sensevoice_ready
+from app.modules.voice.package_store import VoicePackageStore
 
 
 def test_voice_storage_defaults_to_xdg_cache_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
@@ -93,3 +99,45 @@ def test_archive_manager_uploads_to_minio_after_upstream_fetch(
     assert mgr.ensure_downloaded(target) is True
     assert uploaded[("voice-models", "system/sensevoice-small/model.int8.onnx")] == b"UPSTREAM-ONNX"
     assert uploaded[("voice-models", "system/sensevoice-small/tokens.txt")] == b"0 <blk>\n"
+
+
+@pytest.mark.asyncio
+async def test_ensure_runtime_dir_single_flight_and_atomic_swap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    monkeypatch.setattr(settings.voice, "storage_dir", str(tmp_path / "voice-root"))
+    zip_path = tmp_path / "voice.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("model.onnx", b"ONNX-WEIGHTS")
+        zf.writestr("tokens.txt", "0 <blk>\n")
+
+    download_calls = 0
+
+    class FakeStorage:
+        @asynccontextmanager
+        async def open_local_copy(self, _uri: str, *, temp_dir: Path):
+            nonlocal download_calls
+            download_calls += 1
+            await asyncio.sleep(0.05)
+            copy = temp_dir / f"copy-{download_calls}.zip"
+            copy.write_bytes(zip_path.read_bytes())
+            yield copy
+
+    store = VoicePackageStore(get_storage=lambda: FakeStorage())
+    profile = SimpleNamespace(
+        id=uuid4(),
+        model_id="local-onnx-tts",
+        upstream_voice_id="minio://voice-models/1/test.zip",
+    )
+
+    dir1, dir2 = await asyncio.gather(
+        store.ensure_runtime_dir(1, profile),  # type: ignore[arg-type]
+        store.ensure_runtime_dir(1, profile),  # type: ignore[arg-type]
+    )
+    assert dir1 == dir2
+    assert download_calls == 1
+    assert (dir1 / "model.onnx").read_bytes() == b"ONNX-WEIGHTS"
+    assert (dir1 / "tokens.txt").read_text(encoding="utf-8") == "0 <blk>\n"
+    # No leftover hidden staging directories
+    assert [p.name for p in dir1.parent.iterdir() if p.name.startswith(".")] == []
