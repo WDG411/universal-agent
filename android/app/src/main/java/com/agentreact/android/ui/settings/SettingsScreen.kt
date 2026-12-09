@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -66,6 +67,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSaveServerUrl: (String) -> Unit,
     onLogout: () -> Unit,
+    onSelectAsr: (asrId: String) -> Unit,
     onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSelectTransport: (TransportMode) -> Unit,
@@ -77,6 +79,16 @@ fun SettingsScreen(
     onInstallUpdate: (File) -> Unit,
 ) {
     var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
+    val activeAsrLabel = remember(prefs.selectedAsrId, voiceConfig) {
+        voiceConfig?.asrModels?.find { it.id == prefs.selectedAsrId }?.label ?: prefs.selectedAsrId
+    }
+    val activeVoiceLabel = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, voiceConfig) {
+        if (prefs.selectedVoiceIsSystem) {
+            voiceConfig?.systemVoices?.find { it.id == prefs.selectedVoiceId }?.label ?: prefs.selectedVoiceId
+        } else {
+            voiceConfig?.voices?.find { it.id == prefs.selectedVoiceId }?.name ?: prefs.selectedVoiceId
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -180,6 +192,31 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
                     FlSettingRow(
+                        icon = Icons.Rounded.Mic,
+                        title = "语音识别模型（ASR）",
+                        subtitle = "当前：$activeAsrLabel",
+                    )
+                    val asrModels = voiceConfig?.asrModels.orEmpty()
+                    if (asrModels.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            asrModels.chunked(2).forEach { rowItems ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    rowItems.forEach { asr ->
+                                        FilterChip(
+                                            selected = prefs.selectedAsrId == asr.id,
+                                            onClick = { onSelectAsr(asr.id) },
+                                            label = {
+                                                Text(if (asr.isFree) "${asr.label} · 免费" else asr.label)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    FlSettingRow(
                         icon = Icons.Rounded.Speed,
                         title = "播报语速",
                         subtitle = "${"%.1f".format(prefs.speechSpeed)}x（服务端原生合成）",
@@ -195,7 +232,7 @@ fun SettingsScreen(
                     FlSettingRow(
                         icon = Icons.Rounded.RecordVoiceOver,
                         title = "播报音色",
-                        subtitle = "当前：${prefs.selectedVoiceId}",
+                        subtitle = "当前：$activeVoiceLabel",
                     )
                     val systemVoices = voiceConfig?.systemVoices.orEmpty()
                     if (systemVoices.isNotEmpty()) {

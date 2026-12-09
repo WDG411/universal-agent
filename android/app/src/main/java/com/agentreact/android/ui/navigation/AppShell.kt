@@ -125,6 +125,54 @@ fun AppShell(prefsStore: PreferencesStore) {
         }
     }
 
+    suspend fun reconcileVoiceConfig(config: VoiceConfiguration) {
+        voiceConfig = config
+        val current = prefsRef.value
+
+        val validAsrIds = config.asrModels.map { it.id }
+        val nextAsr = if (validAsrIds.isNotEmpty() && current.selectedAsrId !in validAsrIds) {
+            validAsrIds.first()
+        } else {
+            null
+        }
+
+        val readyCustomIds = config.voices.filter { it.status == "ready" }.map { it.id }
+        val systemVoiceIds = config.systemVoices.map { it.id }
+        val voiceStillValid = if (current.selectedVoiceIsSystem) {
+            current.selectedVoiceId in systemVoiceIds
+        } else {
+            current.selectedVoiceId in readyCustomIds
+        }
+
+        var nextVoiceId: String? = null
+        var nextVoiceIsSystem: Boolean? = null
+        if (!voiceStillValid) {
+            when {
+                systemVoiceIds.isNotEmpty() -> {
+                    nextVoiceId = systemVoiceIds.first()
+                    nextVoiceIsSystem = true
+                }
+                readyCustomIds.isNotEmpty() -> {
+                    nextVoiceId = readyCustomIds.first()
+                    nextVoiceIsSystem = false
+                }
+            }
+        }
+
+        if (nextAsr != null || nextVoiceId != null) {
+            prefsRef.value = current.copy(
+                selectedAsrId = nextAsr ?: current.selectedAsrId,
+                selectedVoiceId = nextVoiceId ?: current.selectedVoiceId,
+                selectedVoiceIsSystem = nextVoiceIsSystem ?: current.selectedVoiceIsSystem,
+            )
+            prefsStore.updateVoiceSelection(
+                asrId = nextAsr,
+                voiceId = nextVoiceId,
+                isSystem = nextVoiceIsSystem,
+            )
+        }
+    }
+
     fun refreshThreads() {
         if (prefsRef.value.accessToken.isBlank()) return
         scope.launch {
@@ -157,7 +205,7 @@ fun AppShell(prefsStore: PreferencesStore) {
         scope.launch {
             runCatching { apiClient.listThreads() }.onSuccess { threads = it }
             runCatching { apiClient.listKnowledgeBases() }.onSuccess { knowledgeBases = it }
-            runCatching { apiClient.fetchVoiceConfig() }.onSuccess { voiceConfig = it }
+            runCatching { apiClient.fetchVoiceConfig() }.onSuccess { reconcileVoiceConfig(it) }
         }
     }
 
@@ -383,11 +431,20 @@ fun AppShell(prefsStore: PreferencesStore) {
         }
     }
 
+    fun launchVoiceCallWithConfig(threadId: String?) {
+        scope.launch {
+            if (voiceConfig == null) {
+                runCatching { apiClient.fetchVoiceConfig() }.onSuccess { reconcileVoiceConfig(it) }
+            }
+            callController.startCall(threadId)
+        }
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            callController.startCall(pendingCallThreadId)
+            launchVoiceCallWithConfig(pendingCallThreadId)
         } else {
             streamError = "请授予麦克风权限以开启实时语音通话"
         }
@@ -401,7 +458,7 @@ fun AppShell(prefsStore: PreferencesStore) {
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            callController.startCall(threadId)
+            launchVoiceCallWithConfig(threadId)
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -594,6 +651,9 @@ fun AppShell(prefsStore: PreferencesStore) {
                                     voiceConfig = null
                                     pendingInterrupt = null
                                 }
+                            },
+                            onSelectAsr = { asrId ->
+                                scope.launch { prefsStore.updateVoiceSelection(asrId = asrId) }
                             },
                             onSelectVoice = { id, isSystem ->
                                 scope.launch { prefsStore.updateVoiceSelection(voiceId = id, isSystem = isSystem) }

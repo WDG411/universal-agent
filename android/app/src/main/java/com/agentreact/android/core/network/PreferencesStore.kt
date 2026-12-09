@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
 private const val DEFAULT_SERVER_URL = "https://agent.wdg.ccwu.cc:8444"
+const val DEFAULT_ASR_MODEL_ID = "local:sensevoice-small"
+const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
@@ -28,8 +30,8 @@ data class AppPreferences(
     val dynamicColor: Boolean = true,
     val amoledPureBlack: Boolean = false,
     val accentKey: String = "ocean",
-    val selectedAsrId: String = "local/sensevoice-small",
-    val selectedVoiceId: String = "edge/zh-cn-xiaoxiao",
+    val selectedAsrId: String = DEFAULT_ASR_MODEL_ID,
+    val selectedVoiceId: String = DEFAULT_SYSTEM_VOICE_ID,
     val selectedVoiceIsSystem: Boolean = true,
     val speechSpeed: Float = 1.0f,
     val transportMode: TransportMode = TransportMode.SSE,
@@ -61,6 +63,16 @@ class PreferencesStore(private val context: Context) {
             rawUrl == "https://agent.wdg.ccwu.cc" -> DEFAULT_SERVER_URL
             else -> rawUrl
         }
+        val rawAsr = prefs[Keys.SELECTED_ASR_ID]
+        val normalizedAsr = when {
+            rawAsr.isNullOrBlank() || rawAsr == "local/sensevoice-small" -> DEFAULT_ASR_MODEL_ID
+            else -> rawAsr
+        }
+        val rawVoice = prefs[Keys.SELECTED_VOICE_ID]
+        val normalizedVoice = when {
+            rawVoice.isNullOrBlank() || rawVoice == "edge/zh-cn-xiaoxiao" -> DEFAULT_SYSTEM_VOICE_ID
+            else -> rawVoice
+        }
         AppPreferences(
             serverUrl = normalizedUrl,
             accessToken = prefs[Keys.ACCESS_TOKEN] ?: "",
@@ -69,8 +81,8 @@ class PreferencesStore(private val context: Context) {
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
             amoledPureBlack = prefs[Keys.AMOLED_PURE_BLACK] ?: false,
             accentKey = prefs[Keys.ACCENT_KEY] ?: "ocean",
-            selectedAsrId = prefs[Keys.SELECTED_ASR_ID] ?: "local/sensevoice-small",
-            selectedVoiceId = prefs[Keys.SELECTED_VOICE_ID] ?: "edge/zh-cn-xiaoxiao",
+            selectedAsrId = normalizedAsr,
+            selectedVoiceId = normalizedVoice,
             selectedVoiceIsSystem = prefs[Keys.SELECTED_VOICE_IS_SYSTEM] ?: true,
             speechSpeed = prefs[Keys.SPEECH_SPEED] ?: 1.0f,
             transportMode = prefs[Keys.TRANSPORT_MODE]?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() } ?: TransportMode.SSE,
