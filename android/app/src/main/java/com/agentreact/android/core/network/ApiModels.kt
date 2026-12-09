@@ -2,6 +2,7 @@ package com.agentreact.android.core.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class LoginRequest(
@@ -13,6 +14,7 @@ data class LoginRequest(
 data class LoginResponse(
     @SerialName("access_token") val accessToken: String,
     @SerialName("token_type") val tokenType: String = "bearer",
+    val user: UserInfo? = null,
 )
 
 @Serializable
@@ -20,14 +22,15 @@ data class UserInfo(
     val id: Int,
     val username: String,
     val email: String = "",
+    val roles: List<String> = emptyList(),
 )
 
 @Serializable
 data class ChatThreadItem(
     @SerialName("thread_id") val threadId: String,
     val title: String = "新对话",
+    @SerialName("is_pinned") val isPinned: Boolean = false,
     @SerialName("updated_at") val updatedAt: String = "",
-    val pinned: Boolean = false,
 )
 
 @Serializable
@@ -36,15 +39,108 @@ data class CreateThreadRequest(
 )
 
 @Serializable
-data class ThreadMessageItem(
-    val id: String = "",
-    val role: String = "assistant",
+data class RenameThreadRequest(
+    @SerialName("thread_id") val threadId: String,
+    val title: String,
+)
+
+@Serializable
+data class PinThreadRequest(
+    @SerialName("thread_id") val threadId: String,
+    val pinned: Boolean,
+)
+
+@Serializable
+data class DeleteThreadRequest(
+    @SerialName("thread_id") val threadId: String,
+)
+
+@Serializable
+data class KnowledgeSourceItem(
+    @SerialName("parent_id") val parentId: String = "",
+    @SerialName("file_name") val fileName: String = "",
+    @SerialName("section_path") val sectionPath: List<String> = emptyList(),
     val content: String = "",
 )
 
 @Serializable
+data class ToolCallItem(
+    @SerialName("tool_call_id") val toolCallId: String = "",
+    val name: String = "",
+    val output: String? = null,
+    @SerialName("is_error") val isError: Boolean = false,
+    val sources: List<KnowledgeSourceItem> = emptyList(),
+)
+
+@Serializable
+data class ProgressItem(
+    @SerialName("progress_id") val progressId: String = "",
+    val text: String = "",
+)
+
+@Serializable
+data class ComplianceViolationItem(
+    @SerialName("violated_rules") val violatedRules: List<String> = emptyList(),
+    val notice: String = "",
+)
+
+@Serializable
+data class ThreadMessageItem(
+    val id: String = "",
+    val role: String = "assistant",
+    val content: String = "",
+    val reasoning: String? = null,
+    @SerialName("tool_calls") val toolCalls: List<ToolCallItem> = emptyList(),
+    val progress: List<ProgressItem> = emptyList(),
+    @SerialName("compliance_violation") val complianceViolation: ComplianceViolationItem? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
+)
+
+@Serializable
+data class InterruptPayload(
+    @SerialName("interrupt_id") val interruptId: String = "",
+    val kind: String = "approval",
+    val title: String = "",
+    val description: String? = null,
+    val payload: JsonObject? = null,
+)
+
+@Serializable
 data class ThreadMessagesResponse(
+    @SerialName("thread_id") val threadId: String = "",
     val messages: List<ThreadMessageItem> = emptyList(),
+    @SerialName("pending_interrupt") val pendingInterrupt: InterruptPayload? = null,
+)
+
+@Serializable
+data class ChatStreamRequest(
+    @SerialName("thread_id") val threadId: String,
+    val message: String,
+    @SerialName("kb_ids") val kbIds: List<String> = emptyList(),
+    val models: Map<String, String> = emptyMap(),
+    @SerialName("voice_mode") val voiceMode: Boolean = false,
+)
+
+@Serializable
+data class ResumeDecisionPayload(
+    val action: String,
+    val data: Map<String, String> = emptyMap(),
+    val reason: String? = null,
+)
+
+@Serializable
+data class ChatResumeRequest(
+    @SerialName("thread_id") val threadId: String,
+    @SerialName("interrupt_id") val interruptId: String,
+    val decision: ResumeDecisionPayload,
+)
+
+@Serializable
+data class KnowledgeDocumentItem(
+    @SerialName("doc_id") val docId: String = "",
+    val name: String = "",
+    val status: String = "ready",
+    val enabled: Boolean = true,
 )
 
 @Serializable
@@ -52,8 +148,11 @@ data class KnowledgeBaseItem(
     @SerialName("kb_id") val kbId: String,
     val name: String,
     val description: String = "",
-    @SerialName("doc_count") val docCount: Int = 0,
-)
+    val documents: List<KnowledgeDocumentItem> = emptyList(),
+) {
+    val readyDocCount: Int
+        get() = documents.count { it.status == "ready" && it.enabled }
+}
 
 @Serializable
 data class VoiceModelOption(

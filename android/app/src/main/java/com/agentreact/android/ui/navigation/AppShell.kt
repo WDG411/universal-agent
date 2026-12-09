@@ -2,6 +2,7 @@ package com.agentreact.android.ui.navigation
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -9,17 +10,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -35,14 +28,24 @@ import androidx.core.content.ContextCompat
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.core.network.ChatResumeRequest
+import com.agentreact.android.core.network.ChatSseEvent
+import com.agentreact.android.core.network.ChatStreamRequest
 import com.agentreact.android.core.network.ChatThreadItem
+import com.agentreact.android.core.network.ComplianceViolationItem
+import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.PreferencesStore
+import com.agentreact.android.core.network.ProgressItem
+import com.agentreact.android.core.network.ResumeDecisionPayload
+import com.agentreact.android.core.network.ThreadMessageItem
+import com.agentreact.android.core.network.ToolCallItem
 import com.agentreact.android.core.network.TransportMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.AppUpdater
 import com.agentreact.android.core.update.UpdateState
-import com.agentreact.android.ui.chat.ChatScreen
+import com.agentreact.android.ui.auth.LoginScreen
+import com.agentreact.android.ui.chat.ChatWorkspaceScreen
 import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.settings.SettingsScreen
 import com.agentreact.android.ui.theme.AgentVoiceTheme
@@ -50,13 +53,11 @@ import com.agentreact.android.ui.voice.VoiceCallScreen
 import com.agentreact.android.voice.SseVoiceTransport
 import com.agentreact.android.voice.VoiceCallController
 import com.agentreact.android.voice.WebRtcVoiceTransport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-
-private enum class BottomTab(val label: String) {
-    CHAT("对话"),
-    KNOWLEDGE("知识库"),
-    SETTINGS("设置"),
-}
+import okhttp3.Call
+import java.util.UUID
 
 @Composable
 fun AppShell(prefsStore: PreferencesStore) {
@@ -76,13 +77,28 @@ fun AppShell(prefsStore: PreferencesStore) {
     val sseTransport = remember { SseVoiceTransport(apiClient) }
     val webRtcTransport = remember { WebRtcVoiceTransport() }
 
-    var activeTab by remember { mutableStateOf(BottomTab.CHAT) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var activePage by remember { mutableStateOf(WorkspacePage.CHAT) }
+
+    // Auth & global states
+    var loginLoading by remember { mutableStateOf(false) }
+    var loginError by remember { mutableStateOf<String?>(null) }
+    var settingsStatus by remember { mutableStateOf<String?>(null) }
+    var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+
+    // Threads & current chat states
     var threads by remember { mutableStateOf<List<ChatThreadItem>>(emptyList()) }
-    var selectedThreadId by remember { mutableStateOf<String?>(null) }
+    var activeThreadId by remember { mutableStateOf<String?>(null) }
+    var messages by remember { mutableStateOf<List<ThreadMessageItem>>(emptyList()) }
+    var isLoadingMessages by remember { mutableStateOf(false) }
+    var isStreaming by remember { mutableStateOf(false) }
+    var streamError by remember { mutableStateOf<String?>(null) }
+    var pendingInterrupt by remember { mutableStateOf<InterruptPayload?>(null) }
+    var activeChatCall by remember { mutableStateOf<Call?>(null) }
+
+    // Knowledge & Voice states
     var knowledgeBases by remember { mutableStateOf<List<KnowledgeBaseItem>>(emptyList()) }
     var voiceConfig by remember { mutableStateOf<VoiceConfiguration?>(null) }
-    var authStatus by remember { mutableStateOf<String?>(null) }
-    var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
     var pendingCallThreadId by remember { mutableStateOf<String?>(null) }
 
     val callController = remember {
@@ -95,7 +111,7 @@ fun AppShell(prefsStore: PreferencesStore) {
             ensureThreadId = {
                 val created = apiClient.createThread("语音通话")
                 threads = listOf(created) + threads
-                selectedThreadId = created.threadId
+                activeThreadId = created.threadId
                 created.threadId
             },
         )
@@ -103,18 +119,43 @@ fun AppShell(prefsStore: PreferencesStore) {
     val callState by callController.state.collectAsState()
 
     DisposableEffect(Unit) {
-        onDispose { callController.hangUp() }
+        onDispose {
+            activeChatCall?.cancel()
+            callController.hangUp()
+        }
+    }
+
+    fun refreshThreads() {
+        if (prefsRef.value.accessToken.isBlank()) return
+        scope.launch {
+            runCatching { apiClient.listThreads() }.onSuccess { threads = it }
+        }
+    }
+
+    fun loadThreadHistory(threadId: String) {
+        scope.launch {
+            isLoadingMessages = true
+            streamError = null
+            runCatching { apiClient.fetchThreadMessages(threadId) }
+                .onSuccess { resp ->
+                    if (activeThreadId == threadId) {
+                        messages = resp.messages
+                        pendingInterrupt = resp.pendingInterrupt
+                    }
+                }
+                .onFailure { err ->
+                    if (activeThreadId == threadId) {
+                        streamError = "加载历史消息失败：${err.message}"
+                    }
+                }
+            isLoadingMessages = false
+        }
     }
 
     fun refreshAll() {
         if (prefsRef.value.accessToken.isBlank()) return
         scope.launch {
-            runCatching { apiClient.listThreads() }.onSuccess { list ->
-                threads = list
-                if (selectedThreadId == null && list.isNotEmpty()) {
-                    selectedThreadId = list.first().threadId
-                }
-            }
+            runCatching { apiClient.listThreads() }.onSuccess { threads = it }
             runCatching { apiClient.listKnowledgeBases() }.onSuccess { knowledgeBases = it }
             runCatching { apiClient.fetchVoiceConfig() }.onSuccess { voiceConfig = it }
         }
@@ -124,17 +165,236 @@ fun AppShell(prefsStore: PreferencesStore) {
         if (prefs.accessToken.isNotBlank()) refreshAll()
     }
 
+    // 原生返回手势拦截：挂断通话 > 收起抽屉 > 返回主对话页
+    BackHandler(enabled = callState.active || drawerState.isOpen || activePage != WorkspacePage.CHAT) {
+        when {
+            callState.active -> {
+                callController.hangUp()
+                refreshThreads()
+                activeThreadId?.let { loadThreadHistory(it) }
+            }
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            activePage != WorkspacePage.CHAT -> activePage = WorkspacePage.CHAT
+        }
+    }
+
+    fun applyStreamEvent(assistantId: String, event: ChatSseEvent) {
+        when (event) {
+            is ChatSseEvent.ThreadTitle -> {
+                threads = threads.map {
+                    if (it.threadId == event.threadId) it.copy(title = event.title) else it
+                }
+            }
+            is ChatSseEvent.Token -> {
+                messages = messages.map { msg ->
+                    if (msg.id == assistantId) {
+                        msg.copy(
+                            content = msg.content + event.content,
+                            reasoning = if (!event.reasoning.isNullOrEmpty()) {
+                                (msg.reasoning ?: "") + event.reasoning
+                            } else {
+                                msg.reasoning
+                            },
+                        )
+                    } else msg
+                }
+            }
+            is ChatSseEvent.Answer -> {
+                if (event.content.isNotBlank()) {
+                    messages = messages.map { msg ->
+                        if (msg.id == assistantId) msg.copy(content = event.content) else msg
+                    }
+                }
+            }
+            is ChatSseEvent.Progress -> {
+                messages = messages.map { msg ->
+                    if (msg.id == assistantId) {
+                        msg.copy(progress = msg.progress + ProgressItem(event.progressId, event.text))
+                    } else msg
+                }
+            }
+            is ChatSseEvent.ToolCall -> {
+                messages = messages.map { msg ->
+                    if (msg.id == assistantId) {
+                        msg.copy(toolCalls = msg.toolCalls + ToolCallItem(event.toolCallId, event.name))
+                    } else msg
+                }
+            }
+            is ChatSseEvent.ToolResult -> {
+                messages = messages.map { msg ->
+                    if (msg.id == assistantId) {
+                        val updated = msg.toolCalls.map { tc ->
+                            if (tc.toolCallId == event.toolCallId) {
+                                tc.copy(output = event.output, isError = event.isError)
+                            } else tc
+                        }
+                        msg.copy(toolCalls = updated)
+                    } else msg
+                }
+            }
+            is ChatSseEvent.ComplianceViolation -> {
+                messages = messages.map { msg ->
+                    if (msg.id == assistantId) {
+                        msg.copy(
+                            complianceViolation = ComplianceViolationItem(
+                                violatedRules = event.violatedRules,
+                                notice = event.notice,
+                            ),
+                        )
+                    } else msg
+                }
+            }
+            is ChatSseEvent.Interrupt -> {
+                pendingInterrupt = event.interrupt
+            }
+            is ChatSseEvent.Error -> {
+                streamError = event.message
+            }
+            is ChatSseEvent.Done -> {
+                if (event.durationMs != null) {
+                    messages = messages.map { msg ->
+                        if (msg.id == assistantId) msg.copy(durationMs = event.durationMs) else msg
+                    }
+                }
+            }
+            is ChatSseEvent.RunStart -> Unit
+        }
+    }
+
+    fun sendChatMessage(text: String) {
+        if (isStreaming) return
+        scope.launch {
+            isStreaming = true
+            streamError = null
+            pendingInterrupt = null
+
+            val targetThreadId = activeThreadId ?: runCatching {
+                val created = apiClient.createThread()
+                threads = listOf(created) + threads
+                activeThreadId = created.threadId
+                created.threadId
+            }.getOrElse { err ->
+                streamError = "创建会话失败：${err.message}"
+                isStreaming = false
+                return@launch
+            }
+
+            val userMsg = ThreadMessageItem(
+                id = "local_user_${UUID.randomUUID()}",
+                role = "user",
+                content = text,
+            )
+            val assistantId = "local_assistant_${UUID.randomUUID()}"
+            val assistantPlaceholder = ThreadMessageItem(
+                id = assistantId,
+                role = "assistant",
+                content = "",
+            )
+            messages = messages + userMsg + assistantPlaceholder
+
+            val validKbIds = prefsRef.value.mountedKbIds.filter { id ->
+                knowledgeBases.any { it.kbId == id }
+            }
+            val req = ChatStreamRequest(
+                threadId = targetThreadId,
+                message = text,
+                kbIds = validKbIds,
+            )
+
+            runCatching {
+                apiClient.streamChat(
+                    request = req,
+                    onCallCreated = { call -> activeChatCall = call },
+                    onEvent = { ev ->
+                        scope.launch(Dispatchers.Main) {
+                            applyStreamEvent(assistantId, ev)
+                        }
+                    },
+                )
+            }.onFailure { err ->
+                if (err !is CancellationException && activeChatCall?.isCanceled() != true) {
+                    streamError = "发送失败：${err.message}"
+                }
+            }
+
+            activeChatCall = null
+            isStreaming = false
+            refreshThreads()
+            if (activeThreadId == targetThreadId) {
+                runCatching { apiClient.fetchThreadMessages(targetThreadId) }.onSuccess { resp ->
+                    if (activeThreadId == targetThreadId) {
+                        messages = resp.messages
+                        pendingInterrupt = resp.pendingInterrupt
+                    }
+                }
+            }
+        }
+    }
+
+    fun resolveHitlInterrupt(action: String, inputText: String?) {
+        val currentThreadId = activeThreadId ?: return
+        val interrupt = pendingInterrupt ?: return
+        if (isStreaming) return
+
+        scope.launch {
+            isStreaming = true
+            streamError = null
+            pendingInterrupt = null
+
+            val assistantId = "local_resume_${UUID.randomUUID()}"
+            messages = messages + ThreadMessageItem(id = assistantId, role = "assistant", content = "")
+
+            val decision = ResumeDecisionPayload(
+                action = action,
+                data = if (!inputText.isNullOrBlank()) mapOf("input" to inputText) else emptyMap(),
+                reason = if (action == "reject") "用户在移动端拒绝执行" else null,
+            )
+
+            runCatching {
+                apiClient.resumeChat(
+                    request = ChatResumeRequest(
+                        threadId = currentThreadId,
+                        interruptId = interrupt.interruptId,
+                        decision = decision,
+                    ),
+                    onCallCreated = { call -> activeChatCall = call },
+                    onEvent = { ev ->
+                        scope.launch(Dispatchers.Main) {
+                            applyStreamEvent(assistantId, ev)
+                        }
+                    },
+                )
+            }.onFailure { err ->
+                if (err !is CancellationException && activeChatCall?.isCanceled() != true) {
+                    streamError = "恢复执行失败：${err.message}"
+                }
+            }
+
+            activeChatCall = null
+            isStreaming = false
+            if (activeThreadId == currentThreadId) {
+                runCatching { apiClient.fetchThreadMessages(currentThreadId) }.onSuccess { resp ->
+                    if (activeThreadId == currentThreadId) {
+                        messages = resp.messages
+                        pendingInterrupt = resp.pendingInterrupt
+                    }
+                }
+            }
+        }
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
             callController.startCall(pendingCallThreadId)
         } else {
-            authStatus = "请授予麦克风权限以开启实时语音通话"
+            streamError = "请授予麦克风权限以开启实时语音通话"
         }
     }
 
-    fun requestStartVoiceCall(threadId: String?) {
+    fun requestStartVoiceCall() {
+        val threadId = activeThreadId
         pendingCallThreadId = threadId
         val granted = ContextCompat.checkSelfPermission(
             context,
@@ -147,6 +407,9 @@ fun AppShell(prefsStore: PreferencesStore) {
         }
     }
 
+    val activeThread = remember(threads, activeThreadId) {
+        threads.find { it.threadId == activeThreadId }
+    }
     val activeVoiceLabel = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, voiceConfig) {
         if (prefs.selectedVoiceIsSystem) {
             voiceConfig?.systemVoices?.find { it.id == prefs.selectedVoiceId }?.label ?: prefs.selectedVoiceId
@@ -155,108 +418,181 @@ fun AppShell(prefsStore: PreferencesStore) {
         }
     }
 
-    val transportLabel = if (prefs.transportMode == TransportMode.WEBRTC) "WebRTC" else "HTTP/2 SSE"
-
     AgentVoiceTheme(
         themeMode = prefs.themeMode,
         dynamicColor = prefs.dynamicColor,
         amoledPureBlack = prefs.amoledPureBlack,
         accentKey = prefs.accentKey,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                bottomBar = {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ) {
-                        NavigationBarItem(
-                            selected = activeTab == BottomTab.CHAT,
-                            onClick = { activeTab = BottomTab.CHAT },
-                            icon = { Icon(Icons.Rounded.ChatBubble, contentDescription = null) },
-                            label = { Text(BottomTab.CHAT.label) },
-                        )
-                        NavigationBarItem(
-                            selected = activeTab == BottomTab.KNOWLEDGE,
-                            onClick = { activeTab = BottomTab.KNOWLEDGE },
-                            icon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null) },
-                            label = { Text(BottomTab.KNOWLEDGE.label) },
-                        )
-                        NavigationBarItem(
-                            selected = activeTab == BottomTab.SETTINGS,
-                            onClick = { activeTab = BottomTab.SETTINGS },
-                            icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                            label = { Text(BottomTab.SETTINGS.label) },
-                        )
+        if (prefs.accessToken.isBlank()) {
+            LoginScreen(
+                initialServerUrl = prefs.serverUrl,
+                initialUsername = prefs.username,
+                isLoading = loginLoading,
+                errorMessage = loginError,
+                onLogin = { serverUrl, username, password ->
+                    scope.launch {
+                        loginLoading = true
+                        loginError = null
+                        val cleanedUrl = serverUrl.trim().trimEnd('/')
+                        if (cleanedUrl.isNotBlank() && cleanedUrl != prefsRef.value.serverUrl) {
+                            prefsStore.updateServerUrl(cleanedUrl)
+                            prefsRef.value = prefsRef.value.copy(serverUrl = cleanedUrl)
+                        }
+                        runCatching {
+                            val tokenResp = apiClient.login(username.trim(), password)
+                            val resolvedName = tokenResp.user?.username ?: username.trim()
+                            prefsStore.saveSession(tokenResp.accessToken, resolvedName)
+                        }.onSuccess {
+                            activePage = WorkspacePage.CHAT
+                            activeThreadId = null
+                            messages = emptyList()
+                            refreshAll()
+                        }.onFailure { err ->
+                            loginError = "登录失败：${err.message}"
+                        }
+                        loginLoading = false
                     }
                 },
-            ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    when (activeTab) {
-                        BottomTab.CHAT -> ChatScreen(
-                            loggedIn = prefs.accessToken.isNotBlank(),
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                ModalNavigationDrawer(
+                    drawerState = drawerState,
+                    gesturesEnabled = !callState.active,
+                    drawerContent = {
+                        DrawerContent(
+                            username = prefs.username,
+                            activePage = activePage,
                             threads = threads,
-                            selectedThreadId = selectedThreadId,
-                            transportLabel = transportLabel,
-                            voiceLabel = activeVoiceLabel,
-                            onSelectThread = { selectedThreadId = it },
-                            onCreateThread = {
+                            activeThreadId = activeThreadId,
+                            onSelectPage = { page ->
+                                activePage = page
+                                scope.launch { drawerState.close() }
+                            },
+                            onNewChat = {
+                                activeChatCall?.cancel()
+                                activePage = WorkspacePage.CHAT
+                                activeThreadId = null
+                                messages = emptyList()
+                                pendingInterrupt = null
+                                streamError = null
+                                scope.launch { drawerState.close() }
+                            },
+                            onSelectThread = { threadId ->
+                                activeChatCall?.cancel()
+                                activePage = WorkspacePage.CHAT
+                                activeThreadId = threadId
+                                messages = emptyList()
+                                pendingInterrupt = null
+                                streamError = null
+                                loadThreadHistory(threadId)
+                                scope.launch { drawerState.close() }
+                            },
+                            onRenameThread = { threadId, title ->
                                 scope.launch {
-                                    runCatching { apiClient.createThread() }.onSuccess { created ->
-                                        threads = listOf(created) + threads
-                                        selectedThreadId = created.threadId
+                                    runCatching { apiClient.renameThread(threadId, title) }.onSuccess { updated ->
+                                        threads = threads.map { if (it.threadId == threadId) updated else it }
                                     }
                                 }
                             },
-                            onRefresh = ::refreshAll,
-                            onStartVoiceCall = ::requestStartVoiceCall,
-                        )
-                        BottomTab.KNOWLEDGE -> KnowledgeScreen(
-                            knowledgeBases = knowledgeBases,
-                            mountedKbIds = prefs.mountedKbIds,
-                            onToggleKb = { kbId -> scope.launch { prefsStore.toggleKnowledgeBase(kbId) } },
-                            onRefresh = ::refreshAll,
-                        )
-                        BottomTab.SETTINGS -> SettingsScreen(
-                            prefs = prefs,
-                            voiceConfig = voiceConfig,
-                            authStatus = authStatus,
-                            updateState = updateState,
-                            onSaveServerUrl = { url ->
+                            onPinThread = { threadId, pinned ->
                                 scope.launch {
-                                    prefsStore.updateServerUrl(url)
-                                    authStatus = "已保存服务端地址"
+                                    runCatching { apiClient.pinThread(threadId, pinned) }.onSuccess { updated ->
+                                        threads = threads.map { if (it.threadId == threadId) updated else it }
+                                    }
                                 }
                             },
-                            onLogin = { serverUrl, identifier, password ->
+                            onDeleteThread = { threadId ->
                                 scope.launch {
-                                    val cleanedUrl = serverUrl.trim().trimEnd('/')
-                                    if (cleanedUrl.isNotBlank() && cleanedUrl != prefsRef.value.serverUrl) {
-                                        prefsStore.updateServerUrl(cleanedUrl)
-                                        prefsRef.value = prefsRef.value.copy(serverUrl = cleanedUrl)
+                                    if (activeThreadId == threadId) {
+                                        activeChatCall?.cancel()
+                                        activeThreadId = null
+                                        messages = emptyList()
+                                        pendingInterrupt = null
                                     }
-                                    authStatus = "正在登录…"
-                                    runCatching {
-                                        val tokenResp = apiClient.login(identifier, password)
-                                        prefsStore.saveSession(tokenResp.accessToken, identifier)
-                                        val me = apiClient.fetchMe()
-                                        prefsStore.saveSession(tokenResp.accessToken, me.username)
-                                    }.onSuccess {
-                                        authStatus = "登录成功"
-                                        refreshAll()
-                                    }.onFailure { err ->
-                                        authStatus = "登录失败：${err.message}"
-                                    }
+                                    threads = threads.filterNot { it.threadId == threadId }
+                                    runCatching { apiClient.deleteThread(threadId) }
                                 }
                             },
                             onLogout = {
                                 scope.launch {
+                                    drawerState.close()
+                                    activeChatCall?.cancel()
                                     callController.hangUp()
                                     prefsStore.clearSession()
                                     threads = emptyList()
+                                    activeThreadId = null
+                                    messages = emptyList()
                                     knowledgeBases = emptyList()
                                     voiceConfig = null
-                                    authStatus = "已退出登录"
+                                    pendingInterrupt = null
+                                }
+                            },
+                        )
+                    },
+                ) {
+                    when (activePage) {
+                        WorkspacePage.CHAT -> ChatWorkspaceScreen(
+                            threadTitle = activeThread?.title,
+                            messages = messages,
+                            isLoadingMessages = isLoadingMessages,
+                            isStreaming = isStreaming,
+                            streamError = streamError,
+                            pendingInterrupt = pendingInterrupt,
+                            knowledgeBases = knowledgeBases,
+                            mountedKbIds = prefs.mountedKbIds,
+                            voiceLabel = activeVoiceLabel,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onNewChat = {
+                                activeChatCall?.cancel()
+                                activeThreadId = null
+                                messages = emptyList()
+                                pendingInterrupt = null
+                                streamError = null
+                            },
+                            onStartVoiceCall = ::requestStartVoiceCall,
+                            onSendMessage = ::sendChatMessage,
+                            onStopStreaming = {
+                                activeChatCall?.cancel()
+                                activeChatCall = null
+                                isStreaming = false
+                            },
+                            onToggleKb = { kbId -> scope.launch { prefsStore.toggleKnowledgeBase(kbId) } },
+                            onResolveInterrupt = ::resolveHitlInterrupt,
+                        )
+
+                        WorkspacePage.KNOWLEDGE -> KnowledgeScreen(
+                            knowledgeBases = knowledgeBases,
+                            mountedKbIds = prefs.mountedKbIds,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onToggleKb = { kbId -> scope.launch { prefsStore.toggleKnowledgeBase(kbId) } },
+                            onRefresh = ::refreshAll,
+                        )
+
+                        WorkspacePage.SETTINGS -> SettingsScreen(
+                            prefs = prefs,
+                            voiceConfig = voiceConfig,
+                            statusMessage = settingsStatus,
+                            updateState = updateState,
+                            onBack = { activePage = WorkspacePage.CHAT },
+                            onSaveServerUrl = { url ->
+                                scope.launch {
+                                    prefsStore.updateServerUrl(url)
+                                    settingsStatus = "已保存服务端地址"
+                                }
+                            },
+                            onLogout = {
+                                scope.launch {
+                                    activeChatCall?.cancel()
+                                    callController.hangUp()
+                                    prefsStore.clearSession()
+                                    threads = emptyList()
+                                    activeThreadId = null
+                                    messages = emptyList()
+                                    knowledgeBases = emptyList()
+                                    voiceConfig = null
+                                    pendingInterrupt = null
                                 }
                             },
                             onSelectVoice = { id, isSystem ->
@@ -320,25 +656,26 @@ fun AppShell(prefsStore: PreferencesStore) {
                         )
                     }
                 }
-            }
 
-            AnimatedVisibility(
-                visible = callState.active,
-                enter = fadeIn(),
-                exit = fadeOut(),
-            ) {
-                VoiceCallScreen(
-                    uiState = callState,
-                    voiceLabel = activeVoiceLabel,
-                    kbCount = prefs.mountedKbIds.size,
-                    onToggleMute = callController::toggleMute,
-                    onCycleAudioRoute = callController::cycleAudioRoute,
-                    onManualInterrupt = callController::manualInterrupt,
-                    onHangUp = {
-                        callController.hangUp()
-                        refreshAll()
-                    },
-                )
+                AnimatedVisibility(
+                    visible = callState.active,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    VoiceCallScreen(
+                        uiState = callState,
+                        voiceLabel = activeVoiceLabel,
+                        kbCount = prefs.mountedKbIds.size,
+                        onToggleMute = callController::toggleMute,
+                        onCycleAudioRoute = callController::cycleAudioRoute,
+                        onManualInterrupt = callController::manualInterrupt,
+                        onHangUp = {
+                            callController.hangUp()
+                            refreshThreads()
+                            activeThreadId?.let { loadThreadHistory(it) }
+                        },
+                    )
+                }
             }
         }
     }

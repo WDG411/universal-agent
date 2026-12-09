@@ -4,6 +4,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -22,6 +30,20 @@ private object Ipv6PreferDns : Dns {
         val others = addresses.filter { it !is Inet6Address }
         return ipv6 + others
     }
+}
+
+sealed interface ChatSseEvent {
+    data class RunStart(val runId: String, val threadId: String) : ChatSseEvent
+    data class ThreadTitle(val threadId: String, val title: String) : ChatSseEvent
+    data class Token(val messageId: String, val content: String, val reasoning: String?) : ChatSseEvent
+    data class Answer(val messageId: String, val content: String) : ChatSseEvent
+    data class Progress(val messageId: String, val progressId: String, val text: String) : ChatSseEvent
+    data class ToolCall(val toolCallId: String, val name: String) : ChatSseEvent
+    data class ToolResult(val toolCallId: String, val name: String, val output: String, val isError: Boolean) : ChatSseEvent
+    data class ComplianceViolation(val notice: String, val violatedRules: List<String>) : ChatSseEvent
+    data class Interrupt(val interrupt: InterruptPayload) : ChatSseEvent
+    data class Error(val message: String) : ChatSseEvent
+    data class Done(val status: String, val durationMs: Long?) : ChatSseEvent
 }
 
 class AgentApiClient(
@@ -78,9 +100,31 @@ class AgentApiClient(
         executeJson(req)
     }
 
-    suspend fun listMessages(threadId: String): List<ThreadMessageItem> = withContext(Dispatchers.IO) {
+    suspend fun renameThread(threadId: String, title: String): ChatThreadItem = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(RenameThreadRequest(threadId, title)).toRequestBody(jsonMedia)
+        val req = Request.Builder().url(apiUrl("/chat-thread/rename")).withAuth().post(body).build()
+        executeJson(req)
+    }
+
+    suspend fun pinThread(threadId: String, pinned: Boolean): ChatThreadItem = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(PinThreadRequest(threadId, pinned)).toRequestBody(jsonMedia)
+        val req = Request.Builder().url(apiUrl("/chat-thread/pin")).withAuth().post(body).build()
+        executeJson(req)
+    }
+
+    suspend fun deleteThread(threadId: String) = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(DeleteThreadRequest(threadId)).toRequestBody(jsonMedia)
+        val req = Request.Builder().url(apiUrl("/chat-thread/delete")).withAuth().post(body).build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(200)}")
+            }
+        }
+    }
+
+    suspend fun fetchThreadMessages(threadId: String): ThreadMessagesResponse = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(apiUrl("/chat-thread/messages?thread_id=$threadId")).withAuth().get().build()
-        executeJson<ThreadMessagesResponse>(req).messages
+        executeJson(req)
     }
 
     suspend fun listKnowledgeBases(): List<KnowledgeBaseItem> = withContext(Dispatchers.IO) {
@@ -92,6 +136,137 @@ class AgentApiClient(
         val req = Request.Builder().url(apiUrl("/voice/config")).withAuth().get().build()
         executeJson(req)
     }
+
+    suspend fun streamChat(
+        request: ChatStreamRequest,
+        onCallCreated: (Call) -> Unit,
+        onEvent: (ChatSseEvent) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(request).toRequestBody(jsonMedia)
+        val httpReq = Request.Builder()
+            .url(apiUrl("/chat/stream"))
+            .withAuth()
+            .header("Accept", "text/event-stream")
+            .post(body)
+            .build()
+        consumeChatSse(httpReq, onCallCreated, onEvent)
+    }
+
+    suspend fun resumeChat(
+        request: ChatResumeRequest,
+        onCallCreated: (Call) -> Unit,
+        onEvent: (ChatSseEvent) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(request).toRequestBody(jsonMedia)
+        val httpReq = Request.Builder()
+            .url(apiUrl("/chat/resume"))
+            .withAuth()
+            .header("Accept", "text/event-stream")
+            .post(body)
+            .build()
+        consumeChatSse(httpReq, onCallCreated, onEvent)
+    }
+
+    private fun consumeChatSse(
+        request: Request,
+        onCallCreated: (Call) -> Unit,
+        onEvent: (ChatSseEvent) -> Unit,
+    ) {
+        val call = httpClient.newCall(request)
+        onCallCreated(call)
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val raw = resp.body?.string().orEmpty().take(240)
+                throw IOException("HTTP ${resp.code}: $raw")
+            }
+            val source = resp.body?.source() ?: throw IOException("空响应流")
+            var eventType = ""
+            val dataLines = StringBuilder()
+
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                when {
+                    line.startsWith("event:") -> eventType = line.removePrefix("event:").trim()
+                    line.startsWith("data:") -> {
+                        if (dataLines.isNotEmpty()) dataLines.append('\n')
+                        dataLines.append(line.removePrefix("data:").trim())
+                    }
+                    line.isBlank() -> {
+                        if (eventType.isNotEmpty() && dataLines.isNotEmpty()) {
+                            decodeChatSseEvent(eventType, dataLines.toString())?.let(onEvent)
+                        }
+                        eventType = ""
+                        dataLines.setLength(0)
+                    }
+                }
+            }
+            if (eventType.isNotEmpty() && dataLines.isNotEmpty()) {
+                decodeChatSseEvent(eventType, dataLines.toString())?.let(onEvent)
+            }
+        }
+    }
+
+    private fun decodeChatSseEvent(event: String, rawJson: String): ChatSseEvent? {
+        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
+        return when (event) {
+            "run_start" -> ChatSseEvent.RunStart(
+                runId = obj.str("run_id"),
+                threadId = obj.str("thread_id"),
+            )
+            "thread_title" -> ChatSseEvent.ThreadTitle(
+                threadId = obj.str("thread_id"),
+                title = obj.str("title"),
+            )
+            "token" -> ChatSseEvent.Token(
+                messageId = obj.str("message_id"),
+                content = obj.str("content"),
+                reasoning = obj["reasoning"]?.jsonPrimitive?.contentOrNull,
+            )
+            "answer" -> ChatSseEvent.Answer(
+                messageId = obj.str("message_id"),
+                content = obj.str("content"),
+            )
+            "progress" -> ChatSseEvent.Progress(
+                messageId = obj.str("message_id"),
+                progressId = obj.str("progress_id"),
+                text = obj.str("text"),
+            )
+            "tool_call" -> ChatSseEvent.ToolCall(
+                toolCallId = obj.str("tool_call_id"),
+                name = obj.str("name"),
+            )
+            "tool_result" -> ChatSseEvent.ToolResult(
+                toolCallId = obj.str("tool_call_id"),
+                name = obj.str("name"),
+                output = obj.str("output"),
+                isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
+            "compliance_violation" -> ChatSseEvent.ComplianceViolation(
+                notice = obj.str("notice"),
+                violatedRules = obj["violated_rules"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
+            )
+            "interrupt" -> ChatSseEvent.Interrupt(
+                interrupt = InterruptPayload(
+                    interruptId = obj.str("interrupt_id"),
+                    kind = obj.str("kind").ifBlank { "approval" },
+                    title = obj.str("title"),
+                    description = obj["description"]?.jsonPrimitive?.contentOrNull,
+                    payload = obj["payload"] as? JsonObject,
+                ),
+            )
+            "error" -> ChatSseEvent.Error(
+                message = obj.str("message").ifBlank { "服务端返回流式错误" },
+            )
+            "done" -> ChatSseEvent.Done(
+                status = obj.str("status"),
+                durationMs = obj["duration_ms"]?.jsonPrimitive?.longOrNull,
+            )
+            else -> null
+        }
+    }
+
+    private fun JsonObject.str(key: String): String =
+        this[key]?.jsonPrimitive?.contentOrNull ?: ""
 
     suspend fun evaluateBargeIn(
         asrModelId: String,
