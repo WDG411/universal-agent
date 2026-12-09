@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,8 +28,13 @@ enum class CallVisualState {
     CHECKING_BARGE_IN,
 }
 
+enum class CaptionRole {
+    USER,
+    ASSISTANT,
+}
+
 data class CaptionEntry(
-    val role: String, // "user" | "assistant"
+    val role: CaptionRole,
     val text: String,
 )
 
@@ -66,6 +72,9 @@ class VoiceCallController(
     private var currentAssistantText = StringBuilder()
 
     @Volatile
+    private var wsConnected = false
+
+    @Volatile
     private var isStreaming = false
 
     @Volatile
@@ -74,6 +83,7 @@ class VoiceCallController(
     fun startCall(initialThreadId: String?) {
         if (_state.value.active) return
         activeThreadId = initialThreadId
+        wsConnected = false
         _state.value = VoiceCallUiState(
             active = true,
             visualState = CallVisualState.CONNECTING,
@@ -87,9 +97,9 @@ class VoiceCallController(
         wsConnectJob = scope.launch {
             val threadId = activeThreadId ?: runCatching { ensureThreadId() }.getOrElse { err ->
                 _state.update { it.copy(error = err.message ?: "无法创建会话") }
-                refreshVisualState(userSpeaking = false)
                 return@launch
             }
+            if (!_state.value.active) return@launch
             activeThreadId = threadId
             wsTransport.connect(
                 threadId = threadId,
@@ -111,7 +121,7 @@ class VoiceCallController(
                 refreshVisualState(userSpeaking = speaking)
             },
             onPcmFrame = { pcm ->
-                if (!(isStreaming || isPlaying)) {
+                if (wsConnected && !(isStreaming || isPlaying)) {
                     wsTransport.sendPcmFrame(pcm)
                 }
             },
@@ -119,7 +129,6 @@ class VoiceCallController(
                 scope.launch { handleUtterance(wavBytes, durationSec, rms) }
             },
         )
-        refreshVisualState(userSpeaking = false)
     }
 
     fun toggleMute() {
@@ -147,19 +156,21 @@ class VoiceCallController(
     }
 
     fun hangUp() {
+        wsConnected = false
         wsConnectJob?.cancel()
         wsConnectJob = null
-        cancelCurrentTurnAndAudio()
-        wsTransport.close()
         bargeInJob?.cancel()
         bargeInJob = null
+        scope.coroutineContext.cancelChildren()
+        cancelCurrentTurnAndAudio()
+        wsTransport.close()
         audioEngine.release()
         runCatching { VoiceCallForegroundService.stop(context) }
         _state.value = VoiceCallUiState(active = false, visualState = CallVisualState.OFF)
     }
 
     private suspend fun handleUtterance(wavBytes: ByteArray, durationSec: Float, rms: Float) {
-        if (!_state.value.active || _state.value.muted) return
+        if (!_state.value.active || _state.value.muted || !wsConnected) return
         val aiActive = isStreaming || isPlaying
 
         if (aiActive) {
@@ -179,6 +190,7 @@ class VoiceCallController(
                     )
                 }.getOrNull()
 
+                if (!_state.value.active) return@launch
                 audioEngine.setPlaybackVolume(1.0f)
                 if (verdict != null && verdict.action == "interrupt" && verdict.text.isNotBlank()) {
                     cancelCurrentTurnAndAudio()
@@ -207,8 +219,14 @@ class VoiceCallController(
     }
 
     private fun handleTransportEvent(event: VoiceTransportEvent) {
+        if (!_state.value.active) return
         when (event) {
-            is VoiceTransportEvent.Transcript -> appendCaption("user", event.text)
+            is VoiceTransportEvent.Connected -> {
+                wsConnected = true
+                _state.update { it.copy(error = null) }
+                refreshVisualState(userSpeaking = false)
+            }
+            is VoiceTransportEvent.Transcript -> appendCaption(CaptionRole.USER, event.text)
             is VoiceTransportEvent.AssistantToken -> {
                 currentAssistantText.append(event.delta)
                 upsertLatestAssistantCaption(currentAssistantText.toString())
@@ -234,7 +252,7 @@ class VoiceCallController(
     }
 
     private fun drainPlaybackQueue() {
-        if (isPlaying) return
+        if (!_state.value.active || isPlaying) return
         val next = playbackQueue.poll() ?: run {
             refreshVisualState(userSpeaking = false)
             return
@@ -243,6 +261,7 @@ class VoiceCallController(
         refreshVisualState(userSpeaking = false)
         audioEngine.playEncodedChunk(next.first, next.second) {
             scope.launch {
+                if (!_state.value.active) return@launch
                 isPlaying = false
                 drainPlaybackQueue()
             }
@@ -258,7 +277,7 @@ class VoiceCallController(
         isPlaying = false
     }
 
-    private fun appendCaption(role: String, text: String) {
+    private fun appendCaption(role: CaptionRole, text: String) {
         _state.update { state ->
             state.copy(captions = (state.captions + CaptionEntry(role, text)).takeLast(24))
         }
@@ -267,10 +286,10 @@ class VoiceCallController(
     private fun upsertLatestAssistantCaption(fullText: String) {
         _state.update { state ->
             val list = state.captions.toMutableList()
-            if (list.isNotEmpty() && list.last().role == "assistant") {
-                list[list.lastIndex] = CaptionEntry("assistant", fullText)
+            if (list.isNotEmpty() && list.last().role == CaptionRole.ASSISTANT) {
+                list[list.lastIndex] = CaptionEntry(CaptionRole.ASSISTANT, fullText)
             } else {
-                list.add(CaptionEntry("assistant", fullText))
+                list.add(CaptionEntry(CaptionRole.ASSISTANT, fullText))
             }
             state.copy(captions = list.takeLast(24))
         }
@@ -281,6 +300,7 @@ class VoiceCallController(
         if (!current.active) return
         val next = when {
             current.muted -> CallVisualState.MUTED
+            !wsConnected -> CallVisualState.CONNECTING
             bargeInJob?.isActive == true -> CallVisualState.CHECKING_BARGE_IN
             isPlaying -> CallVisualState.SPEAKING
             isStreaming -> CallVisualState.THINKING

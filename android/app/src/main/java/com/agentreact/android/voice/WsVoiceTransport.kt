@@ -3,6 +3,11 @@ package com.agentreact.android.voice
 import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.VoiceBargeInResponse
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -15,16 +20,20 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 全双工二进制 WebSocket 语音传输层（对接 WS /api/voice/ws）：
  * - 通话期间复用单条长连接，边说话边推送 20ms PCM 二进制帧；
  * - 服务端首句逗号快切并直接下推原始音频二进制帧（无 Base64 开销）；
- * - 支持毫秒级同连接 interrupt 打断与 4401 令牌过期自动续期重连。
+ * - 支持毫秒级同连接 interrupt 打断与 401/403/4401 令牌过期异步续期重连。
  */
 class WsVoiceTransport(
     private val api: AgentApiClient,
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val retriedAuth = AtomicBoolean(false)
+
     @Volatile
     private var webSocket: WebSocket? = null
 
@@ -37,10 +46,14 @@ class WsVoiceTransport(
     @Volatile
     private var pendingAudioMediaType: String = "audio/mpeg"
 
+    @Volatile
     private var eventCallback: ((VoiceTransportEvent) -> Unit)? = null
+
+    @Volatile
     private var lastThreadId: String? = null
+
+    @Volatile
     private var lastPrefs: AppPreferences? = null
-    private var retriedAuth = false
 
     fun connect(
         threadId: String,
@@ -51,7 +64,7 @@ class WsVoiceTransport(
         lastThreadId = threadId
         lastPrefs = prefs
         eventCallback = onEvent
-        retriedAuth = false
+        retriedAuth.set(false)
         openSocket(threadId, prefs)
     }
 
@@ -61,11 +74,18 @@ class WsVoiceTransport(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
+                    if (ws !== webSocket) {
+                        ws.close(1000, "stale")
+                        return
+                    }
                     isOpen = true
+                    retriedAuth.set(false)
                     sendSessionStart(ws, threadId, prefs)
+                    eventCallback?.invoke(VoiceTransportEvent.Connected)
                 }
 
                 override fun onMessage(ws: WebSocket, text: String) {
+                    if (ws !== webSocket) return
                     val obj = runCatching { api.json.decodeFromString<JsonObject>(text) }.getOrNull() ?: return
                     when (obj["type"]?.jsonPrimitive?.contentOrNull) {
                         "transcript" -> {
@@ -90,6 +110,7 @@ class WsVoiceTransport(
                 }
 
                 override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                    if (ws !== webSocket) return
                     val raw = bytes.toByteArray()
                     if (raw.isNotEmpty()) {
                         eventCallback?.invoke(
@@ -103,17 +124,19 @@ class WsVoiceTransport(
                 }
 
                 override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    if (ws !== webSocket) return
                     isOpen = false
                     if (code == 4401) {
-                        handleUnauthorizedReconnect()
+                        handleUnauthorizedReconnect(ws)
                     }
                 }
 
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    if (ws !== webSocket) return
                     isOpen = false
                     val code = response?.code
                     if (code == 401 || code == 403) {
-                        handleUnauthorizedReconnect()
+                        handleUnauthorizedReconnect(ws)
                         return
                     }
                     val hint = when (code) {
@@ -127,16 +150,22 @@ class WsVoiceTransport(
         )
     }
 
-    private fun handleUnauthorizedReconnect() {
-        if (!retriedAuth) {
-            retriedAuth = true
-            val refreshed = api.refreshSessionBlocking()
-            val tid = lastThreadId
-            val p = lastPrefs
-            if (refreshed && tid != null && p != null) {
-                openSocket(tid, p)
-                return
+    private fun handleUnauthorizedReconnect(failedWs: WebSocket) {
+        if (retriedAuth.compareAndSet(false, true)) {
+            scope.launch {
+                val refreshed = api.refreshSessionBlocking()
+                if (failedWs !== webSocket) return@launch
+                val tid = lastThreadId
+                val p = lastPrefs
+                if (refreshed && tid != null && p != null) {
+                    openSocket(tid, p)
+                } else {
+                    api.notifySessionExpired()
+                    eventCallback?.invoke(VoiceTransportEvent.Error("登录状态已过期，请重新登录"))
+                    eventCallback?.invoke(VoiceTransportEvent.Done)
+                }
             }
+            return
         }
         api.notifySessionExpired()
         eventCallback?.invoke(VoiceTransportEvent.Error("登录状态已过期，请重新登录"))
@@ -189,10 +218,13 @@ class WsVoiceTransport(
     }
 
     fun close() {
+        scope.coroutineContext.cancelChildren()
         isOpen = false
-        webSocket?.close(1000, "hangup")
+        retriedAuth.set(false)
+        val ws = webSocket
         webSocket = null
         eventCallback = null
+        ws?.close(1000, "hangup")
     }
 
     suspend fun evaluateBargeIn(

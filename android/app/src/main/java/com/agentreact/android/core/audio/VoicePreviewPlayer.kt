@@ -3,12 +3,21 @@ package com.agentreact.android.core.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 音色试听专用播放器（走正常媒体通道 USAGE_MEDIA，不进入通话听筒模式）。
+ * 音色试听专用播放器（走正常媒体通道 USAGE_MEDIA，文件写入与 prepare 均在 IO 线程执行）。
  */
 class VoicePreviewPlayer(private val context: Context) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+    private val playGen = AtomicLong(0L)
     private var mediaPlayer: MediaPlayer? = null
     private var activeTempFile: File? = null
 
@@ -18,53 +27,81 @@ class VoicePreviewPlayer(private val context: Context) {
         onFinished: () -> Unit,
         onError: (String) -> Unit,
     ) {
-        stop()
-        val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
-        val tempFile = runCatching {
-            File.createTempFile("voice_preview_", ".$ext", context.cacheDir).apply {
-                writeBytes(bytes)
-            }
-        }.getOrElse { err ->
-            onError("试听缓存写入失败：${err.message}")
-            return
-        }
-        activeTempFile = tempFile
+        val gen = playGen.incrementAndGet()
+        scope.launch {
+            synchronized(lock) { releaseLocked() }
+            if (playGen.get() != gen) return@launch
 
-        runCatching {
-            val player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                setDataSource(tempFile.absolutePath)
-                setOnCompletionListener {
-                    stop()
-                    onFinished()
+            val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
+            val tempFile = runCatching {
+                File.createTempFile("voice_preview_", ".$ext", context.cacheDir).apply {
+                    writeBytes(bytes)
                 }
-                setOnErrorListener { _, what, extra ->
-                    stop()
-                    onError("试听播放失败（$what/$extra）")
-                    true
-                }
-                prepare()
-                start()
+            }.getOrElse { err ->
+                if (playGen.get() == gen) onError("试听缓存写入失败：${err.message}")
+                return@launch
             }
-            mediaPlayer = player
-        }.onFailure { err ->
-            stop()
-            onError("试听启动失败：${err.message}")
+
+            if (playGen.get() != gen) {
+                tempFile.delete()
+                return@launch
+            }
+
+            runCatching {
+                val player = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    setDataSource(tempFile.absolutePath)
+                    setOnCompletionListener {
+                        stop()
+                        if (playGen.get() == gen) onFinished()
+                    }
+                    setOnErrorListener { _, what, extra ->
+                        stop()
+                        if (playGen.get() == gen) onError("试听播放失败（$what/$extra）")
+                        true
+                    }
+                    prepare()
+                }
+                val started = synchronized(lock) {
+                    if (playGen.get() == gen) {
+                        activeTempFile = tempFile
+                        mediaPlayer = player
+                        player.start()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!started) {
+                    runCatching { player.release() }
+                    tempFile.delete()
+                }
+            }.onFailure { err ->
+                tempFile.delete()
+                stop()
+                if (playGen.get() == gen) onError("试听启动失败：${err.message}")
+            }
         }
     }
 
     fun stop() {
-        runCatching {
-            mediaPlayer?.stop()
-        }
-        runCatching {
-            mediaPlayer?.release()
-        }
+        playGen.incrementAndGet()
+        synchronized(lock) { releaseLocked() }
+    }
+
+    fun release() {
+        stop()
+        scope.cancel()
+    }
+
+    private fun releaseLocked() {
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
         mediaPlayer = null
         activeTempFile?.delete()
         activeTempFile = null

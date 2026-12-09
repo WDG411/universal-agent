@@ -172,7 +172,6 @@ fun DrawerContent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 紧凑型搜索胶囊（替代臃肿的 56dp OutlinedTextField）
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -434,7 +433,7 @@ fun DrawerContent(
         AlertDialog(
             onDismissRequest = { deletingThread = null },
             title = { Text("删除会话") },
-            text = { Text("确认删除「${target.title.ifBlank { "未命名对话" }}」？此操作不可撤销。") },
+            text = { Text("确认删除「${target.title.ifBlank { "未命名对话" }}」？此操作不可撤销") },
             confirmButton = {
                 TextButton(
                     onClick = {

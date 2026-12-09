@@ -176,7 +176,7 @@ fun ChatWorkspaceScreen(
             )
         },
         bottomBar = {
-            DoubaoComposerBar(
+            ChatComposerBar(
                 text = inputText,
                 onTextChange = { inputText = it },
                 isStreaming = isStreaming,
@@ -219,8 +219,9 @@ fun ChatWorkspaceScreen(
                     }
                 }
                 messages.isEmpty() -> {
-                    DoubaoWelcomeStage(
+                    ChatWelcomeStage(
                         voiceLabel = voiceLabel,
+                        errorMessage = streamError,
                         onPickPrompt = { prompt ->
                             if (!isStreaming) onSendMessage(prompt)
                         },
@@ -256,18 +257,7 @@ fun ChatWorkspaceScreen(
 
                         if (!streamError.isNullOrBlank()) {
                             item(key = "stream_error") {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Text(
-                                        text = streamError,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    )
-                                }
+                                ErrorBannerCard(message = streamError)
                             }
                         }
                     }
@@ -301,7 +291,7 @@ fun ChatWorkspaceScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 if (knowledgeBases.isEmpty()) {
                     Text(
-                        text = "暂无可用知识库，请先在网页端或知识库页创建并入库文档。",
+                        text = "暂无可用知识库，请先在网页端或知识库页创建并入库文档",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 16.dp),
@@ -352,8 +342,25 @@ fun ChatWorkspaceScreen(
 }
 
 @Composable
-private fun DoubaoWelcomeStage(
+private fun ErrorBannerCard(message: String) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChatWelcomeStage(
     voiceLabel: String,
+    errorMessage: String?,
     onPickPrompt: (String) -> Unit,
     onStartVoiceCall: () -> Unit,
 ) {
@@ -363,6 +370,12 @@ private fun DoubaoWelcomeStage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (!errorMessage.isNullOrBlank()) {
+            item(key = "welcome_error") {
+                ErrorBannerCard(message = errorMessage)
+            }
+        }
+
         item {
             Spacer(modifier = Modifier.height(20.dp))
             Surface(
@@ -501,7 +514,6 @@ private fun AssistantMessageBlock(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 深度思考折叠块
         if (!message.reasoning.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -547,7 +559,6 @@ private fun AssistantMessageBlock(
             }
         }
 
-        // 工具调用与进度折叠块
         if (message.toolCalls.isNotEmpty() || message.progress.isNotEmpty()) {
             val latestProgress = message.progress.lastOrNull()?.text
             Surface(
@@ -609,7 +620,6 @@ private fun AssistantMessageBlock(
             }
         }
 
-        // 合规告警卡片
         val violation = message.complianceViolation
         if (violation != null) {
             Surface(
@@ -629,7 +639,7 @@ private fun AssistantMessageBlock(
                     )
                     Column {
                         Text(
-                            text = violation.notice.ifBlank { "该回复未通过安全合规审核，已隐藏。" },
+                            text = violation.notice.ifBlank { "该回复未通过安全合规审核，已隐藏" },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
@@ -765,7 +775,7 @@ private fun HitlInterruptCard(
 }
 
 @Composable
-private fun DoubaoComposerBar(
+private fun ChatComposerBar(
     text: String,
     onTextChange: (String) -> Unit,
     isStreaming: Boolean,

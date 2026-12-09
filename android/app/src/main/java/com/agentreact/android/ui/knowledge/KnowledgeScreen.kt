@@ -91,7 +91,7 @@ fun KnowledgeScreen(
                     Text("暂无可用知识库", style = MaterialTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "同步你在服务端创建的知识库后，可在此一键开启检索挂载。",
+                        text = "同步你在服务端创建的知识库后，可在此一键开启检索挂载",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

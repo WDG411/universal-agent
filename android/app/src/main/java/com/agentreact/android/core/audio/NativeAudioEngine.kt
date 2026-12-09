@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
@@ -31,7 +32,7 @@ enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
  * - AudioManager.MODE_IN_COMMUNICATION + 硬件级 AcousticEchoCanceler / NoiseSuppressor / AGC
  * - 16kHz 单声道 PCM 采集 + 100ms 预滚缓冲 + 快速能量门控 VAD（420ms 尾静音切分）
  * - 支持边说话边吐出 20ms PCM 帧（用于 WebSocket 全双工实时推流）
- * - 后台专用单线程准备与播放音频帧，避免阻塞主线程与收包线程
+ * - 后台专用单线程准备与播放音频帧，销毁时回收线程池，所有 MediaPlayer 访问统一加锁串行化
  */
 class NativeAudioEngine(private val context: Context) {
 
@@ -45,7 +46,8 @@ class NativeAudioEngine(private val context: Context) {
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val playbackExecutor = Executors.newSingleThreadExecutor()
+    private val playbackLock = Any()
+    private var playbackExecutor: ExecutorService? = null
     private val playbackGen = AtomicLong(0L)
     private var audioRecord: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
@@ -60,6 +62,15 @@ class NativeAudioEngine(private val context: Context) {
 
     @Volatile
     private var currentVolume: Float = 1.0f
+
+    private fun getOrCreatePlaybackExecutor(): ExecutorService = synchronized(playbackLock) {
+        val current = playbackExecutor
+        if (current != null && !current.isShutdown) {
+            current
+        } else {
+            Executors.newSingleThreadExecutor().also { playbackExecutor = it }
+        }
+    }
 
     fun configureCommunicationAudio(route: AudioRoute) {
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -90,7 +101,9 @@ class NativeAudioEngine(private val context: Context) {
     fun setPlaybackVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         currentVolume = clamped
-        runCatching { mediaPlayer?.setVolume(clamped, clamped) }
+        synchronized(playbackLock) {
+            runCatching { mediaPlayer?.setVolume(clamped, clamped) }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -208,65 +221,82 @@ class NativeAudioEngine(private val context: Context) {
 
     fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) {
         val gen = playbackGen.incrementAndGet()
-        playbackExecutor.execute {
-            if (playbackGen.get() != gen) return@execute
-            releasePlayerLocked()
-            val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
-            val tempFile = runCatching {
-                File.createTempFile("voice_chunk_", ".$ext", context.cacheDir).apply {
-                    writeBytes(bytes)
+        val executor = getOrCreatePlaybackExecutor()
+        runCatching {
+            executor.execute {
+                if (playbackGen.get() != gen) return@execute
+                synchronized(playbackLock) { releasePlayerLocked() }
+                val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
+                val tempFile = runCatching {
+                    File.createTempFile("voice_chunk_", ".$ext", context.cacheDir).apply {
+                        writeBytes(bytes)
+                    }
+                }.getOrNull() ?: run {
+                    onFinished()
+                    return@execute
                 }
-            }.getOrNull() ?: run {
-                onFinished()
-                return@execute
-            }
-            if (playbackGen.get() != gen) {
-                tempFile.delete()
-                return@execute
-            }
-            activeTempFile = tempFile
+                if (playbackGen.get() != gen) {
+                    tempFile.delete()
+                    return@execute
+                }
 
-            runCatching {
-                val player = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    setDataSource(tempFile.absolutePath)
-                    setVolume(currentVolume, currentVolume)
-                    setOnCompletionListener {
-                        tempFile.delete()
-                        if (playbackGen.get() == gen) onFinished()
+                runCatching {
+                    val player = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        setDataSource(tempFile.absolutePath)
+                        setVolume(currentVolume, currentVolume)
+                        setOnCompletionListener {
+                            tempFile.delete()
+                            if (playbackGen.get() == gen) onFinished()
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            tempFile.delete()
+                            if (playbackGen.get() == gen) onFinished()
+                            true
+                        }
+                        prepare()
                     }
-                    setOnErrorListener { _, _, _ ->
-                        tempFile.delete()
-                        if (playbackGen.get() == gen) onFinished()
-                        true
+                    val started = synchronized(playbackLock) {
+                        if (playbackGen.get() == gen) {
+                            activeTempFile = tempFile
+                            mediaPlayer = player
+                            player.setVolume(currentVolume, currentVolume)
+                            player.start()
+                            true
+                        } else {
+                            false
+                        }
                     }
-                    prepare()
-                    if (playbackGen.get() == gen) {
-                        start()
-                    } else {
-                        release()
+                    if (!started) {
+                        runCatching { player.release() }
                         tempFile.delete()
                     }
+                }.onFailure {
+                    tempFile.delete()
+                    if (playbackGen.get() == gen) onFinished()
                 }
-                if (playbackGen.get() == gen) {
-                    mediaPlayer = player
-                }
-            }.onFailure {
-                tempFile.delete()
-                if (playbackGen.get() == gen) onFinished()
             }
+        }.onFailure {
+            if (playbackGen.get() == gen) onFinished()
         }
     }
 
     fun stopPlayback() {
         playbackGen.incrementAndGet()
-        playbackExecutor.execute {
-            releasePlayerLocked()
+        val exec = synchronized(playbackLock) { playbackExecutor }
+        if (exec != null && !exec.isShutdown) {
+            runCatching {
+                exec.execute {
+                    synchronized(playbackLock) { releasePlayerLocked() }
+                }
+            }
+        } else {
+            synchronized(playbackLock) { releasePlayerLocked() }
         }
     }
 
@@ -291,7 +321,14 @@ class NativeAudioEngine(private val context: Context) {
 
     fun release() {
         stopCapture()
-        stopPlayback()
+        playbackGen.incrementAndGet()
+        val exec = synchronized(playbackLock) {
+            val current = playbackExecutor
+            playbackExecutor = null
+            releasePlayerLocked()
+            current
+        }
+        exec?.shutdownNow()
         audioManager.mode = AudioManager.MODE_NORMAL
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = false

@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.ui.theme.FlStatusPill
 import com.agentreact.android.voice.CallVisualState
+import com.agentreact.android.voice.CaptionRole
 import com.agentreact.android.voice.VoiceCallUiState
 import kotlinx.coroutines.delay
 
@@ -159,7 +160,6 @@ fun VoiceCallScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 顶栏：左侧自适应单行音色胶囊（防窄屏挤爆），右侧固定音频路由切换
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -216,7 +216,6 @@ fun VoiceCallScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // 居中动态呼吸光球
             Box(
                 modifier = Modifier.size(210.dp),
                 contentAlignment = Alignment.Center,
@@ -326,17 +325,19 @@ fun VoiceCallScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 items(uiState.captions) { item ->
+                                    val isUser = item.role == CaptionRole.USER
                                     Text(
-                                        text = "${if (item.role == "user") "你：" else "助手："}${item.text}",
+                                        text = "${if (isUser) "你：" else "助手："}${item.text}",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (item.role == "user") MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        color = if (isUser) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
                             }
                         } else {
                             val latest = uiState.captions.last()
+                            val isUser = latest.role == CaptionRole.USER
                             Text(
-                                text = "${if (latest.role == "user") "你：" else "助手："}${latest.text}",
+                                text = "${if (isUser) "你：" else "助手："}${latest.text}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

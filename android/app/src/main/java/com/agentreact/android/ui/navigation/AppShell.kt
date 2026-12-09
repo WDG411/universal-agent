@@ -58,14 +58,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 fun AppShell(prefsStore: PreferencesStore) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs by prefsStore.preferences.collectAsState(initial = AppPreferences())
-    val prefsRef = remember { mutableStateOf(prefs) }
-    prefsRef.value = prefs
+    val livePrefs = remember { AtomicReference(prefs) }
+    livePrefs.set(prefs)
 
     val appUpdater = remember { AppUpdater(context.applicationContext) }
     val previewPlayer = remember { VoicePreviewPlayer(context.applicationContext) }
@@ -99,24 +100,26 @@ fun AppShell(prefsStore: PreferencesStore) {
     var voiceConfig by remember { mutableStateOf<VoiceConfiguration?>(null) }
     var pendingCallThreadId by remember { mutableStateOf<String?>(null) }
 
-    val sessionExpiredHandlerRef = remember { mutableStateOf<() -> Unit>({}) }
+    val sessionExpiredHandlerRef = remember { AtomicReference<() -> Unit>({}) }
 
     val apiClient = remember {
         AgentApiClient(
-            baseUrlProvider = { prefsRef.value.serverUrl },
-            tokenProvider = { prefsRef.value.accessToken },
-            refreshTokenProvider = { prefsRef.value.refreshToken },
+            baseUrlProvider = { livePrefs.get().serverUrl },
+            tokenProvider = { livePrefs.get().accessToken },
+            refreshTokenProvider = { livePrefs.get().refreshToken },
             onTokensRefreshed = { newAccess, newRefresh ->
-                prefsRef.value = prefsRef.value.copy(
-                    accessToken = newAccess,
-                    refreshToken = newRefresh.ifBlank { prefsRef.value.refreshToken },
-                )
+                livePrefs.updateAndGet { current ->
+                    current.copy(
+                        accessToken = newAccess,
+                        refreshToken = newRefresh.ifBlank { current.refreshToken },
+                    )
+                }
                 scope.launch {
                     prefsStore.updateTokens(newAccess, newRefresh)
                 }
             },
             onSessionExpired = {
-                sessionExpiredHandlerRef.value.invoke()
+                sessionExpiredHandlerRef.get().invoke()
             },
         )
     }
@@ -126,7 +129,7 @@ fun AppShell(prefsStore: PreferencesStore) {
         VoiceCallController(
             context = context.applicationContext,
             wsTransport = wsTransport,
-            prefsProvider = { prefsRef.value },
+            prefsProvider = { livePrefs.get() },
             ensureThreadId = {
                 val created = apiClient.createThread("语音通话")
                 threads = listOf(created) + threads
@@ -145,15 +148,15 @@ fun AppShell(prefsStore: PreferencesStore) {
         previewPlayingVoiceId = null
     }
 
-    sessionExpiredHandlerRef.value = {
+    sessionExpiredHandlerRef.set {
         scope.launch(Dispatchers.Main) {
-            if (prefsRef.value.accessToken.isBlank()) return@launch
+            if (livePrefs.get().accessToken.isBlank()) return@launch
             activeChatCall?.cancel()
             activeChatCall = null
             isStreaming = false
             stopVoicePreview()
             callController.hangUp()
-            prefsRef.value = prefsRef.value.copy(accessToken = "", refreshToken = "")
+            livePrefs.updateAndGet { it.copy(accessToken = "", refreshToken = "") }
             prefsStore.clearSession()
             threads = emptyList()
             activeThreadId = null
@@ -175,7 +178,7 @@ fun AppShell(prefsStore: PreferencesStore) {
                 apiClient.fetchVoicePreview(
                     voiceId = if (isSystem) null else voiceId,
                     systemModelId = if (isSystem) voiceId else null,
-                    speed = prefsRef.value.speechSpeed,
+                    speed = livePrefs.get().speechSpeed,
                 )
             }.onSuccess { (bytes, mediaType) ->
                 previewLoadingVoiceId = null
@@ -210,14 +213,15 @@ fun AppShell(prefsStore: PreferencesStore) {
     DisposableEffect(Unit) {
         onDispose {
             activeChatCall?.cancel()
-            stopVoicePreview()
+            previewJob?.cancel()
+            previewPlayer.release()
             callController.hangUp()
         }
     }
 
     suspend fun reconcileVoiceConfig(config: VoiceConfiguration) {
         voiceConfig = config
-        val current = prefsRef.value
+        val current = livePrefs.get()
 
         val validAsrIds = config.asrModels.map { it.id }
         val nextAsr = if (validAsrIds.isNotEmpty() && current.selectedAsrId !in validAsrIds) {
@@ -250,11 +254,13 @@ fun AppShell(prefsStore: PreferencesStore) {
         }
 
         if (nextAsr != null || nextVoiceId != null) {
-            prefsRef.value = current.copy(
-                selectedAsrId = nextAsr ?: current.selectedAsrId,
-                selectedVoiceId = nextVoiceId ?: current.selectedVoiceId,
-                selectedVoiceIsSystem = nextVoiceIsSystem ?: current.selectedVoiceIsSystem,
-            )
+            livePrefs.updateAndGet {
+                it.copy(
+                    selectedAsrId = nextAsr ?: it.selectedAsrId,
+                    selectedVoiceId = nextVoiceId ?: it.selectedVoiceId,
+                    selectedVoiceIsSystem = nextVoiceIsSystem ?: it.selectedVoiceIsSystem,
+                )
+            }
             prefsStore.updateVoiceSelection(
                 asrId = nextAsr,
                 voiceId = nextVoiceId,
@@ -264,7 +270,7 @@ fun AppShell(prefsStore: PreferencesStore) {
     }
 
     fun refreshThreads() {
-        if (prefsRef.value.accessToken.isBlank()) return
+        if (livePrefs.get().accessToken.isBlank()) return
         scope.launch {
             runCatching { apiClient.listThreads() }.onSuccess { threads = it }
         }
@@ -291,7 +297,7 @@ fun AppShell(prefsStore: PreferencesStore) {
     }
 
     fun refreshAll() {
-        if (prefsRef.value.accessToken.isBlank()) return
+        if (livePrefs.get().accessToken.isBlank()) return
         scope.launch {
             runCatching { apiClient.listThreads() }.onSuccess { threads = it }
             runCatching { apiClient.listKnowledgeBases() }.onSuccess { knowledgeBases = it }
@@ -433,7 +439,7 @@ fun AppShell(prefsStore: PreferencesStore) {
             )
             messages = messages + userMsg + assistantPlaceholder
 
-            val validKbIds = prefsRef.value.mountedKbIds.filter { id ->
+            val validKbIds = livePrefs.get().mountedKbIds.filter { id ->
                 knowledgeBases.any { it.kbId == id }
             }
             val req = ChatStreamRequest(
@@ -530,7 +536,7 @@ fun AppShell(prefsStore: PreferencesStore) {
             if (voiceConfig == null) {
                 runCatching { apiClient.fetchVoiceConfig() }.onSuccess { reconcileVoiceConfig(it) }
             }
-            if (prefsRef.value.accessToken.isNotBlank()) {
+            if (livePrefs.get().accessToken.isNotBlank()) {
                 callController.startCall(threadId)
             }
         }
@@ -540,6 +546,7 @@ fun AppShell(prefsStore: PreferencesStore) {
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
+            streamError = null
             launchVoiceCallWithConfig(pendingCallThreadId)
         } else {
             streamError = "请授予麦克风权限以开启实时语音通话"
@@ -554,6 +561,7 @@ fun AppShell(prefsStore: PreferencesStore) {
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
+            streamError = null
             launchVoiceCallWithConfig(threadId)
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -588,18 +596,20 @@ fun AppShell(prefsStore: PreferencesStore) {
                         loginLoading = true
                         loginError = null
                         val cleanedUrl = serverUrl.trim().trimEnd('/')
-                        if (cleanedUrl.isNotBlank() && cleanedUrl != prefsRef.value.serverUrl) {
+                        if (cleanedUrl.isNotBlank() && cleanedUrl != livePrefs.get().serverUrl) {
                             prefsStore.updateServerUrl(cleanedUrl)
-                            prefsRef.value = prefsRef.value.copy(serverUrl = cleanedUrl)
+                            livePrefs.updateAndGet { it.copy(serverUrl = cleanedUrl) }
                         }
                         runCatching {
                             val session = apiClient.login(username.trim(), password)
                             val resolvedName = session.response.user?.username ?: username.trim()
-                            prefsRef.value = prefsRef.value.copy(
-                                accessToken = session.response.accessToken,
-                                refreshToken = session.refreshToken,
-                                username = resolvedName,
-                            )
+                            livePrefs.updateAndGet {
+                                it.copy(
+                                    accessToken = session.response.accessToken,
+                                    refreshToken = session.refreshToken,
+                                    username = resolvedName,
+                                )
+                            }
                             prefsStore.saveSession(
                                 token = session.response.accessToken,
                                 username = resolvedName,

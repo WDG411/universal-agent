@@ -211,7 +211,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. 实时语音设置（纯全双工 WebSocket，无废弃协议选项）
+            // 2. 实时语音设置（纯全双工 WebSocket）
             item { FlSectionHeader(title = "语音设置") }
             item {
                 FlTonalCard(modifier = Modifier.fillMaxWidth()) {
@@ -285,7 +285,7 @@ fun SettingsScreen(
                                     selected = selected,
                                     onClick = {
                                         onSelectVoice(voice.id, true)
-                                        if (isPlaying) {
+                                        if (isPlaying || isLoading) {
                                             onStopPreview()
                                         } else {
                                             onPreviewVoice(voice.id, true)
@@ -357,7 +357,7 @@ fun SettingsScreen(
                                         .clip(RoundedCornerShape(16.dp))
                                         .clickable {
                                             onSelectVoice(voice.id, false)
-                                            if (isPlaying) {
+                                            if (isPlaying || isLoading) {
                                                 onStopPreview()
                                             } else {
                                                 onPreviewVoice(voice.id, false)
@@ -374,7 +374,9 @@ fun SettingsScreen(
                                             selected = selected,
                                             onClick = {
                                                 onSelectVoice(voice.id, false)
-                                                onPreviewVoice(voice.id, false)
+                                                if (!isLoading && !isPlaying) {
+                                                    onPreviewVoice(voice.id, false)
+                                                }
                                             },
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
@@ -397,7 +399,7 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         IconButton(
                                             onClick = {
-                                                if (isPlaying) onStopPreview() else onPreviewVoice(voice.id, false)
+                                                if (isPlaying || isLoading) onStopPreview() else onPreviewVoice(voice.id, false)
                                             },
                                             modifier = Modifier.size(38.dp),
                                         ) {
@@ -625,7 +627,7 @@ fun SettingsScreen(
                         is UpdateState.ReadyToInstall -> {
                             Text(
                                 text = if (updateState.needsPermissionHint) {
-                                    "请在系统设置中允许「安装未知应用」，返回后点击下方按钮即可安装。"
+                                    "请在系统设置中允许「安装未知应用」，返回后点击下方按钮即可安装"
                                 } else {
                                     "安装包已就绪：${updateState.info.title}"
                                 },
