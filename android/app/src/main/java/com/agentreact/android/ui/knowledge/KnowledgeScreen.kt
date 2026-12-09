@@ -63,9 +63,11 @@ fun KnowledgeScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "开启后自动挂载到文字对话与实时语音通话",
+                            text = "开启后自动挂载到对话与语音通话",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -126,7 +128,7 @@ fun KnowledgeScreen(
                                     onCheckedChange = { onToggleKb(kb.kbId) },
                                 )
                             }
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = kb.name,
                                 style = MaterialTheme.typography.titleSmall,
@@ -134,12 +136,22 @@ fun KnowledgeScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            if (kb.description.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = kb.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = kb.description.ifBlank { "${kb.readyDocCount}/${kb.documents.size} 份就绪文档" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
+                                text = "${kb.readyDocCount}/${kb.documents.size} 份就绪文档",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

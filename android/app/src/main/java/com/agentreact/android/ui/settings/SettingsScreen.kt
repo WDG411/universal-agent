@@ -1,5 +1,6 @@
 package com.agentreact.android.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,7 +35,6 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +55,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -71,7 +72,6 @@ import androidx.compose.ui.unit.dp
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ThemeMode
-import com.agentreact.android.core.network.TransportMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
@@ -99,7 +99,6 @@ fun SettingsScreen(
     onPreviewVoice: (voiceId: String, isSystem: Boolean) -> Unit,
     onStopPreview: () -> Unit,
     onSelectSpeed: (Float) -> Unit,
-    onSelectTransport: (TransportMode) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onToggleAmoledBlack: (Boolean) -> Unit,
@@ -109,6 +108,8 @@ fun SettingsScreen(
     onInstallUpdate: (File) -> Unit,
 ) {
     var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
+    var editingServer by remember { mutableStateOf(false) }
+
     val activeAsrLabel = remember(prefs.selectedAsrId, voiceConfig) {
         voiceConfig?.asrModels?.find { it.id == prefs.selectedAsrId }?.label ?: prefs.selectedAsrId
     }
@@ -156,7 +157,7 @@ fun SettingsScreen(
                     FlSettingRow(
                         icon = Icons.Rounded.AccountCircle,
                         title = prefs.username.ifBlank { "已登录账号" },
-                        subtitle = "已连接，对话历史、知识库与语音同步中",
+                        subtitle = "已连接，对话与知识库同步中",
                         trailing = {
                             OutlinedButton(onClick = onLogout) {
                                 Text("退出")
@@ -171,24 +172,36 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Cloud,
                         title = "服务端地址（IPv6 优先）",
                         subtitle = prefs.serverUrl,
+                        trailing = {
+                            TextButton(onClick = { editingServer = !editingServer }) {
+                                Text(if (editingServer) "收起" else "修改")
+                            }
+                        },
                     )
-                    OutlinedTextField(
-                        value = serverDraft,
-                        onValueChange = { serverDraft = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        label = { Text("后端 URL（含端口，如 :8444）") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { onSaveServerUrl(serverDraft) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("保存服务端地址")
+                    AnimatedVisibility(visible = editingServer) {
+                        Column(modifier = Modifier.padding(top = 6.dp)) {
+                            OutlinedTextField(
+                                value = serverDraft,
+                                onValueChange = { serverDraft = it },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                label = { Text("后端 URL（含端口，如 :8444）") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = {
+                                    onSaveServerUrl(serverDraft)
+                                    editingServer = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("保存服务端地址")
+                            }
+                        }
                     }
                     if (!statusMessage.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = statusMessage,
                             style = MaterialTheme.typography.bodySmall,
@@ -198,40 +211,10 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. 实时语音与传输通道
-            item { FlSectionHeader(title = "语音与传输") }
+            // 2. 实时语音设置（纯全双工 WebSocket，无废弃协议选项）
+            item { FlSectionHeader(title = "语音设置") }
             item {
                 FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                    FlSettingRow(
-                        icon = Icons.Rounded.WifiTethering,
-                        title = "语音传输协议",
-                        subtitle = when (prefs.transportMode) {
-                            TransportMode.WS -> "全双工二进制 WebSocket（边说边传、首句快切、毫秒打断）"
-                            TransportMode.SSE -> "HTTP/2 单连接 SSE（兼容模式）"
-                            TransportMode.WEBRTC -> "WebRTC / LiveKit（二期规划）"
-                        },
-                    )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        val modes = listOf(
-                            TransportMode.WS to "WebSocket",
-                            TransportMode.SSE to "HTTP/2 SSE",
-                            TransportMode.WEBRTC to "WebRTC",
-                        )
-                        modes.forEachIndexed { index, (mode, label) ->
-                            SegmentedButton(
-                                selected = prefs.transportMode == mode,
-                                onClick = { onSelectTransport(mode) },
-                                shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
-                                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 12.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-
                     FlSettingRow(
                         icon = Icons.Rounded.Mic,
                         title = "语音识别模型（ASR）",
@@ -268,7 +251,7 @@ fun SettingsScreen(
                     FlSettingRow(
                         icon = Icons.Rounded.Speed,
                         title = "播报语速",
-                        subtitle = "${"%.1f".format(prefs.speechSpeed)}x（服务端原生合成）",
+                        subtitle = "${"%.1f".format(prefs.speechSpeed)}x",
                     )
                     Slider(
                         value = prefs.speechSpeed,
@@ -285,7 +268,7 @@ fun SettingsScreen(
                     FlSettingRow(
                         icon = Icons.Rounded.RecordVoiceOver,
                         title = "系统播报音色",
-                        subtitle = "当前：$activeVoiceLabel · 点击音色即选中并试听",
+                        subtitle = "当前：$activeVoiceLabel · 点击切换并试听",
                     )
                     val systemVoices = voiceConfig?.systemVoices.orEmpty()
                     if (systemVoices.isNotEmpty()) {
@@ -462,7 +445,7 @@ fun SettingsScreen(
             }
 
             // 3. 系统主题与 Material You 外观
-            item { FlSectionHeader(title = "外观与主题（Material You）") }
+            item { FlSectionHeader(title = "外观与主题") }
             item {
                 FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                     FlSettingRow(
@@ -568,7 +551,7 @@ fun SettingsScreen(
                     FlSettingRow(
                         icon = Icons.Rounded.SystemUpdate,
                         title = "当前版本 v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
-                        subtitle = "直连 GitHub Releases (android-dev) 覆盖安装，保留登录态",
+                        subtitle = "覆盖安装保留登录态",
                     )
 
                     when (updateState) {
@@ -585,7 +568,7 @@ fun SettingsScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "正在检查 GitHub 最新构建…",
+                                text = "正在检查最新版本…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

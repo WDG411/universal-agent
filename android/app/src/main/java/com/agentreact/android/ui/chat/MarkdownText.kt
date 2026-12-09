@@ -3,25 +3,35 @@ package com.agentreact.android.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,14 +42,19 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 private sealed interface MdBlock {
     data class Code(val language: String, val content: String) : MdBlock
     data class TextBlock(val lines: List<String>) : MdBlock
 }
+
+private val ORDERED_LIST_RE = Regex("""^(\d+)\.\s+(.*)$""")
+private val MD_LINK_RE = Regex("""\[([^\]]+)]\((https?://[^)]+)\)""")
 
 @Composable
 fun MarkdownText(
@@ -51,12 +66,20 @@ fun MarkdownText(
     val clipboard = LocalClipboardManager.current
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val primaryColor = MaterialTheme.colorScheme.primary
 
     SelectionContainer(modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             blocks.forEach { block ->
                 when (block) {
                     is MdBlock.Code -> {
+                        var copied by remember(block.content) { mutableStateOf(false) }
+                        LaunchedEffect(copied) {
+                            if (copied) {
+                                delay(1500)
+                                copied = false
+                            }
+                        }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = codeBg,
@@ -77,14 +100,17 @@ fun MarkdownText(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     IconButton(
-                                        onClick = { clipboard.setText(AnnotatedString(block.content)) },
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(block.content))
+                                            copied = true
+                                        },
                                         modifier = Modifier.size(28.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.ContentCopy,
-                                            contentDescription = "复制代码",
+                                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            contentDescription = if (copied) "已复制" else "复制代码",
                                             modifier = Modifier.size(15.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (copied) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -108,35 +134,78 @@ fun MarkdownText(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             block.lines.forEach { rawLine ->
                                 val line = rawLine.trimEnd()
+                                val orderedMatch = ORDERED_LIST_RE.matchEntire(line)
                                 when {
                                     line.isBlank() -> Spacer(modifier = Modifier.height(2.dp))
+                                    line == "---" || line == "***" -> HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    )
                                     line.startsWith("### ") -> Text(
-                                        text = renderInline(line.removePrefix("### "), inlineCodeBg),
+                                        text = renderInline(line.removePrefix("### "), inlineCodeBg, primaryColor),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = textColor,
                                     )
                                     line.startsWith("## ") -> Text(
-                                        text = renderInline(line.removePrefix("## "), inlineCodeBg),
+                                        text = renderInline(line.removePrefix("## "), inlineCodeBg, primaryColor),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = textColor,
                                     )
                                     line.startsWith("# ") -> Text(
-                                        text = renderInline(line.removePrefix("# "), inlineCodeBg),
+                                        text = renderInline(line.removePrefix("# "), inlineCodeBg, primaryColor),
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = textColor,
                                     )
+                                    line.startsWith("> ") -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(IntrinsicSize.Min)
+                                                .padding(vertical = 2.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(3.dp)
+                                                    .fillMaxHeight()
+                                                    .background(primaryColor.copy(alpha = 0.55f), RoundedCornerShape(2.dp)),
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = renderInline(line.removePrefix("> "), inlineCodeBg, primaryColor),
+                                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                    orderedMatch != null -> {
+                                        Row(modifier = Modifier.fillMaxWidth()) {
+                                            Text(
+                                                text = "${orderedMatch.groupValues[1]}. ",
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                fontWeight = FontWeight.Medium,
+                                                color = primaryColor,
+                                            )
+                                            Text(
+                                                text = renderInline(orderedMatch.groupValues[2], inlineCodeBg, primaryColor),
+                                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                                                color = textColor,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
                                     line.startsWith("- ") || line.startsWith("* ") -> {
                                         Row(modifier = Modifier.fillMaxWidth()) {
                                             Text(
                                                 text = "•  ",
                                                 style = MaterialTheme.typography.bodyLarge,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = primaryColor,
                                             )
                                             Text(
-                                                text = renderInline(line.drop(2), inlineCodeBg),
+                                                text = renderInline(line.drop(2), inlineCodeBg, primaryColor),
                                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                                 color = textColor,
                                                 modifier = Modifier.weight(1f),
@@ -144,7 +213,7 @@ fun MarkdownText(
                                         }
                                     }
                                     else -> Text(
-                                        text = renderInline(line, inlineCodeBg),
+                                        text = renderInline(line, inlineCodeBg, primaryColor),
                                         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                         color = textColor,
                                     )
@@ -200,14 +269,25 @@ private fun parseBlocks(markdown: String): List<MdBlock> {
     return result
 }
 
-private fun renderInline(text: String, inlineCodeBg: Color): AnnotatedString {
-    // Strip markdown citation anchors like [来源](#source-xxx) into compact [来源]
+private fun renderInline(text: String, inlineCodeBg: Color, primaryColor: Color): AnnotatedString {
     val cleaned = text.replace(Regex("""\[([^\]]+)]\(#source-[^)]+\)"""), " [$1] ")
     return buildAnnotatedString {
         var i = 0
         val n = cleaned.length
         while (i < n) {
+            val linkMatch = if (cleaned[i] == '[') MD_LINK_RE.matchAt(cleaned, i) else null
             when {
+                linkMatch != null -> {
+                    withStyle(
+                        SpanStyle(
+                            color = primaryColor,
+                            textDecoration = TextDecoration.Underline,
+                        ),
+                    ) {
+                        append(linkMatch.groupValues[1])
+                    }
+                    i = linkMatch.range.last + 1
+                }
                 cleaned.startsWith("**", i) -> {
                     val end = cleaned.indexOf("**", i + 2)
                     if (end > i + 2) {

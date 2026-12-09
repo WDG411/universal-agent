@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EditNote
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -75,18 +79,20 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.ui.theme.FlTonalCard
+import kotlinx.coroutines.delay
 
 private val QUICK_PROMPTS = listOf(
-    "帮我总结一下今天的工作重点",
-    "用通俗的语言解释 WebRTC 抗弱网原理",
-    "帮我起草一封简洁礼貌的周报邮件",
-    "检索我的知识库，看看里面有哪些核心资料",
+    "帮我梳理今天的工作重点和待办清单",
+    "把这段文字润色成简洁礼貌的邮件",
+    "检索我的知识库，总结里面的核心资料",
+    "给我 3 个周末放松又充实的安排建议",
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,6 +155,8 @@ fun ChatWorkspaceScreen(
                                 text = "已挂载 ${mountedKbs.size} 个知识库",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -192,54 +200,74 @@ fun ChatWorkspaceScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (messages.isEmpty() && !isLoadingMessages) {
-                DoubaoWelcomeStage(
-                    voiceLabel = voiceLabel,
-                    onPickPrompt = { prompt ->
-                        if (!isStreaming) onSendMessage(prompt)
-                    },
-                    onStartVoiceCall = onStartVoiceCall,
-                )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    items(messages, key = { it.id }) { msg ->
-                        if (msg.role == "user") {
-                            UserMessageBubble(msg)
-                        } else {
-                            AssistantMessageBlock(
-                                message = msg,
-                                isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
-                            )
-                        }
+            when {
+                isLoadingMessages && messages.isEmpty() -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                        Text(
+                            text = "正在加载历史消息…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-
-                    if (pendingInterrupt != null) {
-                        item(key = "interrupt_${pendingInterrupt.interruptId}") {
-                            HitlInterruptCard(
-                                interrupt = pendingInterrupt,
-                                onResolve = onResolveInterrupt,
-                            )
-                        }
-                    }
-
-                    if (!streamError.isNullOrBlank()) {
-                        item(key = "stream_error") {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = streamError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                }
+                messages.isEmpty() -> {
+                    DoubaoWelcomeStage(
+                        voiceLabel = voiceLabel,
+                        onPickPrompt = { prompt ->
+                            if (!isStreaming) onSendMessage(prompt)
+                        },
+                        onStartVoiceCall = onStartVoiceCall,
+                    )
+                }
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        items(messages, key = { it.id }) { msg ->
+                            if (msg.role == "user") {
+                                UserMessageBubble(msg)
+                            } else {
+                                AssistantMessageBlock(
+                                    message = msg,
+                                    isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
                                 )
+                            }
+                        }
+
+                        if (pendingInterrupt != null) {
+                            item(key = "interrupt_${pendingInterrupt.interruptId}") {
+                                HitlInterruptCard(
+                                    interrupt = pendingInterrupt,
+                                    onResolve = onResolveInterrupt,
+                                )
+                            }
+                        }
+
+                        if (!streamError.isNullOrBlank()) {
+                            item(key = "stream_error") {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = streamError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -331,14 +359,14 @@ private fun DoubaoWelcomeStage(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             Surface(
-                modifier = Modifier.size(64.dp),
+                modifier = Modifier.size(60.dp),
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primaryContainer,
             ) {
@@ -347,7 +375,7 @@ private fun DoubaoWelcomeStage(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(28.dp),
                     )
                 }
             }
@@ -359,18 +387,17 @@ private fun DoubaoWelcomeStage(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "多轮对话 · 知识库检索 · 实时语音通话",
+                text = "多轮对话 · 知识库检索 · 全双工实时语音",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
         }
 
-        // 实时语音通话入口卡片（遵循系统 Material You 色阶）
         item {
             FlTonalCard(
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f),
                 onClick = onStartVoiceCall,
             ) {
                 Row(
@@ -415,6 +442,7 @@ private fun DoubaoWelcomeStage(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
@@ -459,7 +487,15 @@ private fun AssistantMessageBlock(
 ) {
     var reasoningExpanded by remember(message.id) { mutableStateOf(false) }
     var toolsExpanded by remember(message.id) { mutableStateOf(false) }
+    var copied by remember(message.id) { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1500)
+            copied = false
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -615,11 +651,20 @@ private fun AssistantMessageBlock(
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else if (isStreamingThis) {
-                Text(
-                    text = "正在生成回复…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Text(
+                        text = "正在生成回复…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             if (!isStreamingThis && message.content.isNotBlank()) {
@@ -628,17 +673,26 @@ private fun AssistantMessageBlock(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                        onClick = {
+                            clipboard.setText(AnnotatedString(message.content))
+                            copied = true
+                        },
                         modifier = Modifier.size(30.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = "复制回复",
+                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (copied) "已复制" else "复制回复",
                             modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (message.durationMs != null && message.durationMs > 0) {
+                    if (copied) {
+                        Text(
+                            text = "已复制",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else if (message.durationMs != null && message.durationMs > 0) {
                         Text(
                             text = "%.1fs".format(message.durationMs / 1000f),
                             style = MaterialTheme.typography.labelSmall,
@@ -765,8 +819,8 @@ private fun DoubaoComposerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.Bottom,
             ) {
                 IconButton(
                     onClick = onOpenKbPicker,
@@ -782,6 +836,7 @@ private fun DoubaoComposerBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 38.dp)
                         .padding(horizontal = 4.dp, vertical = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -799,6 +854,12 @@ private fun DoubaoComposerBar(
                         onValueChange = onTextChange,
                         minLines = 1,
                         maxLines = 4,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                if (text.isNotBlank() && !isStreaming) onSend()
+                            },
+                        ),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),

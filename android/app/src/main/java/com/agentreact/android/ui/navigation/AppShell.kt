@@ -41,7 +41,6 @@ import com.agentreact.android.core.network.ProgressItem
 import com.agentreact.android.core.network.ResumeDecisionPayload
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.core.network.ToolCallItem
-import com.agentreact.android.core.network.TransportMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.AppUpdater
 import com.agentreact.android.core.update.UpdateState
@@ -51,9 +50,7 @@ import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.settings.SettingsScreen
 import com.agentreact.android.ui.theme.AgentVoiceTheme
 import com.agentreact.android.ui.voice.VoiceCallScreen
-import com.agentreact.android.voice.SseVoiceTransport
 import com.agentreact.android.voice.VoiceCallController
-import com.agentreact.android.voice.WebRtcVoiceTransport
 import com.agentreact.android.voice.WsVoiceTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -124,19 +121,11 @@ fun AppShell(prefsStore: PreferencesStore) {
         )
     }
     val wsTransport = remember { WsVoiceTransport(apiClient) }
-    val sseTransport = remember { SseVoiceTransport(apiClient) }
-    val webRtcTransport = remember { WebRtcVoiceTransport() }
 
     val callController = remember {
         VoiceCallController(
             context = context.applicationContext,
-            transportProvider = {
-                when (prefsRef.value.transportMode) {
-                    TransportMode.WS -> wsTransport
-                    TransportMode.SSE -> sseTransport
-                    TransportMode.WEBRTC -> webRtcTransport
-                }
-            },
+            wsTransport = wsTransport,
             prefsProvider = { prefsRef.value },
             ensureThreadId = {
                 val created = apiClient.createThread("语音通话")
@@ -791,9 +780,6 @@ fun AppShell(prefsStore: PreferencesStore) {
                             onStopPreview = ::stopVoicePreview,
                             onSelectSpeed = { spd ->
                                 scope.launch { prefsStore.updateVoiceSelection(speed = spd) }
-                            },
-                            onSelectTransport = { mode ->
-                                scope.launch { prefsStore.updateTransportMode(mode) }
                             },
                             onSelectThemeMode = { mode ->
                                 scope.launch { prefsStore.updateTheme(mode = mode) }

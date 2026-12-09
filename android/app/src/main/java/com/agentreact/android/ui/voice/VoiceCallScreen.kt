@@ -23,8 +23,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,7 +48,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,11 +61,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.ui.theme.FlStatusPill
 import com.agentreact.android.voice.CallVisualState
 import com.agentreact.android.voice.VoiceCallUiState
+import kotlinx.coroutines.delay
 
 @Composable
 fun VoiceCallScreen(
@@ -74,15 +80,36 @@ fun VoiceCallScreen(
     onHangUp: () -> Unit,
 ) {
     var captionsExpanded by remember { mutableStateOf(false) }
+    var elapsedSeconds by remember(uiState.active) { mutableIntStateOf(0) }
+    val captionListState = rememberLazyListState()
+
+    LaunchedEffect(uiState.active) {
+        if (!uiState.active) return@LaunchedEffect
+        elapsedSeconds = 0
+        while (true) {
+            delay(1000)
+            elapsedSeconds += 1
+        }
+    }
+
+    LaunchedEffect(uiState.captions.size, uiState.captions.lastOrNull()?.text?.length, captionsExpanded) {
+        if (captionsExpanded && uiState.captions.isNotEmpty()) {
+            captionListState.animateScrollToItem(uiState.captions.lastIndex)
+        }
+    }
+
+    val durationText = remember(elapsedSeconds) {
+        "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
+    }
 
     val (statusTitle, statusSub) = when (uiState.visualState) {
-        CallVisualState.CONNECTING -> "正在建立通信音频…" to "启用硬件回声消除与降噪"
-        CallVisualState.MUTED -> "麦克风已静音" to "轻点下方麦克风恢复对话"
-        CallVisualState.CHECKING_BARGE_IN -> "正在识别插话意图…" to "若为随口附和将继续播报"
-        CallVisualState.SPEAKING -> "正在回答" to "可直接开口提问打断，随口附和不会中断"
-        CallVisualState.THINKING -> "思考中…" to "正在生成口语回复"
-        CallVisualState.LISTENING_ACTIVE -> "正在聆听…" to "说完停顿即可自动发送"
-        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> "请说话" to "息屏/切后台仍保持通话连接"
+        CallVisualState.CONNECTING -> "正在连接…" to "启用全双工音频与回声消除"
+        CallVisualState.MUTED -> "已静音" to "轻点下方麦克风恢复对话"
+        CallVisualState.CHECKING_BARGE_IN -> "识别插话中…" to "随口附和不会中断播报"
+        CallVisualState.SPEAKING -> "正在回答" to "直接开口即可打断"
+        CallVisualState.THINKING -> "思考中…" to "正在生成语音回复"
+        CallVisualState.LISTENING_ACTIVE -> "正在聆听…" to "说完停顿自动发送"
+        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> "请说话" to "通话中 · $durationText"
     }
 
     val routeLabel = when (uiState.audioRoute) {
@@ -132,15 +159,38 @@ fun VoiceCallScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // 顶栏：左侧自适应单行音色胶囊（防窄屏挤爆），右侧固定音频路由切换
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlStatusPill(text = voiceLabel, dotColor = MaterialTheme.colorScheme.primary)
-                    FlStatusPill(text = uiState.transportLabel, dotColor = MaterialTheme.colorScheme.secondary)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                        Text(
+                            text = "$voiceLabel · $durationText",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.width(10.dp))
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -154,7 +204,7 @@ fun VoiceCallScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(routeIcon, contentDescription = routeLabel, modifier = Modifier.size(16.dp))
-                        Text(routeLabel, style = MaterialTheme.typography.labelMedium)
+                        Text(routeLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }
@@ -166,7 +216,7 @@ fun VoiceCallScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // 居中动态呼吸光球（完全适配系统主题色）
+            // 居中动态呼吸光球
             Box(
                 modifier = Modifier.size(210.dp),
                 contentAlignment = Alignment.Center,
@@ -271,6 +321,7 @@ fun VoiceCallScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         if (captionsExpanded) {
                             LazyColumn(
+                                state = captionListState,
                                 modifier = Modifier.heightIn(max = 200.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -288,6 +339,7 @@ fun VoiceCallScreen(
                                 text = "${if (latest.role == "user") "你：" else "助手："}${latest.text}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }

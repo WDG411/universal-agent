@@ -68,7 +68,7 @@ class AgentApiClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(Ipv6PreferDns)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 SSE / WebSocket
+        .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 WebSocket / 文字流
         .writeTimeout(30, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS) // WebSocket 心跳保活
         .build()
@@ -457,38 +457,6 @@ class AgentApiClient(
                 .build()
             Request.Builder().url(apiUrl("/voice/barge-in")).withAuth().post(multipart).build()
         }
-    }
-
-    fun buildVoiceChatStreamRequest(
-        threadId: String,
-        asrModelId: String,
-        voiceId: String?,
-        systemModelId: String?,
-        speed: Float,
-        kbIds: Set<String>,
-        wavBytes: ByteArray? = null,
-        text: String? = null,
-    ): Request {
-        val builder = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("thread_id", threadId)
-            .addFormDataPart("asr_model_id", asrModelId)
-            .addFormDataPart("speed", speed.toString())
-            .addFormDataPart("kb_ids", json.encodeToString(kbIds.toList()))
-            .addFormDataPart("models", "{}")
-        if (!voiceId.isNullOrBlank()) builder.addFormDataPart("voice_id", voiceId)
-        if (!systemModelId.isNullOrBlank()) builder.addFormDataPart("system_model_id", systemModelId)
-        if (!text.isNullOrBlank()) {
-            builder.addFormDataPart("text", text)
-        } else if (wavBytes != null) {
-            builder.addFormDataPart("audio", "speech.wav", wavBytes.toRequestBody(wavMedia))
-        }
-        return Request.Builder()
-            .url(apiUrl("/voice/chat/stream"))
-            .withAuth()
-            .header("Accept", "text/event-stream")
-            .post(builder.build())
-            .build()
     }
 
     private inline fun <reified T> executeAuthorizedJson(noinline buildRequest: () -> Request): T {

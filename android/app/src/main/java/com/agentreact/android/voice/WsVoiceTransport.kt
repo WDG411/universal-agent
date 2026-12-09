@@ -3,8 +3,6 @@ package com.agentreact.android.voice
 import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.VoiceBargeInResponse
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -22,14 +20,11 @@ import okio.ByteString.Companion.toByteString
  * 全双工二进制 WebSocket 语音传输层（对接 WS /api/voice/ws）：
  * - 通话期间复用单条长连接，边说话边推送 20ms PCM 二进制帧；
  * - 服务端首句逗号快切并直接下推原始音频二进制帧（无 Base64 开销）；
- * - 支持毫秒级同连接 interrupt 打断。
+ * - 支持毫秒级同连接 interrupt 打断与 4401 令牌过期自动续期重连。
  */
 class WsVoiceTransport(
     private val api: AgentApiClient,
-) : VoiceTransport {
-
-    override val transportLabel: String = "WebSocket 全双工"
-
+) {
     @Volatile
     private var webSocket: WebSocket? = null
 
@@ -87,7 +82,7 @@ class WsVoiceTransport(
                         }
                         "audio_abort" -> eventCallback?.invoke(VoiceTransportEvent.AudioAbort)
                         "error" -> {
-                            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "WebSocket 语音处理失败"
+                            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "语音处理失败"
                             eventCallback?.invoke(VoiceTransportEvent.Error(msg))
                         }
                         "done" -> eventCallback?.invoke(VoiceTransportEvent.Done)
@@ -117,13 +112,13 @@ class WsVoiceTransport(
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                     isOpen = false
                     val code = response?.code
-                    if (code == 401) {
+                    if (code == 401 || code == 403) {
                         handleUnauthorizedReconnect()
                         return
                     }
                     val hint = when (code) {
-                        404, 400, 426 -> "服务端尚未开启 /api/voice/ws（HTTP $code），可先在设置切换 HTTP/2 SSE 或部署当前分支后端"
-                        else -> "WebSocket 连接中断：${t.message ?: "请检查网络"}"
+                        404, 400, 426 -> "语音通道连接失败（HTTP $code），请确认服务端已部署最新 /api/voice/ws"
+                        else -> "连接中断：${t.message ?: "请检查网络"}"
                     }
                     eventCallback?.invoke(VoiceTransportEvent.Error(hint))
                     eventCallback?.invoke(VoiceTransportEvent.Done)
@@ -200,17 +195,11 @@ class WsVoiceTransport(
         eventCallback = null
     }
 
-    override fun streamTurn(request: VoiceTurnRequest): Flow<VoiceTransportEvent> = emptyFlow()
-
-    override suspend fun evaluateBargeIn(
+    suspend fun evaluateBargeIn(
         asrModelId: String,
         wavBytes: ByteArray,
         speakingContext: String,
     ): VoiceBargeInResponse {
         return api.evaluateBargeIn(asrModelId, wavBytes, speakingContext)
-    }
-
-    override fun cancelActiveTurn() {
-        sendInterrupt()
     }
 }
