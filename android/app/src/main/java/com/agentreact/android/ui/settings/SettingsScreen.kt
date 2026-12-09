@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -111,6 +112,7 @@ fun SettingsScreen(
     onToggleDynamicColor: (Boolean) -> Unit,
     onToggleAmoledBlack: (Boolean) -> Unit,
     onSelectAccentKey: (String) -> Unit,
+    onToggleAutoDownloadUpdates: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: (UpdateInfo) -> Unit,
     onInstallUpdate: (File) -> Unit,
@@ -466,6 +468,25 @@ fun SettingsScreen(
                         title = "当前版本 v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
                         subtitle = "覆盖安装保留登录态",
                     )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    )
+
+                    FlSettingRow(
+                        icon = Icons.Rounded.Download,
+                        title = "收到新版本自动下载并安装",
+                        subtitle = "构建完成后自动下载并拉起系统安装",
+                        trailing = {
+                            Switch(
+                                checked = prefs.autoDownloadUpdates,
+                                onCheckedChange = onToggleAutoDownloadUpdates,
+                            )
+                        },
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     when (updateState) {
                         UpdateState.Idle -> {

@@ -1,12 +1,25 @@
 package com.agentreact.android.core.update
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.agentreact.android.BuildConfig
+import com.agentreact.android.core.network.AgentApiClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -19,6 +32,8 @@ import java.util.concurrent.TimeUnit
 
 private const val RELEASE_API_URL =
     "https://api.github.com/repos/WDG411/universal-agent/releases/tags/android-dev"
+private const val UPDATE_NOTIFICATION_CHANNEL_ID = "app_updates"
+private const val UPDATE_NOTIFICATION_ID = 4102
 
 @Serializable
 private data class GitHubReleaseResponse(
@@ -34,6 +49,18 @@ private data class GitHubAsset(
     val name: String = "",
     val size: Long = 0L,
     @SerialName("browser_download_url") val downloadUrl: String = "",
+)
+
+@Serializable
+private data class BackendAndroidRelease(
+    @SerialName("build_number") val buildNumber: Int = 0,
+    @SerialName("version_name") val versionName: String = "",
+    val title: String = "",
+    val notes: String = "",
+    @SerialName("apk_url") val apkUrl: String = "",
+    @SerialName("apk_size_bytes") val apkSizeBytes: Long = 0L,
+    val sha: String = "",
+    @SerialName("published_at") val publishedAt: String = "",
 )
 
 data class UpdateInfo(
@@ -65,7 +92,42 @@ class AppUpdater(private val context: Context) {
         .followRedirects(true)
         .build()
 
-    suspend fun checkForUpdate(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+    private fun BackendAndroidRelease.toUpdateInfoOrNull(): UpdateInfo? {
+        if (buildNumber <= BuildConfig.VERSION_CODE || apkUrl.isBlank()) return null
+        return UpdateInfo(
+            buildNumber = buildNumber,
+            versionName = versionName.ifBlank { "0.1.$buildNumber" },
+            title = title.ifBlank { "Build #$buildNumber" },
+            notes = notes.trim(),
+            apkUrl = apkUrl,
+            apkSizeBytes = apkSizeBytes,
+            publishedAt = publishedAt,
+        )
+    }
+
+    /**
+     * 优先查询后端 Webhook 缓存的最新版本，若后端尚未收到推送则自动回退到 GitHub Releases API。
+     */
+    suspend fun checkForUpdate(apiClient: AgentApiClient? = null): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+        if (apiClient != null) {
+            val fromBackend = runCatching {
+                apiClient.executeAuthorized {
+                    apiClient.buildAuthorizedGetRequest("/app/android-release/latest")
+                }.use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val raw = resp.body?.string()?.trim().orEmpty()
+                    if (raw.isBlank() || raw == "null") return@use null
+                    json.decodeFromString(BackendAndroidRelease.serializer(), raw).toUpdateInfoOrNull()
+                }
+            }.getOrNull()
+            if (fromBackend != null) {
+                return@withContext Result.success(fromBackend)
+            }
+        }
+        checkGitHubRelease()
+    }
+
+    private suspend fun checkGitHubRelease(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
             val request = Request.Builder()
                 .url(RELEASE_API_URL)
@@ -97,6 +159,63 @@ class AppUpdater(private val context: Context) {
                     publishedAt = release.publishedAt,
                 )
             }
+        }
+    }
+
+    /**
+     * 订阅后端 `/api/app/android-release/events` SSE 长连接，GitHub Actions 构建完成后秒级收到新版本通知。
+     */
+    suspend fun subscribeReleaseEvents(
+        apiClient: AgentApiClient,
+        onRelease: (UpdateInfo) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        var backoffMs = 3_000L
+        while (currentCoroutineContext().isActive) {
+            try {
+                apiClient.executeAuthorized {
+                    apiClient.buildAuthorizedGetRequest(
+                        path = "/app/android-release/events",
+                        accept = "text/event-stream",
+                    )
+                }.use { resp ->
+                    if (!resp.isSuccessful) {
+                        error("HTTP ${resp.code}")
+                    }
+                    backoffMs = 3_000L
+                    val source = resp.body?.source() ?: return@use
+                    var eventType = ""
+                    val dataLines = StringBuilder()
+
+                    while (currentCoroutineContext().isActive && !source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        when {
+                            line.startsWith("event:") -> eventType = line.removePrefix("event:").trim()
+                            line.startsWith("data:") -> {
+                                if (dataLines.isNotEmpty()) dataLines.append('\n')
+                                dataLines.append(line.removePrefix("data:").trim())
+                            }
+                            line.isBlank() -> {
+                                if (eventType == "release" && dataLines.isNotEmpty()) {
+                                    runCatching {
+                                        json.decodeFromString(
+                                            BackendAndroidRelease.serializer(),
+                                            dataLines.toString(),
+                                        ).toUpdateInfoOrNull()
+                                    }.getOrNull()?.let(onRelease)
+                                }
+                                eventType = ""
+                                dataLines.setLength(0)
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // 网络抖动或服务重启时指数退避重连
+            }
+            delay(backoffMs)
+            backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
         }
     }
 
@@ -154,6 +273,58 @@ class AppUpdater(private val context: Context) {
             }
             targetFile
         }
+    }
+
+    /**
+     * 发送系统通知栏提醒，点击通知直接拉起系统安装器安装已下载好的 APK。
+     */
+    fun showUpdateReadyNotification(info: UpdateInfo, apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                UPDATE_NOTIFICATION_CHANNEL_ID,
+                "应用更新",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "新版本构建完成并自动下载后提醒安装"
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile,
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            info.buildNumber,
+            installIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, UPDATE_NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("新版本 ${info.versionName} 已就绪")
+            .setContentText("点击立即覆盖安装（${info.title}）")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching { manager.notify(UPDATE_NOTIFICATION_ID, notification) }
     }
 
     /**

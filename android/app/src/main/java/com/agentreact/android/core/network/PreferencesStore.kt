@@ -38,6 +38,7 @@ data class AppPreferences(
     val mountedKbIds: Set<String> = emptySet(),
     val selectedModels: Map<String, String> = emptyMap(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
+    val autoDownloadUpdates: Boolean = true,
 )
 
 class PreferencesStore(private val context: Context) {
@@ -60,6 +61,7 @@ class PreferencesStore(private val context: Context) {
         val MOUNTED_KB_IDS = stringSetPreferencesKey("mounted_kb_ids")
         val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
+        val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -95,6 +97,7 @@ class PreferencesStore(private val context: Context) {
             mountedKbIds = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet(),
             selectedModels = decodedModels,
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
+            autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
         )
     }
 
@@ -178,6 +181,12 @@ class PreferencesStore(private val context: Context) {
             val current = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet()
             val trimmed = (current + key).toList().takeLast(50).toSet()
             prefs[Keys.DISMISSED_ANNOUNCEMENTS] = trimmed
+        }
+    }
+
+    suspend fun updateAutoDownloadUpdates(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.AUTO_DOWNLOAD_UPDATES] = enabled
         }
     }
 }

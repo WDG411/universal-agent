@@ -2,6 +2,7 @@ package com.agentreact.android.ui.navigation
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,6 +46,7 @@ import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.core.network.ToolCallItem
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.AppUpdater
+import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.auth.LoginScreen
 import com.agentreact.android.ui.chat.ChatWorkspaceScreen
@@ -80,6 +82,9 @@ fun AppShell(prefsStore: PreferencesStore) {
     var loginError by remember { mutableStateOf<String?>(null) }
     var settingsStatus by remember { mutableStateOf<String?>(null) }
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+    var handledAutoUpdateBuild by remember { mutableStateOf(0) }
+    var downloadUpdateJob by remember { mutableStateOf<Job?>(null) }
+    var requestedNotificationPermission by remember { mutableStateOf(false) }
 
     // Voice preview states
     var previewJob by remember { mutableStateOf<Job?>(null) }
@@ -143,6 +148,47 @@ fun AppShell(prefsStore: PreferencesStore) {
         )
     }
     val callState by callController.state.collectAsState()
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // 无论是否授予通知权限，均不影响自动下载与直接拉起系统安装器
+    }
+
+    fun triggerDownloadAndInstall(info: UpdateInfo) {
+        if (updateState is UpdateState.Downloading) return
+        downloadUpdateJob?.cancel()
+        downloadUpdateJob = scope.launch {
+            updateState = UpdateState.Downloading(info, 0f, 0L)
+            appUpdater.downloadApk(info) { progress, downloaded ->
+                updateState = UpdateState.Downloading(info, progress, downloaded)
+            }.onSuccess { apkFile ->
+                appUpdater.showUpdateReadyNotification(info, apkFile)
+                val launched = appUpdater.installApk(apkFile)
+                updateState = UpdateState.ReadyToInstall(
+                    info = info,
+                    apkFile = apkFile,
+                    needsPermissionHint = !launched,
+                )
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    updateState = UpdateState.Error(err.message ?: "下载更新失败")
+                }
+            }
+        }
+    }
+
+    fun handleIncomingRelease(info: UpdateInfo) {
+        if (info.buildNumber <= BuildConfig.VERSION_CODE) return
+        if (info.buildNumber <= handledAutoUpdateBuild) return
+        handledAutoUpdateBuild = info.buildNumber
+        if (updateState !is UpdateState.Downloading) {
+            updateState = UpdateState.Available(info)
+        }
+        if (livePrefs.get().autoDownloadUpdates) {
+            triggerDownloadAndInstall(info)
+        }
+    }
 
     fun stopVoicePreview() {
         previewJob?.cancel()
@@ -219,6 +265,7 @@ fun AppShell(prefsStore: PreferencesStore) {
     DisposableEffect(Unit) {
         onDispose {
             activeChatCall?.cancel()
+            downloadUpdateJob?.cancel()
             previewJob?.cancel()
             previewPlayer.release()
             callController.hangUp()
@@ -314,7 +361,40 @@ fun AppShell(prefsStore: PreferencesStore) {
     }
 
     LaunchedEffect(prefs.accessToken, prefs.serverUrl) {
-        if (prefs.accessToken.isNotBlank()) refreshAll()
+        if (prefs.accessToken.isNotBlank()) {
+            refreshAll()
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !requestedNotificationPermission &&
+                livePrefs.get().autoDownloadUpdates
+            ) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) {
+                    requestedNotificationPermission = true
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+        }
+    }
+
+    // 登录后启动检查 + 实时订阅后端构建发布 SSE 推送
+    LaunchedEffect(prefs.accessToken, prefs.serverUrl) {
+        if (prefs.accessToken.isBlank()) return@LaunchedEffect
+        launch {
+            appUpdater.checkForUpdate(apiClient).onSuccess { info ->
+                if (info != null) {
+                    handleIncomingRelease(info)
+                }
+            }
+        }
+        appUpdater.subscribeReleaseEvents(apiClient) { info ->
+            scope.launch(Dispatchers.Main) {
+                handleIncomingRelease(info)
+            }
+        }
     }
 
     // 原生返回手势拦截：挂断通话 > 收起抽屉 > 返回主对话页
@@ -838,10 +918,13 @@ fun AppShell(prefsStore: PreferencesStore) {
                             onSelectAccentKey = { key ->
                                 scope.launch { prefsStore.updateTheme(accentKey = key) }
                             },
+                            onToggleAutoDownloadUpdates = { enabled ->
+                                scope.launch { prefsStore.updateAutoDownloadUpdates(enabled) }
+                            },
                             onCheckUpdate = {
                                 scope.launch {
                                     updateState = UpdateState.Checking
-                                    appUpdater.checkForUpdate()
+                                    appUpdater.checkForUpdate(apiClient)
                                         .onSuccess { info ->
                                             updateState = if (info == null) {
                                                 UpdateState.UpToDate(BuildConfig.VERSION_NAME)
@@ -855,21 +938,7 @@ fun AppShell(prefsStore: PreferencesStore) {
                                 }
                             },
                             onDownloadUpdate = { info ->
-                                scope.launch {
-                                    updateState = UpdateState.Downloading(info, 0f, 0L)
-                                    appUpdater.downloadApk(info) { progress, downloaded ->
-                                        updateState = UpdateState.Downloading(info, progress, downloaded)
-                                    }.onSuccess { apkFile ->
-                                        val launched = appUpdater.installApk(apkFile)
-                                        updateState = UpdateState.ReadyToInstall(
-                                            info = info,
-                                            apkFile = apkFile,
-                                            needsPermissionHint = !launched,
-                                        )
-                                    }.onFailure { err ->
-                                        updateState = UpdateState.Error(err.message ?: "下载更新失败")
-                                    }
-                                }
+                                triggerDownloadAndInstall(info)
                             },
                             onInstallUpdate = { apkFile ->
                                 val current = updateState as? UpdateState.ReadyToInstall

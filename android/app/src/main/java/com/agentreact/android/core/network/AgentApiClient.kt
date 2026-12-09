@@ -76,7 +76,7 @@ class AgentApiClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(Ipv6PreferDns)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 WebSocket / 文字流
+        .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 WebSocket / 文字流 / 更新推送
         .writeTimeout(30, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS) // WebSocket 心跳保活
         .build()
@@ -96,6 +96,17 @@ class AgentApiClient(
             header("Authorization", "Bearer $token")
         }
         return this
+    }
+
+    fun buildAuthorizedGetRequest(path: String, accept: String? = null): Request {
+        val builder = Request.Builder()
+            .url(apiUrl(path))
+            .withAuth()
+            .get()
+        if (!accept.isNullOrBlank()) {
+            builder.header("Accept", accept)
+        }
+        return builder.build()
     }
 
     private fun extractRefreshCookie(headers: Headers): String {

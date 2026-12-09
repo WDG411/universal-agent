@@ -112,6 +112,43 @@ jobs:
             gh release create "$TAG" "$APK_FILE" --prerelease --title "$TITLE" --notes "$NOTES"
           fi
 
+      - name: Notify backend Android release webhook
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        working-directory: .
+        env:
+          WEBHOOK_URL: ${{ secrets.ANDROID_RELEASE_WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.ANDROID_RELEASE_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$WEBHOOK_URL" ] || [ -z "$WEBHOOK_SECRET" ]; then
+            echo "ANDROID_RELEASE_WEBHOOK_URL or ANDROID_RELEASE_WEBHOOK_SECRET not configured; skipping webhook."
+            exit 0
+          fi
+          APK_FILE="android/app/build/outputs/apk/debug/universal-agent-android-dev.apk"
+          export APK_BYTES=$(stat -c%s "$APK_FILE")
+          export SHORT_SHA="${GITHUB_SHA::7}"
+          export PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          export APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/android-dev/universal-agent-android-dev.apk"
+          PAYLOAD=$(python3 - <<'PY'
+          import json, os
+          print(json.dumps({
+              "build_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "version_name": f"0.1.{os.environ['GITHUB_RUN_NUMBER']}",
+              "title": f"Android Dev Build #{os.environ['GITHUB_RUN_NUMBER']} ({os.environ['SHORT_SHA']})",
+              "notes": f"分支: {os.environ['GITHUB_REF_NAME']} | 提交: {os.environ['SHORT_SHA']}",
+              "apk_url": os.environ["APK_URL"],
+              "apk_size_bytes": int(os.environ["APK_BYTES"]),
+              "sha": os.environ["GITHUB_SHA"],
+              "published_at": os.environ["PUBLISHED_AT"],
+          }, ensure_ascii=False))
+          PY
+          )
+          curl -fsS --max-time 15 -X POST "$WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -H "X-Webhook-Secret: $WEBHOOK_SECRET" \
+            -d "$PAYLOAD"
+          echo ""
+
       - name: Publish build summary
         run: |
           APK_PATH="app/build/outputs/apk/debug/universal-agent-android-dev.apk"
