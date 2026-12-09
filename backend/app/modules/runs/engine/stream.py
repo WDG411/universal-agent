@@ -1,10 +1,10 @@
-# 将 LangGraph 的任务、增量消息和状态更新映射为公开事件。回复正文实时直出前端，并旁路并行送审，命中违规立即中断并下发告警卡片。
+# 将 LangGraph 的任务、增量消息和状态更新映射为公开事件。回复正文实时直出并在输出完毕后立刻结束对话，合规审核在回复完成后于后台异步执行，命中违规再回写检查点并通知前端替换为违规卡片。
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import aclosing, suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, aclosing, nullcontext
 from dataclasses import dataclass, field
 from functools import singledispatchmethod
 import re
@@ -12,7 +12,6 @@ import time
 from typing import Any
 from uuid import UUID
 
-from anyio import CancelScope
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 
@@ -21,8 +20,8 @@ from app.infra.llm.registry import ModelNotFoundError
 from app.infra.model_quota import is_free_tier_exhausted_error
 
 from ..events import DoneFields, RunEvent, RunEventName
-from .checkpoint_writer import persist_compliance_violation, persist_turn_approved
-from .compliance_monitor import StreamingComplianceMonitor
+from .checkpoint_writer import persist_compliance_violation, persist_turn_approved, persist_turn_completed
+from .compliance_monitor import StreamingComplianceMonitor, extract_recent_conversation_history
 from .router import find_latest_user_query
 from .serialization import (
     extract_message_reasoning,
@@ -40,6 +39,10 @@ from .turn_timing import latest_assistant_reply, latest_user_message, turn_durat
 logger = get_logger(__name__)
 _INTERNAL_MODEL_NODES = {"route_node", "review_node"}
 _SECRET_TOKEN_RE = re.compile(r"\b(?:sk|Bearer)\s*[-_:]?\s*[A-Za-z0-9._-]{8,}", re.IGNORECASE)
+
+ComplianceViolationCallback = Callable[[UUID, str, dict[str, Any]], Awaitable[None]]
+CheckpointWriteLockFactory = Callable[[UUID], AbstractAsyncContextManager[Any]]
+BackgroundTaskSpawner = Callable[[Awaitable[None]], asyncio.Task[None]]
 
 
 def _sanitize_error_detail(exc: BaseException, limit: int = 180) -> str:
@@ -116,14 +119,16 @@ def _extract_incoming_user_message(graph_input: Any) -> HumanMessage | None:
 class GraphStreamTranslator:
     """有状态流式事件适配器（Adapter + Single-Dispatch）：
 
-    负责将单轮 LangGraph 多模式子图流（tasks、messages、updates）实时翻译为前端协议约定的公开事件序列，
-    同时在请求发起时并行启动用户输入审核，并将流式回复副本旁路送入过程审核，命中违规立即中断生成。
+    负责将单轮 LangGraph 多模式子图流（tasks、messages、updates）实时翻译为前端协议约定的公开事件序列；
+    回复输出完毕后立刻结束本轮对话，并在后台对完整回复与多轮上下文异步执行合规审核，判定违规后回写检查点并推送前端替换卡片。
     """
 
     run_id: str
     thread_id: UUID
     review_strategy: ReviewStrategy | None = None
-    skip_finalize_review: bool = True
+    on_compliance_violation: ComplianceViolationCallback | None = None
+    checkpoint_write_lock: CheckpointWriteLockFactory | None = None
+    spawn_background_task: BackgroundTaskSpawner | None = None
     _started_at: float = field(default_factory=time.perf_counter, init=False)
     _interrupted: bool = field(default=False, init=False)
     _seen_tool_calls: set[str] = field(default_factory=set, init=False)
@@ -131,6 +136,7 @@ class GraphStreamTranslator:
     _seen_subgraphs: set[str] = field(default_factory=set, init=False)
     _published_answers: set[str] = field(default_factory=set, init=False)
     _last_streamed_message_id: str | None = field(default=None, init=False)
+    _last_snapshot: Any = field(default=None, init=False)
     _monitor: StreamingComplianceMonitor | None = field(default=None, init=False)
 
     def _event(self, event: RunEventName, **fields: Any) -> RunEvent:
@@ -295,72 +301,99 @@ class GraphStreamTranslator:
             is_error=message.status == "error",
         )
 
-    async def _consume_monitored_stream(
+    async def _run_background_compliance_review(
         self,
-        aiter: AsyncGenerator[tuple[tuple[Any, ...], str, Any], None],
-        monitor: StreamingComplianceMonitor,
-    ) -> AsyncGenerator[RunEvent, None]:
-        """以单一 CancelScope + 单一违规监听协程消费主图流，消除每 Token 创建 Task 的调度开销。"""
-        if monitor.is_violated:
-            return
-
-        with CancelScope() as scope:
-            async def _watch_violation() -> None:
-                await monitor.violation_event.wait()
-                scope.cancel()
-
-            watcher = asyncio.create_task(_watch_violation())
-            try:
-                async for namespace, mode, chunk in aiter:
-                    if monitor.is_violated:
-                        return
-                    for event in self.handle_chunk(namespace, mode, chunk):
-                        if monitor.is_violated:
-                            return
-                        yield event
-            finally:
-                if not watcher.done():
-                    watcher.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await watcher
-
-    async def _settle_compliance(
-        self,
+        *,
         graph: CompiledStateGraph,
         config: dict[str, Any],
-        monitor: StreamingComplianceMonitor | None,
-        incoming_user_message: HumanMessage | None = None,
-    ) -> RunEvent | None:
-        """流结束后完成合规收口核验，落盘违规卡片或放行标记。"""
-        if self._interrupted:
-            return None
-        if monitor is None:
-            await persist_turn_approved(graph, config)
-            return None
-        if self.skip_finalize_review and not monitor.is_violated:
-            await persist_turn_approved(graph, config, comment=monitor.last_verdict.comment if monitor.last_verdict else "")
-            return None
-        verdict = monitor.violation if monitor.is_violated else await monitor.finalize_check()
-        if monitor.violation is not None:
-            payload = await persist_compliance_violation(
-                graph,
-                config,
-                verdict=monitor.violation,
-                target_message_id=monitor.active_message_id or self._last_streamed_message_id or "",
-                incoming_user_message=incoming_user_message,
+        monitor: StreamingComplianceMonitor,
+        target_message_id: str,
+        incoming_user_message: HumanMessage | None,
+    ) -> None:
+        """在回复完成后于后台执行合规审核；若违规，原地替换检查点并推送前端替换卡片。"""
+        try:
+            verdict = await monitor.review_completed_turn()
+            if verdict is None:
+                return
+            lock_cm = (
+                self.checkpoint_write_lock(self.thread_id)
+                if self.checkpoint_write_lock is not None
+                else nullcontext()
             )
-            return self._event("compliance_violation", **payload)
-        await persist_turn_approved(graph, config, comment=verdict.comment if verdict else "")
-        return None
+            async with lock_cm:
+                if not verdict.passed:
+                    payload = await persist_compliance_violation(
+                        graph,
+                        config,
+                        verdict=verdict,
+                        target_message_id=target_message_id,
+                        incoming_user_message=incoming_user_message,
+                    )
+                else:
+                    await persist_turn_approved(
+                        graph,
+                        config,
+                        comment=verdict.comment,
+                        target_message_id=target_message_id or None,
+                    )
+                    return
+            if self.on_compliance_violation is not None:
+                await self.on_compliance_violation(self.thread_id, self.run_id, payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning(
+                "回复后后台合规审核或回写失败",
+                run_id=self.run_id,
+                thread_id=str(self.thread_id),
+                target_message_id=target_message_id,
+                exc_info=True,
+            )
+
+    def _schedule_post_reply_review(
+        self,
+        *,
+        graph: CompiledStateGraph,
+        config: dict[str, Any],
+        monitor: StreamingComplianceMonitor,
+        snapshot: Any,
+        incoming_user_message: HumanMessage | None,
+    ) -> None:
+        """从刚落盘的检查点补齐多轮上下文与完整正文，派发非阻塞后台合规审核任务。"""
+        values = snapshot.values if snapshot and isinstance(snapshot.values, dict) else {}
+        messages = list(values.get("messages") or [])
+        monitor.conversation_history = extract_recent_conversation_history(messages, exclude_current_turn=True)
+        latest_ai = latest_assistant_reply(messages)
+        if not monitor.full_reply_text and latest_ai is not None:
+            fallback_text = extract_message_text(latest_ai.content)
+            if fallback_text.strip():
+                monitor.feed_answer(str(latest_ai.id or f"msg_{self.run_id}"), fallback_text)
+        target_message_id = (
+            monitor.active_message_id
+            or self._last_streamed_message_id
+            or (str(latest_ai.id) if latest_ai and latest_ai.id else "")
+        )
+        coro = self._run_background_compliance_review(
+            graph=graph,
+            config=config,
+            monitor=monitor,
+            target_message_id=target_message_id,
+            incoming_user_message=incoming_user_message,
+        )
+        if self.spawn_background_task is not None:
+            self.spawn_background_task(coro)
+        else:
+            asyncio.create_task(coro)
 
     async def finalize(
         self,
         graph: CompiledStateGraph,
         config: dict[str, Any],
     ) -> list[RunEvent]:
-        """核对持久化中断态并产出 state_update 与 done"""
+        """核对持久化中断态并产出 state_update 与 done。"""
         events: list[RunEvent] = []
         snapshot = await graph.aget_state(config)
+        self._last_snapshot = snapshot
 
         pending = extract_pending_interrupt(snapshot)
         if pending is not None:
@@ -435,7 +468,7 @@ class GraphStreamTranslator:
         config: dict[str, Any],
         context: AgentRuntimeContext | None = None,
     ) -> AsyncGenerator[RunEvent, None]:
-        """模板主流程：启动事件 -> 请求即审 + 逐帧直出 + 过程 Token 并行审 -> 合规收口 -> 快照收尾"""
+        """模板主流程：启动事件 -> 逐帧直出 -> 输出完毕立刻结束 -> 后台异步审核完整回复与多轮上下文"""
         logger.info("SSE 执行流启动", run_id=self.run_id, thread_id=str(self.thread_id))
         yield self._event("run_start", thread_id=str(self.thread_id))
 
@@ -449,8 +482,6 @@ class GraphStreamTranslator:
                 context=context,
             )
             self._monitor = monitor
-            if incoming_user_message is not None:
-                monitor.start_input_check()
 
         try:
             raw_stream = graph.astream(
@@ -461,31 +492,26 @@ class GraphStreamTranslator:
                 subgraphs=True,
             )
             async with aclosing(raw_stream) as aiter:
-                if monitor is None:
-                    async for namespace, mode, chunk in aiter:
-                        for event in self.handle_chunk(namespace, mode, chunk):
-                            yield event
-                else:
-                    async for event in self._consume_monitored_stream(aiter, monitor):
+                async for namespace, mode, chunk in aiter:
+                    for event in self.handle_chunk(namespace, mode, chunk):
                         yield event
 
-            emit_review_node = monitor is not None and not self._interrupted and not monitor.is_violated and not self.skip_finalize_review
-            if emit_review_node:
-                yield self._event("node_start", node="review_node", task_id=f"review_{self.run_id}")
-            try:
-                if violation_event := await self._settle_compliance(
-                    graph, config, monitor, incoming_user_message=incoming_user_message,
-                ):
-                    yield violation_event
-            finally:
-                if emit_review_node:
-                    yield self._event("node_end", node="review_node", task_id=f"review_{self.run_id}")
+            if not self._interrupted:
+                await persist_turn_completed(graph, config)
+
             for event in await self.finalize(graph, config):
                 yield event
+
+            if monitor is not None and not self._interrupted:
+                self._schedule_post_reply_review(
+                    graph=graph,
+                    config=config,
+                    monitor=monitor,
+                    snapshot=self._last_snapshot,
+                    incoming_user_message=incoming_user_message,
+                )
         except Exception as exc:  # noqa: BLE001
             for event in self.handle_error(exc):
                 yield event
         finally:
-            if monitor is not None:
-                await monitor.aclose()
             self._monitor = None

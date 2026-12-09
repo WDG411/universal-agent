@@ -1,6 +1,6 @@
 """策略返回判定或模型，图节点负责更新状态和选择下一步。"""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -36,6 +36,7 @@ class ReviewStrategy(Protocol):
         candidate_text: str,
         tool_context: list[str],
         model: ModelSelection,
+        conversation_history: Sequence[str] | None = None,
         system_prompt: str | None = None,
         inline_rules: str | None = None,
     ) -> ReviewDecision: ...

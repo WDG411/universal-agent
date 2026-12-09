@@ -1,4 +1,4 @@
-// 纯函数归约会话快照与 SSE 事件，支持实时逐 Token 流式渲染及违规信号即时隐藏替换。
+// 纯函数归约会话快照与 SSE 事件，支持实时逐 Token 流式渲染及回复后异步违规卡片原地替换。
 
 import type { MessageItem, ThreadMessagesResponse } from '@/protocol/api';
 import type { AgentSseEvent, InterruptPayload } from '@/protocol/events';
@@ -98,10 +98,11 @@ export function applySseEvent(
   state: ThreadChatRuntime,
   sseEvent: AgentSseEvent,
 ): ThreadChatRuntime {
-  // 按 activeRunId 隔离旧执行的迟到事件；run_start 和 thread_title 不受旧 ID 限制。
+  // 按 activeRunId 隔离旧执行的迟到事件；run_start、thread_title 与回复后异步 compliance_violation 不受旧 ID 限制。
   if (
     sseEvent.event !== 'run_start' &&
     sseEvent.event !== 'thread_title' &&
+    sseEvent.event !== 'compliance_violation' &&
     state.activeRunId !== null &&
     sseEvent.data.run_id !== state.activeRunId
   ) {
@@ -175,19 +176,9 @@ export function applySseEvent(
       };
     }
 
-    // 并行合规审核触发违规：立即隐藏已流式输出的正文并替换为合规告警卡片。
+    // 回复后异步合规审核触发违规：按原消息位置原地替换为合规告警卡片，不打乱后续新轮次顺序。
     case 'compliance_violation': {
       const { message_id, blocked_message_id, violated_rules, reason, notice } = sseEvent.data;
-      let filtered = message_id
-        ? state.messages.filter((m) => m.id !== message_id && m.id !== blocked_message_id)
-        : state.messages.filter((m) => m.id !== blocked_message_id);
-      // 若前端消息 ID 与服务端不完全一致，清理当前轮末尾正在流式输出的纯正文助手消息。
-      if (filtered.length === state.messages.length && filtered.length > 0) {
-        const last = filtered[filtered.length - 1];
-        if (last.role === 'assistant' && !last.tool_calls.length && !last.compliance_violation) {
-          filtered = filtered.slice(0, -1);
-        }
-      }
       const blockedItem: MessageItem = {
         id: blocked_message_id,
         role: 'assistant',
@@ -200,9 +191,31 @@ export function applySseEvent(
           notice,
         },
       };
+
+      const targetIndex = state.messages.findIndex(
+        (m) => (message_id && m.id === message_id) || m.id === blocked_message_id,
+      );
+      if (targetIndex >= 0) {
+        const nextMessages = [...state.messages];
+        nextMessages[targetIndex] = blockedItem;
+        return {
+          ...state,
+          messages: nextMessages,
+        };
+      }
+
+      // 兜底：若未精确命中 ID，替换当前末尾纯正文助手气泡，否则追加。
+      const nextMessages = [...state.messages];
+      if (nextMessages.length > 0) {
+        const last = nextMessages[nextMessages.length - 1];
+        if (last.role === 'assistant' && !last.tool_calls.length && !last.compliance_violation) {
+          nextMessages[nextMessages.length - 1] = blockedItem;
+          return { ...state, messages: nextMessages };
+        }
+      }
       return {
         ...state,
-        messages: [...filtered, blockedItem],
+        messages: [...nextMessages, blockedItem],
       };
     }
 

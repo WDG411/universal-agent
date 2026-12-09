@@ -1,4 +1,4 @@
-"""验证第二批重构：多知识库配置确定性合并、runs 与 knowledge 解耦协议、合规监控可观测与 fail-closed、流式 CancelScope 中断。"""
+"""验证多知识库配置确定性合并、runs 与 knowledge 解耦协议、回复后合规监控容错与 fail-closed、用户级事件总线。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from langchain_core.messages import AIMessageChunk
 import pytest
 
 from app.core.exceptions import ConflictError
@@ -15,9 +14,9 @@ from app.modules.knowledge.retrieval.repository import KnowledgeIndexConfig
 from app.modules.knowledge.retrieval.retriever import _merge_scoped_configs
 from app.modules.runs.engine.compliance_monitor import StreamingComplianceMonitor
 from app.modules.runs.engine.schemas import ReviewDecision
-from app.modules.runs.engine.stream import GraphStreamTranslator
 from app.modules.runs.schemas import ChatStreamRequest
 from app.modules.runs.service import ChatService
+from app.modules.runs.thread_events import ThreadEventBus
 
 
 def test_merge_scoped_configs_is_order_independent_and_preserves_enabled_features():
@@ -79,62 +78,37 @@ async def test_compliance_monitor_tracks_errors_and_supports_fail_closed():
 
     open_monitor = StreamingComplianceMonitor(review_strategy=broken_review, user_query="你好", fail_closed=False)
     open_monitor.feed_answer("m1", "测试正文")
-    verdict = await open_monitor.finalize_check()
+    verdict = await open_monitor.review_completed_turn()
     assert verdict is None
     assert open_monitor.is_violated is False
     assert open_monitor.check_error_count == 1
 
     closed_monitor = StreamingComplianceMonitor(review_strategy=broken_review, user_query="你好", fail_closed=True)
     closed_monitor.feed_answer("m1", "测试正文")
-    verdict = await closed_monitor.finalize_check()
+    verdict = await closed_monitor.review_completed_turn()
     assert isinstance(verdict, ReviewDecision)
     assert verdict.passed is False
     assert closed_monitor.is_violated is True
-    assert closed_monitor.violation_event.is_set()
     assert closed_monitor.check_error_count == 1
 
 
 @pytest.mark.asyncio
-async def test_consume_monitored_stream_cancels_promptly_on_violation_and_propagates_external_cancel():
-    translator = GraphStreamTranslator(run_id="r1", thread_id=uuid4())
-
-    # 1) 违规事件触发时立即中止挂起的主图流
-    monitor = StreamingComplianceMonitor(review_strategy=AsyncMock(), user_query="q")
-    stream_started = asyncio.Event()
-
-    async def hanging_stream():
-        yield ((), "messages", (AIMessageChunk(content="第一段", id="m1"), {"langgraph_node": "normal"}))
-        stream_started.set()
-        await asyncio.Future()
-
-    async def trigger_violation():
-        await stream_started.wait()
-        monitor._record_violation(
-            ReviewDecision(passed=False, comment="violated", violated_rules=["测试规则"], replacement_reply="已拦截"),
-            checked_chars=3,
+async def test_thread_event_bus_delivers_retroactive_compliance_violation_locally():
+    bus = ThreadEventBus()
+    with bus.subscribe(42) as queue:
+        await bus.publish(
+            42,
+            "compliance_violation",
+            {
+                "thread_id": "t-1",
+                "run_id": "r-1",
+                "message_id": "m-1",
+                "blocked_message_id": "m-1",
+                "violated_rules": ["测试规则"],
+                "notice": "内容已拦截",
+            },
         )
-
-    trigger_task = asyncio.create_task(trigger_violation())
-    events = [event async for event in translator._consume_monitored_stream(hanging_stream(), monitor)]
-    await trigger_task
-    assert len(events) == 1
-    assert events[0].event == "token"
-
-    # 2) 外部取消（如客户端断连）必须正常传播 CancelledError，不能被 CancelScope 吞掉
-    monitor2 = StreamingComplianceMonitor(review_strategy=AsyncMock(), user_query="q")
-    ready = asyncio.Event()
-
-    async def slow_stream():
-        ready.set()
-        await asyncio.Future()
-        yield ((), "messages", (AIMessageChunk(content="never", id="m2"), {}))
-
-    async def consume():
-        async for _ in translator._consume_monitored_stream(slow_stream(), monitor2):
-            pass
-
-    task = asyncio.create_task(consume())
-    await ready.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+        event_name, payload = await asyncio.wait_for(queue.get(), timeout=1.0)
+        assert event_name == "compliance_violation"
+        assert payload["thread_id"] == "t-1"
+        assert payload["message_id"] == "m-1"
