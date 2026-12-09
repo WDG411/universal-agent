@@ -18,9 +18,11 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -36,21 +38,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.TransportMode
 import com.agentreact.android.core.network.VoiceConfiguration
+import com.agentreact.android.core.update.UpdateInfo
+import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlSettingRow
 import com.agentreact.android.ui.theme.FlTonalCard
+import java.io.File
 
 @Composable
 fun SettingsScreen(
     prefs: AppPreferences,
     voiceConfig: VoiceConfiguration?,
     authStatus: String?,
+    updateState: UpdateState,
     onSaveServerUrl: (String) -> Unit,
-    onLogin: (identifier: String, password: String) -> Unit,
+    onLogin: (serverUrl: String, identifier: String, password: String) -> Unit,
     onLogout: () -> Unit,
     onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
     onSelectSpeed: (Float) -> Unit,
@@ -58,6 +65,9 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onToggleAmoledBlack: (Boolean) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: (UpdateInfo) -> Unit,
+    onInstallUpdate: (File) -> Unit,
 ) {
     var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
     var identifierDraft by remember { mutableStateOf(prefs.username) }
@@ -90,7 +100,7 @@ fun SettingsScreen(
                     value = serverDraft,
                     onValueChange = { serverDraft = it },
                     singleLine = true,
-                    label = { Text("后端 URL（HTTPS）") },
+                    label = { Text("后端 URL（含端口，如 :8444）") },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -132,8 +142,8 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = { onLogin(identifierDraft, passwordDraft) },
-                        enabled = identifierDraft.isNotBlank() && passwordDraft.isNotBlank(),
+                        onClick = { onLogin(serverDraft, identifierDraft, passwordDraft) },
+                        enabled = serverDraft.isNotBlank() && identifierDraft.isNotBlank() && passwordDraft.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("登录")
@@ -274,6 +284,121 @@ fun SettingsScreen(
                             onClick = { onSelectThemeMode(mode) },
                             label = { Text(label) },
                         )
+                    }
+                }
+            }
+        }
+
+        // 4. 应用内更新（GitHub Pre-release android-dev）
+        item { FlSectionHeader(title = "应用更新") }
+        item {
+            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                FlSettingRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = "当前版本 v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
+                    subtitle = "直连 GitHub Releases (android-dev) 覆盖安装，保留登录态",
+                )
+
+                when (updateState) {
+                    UpdateState.Idle -> {
+                        OutlinedButton(
+                            onClick = onCheckUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("检查更新")
+                        }
+                    }
+
+                    UpdateState.Checking -> {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "正在检查 GitHub 最新构建…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    is UpdateState.UpToDate -> {
+                        Text(
+                            text = "当前已是最新版本（v${updateState.currentVersion}）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onCheckUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("重新检查")
+                        }
+                    }
+
+                    is UpdateState.Available -> {
+                        val sizeMb = "%.1f MB".format(updateState.info.apkSizeBytes / 1024f / 1024f)
+                        Text(
+                            text = "发现新版本：${updateState.info.title}（$sizeMb）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { onDownloadUpdate(updateState.info) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("下载并安装更新")
+                        }
+                    }
+
+                    is UpdateState.Downloading -> {
+                        val pct = (updateState.progress * 100).toInt()
+                        val dlMb = "%.1f".format(updateState.downloadedBytes / 1024f / 1024f)
+                        val totalMb = "%.1f".format(updateState.info.apkSizeBytes / 1024f / 1024f)
+                        LinearProgressIndicator(
+                            progress = { updateState.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "正在下载 ${updateState.info.title}：$pct%（$dlMb / $totalMb MB）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    is UpdateState.ReadyToInstall -> {
+                        Text(
+                            text = if (updateState.needsPermissionHint) {
+                                "请在系统设置中允许「安装未知应用」，返回后点击下方按钮即可安装。"
+                            } else {
+                                "安装包已就绪：${updateState.info.title}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { onInstallUpdate(updateState.apkFile) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("立即安装")
+                        }
+                    }
+
+                    is UpdateState.Error -> {
+                        Text(
+                            text = updateState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onCheckUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("重试检查更新")
+                        }
                     }
                 }
             }

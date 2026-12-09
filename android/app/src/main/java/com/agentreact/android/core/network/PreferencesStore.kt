@@ -14,12 +14,14 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
+private const val DEFAULT_SERVER_URL = "https://agent.wdg.ccwu.cc:8444"
+
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class TransportMode { SSE, WEBRTC }
 
 data class AppPreferences(
-    val serverUrl: String = "https://agent.wdg.ccwu.cc",
+    val serverUrl: String = DEFAULT_SERVER_URL,
     val accessToken: String = "",
     val username: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -53,8 +55,14 @@ class PreferencesStore(private val context: Context) {
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
+        val rawUrl = prefs[Keys.SERVER_URL]
+        val normalizedUrl = when {
+            rawUrl.isNullOrBlank() -> DEFAULT_SERVER_URL
+            rawUrl == "https://agent.wdg.ccwu.cc" -> DEFAULT_SERVER_URL
+            else -> rawUrl
+        }
         AppPreferences(
-            serverUrl = prefs[Keys.SERVER_URL] ?: "https://agent.wdg.ccwu.cc",
+            serverUrl = normalizedUrl,
             accessToken = prefs[Keys.ACCESS_TOKEN] ?: "",
             username = prefs[Keys.USERNAME] ?: "",
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,

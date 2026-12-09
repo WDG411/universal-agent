@@ -5,6 +5,16 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val ciVersionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()
+    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    ?: 1
+val ciVersionName = System.getenv("ANDROID_VERSION_NAME")
+    ?.takeIf { it.isNotBlank() }
+    ?: "0.1.$ciVersionCode"
+
+val fixedKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+val fixedKeystoreFile = fixedKeystorePath?.let { file(it) }?.takeIf { it.exists() }
+
 android {
     namespace = "com.agentreact.android"
     compileSdk = 35
@@ -13,21 +23,40 @@ android {
         applicationId = "com.agentreact.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    signingConfigs {
+        if (fixedKeystoreFile != null) {
+            create("devFixed") {
+                storeFile = fixedKeystoreFile
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (fixedKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("devFixed")
+            }
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (fixedKeystoreFile != null) {
+                signingConfig = signingConfigs.getByName("devFixed")
+            }
         }
     }
 

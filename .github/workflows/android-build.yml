@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug-apk:
@@ -47,28 +47,78 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
+      - name: Decode fixed dev signing keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 -d > dev-signing.jks
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Debug APK
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 0.1.${{ github.run_number }}
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/dev-signing.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Prepare APK filename
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/universal-agent-android-dev.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: agent-react-android-debug-${{ github.run_number }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/universal-agent-android-dev.apk
           if-no-files-found: error
           retention-days: 30
 
+      - name: Update fixed Pre-release (android-dev)
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="android-dev"
+          APK_FILE="android/app/build/outputs/apk/debug/universal-agent-android-dev.apk"
+          APK_SIZE=$(du -h "$APK_FILE" | cut -f1)
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TITLE="Android Dev Build #${GITHUB_RUN_NUMBER} (${SHORT_SHA})"
+          NOTES=$(printf '%s\n' \
+            "- **versionCode**: ${GITHUB_RUN_NUMBER}" \
+            "- **versionName**: 0.1.${GITHUB_RUN_NUMBER}" \
+            "- **分支**: \`${GITHUB_REF_NAME}\`" \
+            "- **提交**: \`${GITHUB_SHA}\`" \
+            "- **APK 大小**: \`${APK_SIZE}\`" \
+            "- **签名**: 固定测试签名（支持直接覆盖安装，保留登录态与配置）")
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push origin -f "refs/tags/${TAG}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --prerelease --title "$TITLE" --notes "$NOTES"
+            gh release upload "$TAG" "$APK_FILE" --clobber
+          else
+            gh release create "$TAG" "$APK_FILE" --prerelease --title "$TITLE" --notes "$NOTES"
+          fi
+
       - name: Publish build summary
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          APK_PATH="app/build/outputs/apk/debug/universal-agent-android-dev.apk"
           APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
           {
             echo "### Android Debug APK 构建完成"
+            echo "- **版本**: \`v0.1.${{ github.run_number }} (Build #${{ github.run_number }})\`"
             echo "- **分支**: \`${{ github.ref_name }}\`"
             echo "- **提交**: \`${{ github.sha }}\`"
             echo "- **APK 大小**: \`${APK_SIZE}\`"
-            echo "- **下载方式**: 在本页面底部的 **Artifacts** 区域下载 \`agent-react-android-debug-${{ github.run_number }}\`。"
+            echo "- **直链下载**: https://github.com/${{ github.repository }}/releases/download/android-dev/universal-agent-android-dev.apk"
           } >> "$GITHUB_STEP_SUMMARY"
