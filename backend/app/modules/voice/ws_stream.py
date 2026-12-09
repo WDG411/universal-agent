@@ -182,6 +182,7 @@ async def handle_voice_websocket(
     try:
         identity = await _authenticate_ws(websocket)
     except UnauthorizedError as exc:
+        await websocket.accept()
         await websocket.close(code=4401, reason=exc.message[:100])
         return
 
