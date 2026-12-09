@@ -1,5 +1,6 @@
-# 对话 HTTP 边界。依赖阶段完成鉴权和前置检查，路由只将公开 RunEvent 编码为 SSE，并写入 Redis Stream 支持断线续传。
+# 对话 HTTP 边界。依赖阶段完成鉴权和前置检查，路由只将公开 RunEvent 编码为 SSE，写入 Redis Stream 支持断线续传，并提供用户级异步合规通知订阅。
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -21,8 +22,10 @@ from .engine.execution import RunExecution
 from .schemas import ChatResumeRequest, ChatStreamRequest
 from .service import ChatService
 from .stream_buffer import append_run_event, register_run_meta, replay_run_events, verify_run_owner
+from .thread_events import ThreadEventBus
 
 router = APIRouter(prefix="/api/chat", tags=["对话与执行"])
+_THREAD_EVENTS_KEEPALIVE_SECONDS = 25
 
 
 @dataclass(slots=True)
@@ -47,6 +50,7 @@ def get_chat_service(request: Request) -> ChatService:
         knowledge_lookup=retriever.retrieve,
         attempts=request.app.state.run_attempts,
         scoped_embeddings_lookup=retriever.list_scoped_embedding_models,
+        thread_events=getattr(request.app.state, "thread_events", None),
     )
 
 
@@ -110,6 +114,32 @@ async def chat_resume(
     async with aclosing(_sse_events(ctx)) as stream:
         async for event in stream:
             yield event
+
+
+@router.get("/events", response_class=EventSourceResponse, summary="订阅会话异步事件（如回复后合规拦截替换）")
+async def chat_thread_events(
+    http: Request,
+    identity: AccessIdentity = Depends(get_stream_identity),
+) -> AsyncGenerator[ServerSentEvent, None]:
+    """用户级长连接：接收后台合规审核完成后产出的违规替换卡片事件，无需阻塞对话流结束。"""
+    bus: ThreadEventBus = http.app.state.thread_events
+
+    async def source() -> AsyncGenerator[ServerSentEvent, None]:
+        with bus.subscribe(identity.user_id) as queue:
+            yield ServerSentEvent(event="ready", raw_data="{}")
+            while True:
+                try:
+                    event_name, data = await asyncio.wait_for(
+                        queue.get(), timeout=_THREAD_EVENTS_KEEPALIVE_SECONDS,
+                    )
+                except TimeoutError:
+                    yield ServerSentEvent(comment="keepalive")
+                    continue
+                yield ServerSentEvent(event=event_name, raw_data=json.dumps(data, ensure_ascii=False))
+
+    async with aclosing(guarded_stream(source(), identity, http.app.state.session_revocations)) as stream:
+        async for frame in stream:
+            yield frame
 
 
 @router.get("/runs/{run_id}/events", response_class=EventSourceResponse, summary="对话 SSE 断线续传（按 Last-Event-ID 补拉）")

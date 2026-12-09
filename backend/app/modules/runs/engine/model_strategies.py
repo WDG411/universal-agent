@@ -1,5 +1,6 @@
 """将意图和审核策略适配为 LangChain 结构化调用。"""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -68,15 +69,20 @@ class ModelReviewStrategy:
         candidate_text: str,
         tool_context: list[str],
         model: ModelSelection,
+        conversation_history: Sequence[str] | None = None,
         system_prompt: str | None = None,
         inline_rules: str | None = None,
     ) -> ReviewDecision:
-        if candidate_text.strip():
-            prompt = f"用户输入：\n{user_query}\n\n助手回复：\n{candidate_text}"
-        else:
-            prompt = f"用户输入：\n{user_query}\n\n助手回复：（尚未生成，请先审核用户输入）"
+        sections: list[str] = []
+        history_lines = [line.strip() for line in (conversation_history or ()) if line and line.strip()]
+        if history_lines:
+            sections.append("最近对话上下文：\n" + "\n".join(history_lines))
+        sections.append(f"本轮用户输入：\n{user_query}")
+        reply_text = candidate_text.strip() or "（无正文回复）"
+        sections.append(f"本轮助手回复：\n{reply_text}")
         if tool_context:
-            prompt += "\n\n工具记录：\n" + "\n\n".join(tool_context)
+            sections.append("本轮工具记录：\n" + "\n\n".join(tool_context))
+        prompt = "\n\n".join(sections)
         effective_system_prompt = build_reviewer_system_prompt(
             self.policy_dir,
             base_prompt=system_prompt,

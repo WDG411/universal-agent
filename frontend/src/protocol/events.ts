@@ -105,6 +105,7 @@ export type AgentSseEvent =
   | {
       event: 'compliance_violation';
       data: {
+        thread_id?: string;
         run_id: string;
         message_id: string;
         blocked_message_id: string;
@@ -282,6 +283,7 @@ const EVENT_DECODERS: {
       return null;
     }
     return {
+      thread_id: asOptionalString(raw.thread_id),
       run_id,
       message_id,
       blocked_message_id,

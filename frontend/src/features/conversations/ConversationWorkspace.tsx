@@ -1,4 +1,4 @@
-// 负责当前会话的历史、运行命令、挂载、模型覆盖和诊断订阅。
+// 负责当前会话的历史、运行命令、挂载、模型覆盖、异步合规替换通知和诊断订阅。
 
 import { useCallback, useEffect, useMemo } from 'react';  // 使用 React 的状态和生命周期能力。
 import { useQueryClient } from '@tanstack/react-query';  // 管理服务端数据缓存、查询和变更。
@@ -7,7 +7,10 @@ import { InspectorDrawer } from '@/features/diagnostics/components/InspectorDraw
 import { finishDiagnosticRun, useDiagnostics } from '@/features/diagnostics/controller';  // 引入 @/features/diagnostics/controller 提供的能力。
 import { useModelCatalog, useSetRoleBinding } from '@/features/models/api';
 import type { KnowledgeBaseItem, ModelSelections } from '@/protocol/api';
-import type { AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
+import { decodeAgentSseEvent, type AgentSseEvent } from '@/protocol/events';  // 复用前后端互通的数据契约。
+import { ApiError } from '@/shared/api/http';
+import { resumeSseStream } from '@/shared/api/sse';
+import { SessionChangedError } from '@/shared/api/token';
 import { threadQueryKeys, useThreadMessages, useThreadState } from './api';  // 引入 ./api 提供的能力。
 import { ChatView } from './components/ChatView';  // 引入 ./components/ChatView 提供的能力。
 import { DRAFT_THREAD_KEY, useKnowledgeStore } from './runtime/attachments';  // 引入 ./runtime/attachments 提供的能力。
@@ -59,6 +62,49 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
   const migrateThreadAttachments = useKnowledgeStore((s) => s.migrateThreadAttachments);
 
   const hydrateThread = useChatStore((s) => s.hydrateThread);  // 从 Hook 取得并跟踪 hydrateThread。
+  const dispatchEvent = useChatStore((s) => s.dispatchEvent);
+
+  // 订阅用户级会话异步事件流：回复输出完即结束对话，后台合规审核判定违规后立刻推送到此通道并原地替换为违规卡片。
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let retry = 1000;
+    let timer: ReturnType<typeof setTimeout>;
+
+    async function connect() {
+      try {
+        await resumeSseStream({
+          path: '/chat/events',
+          signal,
+          onFrame: ({ event, data }) => {
+            if (event === 'ready') {
+              retry = 1000;
+              return;
+            }
+            const decoded = decodeAgentSseEvent(event, data);
+            if (!decoded || decoded.event !== 'compliance_violation') return;
+            const targetThreadId = decoded.data.thread_id;
+            if (!targetThreadId) return;
+            dispatchEvent(targetThreadId, decoded);
+            void queryClient.invalidateQueries({ queryKey: threadQueryKeys.state(targetThreadId) });
+            void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(targetThreadId) });
+          },
+        });
+      } catch (error) {
+        if (error instanceof SessionChangedError) return;
+        if (error instanceof ApiError && error.status === 401) return;
+      }
+      if (signal.aborted) return;
+      timer = setTimeout(() => void connect(), retry);
+      retry = Math.min(retry * 2, 30_000);
+    }
+
+    void connect();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [dispatchEvent, queryClient]);
 
   // 收集已挂载知识库真实的索引模型，供前端提示不兼容的覆盖项。
   const attachedEmbeddingModels = [...new Set(knowledgeBases  // 计算或保存 attachedEmbeddingModels。

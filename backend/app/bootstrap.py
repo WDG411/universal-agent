@@ -34,6 +34,7 @@ from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelR
 from app.modules.runs.engine.state import ModelSelection, WorkflowModelDefaults, WorkflowModelRole
 from app.modules.runs.engine.strategies import ChatModel, WorkflowStrategies
 from app.modules.runs.repository import RunAttemptRepository
+from app.modules.runs.thread_events import ThreadEventBus
 from app.modules.voice.service import VoiceService
 
 logger = get_logger(__name__)
@@ -86,12 +87,14 @@ async def lifespan(app: FastAPI):
         app.state.run_gate = RunGate(RedisRunGateBackend())
         app.state.run_attempts = RunAttemptRepository()
         app.state.knowledge_retriever = HybridParentRetriever()
+        app.state.thread_events = ThreadEventBus()
 
         logger.info("应用初始化完成", graph_version=execution.graph_version)
         app.state.knowledge_notifications = KnowledgeNotifications()
         listener = asyncio.create_task(app.state.knowledge_notifications.listen())
         app.state.session_revocations = SessionRevocations()
         revocation_listener = asyncio.create_task(app.state.session_revocations.listen())
+        thread_events_listener = asyncio.create_task(app.state.thread_events.listen())
         model_listener = asyncio.create_task(listen_for_model_changes())
         maintenance = PeriodicMaintenanceRunner([
             MaintenanceJob("orphan_checkpoints", cleanup_orphan_checkpoints),
@@ -104,12 +107,19 @@ async def lifespan(app: FastAPI):
             MaintenanceJob("expired_history_records", cleanup_expired_history_records),
         ])
         maintenance_task = asyncio.create_task(maintenance.run_forever())
-        background_tasks: list[asyncio.Task[object]] = [listener, model_listener, revocation_listener, maintenance_task]
+        background_tasks: list[asyncio.Task[object]] = [
+            listener,
+            model_listener,
+            revocation_listener,
+            thread_events_listener,
+            maintenance_task,
+        ]
         if settings.voice.auto_download_sensevoice:
             background_tasks.append(asyncio.create_task(warmup_sensevoice_model(settings.voice.sensevoice_path)))
         try:
             yield
         finally:
+            await execution.wait_background_reviews(timeout=5.0)
             for task in background_tasks:
                 task.cancel()
             for task in background_tasks:

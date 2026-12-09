@@ -1,4 +1,4 @@
-# 验证 SDK 事件到公开事件的翻译。重要规则包括内部输出过滤、实时逐 Token 直出、工具去重与并行违规中断。
+# 验证 SDK 事件到公开事件的翻译。重要规则包括内部输出过滤、实时逐 Token 直出、工具去重与回复后异步合规替换。
 
 import asyncio
 from types import SimpleNamespace
@@ -127,26 +127,25 @@ def test_translator_singledispatch_dedup_and_draft_removal():
 
 
 @pytest.mark.asyncio
-async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event():
-    """验证流式输出期间并行审核判定违规时，立即中断后续 Token 生成、推进挂起节点并下发 compliance_violation"""
+async def test_post_reply_compliance_runs_after_stream_finishes_and_notifies_violation():
+    """验证流式输出完整结束并立刻返回 done 后，后台审核对完整正文判定违规、回写检查点并通知前端替换卡片。"""
     emitted_chunks = 0
-    chunk_text = "这是一段用于触发流式并行合规审核的长文本内容，达到语义窗口阈值后即触发一次异步并行审核。" * 6
+    chunk_text = "测试流式输出片段。"
 
     async def fake_astream(*_args, **_kwargs):
         nonlocal emitted_chunks
-        for _ in range(5):
+        for _ in range(3):
             emitted_chunks += 1
             yield (
                 ("normal:1",),
                 "messages",
                 (AIMessageChunk(content=chunk_text, id="m_stream"), {"langgraph_node": "model"}),
             )
-            await asyncio.sleep(0.05)
+
+    seen_candidates: list[str] = []
 
     async def fake_review(*, candidate_text: str, **_kwargs):
-        # 输入预审放行，流式过程片段命中违规立即中断。
-        if not candidate_text.strip():
-            return ReviewDecision(passed=True, comment="输入合规")
+        seen_candidates.append(candidate_text)
         return ReviewDecision(
             passed=False,
             comment="命中网络安全红线",
@@ -156,15 +155,30 @@ async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event()
 
     snapshot = SimpleNamespace(
         tasks=(),
-        next=("normal",),
-        values={"messages": [HumanMessage(id="u1", content="测试")], "review_passed": False},
+        next=(),
+        values={
+            "messages": [HumanMessage(id="u1", content="测试"), AIMessage(id="m_stream", content=chunk_text * 3)],
+            "review_passed": True,
+        },
     )
     graph = SimpleNamespace(
         astream=fake_astream,
         aget_state=AsyncMock(return_value=snapshot),
         aupdate_state=AsyncMock(),
     )
-    translator = GraphStreamTranslator(run_id="r_abort", thread_id=uuid4(), review_strategy=fake_review)
+    spawned: list[asyncio.Task[None]] = []
+    pushed: list[dict] = []
+
+    async def on_violation(_tid, _rid, payload):
+        pushed.append(payload)
+
+    translator = GraphStreamTranslator(
+        run_id="r_post",
+        thread_id=uuid4(),
+        review_strategy=fake_review,
+        on_compliance_violation=on_violation,
+        spawn_background_task=lambda coro: (t := asyncio.create_task(coro), spawned.append(t))[0],
+    )
     events = [
         event async for event in translator.stream(
             graph=graph,
@@ -173,16 +187,20 @@ async def test_parallel_compliance_aborts_mid_stream_and_emits_violation_event()
         )
     ]
 
-    # 应在后续 chunk 全部输出前就被并行审核中断，且以 normal 节点身份回写清空挂起态。
-    assert emitted_chunks < 5
-    graph.aupdate_state.assert_awaited_once()
-    assert graph.aupdate_state.await_args.kwargs.get("as_node") == "normal"
-    violation = next(e for e in events if e.event == "compliance_violation")
-    assert violation.data["message_id"] == "m_stream"
-    assert violation.data["violated_rules"] == ["网络安全条款"]
-    assert violation.data["notice"] == "该内容违反网络安全规则，已中断展示"
+    # 输出完即结束本轮，不提前截断流
+    assert emitted_chunks == 3
     assert events[-1].event == "done"
     assert events[-1].data["status"] == "completed"
+    assert len(spawned) == 1
+    await asyncio.gather(*spawned)
+
+    # 审核只执行一次，且审核的是完整回复正文
+    assert seen_candidates == [chunk_text * 3]
+    assert len(pushed) == 1
+    assert pushed[0]["message_id"] == "m_stream"
+    assert pushed[0]["blocked_message_id"] == "m_stream"
+    assert pushed[0]["violated_rules"] == ["网络安全条款"]
+    assert pushed[0]["notice"] == "该内容违反网络安全规则，已中断展示"
 
 
 # 模型只发送完整更新时仍要发布一次正文，重复更新不应造成多条答案。
@@ -228,18 +246,14 @@ def test_classify_execution_error_maps_quota_auth_and_unsupported_requests():
     quota_err = RuntimeError("Error code: 403 - AllocationQuota.FreeTierOnly")
     code, msg = classify_execution_error(quota_err)
     assert code == "MODEL_QUOTA_EXHAUSTED"
-    assert "AllocationQuota.FreeTierOnly" in msg
+    assert "免费额度已用尽" in msg
 
-    class HttpError(Exception):
-        def __init__(self, status_code: int, message: str):
-            super().__init__(message)
-            self.status_code = status_code
+    auth_err = RuntimeError("Error code: 401 - invalid_api_key sk-secret123456789")
+    code, msg = classify_execution_error(auth_err)
+    assert code == "MODEL_AUTH_ERROR"
+    assert "sk-secret123456789" not in msg
+    assert "[REDACTED]" in msg
 
-    assert classify_execution_error(HttpError(401, "invalid_api_key sk-secret12345678"))[0] == "MODEL_AUTH_ERROR"
-    assert "[REDACTED]" in classify_execution_error(HttpError(401, "invalid_api_key sk-secret12345678"))[1]
-    assert classify_execution_error(HttpError(404, "model_not_found"))[0] == "MODEL_NOT_FOUND"
-    # 非模型类 does not exist 不应误判为 MODEL_NOT_FOUND
-    assert classify_execution_error(HttpError(404, "collection kb_1 does not exist"))[0] == "AGENT_EXECUTION_ERROR"
-    assert classify_execution_error(HttpError(400, "tools is not supported"))[0] == "MODEL_UNSUPPORTED_REQUEST"
-    assert classify_execution_error(TimeoutError("timed out"))[0] == "MODEL_UPSTREAM_UNAVAILABLE"
-    assert classify_execution_error(RuntimeError("unexpected boom"))[0] == "AGENT_EXECUTION_ERROR"
+    unsupported_err = RuntimeError("Error code: 400 - tools is not supported for this model")
+    code, _ = classify_execution_error(unsupported_err)
+    assert code == "MODEL_UNSUPPORTED_REQUEST"

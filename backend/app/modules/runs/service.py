@@ -1,8 +1,11 @@
-# 对话应用服务负责命令校验、执行权、首轮标题、额度消耗记录、403 耗尽标记和执行记录。LangGraph 对象与 SSE 编码分别位于引擎和 HTTP 层。
+# 对话应用服务负责命令校验、执行权、首轮标题、额度消耗记录、403 耗尽标记、执行记录与回复后合规事件推送。LangGraph 对象与 SSE 编码分别位于引擎和 HTTP 层。
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
+import time
+from typing import Any
 from uuid import UUID, uuid4
 
 from anyio import move_on_after
@@ -30,13 +33,17 @@ from .events import RunEvent
 from .exceptions import (
     InterruptMismatchError,
     NoPendingInterruptError,
+    ThreadBusyError,
     ThreadInterruptedError,
 )
 from .repository import RunAttemptRepository, RunAttemptStatus
 from .schemas import ChatResumeRequest, ChatStreamRequest
+from .thread_events import ThreadEventBus
 
 logger = get_logger(__name__)
 _CURRENT_LEASE: ContextVar[RunLease | None] = ContextVar("chat_run_lease", default=None)
+_CHECKPOINT_LOCK_WAIT_SECONDS = 30.0
+_CHECKPOINT_LOCK_POLL_SECONDS = 0.25
 
 
 class ChatService:
@@ -50,6 +57,7 @@ class ChatService:
         knowledge_lookup: KnowledgeLookup | None = None,
         attempts: RunAttemptRepository | None = None,
         scoped_embeddings_lookup: ScopedEmbeddingsLookup | None = None,
+        thread_events: ThreadEventBus | None = None,
     ) -> None:
         self.thread_service = thread_service
         self.execution = execution
@@ -57,6 +65,22 @@ class ChatService:
         self.knowledge_lookup = knowledge_lookup
         self.attempts = attempts
         self.scoped_embeddings_lookup = scoped_embeddings_lookup
+        self.thread_events = thread_events
+
+    @asynccontextmanager
+    async def _acquire_checkpoint_write_lock(self, thread_id: UUID) -> AsyncGenerator[None, None]:
+        """后台合规审核回写检查点前短暂争抢会话锁，避免与用户发起的新一轮执行并发写检查点。"""
+        deadline = time.monotonic() + _CHECKPOINT_LOCK_WAIT_SECONDS
+        while True:
+            try:
+                async with self.gate.reserve(thread_id):
+                    yield
+                    return
+            except ThreadBusyError:
+                if time.monotonic() >= deadline:
+                    logger.warning("后台合规回写等待会话锁超时，放弃本次回写", thread_id=str(thread_id))
+                    raise
+                await asyncio.sleep(_CHECKPOINT_LOCK_POLL_SECONDS)
 
     async def _validate_model_selections(self, user_id: int, request: ChatStreamRequest, catalog: ModelRegistry) -> None:
         if not request.models:
@@ -265,6 +289,25 @@ class ChatService:
             logger.warning("保存对话执行终态失败", run_id=str(run_id), exc_info=True)
         return False
 
+    async def _publish_compliance_violation(
+        self,
+        user_id: int,
+        thread_id: UUID,
+        run_id: str,
+        payload: dict[str, Any],
+    ) -> None:
+        if self.thread_events is None:
+            return
+        await self.thread_events.publish(
+            user_id,
+            "compliance_violation",
+            {
+                "thread_id": str(thread_id),
+                "run_id": run_id,
+                **payload,
+            },
+        )
+
     async def _stream_events(
         self,
         run_id: str,
@@ -279,6 +322,10 @@ class ChatService:
         except Exception:
             logger.warning("读取系统提示词覆盖失败，回落内置默认提示词", exc_info=True)
             system_prompts = {}
+
+        async def _on_violation(tid: UUID, rid: str, payload: dict[str, Any]) -> None:
+            await self._publish_compliance_violation(thread.user_id, tid, rid, payload)
+
         events = execution.events(
             message=request.message if is_new_message else None,
             resume=None if is_new_message else (request.interrupt_id, request.decision),
@@ -294,6 +341,8 @@ class ChatService:
             run_id=run_id,
             thread_id=thread.id,
             voice_mode=bool(is_new_message and request.voice_mode),
+            on_compliance_violation=_on_violation if self.thread_events is not None else None,
+            checkpoint_write_lock=self._acquire_checkpoint_write_lock,
         )
         async with aclosing(events):
             async for event in events:
