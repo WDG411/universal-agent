@@ -161,10 +161,17 @@ class RAGSettings(EnvSettings):
         return path if path.is_absolute() else (APP_ROOT / path)
 
 
-class VoiceSettings(EnvSettings):
-    """本地语音模型、自有音色包缓存及 GPT-SoVITS 推理端点配置（压缩包持久化存 MinIO）。"""
+def _default_xdg_cache_dir(subdir: str) -> Path:
+    """遵循 XDG Base Directory 规范返回可随时重建的运行期缓存目录，避免落入版本化发布目录。"""
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg) if xdg else (Path.home() / ".cache")
+    return base / "agent-react" / subdir
 
-    storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="data/voice")
+
+class VoiceSettings(EnvSettings):
+    """本地语音模型、自有音色包可重建缓存及 GPT-SoVITS 推理端点配置（权威资产均持久化存 MinIO）。"""
+
+    storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
     max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=1024 * 1024 * 1024, ge=1024)
     cache_max_bytes: int = Field(alias="VOICE_CACHE_MAX_BYTES", default=2 * 1024 * 1024 * 1024, ge=64 * 1024 * 1024)
@@ -182,7 +189,10 @@ class VoiceSettings(EnvSettings):
 
     @property
     def storage_path(self) -> Path:
-        path = Path(self.storage_dir)
+        raw = self.storage_dir.strip()
+        if not raw:
+            return _default_xdg_cache_dir("voice")
+        path = Path(raw)
         return path if path.is_absolute() else (APP_ROOT / path)
 
     @property

@@ -33,6 +33,7 @@ VOICE_TMP_MAX_AGE_SECONDS = 6 * 3600
 MINIO_ORPHAN_GRACE_HOURS = 24
 HISTORY_RETENTION_DAYS = 30
 _CHECKPOINT_PREFIX = "_checkpoints/"
+_SYSTEM_VOICE_PREFIX = "system/"
 
 
 def _cleanup_stale_tmp_sync(tmp_root: Path, max_age_seconds: float) -> int:
@@ -186,6 +187,8 @@ async def cleanup_orphan_minio_objects(
 
     voice_objects = await asyncio.to_thread(_list_bucket_objects_sync, store, voice_bucket)
     for key, last_modified in voice_objects:
+        if key.startswith(_SYSTEM_VOICE_PREFIX):
+            continue
         if not _is_older_than_cutoff(last_modified, cutoff):
             continue
         if key not in referenced_voice_keys:

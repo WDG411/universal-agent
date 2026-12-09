@@ -1,4 +1,4 @@
-"""本地语音模型归档下载器：单飞下载（优先国内 hf-mirror 文件树，回退 GitHub 压缩包）、原子落盘与后台预热。"""
+"""本地语音模型归档管理器：权威资产存 MinIO，优先从 MinIO 秒级回源至本地可重建缓存，缺失时回退 hf-mirror/GitHub 下载并回写 MinIO。"""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ class _ModelArchiveManager:
     hf_repo: str | None = None
     hf_files: tuple[str, ...] = ()
     hf_dirs: tuple[str, ...] = ()
+    minio_prefix: str | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _downloading: bool = field(default=False, init=False)
 
@@ -75,7 +76,14 @@ class _ModelArchiveManager:
                 tmp_path = Path(tmp)
                 staged_dir: Path | None = None
 
-                if urls is None and self.hf_repo:
+                from_minio = False
+                if urls is None and self.minio_prefix:
+                    minio_stage = tmp_path / "minio_stage"
+                    if self._fetch_from_minio(minio_stage):
+                        staged_dir = minio_stage
+                        from_minio = True
+
+                if staged_dir is None and urls is None and self.hf_repo:
                     hf_stage = tmp_path / "hf_stage"
                     if self._fetch_hf_repo(hf_stage):
                         staged_dir = hf_stage
@@ -100,7 +108,14 @@ class _ModelArchiveManager:
 
             ready = self.ready_check(model_dir)
             if ready:
-                logger.info("本地语音模型已自动就绪", model=self.display_name, model_dir=str(model_dir))
+                if not from_minio and urls is None and self.minio_prefix:
+                    self._upload_to_minio(model_dir)
+                logger.info(
+                    "本地语音模型已自动就绪",
+                    model=self.display_name,
+                    model_dir=str(model_dir),
+                    source="minio" if from_minio else "upstream",
+                )
             return ready
         except Exception:  # noqa: BLE001
             logger.warning("本地语音模型自动下载流程异常", model=self.display_name, exc_info=True)
@@ -108,6 +123,61 @@ class _ModelArchiveManager:
         finally:
             self._downloading = False
             self._lock.release()
+
+    def _minio_files(self) -> tuple[str, ...]:
+        if self.copy_files:
+            return self.copy_files
+        return self.hf_files
+
+    def _fetch_from_minio(self, stage_dir: Path) -> bool:
+        if not self.minio_prefix:
+            return False
+        filenames = self._minio_files()
+        if not filenames:
+            return False
+        try:
+            from app.core.config import settings
+            from app.infra.object_storage import MINIO_SCHEME, get_object_storage
+
+            store = get_object_storage()
+            bucket = settings.minio.voice_bucket
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            for name in filenames:
+                uri = f"{MINIO_SCHEME}{bucket}/{self.minio_prefix}/{name}"
+                if not store._exists_sync(uri):
+                    return False
+            for name in filenames:
+                uri = f"{MINIO_SCHEME}{bucket}/{self.minio_prefix}/{name}"
+                dest = stage_dir / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                store._download_to_sync(uri, dest)
+            logger.info("已从 MinIO 回源系统语音模型至运行期缓存", model=self.display_name, prefix=self.minio_prefix)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("从 MinIO 回源系统语音模型失败，将回退至公网下载", model=self.display_name, reason=str(exc))
+            return False
+
+    def _upload_to_minio(self, model_dir: Path) -> None:
+        if not self.minio_prefix:
+            return
+        filenames = self._minio_files()
+        if not filenames:
+            return
+        try:
+            from app.core.config import settings
+            from app.infra.object_storage import get_object_storage
+
+            store = get_object_storage()
+            bucket = settings.minio.voice_bucket
+            for name in filenames:
+                src = model_dir / name
+                if not src.is_file():
+                    continue
+                object_key = f"{self.minio_prefix}/{name}"
+                store._put_file_sync(bucket, object_key, src, "application/octet-stream")
+            logger.info("已将系统语音模型归档写入 MinIO", model=self.display_name, prefix=self.minio_prefix)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("系统语音模型回写 MinIO 失败（不影响本地缓存使用）", model=self.display_name, reason=str(exc))
 
     def _list_hf_dir_files(self, subdir: str) -> list[str]:
         assert self.hf_repo is not None
@@ -220,6 +290,7 @@ _sensevoice_manager = _ModelArchiveManager(
     copy_files=("model.int8.onnx", "tokens.txt"),
     hf_repo=_SENSEVOICE_HF_REPO,
     hf_files=("model.int8.onnx", "tokens.txt"),
+    minio_prefix="system/sensevoice-small",
 )
 
 
