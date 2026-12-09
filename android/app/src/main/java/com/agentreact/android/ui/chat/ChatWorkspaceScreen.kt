@@ -1,6 +1,7 @@
 package com.agentreact.android.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -69,7 +71,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -300,6 +301,8 @@ fun ChatWorkspaceScreen(
                                     text = kb.name,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "${kb.readyDocCount} 份就绪文档 · 共 ${kb.documents.size} 份",
@@ -328,53 +331,46 @@ private fun DoubaoWelcomeStage(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item {
-            Spacer(modifier = Modifier.height(20.dp))
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary,
-                                MaterialTheme.colorScheme.tertiary,
-                            ),
-                        ),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
             Spacer(modifier = Modifier.height(16.dp))
+            Surface(
+                modifier = Modifier.size(64.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = "你好，有什么我可以帮你的？",
                 style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "支持多轮流式对话、知识库检索与实时语音通话",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "多轮对话 · 知识库检索 · 实时语音通话",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // 豆包同款语音通话高亮入口卡片
+        // 实时语音通话入口卡片（遵循系统 Material You 色阶）
         item {
             FlTonalCard(
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                 onClick = onStartVoiceCall,
             ) {
                 Row(
@@ -383,7 +379,7 @@ private fun DoubaoWelcomeStage(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(42.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.primary),
                         contentAlignment = Alignment.Center,
@@ -395,15 +391,16 @@ private fun DoubaoWelcomeStage(
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "发起实时语音通话",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "当前音色：$voiceLabel · 硬件回声消除 · 支持随时打断",
+                            text = "音色：$voiceLabel · 随时开口打断",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -416,18 +413,18 @@ private fun DoubaoWelcomeStage(
 
         items(QUICK_PROMPTS) { prompt ->
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable { onPickPrompt(prompt) },
             ) {
                 Text(
                     text = prompt,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
                 )
             }
         }
@@ -449,7 +446,7 @@ private fun UserMessageBubble(message: ThreadMessageItem) {
                 text = message.content,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
             )
         }
     }
@@ -576,7 +573,7 @@ private fun AssistantMessageBlock(
             }
         }
 
-        // 合规告警卡片（按协议存在时隐藏原正文）
+        // 合规告警卡片
         val violation = message.complianceViolation
         if (violation != null) {
             Surface(
@@ -612,7 +609,6 @@ private fun AssistantMessageBlock(
                 }
             }
         } else {
-            // 豆包风格通透正文（无生硬边框）
             if (message.content.isNotBlank()) {
                 MarkdownText(
                     markdown = message.content,
@@ -760,19 +756,21 @@ private fun DoubaoComposerBar(
         }
 
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(26.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.Bottom,
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(
                     onClick = onOpenKbPicker,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(38.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -784,21 +782,24 @@ private fun DoubaoComposerBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (text.isEmpty()) {
                         Text(
-                            text = "发消息，或点击右侧语音通话…",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                            text = "发消息…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     BasicTextField(
                         value = text,
                         onValueChange = onTextChange,
-                        maxLines = 5,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        minLines = 1,
+                        maxLines = 4,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -812,7 +813,7 @@ private fun DoubaoComposerBar(
                     isStreaming -> {
                         FilledIconButton(
                             onClick = onStop,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(38.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.error,
                                 contentColor = MaterialTheme.colorScheme.onError,
@@ -821,26 +822,26 @@ private fun DoubaoComposerBar(
                             Icon(
                                 imageVector = Icons.Rounded.Stop,
                                 contentDescription = "停止生成",
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
                     text.isNotBlank() -> {
                         FilledIconButton(
                             onClick = onSend,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(38.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = "发送",
-                                modifier = Modifier.size(19.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                     else -> {
                         FilledIconButton(
                             onClick = onStartVoiceCall,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(38.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -849,7 +850,7 @@ private fun DoubaoComposerBar(
                             Icon(
                                 imageVector = Icons.Rounded.GraphicEq,
                                 contentDescription = "实时语音通话",
-                                modifier = Modifier.size(21.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }

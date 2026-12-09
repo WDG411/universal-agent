@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.agentreact.android.BuildConfig
+import com.agentreact.android.core.audio.VoicePreviewPlayer
 import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ChatResumeRequest
@@ -55,6 +56,7 @@ import com.agentreact.android.voice.VoiceCallController
 import com.agentreact.android.voice.WebRtcVoiceTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import java.util.UUID
@@ -74,6 +76,7 @@ fun AppShell(prefsStore: PreferencesStore) {
         )
     }
     val appUpdater = remember { AppUpdater(context.applicationContext) }
+    val previewPlayer = remember { VoicePreviewPlayer(context.applicationContext) }
     val sseTransport = remember { SseVoiceTransport(apiClient) }
     val webRtcTransport = remember { WebRtcVoiceTransport() }
 
@@ -85,6 +88,12 @@ fun AppShell(prefsStore: PreferencesStore) {
     var loginError by remember { mutableStateOf<String?>(null) }
     var settingsStatus by remember { mutableStateOf<String?>(null) }
     var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+
+    // Voice preview states
+    var previewJob by remember { mutableStateOf<Job?>(null) }
+    var previewLoadingVoiceId by remember { mutableStateOf<String?>(null) }
+    var previewPlayingVoiceId by remember { mutableStateOf<String?>(null) }
+    var previewError by remember { mutableStateOf<String?>(null) }
 
     // Threads & current chat states
     var threads by remember { mutableStateOf<List<ChatThreadItem>>(emptyList()) }
@@ -118,9 +127,59 @@ fun AppShell(prefsStore: PreferencesStore) {
     }
     val callState by callController.state.collectAsState()
 
+    fun stopVoicePreview() {
+        previewJob?.cancel()
+        previewJob = null
+        previewPlayer.stop()
+        previewLoadingVoiceId = null
+        previewPlayingVoiceId = null
+    }
+
+    fun startVoicePreview(voiceId: String, isSystem: Boolean) {
+        stopVoicePreview()
+        previewError = null
+        previewLoadingVoiceId = voiceId
+        previewJob = scope.launch {
+            runCatching {
+                apiClient.fetchVoicePreview(
+                    voiceId = if (isSystem) null else voiceId,
+                    systemModelId = if (isSystem) voiceId else null,
+                    speed = prefsRef.value.speechSpeed,
+                )
+            }.onSuccess { (bytes, mediaType) ->
+                previewLoadingVoiceId = null
+                previewPlayingVoiceId = voiceId
+                previewPlayer.play(
+                    bytes = bytes,
+                    mediaType = mediaType,
+                    onFinished = {
+                        scope.launch(Dispatchers.Main) {
+                            if (previewPlayingVoiceId == voiceId) {
+                                previewPlayingVoiceId = null
+                            }
+                        }
+                    },
+                    onError = { msg ->
+                        scope.launch(Dispatchers.Main) {
+                            previewPlayingVoiceId = null
+                            previewError = msg
+                        }
+                    },
+                )
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    previewLoadingVoiceId = null
+                    previewPlayingVoiceId = null
+                    previewError = "试听失败：${err.message}"
+                }
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             activeChatCall?.cancel()
+            stopVoicePreview()
             callController.hangUp()
         }
     }
@@ -222,7 +281,10 @@ fun AppShell(prefsStore: PreferencesStore) {
                 activeThreadId?.let { loadThreadHistory(it) }
             }
             drawerState.isOpen -> scope.launch { drawerState.close() }
-            activePage != WorkspacePage.CHAT -> activePage = WorkspacePage.CHAT
+            activePage != WorkspacePage.CHAT -> {
+                stopVoicePreview()
+                activePage = WorkspacePage.CHAT
+            }
         }
     }
 
@@ -432,6 +494,7 @@ fun AppShell(prefsStore: PreferencesStore) {
     }
 
     fun launchVoiceCallWithConfig(threadId: String?) {
+        stopVoicePreview()
         scope.launch {
             if (voiceConfig == null) {
                 runCatching { apiClient.fetchVoiceConfig() }.onSuccess { reconcileVoiceConfig(it) }
@@ -524,10 +587,12 @@ fun AppShell(prefsStore: PreferencesStore) {
                             threads = threads,
                             activeThreadId = activeThreadId,
                             onSelectPage = { page ->
+                                if (page != WorkspacePage.SETTINGS) stopVoicePreview()
                                 activePage = page
                                 scope.launch { drawerState.close() }
                             },
                             onNewChat = {
+                                stopVoicePreview()
                                 activeChatCall?.cancel()
                                 activePage = WorkspacePage.CHAT
                                 activeThreadId = null
@@ -537,6 +602,7 @@ fun AppShell(prefsStore: PreferencesStore) {
                                 scope.launch { drawerState.close() }
                             },
                             onSelectThread = { threadId ->
+                                stopVoicePreview()
                                 activeChatCall?.cancel()
                                 activePage = WorkspacePage.CHAT
                                 activeThreadId = threadId
@@ -575,6 +641,7 @@ fun AppShell(prefsStore: PreferencesStore) {
                             onLogout = {
                                 scope.launch {
                                     drawerState.close()
+                                    stopVoicePreview()
                                     activeChatCall?.cancel()
                                     callController.hangUp()
                                     prefsStore.clearSession()
@@ -631,8 +698,14 @@ fun AppShell(prefsStore: PreferencesStore) {
                             prefs = prefs,
                             voiceConfig = voiceConfig,
                             statusMessage = settingsStatus,
+                            previewLoadingVoiceId = previewLoadingVoiceId,
+                            previewPlayingVoiceId = previewPlayingVoiceId,
+                            previewError = previewError,
                             updateState = updateState,
-                            onBack = { activePage = WorkspacePage.CHAT },
+                            onBack = {
+                                stopVoicePreview()
+                                activePage = WorkspacePage.CHAT
+                            },
                             onSaveServerUrl = { url ->
                                 scope.launch {
                                     prefsStore.updateServerUrl(url)
@@ -641,6 +714,7 @@ fun AppShell(prefsStore: PreferencesStore) {
                             },
                             onLogout = {
                                 scope.launch {
+                                    stopVoicePreview()
                                     activeChatCall?.cancel()
                                     callController.hangUp()
                                     prefsStore.clearSession()
@@ -658,6 +732,8 @@ fun AppShell(prefsStore: PreferencesStore) {
                             onSelectVoice = { id, isSystem ->
                                 scope.launch { prefsStore.updateVoiceSelection(voiceId = id, isSystem = isSystem) }
                             },
+                            onPreviewVoice = ::startVoicePreview,
+                            onStopPreview = ::stopVoicePreview,
                             onSelectSpeed = { spd ->
                                 scope.launch { prefsStore.updateVoiceSelection(speed = spd) }
                             },
@@ -672,6 +748,9 @@ fun AppShell(prefsStore: PreferencesStore) {
                             },
                             onToggleAmoledBlack = { enabled ->
                                 scope.launch { prefsStore.updateTheme(amoledPureBlack = enabled) }
+                            },
+                            onSelectAccentKey = { key ->
+                                scope.launch { prefsStore.updateTheme(accentKey = key) }
                             },
                             onCheckUpdate = {
                                 scope.launch {

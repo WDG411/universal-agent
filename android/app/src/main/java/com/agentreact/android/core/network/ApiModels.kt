@@ -179,6 +179,14 @@ data class VoiceConfiguration(
 )
 
 @Serializable
+data class VoicePreviewRequest(
+    @SerialName("voice_id") val voiceId: String? = null,
+    @SerialName("system_model_id") val systemModelId: String? = null,
+    val speed: Float = 1.0f,
+    val text: String? = null,
+)
+
+@Serializable
 data class VoiceBargeInResponse(
     val action: String,
     val text: String = "",

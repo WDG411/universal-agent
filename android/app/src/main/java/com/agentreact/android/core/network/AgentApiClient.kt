@@ -137,6 +137,30 @@ class AgentApiClient(
         executeJson(req)
     }
 
+    suspend fun fetchVoicePreview(
+        voiceId: String? = null,
+        systemModelId: String? = null,
+        speed: Float = 1.0f,
+    ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
+        val payload = VoicePreviewRequest(
+            voiceId = voiceId,
+            systemModelId = systemModelId,
+            speed = speed.coerceIn(0.8f, 1.4f),
+        )
+        val body = json.encodeToString(payload).toRequestBody(jsonMedia)
+        val req = Request.Builder().url(apiUrl("/voice/preview")).withAuth().post(body).build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val raw = resp.body?.string().orEmpty().take(200)
+                throw IOException("HTTP ${resp.code}: $raw")
+            }
+            val bytes = resp.body?.bytes() ?: throw IOException("未返回试听音频")
+            if (bytes.isEmpty()) throw IOException("试听音频为空")
+            val mediaType = resp.header("Content-Type") ?: "audio/mpeg"
+            bytes to mediaType
+        }
+    }
+
     suspend fun streamChat(
         request: ChatStreamRequest,
         onCallCreated: (Call) -> Unit,

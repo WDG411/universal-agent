@@ -23,12 +23,12 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -38,7 +38,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -56,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -115,8 +113,8 @@ fun VoiceCallScreen(
 
     val orbPrimary = when (uiState.visualState) {
         CallVisualState.MUTED -> MaterialTheme.colorScheme.outline
-        CallVisualState.CHECKING_BARGE_IN -> Color(0xFFF59E0B)
-        CallVisualState.LISTENING_ACTIVE -> Color(0xFF10B981)
+        CallVisualState.CHECKING_BARGE_IN -> MaterialTheme.colorScheme.tertiary
+        CallVisualState.LISTENING_ACTIVE -> MaterialTheme.colorScheme.secondary
         CallVisualState.SPEAKING -> MaterialTheme.colorScheme.primary
         CallVisualState.THINKING -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.primary
@@ -134,15 +132,14 @@ fun VoiceCallScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // 顶部状态胶囊栏（FlClash Material You 风格）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlStatusPill(text = voiceLabel, dotColor = Color(0xFF10B981))
-                    FlStatusPill(text = uiState.transportLabel, dotColor = MaterialTheme.colorScheme.primary)
+                    FlStatusPill(text = voiceLabel, dotColor = MaterialTheme.colorScheme.primary)
+                    FlStatusPill(text = uiState.transportLabel, dotColor = MaterialTheme.colorScheme.secondary)
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -169,7 +166,7 @@ fun VoiceCallScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // 居中动态呼吸光球
+            // 居中动态呼吸光球（完全适配系统主题色）
             Box(
                 modifier = Modifier.size(210.dp),
                 contentAlignment = Alignment.Center,
@@ -189,8 +186,8 @@ fun VoiceCallScreen(
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    orbPrimary.copy(alpha = 0.92f),
-                                    orbPrimary.copy(alpha = 0.58f),
+                                    orbPrimary.copy(alpha = 0.94f),
+                                    orbPrimary.copy(alpha = 0.62f),
                                 ),
                             ),
                         ),
@@ -199,7 +196,7 @@ fun VoiceCallScreen(
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(44.dp),
                     )
                 }
@@ -243,7 +240,6 @@ fun VoiceCallScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // 仿 FlClash 弹性吸附字幕卡片（点击可展开/折叠完整字幕）
             if (uiState.captions.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(24.dp),
@@ -300,7 +296,6 @@ fun VoiceCallScreen(
                 Spacer(modifier = Modifier.height(20.dp))
             }
 
-            // 底部通话三键控制栏
             val canInterrupt = uiState.visualState == CallVisualState.SPEAKING || uiState.visualState == CallVisualState.THINKING
             Row(
                 modifier = Modifier
@@ -332,8 +327,8 @@ fun VoiceCallScreen(
                         onClick = onHangUp,
                         modifier = Modifier.size(72.dp),
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = Color(0xFFE11D48),
-                            contentColor = Color.White,
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
                         ),
                     ) {
                         Icon(
