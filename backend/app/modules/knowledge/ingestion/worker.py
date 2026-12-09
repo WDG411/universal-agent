@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable  # 类型化传入的模型目�
 from contextlib import suppress  # 消费停机时的正常取消。
 from functools import partial  # 将文档所有者绑定到解析回调。
 from pathlib import Path  # 定位原文件和解析检查点。
-import shutil  # 在成功入库后清理解析缓存。
 from threading import Event  # 在线程和协程之间传递停止信号。
 from uuid import UUID  # 显式表示向量索引代际。
 
@@ -243,8 +242,8 @@ async def _index_document(
     except ParsePaused:  # 主动停机在页或向量批次边界暂停。
         await _reschedule(job, doc.user_id)  # 安全释放当前领取。
         return  # 保留解析进度供恢复。
-    if not job.reuse_parent_chunks:  # 真正发布成功后可删除临时解析产物。
-        await asyncio.to_thread(shutil.rmtree, checkpoint.path, ignore_errors=True)  # 删除文件不占用事件循环。
+    if not job.reuse_parent_chunks:  # 真正发布成功后可删除临时解析产物（统一兼容 MinIO 与存量本地路径）。
+        await asyncio.to_thread(checkpoint.clear)
 
 
 async def require_current_lease(job: IngestionJob) -> None:  # 在较长的向量操作之间验证领取。

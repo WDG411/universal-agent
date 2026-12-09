@@ -139,7 +139,12 @@ async def test_sambert_sends_the_whole_text_without_a_private_voice():
         task_id = start["header"]["task_id"]
         assert start["payload"]["input"] == {"text": "Hello"}
         assert start["payload"]["model"] == "sambert-beth-v1"
-        assert start["payload"]["parameters"] == {"text_type": "PlainText", "format": "mp3", "sample_rate": 16_000}
+        assert start["payload"]["parameters"] == {
+            "text_type": "PlainText",
+            "format": "mp3",
+            "sample_rate": 16_000,
+            "rate": 1.0,
+        }
         await _event(socket, task_id, "task-started")
         await socket.send(b"audio")
         await _event(socket, task_id, "task-finished")

@@ -97,7 +97,10 @@ class _ModelArchiveManager:
                     extract_root = tmp_path / "extract"
                     extract_root.mkdir(parents=True, exist_ok=True)
                     with tarfile.open(archive_path, "r:bz2") as tar:
-                        tar.extractall(path=extract_root)
+                        if hasattr(tarfile, "data_filter"):
+                            tar.extractall(path=extract_root, filter="data")
+                        else:
+                            tar.extractall(path=extract_root)
                     extracted_dirs = [p for p in extract_root.iterdir() if p.is_dir()]
                     if not extracted_dirs:
                         logger.warning("语音模型压缩包结构异常，未找到模型目录", model=self.display_name)
@@ -307,4 +310,3 @@ async def warmup_sensevoice_model(model_dir: Path) -> None:
     if is_sensevoice_ready(model_dir):
         return
     await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
-
