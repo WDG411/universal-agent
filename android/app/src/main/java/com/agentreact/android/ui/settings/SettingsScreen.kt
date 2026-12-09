@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,7 +44,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -70,11 +68,22 @@ import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
-import com.agentreact.android.ui.theme.FlDropdownSelector
+import com.agentreact.android.ui.theme.FlExposedDropdown
 import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlSettingRow
 import com.agentreact.android.ui.theme.FlTonalCard
 import java.io.File
+import kotlin.math.abs
+
+// 对齐 main 分支 frontend/src/features/conversations/voice/preferences.ts 的语速选项
+private val VOICE_SPEED_OPTIONS = listOf(
+    0.8f to "0.8×（较慢）",
+    0.9f to "0.9×（舒缓）",
+    1.0f to "1.0×（标准）",
+    1.1f to "1.1×（轻快）",
+    1.2f to "1.2×（较快）",
+    1.4f to "1.4×（快速）",
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,25 +115,33 @@ fun SettingsScreen(
     var editingServer by remember { mutableStateOf(false) }
 
     var asrMenuExpanded by remember { mutableStateOf(false) }
-    var voiceMenuExpanded by remember { mutableStateOf(false) }
+    var speedMenuExpanded by remember { mutableStateOf(false) }
+    var systemVoiceMenuExpanded by remember { mutableStateOf(false) }
+    var customVoiceMenuExpanded by remember { mutableStateOf(false) }
     var themeMenuExpanded by remember { mutableStateOf(false) }
     var accentMenuExpanded by remember { mutableStateOf(false) }
 
     val asrModels = voiceConfig?.asrModels.orEmpty()
     val systemVoices = voiceConfig?.systemVoices.orEmpty()
-    val customVoices = remember(voiceConfig) {
-        voiceConfig?.voices?.filter { it.status == "ready" }.orEmpty()
-    }
+    val allCustomVoices = voiceConfig?.voices.orEmpty()
 
     val activeAsrLabel = remember(prefs.selectedAsrId, asrModels) {
-        asrModels.find { it.id == prefs.selectedAsrId }?.label ?: prefs.selectedAsrId.ifBlank { "未选择" }
-    }
-    val activeVoiceLabel = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, systemVoices, customVoices) {
-        if (prefs.selectedVoiceIsSystem) {
-            systemVoices.find { it.id == prefs.selectedVoiceId }?.label ?: prefs.selectedVoiceId.ifBlank { "未选择" }
-        } else {
-            customVoices.find { it.id == prefs.selectedVoiceId }?.name ?: prefs.selectedVoiceId.ifBlank { "未选择" }
+        val matched = asrModels.find { it.id == prefs.selectedAsrId }
+        when {
+            matched != null -> if (matched.isFree) "${matched.label} · 免费" else matched.label
+            prefs.selectedAsrId.isNotBlank() -> prefs.selectedAsrId
+            else -> ""
         }
+    }
+    val activeSpeedLabel = remember(prefs.speechSpeed) {
+        VOICE_SPEED_OPTIONS.minByOrNull { abs(it.first - prefs.speechSpeed) }?.second
+            ?: "${"%.1f".format(prefs.speechSpeed)}×"
+    }
+    val activeSystemVoice = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, systemVoices) {
+        if (prefs.selectedVoiceIsSystem) systemVoices.find { it.id == prefs.selectedVoiceId } else null
+    }
+    val activeCustomVoice = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, allCustomVoices) {
+        if (!prefs.selectedVoiceIsSystem) allCustomVoices.find { it.id == prefs.selectedVoiceId } else null
     }
     val activeAccentOption = remember(prefs.accentKey) {
         ACCENT_PALETTE_OPTIONS.find { it.key == prefs.accentKey } ?: ACCENT_PALETTE_OPTIONS.first()
@@ -134,9 +151,6 @@ fun SettingsScreen(
         ThemeMode.LIGHT -> "浅色"
         ThemeMode.DARK -> "深色"
     }
-
-    val isCurrentVoiceLoading = previewLoadingVoiceId == prefs.selectedVoiceId && prefs.selectedVoiceId.isNotBlank()
-    val isCurrentVoicePlaying = previewPlayingVoiceId == prefs.selectedVoiceId && prefs.selectedVoiceId.isNotBlank()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -228,27 +242,134 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. 实时语音设置（全部收拢为紧凑下拉选择器）
-            item { FlSectionHeader(title = "语音设置") }
+            // 2. 语音对话配置（对齐 main 分支 VoiceSettings + VoiceProfileList 的标准下拉交互）
+            item { FlSectionHeader(title = "语音对话配置") }
             item {
                 FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                    // 2.1 语音识别模型（ASR）
                     FlSettingRow(
                         icon = Icons.Rounded.Mic,
                         title = "语音识别模型",
-                        subtitle = "ASR 语音转写",
-                        onClick = if (asrModels.isNotEmpty()) { { asrMenuExpanded = true } } else null,
-                        trailing = {
-                            FlDropdownSelector(
-                                selectedText = activeAsrLabel,
-                                expanded = asrMenuExpanded,
-                                onExpandedChange = { if (asrModels.isNotEmpty()) asrMenuExpanded = it },
+                        subtitle = "用于转写实时语音输入",
+                    )
+                    FlExposedDropdown(
+                        value = activeAsrLabel,
+                        placeholder = if (asrModels.isEmpty()) "尚未配置" else "请选择识别模型",
+                        expanded = asrMenuExpanded,
+                        onExpandedChange = { asrMenuExpanded = it },
+                        enabled = asrModels.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        asrModels.forEach { asr ->
+                            val selected = prefs.selectedAsrId == asr.id
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (asr.isFree) "${asr.label} · 免费" else asr.label,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    asrMenuExpanded = false
+                                    onSelectAsr(asr.id)
+                                },
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    )
+
+                    // 2.2 播报语速（对齐 main 分支下拉选择）
+                    FlSettingRow(
+                        icon = Icons.Rounded.Speed,
+                        title = "播报语速",
+                        subtitle = "调整语音播报快慢",
+                    )
+                    FlExposedDropdown(
+                        value = activeSpeedLabel,
+                        placeholder = "选择播报语速",
+                        expanded = speedMenuExpanded,
+                        onExpandedChange = { speedMenuExpanded = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        VOICE_SPEED_OPTIONS.forEach { (value, label) ->
+                            val selected = abs(prefs.speechSpeed - value) < 0.05f
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    speedMenuExpanded = false
+                                    onSelectSpeed(value)
+                                },
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    )
+
+                    // 2.3 播报音色（对齐 main 分支：系统音色下拉 + 个人音色下拉，各自配试听按钮）
+                    FlSettingRow(
+                        icon = Icons.Rounded.RecordVoiceOver,
+                        title = "播报音色",
+                        subtitle = "选择助手朗读回复时使用的系统音色或个人音色",
+                    )
+
+                    if (systemVoices.isNotEmpty()) {
+                        val sysId = activeSystemVoice?.id
+                        val sysLoading = sysId != null && previewLoadingVoiceId == sysId
+                        val sysPlaying = sysId != null && previewPlayingVoiceId == sysId
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FlExposedDropdown(
+                                value = activeSystemVoice?.let {
+                                    if (it.isFree) "${it.label} · 免费" else it.label
+                                }.orEmpty(),
+                                placeholder = "选择系统音色",
+                                expanded = systemVoiceMenuExpanded,
+                                onExpandedChange = { systemVoiceMenuExpanded = it },
+                                modifier = Modifier.weight(1f),
                             ) {
-                                asrModels.forEach { asr ->
-                                    val selected = prefs.selectedAsrId == asr.id
+                                systemVoices.forEach { voice ->
+                                    val selected = prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                text = if (asr.isFree) "${asr.label} · 免费" else asr.label,
+                                                text = if (voice.isFree) "${voice.label} · 免费" else voice.label,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -265,163 +386,98 @@ fun SettingsScreen(
                                             }
                                         } else null,
                                         onClick = {
-                                            asrMenuExpanded = false
-                                            onSelectAsr(asr.id)
+                                            systemVoiceMenuExpanded = false
+                                            onSelectVoice(voice.id, true)
                                         },
                                     )
                                 }
                             }
-                        },
-                    )
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-
-                    FlSettingRow(
-                        icon = Icons.Rounded.RecordVoiceOver,
-                        title = "播报音色",
-                        subtitle = if (prefs.selectedVoiceIsSystem) "系统音色" else "我的专属音色",
-                        onClick = if (systemVoices.isNotEmpty() || customVoices.isNotEmpty()) {
-                            { voiceMenuExpanded = true }
-                        } else null,
-                        trailing = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                FlDropdownSelector(
-                                    selectedText = activeVoiceLabel,
-                                    expanded = voiceMenuExpanded,
-                                    onExpandedChange = {
-                                        if (systemVoices.isNotEmpty() || customVoices.isNotEmpty()) {
-                                            voiceMenuExpanded = it
-                                        }
-                                    },
-                                ) {
-                                    if (systemVoices.isNotEmpty()) {
-                                        Text(
-                                            text = "系统音色",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                        )
-                                        systemVoices.forEach { voice ->
-                                            val selected = prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = voice.label,
-                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                },
-                                                trailingIcon = if (selected) {
-                                                    {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Check,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                } else null,
-                                                onClick = {
-                                                    voiceMenuExpanded = false
-                                                    onSelectVoice(voice.id, true)
-                                                    onPreviewVoice(voice.id, true)
-                                                },
-                                            )
-                                        }
-                                    }
-
-                                    if (customVoices.isNotEmpty()) {
-                                        if (systemVoices.isNotEmpty()) {
-                                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                        }
-                                        Text(
-                                            text = "我的专属音色（${customVoices.size}）",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                        )
-                                        customVoices.forEach { voice ->
-                                            val selected = !prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Column {
-                                                        Text(
-                                                            text = voice.name,
-                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        Text(
-                                                            text = if (voice.isLocal) "自有音色包" else "云端复刻音色",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                },
-                                                trailingIcon = if (selected) {
-                                                    {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Check,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                } else null,
-                                                onClick = {
-                                                    voiceMenuExpanded = false
-                                                    onSelectVoice(voice.id, false)
-                                                    onPreviewVoice(voice.id, false)
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-
-                                FilledTonalIconButton(
+                            if (sysId != null) {
+                                VoicePreviewIconButton(
+                                    isLoading = sysLoading,
+                                    isPlaying = sysPlaying,
                                     onClick = {
-                                        if (prefs.selectedVoiceId.isBlank()) return@FilledTonalIconButton
-                                        if (isCurrentVoicePlaying || isCurrentVoiceLoading) {
-                                            onStopPreview()
-                                        } else {
-                                            onPreviewVoice(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem)
-                                        }
+                                        if (sysLoading || sysPlaying) onStopPreview() else onPreviewVoice(sysId, true)
                                     },
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    when {
-                                        isCurrentVoiceLoading -> CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                        isCurrentVoicePlaying -> Icon(
-                                            imageVector = Icons.Rounded.Stop,
-                                            contentDescription = "停止试听",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        else -> Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                                            contentDescription = "试听当前音色",
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                                )
+                            }
+                        }
+                    }
+
+                    if (allCustomVoices.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val customId = activeCustomVoice?.id
+                        val customReady = activeCustomVoice?.status == "ready"
+                        val customLoading = customId != null && previewLoadingVoiceId == customId
+                        val customPlaying = customId != null && previewPlayingVoiceId == customId
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FlExposedDropdown(
+                                value = activeCustomVoice?.name.orEmpty(),
+                                placeholder = "选择个人音色（共 ${allCustomVoices.size} 个）",
+                                expanded = customVoiceMenuExpanded,
+                                onExpandedChange = { customVoiceMenuExpanded = it },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                allCustomVoices.forEach { voice ->
+                                    val ready = voice.status == "ready"
+                                    val selected = !prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id
+                                    val statusSuffix = when {
+                                        ready -> if (voice.isLocal) "自有音色包" else "云端复刻"
+                                        voice.status == "pending" -> "处理中"
+                                        else -> "创建失败"
                                     }
+                                    DropdownMenuItem(
+                                        enabled = ready,
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = voice.name,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = statusSuffix,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        },
+                                        trailingIcon = if (selected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            customVoiceMenuExpanded = false
+                                            if (ready) onSelectVoice(voice.id, false)
+                                        },
+                                    )
                                 }
                             }
-                        },
-                    )
+                            if (customId != null && customReady) {
+                                VoicePreviewIconButton(
+                                    isLoading = customLoading,
+                                    isPlaying = customPlaying,
+                                    onClick = {
+                                        if (customLoading || customPlaying) onStopPreview() else onPreviewVoice(customId, false)
+                                    },
+                                )
+                            }
+                        }
+                    }
 
                     if (!previewError.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -435,27 +491,10 @@ fun SettingsScreen(
                             )
                         }
                     }
-
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-
-                    FlSettingRow(
-                        icon = Icons.Rounded.Speed,
-                        title = "播报语速",
-                        subtitle = "${"%.1f".format(prefs.speechSpeed)}x",
-                    )
-                    Slider(
-                        value = prefs.speechSpeed,
-                        onValueChange = onSelectSpeed,
-                        valueRange = 0.8f..1.4f,
-                        steps = 5,
-                    )
                 }
             }
 
-            // 3. 系统主题与 Material You 外观
+            // 3. 外观与主题
             item { FlSectionHeader(title = "外观与主题") }
             item {
                 FlTonalCard(modifier = Modifier.fillMaxWidth()) {
@@ -463,48 +502,47 @@ fun SettingsScreen(
                         icon = Icons.Rounded.Brightness6,
                         title = "外观模式",
                         subtitle = "浅色、深色或跟随系统",
-                        onClick = { themeMenuExpanded = true },
-                        trailing = {
-                            FlDropdownSelector(
-                                selectedText = themeModeLabel,
-                                expanded = themeMenuExpanded,
-                                onExpandedChange = { themeMenuExpanded = it },
-                            ) {
-                                listOf(
-                                    ThemeMode.SYSTEM to "跟随系统",
-                                    ThemeMode.LIGHT to "浅色",
-                                    ThemeMode.DARK to "深色",
-                                ).forEach { (mode, label) ->
-                                    val selected = prefs.themeMode == mode
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = label,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            )
-                                        },
-                                        trailingIcon = if (selected) {
-                                            {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        } else null,
-                                        onClick = {
-                                            themeMenuExpanded = false
-                                            onSelectThemeMode(mode)
-                                        },
-                                    )
-                                }
-                            }
-                        },
                     )
+                    FlExposedDropdown(
+                        value = themeModeLabel,
+                        placeholder = "选择外观模式",
+                        expanded = themeMenuExpanded,
+                        onExpandedChange = { themeMenuExpanded = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        listOf(
+                            ThemeMode.SYSTEM to "跟随系统",
+                            ThemeMode.LIGHT to "浅色",
+                            ThemeMode.DARK to "深色",
+                        ).forEach { (mode, label) ->
+                            val selected = prefs.themeMode == mode
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                trailingIcon = if (selected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    themeMenuExpanded = false
+                                    onSelectThemeMode(mode)
+                                },
+                            )
+                        }
+                    }
 
                     HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 6.dp),
+                        modifier = Modifier.padding(vertical = 10.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     )
 
@@ -525,50 +563,49 @@ fun SettingsScreen(
                             icon = Icons.Rounded.Palette,
                             title = "主题主色",
                             subtitle = "自定义应用配色方案",
-                            onClick = { accentMenuExpanded = true },
-                            trailing = {
-                                FlDropdownSelector(
-                                    selectedText = activeAccentOption.label,
-                                    expanded = accentMenuExpanded,
-                                    onExpandedChange = { accentMenuExpanded = it },
-                                    leadingDotColor = activeAccentOption.previewColor,
-                                ) {
-                                    ACCENT_PALETTE_OPTIONS.forEach { option ->
-                                        val selected = prefs.accentKey == option.key
-                                        DropdownMenuItem(
-                                            leadingIcon = {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(16.dp)
-                                                        .clip(CircleShape)
-                                                        .background(option.previewColor),
-                                                )
-                                            },
-                                            text = {
-                                                Text(
-                                                    text = option.label,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                )
-                                            },
-                                            trailingIcon = if (selected) {
-                                                {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            } else null,
-                                            onClick = {
-                                                accentMenuExpanded = false
-                                                onSelectAccentKey(option.key)
-                                            },
-                                        )
-                                    }
-                                }
-                            },
                         )
+                        FlExposedDropdown(
+                            value = activeAccentOption.label,
+                            placeholder = "选择主题主色",
+                            expanded = accentMenuExpanded,
+                            onExpandedChange = { accentMenuExpanded = it },
+                            leadingDotColor = activeAccentOption.previewColor,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            ACCENT_PALETTE_OPTIONS.forEach { option ->
+                                val selected = prefs.accentKey == option.key
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(option.previewColor),
+                                        )
+                                    },
+                                    text = {
+                                        Text(
+                                            text = option.label,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    trailingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        accentMenuExpanded = false
+                                        onSelectAccentKey(option.key)
+                                    },
+                                )
+                            }
+                        }
                     }
 
                     FlSettingRow(
@@ -699,6 +736,36 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VoicePreviewIconButton(
+    isLoading: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+) {
+    FilledTonalIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp),
+    ) {
+        when {
+            isLoading -> CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+            )
+            isPlaying -> Icon(
+                imageVector = Icons.Rounded.Stop,
+                contentDescription = "停止试听",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            else -> Icon(
+                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                contentDescription = "试听音色",
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
