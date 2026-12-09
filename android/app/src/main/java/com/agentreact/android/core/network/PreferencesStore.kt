@@ -63,12 +63,8 @@ class PreferencesStore(private val context: Context) {
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
-        val rawUrl = prefs[Keys.SERVER_URL]
-        val normalizedUrl = when {
-            rawUrl.isNullOrBlank() -> DEFAULT_SERVER_URL
-            rawUrl == "https://agent.wdg.ccwu.cc" -> DEFAULT_SERVER_URL
-            else -> rawUrl
-        }
+        val rawUrl = prefs[Keys.SERVER_URL]?.trim()?.trimEnd('/')
+        val normalizedUrl = if (rawUrl.isNullOrBlank()) DEFAULT_SERVER_URL else rawUrl
         val rawAsr = prefs[Keys.SELECTED_ASR_ID]
         val normalizedAsr = when {
             rawAsr.isNullOrBlank() || rawAsr == "local/sensevoice-small" -> DEFAULT_ASR_MODEL_ID
