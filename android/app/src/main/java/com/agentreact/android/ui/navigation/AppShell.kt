@@ -28,6 +28,7 @@ import androidx.core.content.ContextCompat
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.audio.VoicePreviewPlayer
 import com.agentreact.android.core.network.AgentApiClient
+import com.agentreact.android.core.network.AnnouncementItem
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ChatResumeRequest
 import com.agentreact.android.core.network.ChatSseEvent
@@ -36,6 +37,7 @@ import com.agentreact.android.core.network.ChatThreadItem
 import com.agentreact.android.core.network.ComplianceViolationItem
 import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
+import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.PreferencesStore
 import com.agentreact.android.core.network.ProgressItem
 import com.agentreact.android.core.network.ResumeDecisionPayload
@@ -95,8 +97,10 @@ fun AppShell(prefsStore: PreferencesStore) {
     var pendingInterrupt by remember { mutableStateOf<InterruptPayload?>(null) }
     var activeChatCall by remember { mutableStateOf<Call?>(null) }
 
-    // Knowledge & Voice states
+    // Knowledge, Models, Announcements & Voice states
     var knowledgeBases by remember { mutableStateOf<List<KnowledgeBaseItem>>(emptyList()) }
+    var modelCatalog by remember { mutableStateOf<ModelMetaResponse?>(null) }
+    var announcements by remember { mutableStateOf<List<AnnouncementItem>>(emptyList()) }
     var voiceConfig by remember { mutableStateOf<VoiceConfiguration?>(null) }
     var pendingCallThreadId by remember { mutableStateOf<String?>(null) }
 
@@ -162,6 +166,8 @@ fun AppShell(prefsStore: PreferencesStore) {
             activeThreadId = null
             messages = emptyList()
             knowledgeBases = emptyList()
+            modelCatalog = null
+            announcements = emptyList()
             voiceConfig = null
             pendingInterrupt = null
             streamError = null
@@ -301,6 +307,8 @@ fun AppShell(prefsStore: PreferencesStore) {
         scope.launch {
             runCatching { apiClient.listThreads() }.onSuccess { threads = it }
             runCatching { apiClient.listKnowledgeBases() }.onSuccess { knowledgeBases = it }
+            runCatching { apiClient.fetchModelCatalog() }.onSuccess { modelCatalog = it }
+            runCatching { apiClient.fetchActiveAnnouncements() }.onSuccess { announcements = it }
             runCatching { apiClient.fetchVoiceConfig() }.onSuccess { reconcileVoiceConfig(it) }
         }
     }
@@ -353,6 +361,9 @@ fun AppShell(prefsStore: PreferencesStore) {
                     }
                 }
             }
+            is ChatSseEvent.MessageRemove -> {
+                messages = messages.filterNot { it.id == event.messageId }
+            }
             is ChatSseEvent.Progress -> {
                 messages = messages.map { msg ->
                     if (msg.id == assistantId) {
@@ -372,7 +383,11 @@ fun AppShell(prefsStore: PreferencesStore) {
                     if (msg.id == assistantId) {
                         val updated = msg.toolCalls.map { tc ->
                             if (tc.toolCallId == event.toolCallId) {
-                                tc.copy(output = event.output, isError = event.isError)
+                                tc.copy(
+                                    output = event.output,
+                                    isError = event.isError,
+                                    sources = if (event.sources.isNotEmpty()) event.sources else tc.sources,
+                                )
                             } else tc
                         }
                         msg.copy(toolCalls = updated)
@@ -439,13 +454,16 @@ fun AppShell(prefsStore: PreferencesStore) {
             )
             messages = messages + userMsg + assistantPlaceholder
 
-            val validKbIds = livePrefs.get().mountedKbIds.filter { id ->
+            val currentPrefs = livePrefs.get()
+            val validKbIds = currentPrefs.mountedKbIds.filter { id ->
                 knowledgeBases.any { it.kbId == id }
             }
+            val validModels = currentPrefs.selectedModels.filterValues { it.isNotBlank() }
             val req = ChatStreamRequest(
                 threadId = targetThreadId,
                 message = text,
                 kbIds = validKbIds,
+                models = validModels,
             )
 
             runCatching {
@@ -701,6 +719,8 @@ fun AppShell(prefsStore: PreferencesStore) {
                                     activeThreadId = null
                                     messages = emptyList()
                                     knowledgeBases = emptyList()
+                                    modelCatalog = null
+                                    announcements = emptyList()
                                     voiceConfig = null
                                     pendingInterrupt = null
                                     loginError = null
@@ -719,6 +739,10 @@ fun AppShell(prefsStore: PreferencesStore) {
                             pendingInterrupt = pendingInterrupt,
                             knowledgeBases = knowledgeBases,
                             mountedKbIds = prefs.mountedKbIds,
+                            modelCatalog = modelCatalog,
+                            selectedModels = prefs.selectedModels,
+                            announcements = announcements,
+                            dismissedAnnouncementKeys = prefs.dismissedAnnouncementKeys,
                             voiceLabel = activeVoiceLabel,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onNewChat = {
@@ -736,6 +760,15 @@ fun AppShell(prefsStore: PreferencesStore) {
                                 isStreaming = false
                             },
                             onToggleKb = { kbId -> scope.launch { prefsStore.toggleKnowledgeBase(kbId) } },
+                            onSelectRoleModel = { role, modelId ->
+                                scope.launch { prefsStore.updateRoleModel(role, modelId) }
+                            },
+                            onClearRoleModels = {
+                                scope.launch { prefsStore.clearSelectedModels() }
+                            },
+                            onDismissAnnouncement = { key ->
+                                scope.launch { prefsStore.dismissAnnouncement(key) }
+                            },
                             onResolveInterrupt = ::resolveHitlInterrupt,
                         )
 
@@ -775,6 +808,8 @@ fun AppShell(prefsStore: PreferencesStore) {
                                     activeThreadId = null
                                     messages = emptyList()
                                     knowledgeBases = emptyList()
+                                    modelCatalog = null
+                                    announcements = emptyList()
                                     voiceConfig = null
                                     pendingInterrupt = null
                                     loginError = null

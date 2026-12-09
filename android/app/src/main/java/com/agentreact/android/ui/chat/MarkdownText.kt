@@ -55,18 +55,22 @@ private sealed interface MdBlock {
 
 private val ORDERED_LIST_RE = Regex("""^(\d+)\.\s+(.*)$""")
 private val MD_LINK_RE = Regex("""\[([^\]]+)]\((https?://[^)]+)\)""")
+private val SOURCE_LINK_RE = Regex("""\[([^\]]+)]\(#source-([a-zA-Z0-9_-]+)\)""")
 
 @Composable
 fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
+    sourceNumbers: Map<String, Int> = emptyMap(),
 ) {
     val blocks = remember(markdown) { parseBlocks(markdown) }
     val clipboard = LocalClipboardManager.current
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val primaryColor = MaterialTheme.colorScheme.primary
+    val citationBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+    val citationFg = MaterialTheme.colorScheme.onPrimaryContainer
 
     SelectionContainer(modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -142,19 +146,19 @@ fun MarkdownText(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                     )
                                     line.startsWith("### ") -> Text(
-                                        text = renderInline(line.removePrefix("### "), inlineCodeBg, primaryColor),
+                                        text = renderInline(line.removePrefix("### "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = textColor,
                                     )
                                     line.startsWith("## ") -> Text(
-                                        text = renderInline(line.removePrefix("## "), inlineCodeBg, primaryColor),
+                                        text = renderInline(line.removePrefix("## "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = textColor,
                                     )
                                     line.startsWith("# ") -> Text(
-                                        text = renderInline(line.removePrefix("# "), inlineCodeBg, primaryColor),
+                                        text = renderInline(line.removePrefix("# "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = textColor,
@@ -174,7 +178,7 @@ fun MarkdownText(
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Text(
-                                                text = renderInline(line.removePrefix("> "), inlineCodeBg, primaryColor),
+                                                text = renderInline(line.removePrefix("> "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
                                                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.weight(1f),
@@ -190,7 +194,7 @@ fun MarkdownText(
                                                 color = primaryColor,
                                             )
                                             Text(
-                                                text = renderInline(orderedMatch.groupValues[2], inlineCodeBg, primaryColor),
+                                                text = renderInline(orderedMatch.groupValues[2], inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
                                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                                 color = textColor,
                                                 modifier = Modifier.weight(1f),
@@ -205,7 +209,7 @@ fun MarkdownText(
                                                 color = primaryColor,
                                             )
                                             Text(
-                                                text = renderInline(line.drop(2), inlineCodeBg, primaryColor),
+                                                text = renderInline(line.drop(2), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
                                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                                 color = textColor,
                                                 modifier = Modifier.weight(1f),
@@ -213,7 +217,7 @@ fun MarkdownText(
                                         }
                                     }
                                     else -> Text(
-                                        text = renderInline(line, inlineCodeBg, primaryColor),
+                                        text = renderInline(line, inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
                                         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                         color = textColor,
                                     )
@@ -269,14 +273,39 @@ private fun parseBlocks(markdown: String): List<MdBlock> {
     return result
 }
 
-private fun renderInline(text: String, inlineCodeBg: Color, primaryColor: Color): AnnotatedString {
-    val cleaned = text.replace(Regex("""\[([^\]]+)]\(#source-[^)]+\)"""), " [$1] ")
+private fun renderInline(
+    text: String,
+    inlineCodeBg: Color,
+    primaryColor: Color,
+    citationBg: Color,
+    citationFg: Color,
+    sourceNumbers: Map<String, Int>,
+): AnnotatedString {
     return buildAnnotatedString {
         var i = 0
-        val n = cleaned.length
+        val n = text.length
         while (i < n) {
-            val linkMatch = if (cleaned[i] == '[') MD_LINK_RE.matchAt(cleaned, i) else null
+            val sourceMatch = if (text[i] == '[') SOURCE_LINK_RE.matchAt(text, i) else null
+            val linkMatch = if (sourceMatch == null && text[i] == '[') MD_LINK_RE.matchAt(text, i) else null
             when {
+                sourceMatch != null -> {
+                    val label = sourceMatch.groupValues[1]
+                    val parentId = sourceMatch.groupValues[2]
+                    val badgeNum = sourceNumbers[parentId]
+                    val displayText = if (badgeNum != null) " [$badgeNum] " else " [$label] "
+                    withStyle(
+                        SpanStyle(
+                            color = citationFg,
+                            background = citationBg,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                        ),
+                    ) {
+                        append(displayText)
+                    }
+                    i = sourceMatch.range.last + 1
+                }
                 linkMatch != null -> {
                     withStyle(
                         SpanStyle(
@@ -288,20 +317,20 @@ private fun renderInline(text: String, inlineCodeBg: Color, primaryColor: Color)
                     }
                     i = linkMatch.range.last + 1
                 }
-                cleaned.startsWith("**", i) -> {
-                    val end = cleaned.indexOf("**", i + 2)
+                text.startsWith("**", i) -> {
+                    val end = text.indexOf("**", i + 2)
                     if (end > i + 2) {
                         withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                            append(cleaned.substring(i + 2, end))
+                            append(text.substring(i + 2, end))
                         }
                         i = end + 2
                     } else {
-                        append(cleaned[i])
+                        append(text[i])
                         i++
                     }
                 }
-                cleaned[i] == '`' -> {
-                    val end = cleaned.indexOf('`', i + 1)
+                text[i] == '`' -> {
+                    val end = text.indexOf('`', i + 1)
                     if (end > i + 1) {
                         withStyle(
                             SpanStyle(
@@ -310,28 +339,28 @@ private fun renderInline(text: String, inlineCodeBg: Color, primaryColor: Color)
                                 fontSize = 13.sp,
                             ),
                         ) {
-                            append(" ${cleaned.substring(i + 1, end)} ")
+                            append(" ${text.substring(i + 1, end)} ")
                         }
                         i = end + 1
                     } else {
-                        append(cleaned[i])
+                        append(text[i])
                         i++
                     }
                 }
-                cleaned[i] == '*' && i + 1 < n && cleaned[i + 1] != ' ' -> {
-                    val end = cleaned.indexOf('*', i + 1)
+                text[i] == '*' && i + 1 < n && text[i + 1] != ' ' -> {
+                    val end = text.indexOf('*', i + 1)
                     if (end > i + 1) {
                         withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                            append(cleaned.substring(i + 1, end))
+                            append(text.substring(i + 1, end))
                         }
                         i = end + 1
                     } else {
-                        append(cleaned[i])
+                        append(text[i])
                         i++
                     }
                 }
                 else -> {
-                    append(cleaned[i])
+                    append(text[i])
                     i++
                 }
             }

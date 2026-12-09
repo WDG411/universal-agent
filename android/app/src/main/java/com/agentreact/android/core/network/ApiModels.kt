@@ -58,6 +58,8 @@ data class DeleteThreadRequest(
 @Serializable
 data class KnowledgeSourceItem(
     @SerialName("parent_id") val parentId: String = "",
+    @SerialName("kb_id") val kbId: String = "",
+    @SerialName("doc_id") val docId: String = "",
     @SerialName("file_name") val fileName: String = "",
     @SerialName("section_path") val sectionPath: List<String> = emptyList(),
     val content: String = "",
@@ -153,6 +155,35 @@ data class KnowledgeBaseItem(
     val readyDocCount: Int
         get() = documents.count { it.status == "ready" && it.enabled }
 }
+
+@Serializable
+data class ModelRoleOption(
+    val role: String,
+    val label: String,
+    val kind: String = "chat",
+    val group: String = "graph",
+    @SerialName("default_model") val defaultModel: String = "",
+    val models: List<String> = emptyList(),
+)
+
+@Serializable
+data class ModelMetaResponse(
+    @SerialName("loaded_models") val loadedModels: List<String> = emptyList(),
+    val roles: Map<String, String> = emptyMap(),
+    @SerialName("role_options") val roleOptions: List<ModelRoleOption> = emptyList(),
+    @SerialName("model_labels") val modelLabels: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class AnnouncementItem(
+    val id: String,
+    val title: String,
+    val content: String,
+    val level: String = "info",
+    val published: Boolean = true,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = "",
+)
 
 @Serializable
 data class VoiceModelOption(

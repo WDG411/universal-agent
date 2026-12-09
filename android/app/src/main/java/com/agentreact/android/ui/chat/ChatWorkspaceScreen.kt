@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -78,12 +79,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.agentreact.android.core.network.AnnouncementItem
 import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
+import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.ui.theme.FlTonalCard
 import kotlinx.coroutines.delay
@@ -106,6 +110,10 @@ fun ChatWorkspaceScreen(
     pendingInterrupt: InterruptPayload?,
     knowledgeBases: List<KnowledgeBaseItem>,
     mountedKbIds: Set<String>,
+    modelCatalog: ModelMetaResponse?,
+    selectedModels: Map<String, String>,
+    announcements: List<AnnouncementItem>,
+    dismissedAnnouncementKeys: Set<String>,
     voiceLabel: String,
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
@@ -113,14 +121,22 @@ fun ChatWorkspaceScreen(
     onSendMessage: (String) -> Unit,
     onStopStreaming: () -> Unit,
     onToggleKb: (String) -> Unit,
+    onSelectRoleModel: (role: String, modelId: String?) -> Unit,
+    onClearRoleModels: () -> Unit,
+    onDismissAnnouncement: (key: String) -> Unit,
     onResolveInterrupt: (action: String, inputText: String?) -> Unit,
 ) {
     var inputText by remember { mutableStateOf("") }
     var showKbSheet by remember { mutableStateOf(false) }
+    var showModelSheet by remember { mutableStateOf(false) }
+    var inspectingCitation by remember { mutableStateOf<OrderedCitation?>(null) }
     val listState = rememberLazyListState()
 
     val mountedKbs = remember(knowledgeBases, mountedKbIds) {
         knowledgeBases.filter { it.kbId in mountedKbIds }
+    }
+    val kbNameMap = remember(knowledgeBases) {
+        knowledgeBases.associate { it.kbId to it.name }
     }
 
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, pendingInterrupt?.interruptId) {
@@ -150,9 +166,13 @@ fun ChatWorkspaceScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (mountedKbs.isNotEmpty()) {
+                        val subtitleParts = buildList {
+                            if (mountedKbs.isNotEmpty()) add("已挂载 ${mountedKbs.size} 个知识库")
+                            if (selectedModels.isNotEmpty()) add("自定义 ${selectedModels.size} 项模型")
+                        }
+                        if (subtitleParts.isNotEmpty()) {
                             Text(
-                                text = "已挂载 ${mountedKbs.size} 个知识库",
+                                text = subtitleParts.joinToString(" · "),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -181,8 +201,11 @@ fun ChatWorkspaceScreen(
                 onTextChange = { inputText = it },
                 isStreaming = isStreaming,
                 mountedKbs = mountedKbs,
+                customModelCount = selectedModels.size,
+                hasModelCatalog = modelCatalog?.roleOptions?.any { it.models.isNotEmpty() } == true,
                 onRemoveKb = onToggleKb,
                 onOpenKbPicker = { showKbSheet = true },
+                onOpenModelPicker = { showModelSheet = true },
                 onSend = {
                     val trimmed = inputText.trim()
                     if (trimmed.isNotEmpty() && !isStreaming) {
@@ -195,69 +218,83 @@ fun ChatWorkspaceScreen(
             )
         },
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when {
-                isLoadingMessages && messages.isEmpty() -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(28.dp),
-                            strokeWidth = 2.5.dp,
-                        )
-                        Text(
-                            text = "正在加载历史消息…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            AnnouncementBannerStrip(
+                announcements = announcements,
+                dismissedKeys = dismissedAnnouncementKeys,
+                onDismiss = onDismissAnnouncement,
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                when {
+                    isLoadingMessages && messages.isEmpty() -> {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                            )
+                            Text(
+                                text = "正在加载历史消息…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    messages.isEmpty() -> {
+                        ChatWelcomeStage(
+                            voiceLabel = voiceLabel,
+                            errorMessage = streamError,
+                            onPickPrompt = { prompt ->
+                                if (!isStreaming) onSendMessage(prompt)
+                            },
+                            onStartVoiceCall = onStartVoiceCall,
                         )
                     }
-                }
-                messages.isEmpty() -> {
-                    ChatWelcomeStage(
-                        voiceLabel = voiceLabel,
-                        errorMessage = streamError,
-                        onPickPrompt = { prompt ->
-                            if (!isStreaming) onSendMessage(prompt)
-                        },
-                        onStartVoiceCall = onStartVoiceCall,
-                    )
-                }
-                else -> {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        items(messages, key = { it.id }) { msg ->
-                            if (msg.role == "user") {
-                                UserMessageBubble(msg)
-                            } else {
-                                AssistantMessageBlock(
-                                    message = msg,
-                                    isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
-                                )
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(messages, key = { it.id }) { msg ->
+                                if (msg.role == "user") {
+                                    UserMessageBubble(msg)
+                                } else {
+                                    AssistantMessageBlock(
+                                        message = msg,
+                                        kbNameMap = kbNameMap,
+                                        isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
+                                        onInspectCitation = { inspectingCitation = it },
+                                    )
+                                }
                             }
-                        }
 
-                        if (pendingInterrupt != null) {
-                            item(key = "interrupt_${pendingInterrupt.interruptId}") {
-                                HitlInterruptCard(
-                                    interrupt = pendingInterrupt,
-                                    onResolve = onResolveInterrupt,
-                                )
+                            if (pendingInterrupt != null) {
+                                item(key = "interrupt_${pendingInterrupt.interruptId}") {
+                                    HitlInterruptCard(
+                                        interrupt = pendingInterrupt,
+                                        onResolve = onResolveInterrupt,
+                                    )
+                                }
                             }
-                        }
 
-                        if (!streamError.isNullOrBlank()) {
-                            item(key = "stream_error") {
-                                ErrorBannerCard(message = streamError)
+                            if (!streamError.isNullOrBlank()) {
+                                item(key = "stream_error") {
+                                    ErrorBannerCard(message = streamError)
+                                }
                             }
                         }
                     }
@@ -338,6 +375,24 @@ fun ChatWorkspaceScreen(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showModelSheet) {
+        RoleModelPickerSheet(
+            catalog = modelCatalog,
+            selectedModels = selectedModels,
+            isStreaming = isStreaming,
+            onSelectModel = onSelectRoleModel,
+            onClearAll = onClearRoleModels,
+            onDismiss = { showModelSheet = false },
+        )
+    }
+
+    inspectingCitation?.let { citation ->
+        SourceCitationSheet(
+            citation = citation,
+            onDismiss = { inspectingCitation = null },
+        )
     }
 }
 
@@ -496,18 +551,37 @@ private fun UserMessageBubble(message: ThreadMessageItem) {
 @Composable
 private fun AssistantMessageBlock(
     message: ThreadMessageItem,
+    kbNameMap: Map<String, String>,
     isStreamingThis: Boolean,
+    onInspectCitation: (OrderedCitation) -> Unit,
 ) {
     var reasoningExpanded by remember(message.id) { mutableStateOf(false) }
-    var toolsExpanded by remember(message.id) { mutableStateOf(false) }
+    // 对齐网页端：正文到达前自动展开实时步骤，一旦正文开始显示便折叠过程
+    var toolsExpanded by remember(message.id) {
+        mutableStateOf(isStreamingThis && message.content.isBlank())
+    }
+    var userToggledTools by remember(message.id) { mutableStateOf(false) }
     var copied by remember(message.id) { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(isStreamingThis, message.content.isNotBlank()) {
+        if (!userToggledTools) {
+            toolsExpanded = isStreamingThis && message.content.isBlank()
+        }
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
             delay(1500)
             copied = false
         }
+    }
+
+    val allSources = remember(message.toolCalls) {
+        message.toolCalls.flatMap { it.sources }
+    }
+    val citations = remember(message.content, allSources, kbNameMap) {
+        buildTurnCitations(message.content, allSources, kbNameMap)
     }
 
     Column(
@@ -561,13 +635,21 @@ private fun AssistantMessageBlock(
 
         if (message.toolCalls.isNotEmpty() || message.progress.isNotEmpty()) {
             val latestProgress = message.progress.lastOrNull()?.text
+            val stepSummary = when {
+                isStreamingThis && message.content.isBlank() -> latestProgress ?: "执行中…"
+                message.durationMs != null && message.durationMs > 0 -> "用时 ${formatElapsedMs(message.durationMs)}"
+                else -> latestProgress ?: "已调用 ${message.toolCalls.size} 项工具"
+            }
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { toolsExpanded = !toolsExpanded },
+                    .clickable {
+                        userToggledTools = true
+                        toolsExpanded = !toolsExpanded
+                    },
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(
@@ -581,7 +663,7 @@ private fun AssistantMessageBlock(
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = latestProgress ?: "已调用 ${message.toolCalls.size} 项工具",
+                            text = stepSummary,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -658,6 +740,7 @@ private fun AssistantMessageBlock(
             if (message.content.isNotBlank()) {
                 MarkdownText(
                     markdown = message.content,
+                    sourceNumbers = citations.numberById,
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else if (isStreamingThis) {
@@ -674,6 +757,48 @@ private fun AssistantMessageBlock(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+
+            if (citations.items.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    citations.items.forEach { item ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onInspectCitation(item) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = "${item.number}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = item.source.fileName.ifBlank { "来源片段" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -704,7 +829,7 @@ private fun AssistantMessageBlock(
                         )
                     } else if (message.durationMs != null && message.durationMs > 0) {
                         Text(
-                            text = "%.1fs".format(message.durationMs / 1000f),
+                            text = "用时 ${formatElapsedMs(message.durationMs)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -780,8 +905,11 @@ private fun ChatComposerBar(
     onTextChange: (String) -> Unit,
     isStreaming: Boolean,
     mountedKbs: List<KnowledgeBaseItem>,
+    customModelCount: Int,
+    hasModelCatalog: Boolean,
     onRemoveKb: (String) -> Unit,
     onOpenKbPicker: () -> Unit,
+    onOpenModelPicker: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onStartVoiceCall: () -> Unit,
@@ -834,13 +962,27 @@ private fun ChatComposerBar(
             ) {
                 IconButton(
                     onClick = onOpenKbPicker,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "挂载知识库",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (mountedKbs.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                if (hasModelCatalog) {
+                    IconButton(
+                        onClick = onOpenModelPicker,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "模型配置",
+                            tint = if (customModelCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
 
                 Box(

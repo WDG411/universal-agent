@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -44,9 +45,16 @@ sealed interface ChatSseEvent {
     data class ThreadTitle(val threadId: String, val title: String) : ChatSseEvent
     data class Token(val messageId: String, val content: String, val reasoning: String?) : ChatSseEvent
     data class Answer(val messageId: String, val content: String) : ChatSseEvent
+    data class MessageRemove(val messageId: String) : ChatSseEvent
     data class Progress(val messageId: String, val progressId: String, val text: String) : ChatSseEvent
     data class ToolCall(val toolCallId: String, val name: String) : ChatSseEvent
-    data class ToolResult(val toolCallId: String, val name: String, val output: String, val isError: Boolean) : ChatSseEvent
+    data class ToolResult(
+        val toolCallId: String,
+        val name: String,
+        val output: String,
+        val isError: Boolean,
+        val sources: List<KnowledgeSourceItem> = emptyList(),
+    ) : ChatSseEvent
     data class ComplianceViolation(val notice: String, val violatedRules: List<String>) : ChatSseEvent
     data class Interrupt(val interrupt: InterruptPayload) : ChatSseEvent
     data class Error(val message: String) : ChatSseEvent
@@ -269,6 +277,18 @@ class AgentApiClient(
         }
     }
 
+    suspend fun fetchModelCatalog(): ModelMetaResponse = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/meta/models")).withAuth().get().build()
+        }
+    }
+
+    suspend fun fetchActiveAnnouncements(): List<AnnouncementItem> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/announcements/active")).withAuth().get().build()
+        }
+    }
+
     suspend fun fetchVoiceConfig(): VoiceConfiguration = withContext(Dispatchers.IO) {
         executeAuthorizedJson {
             Request.Builder().url(apiUrl("/voice/config")).withAuth().get().build()
@@ -400,6 +420,9 @@ class AgentApiClient(
                 messageId = obj.str("message_id"),
                 content = obj.str("content"),
             )
+            "message_remove" -> ChatSseEvent.MessageRemove(
+                messageId = obj.str("message_id"),
+            )
             "progress" -> ChatSseEvent.Progress(
                 messageId = obj.str("message_id"),
                 progressId = obj.str("progress_id"),
@@ -409,12 +432,18 @@ class AgentApiClient(
                 toolCallId = obj.str("tool_call_id"),
                 name = obj.str("name"),
             )
-            "tool_result" -> ChatSseEvent.ToolResult(
-                toolCallId = obj.str("tool_call_id"),
-                name = obj.str("name"),
-                output = obj.str("output"),
-                isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull ?: false,
-            )
+            "tool_result" -> {
+                val parsedSources = obj["sources"]?.let { elem ->
+                    runCatching { json.decodeFromJsonElement<List<KnowledgeSourceItem>>(elem) }.getOrNull()
+                }.orEmpty()
+                ChatSseEvent.ToolResult(
+                    toolCallId = obj.str("tool_call_id"),
+                    name = obj.str("name"),
+                    output = obj.str("output"),
+                    isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    sources = parsedSources,
+                )
+            }
             "compliance_violation" -> ChatSseEvent.ComplianceViolation(
                 notice = obj.str("notice"),
                 violatedRules = obj["violated_rules"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),

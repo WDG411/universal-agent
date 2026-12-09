@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
@@ -34,9 +36,13 @@ data class AppPreferences(
     val selectedVoiceIsSystem: Boolean = true,
     val speechSpeed: Float = 1.0f,
     val mountedKbIds: Set<String> = emptySet(),
+    val selectedModels: Map<String, String> = emptyMap(),
+    val dismissedAnnouncementKeys: Set<String> = emptySet(),
 )
 
 class PreferencesStore(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
@@ -52,6 +58,8 @@ class PreferencesStore(private val context: Context) {
         val SELECTED_VOICE_IS_SYSTEM = booleanPreferencesKey("selected_voice_is_system")
         val SPEECH_SPEED = floatPreferencesKey("speech_speed")
         val MOUNTED_KB_IDS = stringSetPreferencesKey("mounted_kb_ids")
+        val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
+        val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -71,6 +79,10 @@ class PreferencesStore(private val context: Context) {
             rawVoice.isNullOrBlank() || rawVoice == "edge/zh-cn-xiaoxiao" -> DEFAULT_SYSTEM_VOICE_ID
             else -> rawVoice
         }
+        val decodedModels = prefs[Keys.SELECTED_MODELS_JSON]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+            ?: emptyMap()
         AppPreferences(
             serverUrl = normalizedUrl,
             accessToken = prefs[Keys.ACCESS_TOKEN] ?: "",
@@ -85,6 +97,8 @@ class PreferencesStore(private val context: Context) {
             selectedVoiceIsSystem = prefs[Keys.SELECTED_VOICE_IS_SYSTEM] ?: true,
             speechSpeed = prefs[Keys.SPEECH_SPEED] ?: 1.0f,
             mountedKbIds = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet(),
+            selectedModels = decodedModels,
+            dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
         )
     }
 
@@ -138,6 +152,36 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet()
             prefs[Keys.MOUNTED_KB_IDS] = if (kbId in current) current - kbId else current + kbId
+        }
+    }
+
+    suspend fun updateRoleModel(role: String, modelId: String?) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.SELECTED_MODELS_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+                ?.toMutableMap()
+                ?: mutableMapOf()
+            if (modelId.isNullOrBlank()) {
+                current.remove(role)
+            } else {
+                current[role] = modelId
+            }
+            prefs[Keys.SELECTED_MODELS_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun clearSelectedModels() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SELECTED_MODELS_JSON] = "{}"
+        }
+    }
+
+    suspend fun dismissAnnouncement(key: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet()
+            val trimmed = (current + key).toList().takeLast(50).toSet()
+            prefs[Keys.DISMISSED_ANNOUNCEMENTS] = trimmed
         }
     }
 }

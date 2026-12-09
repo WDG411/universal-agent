@@ -116,18 +116,19 @@ class WsVoiceTransport(
                         eventCallback?.invoke(
                             VoiceTransportEvent.AudioChunk(
                                 seq = pendingAudioSeq,
-                                mediaType = pendingAudioMediaType,
                                 bytes = raw,
+                                mediaType = pendingAudioMediaType,
                             ),
                         )
                     }
                 }
 
-                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                override fun onClosing(ws: WebSocket, code: Int, reason: String) {
                     if (ws !== webSocket) return
                     isOpen = false
-                    if (code == 4401) {
-                        handleUnauthorizedReconnect(ws)
+                    ws.close(1000, null)
+                    if (code == 4401 || code == 1008) {
+                        handleAuthFailure(ws)
                     }
                 }
 
@@ -136,25 +137,26 @@ class WsVoiceTransport(
                     isOpen = false
                     val code = response?.code
                     if (code == 401 || code == 403) {
-                        handleUnauthorizedReconnect(ws)
+                        handleAuthFailure(ws)
                         return
                     }
-                    val hint = when (code) {
-                        404, 400, 426 -> "语音通道连接失败（HTTP $code），请确认服务端已部署最新 /api/voice/ws"
-                        else -> "连接中断：${t.message ?: "请检查网络"}"
+                    val detail = when (code) {
+                        404 -> "语音通道连接失败（HTTP 404），请确认服务端已部署最新 /api/voice/ws"
+                        null -> t.message ?: "语音通道连接失败"
+                        else -> "语音通道连接失败（HTTP $code）"
                     }
-                    eventCallback?.invoke(VoiceTransportEvent.Error(hint))
+                    eventCallback?.invoke(VoiceTransportEvent.Error(detail))
                     eventCallback?.invoke(VoiceTransportEvent.Done)
                 }
             },
         )
     }
 
-    private fun handleUnauthorizedReconnect(failedWs: WebSocket) {
+    private fun handleAuthFailure(failedWs: WebSocket) {
         if (retriedAuth.compareAndSet(false, true)) {
             scope.launch {
                 val refreshed = api.refreshSessionBlocking()
-                if (failedWs !== webSocket) return@launch
+                if (webSocket !== failedWs) return@launch
                 val tid = lastThreadId
                 val p = lastPrefs
                 if (refreshed && tid != null && p != null) {
@@ -189,6 +191,16 @@ class WsVoiceTransport(
                     prefs.mountedKbIds.forEach { add(JsonPrimitive(it)) }
                 },
             )
+            if (prefs.selectedModels.isNotEmpty()) {
+                put(
+                    "models",
+                    buildJsonObject {
+                        prefs.selectedModels.forEach { (role, modelId) ->
+                            put(role, JsonPrimitive(modelId))
+                        }
+                    },
+                )
+            }
         }
         ws.send(payload.toString())
     }
