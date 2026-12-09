@@ -4,13 +4,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+
+private object Ipv6PreferDns : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val addresses = Dns.SYSTEM.lookup(hostname)
+        val ipv6 = addresses.filterIsInstance<Inet6Address>()
+        val others = addresses.filter { it !is Inet6Address }
+        return ipv6 + others
+    }
+}
 
 class AgentApiClient(
     private val baseUrlProvider: () -> String,
@@ -22,6 +34,7 @@ class AgentApiClient(
     }
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(Ipv6PreferDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 SSE 流式读取
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -43,8 +56,8 @@ class AgentApiClient(
         return this
     }
 
-    suspend fun login(identifier: String, password: String): LoginResponse = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(LoginRequest(identifier, password)).toRequestBody(jsonMedia)
+    suspend fun login(username: String, password: String): LoginResponse = withContext(Dispatchers.IO) {
+        val body = json.encodeToString(LoginRequest(username, password)).toRequestBody(jsonMedia)
         val req = Request.Builder().url(apiUrl("/auth/login")).post(body).build()
         executeJson(req)
     }
