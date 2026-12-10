@@ -445,6 +445,210 @@ class AgentApiClient(
         }
     }
 
+    // ==================== 系统管理控制台接口 ====================
+
+    suspend fun fetchConsoleAnalytics(days: Int = 7, forceRefresh: Boolean = false): AnalyticsOverviewResponse =
+        withContext(Dispatchers.IO) {
+            val suffix = if (forceRefresh) "&force_refresh=true" else ""
+            executeAuthorizedJson {
+                Request.Builder()
+                    .url(apiUrl("/console/analytics/overview?days=$days$suffix"))
+                    .withAuth()
+                    .get()
+                    .build()
+            }
+        }
+
+    suspend fun fetchConsoleUsers(): List<ConsoleUserItem> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/console/users")).withAuth().get().build()
+        }
+    }
+
+    suspend fun setConsoleUserStatus(userId: Int, status: String): ConsoleUserItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(SetUserStatusRequest(userId = userId, status = status))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/users/set-status"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun revokeConsoleUserSessions(userId: Int): RevokeSessionsResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(RevokeUserSessionsRequest(userId = userId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/users/revoke-sessions"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun deleteConsoleUser(userId: Int): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(DeleteUserRequest(userId = userId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/users/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun fetchConsoleRoles(): List<ConsoleRoleItem> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/console/roles")).withAuth().get().build()
+        }
+    }
+
+    suspend fun deleteConsoleRole(code: String): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(DeleteRoleRequest(code = code))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/roles/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun fetchConsoleApis(): List<ManagedApiItem> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/console/apis")).withAuth().get().build()
+        }
+    }
+
+    suspend fun toggleConsoleApi(key: String, enabled: Boolean): ManagedApiItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(ToggleManagedApiRequest(key = key, enabled = enabled))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/apis/toggle"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun fetchConsolePrompts(): List<SystemPromptItem> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/console/prompts")).withAuth().get().build()
+        }
+    }
+
+    suspend fun updateConsolePrompt(key: String, content: String): SystemPromptItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(UpdateSystemPromptRequest(key = key, content = content))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/prompts/update"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun resetConsolePrompt(key: String): SystemPromptItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(ResetSystemPromptRequest(key = key))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/prompts/reset"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun fetchConsoleMailAccounts(): List<MailAccountItem> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/console/mail-accounts")).withAuth().get().build()
+        }
+    }
+
+    suspend fun toggleConsoleMailAccount(id: String, enabled: Boolean): MailAccountItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(ToggleMailAccountRequest(id = id, enabled = enabled))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/mail-accounts/toggle"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun testConsoleMailAccount(id: String, toEmail: String): MailAccountItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(TestMailAccountRequest(id = id, toEmail = toEmail))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/mail-accounts/test"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun deleteConsoleMailAccount(id: String): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(DeleteMailAccountRequest(id = id))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/mail-accounts/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun fetchConsoleAnnouncements(): List<AnnouncementItem> = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder().url(apiUrl("/console/announcements")).withAuth().get().build()
+        }
+    }
+
+    suspend fun createConsoleAnnouncement(req: CreateAnnouncementRequest): AnnouncementItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(req)
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/announcements/create"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun updateConsoleAnnouncement(req: UpdateAnnouncementRequest): AnnouncementItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(req)
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/announcements/update"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun toggleConsoleAnnouncement(id: String, published: Boolean): AnnouncementItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(ToggleAnnouncementRequest(id = id, published = published))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/announcements/toggle"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun deleteConsoleAnnouncement(id: String): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(DeleteAnnouncementRequest(id = id))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/console/announcements/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
     suspend fun fetchActiveAnnouncements(): List<AnnouncementItem> = withContext(Dispatchers.IO) {
         executeAuthorizedJson {
             Request.Builder().url(apiUrl("/announcements/active")).withAuth().get().build()
@@ -620,22 +824,19 @@ class AgentApiClient(
                     }
                     line.isBlank() -> {
                         if (eventType.isNotEmpty() && dataLines.isNotEmpty()) {
-                            decodeChatSseEvent(eventType, dataLines.toString())?.let(onEvent)
+                            parseSseEvent(eventType, dataLines.toString())?.let(onEvent)
                         }
                         eventType = ""
                         dataLines.setLength(0)
                     }
                 }
             }
-            if (eventType.isNotEmpty() && dataLines.isNotEmpty()) {
-                decodeChatSseEvent(eventType, dataLines.toString())?.let(onEvent)
-            }
         }
     }
 
-    private fun decodeChatSseEvent(event: String, rawJson: String): ChatSseEvent? {
+    private fun parseSseEvent(eventType: String, rawJson: String): ChatSseEvent? {
         val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
-        return when (event) {
+        return when (eventType) {
             "run_start" -> ChatSseEvent.RunStart(
                 runId = obj.str("run_id"),
                 threadId = obj.str("thread_id"),
@@ -666,23 +867,28 @@ class AgentApiClient(
                 name = obj.str("name"),
             )
             "tool_result" -> {
-                val parsedSources = obj["sources"]?.let { elem ->
-                    runCatching { json.decodeFromJsonElement<List<KnowledgeSourceItem>>(elem) }.getOrNull()
+                val sources = obj["sources"]?.jsonArray?.mapNotNull { el ->
+                    runCatching { json.decodeFromJsonElement<KnowledgeSourceItem>(el) }.getOrNull()
                 }.orEmpty()
                 ChatSseEvent.ToolResult(
                     toolCallId = obj.str("tool_call_id"),
                     name = obj.str("name"),
                     output = obj.str("output"),
                     isError = obj["is_error"]?.jsonPrimitive?.booleanOrNull ?: false,
-                    sources = parsedSources,
+                    sources = sources,
                 )
             }
-            "compliance_violation" -> ChatSseEvent.ComplianceViolation(
-                notice = obj.str("notice"),
-                violatedRules = obj["violated_rules"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
-            )
+            "compliance_violation" -> {
+                val rules = obj["violated_rules"]?.jsonArray?.mapNotNull {
+                    it.jsonPrimitive.contentOrNull
+                }.orEmpty()
+                ChatSseEvent.ComplianceViolation(
+                    notice = obj.str("notice"),
+                    violatedRules = rules,
+                )
+            }
             "interrupt" -> ChatSseEvent.Interrupt(
-                interrupt = InterruptPayload(
+                InterruptPayload(
                     interruptId = obj.str("interrupt_id"),
                     kind = obj.str("kind").ifBlank { "approval" },
                     title = obj.str("title"),

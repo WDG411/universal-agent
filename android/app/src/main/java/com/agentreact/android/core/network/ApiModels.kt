@@ -23,6 +23,7 @@ data class UserInfo(
     val username: String,
     val email: String = "",
     val roles: List<String> = emptyList(),
+    val permissions: List<String> = emptyList(),
 )
 
 @Serializable
@@ -361,4 +362,203 @@ data class ModelDeleteRequest(
 data class RoleUpdateRequest(
     val role: String,
     @SerialName("model_id") val modelId: String,
+)
+
+// ==================== 系统管理控制台 DTO ====================
+
+@Serializable
+data class AnalyticsRealtimeSummary(
+    @SerialName("online_users_5m") val onlineUsers5m: Int = 0,
+    @SerialName("today_dau") val todayDau: Int = 0,
+    @SerialName("today_chat_runs") val todayChatRuns: Int = 0,
+    @SerialName("today_api_requests") val todayApiRequests: Int = 0,
+    @SerialName("active_sessions") val activeSessions: Int = 0,
+    @SerialName("redis_connected") val redisConnected: Boolean = false,
+)
+
+@Serializable
+data class AnalyticsTotalsSummary(
+    @SerialName("total_users") val totalUsers: Int = 0,
+    @SerialName("active_users") val activeUsers: Int = 0,
+    @SerialName("total_threads") val totalThreads: Int = 0,
+    @SerialName("total_runs") val totalRuns: Int = 0,
+    @SerialName("total_knowledge_bases") val totalKnowledgeBases: Int = 0,
+    @SerialName("total_documents") val totalDocuments: Int = 0,
+    @SerialName("ready_documents") val readyDocuments: Int = 0,
+    @SerialName("enabled_mail_accounts") val enabledMailAccounts: Int = 0,
+    @SerialName("published_announcements") val publishedAnnouncements: Int = 0,
+    @SerialName("total_models") val totalModels: Int = 0,
+    @SerialName("total_platforms") val totalPlatforms: Int = 0,
+    @SerialName("avg_run_duration_ms") val avgRunDurationMs: Long = 0L,
+)
+
+@Serializable
+data class DailyMetricPoint(
+    val date: String = "",
+    @SerialName("active_users") val activeUsers: Int = 0,
+    @SerialName("new_users") val newUsers: Int = 0,
+    @SerialName("chat_runs") val chatRuns: Int = 0,
+    @SerialName("chat_runs_completed") val chatRunsCompleted: Int = 0,
+    @SerialName("chat_runs_failed") val chatRunsFailed: Int = 0,
+    @SerialName("documents_uploaded") val documentsUploaded: Int = 0,
+    @SerialName("mail_sent") val mailSent: Int = 0,
+    @SerialName("mail_failed") val mailFailed: Int = 0,
+    @SerialName("api_requests") val apiRequests: Int = 0,
+)
+
+@Serializable
+data class AnalyticsOverviewResponse(
+    val days: Int = 7,
+    @SerialName("generated_at") val generatedAt: String = "",
+    val realtime: AnalyticsRealtimeSummary = AnalyticsRealtimeSummary(),
+    val totals: AnalyticsTotalsSummary = AnalyticsTotalsSummary(),
+    @SerialName("daily_series") val dailySeries: List<DailyMetricPoint> = emptyList(),
+)
+
+@Serializable
+data class ConsoleUserItem(
+    val id: Int,
+    val username: String,
+    val email: String = "",
+    val status: String = "active",
+    val roles: List<String> = emptyList(),
+    @SerialName("active_sessions") val activeSessions: Int = 0,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class SetUserStatusRequest(
+    @SerialName("user_id") val userId: Int,
+    val status: String,
+)
+
+@Serializable
+data class RevokeUserSessionsRequest(
+    @SerialName("user_id") val userId: Int,
+)
+
+@Serializable
+data class RevokeSessionsResponse(
+    val ok: Boolean = true,
+    @SerialName("revoked_sessions") val revokedSessions: Int = 0,
+)
+
+@Serializable
+data class DeleteUserRequest(
+    @SerialName("user_id") val userId: Int,
+)
+
+@Serializable
+data class ConsoleRoleItem(
+    val code: String,
+    val name: String,
+    val description: String = "",
+    @SerialName("is_system") val isSystem: Boolean = false,
+    val permissions: List<String> = emptyList(),
+    @SerialName("user_count") val userCount: Int = 0,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class DeleteRoleRequest(
+    val code: String,
+)
+
+@Serializable
+data class ManagedApiItem(
+    val key: String,
+    val method: String = "GET",
+    val path: String = "",
+    val name: String = "",
+    val description: String = "",
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class ToggleManagedApiRequest(
+    val key: String,
+    val enabled: Boolean,
+)
+
+@Serializable
+data class SystemPromptItem(
+    val key: String,
+    val name: String,
+    val role: String = "normal",
+    val description: String = "",
+    val content: String = "",
+    @SerialName("default_content") val defaultContent: String = "",
+    @SerialName("is_customized") val isCustomized: Boolean = false,
+    @SerialName("allow_empty") val allowEmpty: Boolean = false,
+)
+
+@Serializable
+data class UpdateSystemPromptRequest(
+    val key: String,
+    val content: String,
+)
+
+@Serializable
+data class ResetSystemPromptRequest(
+    val key: String,
+)
+
+@Serializable
+data class MailAccountItem(
+    val id: String,
+    val name: String,
+    @SerialName("smtp_host") val smtpHost: String = "",
+    @SerialName("smtp_port") val smtpPort: Int = 465,
+    @SerialName("use_tls") val useTls: Boolean = true,
+    val username: String = "",
+    @SerialName("from_email") val fromEmail: String = "",
+    @SerialName("from_name") val fromName: String = "",
+    val enabled: Boolean = true,
+    val priority: Int = 0,
+    @SerialName("last_error") val lastError: String? = null,
+)
+
+@Serializable
+data class ToggleMailAccountRequest(
+    val id: String,
+    val enabled: Boolean,
+)
+
+@Serializable
+data class DeleteMailAccountRequest(
+    val id: String,
+)
+
+@Serializable
+data class TestMailAccountRequest(
+    val id: String,
+    @SerialName("to_email") val toEmail: String,
+)
+
+@Serializable
+data class CreateAnnouncementRequest(
+    val title: String,
+    val content: String,
+    val level: String = "info",
+    val published: Boolean = true,
+)
+
+@Serializable
+data class UpdateAnnouncementRequest(
+    val id: String,
+    val title: String,
+    val content: String,
+    val level: String = "info",
+    val published: Boolean = true,
+)
+
+@Serializable
+data class ToggleAnnouncementRequest(
+    val id: String,
+    val published: Boolean,
+)
+
+@Serializable
+data class DeleteAnnouncementRequest(
+    val id: String,
 )

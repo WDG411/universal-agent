@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -64,14 +64,15 @@ import com.agentreact.android.core.network.ChatThreadItem
 enum class WorkspacePage {
     CHAT,
     KNOWLEDGE,
-    MODELS,
     SETTINGS,
+    CONSOLE,
 }
 
 @Composable
 fun DrawerContent(
     username: String,
     activePage: WorkspacePage,
+    canAccessConsole: Boolean,
     threads: List<ChatThreadItem>,
     activeThreadId: String?,
     onSelectPage: (WorkspacePage) -> Unit,
@@ -86,6 +87,7 @@ fun DrawerContent(
     var renamingThread by remember { mutableStateOf<ChatThreadItem?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var deletingThread by remember { mutableStateOf<ChatThreadItem?>(null) }
+    var accountMenuOpen by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
 
     val filteredThreads = remember(threads, searchQuery) {
@@ -149,6 +151,7 @@ fun DrawerContent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // 对齐网页端左侧边栏：仅保留「对话」与「知识库」两个主工作区入口
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -167,13 +170,6 @@ fun DrawerContent(
                         label = "知识库",
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         onClick = { onSelectPage(WorkspacePage.KNOWLEDGE) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentTab(
-                        selected = activePage == WorkspacePage.MODELS,
-                        label = "模型",
-                        icon = Icons.Rounded.Tune,
-                        onClick = { onSelectPage(WorkspacePage.MODELS) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -358,54 +354,90 @@ fun DrawerContent(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable { onSelectPage(WorkspacePage.SETTINGS) }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+            // 对齐网页端 AccountMenu.tsx：点击底部账号栏或设置图标弹出「控制台 / 通用 / 退出登录」菜单
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { accountMenuOpen = true }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = username.take(1).uppercase().ifBlank { "U" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = username.take(1).uppercase().ifBlank { "U" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = username.ifBlank { "已登录账号" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (canAccessConsole) "通用 · 控制台" else "通用设置",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = { accountMenuOpen = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "设置菜单", modifier = Modifier.size(20.dp))
+                    }
                 }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = username.ifBlank { "已登录账号" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = "设置 · 音色 · 应用更新",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(
-                    onClick = { onSelectPage(WorkspacePage.SETTINGS) },
-                    modifier = Modifier.size(34.dp),
+
+                DropdownMenu(
+                    expanded = accountMenuOpen,
+                    onDismissRequest = { accountMenuOpen = false },
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "设置", modifier = Modifier.size(19.dp))
-                }
-                IconButton(
-                    onClick = { confirmLogout = true },
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = "退出登录", modifier = Modifier.size(19.dp))
+                    if (canAccessConsole) {
+                        DropdownMenuItem(
+                            text = { Text("控制台") },
+                            leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
+                            onClick = {
+                                accountMenuOpen = false
+                                onSelectPage(WorkspacePage.CONSOLE)
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("通用") },
+                        leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        onClick = {
+                            accountMenuOpen = false
+                            onSelectPage(WorkspacePage.SETTINGS)
+                        },
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    DropdownMenuItem(
+                        text = { Text("退出登录", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Logout,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            accountMenuOpen = false
+                            confirmLogout = true
+                        },
+                    )
                 }
             }
         }

@@ -115,8 +115,10 @@ private fun formatQuota(remaining: Long?, total: Long?, unit: String?, exhausted
 @Composable
 fun ModelsScreen(
     apiClient: AgentApiClient,
-    onOpenDrawer: () -> Unit,
+    onOpenDrawer: () -> Unit = {},
     onCatalogMutated: () -> Unit,
+    embedded: Boolean = false,
+    refreshTrigger: Int = 0,
 ) {
     val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(ModelConsoleTab.ROLES) }
@@ -145,8 +147,8 @@ fun ModelsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        reload()
+    LaunchedEffect(refreshTrigger) {
+        reload(silent = refreshTrigger > 0 && console != null)
     }
 
     val canManage = console?.canManage == true
@@ -157,26 +159,7 @@ fun ModelsScreen(
         console?.models.orEmpty().associateBy { it.id }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("模型配置", fontWeight = FontWeight.SemiBold) },
-                navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Rounded.Menu, contentDescription = "打开侧边栏")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { reload() }, enabled = !loading && !busy) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
-        },
-    ) { innerPadding ->
+    val content: @Composable (PaddingValues) -> Unit = { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -794,6 +777,32 @@ fun ModelsScreen(
                 }
             }
         }
+    }
+
+    if (embedded) {
+        content(PaddingValues(0.dp))
+    } else {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("模型配置", fontWeight = FontWeight.SemiBold) },
+                    navigationIcon = {
+                        IconButton(onClick = onOpenDrawer) {
+                            Icon(Icons.Rounded.Menu, contentDescription = "打开侧边栏")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { reload() }, enabled = !loading && !busy) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            },
+            content = content,
+        )
     }
 
     // 1. 切换职责默认模型底部弹窗
