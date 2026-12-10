@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -29,15 +30,20 @@ import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 private const val RELEASE_API_URL =
     "https://api.github.com/repos/WDG411/universal-agent/releases/tags/android-dev"
+private const val EXPECTED_GITHUB_REPO_PREFIX = "/WDG411/universal-agent/"
+private const val EXPECTED_GITHUB_DOWNLOAD_PREFIX = "/WDG411/universal-agent/releases/download/"
 private const val UPDATE_NOTIFICATION_CHANNEL_ID = "app_updates"
 private const val UPDATE_NOTIFICATION_ID = 4102
-private val ALLOWED_APK_HOSTS = setOf(
+private const val MAX_DOWNLOAD_REDIRECTS = 5
+private val ALLOWED_REDIRECT_HOSTS = setOf(
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
@@ -94,19 +100,120 @@ sealed interface UpdateState {
 class AppUpdater(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val client = OkHttpClient.Builder()
+    private val apiCheckClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
-    private fun isTrustedApkUrl(url: String): Boolean {
+    // APK 下载禁用自动重定向，改为逐跳白名单复验（兼容 GitHub CDN 302 跳转）。
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private fun isTrustedInitialApkUrl(url: String): Boolean {
         val parsed = url.trim().toHttpUrlOrNull() ?: return false
-        return parsed.scheme == "https" && parsed.host.lowercase() in ALLOWED_APK_HOSTS
+        return parsed.scheme == "https" &&
+            parsed.host.equals("github.com", ignoreCase = true) &&
+            parsed.encodedPath.startsWith(EXPECTED_GITHUB_DOWNLOAD_PREFIX)
+    }
+
+    private fun isTrustedRedirectUrl(url: String): Boolean {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        if (parsed.scheme != "https") return false
+        val host = parsed.host.lowercase()
+        if (host !in ALLOWED_REDIRECT_HOSTS) return false
+        if (host == "github.com" && !parsed.encodedPath.startsWith(EXPECTED_GITHUB_REPO_PREFIX)) {
+            return false
+        }
+        return true
+    }
+
+    private fun executeWithValidatedRedirects(initialUrl: String): Response {
+        require(isTrustedInitialApkUrl(initialUrl)) { "不受信任的 APK 下载地址" }
+        var currentUrl = initialUrl
+        repeat(MAX_DOWNLOAD_REDIRECTS + 1) { hop ->
+            val request = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "UniversalAgent-Android/${BuildConfig.VERSION_NAME}")
+                .build()
+            val response = downloadClient.newCall(request).execute()
+            if (response.code in setOf(301, 302, 303, 307, 308)) {
+                val location = response.header("Location")
+                response.close()
+                if (location.isNullOrBlank() || hop >= MAX_DOWNLOAD_REDIRECTS) {
+                    error("APK 下载重定向异常")
+                }
+                val base = currentUrl.toHttpUrlOrNull() ?: error("APK 下载地址无效")
+                val resolved = base.resolve(location)?.toString() ?: error("APK 重定向目标无效")
+                require(isTrustedRedirectUrl(resolved)) { "拦截到不受信任的重定向地址" }
+                currentUrl = resolved
+            } else {
+                return response
+            }
+        }
+        error("APK 下载重定向次数超限")
+    }
+
+    private fun parseExpectedSha256(notes: String): String? {
+        val regex = Regex("""sha256\*{0,2}[:：\s`]+([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE)
+        return regex.find(notes)?.groupValues?.getOrNull(1)?.lowercase()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSigningDigests(pkgInfo: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+        } else {
+            pkgInfo.signatures
+        } ?: return emptySet()
+
+        return signatures.map { sig ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(sig.toByteArray())
+                .joinToString("") { b -> "%02x".format(b) }
+        }.toSet()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyDownloadedApkSignature(apkFile: File) {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            pm.getPackageInfo(context.packageName, flags)
+        }
+        val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        } ?: error("下载的 APK 文件损坏或无法解析签名")
+
+        if (archiveInfo.packageName != context.packageName) {
+            error("下载的 APK 包名不匹配（${archiveInfo.packageName}）")
+        }
+        val installedDigests = extractSigningDigests(installedInfo)
+        val archiveDigests = extractSigningDigests(archiveInfo)
+        if (installedDigests.isEmpty() || archiveDigests.isEmpty() || installedDigests != archiveDigests) {
+            error("下载的 APK 签名与当前应用不一致，已拒绝安装")
+        }
     }
 
     private fun BackendAndroidRelease.toUpdateInfoOrNull(): UpdateInfo? {
-        if (buildNumber <= BuildConfig.VERSION_CODE || !isTrustedApkUrl(apkUrl)) return null
+        if (buildNumber <= BuildConfig.VERSION_CODE || !isTrustedInitialApkUrl(apkUrl)) return null
         return UpdateInfo(
             buildNumber = buildNumber,
             versionName = versionName.ifBlank { "0.1.$buildNumber" },
@@ -148,7 +255,7 @@ class AppUpdater(private val context: Context) {
                 .header("User-Agent", "UniversalAgent-Android/${BuildConfig.VERSION_NAME}")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            apiCheckClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     error("检查更新失败（HTTP ${response.code}）")
                 }
@@ -156,6 +263,9 @@ class AppUpdater(private val context: Context) {
                 val release = json.decodeFromString(GitHubReleaseResponse.serializer(), body)
                 val apkAsset = release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
                     ?: error("Release 中未找到 APK 附件")
+                if (!isTrustedInitialApkUrl(apkAsset.downloadUrl)) {
+                    error("Release APK 地址不在受信任仓库路径内")
+                }
 
                 val remoteBuild = parseBuildNumber(release.name, release.body)
                 if (remoteBuild <= BuildConfig.VERSION_CODE) {
@@ -246,55 +356,67 @@ class AppUpdater(private val context: Context) {
         onProgress: (progress: Float, downloadedBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            require(isTrustedApkUrl(info.apkUrl)) { "不受信任的 APK 下载地址" }
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val tempFile = File(updatesDir, "universal-agent-android-dev.apk.part")
             val targetFile = File(updatesDir, "universal-agent-android-dev.apk")
+            if (tempFile.exists()) tempFile.delete()
 
-            val request = Request.Builder()
-                .url(info.apkUrl)
-                .header("User-Agent", "UniversalAgent-Android/${BuildConfig.VERSION_NAME}")
-                .build()
+            val digest = MessageDigest.getInstance("SHA-256")
+            try {
+                executeWithValidatedRedirects(info.apkUrl).use { response ->
+                    if (!response.isSuccessful) {
+                        error("下载失败（HTTP ${response.code}）")
+                    }
+                    val body = response.body ?: error("响应体为空")
+                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    error("下载失败（HTTP ${response.code}）")
-                }
-                val body = response.body ?: error("响应体为空")
-                val totalBytes = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes
-
-                body.byteStream().use { input ->
-                    FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var downloaded = 0L
-                        var lastReport = 0L
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReport >= 120L || downloaded == totalBytes) {
-                                lastReport = now
-                                val progress = if (totalBytes > 0L) {
-                                    (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                } else {
-                                    0f
+                    body.byteStream().use { input ->
+                        FileOutputStream(tempFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var downloaded = 0L
+                            var lastReport = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReport >= 120L || downloaded == totalBytes) {
+                                    lastReport = now
+                                    val progress = if (totalBytes > 0L) {
+                                        (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    onProgress(progress, downloaded)
                                 }
-                                onProgress(progress, downloaded)
                             }
+                            output.flush()
                         }
-                        output.flush()
                     }
                 }
-            }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!tempFile.renameTo(targetFile)) {
-                tempFile.copyTo(targetFile, overwrite = true)
+                val expectedSha256 = parseExpectedSha256(info.notes)
+                if (expectedSha256 != null) {
+                    val actualSha256 = digest.digest().joinToString("") { b -> "%02x".format(b) }
+                    if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                        error("APK SHA-256 校验失败，已中止安装")
+                    }
+                }
+
+                verifyDownloadedApkSignature(tempFile)
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+                targetFile
+            } catch (t: Throwable) {
                 tempFile.delete()
+                throw t
             }
-            targetFile
         }
     }
 
@@ -385,6 +507,6 @@ class AppUpdater(private val context: Context) {
         buildRegex.find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         val codeRegex = Regex("""versionCode[:：\s]+(\d+)""", RegexOption.IGNORE_CASE)
         codeRegex.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-        return BuildConfig.VERSION_CODE + 1
+        return 0
     }
 }

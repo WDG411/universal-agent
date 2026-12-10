@@ -125,6 +125,9 @@ class VoiceCallController(
                     wsTransport.sendPcmFrame(pcm)
                 }
             },
+            onError = { msg ->
+                _state.update { it.copy(error = msg) }
+            },
             onUtteranceCaptured = { wavBytes, durationSec, rms ->
                 scope.launch { handleUtterance(wavBytes, durationSec, rms) }
             },

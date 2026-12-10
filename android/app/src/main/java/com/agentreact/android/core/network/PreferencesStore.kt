@@ -1,6 +1,9 @@
 package com.agentreact.android.core.network
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -13,6 +16,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
@@ -40,6 +48,68 @@ data class AppPreferences(
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoDownloadUpdates: Boolean = true,
 )
+
+/**
+ * 基于 Android Keystore（AES-256-GCM）的本地令牌加解密工具。
+ * 密文统一带 `ks:v1:` 前缀；读取旧版无前缀明文时原样透传，供覆盖安装平滑原地迁移。
+ */
+private object TokenCipher {
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEY_ALIAS = "agent_react_token_aes_v1"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val PREFIX = "ks:v1:"
+    private const val IV_LENGTH_BYTES = 12
+    private const val TAG_LENGTH_BITS = 128
+
+    fun isEncrypted(stored: String): Boolean = stored.startsWith(PREFIX)
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    fun encrypt(plain: String): String {
+        if (plain.isBlank()) return ""
+        if (isEncrypted(plain)) return plain
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + encrypted.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+            PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+        }.getOrElse { plain }
+    }
+
+    fun decrypt(stored: String): String {
+        if (stored.isBlank()) return ""
+        if (!isEncrypted(stored)) return stored
+        return runCatching {
+            val combined = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            if (combined.size <= IV_LENGTH_BYTES) return ""
+            val iv = combined.copyOfRange(0, IV_LENGTH_BYTES)
+            val ciphertext = combined.copyOfRange(IV_LENGTH_BYTES, combined.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+}
 
 class PreferencesStore(private val context: Context) {
 
@@ -87,8 +157,8 @@ class PreferencesStore(private val context: Context) {
             ?: emptyMap()
         AppPreferences(
             serverUrl = normalizedUrl,
-            accessToken = prefs[Keys.ACCESS_TOKEN] ?: "",
-            refreshToken = prefs[Keys.REFRESH_TOKEN] ?: "",
+            accessToken = TokenCipher.decrypt(prefs[Keys.ACCESS_TOKEN] ?: ""),
+            refreshToken = TokenCipher.decrypt(prefs[Keys.REFRESH_TOKEN] ?: ""),
             username = prefs[Keys.USERNAME] ?: "",
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
@@ -105,23 +175,37 @@ class PreferencesStore(private val context: Context) {
         )
     }
 
+    /** 覆盖安装后将旧版明文存储的 access_token / refresh_token 原地回写为 Keystore 密文，保持登录态不丢失。 */
+    suspend fun migratePlaintextTokensIfNeeded() {
+        context.dataStore.edit { prefs ->
+            val rawAccess = prefs[Keys.ACCESS_TOKEN].orEmpty()
+            if (rawAccess.isNotBlank() && !TokenCipher.isEncrypted(rawAccess)) {
+                prefs[Keys.ACCESS_TOKEN] = TokenCipher.encrypt(rawAccess)
+            }
+            val rawRefresh = prefs[Keys.REFRESH_TOKEN].orEmpty()
+            if (rawRefresh.isNotBlank() && !TokenCipher.isEncrypted(rawRefresh)) {
+                prefs[Keys.REFRESH_TOKEN] = TokenCipher.encrypt(rawRefresh)
+            }
+        }
+    }
+
     suspend fun updateServerUrl(url: String) {
         context.dataStore.edit { it[Keys.SERVER_URL] = url.trim().trimEnd('/') }
     }
 
     suspend fun saveSession(token: String, username: String, refreshToken: String = "") {
         context.dataStore.edit {
-            it[Keys.ACCESS_TOKEN] = token
-            it[Keys.REFRESH_TOKEN] = refreshToken
+            it[Keys.ACCESS_TOKEN] = TokenCipher.encrypt(token)
+            it[Keys.REFRESH_TOKEN] = TokenCipher.encrypt(refreshToken)
             it[Keys.USERNAME] = username
         }
     }
 
     suspend fun updateTokens(accessToken: String, refreshToken: String) {
         context.dataStore.edit {
-            it[Keys.ACCESS_TOKEN] = accessToken
+            it[Keys.ACCESS_TOKEN] = TokenCipher.encrypt(accessToken)
             if (refreshToken.isNotBlank()) {
-                it[Keys.REFRESH_TOKEN] = refreshToken
+                it[Keys.REFRESH_TOKEN] = TokenCipher.encrypt(refreshToken)
             }
         }
     }
