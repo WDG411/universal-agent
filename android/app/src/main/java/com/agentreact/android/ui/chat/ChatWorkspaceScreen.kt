@@ -1,10 +1,13 @@
 package com.agentreact.android.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -57,6 +61,8 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -349,14 +355,21 @@ fun ChatWorkspaceScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
+                            val latestAssistantId = messages.lastOrNull { it.role != "user" }?.id
                             items(messages, key = { it.id }) { msg ->
                                 if (msg.role == "user") {
-                                    UserMessageBubble(msg)
+                                    UserMessageBubble(
+                                        message = msg,
+                                        onEditMessage = { content ->
+                                            inputText = content
+                                        },
+                                    )
                                 } else {
                                     AssistantMessageBlock(
                                         message = msg,
                                         kbNameMap = kbNameMap,
                                         isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
+                                        showFooterActions = msg.id == latestAssistantId,
                                         onInspectCitation = { inspectingCitation = it },
                                     )
                                 }
@@ -645,23 +658,107 @@ private fun ChatWelcomeStage(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserMessageBubble(message: ThreadMessageItem) {
+private fun UserMessageBubble(
+    message: ThreadMessageItem,
+    onEditMessage: (String) -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    var expanded by remember(message.id) { mutableStateOf(false) }
+    var canExpand by remember(message.id) { mutableStateOf(false) }
+    var menuOpen by remember(message.id) { mutableStateOf(false) }
+    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
     ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.widthIn(max = 300.dp),
-        ) {
-            Text(
-                text = message.content,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
-            )
+        Box {
+            Surface(
+                shape = bubbleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .animateContentSize()
+                    .clip(bubbleShape)
+                    .combinedClickable(
+                        onClick = {
+                            if (canExpand) {
+                                expanded = !expanded
+                            }
+                        },
+                        onLongClick = {
+                            menuOpen = true
+                        },
+                    ),
+            ) {
+                Box {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = if (expanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { layoutResult ->
+                            if (!expanded && layoutResult.hasVisualOverflow) {
+                                canExpand = true
+                            }
+                        },
+                        modifier = Modifier.padding(
+                            start = 15.dp,
+                            top = 10.dp,
+                            end = if (canExpand) 30.dp else 15.dp,
+                            bottom = if (canExpand) 14.dp else 10.dp,
+                        ),
+                    )
+                    if (canExpand) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = if (expanded) "收起" else "展开全部",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 8.dp, bottom = 6.dp)
+                                .size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("复制") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        clipboard.setText(AnnotatedString(message.content))
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("修改") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onEditMessage(message.content)
+                    },
+                )
+            }
         }
     }
 }
@@ -671,6 +768,7 @@ private fun AssistantMessageBlock(
     message: ThreadMessageItem,
     kbNameMap: Map<String, String>,
     isStreamingThis: Boolean,
+    showFooterActions: Boolean,
     onInspectCitation: (OrderedCitation) -> Unit,
 ) {
     var reasoningExpanded by remember(message.id) { mutableStateOf(false) }
@@ -889,7 +987,7 @@ private fun AssistantMessageBlock(
                 }
             }
 
-            if (!isStreamingThis && message.content.isNotBlank()) {
+            if (showFooterActions && !isStreamingThis && message.content.isNotBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
