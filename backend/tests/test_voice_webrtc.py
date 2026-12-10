@@ -11,12 +11,15 @@ from uuid import uuid4
 import jwt
 import pytest
 
+import numpy as np
+
 from app.modules.voice.webrtc_session import (
     _LIVEKIT_FRAME_BYTES,
     LiveKitVoiceSessionManager,
     _build_webrtc_pipeline,
     _build_webrtc_turn_input,
     _LiveKitVoiceTransportAdapter,
+    _ServerVadSegmenter,
     build_livekit_token,
 )
 
@@ -196,3 +199,64 @@ def test_livekit_status_disabled_by_default() -> None:
     status = manager.get_status()
     assert status["enabled"] is False
     assert status["reason"] == "LIVEKIT_DISABLED"
+
+
+def _make_pcm_frame(amplitude: float, ms: int = 20, sample_rate: int = 16_000) -> bytes:
+    samples = int(sample_rate * ms / 1000)
+    t = np.arange(samples, dtype=np.float32) / sample_rate
+    wave = (np.sin(2.0 * np.pi * 440.0 * t) * amplitude * 32767.0).astype("<i2")
+    return wave.tobytes()
+
+
+def test_server_vad_cuts_at_420ms_silence_and_avoids_duplicate_flush() -> None:
+    vad = _ServerVadSegmenter()
+    silence = _make_pcm_frame(0.0, ms=20)
+    speech = _make_pcm_frame(0.15, ms=20)
+
+    # 先喂 100ms 静音作为预滚缓冲
+    for _ in range(5):
+        res = vad.feed(silence, ai_active=False)
+        assert not res.speech_started
+        assert res.utterance_wav is None
+
+    # 喂入 360ms 语音（18 x 20ms）
+    started = False
+    for _ in range(18):
+        res = vad.feed(speech, ai_active=False)
+        if res.speech_started:
+            started = True
+        assert res.utterance_wav is None
+    assert started is True
+    assert vad.in_speech is True
+
+    # 喂入 400ms 尾静音（20 帧）尚未切分，第 21 帧（420ms）应立刻切分输出 WAV
+    for _ in range(20):
+        res = vad.feed(silence, ai_active=False)
+        assert res.utterance_wav is None
+    cut = vad.feed(silence, ai_active=False)
+    assert cut.speech_ended is True
+    assert cut.utterance_wav is not None
+    assert cut.utterance_wav[:4] == b"RIFF"
+    assert vad.in_speech is False
+
+    # 客户端滞后补发的 speech_end（force_flush）应幂等返回 None，避免重复触发轮次
+    assert vad.force_flush() is None
+
+
+def test_server_vad_barge_in_requires_higher_energy_when_ai_active() -> None:
+    vad = _ServerVadSegmenter()
+    soft = _make_pcm_frame(0.04, ms=20)  # RMS ~0.028，高于静默阈值但低于打断阈值 0.045
+    loud = _make_pcm_frame(0.12, ms=20)  # RMS ~0.085，高于打断阈值
+
+    for _ in range(15):
+        res = vad.feed(soft, ai_active=True)
+        assert not res.speech_started
+        assert not res.barge_in
+
+    triggered = False
+    for _ in range(12):
+        res = vad.feed(loud, ai_active=True)
+        if res.speech_started and res.barge_in:
+            triggered = True
+            break
+    assert triggered is True
