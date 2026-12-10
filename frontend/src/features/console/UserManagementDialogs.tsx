@@ -1,6 +1,6 @@
 // 用户管理弹窗集合：负责编辑用户信息、强制下线确认与永久删除确认，与列表容器解耦。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Eye, EyeOff, Lock } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ConsoleUserItem, ConsoleUserStatus } from '@/protocol/api';
@@ -10,6 +10,7 @@ import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { Select } from '@/shared/components/ui/Select';
 import { cn } from '@/shared/lib/cn';
+import { decryptTransportSecret, isTransportSecret } from '@/shared/lib/secretTransport';
 import {
   useDeleteConsoleUser,
   useRevokeConsoleUserSessions,
@@ -56,35 +57,78 @@ export function UserManagementDialogs({
   const [prevUserKey, setPrevUserKey] = useState<string | null>(null);
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [initialPassword, setInitialPassword] = useState('');
   const [password, setPassword] = useState('');
+  const [decrypting, setDecrypting] = useState(false);
+  const [decryptError, setDecryptError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [roleCode, setRoleCode] = useState('user');
   const [status, setStatus] = useState<ConsoleUserStatus>('active');
   const [fieldErrors, setFieldErrors] = useState<EditFieldErrors>({});
 
-  const currentEditKey = modal?.kind === 'edit' ? `${modal.user.id}:${modal.user.username}:${modal.user.email}:${modal.user.status}` : null;
+  const rawEditPassword = modal?.kind === 'edit' ? (modal.user.password ?? null) : null;
+  const currentEditKey = modal?.kind === 'edit'
+    ? `${modal.user.id}:${modal.user.username}:${modal.user.email}:${modal.user.status}:${rawEditPassword ?? ''}`
+    : null;
   if (currentEditKey !== prevUserKey) {
     setPrevUserKey(currentEditKey);
     if (modal?.kind === 'edit') {
+      const needsDecrypt = Boolean(rawEditPassword && isTransportSecret(rawEditPassword));
+      const plain = rawEditPassword && !needsDecrypt ? rawEditPassword : '';
       setUsername(modal.user.username);
       setEmail(modal.user.email);
-      setPassword(modal.user.password ?? '');
+      setInitialPassword(plain);
+      setPassword(plain);
+      setDecrypting(needsDecrypt);
+      setDecryptError(null);
       setShowPassword(false);
       setRoleCode(userPrimaryRole(modal.user));
       setStatus(modal.user.status);
       setFieldErrors({});
+    } else {
+      // 关闭或切换至非编辑弹窗时立即清理明文密码态，防止滞留组件内存。
+      setInitialPassword('');
+      setPassword('');
+      setDecrypting(false);
+      setDecryptError(null);
+      setShowPassword(false);
+      setFieldErrors({});
     }
   }
 
+  useEffect(() => {
+    if (modal?.kind !== 'edit' || !rawEditPassword || !isTransportSecret(rawEditPassword)) {
+      return undefined;
+    }
+    let cancelled = false;
+    void decryptTransportSecret(rawEditPassword).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        const plain = result.value ?? '';
+        setInitialPassword(plain);
+        setPassword(plain);
+        setDecryptError(null);
+      } else {
+        setInitialPassword('');
+        setPassword('');
+        setDecryptError(result.reason);
+      }
+      setDecrypting(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [modal?.kind, rawEditPassword]);
+
   const busy = updateUserMutation.isPending || revokeMutation.isPending || deleteMutation.isPending;
+  const secretBlocked = decrypting || Boolean(decryptError);
 
   function handleEditSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (modal?.kind !== 'edit') return;
+    if (modal?.kind !== 'edit' || secretBlocked) return;
 
     const trimmedName = username.trim();
     const trimmedEmail = email.trim().toLowerCase();
-    const initialPassword = modal.user.password ?? '';
     const passwordChanged = password !== initialPassword;
     const nextErrors: EditFieldErrors = {};
 
@@ -241,23 +285,25 @@ export function UserManagementDialogs({
                   id="edit-user-password"
                   type={showPassword ? 'text' : 'password'}
                   value={password}
-                  aria-invalid={Boolean(fieldErrors.password)}
+                  disabled={secretBlocked}
+                  aria-invalid={Boolean(fieldErrors.password || decryptError)}
                   onChange={(e) => {
                     setPassword(e.target.value);
                     if (fieldErrors.password) {
                       setFieldErrors((prev) => ({ ...prev, password: undefined }));
                     }
                   }}
-                  placeholder="请输入登录密码"
+                  placeholder={decrypting ? '正在解密登录密码…' : '请输入登录密码'}
                   autoComplete="new-password"
                   maxLength={128}
-                  className={cn('pr-9', fieldErrors.password && 'border-[#DC2626] focus:border-[#DC2626]')}
+                  className={cn('pr-9', (fieldErrors.password || decryptError) && 'border-[#DC2626] focus:border-[#DC2626]')}
                 />
                 <button
                   type="button"
+                  disabled={secretBlocked}
                   aria-label={showPassword ? '隐藏密码' : '显示密码'}
                   onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                  className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {showPassword ? (
                     <EyeOff aria-hidden="true" className="size-3.5" />
@@ -266,6 +312,9 @@ export function UserManagementDialogs({
                   )}
                 </button>
               </div>
+              {decryptError && (
+                <p role="alert" className="text-xs text-[#DC2626]">{decryptError}</p>
+              )}
               {fieldErrors.password && (
                 <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.password}</p>
               )}
@@ -317,7 +366,7 @@ export function UserManagementDialogs({
               <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
                 取消
               </Button>
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" disabled={busy || secretBlocked}>
                 {busy ? '保存中…' : '保存修改'}
               </Button>
             </div>

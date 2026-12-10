@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from app.core.exceptions import ApplicationError
+from app.core.outbound_guard import create_safe_async_client
 from app.infra.speech import SUPPORTED_ASR_MODELS, SUPPORTED_TTS_MODELS
 
 from .bailian_catalog import BailianModelPreset
@@ -246,7 +247,7 @@ class BailianCatalogClient:
 
     async def fetch_models(self) -> list[BailianRemoteModel]:
         models: list[BailianRemoteModel] = []
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with create_safe_async_client(timeout=_TIMEOUT) as client:
             for page in range(1, _MAX_PAGES + 1):
                 data = await self._get_json(
                     client, "/api/v1/models", {"page_no": page, "page_size": _PAGE_SIZE, "language": "zh-CN"},
@@ -263,7 +264,7 @@ class BailianCatalogClient:
 
     async def fetch_authorized_model_ids(self) -> set[str]:
         authorized: set[str] = set()
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with create_safe_async_client(timeout=_TIMEOUT) as client:
             for page in range(1, _MAX_PAGES + 1):
                 data = await self._get_json(
                     client,
@@ -282,7 +283,7 @@ class BailianCatalogClient:
 
     async def fetch_compatible_model_ids(self) -> set[str]:
         """查询 OpenAI 兼容网关实际暴露的模型 ID；端点不可用时返回空集合以便降级。"""
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with create_safe_async_client(timeout=_TIMEOUT) as client:
             try:
                 response = await client.get(f"{self._root}/compatible-mode/v1/models", headers=self._headers)
             except httpx.RequestError:
@@ -302,7 +303,7 @@ class BailianCatalogClient:
 
     async def fetch_limits(self) -> dict[str, BailianModelLimit]:
         limits: dict[str, BailianModelLimit] = {}
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with create_safe_async_client(timeout=_TIMEOUT) as client:
             for page in range(1, _MAX_PAGES + 1):
                 data = await self._get_json(
                     client, "/api/v1/models/limits", {"page_no": page, "page_size": _PAGE_SIZE},

@@ -9,17 +9,19 @@ import type {
 import { voiceConfigKey } from '@/protocol/voice';
 import type { JsonValue } from '@/protocol/events';
 import { ApiError, httpGet, httpPost } from '@/shared/api/http';
-import { decryptTransportSecret, getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
+import { getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
 // 输入框消费轻量的运行时目录。
 const metaQueryKey = ['meta', 'models'] as const;
 const roleBindingMutationKey = ['models', 'set-role'] as const;
-// 设置页分开缓存完整模型参数和当前账户的管理权限。
+// 设置页分开缓存完整模型参数和当前账户的管理权限；摘要目录不含 api_key 密文，供首屏自动选角复用。
 const consoleQueryKey = ['models', 'console'] as const;
+const consoleSummaryQueryKey = ['models', 'console', 'summary'] as const;
 
 async function refreshCatalog(cache: QueryClient) {
   await Promise.all([
     cache.invalidateQueries({ queryKey: consoleQueryKey }),
+    cache.invalidateQueries({ queryKey: consoleSummaryQueryKey }),
     cache.invalidateQueries({ queryKey: metaQueryKey }),
     cache.invalidateQueries({ queryKey: voiceConfigKey }),
   ]);
@@ -145,20 +147,23 @@ export function useSetRoleBinding() {
   return { saveRole: mutation.mutate, isSaving };
 }
 
-// 管理页读取完整目录与权限位：携带会话临时公钥接收加密后的平台 API Key，并在浏览器本地解密展示。
+// 首屏自动选角使用的轻量目录：显式跳过 api_key 密文下发与解密，避免非设置页将密钥拉入前端缓存。
+export function useModelCatalogSummary(enabled = true) {
+  return useQuery({
+    queryKey: consoleSummaryQueryKey,
+    queryFn: ({ signal }) => httpGet<ModelConsoleResponse>('/models/list?include_secrets=false', undefined, signal),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+// 管理页读取完整目录与权限位：携带会话临时公钥接收加密后的平台 API Key，密文保留在缓存中，仅在编辑弹窗打开时按需解密。
 export function useModelConsole() {
   return useQuery({
     queryKey: consoleQueryKey,
     queryFn: async ({ signal }) => {
       const headers = await getClientPubkeyHeaders();
-      const data = await httpGet<ModelConsoleResponse>('/models/list', undefined, signal, headers);
-      const platforms = await Promise.all(
-        data.platforms.map(async (platform) => ({
-          ...platform,
-          api_key: await decryptTransportSecret(platform.api_key),
-        })),
-      );
-      return { ...data, platforms };
+      return httpGet<ModelConsoleResponse>('/models/list', undefined, signal, headers);
     },
     staleTime: 60_000,
   });

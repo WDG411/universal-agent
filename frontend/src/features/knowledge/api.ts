@@ -25,19 +25,12 @@ import { KNOWLEDGE_INGESTION_EVENTS } from '@/protocol/events';
 import { ApiError, httpGet, httpPost, httpPostForm } from '@/shared/api/http';
 import { SessionChangedError } from '@/shared/api/token';
 import { getSseStream } from '@/shared/api/sse';
-import { decryptTransportSecret, getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
+import { getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
 export const knowledgeQueryKeys = {
   list: ['knowledge', 'list'] as const,
   settings: ['knowledge', 'settings'] as const,
 };
-
-async function decryptKnowledgeSettings(data: KnowledgeSettingsResponse): Promise<KnowledgeSettingsResponse> {
-  return {
-    ...data,
-    mineru_token: await decryptTransportSecret(data.mineru_token),
-  };
-}
 
 export function useKnowledgeBaseList() {
   return useQuery({
@@ -207,8 +200,7 @@ export function useKnowledgeSettings() {
     queryKey: knowledgeQueryKeys.settings,
     queryFn: async ({ signal }) => {
       const headers = await getClientPubkeyHeaders();
-      const data = await httpGet<KnowledgeSettingsResponse>('/knowledge/settings', undefined, signal, headers);
-      return decryptKnowledgeSettings(data);
+      return httpGet<KnowledgeSettingsResponse>('/knowledge/settings', undefined, signal, headers);
     },
   });
 }
@@ -218,13 +210,12 @@ export function useUpdateKnowledgeSettings() {
   return useMutation({
     mutationFn: async (payload: UpdateKnowledgeSettingsRequest) => {
       const headers = await getClientPubkeyHeaders();
-      const data = await httpPost<UpdateKnowledgeSettingsRequest, KnowledgeSettingsResponse>(
+      return httpPost<UpdateKnowledgeSettingsRequest, KnowledgeSettingsResponse>(
         '/knowledge/settings',
         payload,
         undefined,
         headers,
       );
-      return decryptKnowledgeSettings(data);
     },
     onSuccess: (data) => {
       queryClient.setQueryData(knowledgeQueryKeys.settings, data);

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Code2,
@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ApiError } from '@/shared/api/http';
+import { decryptTransportSecret, isTransportSecret } from '@/shared/lib/secretTransport';
 import { useKnowledgeSettings, useUpdateKnowledgeSettings } from './api';
 
 const MINERU_FORMATS = ['.pdf', '.docx', '.pptx', '.png', '.jpg'] as const;
@@ -19,20 +20,55 @@ export function KnowledgeSettings() {
   const query = useKnowledgeSettings();
   const update = useUpdateKnowledgeSettings();
   const data = query.data;
+  const rawToken = data?.mineru_token ?? null;
 
-  // 未编辑时直接展示服务端回显值，避免在 useEffect 中同步派生状态。
+  const [prevRawToken, setPrevRawToken] = useState<string | null>(null);
+  const [savedToken, setSavedToken] = useState('');
+  const [decrypting, setDecrypting] = useState(false);
+  const [decryptError, setDecryptError] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [reveal, setReveal] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const savedToken = data?.mineru_token ?? '';
+  if (rawToken !== prevRawToken) {
+    setPrevRawToken(rawToken);
+    const needsDecrypt = Boolean(rawToken && isTransportSecret(rawToken));
+    setSavedToken(rawToken && !needsDecrypt ? rawToken : '');
+    setDecrypting(needsDecrypt);
+    setDecryptError(null);
+    setDraft(null);
+  }
+
+  useEffect(() => {
+    if (!rawToken || !isTransportSecret(rawToken)) {
+      return undefined;
+    }
+    let cancelled = false;
+    void decryptTransportSecret(rawToken).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        setSavedToken(result.value ?? '');
+        setDecryptError(null);
+      } else {
+        setSavedToken('');
+        setDecryptError(result.reason);
+      }
+      setDecrypting(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawToken]);
+
+  const secretBlocked = decrypting || Boolean(decryptError);
   const token = draft ?? savedToken;
   const trimmed = token.trim();
-  const hasChanges = trimmed !== savedToken;
+  const hasChanges = !secretBlocked && trimmed !== savedToken;
   const configured = Boolean(data?.has_mineru_token);
 
   function handleSave() {
+    if (secretBlocked) return;
     setNotice(null);
     update.mutate(
       { mineru_token: trimmed },
@@ -46,6 +82,7 @@ export function KnowledgeSettings() {
   }
 
   function handleClear() {
+    if (secretBlocked) return;
     setNotice(null);
     update.mutate(
       { mineru_token: '' },
@@ -60,7 +97,7 @@ export function KnowledgeSettings() {
   }
 
   async function handleCopy() {
-    if (!trimmed) return;
+    if (!trimmed || secretBlocked) return;
     try {
       await navigator.clipboard.writeText(trimmed);
       setCopied(true);
@@ -70,15 +107,16 @@ export function KnowledgeSettings() {
     }
   }
 
-  const errorMessage = update.error instanceof ApiError
-    ? update.error.message
-    : query.error instanceof ApiError
-      ? query.error.message
-      : update.isError
-        ? '保存 MinerU Token 失败，请稍后重试'
-        : query.isError
-          ? '加载知识库设置失败'
-          : null;
+  const errorMessage = decryptError
+    ?? (update.error instanceof ApiError
+      ? update.error.message
+      : query.error instanceof ApiError
+        ? query.error.message
+        : update.isError
+          ? '保存 MinerU Token 失败，请稍后重试'
+          : query.isError
+            ? '加载知识库设置失败'
+            : null);
 
   return (
     <div className="flex flex-col gap-4">
@@ -108,17 +146,17 @@ export function KnowledgeSettings() {
                 setDraft(e.target.value);
                 setNotice(null);
               }}
-              placeholder="请输入你的 MinerU API Token"
+              placeholder={decrypting ? '正在解密已保存的 MinerU Token…' : '请输入你的 MinerU API Token'}
               autoComplete="off"
               spellCheck={false}
-              disabled={query.isPending || update.isPending}
+              disabled={query.isPending || update.isPending || secretBlocked}
               className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-white pr-20 pl-3 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#64748B] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 disabled:bg-[#F1F5F9]"
             />
             <div className="absolute right-2 flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setReveal((v) => !v)}
-                disabled={!token}
+                disabled={!token || secretBlocked}
                 aria-label={reveal ? '隐藏 Token' : '显示 Token'}
                 title={reveal ? '隐藏 Token' : '显示 Token'}
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] disabled:cursor-not-allowed disabled:opacity-40"
@@ -128,7 +166,7 @@ export function KnowledgeSettings() {
               <button
                 type="button"
                 onClick={() => void handleCopy()}
-                disabled={!trimmed}
+                disabled={!trimmed || secretBlocked}
                 aria-label="复制 Token"
                 title="复制 Token"
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] disabled:cursor-not-allowed disabled:opacity-40"
@@ -155,7 +193,7 @@ export function KnowledgeSettings() {
             <button
               type="button"
               onClick={handleClear}
-              disabled={update.isPending}
+              disabled={update.isPending || secretBlocked}
               className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-white px-3.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] disabled:opacity-50"
             >
               <Trash2 className="size-3.5" />
@@ -165,7 +203,7 @@ export function KnowledgeSettings() {
           <button
             type="button"
             onClick={handleSave}
-            disabled={query.isPending || update.isPending || !hasChanges}
+            disabled={query.isPending || update.isPending || secretBlocked || !hasChanges}
             className="inline-flex h-9 cursor-pointer items-center rounded-full bg-[#1D4ED8] px-4 text-xs font-medium text-white transition-colors hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
           >
             {update.isPending ? '保存中…' : '保存配置'}

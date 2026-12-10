@@ -14,6 +14,13 @@ from langchain_core.language_models import BaseChatModel
 from langchain_ollama import OllamaEmbeddings
 from langchain_openai import OpenAIEmbeddings
 
+from app.core.outbound_guard import (
+    SafeAsyncHTTPTransport,
+    SafeSyncHTTPTransport,
+    create_safe_async_client,
+    create_safe_sync_client,
+)
+
 from .rerank import DashScopeReranker
 
 if TYPE_CHECKING:
@@ -112,6 +119,14 @@ class OllamaStrategy(ProviderStrategy):
             kwargs["num_predict"] = spec.max_tokens
         if spec.disable_thinking:
             kwargs["reasoning"] = False
+        kwargs.setdefault(
+            "sync_client_kwargs",
+            {"follow_redirects": False, "transport": SafeSyncHTTPTransport()},
+        )
+        kwargs.setdefault(
+            "async_client_kwargs",
+            {"follow_redirects": False, "transport": SafeAsyncHTTPTransport()},
+        )
 
     def create_embedding(
         self,
@@ -123,6 +138,8 @@ class OllamaStrategy(ProviderStrategy):
         kwargs: dict[str, Any] = {
             "model": spec.upstream_name or spec.name,
             "dimensions": spec.dimensions,
+            "sync_client_kwargs": {"follow_redirects": False, "transport": SafeSyncHTTPTransport()},
+            "async_client_kwargs": {"follow_redirects": False, "transport": SafeAsyncHTTPTransport()},
         }
         if api_key:
             kwargs["client_kwargs"] = {"headers": {"Authorization": f"Bearer {api_key}"}}
@@ -140,8 +157,13 @@ class OpenAIStrategy(ProviderStrategy):
     def sdk_provider(self) -> str:
         return "openai"
 
+    def _apply_safe_http_clients(self, kwargs: dict[str, Any]) -> None:
+        kwargs.setdefault("http_client", create_safe_sync_client())
+        kwargs.setdefault("http_async_client", create_safe_async_client())
+
     def _apply_model_params(self, spec: ModelSpec, kwargs: dict[str, Any]) -> None:
         super()._apply_model_params(spec, kwargs)
+        self._apply_safe_http_clients(kwargs)
         if spec.disable_thinking:
             extra_body = dict(kwargs.get("extra_body") or {})
             extra_body.setdefault("thinking", {"type": "disabled"})
@@ -160,6 +182,8 @@ class OpenAIStrategy(ProviderStrategy):
             # 必须关闭本地 tiktoken 预分词（OpenAI 兼容厂商 Embeddings 仅接受字符串数组）
             "check_embedding_ctx_length": False,
             "chunk_size": 10,
+            "http_client": create_safe_sync_client(),
+            "http_async_client": create_safe_async_client(),
         }
         if api_key:
             kwargs["api_key"] = api_key
@@ -176,6 +200,7 @@ class DashScopeStrategy(OpenAIStrategy):
     def _apply_model_params(self, spec: ModelSpec, kwargs: dict[str, Any]) -> None:
         if spec.max_tokens is not None:
             kwargs["max_tokens"] = spec.max_tokens
+        self._apply_safe_http_clients(kwargs)
         if spec.disable_thinking:
             extra_body = dict(kwargs.get("extra_body") or {})
             extra_body.setdefault("enable_thinking", False)
@@ -206,6 +231,7 @@ class DashScopeStrategy(OpenAIStrategy):
                 kwargs["api_key"] = api_key
             if spec.disable_thinking:
                 kwargs["enable_thinking"] = False
+            self._apply_safe_http_clients(kwargs)
             return ChatQwen(**kwargs)
         return super().create_chat(spec, api_key=api_key, base_url=base_url, init_fn=init_fn)
 

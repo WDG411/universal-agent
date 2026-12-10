@@ -1,12 +1,13 @@
 // 平台是 Base URL 和 API Key 的唯一编辑入口。所有关联模型会共享保存后的连接。
 
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, Copy, Eye, EyeOff } from 'lucide-react';
 import type { ModelPlatform, ModelProvider, ModelProviderOption, PlatformCreate, PlatformUpdate } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { Select } from '@/shared/components/ui/Select';
+import { decryptTransportSecret, isTransportSecret } from '@/shared/lib/secretTransport';
 
 interface PlatformEditorProps {
   platform?: ModelPlatform;
@@ -25,11 +26,40 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
   const [name, setName] = useState(platform?.name ?? '');
   const [provider, setProvider] = useState<ModelProvider>(platform?.provider ?? providers[0].name);
   const [url, setUrl] = useState(platform?.base_url ?? '');
-  const savedKey = platform?.api_key ?? '';
-  const [apiKey, setApiKey] = useState(savedKey);
+  const rawApiKey = platform?.api_key ?? null;
+  const initialPlainKey = rawApiKey && !isTransportSecret(rawApiKey) ? rawApiKey : '';
+  const [savedKey, setSavedKey] = useState(initialPlainKey);
+  const [apiKey, setApiKey] = useState(initialPlainKey);
+  const [decrypting, setDecrypting] = useState(Boolean(rawApiKey && isTransportSecret(rawApiKey)));
+  const [decryptError, setDecryptError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [copied, setCopied] = useState(false);
   const [removeKey, setRemoveKey] = useState(false);
+
+  useEffect(() => {
+    if (!rawApiKey || !isTransportSecret(rawApiKey)) {
+      return undefined;
+    }
+    let cancelled = false;
+    void decryptTransportSecret(rawApiKey).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        const plain = result.value ?? '';
+        setSavedKey(plain);
+        setApiKey(plain);
+        setDecryptError(null);
+      } else {
+        setSavedKey('');
+        setApiKey('');
+        setDecryptError(result.reason);
+      }
+      setDecrypting(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawApiKey]);
+
   const option = providers.find((item) => item.name === provider);
   const endpointChanged = platform && (
     platform.provider !== provider || (platform.base_url ?? '').replace(/\/$/, '') !== url.trim().replace(/\/$/, '')
@@ -38,9 +68,11 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
   const requiresKey = option?.requires_api_key === true;
   const canReuseKey = platform?.has_api_key && !endpointChanged;
   const needsKey = requiresKey && !canReuseKey;
+  const secretBlocked = decrypting || Boolean(decryptError);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (secretBlocked) return;
     // 空白的密钥字段不发送。用户勾选清除时才提交 null，避免误删正在使用的 Key。
     const trimmedKey = apiKey.trim();
     const keyChanged = !platform || trimmedKey !== savedKey || Boolean(endpointChanged);
@@ -89,11 +121,11 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
               type={showKey ? 'text' : 'password'}
               value={apiKey}
               required={needsKey}
-              disabled={removeKey}
+              disabled={removeKey || secretBlocked}
               autoComplete="new-password"
               maxLength={4096}
               className="font-mono"
-              placeholder={requiresKey ? '填写平台 API Key' : '选填'}
+              placeholder={decrypting ? '正在解密已保存的 API Key…' : requiresKey ? '填写平台 API Key' : '选填'}
               onChange={(event) => setApiKey(event.target.value)}
             />
             <Button
@@ -101,7 +133,7 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
               variant="outline"
               size="icon"
               aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}
-              disabled={!apiKey || removeKey}
+              disabled={!apiKey || removeKey || secretBlocked}
               onClick={() => setShowKey((prev) => !prev)}
             >
               {showKey ? <EyeOff aria-hidden="true" className="size-4" /> : <Eye aria-hidden="true" className="size-4" />}
@@ -111,7 +143,7 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
               variant="outline"
               size="icon"
               aria-label="复制 API Key"
-              disabled={!apiKey || removeKey}
+              disabled={!apiKey || removeKey || secretBlocked}
               onClick={() => {
                 void navigator.clipboard?.writeText(apiKey);
                 setCopied(true);
@@ -121,10 +153,11 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
               {copied ? <Check aria-hidden="true" className="size-4 text-emerald-600" /> : <Copy aria-hidden="true" className="size-4" />}
             </Button>
           </div>
+          {decryptError && <p role="alert" className="text-xs font-normal text-red-700">{decryptError}</p>}
         </label>
         {platform?.has_api_key && !requiresKey && (
           <label className="flex items-center gap-2 text-sm text-zinc-700">
-            <input type="checkbox" checked={removeKey} onChange={(event) => setRemoveKey(event.target.checked)} />
+            <input type="checkbox" checked={removeKey} disabled={secretBlocked} onChange={(event) => setRemoveKey(event.target.checked)} />
             清除已保存的 API Key
           </label>
         )}
@@ -132,7 +165,7 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
         {errorAction}
         <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">
           <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>取消</Button>
-          <Button type="submit" disabled={pending || !name.trim() || (needsKey && !apiKey.trim())}>{pending ? '正在保存…' : '保存平台'}</Button>
+          <Button type="submit" disabled={pending || secretBlocked || !name.trim() || (needsKey && !apiKey.trim())}>{pending ? '正在保存…' : '保存平台'}</Button>
         </div>
       </form>
     </DialogContent>

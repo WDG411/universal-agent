@@ -1,6 +1,6 @@
 # 提供运行时职责目录与设置控制台。两者共享数据库版本，写入统一经过服务层授权。
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import OkResponse
@@ -47,9 +47,13 @@ async def list_models(
 async def console(
     user: User = Depends(get_current_user),
     service: ModelCatalogService = Depends(get_service),
+    include_secrets: bool = Query(default=True, description="是否返回平台加密 API Key；首屏自动选角传 false 避免下发凭据"),
     client_pubkey: str | None = Header(default=None, alias=CLIENT_PUBKEY_HEADER),
 ) -> ConsoleResponse:
     response = await service.get_console(user)
+    if not include_secrets:
+        stripped = [platform.model_copy(update={"api_key": None}) for platform in response.platforms]
+        return response.model_copy(update={"platforms": stripped})
     if not client_pubkey:
         return response
     sealed_platforms = [

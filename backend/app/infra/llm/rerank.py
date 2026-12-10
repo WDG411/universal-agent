@@ -7,6 +7,7 @@ from dataclasses import dataclass  # 引入 dataclass，供下文使用。
 import httpx  # 引入 httpx，供下文使用。
 
 from app.core.logging import get_logger  # 获取结构化日志器。
+from app.core.outbound_guard import create_safe_async_client
 
 logger = get_logger(__name__)  # 获取结构化日志器，结果存入结构化日志器。
 
@@ -42,7 +43,7 @@ class DashScopeReranker:  # 定义 DashScopeReranker 的数据结构与行为。
     # 延迟建立异步 HTTP 客户端，后续重排请求复用连接。
     def _get_client(self) -> httpx.AsyncClient:  # 延迟建立异步 HTTP 客户端，后续重排请求复用连接。
         if self._client is None or self._client.is_closed:  # 仅当条件成立时执行：当前实例的 _client指向空值或当前实例的 _client的 is_closed。
-            self._client = httpx.AsyncClient(timeout=20.0)  # 创建 AsyncClient 实例，结果存入self._client。
+            self._client = create_safe_async_client(timeout=20.0)  # 创建安全出站 AsyncClient 实例。
         return self._client  # 返回当前实例的 _client。
 
     # 关闭已初始化的排序 HTTP 客户端。

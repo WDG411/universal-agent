@@ -4,12 +4,12 @@ import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CatalogRole, ModelSaveResponse } from '@/protocol/api';
 import { httpPost } from '@/shared/api/http';
-import { useModelConsole } from './api';
+import { useModelCatalogSummary } from './api';
 import { pickBestModel } from './autoSelect';
 
 export function useAutoSelectDefaultRoles(enabled = true) {
   const queryClient = useQueryClient();
-  const { data: catalog } = useModelConsole();
+  const { data: catalog } = useModelCatalogSummary(enabled);
   const attemptedRef = useRef<Set<string>>(new Set());
   const inFlightRef = useRef(false);
 
@@ -64,6 +64,7 @@ export function useAutoSelectDefaultRoles(enabled = true) {
         if (updated) {
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ['models', 'console'] }),
+            queryClient.invalidateQueries({ queryKey: ['models', 'console', 'summary'] }),
             queryClient.invalidateQueries({ queryKey: ['meta', 'models'] }),
           ]);
         }
