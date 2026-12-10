@@ -182,6 +182,11 @@ class VoiceSettings(EnvSettings):
     gptsovits_api_token: str = Field(alias="VOICE_GPTSOVITS_API_TOKEN", default="")
     gptsovits_connect_timeout: float = Field(alias="VOICE_GPTSOVITS_CONNECT_TIMEOUT", default=3.0, gt=0)
     gptsovits_read_timeout: float = Field(alias="VOICE_GPTSOVITS_READ_TIMEOUT", default=180.0, gt=0)
+    livekit_enabled: bool = Field(alias="LIVEKIT_ENABLED", default=False)
+    livekit_url: str = Field(alias="LIVEKIT_URL", default="http://127.0.0.1:7880")
+    livekit_public_url: str = Field(alias="LIVEKIT_PUBLIC_URL", default="")
+    livekit_api_key: str = Field(alias="LIVEKIT_API_KEY", default="")
+    livekit_api_secret: str = Field(alias="LIVEKIT_API_SECRET", default="")
 
     @property
     def gptsovits_endpoints(self) -> list[str]:

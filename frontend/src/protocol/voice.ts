@@ -138,3 +138,29 @@ export function decodeVoiceSseEvent(event: string, rawData: string): VoiceSseEve
   if (!data) return null;
   return { event, data } as VoiceSseEvent;
 }
+
+export type VoiceTransportMode = 'auto' | 'webrtc' | 'ws';
+
+export interface VoiceWebRtcStatus {
+  enabled: boolean;
+  url: string | null;
+  reason: string | null;
+}
+
+export interface VoiceWebRtcSessionRequest {
+  thread_id?: string | null;
+  asr_model_id?: string | null;
+  voice_id?: string | null;
+  system_model_id?: string | null;
+  speed?: number;
+  kb_ids?: string[];
+  models?: Record<string, string>;
+  client_tts?: boolean;
+}
+
+export interface VoiceWebRtcSessionResponse {
+  url: string;
+  room: string;
+  token: string;
+  identity: string;
+}

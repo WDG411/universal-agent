@@ -8,6 +8,9 @@ import type {
   VoiceProfile,
   VoicePlaybackRequest,
   VoiceTranscript,
+  VoiceWebRtcSessionRequest,
+  VoiceWebRtcSessionResponse,
+  VoiceWebRtcStatus,
 } from '@/protocol/voice';
 import { voiceConfigKey } from '@/protocol/voice';
 import {
@@ -110,4 +113,12 @@ export function evaluateVoiceBargeIn(
 
 export function previewVoice(target: VoicePlaybackRequest, signal: AbortSignal) {
   return httpPostResponse<VoicePlaybackRequest>('/voice/preview', target, signal);
+}
+
+export function getVoiceWebRtcStatus(signal?: AbortSignal) {
+  return httpGet<VoiceWebRtcStatus>('/voice/webrtc/status', undefined, signal);
+}
+
+export function createVoiceWebRtcSession(request: VoiceWebRtcSessionRequest, signal?: AbortSignal) {
+  return httpPost<VoiceWebRtcSessionRequest, VoiceWebRtcSessionResponse>('/voice/webrtc/session', request, signal);
 }

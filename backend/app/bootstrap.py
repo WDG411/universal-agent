@@ -35,6 +35,7 @@ from app.modules.runs.engine.strategies import ChatModel, WorkflowStrategies
 from app.modules.runs.repository import RunAttemptRepository
 from app.modules.runs.thread_events import ThreadEventBus
 from app.modules.voice.service import VoiceService
+from app.modules.voice.webrtc_session import get_livekit_session_manager
 
 logger = get_logger(__name__)
 
@@ -118,6 +119,7 @@ async def lifespan(app: FastAPI):
         try:
             yield
         finally:
+            await get_livekit_session_manager().close_all()
             await execution.wait_background_reviews(timeout=5.0)
             for task in background_tasks:
                 task.cancel()

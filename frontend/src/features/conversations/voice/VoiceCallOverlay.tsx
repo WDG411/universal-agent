@@ -15,6 +15,7 @@ export type VoiceCallVisualState =
 interface VoiceCallOverlayProps {
   phase: VoiceCallPhase;
   voiceLabel: string;
+  transportLabel?: string;
   speed: number;
   kbCount: number;
   muted: boolean;
@@ -134,6 +135,11 @@ export function VoiceCallOverlay(props: VoiceCallOverlayProps) {
           <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">
             {props.speed.toFixed(1)}x
           </span>
+          {props.transportLabel && (
+            <span className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-1 text-xs text-emerald-200">
+              {props.transportLabel}
+            </span>
+          )}
           {props.kbCount > 0 && (
             <span className="rounded-full border border-sky-400/25 bg-sky-400/10 px-2.5 py-1 text-xs text-sky-200">
               已挂载 {props.kbCount} 个知识库
