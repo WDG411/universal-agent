@@ -72,6 +72,8 @@ sherpa-onnx>=1.11.0,<2.0.0
 edge-tts>=7.0.0
 # 语音 PCM 采样数组转换。
 numpy>=1.26.0
+# 实时语音 WebSocket 增量流式 MP3/WAV 解码与 24kHz PCM 重采样（PyAV）。
+av>=10.0.0
 
 # Notebook & Test
 # 运行本仓库的 Jupyter 学习实验。
