@@ -1,8 +1,7 @@
 package com.agentreact.android.voice
 
-import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AppPreferences
-import com.agentreact.android.core.network.VoiceBargeInResponse
+import com.agentreact.android.core.network.AuthorizedHttpTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,14 +25,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 全双工二进制 WebSocket 语音传输层（对接 WS /api/voice/ws）：
+ * 全双工二进制 WebSocket 语音传输层（对接 WS /api/voice/ws，实现 [VoiceTransport]）：
  * - 通话期间复用单条长连接，边说话边推送 20ms PCM 二进制帧；
  * - 协商开启 stream_pcm=true，服务端边合成边下推 24kHz 原始 PCM 分片（零整句等待与零 Base64 开销）；
  * - 支持毫秒级同连接 interrupt 打断、turn_id 串帧过滤、401/403/4401 令牌续期重连与网络断线指数退避重连。
  */
 class WsVoiceTransport(
-    private val api: AgentApiClient,
-) {
+    private val transport: AuthorizedHttpTransport,
+) : VoiceTransport {
     companion object {
         private const val MAX_RECONNECT_ATTEMPTS = 3
         private const val INITIAL_RECONNECT_DELAY_MS = 1_000L
@@ -74,7 +73,7 @@ class WsVoiceTransport(
     @Volatile
     private var lastPrefs: AppPreferences? = null
 
-    fun connect(
+    override fun connect(
         threadId: String,
         prefs: AppPreferences,
         onEvent: (VoiceTransportEvent) -> Unit,
@@ -102,8 +101,8 @@ class WsVoiceTransport(
     }
 
     private fun openSocket(threadId: String, prefs: AppPreferences) {
-        val req = api.buildVoiceWebSocketRequest()
-        webSocket = api.streamClient.newWebSocket(
+        val req = transport.buildVoiceWebSocketRequest()
+        webSocket = transport.streamClient.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
@@ -120,7 +119,7 @@ class WsVoiceTransport(
 
                 override fun onMessage(ws: WebSocket, text: String) {
                     if (ws !== webSocket) return
-                    val obj = runCatching { api.json.decodeFromString<JsonObject>(text) }.getOrNull() ?: return
+                    val obj = runCatching { transport.json.decodeFromString<JsonObject>(text) }.getOrNull() ?: return
                     val type = obj["type"]?.jsonPrimitive?.contentOrNull
                     val incomingTurnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull
 
@@ -240,21 +239,21 @@ class WsVoiceTransport(
     private fun handleAuthFailure(failedWs: WebSocket) {
         if (retriedAuth.compareAndSet(false, true)) {
             scope.launch {
-                val refreshed = api.refreshSessionBlocking()
+                val refreshed = transport.refreshSessionBlocking()
                 if (closedByUser.get() || webSocket !== failedWs) return@launch
                 val tid = lastThreadId
                 val p = lastPrefs
                 if (refreshed && tid != null && p != null) {
                     openSocket(tid, p)
                 } else {
-                    api.notifySessionExpired()
+                    transport.notifySessionExpired()
                     eventCallback?.invoke(VoiceTransportEvent.Error("登录状态已过期，请重新登录"))
                     eventCallback?.invoke(VoiceTransportEvent.Done)
                 }
             }
             return
         }
-        api.notifySessionExpired()
+        transport.notifySessionExpired()
         eventCallback?.invoke(VoiceTransportEvent.Error("登录状态已过期，请重新登录"))
         eventCallback?.invoke(VoiceTransportEvent.Done)
     }
@@ -293,12 +292,12 @@ class WsVoiceTransport(
         ws.send(payload.toString())
     }
 
-    fun sendPcmFrame(pcmBytes: ByteArray) {
+    override fun sendPcmFrame(pcmBytes: ByteArray) {
         if (!isOpen || pcmBytes.isEmpty()) return
         webSocket?.send(pcmBytes.toByteString(0, pcmBytes.size))
     }
 
-    fun commitSpeech() {
+    override fun commitSpeech() {
         if (!isOpen) return
         activeTurnId = null
         pendingAudioTurnId = null
@@ -306,7 +305,7 @@ class WsVoiceTransport(
         webSocket?.send("""{"type":"speech_end"}""")
     }
 
-    fun sendTextTurn(text: String) {
+    override fun sendTextTurn(text: String) {
         if (!isOpen || text.isBlank()) return
         activeTurnId = null
         pendingAudioTurnId = null
@@ -318,7 +317,7 @@ class WsVoiceTransport(
         webSocket?.send(payload.toString())
     }
 
-    fun sendInterrupt() {
+    override fun sendInterrupt() {
         activeTurnId = null
         pendingAudioTurnId = null
         suppressStaleUntilNextTurn = true
@@ -326,7 +325,7 @@ class WsVoiceTransport(
         webSocket?.send("""{"type":"interrupt"}""")
     }
 
-    fun close() {
+    override fun close() {
         closedByUser.set(true)
         scope.coroutineContext.cancelChildren()
         isOpen = false
@@ -339,13 +338,5 @@ class WsVoiceTransport(
         webSocket = null
         eventCallback = null
         ws?.close(1000, "hangup")
-    }
-
-    suspend fun evaluateBargeIn(
-        asrModelId: String,
-        wavBytes: ByteArray,
-        speakingContext: String,
-    ): VoiceBargeInResponse {
-        return api.evaluateBargeIn(asrModelId, wavBytes, speakingContext)
     }
 }

@@ -2,89 +2,190 @@ package com.agentreact.android.ui.navigation
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
-import com.agentreact.android.core.audio.VoicePreviewPlayer
-import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AppPreferences
-import com.agentreact.android.core.network.PreferencesStore
-import com.agentreact.android.core.update.AppUpdater
-import com.agentreact.android.voice.VoiceCallController
-import com.agentreact.android.voice.WsVoiceTransport
+import com.agentreact.android.core.network.ThemeMode
+import com.agentreact.android.core.update.AppUpdateCoordinator
+import com.agentreact.android.di.AppContainer
+import com.agentreact.android.ui.chat.ChatIntent
+import com.agentreact.android.ui.chat.ChatViewModel
+import com.agentreact.android.ui.console.ConsoleViewModel
+import com.agentreact.android.ui.knowledge.KnowledgeViewModel
+import com.agentreact.android.ui.models.ModelsViewModel
+import com.agentreact.android.ui.settings.VoicePreviewController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 宿主级 ViewModel：在 Activity 配置变更（旋转屏幕、深浅色切换等）期间保活核心网络、更新、
- * 试听与语音通话控制器，避免 Composable 重组或重建误挂断活跃通话，并消除 livePrefs 重组覆写竞态。
+ * 宿主级 ViewModel：
+ * - 通过 [AppContainer] 统一装配全部网络、存储、媒体与语音依赖；
+ * - 在配置变更期间保活 [SessionCoordinator]、[ChatViewModel]、[AppUpdateCoordinator]、
+ *   [VoicePreviewController]、[VoiceCallController] 及各业务模块 ViewModel。
  */
 class AppShellViewModel(application: Application) : AndroidViewModel(application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val prefsStore = PreferencesStore(application)
-    val livePrefs = AtomicReference(AppPreferences())
+    val container = AppContainer(application = application, appScope = scope)
+    val prefs: StateFlow<AppPreferences> = container.prefs
+    val mediaRepository = container.deviceMediaRepository
 
-    private val _prefs = MutableStateFlow(AppPreferences())
-    val prefs: StateFlow<AppPreferences> = _prefs.asStateFlow()
+    val chatViewModel = ChatViewModel(
+        chatRepository = container.chatRepository,
+        prefsProvider = { container.livePrefs.get() },
+        scope = scope,
+    )
 
-    val appUpdater = AppUpdater(application)
-    val previewPlayer = VoicePreviewPlayer(application)
+    val updateCoordinator = AppUpdateCoordinator(
+        appUpdater = container.appUpdater,
+        transport = container.httpTransport,
+        sseClient = container.sseClient,
+        prefsProvider = { container.livePrefs.get() },
+        scope = scope,
+    )
 
-    val sessionExpiredHandlerRef = AtomicReference<() -> Unit>({})
-    val ensureVoiceThreadHandlerRef = AtomicReference<suspend () -> String>({
-        apiClient.createThread("语音通话").threadId
-    })
+    val voicePreviewController = VoicePreviewController(
+        voiceConfigRepository = container.voiceConfigRepository,
+        previewPlayer = container.previewPlayer,
+        prefsProvider = { container.livePrefs.get() },
+        scope = scope,
+    )
 
-    val apiClient = AgentApiClient(
-        baseUrlProvider = { livePrefs.get().serverUrl },
-        tokenProvider = { livePrefs.get().accessToken },
-        refreshTokenProvider = { livePrefs.get().refreshToken },
-        onTokensRefreshed = { newAccess, newRefresh ->
-            val updated = livePrefs.updateAndGet { current ->
-                current.copy(
-                    accessToken = newAccess,
-                    refreshToken = newRefresh.ifBlank { current.refreshToken },
-                )
-            }
-            _prefs.value = updated
-            scope.launch {
-                prefsStore.updateTokens(newAccess, newRefresh)
-            }
+    val callController = container.createVoiceCallController(
+        ensureThreadId = { chatViewModel.ensureVoiceThread() },
+    )
+
+    val sessionCoordinator: SessionCoordinator = SessionCoordinator(
+        transport = container.httpTransport,
+        prefsStore = container.prefsStore,
+        authRepository = container.authRepository,
+        knowledgeRepository = container.knowledgeRepository,
+        modelConsoleRepository = container.modelConsoleRepository,
+        adminConsoleRepository = container.adminConsoleRepository,
+        voiceConfigRepository = container.voiceConfigRepository,
+        prefsProvider = { container.livePrefs.get() },
+        scope = scope,
+        onAfterLoginSuccess = {
+            chatViewModel.onIntent(ChatIntent.NewChat)
+            chatViewModel.onIntent(ChatIntent.RefreshThreads)
+            chatViewModel.startComplianceEventSubscription()
+            updateCoordinator.startMonitoring()
         },
-        onSessionExpired = {
-            sessionExpiredHandlerRef.get().invoke()
+        onSessionCleared = {
+            voicePreviewController.stop()
+            callController.hangUp()
+            updateCoordinator.cancelAll()
+            chatViewModel.clearAll()
+            knowledgeViewModel.clearAll()
+            modelsViewModel.clearAll()
+            consoleViewModel.clearAll()
         },
     )
 
-    val wsTransport = WsVoiceTransport(apiClient)
-
-    val callController = VoiceCallController(
-        context = application,
-        wsTransport = wsTransport,
-        prefsProvider = { livePrefs.get() },
-        ensureThreadId = { ensureVoiceThreadHandlerRef.get().invoke() },
+    val knowledgeViewModel: KnowledgeViewModel = KnowledgeViewModel(
+        knowledgeRepository = container.knowledgeRepository,
+        mediaRepository = container.deviceMediaRepository,
+        scope = scope,
+        onRefreshCatalog = { refreshAll() },
     )
 
-    init {
-        scope.launch(Dispatchers.IO) {
-            runCatching { prefsStore.migratePlaintextTokensIfNeeded() }
-        }
+    val modelsViewModel: ModelsViewModel = ModelsViewModel(
+        repository = container.modelConsoleRepository,
+        scope = scope,
+        onCatalogMutated = { refreshAll() },
+    )
+
+    val consoleViewModel: ConsoleViewModel = ConsoleViewModel(
+        repository = container.adminConsoleRepository,
+        scope = scope,
+    )
+
+    fun refreshAll() {
+        sessionCoordinator.refreshWorkspaceData()
+        chatViewModel.onIntent(ChatIntent.RefreshThreads)
+    }
+
+    fun onAuthContextActive() {
+        refreshAll()
+        chatViewModel.startComplianceEventSubscription()
+        updateCoordinator.startMonitoring()
+    }
+
+    fun launchVoiceCall(threadId: String?) {
+        voicePreviewController.stop()
         scope.launch {
-            prefsStore.preferences.collect { emitted ->
-                // 仅在 DataStore 真正发射新快照时更新 livePrefs，避免 Compose 重组用旧快照覆写刚刷新的令牌。
-                livePrefs.set(emitted)
-                _prefs.value = emitted
+            sessionCoordinator.ensureVoiceConfigLoaded()
+            if (container.livePrefs.get().accessToken.isNotBlank()) {
+                callController.startCall(threadId)
             }
         }
     }
 
+    fun hangUpVoiceCall() {
+        callController.hangUp()
+        chatViewModel.onIntent(ChatIntent.RefreshThreads)
+        chatViewModel.onIntent(ChatIntent.ReloadActiveThread)
+    }
+
+    // 偏好写入转发（供 UI 轻量调用，避免 Composable 直接操作 DataStore）
+    fun toggleKnowledgeBase(kbId: String) {
+        scope.launch { container.prefsStore.toggleKnowledgeBase(kbId) }
+    }
+
+    fun updateRoleModel(role: String, modelId: String?) {
+        scope.launch { container.prefsStore.updateRoleModel(role, modelId) }
+    }
+
+    fun clearSelectedModels() {
+        scope.launch { container.prefsStore.clearSelectedModels() }
+    }
+
+    fun dismissAnnouncement(key: String) {
+        scope.launch { container.prefsStore.dismissAnnouncement(key) }
+    }
+
+    fun updateVoiceSelection(
+        asrId: String? = null,
+        voiceId: String? = null,
+        isSystem: Boolean? = null,
+        speed: Float? = null,
+    ) {
+        scope.launch {
+            container.prefsStore.updateVoiceSelection(
+                asrId = asrId,
+                voiceId = voiceId,
+                isSystem = isSystem,
+                speed = speed,
+            )
+        }
+    }
+
+    fun updateTheme(
+        mode: ThemeMode? = null,
+        dynamicColor: Boolean? = null,
+        amoledPureBlack: Boolean? = null,
+        accentKey: String? = null,
+    ) {
+        scope.launch {
+            container.prefsStore.updateTheme(
+                mode = mode,
+                dynamicColor = dynamicColor,
+                amoledPureBlack = amoledPureBlack,
+                accentKey = accentKey,
+            )
+        }
+    }
+
+    fun updateAutoDownloadUpdates(enabled: Boolean) {
+        scope.launch { container.prefsStore.updateAutoDownloadUpdates(enabled) }
+    }
+
     override fun onCleared() {
-        previewPlayer.release()
+        voicePreviewController.release()
+        updateCoordinator.cancelAll()
+        chatViewModel.clearAll()
         callController.hangUp()
         scope.cancel()
         super.onCleared()

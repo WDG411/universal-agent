@@ -19,15 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Check
@@ -78,7 +74,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.BuildConfig
-import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ThemeMode
@@ -86,7 +81,9 @@ import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.knowledge.KnowledgeScreen
+import com.agentreact.android.ui.knowledge.KnowledgeViewModel
 import com.agentreact.android.ui.models.ModelsScreen
+import com.agentreact.android.ui.models.ModelsViewModel
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
 import com.agentreact.android.ui.theme.FlPickerField
 import com.agentreact.android.ui.theme.FlSectionHeader
@@ -108,37 +105,49 @@ private enum class VoicePickerSheet {
     CUSTOM_VOICE,
 }
 
+data class SettingsUiState(
+    val prefs: AppPreferences,
+    val knowledgeBases: List<KnowledgeBaseItem>,
+    val voiceConfig: VoiceConfiguration?,
+    val statusMessage: String?,
+    val preview: VoicePreviewUiState,
+    val updateState: UpdateState,
+)
+
+data class SettingsActions(
+    val onBack: () -> Unit,
+    val onToggleKb: (String) -> Unit,
+    val onRefreshAll: () -> Unit,
+    val onSaveServerUrl: (String) -> Unit,
+    val onLogout: () -> Unit,
+    val onSelectAsr: (asrId: String) -> Unit,
+    val onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
+    val onPreviewVoice: (voiceId: String, isSystem: Boolean) -> Unit,
+    val onStopPreview: () -> Unit,
+    val onSelectSpeed: (Float) -> Unit,
+    val onSelectThemeMode: (ThemeMode) -> Unit,
+    val onToggleDynamicColor: (Boolean) -> Unit,
+    val onToggleAmoledBlack: (Boolean) -> Unit,
+    val onSelectAccentKey: (String) -> Unit,
+    val onToggleAutoDownloadUpdates: (Boolean) -> Unit,
+    val onCheckUpdate: () -> Unit,
+    val onDownloadUpdate: (UpdateInfo) -> Unit,
+    val onInstallUpdate: (File) -> Unit,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    apiClient: AgentApiClient,
-    prefs: AppPreferences,
-    knowledgeBases: List<KnowledgeBaseItem>,
-    voiceConfig: VoiceConfiguration?,
-    statusMessage: String?,
-    previewLoadingVoiceId: String?,
-    previewPlayingVoiceId: String?,
-    previewError: String?,
-    updateState: UpdateState,
-    onBack: () -> Unit,
-    onToggleKb: (String) -> Unit,
-    onRefreshAll: () -> Unit,
-    onSaveServerUrl: (String) -> Unit,
-    onLogout: () -> Unit,
-    onSelectAsr: (asrId: String) -> Unit,
-    onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
-    onPreviewVoice: (voiceId: String, isSystem: Boolean) -> Unit,
-    onStopPreview: () -> Unit,
-    onSelectSpeed: (Float) -> Unit,
-    onSelectThemeMode: (ThemeMode) -> Unit,
-    onToggleDynamicColor: (Boolean) -> Unit,
-    onToggleAmoledBlack: (Boolean) -> Unit,
-    onSelectAccentKey: (String) -> Unit,
-    onToggleAutoDownloadUpdates: (Boolean) -> Unit,
-    onCheckUpdate: () -> Unit,
-    onDownloadUpdate: (UpdateInfo) -> Unit,
-    onInstallUpdate: (File) -> Unit,
+    uiState: SettingsUiState,
+    actions: SettingsActions,
+    modelsViewModel: ModelsViewModel,
+    knowledgeViewModel: KnowledgeViewModel,
 ) {
+    val prefs = uiState.prefs
+    val voiceConfig = uiState.voiceConfig
+    val preview = uiState.preview
+    val updateState = uiState.updateState
+
     var activeTab by remember { mutableStateOf(GeneralSettingsTab.MODELS) }
     var modelsRefreshTick by remember { mutableIntStateOf(0) }
     var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
@@ -163,20 +172,14 @@ fun SettingsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = actions.onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回工作台")
                     }
                 },
                 title = {
-                    Text(
-                        text = "通用",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Text("通用", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
                     if (activeTab == GeneralSettingsTab.MODELS || activeTab == GeneralSettingsTab.KNOWLEDGE) {
@@ -185,7 +188,7 @@ fun SettingsScreen(
                                 if (activeTab == GeneralSettingsTab.MODELS) {
                                     modelsRefreshTick += 1
                                 }
-                                onRefreshAll()
+                                actions.onRefreshAll()
                             },
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
@@ -200,7 +203,6 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            // 对齐网页端 SettingsLayout.tsx：横向可滚动设置分区标签栏
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -219,7 +221,7 @@ fun SettingsScreen(
                             .clip(RoundedCornerShape(999.dp))
                             .clickable {
                                 if (activeTab == GeneralSettingsTab.VOICE && tab != GeneralSettingsTab.VOICE) {
-                                    onStopPreview()
+                                    actions.onStopPreview()
                                 }
                                 activeTab = tab
                             },
@@ -243,26 +245,20 @@ fun SettingsScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
             when (activeTab) {
-                GeneralSettingsTab.MODELS -> {
-                    ModelsScreen(
-                        apiClient = apiClient,
-                        onOpenDrawer = {},
-                        onCatalogMutated = onRefreshAll,
-                        embedded = true,
-                        refreshTrigger = modelsRefreshTick,
-                    )
-                }
+                GeneralSettingsTab.MODELS -> ModelsScreen(
+                    viewModel = modelsViewModel,
+                    onOpenDrawer = {},
+                    embedded = true,
+                    refreshTrigger = modelsRefreshTick,
+                )
 
-                GeneralSettingsTab.KNOWLEDGE -> {
-                    KnowledgeScreen(
-                        apiClient = apiClient,
-                        knowledgeBases = knowledgeBases,
-                        mountedKbIds = prefs.mountedKbIds,
-                        onToggleKb = onToggleKb,
-                        onRefresh = onRefreshAll,
-                        embedded = true,
-                    )
-                }
+                GeneralSettingsTab.KNOWLEDGE -> KnowledgeScreen(
+                    viewModel = knowledgeViewModel,
+                    knowledgeBases = uiState.knowledgeBases,
+                    mountedKbIds = prefs.mountedKbIds,
+                    onToggleKb = actions.onToggleKb,
+                    embedded = true,
+                )
 
                 GeneralSettingsTab.VOICE -> {
                     LazyColumn(
@@ -299,7 +295,7 @@ fun SettingsScreen(
                                 )
                                 Slider(
                                     value = prefs.speechSpeed,
-                                    onValueChange = onSelectSpeed,
+                                    onValueChange = actions.onSelectSpeed,
                                     valueRange = 0.8f..1.4f,
                                     steps = 5,
                                 )
@@ -316,8 +312,8 @@ fun SettingsScreen(
                                 )
                                 if (systemVoices.isNotEmpty()) {
                                     val sysId = activeSystemVoice?.id
-                                    val sysLoading = sysId != null && previewLoadingVoiceId == sysId
-                                    val sysPlaying = sysId != null && previewPlayingVoiceId == sysId
+                                    val sysLoading = sysId != null && preview.loadingVoiceId == sysId
+                                    val sysPlaying = sysId != null && preview.playingVoiceId == sysId
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -335,7 +331,7 @@ fun SettingsScreen(
                                                 isLoading = sysLoading,
                                                 isPlaying = sysPlaying,
                                                 onClick = {
-                                                    if (sysLoading || sysPlaying) onStopPreview() else onPreviewVoice(sysId, true)
+                                                    if (sysLoading || sysPlaying) actions.onStopPreview() else actions.onPreviewVoice(sysId, true)
                                                 },
                                             )
                                         }
@@ -355,8 +351,8 @@ fun SettingsScreen(
                                     )
                                     val customId = activeCustomVoice?.id
                                     val customReady = activeCustomVoice?.status == "ready"
-                                    val customLoading = customId != null && previewLoadingVoiceId == customId
-                                    val customPlaying = customId != null && previewPlayingVoiceId == customId
+                                    val customLoading = customId != null && preview.loadingVoiceId == customId
+                                    val customPlaying = customId != null && preview.playingVoiceId == customId
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -374,14 +370,14 @@ fun SettingsScreen(
                                                 isLoading = customLoading,
                                                 isPlaying = customPlaying,
                                                 onClick = {
-                                                    if (customLoading || customPlaying) onStopPreview() else onPreviewVoice(customId, false)
+                                                    if (customLoading || customPlaying) actions.onStopPreview() else actions.onPreviewVoice(customId, false)
                                                 },
                                             )
                                         }
                                     }
                                 }
 
-                                if (!previewError.isNullOrBlank()) {
+                                if (!preview.error.isNullOrBlank()) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
@@ -389,7 +385,7 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
-                                            text = previewError,
+                                            text = preview.error,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onErrorContainer,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -414,11 +410,7 @@ fun SettingsScreen(
                                     icon = Icons.Rounded.AccountCircle,
                                     title = prefs.username.ifBlank { "已登录账号" },
                                     subtitle = "已连接，对话与知识库同步中",
-                                    trailing = {
-                                        OutlinedButton(onClick = onLogout) {
-                                            Text("退出")
-                                        }
-                                    },
+                                    trailing = { OutlinedButton(onClick = actions.onLogout) { Text("退出") } },
                                 )
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 8.dp),
@@ -447,7 +439,7 @@ fun SettingsScreen(
                                         Spacer(modifier = Modifier.height(8.dp))
                                         Button(
                                             onClick = {
-                                                onSaveServerUrl(serverDraft)
+                                                actions.onSaveServerUrl(serverDraft)
                                                 editingServer = false
                                             },
                                             modifier = Modifier.fillMaxWidth(),
@@ -456,10 +448,10 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
-                                if (!statusMessage.isNullOrBlank()) {
+                                if (!uiState.statusMessage.isNullOrBlank()) {
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = statusMessage,
+                                        text = uiState.statusMessage,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -474,12 +466,7 @@ fun SettingsScreen(
                                     icon = Icons.Rounded.ColorLens,
                                     title = "跟随系统壁纸取色",
                                     subtitle = "Android 12+ 自动采用系统 Material You 主题色",
-                                    trailing = {
-                                        Switch(
-                                            checked = prefs.dynamicColor,
-                                            onCheckedChange = onToggleDynamicColor,
-                                        )
-                                    },
+                                    trailing = { Switch(checked = prefs.dynamicColor, onCheckedChange = actions.onToggleDynamicColor) },
                                 )
 
                                 if (!prefs.dynamicColor) {
@@ -502,7 +489,7 @@ fun SettingsScreen(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(14.dp))
-                                                    .clickable { onSelectAccentKey(option.key) },
+                                                    .clickable { actions.onSelectAccentKey(option.key) },
                                             ) {
                                                 Column(
                                                     modifier = Modifier.padding(vertical = 8.dp),
@@ -540,12 +527,7 @@ fun SettingsScreen(
                                     icon = Icons.Rounded.DarkMode,
                                     title = "纯黑 OLED 模式",
                                     subtitle = "深色模式下使用纯黑背景更省电",
-                                    trailing = {
-                                        Switch(
-                                            checked = prefs.amoledPureBlack,
-                                            onCheckedChange = onToggleAmoledBlack,
-                                        )
-                                    },
+                                    trailing = { Switch(checked = prefs.amoledPureBlack, onCheckedChange = actions.onToggleAmoledBlack) },
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -557,7 +539,7 @@ fun SettingsScreen(
                                     themeOptions.forEachIndexed { index, (mode, label) ->
                                         SegmentedButton(
                                             selected = prefs.themeMode == mode,
-                                            onClick = { onSelectThemeMode(mode) },
+                                            onClick = { actions.onSelectThemeMode(mode) },
                                             shape = SegmentedButtonDefaults.itemShape(index = index, count = themeOptions.size),
                                             label = { Text(label, maxLines = 1) },
                                         )
@@ -574,12 +556,10 @@ fun SettingsScreen(
                                     title = "当前版本 v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
                                     subtitle = "覆盖安装保留登录态",
                                 )
-
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 8.dp),
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                 )
-
                                 FlSettingRow(
                                     icon = Icons.Rounded.Download,
                                     title = "收到新版本自动下载并安装",
@@ -587,115 +567,17 @@ fun SettingsScreen(
                                     trailing = {
                                         Switch(
                                             checked = prefs.autoDownloadUpdates,
-                                            onCheckedChange = onToggleAutoDownloadUpdates,
+                                            onCheckedChange = actions.onToggleAutoDownloadUpdates,
                                         )
                                     },
                                 )
-
                                 Spacer(modifier = Modifier.height(8.dp))
-
-                                when (updateState) {
-                                    UpdateState.Idle -> {
-                                        OutlinedButton(
-                                            onClick = onCheckUpdate,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("检查更新")
-                                        }
-                                    }
-
-                                    UpdateState.Checking -> {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "正在检查最新版本…",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-
-                                    is UpdateState.UpToDate -> {
-                                        Text(
-                                            text = "当前已是最新版本（v${updateState.currentVersion}）",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        OutlinedButton(
-                                            onClick = onCheckUpdate,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("重新检查")
-                                        }
-                                    }
-
-                                    is UpdateState.Available -> {
-                                        val sizeMb = "%.1f MB".format(updateState.info.apkSizeBytes / 1024f / 1024f)
-                                        Text(
-                                            text = "发现新版本：${updateState.info.title}（$sizeMb）",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Button(
-                                            onClick = { onDownloadUpdate(updateState.info) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("下载并安装更新")
-                                        }
-                                    }
-
-                                    is UpdateState.Downloading -> {
-                                        val pct = (updateState.progress * 100).toInt()
-                                        val dlMb = "%.1f".format(updateState.downloadedBytes / 1024f / 1024f)
-                                        val totalMb = "%.1f".format(updateState.info.apkSizeBytes / 1024f / 1024f)
-                                        LinearProgressIndicator(
-                                            progress = { updateState.progress },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "正在下载 ${updateState.info.title}：$pct%（$dlMb / $totalMb MB）",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-
-                                    is UpdateState.ReadyToInstall -> {
-                                        Text(
-                                            text = if (updateState.needsPermissionHint) {
-                                                "请在系统设置中允许「安装未知应用」，返回后点击下方按钮即可安装"
-                                            } else {
-                                                "安装包已就绪：${updateState.info.title}"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Button(
-                                            onClick = { onInstallUpdate(updateState.apkFile) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("立即安装")
-                                        }
-                                    }
-
-                                    is UpdateState.Error -> {
-                                        Text(
-                                            text = updateState.message,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        OutlinedButton(
-                                            onClick = onCheckUpdate,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("重试检查更新")
-                                        }
-                                    }
-                                }
+                                UpdateStatusSection(
+                                    updateState = updateState,
+                                    onCheckUpdate = actions.onCheckUpdate,
+                                    onDownloadUpdate = actions.onDownloadUpdate,
+                                    onInstallUpdate = actions.onInstallUpdate,
+                                )
                             }
                         }
                     }
@@ -738,13 +620,12 @@ fun SettingsScreen(
                     when (activeSheet) {
                         VoicePickerSheet.ASR -> {
                             items(asrModels, key = { it.id }) { asr ->
-                                val selected = prefs.selectedAsrId == asr.id
                                 PickerOptionCard(
                                     title = asr.label,
                                     subtitle = if (asr.isFree) "免费额度可用" else null,
-                                    selected = selected,
+                                    selected = prefs.selectedAsrId == asr.id,
                                     onClick = {
-                                        onSelectAsr(asr.id)
+                                        actions.onSelectAsr(asr.id)
                                         activeSheet = VoicePickerSheet.NONE
                                     },
                                 )
@@ -753,15 +634,14 @@ fun SettingsScreen(
 
                         VoicePickerSheet.SYSTEM_VOICE -> {
                             items(systemVoices, key = { it.id }) { voice ->
-                                val selected = prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id
-                                val isLoading = previewLoadingVoiceId == voice.id
-                                val isPlaying = previewPlayingVoiceId == voice.id
+                                val isLoading = preview.loadingVoiceId == voice.id
+                                val isPlaying = preview.playingVoiceId == voice.id
                                 PickerOptionCard(
                                     title = voice.label,
                                     subtitle = if (voice.isFree) "系统音色 · 免费" else "系统音色",
-                                    selected = selected,
+                                    selected = prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id,
                                     onClick = {
-                                        onSelectVoice(voice.id, true)
+                                        actions.onSelectVoice(voice.id, true)
                                         activeSheet = VoicePickerSheet.NONE
                                     },
                                     trailing = {
@@ -769,7 +649,7 @@ fun SettingsScreen(
                                             isLoading = isLoading,
                                             isPlaying = isPlaying,
                                             onClick = {
-                                                if (isLoading || isPlaying) onStopPreview() else onPreviewVoice(voice.id, true)
+                                                if (isLoading || isPlaying) actions.onStopPreview() else actions.onPreviewVoice(voice.id, true)
                                             },
                                         )
                                     },
@@ -780,9 +660,8 @@ fun SettingsScreen(
                         VoicePickerSheet.CUSTOM_VOICE -> {
                             items(allCustomVoices, key = { it.id }) { voice ->
                                 val ready = voice.status == "ready"
-                                val selected = !prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id
-                                val isLoading = previewLoadingVoiceId == voice.id
-                                val isPlaying = previewPlayingVoiceId == voice.id
+                                val isLoading = preview.loadingVoiceId == voice.id
+                                val isPlaying = preview.playingVoiceId == voice.id
                                 val statusText = when {
                                     ready -> if (voice.isLocal) "自有音色包" else "云端复刻音色"
                                     voice.status == "pending" -> "处理中，暂不可用"
@@ -791,11 +670,11 @@ fun SettingsScreen(
                                 PickerOptionCard(
                                     title = voice.name,
                                     subtitle = statusText,
-                                    selected = selected,
+                                    selected = !prefs.selectedVoiceIsSystem && prefs.selectedVoiceId == voice.id,
                                     enabled = ready,
                                     onClick = {
                                         if (ready) {
-                                            onSelectVoice(voice.id, false)
+                                            actions.onSelectVoice(voice.id, false)
                                             activeSheet = VoicePickerSheet.NONE
                                         }
                                     },
@@ -805,7 +684,7 @@ fun SettingsScreen(
                                                 isLoading = isLoading,
                                                 isPlaying = isPlaying,
                                                 onClick = {
-                                                    if (isLoading || isPlaying) onStopPreview() else onPreviewVoice(voice.id, false)
+                                                    if (isLoading || isPlaying) actions.onStopPreview() else actions.onPreviewVoice(voice.id, false)
                                                 },
                                             )
                                         }
@@ -818,6 +697,85 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateStatusSection(
+    updateState: UpdateState,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: (UpdateInfo) -> Unit,
+    onInstallUpdate: (File) -> Unit,
+) {
+    when (updateState) {
+        UpdateState.Idle -> {
+            OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) { Text("检查更新") }
+        }
+
+        UpdateState.Checking -> {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("正在检查最新版本…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        is UpdateState.UpToDate -> {
+            Text(
+                text = "当前已是最新版本（v${updateState.currentVersion}）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) { Text("重新检查") }
+        }
+
+        is UpdateState.Available -> {
+            val sizeMb = "%.1f MB".format(updateState.info.apkSizeBytes / 1024f / 1024f)
+            Text(
+                text = "发现新版本：${updateState.info.title}（$sizeMb）",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(onClick = { onDownloadUpdate(updateState.info) }, modifier = Modifier.fillMaxWidth()) {
+                Text("下载并安装更新")
+            }
+        }
+
+        is UpdateState.Downloading -> {
+            val pct = (updateState.progress * 100).toInt()
+            val dlMb = "%.1f".format(updateState.downloadedBytes / 1024f / 1024f)
+            val totalMb = "%.1f".format(updateState.info.apkSizeBytes / 1024f / 1024f)
+            LinearProgressIndicator(progress = { updateState.progress }, modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "正在下载 ${updateState.info.title}：$pct%（$dlMb / $totalMb MB）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        is UpdateState.ReadyToInstall -> {
+            Text(
+                text = if (updateState.needsPermissionHint) {
+                    "请在系统设置中允许「安装未知应用」，返回后点击下方按钮即可安装"
+                } else {
+                    "安装包已就绪：${updateState.info.title}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(onClick = { onInstallUpdate(updateState.apkFile) }, modifier = Modifier.fillMaxWidth()) {
+                Text("立即安装")
+            }
+        }
+
+        is UpdateState.Error -> {
+            Text(text = updateState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) { Text("重试检查更新") }
         }
     }
 }
@@ -838,11 +796,7 @@ private fun PickerOptionCard(
         } else {
             MaterialTheme.colorScheme.surfaceContainer
         },
-        border = if (selected) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        } else {
-            null
-        },
+        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -875,16 +829,9 @@ private fun PickerOptionCard(
                 }
             }
             if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "已选中",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
+                Icon(Icons.Rounded.Check, contentDescription = "已选中", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             }
-            if (trailing != null) {
-                trailing()
-            }
+            if (trailing != null) trailing()
         }
     }
 }
@@ -895,26 +842,11 @@ private fun VoicePreviewIconButton(
     isPlaying: Boolean,
     onClick: () -> Unit,
 ) {
-    FilledTonalIconButton(
-        onClick = onClick,
-        modifier = Modifier.size(40.dp),
-    ) {
+    FilledTonalIconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
         when {
-            isLoading -> CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-            )
-            isPlaying -> Icon(
-                imageVector = Icons.Rounded.Stop,
-                contentDescription = "停止试听",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            else -> Icon(
-                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                contentDescription = "试听音色",
-                modifier = Modifier.size(18.dp),
-            )
+            isLoading -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            isPlaying -> Icon(Icons.Rounded.Stop, contentDescription = "停止试听", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            else -> Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "试听音色", modifier = Modifier.size(18.dp))
         }
     }
 }

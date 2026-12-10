@@ -1,0 +1,137 @@
+package com.agentreact.android.ui.navigation
+
+import com.agentreact.android.core.network.AnnouncementItem
+import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.KnowledgeBaseItem
+import com.agentreact.android.core.network.ModelMetaResponse
+import com.agentreact.android.core.network.PreferencesStore
+import com.agentreact.android.core.network.UserInfo
+import com.agentreact.android.core.network.VoiceConfiguration
+import com.agentreact.android.data.repository.AdminConsoleRepository
+import com.agentreact.android.data.repository.AuthRepository
+import com.agentreact.android.data.repository.KnowledgeRepository
+import com.agentreact.android.data.repository.ModelConsoleRepository
+import com.agentreact.android.data.repository.VoiceConfigRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class SessionUiState(
+    val currentUser: UserInfo? = null,
+    val loginLoading: Boolean = false,
+    val loginError: String? = null,
+    val settingsStatus: String? = null,
+    val knowledgeBases: List<KnowledgeBaseItem> = emptyList(),
+    val modelCatalog: ModelMetaResponse? = null,
+    val announcements: List<AnnouncementItem> = emptyList(),
+    val voiceConfig: VoiceConfiguration? = null,
+) {
+    val userPermissions: Set<String>
+        get() = currentUser?.permissions.orEmpty().toSet()
+
+    val canAccessConsole: Boolean
+        get() = "console:access" in userPermissions
+}
+
+/**
+ * 全局会话与工作台元数据协调器：
+ * - 统一管理登录、登出、401 全局过期事件（订阅 [AuthorizedHttpTransport.sessionExpiredEvents] SharedFlow，
+ *   彻底消灭 AtomicReference 回调槽与两处重复清场逻辑）；
+ * - 集中刷新当前用户、知识库列表、模型目录、活跃公告与语音配置。
+ */
+class SessionCoordinator(
+    private val transport: AuthorizedHttpTransport,
+    private val prefsStore: PreferencesStore,
+    private val authRepository: AuthRepository,
+    private val knowledgeRepository: KnowledgeRepository,
+    private val modelConsoleRepository: ModelConsoleRepository,
+    private val adminConsoleRepository: AdminConsoleRepository,
+    private val voiceConfigRepository: VoiceConfigRepository,
+    private val prefsProvider: () -> AppPreferences,
+    private val scope: CoroutineScope,
+    private val onAfterLoginSuccess: () -> Unit,
+    private val onSessionCleared: () -> Unit,
+) {
+    private val _state = MutableStateFlow(SessionUiState())
+    val state: StateFlow<SessionUiState> = _state.asStateFlow()
+
+    init {
+        scope.launch {
+            transport.sessionExpiredEvents.collect {
+                if (prefsProvider().accessToken.isBlank()) return@collect
+                clearSessionInternal(loginError = "登录状态已过期，请重新登录")
+            }
+        }
+    }
+
+    fun login(serverUrl: String, username: String, password: String) {
+        scope.launch {
+            _state.update { it.copy(loginLoading = true, loginError = null) }
+            runCatching {
+                authRepository.login(serverUrl = serverUrl, username = username, password = password)
+            }.onSuccess { session ->
+                _state.update {
+                    it.copy(
+                        currentUser = session.response.user,
+                        loginLoading = false,
+                        loginError = null,
+                    )
+                }
+                onAfterLoginSuccess()
+                refreshWorkspaceData()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        loginLoading = false,
+                        loginError = "登录失败：${err.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun logout() {
+        scope.launch {
+            clearSessionInternal(loginError = null)
+        }
+    }
+
+    fun refreshWorkspaceData() {
+        if (prefsProvider().accessToken.isBlank()) return
+        scope.launch {
+            runCatching { authRepository.fetchMe() }
+                .onSuccess { user -> _state.update { it.copy(currentUser = user) } }
+            runCatching { knowledgeRepository.listKnowledgeBases() }
+                .onSuccess { list -> _state.update { it.copy(knowledgeBases = list) } }
+            runCatching { modelConsoleRepository.fetchModelCatalog() }
+                .onSuccess { catalog -> _state.update { it.copy(modelCatalog = catalog) } }
+            runCatching { adminConsoleRepository.fetchActiveAnnouncements() }
+                .onSuccess { list -> _state.update { it.copy(announcements = list) } }
+            runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
+                .onSuccess { cfg -> _state.update { it.copy(voiceConfig = cfg) } }
+        }
+    }
+
+    suspend fun ensureVoiceConfigLoaded() {
+        if (_state.value.voiceConfig != null) return
+        runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
+            .onSuccess { cfg -> _state.update { it.copy(voiceConfig = cfg) } }
+    }
+
+    fun saveServerUrl(url: String) {
+        scope.launch {
+            prefsStore.updateServerUrl(url)
+            _state.update { it.copy(settingsStatus = "已保存服务端地址") }
+        }
+    }
+
+    private suspend fun clearSessionInternal(loginError: String?) {
+        onSessionCleared()
+        authRepository.clearSession()
+        _state.value = SessionUiState(loginError = loginError)
+    }
+}

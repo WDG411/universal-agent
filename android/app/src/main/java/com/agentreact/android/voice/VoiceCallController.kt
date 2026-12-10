@@ -1,10 +1,9 @@
 package com.agentreact.android.voice
 
-import android.content.Context
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.audio.NativeAudioEngine
-import com.agentreact.android.core.audio.VoiceCallForegroundService
 import com.agentreact.android.core.network.AppPreferences
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,7 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
 
 enum class CallVisualState {
     OFF,
@@ -51,20 +49,59 @@ data class VoiceCallUiState(
 )
 
 /**
- * 实时语音通话状态机：
- * 统筹原生硬件 AEC 音频引擎、前台保活服务、全双工 WebSocket 通道与两层智能打断。
+ * 显式不可变通话状态机内核：
+ * 将原分散的 @Volatile wsConnected / isStreaming / isPlaying / AtomicInteger pendingPcmChunks
+ * 统一收口为单一原子状态快照，杜绝跨线程竞态与视觉状态漂移。
+ */
+internal data class CallSessionFsm(
+    val active: Boolean = false,
+    val wsConnected: Boolean = false,
+    val muted: Boolean = false,
+    val isStreaming: Boolean = false,
+    val pendingPcmChunks: Int = 0,
+    val isPlayingEncoded: Boolean = false,
+    val checkingBargeIn: Boolean = false,
+    val userSpeaking: Boolean = false,
+) {
+    val isPlaying: Boolean
+        get() = pendingPcmChunks > 0 || isPlayingEncoded
+
+    val isAiActive: Boolean
+        get() = isStreaming || isPlaying
+
+    val canStreamUserPcm: Boolean
+        get() = active && wsConnected && !muted && !isAiActive
+
+    fun deriveVisualState(): CallVisualState = when {
+        !active -> CallVisualState.OFF
+        muted -> CallVisualState.MUTED
+        !wsConnected -> CallVisualState.CONNECTING
+        checkingBargeIn -> CallVisualState.CHECKING_BARGE_IN
+        isPlaying -> CallVisualState.SPEAKING
+        isStreaming -> CallVisualState.THINKING
+        userSpeaking -> CallVisualState.LISTENING_ACTIVE
+        else -> CallVisualState.LISTENING_IDLE
+    }
+}
+
+/**
+ * 实时语音通话控制器（基于显式 FSM 与可测试端口注入）：
+ * - 通过构造参数注入 [VoiceTransport]、[VoiceAudioPort]、[CallForegroundGuard] 与 [BargeInEvaluator]；
+ * - 全部状态迁移通过 [updateFsm] 原子演进并同步投影至 [VoiceCallUiState]。
  */
 class VoiceCallController(
-    private val context: Context,
-    private val wsTransport: WsVoiceTransport,
+    private val voiceTransport: VoiceTransport,
+    private val audioPort: VoiceAudioPort,
+    private val foregroundGuard: CallForegroundGuard,
+    private val bargeInEvaluator: BargeInEvaluator,
     private val prefsProvider: () -> AppPreferences,
     private val ensureThreadId: suspend () -> String,
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val audioEngine = NativeAudioEngine(context)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val playbackQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
-    private val pendingPcmChunks = AtomicInteger(0)
 
+    private val fsm = MutableStateFlow(CallSessionFsm())
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
 
@@ -73,28 +110,21 @@ class VoiceCallController(
     private var bargeInJob: Job? = null
     private var currentAssistantText = StringBuilder()
 
-    @Volatile
-    private var wsConnected = false
-
-    @Volatile
-    private var isStreaming = false
-
-    @Volatile
-    private var isPlaying = false
-
     fun startCall(initialThreadId: String?) {
-        if (_state.value.active) return
+        if (fsm.value.active) return
         activeThreadId = initialThreadId
-        wsConnected = false
-        pendingPcmChunks.set(0)
+        playbackQueue.clear()
+        currentAssistantText = StringBuilder()
+
+        fsm.value = CallSessionFsm(active = true)
         _state.value = VoiceCallUiState(
             active = true,
             visualState = CallVisualState.CONNECTING,
         )
 
-        runCatching { VoiceCallForegroundService.start(context) }
-        audioEngine.configureCommunicationAudio(AudioRoute.SPEAKER)
-        audioEngine.setMuted(false)
+        foregroundGuard.start()
+        audioPort.configureCommunicationAudio(AudioRoute.SPEAKER)
+        audioPort.setMuted(false)
 
         wsConnectJob?.cancel()
         wsConnectJob = scope.launch {
@@ -102,9 +132,9 @@ class VoiceCallController(
                 _state.update { it.copy(error = err.message ?: "无法创建会话") }
                 return@launch
             }
-            if (!_state.value.active) return@launch
+            if (!fsm.value.active) return@launch
             activeThreadId = threadId
-            wsTransport.connect(
+            voiceTransport.connect(
                 threadId = threadId,
                 prefs = prefsProvider(),
                 onEvent = { event ->
@@ -113,19 +143,18 @@ class VoiceCallController(
             )
         }
 
-        audioEngine.startCapture(
+        audioPort.startCapture(
             scope = scope,
             onAmplitude = { amp -> _state.update { it.copy(amplitude = amp) } },
             onSpeakingChanged = { speaking ->
-                val aiActive = isStreaming || isPlaying
-                if (aiActive && !_state.value.muted) {
-                    audioEngine.setPlaybackVolume(if (speaking) 0.35f else 1.0f)
+                val snapshot = updateFsm { it.copy(userSpeaking = speaking) }
+                if (snapshot.isAiActive && !snapshot.muted) {
+                    audioPort.setPlaybackVolume(if (speaking) 0.35f else 1.0f)
                 }
-                refreshVisualState(userSpeaking = speaking)
             },
             onPcmFrame = { pcm ->
-                if (wsConnected && !(isStreaming || isPlaying)) {
-                    wsTransport.sendPcmFrame(pcm)
+                if (fsm.value.canStreamUserPcm) {
+                    voiceTransport.sendPcmFrame(pcm)
                 }
             },
             onError = { msg ->
@@ -138,11 +167,11 @@ class VoiceCallController(
     }
 
     fun toggleMute() {
-        val nextMuted = !_state.value.muted
-        audioEngine.setMuted(nextMuted)
-        if (nextMuted) audioEngine.setPlaybackVolume(1.0f)
+        val nextMuted = !fsm.value.muted
+        audioPort.setMuted(nextMuted)
+        if (nextMuted) audioPort.setPlaybackVolume(1.0f)
+        updateFsm { it.copy(muted = nextMuted, userSpeaking = false) }
         _state.update { it.copy(muted = nextMuted) }
-        refreshVisualState(userSpeaking = false)
     }
 
     fun cycleAudioRoute() {
@@ -151,76 +180,82 @@ class VoiceCallController(
             AudioRoute.EARPIECE -> AudioRoute.BLUETOOTH
             AudioRoute.BLUETOOTH -> AudioRoute.SPEAKER
         }
-        audioEngine.configureCommunicationAudio(next)
+        audioPort.configureCommunicationAudio(next)
         _state.update { it.copy(audioRoute = next) }
     }
 
     fun manualInterrupt() {
+        bargeInJob?.cancel()
+        bargeInJob = null
         cancelCurrentTurnAndAudio()
         _state.update { it.copy(bargeInHint = "已手动打断") }
-        refreshVisualState(userSpeaking = false)
     }
 
     fun hangUp() {
-        wsConnected = false
         wsConnectJob?.cancel()
         wsConnectJob = null
         bargeInJob?.cancel()
         bargeInJob = null
         scope.coroutineContext.cancelChildren()
         cancelCurrentTurnAndAudio()
-        wsTransport.close()
-        audioEngine.release()
-        runCatching { VoiceCallForegroundService.stop(context) }
+        voiceTransport.close()
+        audioPort.release()
+        foregroundGuard.stop()
+        fsm.value = CallSessionFsm(active = false)
         _state.value = VoiceCallUiState(active = false, visualState = CallVisualState.OFF)
     }
 
     private suspend fun handleUtterance(wavBytes: ByteArray, durationSec: Float, rms: Float) {
-        if (!_state.value.active || _state.value.muted || !wsConnected) return
-        val aiActive = isStreaming || isPlaying
+        val snapshot = fsm.value
+        if (!snapshot.active || snapshot.muted || !snapshot.wsConnected) return
 
-        if (aiActive) {
+        if (snapshot.isAiActive) {
             if (durationSec < 0.45f || rms < 0.018f) {
-                audioEngine.setPlaybackVolume(1.0f)
+                audioPort.setPlaybackVolume(1.0f)
                 return
             }
             bargeInJob?.cancel()
             bargeInJob = scope.launch {
-                _state.update { it.copy(visualState = CallVisualState.CHECKING_BARGE_IN) }
+                updateFsm { it.copy(checkingBargeIn = true) }
                 val prefs = prefsProvider()
                 val verdict = runCatching {
-                    wsTransport.evaluateBargeIn(
+                    bargeInEvaluator.evaluate(
                         asrModelId = prefs.selectedAsrId,
                         wavBytes = wavBytes,
                         speakingContext = currentAssistantText.toString(),
                     )
                 }.getOrNull()
 
-                if (!_state.value.active) return@launch
-                audioEngine.setPlaybackVolume(1.0f)
+                if (!fsm.value.active) return@launch
+                audioPort.setPlaybackVolume(1.0f)
                 if (verdict != null && verdict.action == "interrupt" && verdict.text.isNotBlank()) {
                     cancelCurrentTurnAndAudio()
                     _state.update { it.copy(bargeInHint = "已切换至新问题") }
-                    startWsTurn { wsTransport.sendTextTurn(verdict.text) }
+                    startWsTurn { voiceTransport.sendTextTurn(verdict.text) }
                 } else {
                     val ignored = verdict?.text?.take(12).orEmpty()
                     if (ignored.isNotBlank()) {
                         _state.update { it.copy(bargeInHint = "已忽略附和「$ignored」") }
                     }
-                    refreshVisualState(userSpeaking = false)
+                    updateFsm { it.copy(checkingBargeIn = false, userSpeaking = false) }
                 }
             }
             return
         }
 
-        startWsTurn { wsTransport.commitSpeech() }
+        startWsTurn { voiceTransport.commitSpeech() }
     }
 
     private fun startWsTurn(trigger: () -> Unit) {
-        isStreaming = true
         currentAssistantText = StringBuilder()
+        updateFsm {
+            it.copy(
+                isStreaming = true,
+                checkingBargeIn = false,
+                userSpeaking = false,
+            )
+        }
         _state.update { it.copy(error = null, bargeInHint = null) }
-        refreshVisualState(userSpeaking = false)
         trigger()
     }
 
@@ -231,12 +266,11 @@ class VoiceCallController(
     }
 
     private fun handleTransportEvent(event: VoiceTransportEvent) {
-        if (!_state.value.active) return
+        if (!fsm.value.active) return
         when (event) {
             is VoiceTransportEvent.Connected -> {
-                wsConnected = true
+                updateFsm { it.copy(wsConnected = true, userSpeaking = false) }
                 _state.update { it.copy(error = null) }
-                refreshVisualState(userSpeaking = false)
             }
             is VoiceTransportEvent.Transcript -> appendCaption(CaptionRole.USER, event.text)
             is VoiceTransportEvent.AssistantToken -> {
@@ -246,16 +280,15 @@ class VoiceCallController(
             is VoiceTransportEvent.AudioChunk -> {
                 if (event.mediaType.startsWith("audio/pcm", ignoreCase = true)) {
                     val sampleRate = parsePcmSampleRate(event.mediaType)
-                    pendingPcmChunks.incrementAndGet()
-                    isPlaying = true
-                    refreshVisualState(userSpeaking = false)
-                    audioEngine.writePcmChunk(event.bytes, sampleRate) {
+                    updateFsm { it.copy(pendingPcmChunks = it.pendingPcmChunks + 1, userSpeaking = false) }
+                    audioPort.writePcmChunk(event.bytes, sampleRate) {
                         scope.launch {
-                            if (!_state.value.active) return@launch
-                            val remaining = pendingPcmChunks.decrementAndGet().coerceAtLeast(0)
-                            if (remaining == 0 && playbackQueue.isEmpty()) {
-                                isPlaying = false
-                                refreshVisualState(userSpeaking = false)
+                            if (!fsm.value.active) return@launch
+                            updateFsm { cur ->
+                                cur.copy(
+                                    pendingPcmChunks = (cur.pendingPcmChunks - 1).coerceAtLeast(0),
+                                    userSpeaking = false,
+                                )
                             }
                         }
                     }
@@ -266,46 +299,55 @@ class VoiceCallController(
             }
             is VoiceTransportEvent.AudioAbort -> {
                 playbackQueue.clear()
-                pendingPcmChunks.set(0)
-                audioEngine.stopPlayback()
-                isPlaying = false
-                refreshVisualState(userSpeaking = false)
+                audioPort.stopPlayback()
+                updateFsm {
+                    it.copy(
+                        pendingPcmChunks = 0,
+                        isPlayingEncoded = false,
+                        userSpeaking = false,
+                    )
+                }
             }
             is VoiceTransportEvent.Error -> {
                 _state.update { it.copy(error = event.message) }
             }
             is VoiceTransportEvent.Done -> {
-                isStreaming = false
-                refreshVisualState(userSpeaking = false)
+                updateFsm { it.copy(isStreaming = false, userSpeaking = false) }
             }
         }
     }
 
     private fun drainPlaybackQueue() {
-        if (!_state.value.active || isPlaying) return
+        val snapshot = fsm.value
+        if (!snapshot.active || snapshot.isPlayingEncoded) return
         val next = playbackQueue.poll() ?: run {
-            refreshVisualState(userSpeaking = false)
+            updateFsm { it.copy(userSpeaking = false) }
             return
         }
-        isPlaying = true
-        refreshVisualState(userSpeaking = false)
-        audioEngine.playEncodedChunk(next.first, next.second) {
+        updateFsm { it.copy(isPlayingEncoded = true, userSpeaking = false) }
+        audioPort.playEncodedChunk(next.first, next.second) {
             scope.launch {
-                if (!_state.value.active) return@launch
-                isPlaying = false
+                if (!fsm.value.active) return@launch
+                updateFsm { it.copy(isPlayingEncoded = false) }
                 drainPlaybackQueue()
             }
         }
     }
 
     private fun cancelCurrentTurnAndAudio() {
-        wsTransport.sendInterrupt()
+        voiceTransport.sendInterrupt()
         playbackQueue.clear()
-        pendingPcmChunks.set(0)
-        audioEngine.stopPlayback()
-        audioEngine.setPlaybackVolume(1.0f)
-        isStreaming = false
-        isPlaying = false
+        audioPort.stopPlayback()
+        audioPort.setPlaybackVolume(1.0f)
+        updateFsm {
+            it.copy(
+                isStreaming = false,
+                pendingPcmChunks = 0,
+                isPlayingEncoded = false,
+                checkingBargeIn = false,
+                userSpeaking = false,
+            )
+        }
     }
 
     private fun appendCaption(role: CaptionRole, text: String) {
@@ -326,18 +368,14 @@ class VoiceCallController(
         }
     }
 
-    private fun refreshVisualState(userSpeaking: Boolean) {
-        val current = _state.value
-        if (!current.active) return
-        val next = when {
-            current.muted -> CallVisualState.MUTED
-            !wsConnected -> CallVisualState.CONNECTING
-            bargeInJob?.isActive == true -> CallVisualState.CHECKING_BARGE_IN
-            isPlaying -> CallVisualState.SPEAKING
-            isStreaming -> CallVisualState.THINKING
-            userSpeaking -> CallVisualState.LISTENING_ACTIVE
-            else -> CallVisualState.LISTENING_IDLE
+    private fun updateFsm(transform: (CallSessionFsm) -> CallSessionFsm): CallSessionFsm {
+        var latest = fsm.value
+        fsm.update { current ->
+            transform(current).also { latest = it }
         }
-        _state.update { it.copy(visualState = next) }
+        if (latest.active) {
+            _state.update { it.copy(visualState = latest.deriveVisualState()) }
+        }
+        return latest
     }
 }

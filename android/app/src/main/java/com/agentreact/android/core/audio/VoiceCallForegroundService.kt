@@ -12,6 +12,20 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.agentreact.android.MainActivity
+import com.agentreact.android.voice.CallForegroundGuard
+
+/**
+ * Android 前台保活服务适配器（实现 [CallForegroundGuard]）。
+ */
+class AndroidCallForegroundGuard(private val context: Context) : CallForegroundGuard {
+    override fun start() {
+        runCatching { VoiceCallForegroundService.start(context) }
+    }
+
+    override fun stop() {
+        runCatching { VoiceCallForegroundService.stop(context) }
+    }
+}
 
 /**
  * 语音通话前台服务：保障锁屏或切换应用后麦克风采集与音频播报不被 Android 系统挂起。
