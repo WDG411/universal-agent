@@ -1,8 +1,12 @@
-"""LiveKit WebRTC 令牌签发、音频帧切分适配器与状态检查单元测试。"""
+"""LiveKit WebRTC 令牌签发、音频帧切分适配器、管道构建与状态检查单元测试。"""
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
 
 import jwt
 import pytest
@@ -10,6 +14,8 @@ import pytest
 from app.modules.voice.webrtc_session import (
     _LIVEKIT_FRAME_BYTES,
     LiveKitVoiceSessionManager,
+    _build_webrtc_pipeline,
+    _build_webrtc_turn_input,
     _LiveKitVoiceTransportAdapter,
     build_livekit_token,
 )
@@ -70,6 +76,119 @@ async def test_livekit_adapter_frames_20ms_pcm_and_events() -> None:
     await adapter.on_audio_abort()
     assert cleared[0] == 1
     assert [e["type"] for e in events] == ["transcript", "token", "done", "audio_abort"]
+
+
+def test_build_webrtc_turn_input_validation_and_types() -> None:
+    tid = uuid4()
+    vid = uuid4()
+    kbid = uuid4()
+
+    turn_input, err = _build_webrtc_turn_input(
+        user_id=7,
+        session_cfg={
+            "thread_id": str(tid),
+            "asr_model_id": "local:sensevoice-small",
+            "voice_id": str(vid),
+            "system_model_id": None,
+            "speed": 1.8,
+            "kb_ids": [str(kbid)],
+            "models": {"chat": "deepseek"},
+            "client_tts": False,
+        },
+        wav_bytes=b"RIFF....",
+        text_override=None,
+    )
+    assert err is None
+    assert turn_input is not None
+    assert turn_input.user_id == 7
+    assert turn_input.thread_id == tid
+    assert turn_input.voice_id == vid
+    assert turn_input.kb_ids == [kbid]
+    assert turn_input.speed == 1.4
+    assert turn_input.audio_bytes == b"RIFF...."
+    assert turn_input.text is None
+    assert turn_input.stream_pcm is True
+    assert turn_input.skip_tts is False
+
+    # 缺失或非法 UUID 应返回结构化错误而非抛出未捕获异常
+    bad_input, bad_err = _build_webrtc_turn_input(
+        user_id=7,
+        session_cfg={"thread_id": "not-a-uuid"},
+        wav_bytes=None,
+        text_override="hi",
+    )
+    assert bad_input is None
+    assert bad_err is not None and bad_err[0] == "INVALID_THREAD"
+
+
+@pytest.mark.asyncio
+async def test_webrtc_pipeline_execute_end_to_end() -> None:
+    """回归测试：验证 WebRTC 路径正确以关键字参数构造 VoiceTurnPipeline 并调用 execute()。"""
+
+    class _FakeVoiceService:
+        async def transcribe(self, user_id: int, asr_model_id: str, wav_bytes: bytes) -> Any:
+            del user_id, asr_model_id, wav_bytes
+            return SimpleNamespace(text="测试一下语音通话")
+
+        async def preview(self, user_id: int, payload: Any) -> tuple[AsyncIterator[bytes], str]:
+            del user_id, payload
+
+            async def _gen() -> AsyncIterator[bytes]:
+                yield b"\x01\x00" * (_LIVEKIT_FRAME_BYTES // 2)
+
+            return _gen(), "audio/pcm;rate=24000;channels=1;bits=16"
+
+    class _FakeChatService:
+        @asynccontextmanager
+        async def prepare_run(self, user_id: int, req: Any):
+            del user_id
+            yield "exec", "thread", req
+
+        async def stream_run(self, execution: Any, thread: Any, prepared: Any):
+            del execution, thread, prepared
+            yield SimpleNamespace(event="token", data={"content": "收到，WebRTC 通话已恢复正常。"})
+            yield SimpleNamespace(event="done", data={"status": "completed"})
+
+    events: list[dict[str, object]] = []
+    frames: list[bytes] = []
+
+    async def send_json(payload: dict[str, object]) -> None:
+        events.append(payload)
+
+    async def capture_pcm(chunk: bytes) -> None:
+        frames.append(chunk)
+
+    pipeline = _build_webrtc_pipeline(
+        voice_service=_FakeVoiceService(),  # type: ignore[arg-type]
+        chat_service=_FakeChatService(),  # type: ignore[arg-type]
+    )
+    turn_input, err = _build_webrtc_turn_input(
+        user_id=1,
+        session_cfg={
+            "thread_id": str(uuid4()),
+            "system_model_id": "local:edge-tts:zh-CN-XiaoxiaoNeural",
+            "speed": 1.0,
+            "client_tts": False,
+        },
+        wav_bytes=b"RIFFfakewav",
+        text_override=None,
+    )
+    assert err is None and turn_input is not None
+
+    adapter = _LiveKitVoiceTransportAdapter(
+        turn_id=1,
+        send_json=send_json,
+        capture_pcm24k=capture_pcm,
+        clear_audio=lambda: None,
+    )
+    await pipeline.execute(turn_input, adapter)
+
+    event_types = [e["type"] for e in events]
+    assert "transcript" in event_types
+    assert "token" in event_types
+    assert event_types[-1] == "done"
+    assert len(frames) >= 1
+    assert all(len(f) == _LIVEKIT_FRAME_BYTES for f in frames)
 
 
 def test_livekit_status_disabled_by_default() -> None:
