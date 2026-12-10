@@ -1,5 +1,8 @@
 package com.agentreact.android.ui.navigation
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,10 +33,12 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -55,12 +60,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.ChatThreadItem
+import com.agentreact.android.ui.theme.FlPillShape
+import com.agentreact.android.ui.theme.FlStatusBadge
 
 enum class WorkspacePage {
     CHAT,
@@ -91,59 +101,71 @@ fun DrawerContent(
     var accountMenuOpen by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
 
-    val filteredThreads = remember(threads, searchQuery) {
+    val (pinnedThreads, recentThreads) = remember(threads, searchQuery) {
         val q = searchQuery.trim().lowercase()
         val list = if (q.isEmpty()) threads else threads.filter { it.title.lowercase().contains(q) }
-        list.sortedByDescending { it.isPinned }
+        list.partition { it.isPinned }
     }
 
     ModalDrawerSheet(
         modifier = Modifier
-            .width(300.dp)
+            .width(308.dp)
             .fillMaxHeight(),
         drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
+            // 品牌头部
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
                 Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = "Universal Agent",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Universal Agent",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                FlStatusBadge(
+                    text = "v${BuildConfig.VERSION_NAME}",
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Button(
                 onClick = onNewChat,
-                shape = RoundedCornerShape(999.dp),
+                shape = FlPillShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(42.dp),
+                    .height(44.dp),
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -152,13 +174,17 @@ fun DrawerContent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 对齐网页端左侧边栏：仅保留「对话」与「知识库」两个主工作区入口
+            // 对齐网页端左侧边栏：「对话」与「知识库」主工作区切换
             Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = FlPillShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(modifier = Modifier.padding(4.dp)) {
+                Row(
+                    modifier = Modifier.padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     SegmentTab(
                         selected = activePage == WorkspacePage.CHAT,
                         label = "对话",
@@ -178,9 +204,11 @@ fun DrawerContent(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            // 搜索历史会话胶囊条
             Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = FlPillShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(40.dp),
@@ -206,7 +234,7 @@ fun DrawerContent(
                             Text(
                                 text = "搜索历史会话",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                 maxLines = 1,
                             )
                         }
@@ -238,168 +266,128 @@ fun DrawerContent(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "历史会话",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            )
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                if (filteredThreads.isEmpty()) {
+                if (pinnedThreads.isEmpty() && recentThreads.isEmpty()) {
                     item {
-                        Text(
-                            text = if (searchQuery.isBlank()) "暂无历史会话" else "未找到匹配会话",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
-                        )
-                    }
-                } else {
-                    items(filteredThreads, key = { it.threadId }) { thread ->
-                        val selected = activePage == WorkspacePage.CHAT && thread.threadId == activeThreadId
-                        var menuOpen by remember(thread.threadId) { mutableStateOf(false) }
-
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onSelectThread(thread.threadId) },
+                                .padding(vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (thread.isPinned) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PushPin,
-                                        contentDescription = "已置顶",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                }
-                                Text(
-                                    text = thread.title.ifBlank { "未命名对话" },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Box {
-                                    IconButton(
-                                        onClick = { menuOpen = true },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MoreVert,
-                                            contentDescription = "会话操作",
-                                            modifier = Modifier.size(17.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = menuOpen,
-                                        onDismissRequest = { menuOpen = false },
-                                        modifier = Modifier.width(156.dp),
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text(if (thread.isPinned) "取消置顶" else "置顶") },
-                                            leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
-                                            onClick = {
-                                                menuOpen = false
-                                                onPinThread(thread.threadId, !thread.isPinned)
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("重命名") },
-                                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                                            onClick = {
-                                                menuOpen = false
-                                                renameDraft = thread.title
-                                                renamingThread = thread
-                                            },
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.Delete,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                )
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                deletingThread = thread
-                                            },
-                                        )
-                                    }
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Forum,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text(
+                                text = if (searchQuery.isBlank()) "暂无历史会话" else "未找到匹配会话",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    if (pinnedThreads.isNotEmpty()) {
+                        item(key = "section_pinned") {
+                            DrawerSectionLabel("置顶对话")
+                        }
+                        items(pinnedThreads, key = { it.threadId }) { thread ->
+                            DrawerThreadRow(
+                                thread = thread,
+                                selected = activePage == WorkspacePage.CHAT && thread.threadId == activeThreadId,
+                                onSelect = { onSelectThread(thread.threadId) },
+                                onTogglePin = { onPinThread(thread.threadId, !thread.isPinned) },
+                                onRename = {
+                                    renameDraft = thread.title
+                                    renamingThread = thread
+                                },
+                                onDelete = { deletingThread = thread },
+                            )
+                        }
+                    }
+                    if (recentThreads.isNotEmpty()) {
+                        item(key = "section_recent") {
+                            DrawerSectionLabel(if (pinnedThreads.isNotEmpty()) "最近对话" else "历史会话")
+                        }
+                        items(recentThreads, key = { it.threadId }) { thread ->
+                            DrawerThreadRow(
+                                thread = thread,
+                                selected = activePage == WorkspacePage.CHAT && thread.threadId == activeThreadId,
+                                onSelect = { onSelectThread(thread.threadId) },
+                                onTogglePin = { onPinThread(thread.threadId, !thread.isPinned) },
+                                onRename = {
+                                    renameDraft = thread.title
+                                    renamingThread = thread
+                                },
+                                onDelete = { deletingThread = thread },
+                            )
                         }
                     }
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // 对齐网页端 AccountMenu.tsx：点击底部账号栏或设置图标弹出「控制台 / 通用 / 退出登录」菜单
+            // 底部 FlClash 风格账号卡片 + 宽菜单
             Box(modifier = Modifier.fillMaxWidth()) {
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { accountMenuOpen = true }
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { accountMenuOpen = true },
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = username.take(1).uppercase().ifBlank { "U" },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = username.take(1).uppercase().ifBlank { "U" },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = username.ifBlank { "已登录账号" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (canAccessConsole) "通用设置 · 系统控制台" else "通用设置",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.UnfoldMore,
+                            contentDescription = "账号与设置菜单",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
                         )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = username.ifBlank { "已登录账号" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (canAccessConsole) "通用 · 控制台" else "通用设置",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(
-                        onClick = { accountMenuOpen = true },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "设置菜单", modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -407,7 +395,8 @@ fun DrawerContent(
                     expanded = accountMenuOpen,
                     onDismissRequest = { accountMenuOpen = false },
                     offset = DpOffset(x = 8.dp, y = (-6).dp),
-                    modifier = Modifier.width(220.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.width(224.dp),
                 ) {
                     if (canAccessConsole) {
                         DropdownMenuItem(
@@ -456,6 +445,7 @@ fun DrawerContent(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     label = { Text("会话标题") },
                 )
             },
@@ -514,18 +504,156 @@ fun DrawerContent(
 }
 
 @Composable
+private fun DrawerSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun DrawerThreadRow(
+    thread: ChatThreadItem,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuOpen by remember(thread.threadId) { mutableStateOf(false) }
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 160),
+        label = "thread_bg",
+    )
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onSelect),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(16.dp)
+                        .clip(FlPillShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            if (thread.isPinned) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = "已置顶",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(
+                text = thread.title.ifBlank { "未命名对话" },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "会话操作",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.width(156.dp),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (thread.isPinned) "取消置顶" else "置顶") },
+                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onTogglePin()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("重命名") },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SegmentTab(
     selected: Boolean,
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+        animationSpec = tween(durationMillis = 160),
+        label = "drawer_seg_bg",
+    )
+    val fgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 160),
+        label = "drawer_seg_fg",
+    )
     Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = FlPillShape,
+        color = bgColor,
+        border = if (selected) BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)) else null,
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(FlPillShape)
             .clickable(onClick = onClick),
     ) {
         Row(
@@ -536,15 +664,15 @@ private fun SegmentTab(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp),
+                tint = fgColor,
+                modifier = Modifier.size(16.dp),
             )
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = fgColor,
                 maxLines = 1,
             )
         }

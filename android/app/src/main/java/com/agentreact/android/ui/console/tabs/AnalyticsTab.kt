@@ -10,10 +10,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Api
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -22,16 +35,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.AnalyticsOverviewResponse
 import com.agentreact.android.core.network.DailyMetricPoint
 import com.agentreact.android.ui.console.AnalyticsSubTab
 import com.agentreact.android.ui.theme.FlDataTable
+import com.agentreact.android.ui.theme.FlEmptyState
+import com.agentreact.android.ui.theme.FlMetricCard
 import com.agentreact.android.ui.theme.FlSectionHeader
+import com.agentreact.android.ui.theme.FlStatusPill
 import com.agentreact.android.ui.theme.FlTableColumn
-import com.agentreact.android.ui.theme.FlTonalCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,9 +94,18 @@ fun AnalyticsTab(
         }
     } else if (overview == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            OutlinedButton(onClick = onReload) { Text("重新加载") }
+            FlEmptyState(
+                icon = Icons.Rounded.BarChart,
+                title = "暂无统计数据",
+                subtitle = "点击下方按钮重新拉取最新运行指标",
+                actionLabel = "重新加载",
+                onAction = onReload,
+            )
         }
     } else if (subTab == AnalyticsSubTab.OVERVIEW) {
+        val primary = MaterialTheme.colorScheme.primary
+        val secondary = MaterialTheme.colorScheme.secondary
+        val tertiary = MaterialTheme.colorScheme.tertiary
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 28.dp),
@@ -90,53 +114,134 @@ fun AnalyticsTab(
             item {
                 FlSectionHeader(
                     title = "实时运行状态",
-                    subtitle = if (overview.realtime.redisConnected) "Redis 已连接" else "Redis 未连接",
+                    icon = Icons.Rounded.TrendingUp,
+                    trailing = {
+                        FlStatusPill(
+                            text = if (overview.realtime.redisConnected) "Redis 在线" else "Redis 离线",
+                            dotColor = if (overview.realtime.redisConnected) {
+                                Color(0xFF22C55E)
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    },
                 )
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCard("5分钟在线", "${overview.realtime.onlineUsers5m}", Modifier.weight(1f))
-                        MetricCard("今日活跃", "${overview.realtime.todayDau}", Modifier.weight(1f))
-                        MetricCard("活跃会话", "${overview.realtime.activeSessions}", Modifier.weight(1f))
+                        FlMetricCard(
+                            label = "5分钟在线",
+                            value = "${overview.realtime.onlineUsers5m}",
+                            icon = Icons.Rounded.Person,
+                            accentColor = primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FlMetricCard(
+                            label = "今日活跃",
+                            value = "${overview.realtime.todayDau}",
+                            icon = Icons.Rounded.Group,
+                            accentColor = secondary,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCard("今日对话", "${overview.realtime.todayChatRuns}", Modifier.weight(1f))
-                        MetricCard("今日接口请求", "${overview.realtime.todayApiRequests}", Modifier.weight(1f))
+                        FlMetricCard(
+                            label = "活跃会话",
+                            value = "${overview.realtime.activeSessions}",
+                            icon = Icons.Rounded.Hub,
+                            accentColor = tertiary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FlMetricCard(
+                            label = "今日对话",
+                            value = "${overview.realtime.todayChatRuns}",
+                            icon = Icons.AutoMirrored.Rounded.Chat,
+                            accentColor = primary,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
+                    FlMetricCard(
+                        label = "今日接口请求",
+                        value = "${overview.realtime.todayApiRequests}",
+                        icon = Icons.Rounded.Api,
+                        accentColor = secondary,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
             item {
                 FlSectionHeader(
                     title = "累计资源统计",
                     subtitle = if (overview.generatedAt.isNotBlank()) "生成于 ${overview.generatedAt.take(19).replace('T', ' ')}" else null,
+                    icon = Icons.Rounded.BarChart,
                 )
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCard("注册 / 活跃用户", "${overview.totals.totalUsers} / ${overview.totals.activeUsers}", Modifier.weight(1f))
-                        MetricCard("会话总数", "${overview.totals.totalThreads}", Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCard("对话总次数", "${overview.totals.totalRuns}", Modifier.weight(1f))
-                        MetricCard("平均响应耗时", "${overview.totals.avgRunDurationMs} ms", Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCard(
-                            "知识库 / 就绪文档",
-                            "${overview.totals.totalKnowledgeBases} / ${overview.totals.readyDocuments}",
-                            Modifier.weight(1f),
+                        FlMetricCard(
+                            label = "注册 / 活跃用户",
+                            value = "${overview.totals.totalUsers} / ${overview.totals.activeUsers}",
+                            icon = Icons.Rounded.Group,
+                            accentColor = primary,
+                            modifier = Modifier.weight(1f),
                         )
-                        MetricCard(
-                            "模型 / 平台",
-                            "${overview.totals.totalModels} / ${overview.totals.totalPlatforms}",
-                            Modifier.weight(1f),
+                        FlMetricCard(
+                            label = "会话总数",
+                            value = "${overview.totals.totalThreads}",
+                            icon = Icons.Rounded.Forum,
+                            accentColor = secondary,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricCard("启用发信邮箱", "${overview.totals.enabledMailAccounts}", Modifier.weight(1f))
-                        MetricCard("已发布公告", "${overview.totals.publishedAnnouncements}", Modifier.weight(1f))
+                        FlMetricCard(
+                            label = "对话总次数",
+                            value = "${overview.totals.totalRuns}",
+                            icon = Icons.AutoMirrored.Rounded.Chat,
+                            accentColor = primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FlMetricCard(
+                            label = "平均响应耗时",
+                            value = "${overview.totals.avgRunDurationMs} ms",
+                            icon = Icons.Rounded.Speed,
+                            accentColor = tertiary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlMetricCard(
+                            label = "知识库 / 就绪文档",
+                            value = "${overview.totals.totalKnowledgeBases} / ${overview.totals.readyDocuments}",
+                            icon = Icons.AutoMirrored.Rounded.MenuBook,
+                            accentColor = secondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FlMetricCard(
+                            label = "模型 / 平台",
+                            value = "${overview.totals.totalModels} / ${overview.totals.totalPlatforms}",
+                            icon = Icons.Rounded.Memory,
+                            accentColor = primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlMetricCard(
+                            label = "启用发信邮箱",
+                            value = "${overview.totals.enabledMailAccounts}",
+                            icon = Icons.Rounded.Email,
+                            accentColor = tertiary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FlMetricCard(
+                            label = "已发布公告",
+                            value = "${overview.totals.publishedAnnouncements}",
+                            icon = Icons.Rounded.Campaign,
+                            accentColor = secondary,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -175,32 +280,6 @@ fun AnalyticsTab(
             searchText = { it.date },
             defaultPageSize = 20,
             modifier = Modifier.fillMaxSize(),
-        )
-    }
-}
-
-@Composable
-private fun MetricCard(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    FlTonalCard(modifier = modifier) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

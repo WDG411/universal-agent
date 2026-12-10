@@ -1,6 +1,8 @@
 package com.agentreact.android.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,26 +20,30 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,9 +57,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,16 +90,17 @@ import com.agentreact.android.ui.models.ModelsScreen
 import com.agentreact.android.ui.models.ModelsViewModel
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
 import com.agentreact.android.ui.theme.FlPickerField
+import com.agentreact.android.ui.theme.FlPillTabRow
 import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlSettingRow
 import com.agentreact.android.ui.theme.FlTonalCard
 import java.io.File
 
-private enum class GeneralSettingsTab(val label: String) {
-    MODELS("模型控制台"),
-    KNOWLEDGE("知识库"),
-    VOICE("语音"),
-    CLIENT("客户端"),
+private enum class GeneralSettingsTab(val label: String, val icon: ImageVector) {
+    MODELS("模型控制台", Icons.Rounded.Tune),
+    KNOWLEDGE("知识库", Icons.AutoMirrored.Rounded.MenuBook),
+    VOICE("语音", Icons.Rounded.GraphicEq),
+    CLIENT("客户端", Icons.Rounded.Smartphone),
 }
 
 private enum class VoicePickerSheet {
@@ -179,7 +184,7 @@ fun SettingsScreen(
                     }
                 },
                 title = {
-                    Text("通用", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("通用设置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
                     if (activeTab == GeneralSettingsTab.MODELS || activeTab == GeneralSettingsTab.KNOWLEDGE) {
@@ -203,46 +208,20 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(GeneralSettingsTab.entries, key = { it.name }) { tab ->
-                    val selected = tab == activeTab
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                if (activeTab == GeneralSettingsTab.VOICE && tab != GeneralSettingsTab.VOICE) {
-                                    actions.onStopPreview()
-                                }
-                                activeTab = tab
-                            },
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        )
+            FlPillTabRow(
+                items = GeneralSettingsTab.entries,
+                selectedItem = activeTab,
+                labelProvider = { it.label },
+                iconProvider = { it.icon },
+                onSelect = { tab ->
+                    if (activeTab == GeneralSettingsTab.VOICE && tab != GeneralSettingsTab.VOICE) {
+                        actions.onStopPreview()
                     }
-                }
-            }
+                    activeTab = tab
+                },
+            )
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
             when (activeTab) {
                 GeneralSettingsTab.MODELS -> ModelsScreen(
@@ -266,7 +245,7 @@ fun SettingsScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        item { FlSectionHeader(title = "语音识别与播报") }
+                        item { FlSectionHeader(title = "语音识别与播报", icon = Icons.Rounded.GraphicEq) }
                         item {
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(
@@ -285,7 +264,7 @@ fun SettingsScreen(
 
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 12.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
 
                                 FlSettingRow(
@@ -302,7 +281,7 @@ fun SettingsScreen(
 
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 10.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
 
                                 FlSettingRow(
@@ -341,7 +320,7 @@ fun SettingsScreen(
                                 if (allCustomVoices.isNotEmpty()) {
                                     HorizontalDivider(
                                         modifier = Modifier.padding(vertical = 12.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                     )
                                     val readyCount = allCustomVoices.count { it.status == "ready" }
                                     FlSettingRow(
@@ -398,23 +377,29 @@ fun SettingsScreen(
                 }
 
                 GeneralSettingsTab.CLIENT -> {
+                    val accentRows = remember { ACCENT_PALETTE_OPTIONS.chunked(3) }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        item { FlSectionHeader(title = "账号与服务") }
+                        item { FlSectionHeader(title = "账号与服务", icon = Icons.Rounded.Cloud) }
                         item {
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(
                                     icon = Icons.Rounded.AccountCircle,
                                     title = prefs.username.ifBlank { "已登录账号" },
                                     subtitle = "已连接，对话与知识库同步中",
-                                    trailing = { OutlinedButton(onClick = actions.onLogout) { Text("退出") } },
+                                    trailing = {
+                                        OutlinedButton(
+                                            onClick = actions.onLogout,
+                                            shape = RoundedCornerShape(12.dp),
+                                        ) { Text("退出") }
+                                    },
                                 )
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 8.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
                                 FlSettingRow(
                                     icon = Icons.Rounded.Cloud,
@@ -442,6 +427,7 @@ fun SettingsScreen(
                                                 actions.onSaveServerUrl(serverDraft)
                                                 editingServer = false
                                             },
+                                            shape = RoundedCornerShape(14.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Text("保存服务端地址")
@@ -449,7 +435,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 if (!uiState.statusMessage.isNullOrBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = uiState.statusMessage,
                                         style = MaterialTheme.typography.bodySmall,
@@ -459,7 +445,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        item { FlSectionHeader(title = "外观与主题") }
+                        item { FlSectionHeader(title = "外观与主题", icon = Icons.Rounded.ColorLens) }
                         item {
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(
@@ -469,54 +455,77 @@ fun SettingsScreen(
                                     trailing = { Switch(checked = prefs.dynamicColor, onCheckedChange = actions.onToggleDynamicColor) },
                                 )
 
-                                if (!prefs.dynamicColor) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(
+                                AnimatedVisibility(visible = !prefs.dynamicColor) {
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        ACCENT_PALETTE_OPTIONS.forEach { option ->
-                                            val picked = prefs.accentKey == option.key
-                                            Surface(
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = if (picked) {
-                                                    MaterialTheme.colorScheme.primaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.surfaceContainer
-                                                },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .clickable { actions.onSelectAccentKey(option.key) },
+                                        accentRows.forEach { rowOptions ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                Column(
-                                                    modifier = Modifier.padding(vertical = 8.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    Box(
+                                                rowOptions.forEach { option ->
+                                                    val picked = prefs.accentKey == option.key
+                                                    val bgColor by animateColorAsState(
+                                                        targetValue = if (picked) {
+                                                            MaterialTheme.colorScheme.primaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.surfaceContainer
+                                                        },
+                                                        animationSpec = tween(180),
+                                                        label = "accent_bg",
+                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = bgColor,
+                                                        border = if (picked) {
+                                                            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                                        } else {
+                                                            BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                                        },
                                                         modifier = Modifier
-                                                            .size(22.dp)
-                                                            .clip(CircleShape)
-                                                            .background(option.previewColor),
-                                                        contentAlignment = Alignment.Center,
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .clickable { actions.onSelectAccentKey(option.key) },
                                                     ) {
-                                                        if (picked) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.Check,
-                                                                contentDescription = null,
-                                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                                modifier = Modifier.size(14.dp),
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(20.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(option.previewColor),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                if (picked) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.Check,
+                                                                        contentDescription = null,
+                                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                                        modifier = Modifier.size(13.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                            Text(
+                                                                text = option.label,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
+                                                                color = if (picked) {
+                                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurface
+                                                                },
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
                                                             )
                                                         }
                                                     }
-                                                    Text(
-                                                        text = option.label,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                    )
                                                 }
                                             }
                                         }
@@ -529,26 +538,78 @@ fun SettingsScreen(
                                     subtitle = "深色模式下使用纯黑背景更省电",
                                     trailing = { Switch(checked = prefs.amoledPureBlack, onCheckedChange = actions.onToggleAmoledBlack) },
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    val themeOptions = listOf(
-                                        ThemeMode.SYSTEM to "跟随系统",
-                                        ThemeMode.LIGHT to "浅色",
-                                        ThemeMode.DARK to "深色",
-                                    )
-                                    themeOptions.forEachIndexed { index, (mode, label) ->
-                                        SegmentedButton(
-                                            selected = prefs.themeMode == mode,
-                                            onClick = { actions.onSelectThemeMode(mode) },
-                                            shape = SegmentedButtonDefaults.itemShape(index = index, count = themeOptions.size),
-                                            label = { Text(label, maxLines = 1) },
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                // FlClash 风格三选一视觉主题模式卡
+                                val themeCards = listOf(
+                                    Triple(ThemeMode.SYSTEM, "跟随系统", Icons.Rounded.BrightnessAuto),
+                                    Triple(ThemeMode.LIGHT, "浅色模式", Icons.Rounded.LightMode),
+                                    Triple(ThemeMode.DARK, "深色模式", Icons.Rounded.DarkMode),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    themeCards.forEach { (mode, label, icon) ->
+                                        val selected = prefs.themeMode == mode
+                                        val cardBg by animateColorAsState(
+                                            targetValue = if (selected) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainer
+                                            },
+                                            animationSpec = tween(180),
+                                            label = "theme_mode_bg",
                                         )
+                                        val cardFg by animateColorAsState(
+                                            targetValue = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            animationSpec = tween(180),
+                                            label = "theme_mode_fg",
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = cardBg,
+                                            border = if (selected) {
+                                                BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                            } else {
+                                                BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable { actions.onSelectThemeMode(mode) },
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    tint = cardFg,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = cardFg,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        item { FlSectionHeader(title = "应用更新") }
+                        item { FlSectionHeader(title = "应用更新", icon = Icons.Rounded.SystemUpdate) }
                         item {
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(
@@ -558,7 +619,7 @@ fun SettingsScreen(
                                 )
                                 HorizontalDivider(
                                     modifier = Modifier.padding(vertical = 8.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
                                 FlSettingRow(
                                     icon = Icons.Rounded.Download,
@@ -710,7 +771,11 @@ private fun UpdateStatusSection(
 ) {
     when (updateState) {
         UpdateState.Idle -> {
-            OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) { Text("检查更新") }
+            OutlinedButton(
+                onClick = onCheckUpdate,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("检查更新") }
         }
 
         UpdateState.Checking -> {
@@ -726,7 +791,11 @@ private fun UpdateStatusSection(
                 color = MaterialTheme.colorScheme.primary,
             )
             Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) { Text("重新检查") }
+            OutlinedButton(
+                onClick = onCheckUpdate,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("重新检查") }
         }
 
         is UpdateState.Available -> {
@@ -738,7 +807,11 @@ private fun UpdateStatusSection(
                 color = MaterialTheme.colorScheme.primary,
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Button(onClick = { onDownloadUpdate(updateState.info) }, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { onDownloadUpdate(updateState.info) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text("下载并安装更新")
             }
         }
@@ -767,7 +840,11 @@ private fun UpdateStatusSection(
                 color = MaterialTheme.colorScheme.primary,
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Button(onClick = { onInstallUpdate(updateState.apkFile) }, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { onInstallUpdate(updateState.apkFile) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text("立即安装")
             }
         }
@@ -775,7 +852,11 @@ private fun UpdateStatusSection(
         is UpdateState.Error -> {
             Text(text = updateState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(onClick = onCheckUpdate, modifier = Modifier.fillMaxWidth()) { Text("重试检查更新") }
+            OutlinedButton(
+                onClick = onCheckUpdate,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("重试检查更新") }
         }
     }
 }
