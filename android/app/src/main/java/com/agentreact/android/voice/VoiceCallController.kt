@@ -3,17 +3,21 @@ package com.agentreact.android.voice
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.core.voice.OnDeviceSentenceChunker
+import com.agentreact.android.core.voice.OnDeviceSpeechProcessor
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 
 enum class CallVisualState {
@@ -86,8 +90,10 @@ internal data class CallSessionFsm(
 
 /**
  * 实时语音通话控制器（基于显式 FSM 与可测试端口注入）：
- * - 通过构造参数注入 [VoiceTransport]、[VoiceAudioPort]、[CallForegroundGuard] 与 [BargeInEvaluator]；
- * - 全部状态迁移通过 [updateFsm] 原子演进并同步投影至 [VoiceCallUiState]。
+ * - 通过构造参数注入 [VoiceTransport]、[VoiceAudioPort]、[CallForegroundGuard]、[BargeInEvaluator]
+ *   与可选的端侧离线语音处理器 [OnDeviceSpeechProcessor]；
+ * - 开启端侧 ASR 时跳过 PCM 上行，本地转写后直接发送 `text_turn`；
+ * - 开启端侧 TTS 时协商 `client_tts=true`，在收到 `AssistantToken` 后本地断句合成并写入 PCM 播放通道。
  */
 class VoiceCallController(
     private val voiceTransport: VoiceTransport,
@@ -97,9 +103,11 @@ class VoiceCallController(
     private val prefsProvider: () -> AppPreferences,
     private val ensureThreadId: suspend () -> String,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val onDeviceProcessor: OnDeviceSpeechProcessor? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val playbackQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
+    private val sentenceChunker = OnDeviceSentenceChunker()
 
     private val fsm = MutableStateFlow(CallSessionFsm())
     private val _state = MutableStateFlow(VoiceCallUiState())
@@ -108,13 +116,28 @@ class VoiceCallController(
     private var activeThreadId: String? = null
     private var wsConnectJob: Job? = null
     private var bargeInJob: Job? = null
+    private var localAsrJob: Job? = null
+    private var localTtsJob: Job? = null
+    private var localTtsChannel: Channel<String>? = null
     private var currentAssistantText = StringBuilder()
+
+    @Volatile
+    private var activeLocalAsrDir: File? = null
+
+    @Volatile
+    private var activeLocalTtsDir: File? = null
 
     fun startCall(initialThreadId: String?) {
         if (fsm.value.active) return
         activeThreadId = initialThreadId
         playbackQueue.clear()
         currentAssistantText = StringBuilder()
+        sentenceChunker.reset()
+
+        val prefs = prefsProvider()
+        val readiness = onDeviceProcessor?.resolveReadiness(prefs)
+        activeLocalAsrDir = readiness?.asrDir
+        activeLocalTtsDir = readiness?.ttsDir
 
         fsm.value = CallSessionFsm(active = true)
         _state.value = VoiceCallUiState(
@@ -125,6 +148,10 @@ class VoiceCallController(
         foregroundGuard.start()
         audioPort.configureCommunicationAudio(AudioRoute.SPEAKER)
         audioPort.setMuted(false)
+
+        if (activeLocalTtsDir != null) {
+            startLocalTtsWorker()
+        }
 
         wsConnectJob?.cancel()
         wsConnectJob = scope.launch {
@@ -153,7 +180,8 @@ class VoiceCallController(
                 }
             },
             onPcmFrame = { pcm ->
-                if (fsm.value.canStreamUserPcm) {
+                // 启用端侧 SenseVoice ASR 时无需上传实时 PCM 音频流，省带宽且零服务端 ASR 算力
+                if (fsm.value.canStreamUserPcm && activeLocalAsrDir == null) {
                     voiceTransport.sendPcmFrame(pcm)
                 }
             },
@@ -196,6 +224,11 @@ class VoiceCallController(
         wsConnectJob = null
         bargeInJob?.cancel()
         bargeInJob = null
+        localAsrJob?.cancel()
+        localAsrJob = null
+        stopLocalTtsWorker()
+        activeLocalAsrDir = null
+        activeLocalTtsDir = null
         scope.coroutineContext.cancelChildren()
         cancelCurrentTurnAndAudio()
         voiceTransport.close()
@@ -203,6 +236,44 @@ class VoiceCallController(
         foregroundGuard.stop()
         fsm.value = CallSessionFsm(active = false)
         _state.value = VoiceCallUiState(active = false, visualState = CallVisualState.OFF)
+    }
+
+    private fun startLocalTtsWorker() {
+        stopLocalTtsWorker()
+        val channel = Channel<String>(Channel.UNLIMITED)
+        localTtsChannel = channel
+        localTtsJob = scope.launch {
+            val processor = onDeviceProcessor ?: return@launch
+            for (clause in channel) {
+                if (!fsm.value.active) break
+                val ttsDir = activeLocalTtsDir ?: break
+                val speed = prefsProvider().speechSpeed
+                val pcm = runCatching {
+                    processor.synthesizeClause(ttsDir, clause, speed)
+                }.getOrNull() ?: continue
+                if (!fsm.value.active || pcm.pcm16Bytes.isEmpty()) continue
+                updateFsm { it.copy(pendingPcmChunks = it.pendingPcmChunks + 1, userSpeaking = false) }
+                audioPort.writePcmChunk(pcm.pcm16Bytes, pcm.sampleRate) {
+                    scope.launch {
+                        if (!fsm.value.active) return@launch
+                        updateFsm { cur ->
+                            cur.copy(
+                                pendingPcmChunks = (cur.pendingPcmChunks - 1).coerceAtLeast(0),
+                                userSpeaking = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopLocalTtsWorker() {
+        localTtsJob?.cancel()
+        localTtsJob = null
+        localTtsChannel?.close()
+        localTtsChannel = null
+        sentenceChunker.reset()
     }
 
     private suspend fun handleUtterance(wavBytes: ByteArray, durationSec: Float, rms: Float) {
@@ -243,11 +314,34 @@ class VoiceCallController(
             return
         }
 
+        val asrDir = activeLocalAsrDir
+        val processor = onDeviceProcessor
+        if (asrDir != null && processor != null) {
+            localAsrJob?.cancel()
+            localAsrJob = scope.launch {
+                updateFsm { it.copy(isStreaming = true, userSpeaking = false) }
+                val transcript = runCatching {
+                    processor.transcribeWav(asrDir, wavBytes)
+                }.getOrNull()?.trim()
+                if (!fsm.value.active) return@launch
+                if (!transcript.isNullOrBlank()) {
+                    startWsTurn { voiceTransport.sendTextTurn(transcript) }
+                } else {
+                    updateFsm { it.copy(isStreaming = false, userSpeaking = false) }
+                }
+            }
+            return
+        }
+
         startWsTurn { voiceTransport.commitSpeech() }
     }
 
     private fun startWsTurn(trigger: () -> Unit) {
         currentAssistantText = StringBuilder()
+        sentenceChunker.reset()
+        if (activeLocalTtsDir != null && localTtsChannel == null) {
+            startLocalTtsWorker()
+        }
         updateFsm {
             it.copy(
                 isStreaming = true,
@@ -276,6 +370,11 @@ class VoiceCallController(
             is VoiceTransportEvent.AssistantToken -> {
                 currentAssistantText.append(event.delta)
                 upsertLatestAssistantCaption(currentAssistantText.toString())
+                if (activeLocalTtsDir != null) {
+                    sentenceChunker.feed(event.delta).forEach { clause ->
+                        localTtsChannel?.trySend(clause)
+                    }
+                }
             }
             is VoiceTransportEvent.AudioChunk -> {
                 if (event.mediaType.startsWith("audio/pcm", ignoreCase = true)) {
@@ -298,6 +397,9 @@ class VoiceCallController(
                 }
             }
             is VoiceTransportEvent.AudioAbort -> {
+                if (activeLocalTtsDir != null) {
+                    startLocalTtsWorker()
+                }
                 playbackQueue.clear()
                 audioPort.stopPlayback()
                 updateFsm {
@@ -312,6 +414,11 @@ class VoiceCallController(
                 _state.update { it.copy(error = event.message) }
             }
             is VoiceTransportEvent.Done -> {
+                if (activeLocalTtsDir != null) {
+                    sentenceChunker.flush().forEach { clause ->
+                        localTtsChannel?.trySend(clause)
+                    }
+                }
                 updateFsm { it.copy(isStreaming = false, userSpeaking = false) }
             }
         }
@@ -336,6 +443,9 @@ class VoiceCallController(
 
     private fun cancelCurrentTurnAndAudio() {
         voiceTransport.sendInterrupt()
+        if (activeLocalTtsDir != null) {
+            startLocalTtsWorker()
+        }
         playbackQueue.clear()
         audioPort.stopPlayback()
         audioPort.setPlaybackVolume(1.0f)
