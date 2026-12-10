@@ -151,10 +151,11 @@ async def resume_run_events(
     identity: AccessIdentity = Depends(get_stream_identity),
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """弱网断线重连后从 Redis Streams 补拉指定 run_id 的未读事件（校验归属权）。"""
-    if not await verify_run_owner(run_id, identity.user_id):
+    run_id_hex = await verify_run_owner(run_id, identity.user_id)
+    if run_id_hex is None:
         raise NotFoundError("对话执行流已过期或无访问权限", code="RUN_STREAM_NOT_FOUND")
     cursor = (last_event_id_header or last_event_id_query or "0-0").strip() or "0-0"
-    replay = replay_run_events(run_id, last_event_id=cursor)
+    replay = replay_run_events(run_id_hex, last_event_id=cursor)
     async with aclosing(guarded_stream(replay, identity, http.app.state.session_revocations)) as stream:
         async for entry_id, event_name, raw_data in stream:
             yield ServerSentEvent(id=entry_id, event=event_name, raw_data=raw_data)

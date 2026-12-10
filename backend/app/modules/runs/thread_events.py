@@ -11,7 +11,7 @@ from typing import Any
 from redis.exceptions import RedisError
 
 from app.core.logging import get_logger
-from app.infra.redis import cache_key, get_redis
+from app.infra.redis import cache_key, get_blocking_redis, get_redis
 
 logger = get_logger(__name__)
 
@@ -75,7 +75,7 @@ class ThreadEventBus:
         while True:
             pubsub = None
             try:
-                pubsub = get_redis().pubsub()
+                pubsub = get_blocking_redis().pubsub()
                 await pubsub.psubscribe(pattern)
                 self._redis_listening = True
                 async for message in pubsub.listen():

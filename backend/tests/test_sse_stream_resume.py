@@ -1,11 +1,16 @@
-"""验证基于 Redis Streams 的对话 SSE 断线续传缓冲、归属校验与增量补拉。"""
+"""验证基于 Redis Streams 的对话 SSE 断线续传缓冲、阻塞连接隔离、归属校验与规范化 run_id_hex 透传。"""
 
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from redis.exceptions import RedisError
 
-from app.modules.runs import stream_buffer
+from app.infra import redis as redis_infra
+from app.modules.auth import streams as auth_streams
+from app.modules.auth.sessions import AccessIdentity
+from app.modules.auth.streams import SessionRevocations
+from app.modules.runs import router as runs_router, stream_buffer
 
 
 class _FakeStreamRedis:
@@ -64,6 +69,7 @@ class _FakeStreamRedis:
 async def test_append_and_replay_run_events_after_last_event_id(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeStreamRedis()
     monkeypatch.setattr(stream_buffer, "get_redis", lambda: fake)
+    monkeypatch.setattr(stream_buffer, "get_blocking_redis", lambda: fake)
 
     run_id_hex = uuid4().hex
     thread_id = uuid4()
@@ -96,6 +102,7 @@ async def test_append_and_replay_run_events_after_last_event_id(monkeypatch: pyt
 async def test_stream_buffer_degrades_gracefully_on_redis_outage(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _FakeStreamRedis(fail=True)
     monkeypatch.setattr(stream_buffer, "get_redis", lambda: fake)
+    monkeypatch.setattr(stream_buffer, "get_blocking_redis", lambda: fake)
 
     run_id_hex = uuid4().hex
     await stream_buffer.register_run_meta(run_id_hex, user_id=1, thread_id=uuid4())
@@ -109,3 +116,60 @@ async def test_stream_buffer_degrades_gracefully_on_redis_outage(monkeypatch: py
         )
     ]
     assert replayed == []
+
+
+@pytest.mark.asyncio
+async def test_blocking_redis_isolated_without_socket_timeout() -> None:
+    await redis_infra.close_redis()
+    try:
+        short_client = redis_infra.get_redis()
+        blocking_client = redis_infra.get_blocking_redis()
+        assert short_client is not blocking_client
+        assert short_client.connection_pool.connection_kwargs["socket_timeout"] == 1
+        assert blocking_client.connection_pool.connection_kwargs["socket_timeout"] is None
+    finally:
+        await redis_infra.close_redis()
+
+
+@pytest.mark.asyncio
+async def test_resume_run_events_passes_normalized_run_id_hex(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeStreamRedis()
+    monkeypatch.setattr(stream_buffer, "get_redis", lambda: fake)
+    monkeypatch.setattr(stream_buffer, "get_blocking_redis", lambda: fake)
+
+    async def _always_authorized(_identity: AccessIdentity) -> bool:
+        return True
+
+    monkeypatch.setattr(auth_streams, "_is_authorized", _always_authorized)
+
+    run_uuid = uuid4()
+    run_id_hex = run_uuid.hex
+    await stream_buffer.register_run_meta(run_id_hex, user_id=7, thread_id=uuid4())
+    await stream_buffer.append_run_event(run_id_hex, "token", '{"content":"ok"}')
+    await stream_buffer.append_run_event(run_id_hex, "done", '{"status":"completed"}')
+
+    captured_run_ids: list[str] = []
+    real_replay = stream_buffer.replay_run_events
+
+    def _spy_replay(rid: str, **kwargs):
+        captured_run_ids.append(rid)
+        return real_replay(rid, **kwargs)
+
+    monkeypatch.setattr(runs_router, "replay_run_events", _spy_replay)
+
+    fake_http = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(session_revocations=SessionRevocations())))
+    identity = AccessIdentity(user_id=7, sid=uuid4())
+
+    # 传入带连字符的标准大写 UUID，路由应透传规范化后的 32 位小写 hex
+    frames = [
+        frame
+        async for frame in runs_router.resume_run_events(
+            run_id=str(run_uuid).upper(),
+            http=fake_http,
+            last_event_id_header=None,
+            last_event_id_query="0-0",
+            identity=identity,
+        )
+    ]
+    assert captured_run_ids == [run_id_hex]
+    assert [f.event for f in frames] == ["token", "done"]

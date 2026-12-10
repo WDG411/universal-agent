@@ -16,8 +16,10 @@ from app.core.exceptions import ApplicationError  # 返回标准限流错误。
 from app.core.logging import get_logger  # 记录缓存降级。
 
 logger = get_logger(__name__)  # Redis 基础设施日志。
-_client: Redis | None = None  # 每个 API 进程共用一组连接。
+_client: Redis | None = None  # 每个 API 进程共用一组短超时缓存/限流连接。
 _client_loop: asyncio.AbstractEventLoop | None = None  # 绑定事件循环，避免跨 loop 复用已关闭连接池。
+_blocking_client: Redis | None = None  # 专供 Pub/Sub 与 XREAD BLOCK 等长阻塞操作，避免被 1s 读超时误杀。
+_blocking_client_loop: asyncio.AbstractEventLoop | None = None
 _T = TypeVar("_T")
 
 # 基于 ZSET 的原子滑动窗口限流 Lua 脚本：
@@ -46,7 +48,7 @@ CONSOLE_STATIC_CACHE_TTL_SECONDS = 86400
 BAILIAN_QUOTAS_CACHE_TTL_SECONDS = 1800
 
 
-def get_redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
+def get_redis() -> Redis:  # 在当前应用事件循环惰性建立短超时连接池。
     global _client, _client_loop  # 当前进程共享客户端。
     try:
         running_loop = asyncio.get_running_loop()
@@ -58,6 +60,30 @@ def get_redis() -> Redis:  # 在当前应用事件循环惰性建立连接池。
         )  # 完成客户端配置。
         _client_loop = running_loop
     return _client  # 返回可复用客户端。
+
+
+def get_blocking_redis() -> Redis:
+    """返回供 Pub/Sub 与 XREAD BLOCK 等长阻塞操作专用的 Redis 连接池（无读超时限制）。"""
+    global _blocking_client, _blocking_client_loop
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+    if _blocking_client is None or (
+        _blocking_client_loop is not None
+        and running_loop is not None
+        and _blocking_client_loop is not running_loop
+    ):
+        _blocking_client = Redis.from_url(
+            settings.redis.url,
+            decode_responses=True,
+            socket_connect_timeout=1,
+            socket_timeout=None,
+            socket_keepalive=True,
+            health_check_interval=30,
+        )
+        _blocking_client_loop = running_loop
+    return _blocking_client
 
 
 def cache_key(*parts: object) -> str:
@@ -242,7 +268,10 @@ async def enforce_rate_limit(
 
 
 async def close_redis() -> None:  # 清理当前 API 进程的 Redis 连接。
-    global _client  # 下次 API 生命周期重新创建连接池。
+    global _client, _blocking_client  # 下次 API 生命周期重新创建连接池。
     client, _client = _client, None  # 先清理复用入口。
+    blocking_client, _blocking_client = _blocking_client, None
     if client is not None:  # 已处理的请求可能没有用到 Redis。
         await client.aclose()  # 异步关闭连接池。
+    if blocking_client is not None:
+        await blocking_client.aclose()
