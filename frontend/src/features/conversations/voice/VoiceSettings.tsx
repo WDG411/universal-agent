@@ -10,7 +10,7 @@ import {
   deleteVoice, downloadOnnxVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
 import {
-  normalizeVoiceSpeed, resolveVoiceSelection, useVoicePreferences, VOICE_SPEED_OPTIONS, voicePlaybackTarget,
+  normalizeVoiceSpeed, normalizeVoiceTransportMode, resolveVoiceSelection, useVoicePreferences, VOICE_SPEED_OPTIONS, VOICE_TRANSPORT_OPTIONS, voicePlaybackTarget,
 } from './preferences';
 import { useVoicePlayback } from './useVoicePlayback';
 import { useVoiceSample } from './useVoiceSample';
@@ -30,8 +30,9 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const config = query.data;
   const preference = useVoicePreferences((state) => state.byAccount[accountId]);
   const select = useVoicePreferences((state) => state.select);
-  const { asrId, voiceId, speed: resolvedSpeed } = resolveVoiceSelection(config, preference);
+  const { asrId, voiceId, speed: resolvedSpeed, transportMode: resolvedTransport } = resolveVoiceSelection(config, preference);
   const speed = normalizeVoiceSpeed(resolvedSpeed);
+  const transportMode = normalizeVoiceTransportMode(resolvedTransport);
   const { playingKey, error: playbackError, play, stopPlayback, unlockPlayback } = useVoicePlayback();
   const audio = useVoiceSample();
   const [deleteId, setDeleteId] = useState<string>();
@@ -159,6 +160,20 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               value={String(speed)}
               options={VOICE_SPEED_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
               onValueChange={(value) => select(accountId, { speed: normalizeVoiceSpeed(Number(value)) })}
+            />
+          </div>
+
+          <div className={rowClass}>
+            <div>
+              <label htmlFor="voice-transport-mode" className={titleClass}>通话传输通道</label>
+              <p id="voice-transport-mode-help" className={helpClass}>WebRTC 提供更低延迟与更好回声消除，异常时自动回退兼容通道</p>
+            </div>
+            <Select
+              id="voice-transport-mode"
+              ariaDescribedBy="voice-transport-mode-help"
+              value={transportMode}
+              options={VOICE_TRANSPORT_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
+              onValueChange={(value) => select(accountId, { transportMode: normalizeVoiceTransportMode(value) })}
             />
           </div>
 

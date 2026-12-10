@@ -29,9 +29,11 @@ from app.modules.runs.router import get_chat_service
 from .barge_in import evaluate_barge_in
 from .schemas import (
     BargeInResponse, PlaybackRequest, Transcription, VoiceConfig, VoiceDeleteRequest, VoiceDeleteResponse, VoiceProfileItem,
+    WebRtcSessionRequest, WebRtcSessionResponse, WebRtcStatusResponse,
 )
 from .chat_stream import stream_voice_chat_sse
 from .service import VoiceService
+from .webrtc_session import get_livekit_session_manager
 from .ws_stream import handle_voice_websocket
 
 router = APIRouter(prefix="/api/voice", tags=["语音对话"])
@@ -348,3 +350,27 @@ async def voice_websocket(websocket: WebSocket) -> None:
     voice_service: VoiceService = websocket.app.state.voice
     chat_service = get_chat_service(websocket)  # type: ignore[arg-type]
     await handle_voice_websocket(websocket, voice_service, chat_service)
+
+
+@router.get("/webrtc/status", response_model=WebRtcStatusResponse, summary="查询 LiveKit WebRTC 实时语音通道可用状态")
+async def get_webrtc_status(_user_id: UserId) -> WebRtcStatusResponse:
+    status = get_livekit_session_manager().get_status()
+    return WebRtcStatusResponse(**status)
+
+
+@router.post("/webrtc/session", response_model=WebRtcSessionResponse, summary="创建 LiveKit WebRTC 语音房间并签发接入令牌")
+async def create_webrtc_session(
+    request: Request,
+    service: Service,
+    user_id: UserId,
+    payload: WebRtcSessionRequest,
+) -> WebRtcSessionResponse:
+    await _limit("synthesize", user_id)
+    chat_service = get_chat_service(request)
+    session = await get_livekit_session_manager().create_session(
+        user_id=user_id,
+        initial_cfg=payload.model_dump(),
+        voice_service=service,
+        chat_service=chat_service,
+    )
+    return WebRtcSessionResponse(**session)

@@ -71,3 +71,27 @@ class PlaybackRequest(BaseModel):
         if (self.voice_id is None) == (self.system_model_id is None):
             raise ValueError("请选择一个私有音色或系统音色")
         return self
+
+
+class WebRtcStatusResponse(BaseModel):
+    enabled: bool
+    url: str | None = None
+    reason: str | None = None
+
+
+class WebRtcSessionRequest(BaseModel):
+    thread_id: str | None = None
+    asr_model_id: str | None = None
+    voice_id: str | None = None
+    system_model_id: str | None = None
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    kb_ids: list[str] | None = None
+    models: dict[str, str] | None = None
+    client_tts: bool = False
+
+
+class WebRtcSessionResponse(BaseModel):
+    url: str
+    room: str
+    token: str
+    identity: str

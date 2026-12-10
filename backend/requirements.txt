@@ -74,6 +74,8 @@ edge-tts>=7.0.0
 numpy>=1.26.0
 # 实时语音 WebSocket 增量流式 MP3/WAV 解码与 24kHz PCM 重采样（PyAV）。
 av>=10.0.0
+# LiveKit WebRTC 服务端实时音视频房间接入（与 /api/voice/ws 双协议共存）。
+livekit>=1.0.0
 
 # Notebook & Test
 # 运行本仓库的 Jupyter 学习实验。
