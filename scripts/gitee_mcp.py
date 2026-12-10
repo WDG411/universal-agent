@@ -19,12 +19,18 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Any
 
 DEFAULT_MCP_URL = "https://api.gitee.com/mcp"
 DEFAULT_TOKEN_FILE = Path.home() / ".config" / "gitee-mcp" / "token"
+DEFAULT_GITHUB_TOKEN_FILES: tuple[Path, ...] = (
+    Path.home() / ".config" / "github_token",
+    Path.home() / ".config" / "github" / "token",
+)
+DEFAULT_GITHUB_MIRROR_REPO = "WDG411/universal-agent"
 USER_AGENT = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
 DEPLOY_ALLOWED_ACTIONS: tuple[str, ...] = (
@@ -199,6 +205,80 @@ def git_push_with_token(owner: str, repo: str, branch: str) -> None:
     print(f"PUSHED: {branch} -> origin/{branch}")
 
 
+def resolve_github_token() -> str:
+    for env_key in ("GITHUB_TOKEN", "GH_TOKEN"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    for path in DEFAULT_GITHUB_TOKEN_FILES:
+        if path.is_file():
+            val = path.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+    raise McpError("未找到 GitHub 访问令牌：请设置环境变量 GITHUB_TOKEN 或配置本地令牌文件")
+
+
+def mirror_branch_to_github(
+    branch: str,
+    *,
+    github_repo: str = DEFAULT_GITHUB_MIRROR_REPO,
+) -> None:
+    """Fetch origin/<branch> and mirror-push to GitHub via transient Basic auth header, then list latest Actions runs."""
+    token = resolve_github_token()
+    git_output("fetch", "origin", branch)
+    head_info = git_output("log", "-1", "--format=%h | %s", f"origin/{branch}")
+    print(f"ORIGIN_{branch.upper()}: {head_info}")
+
+    basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    remote_url = f"https://github.com/{github_repo}.git"
+    proc = subprocess.run(
+        [
+            "git",
+            "-c",
+            f"http.extraheader=Authorization: Basic {basic}",
+            "push",
+            remote_url,
+            f"origin/{branch}:refs/heads/{branch}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    if proc.returncode != 0:
+        raise McpError(f"GitHub 镜像推送失败: {proc.stderr.strip()}")
+    push_note = (proc.stderr or proc.stdout).strip()
+    print(f"GITHUB_MIRROR_PUSHED: {branch} -> {github_repo}:{branch}")
+    if push_note:
+        for line in push_note.splitlines()[-3:]:
+            print(f"  {line}")
+
+    time.sleep(2.5)
+    api_url = f"https://api.github.com/repos/{github_repo}/actions/runs?branch={branch}&per_page=3"
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        for run in (data.get("workflow_runs") or [])[:2]:
+            num = run.get("run_number")
+            status = run.get("status")
+            conclusion = run.get("conclusion")
+            sha = str(run.get("head_sha") or "")[:7]
+            url = run.get("html_url") or ""
+            print(f"ACTIONS_RUN: #{num} status={status} conclusion={conclusion} sha={sha} url={url}")
+    except Exception as exc:
+        print(f"ACTIONS_QUERY_WARN: 查询 GitHub Actions 状态失败: {exc}")
+
+
 def safe_sync_base(base: str, merged_head: str) -> None:
     """Safely fast-forward local base branch and delete merged local feature branch without --hard or -D."""
     git_output("fetch", "origin", base)
@@ -370,6 +450,8 @@ def _ship_pr(
     sync_base: bool,
     dry_run: bool,
     deploy: str | None = None,
+    mirror_github: bool = False,
+    github_repo: str = DEFAULT_GITHUB_MIRROR_REPO,
 ) -> int:
     if not title.strip():
         raise McpError("--title 或 --message 不能为空")
@@ -467,6 +549,8 @@ def _ship_pr(
 
     if sync_base:
         safe_sync_base(base, head)
+    if mirror_github:
+        mirror_branch_to_github(base, github_repo=github_repo)
     return 0
 
 
@@ -520,6 +604,8 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
     skip_dirty_check = bool(args.skip_dirty_check or spec.get("skip_dirty_check"))
     push = bool(args.push or spec.get("push"))
     sync_base = bool(args.sync_base or spec.get("sync_base"))
+    mirror_github = bool(args.mirror_github or spec.get("mirror_github"))
+    github_repo = str(args.github_repo or spec.get("github_repo") or DEFAULT_GITHUB_MIRROR_REPO)
 
     return _ship_pr(
         owner=owner,
@@ -537,7 +623,14 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
         sync_base=sync_base,
         dry_run=dry_run,
         deploy=str(deploy) if deploy is not None else None,
+        mirror_github=mirror_github,
+        github_repo=github_repo,
     )
+
+
+def cmd_mirror_github(args: argparse.Namespace) -> int:
+    mirror_branch_to_github(args.branch, github_repo=args.github_repo)
+    return 0
 
 
 def cmd_release_main(args: argparse.Namespace) -> int:
@@ -613,8 +706,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ps.add_argument("--sync-base", action="store_true", help="合并后安全快进同步本地目标分支并清理已合入的本地特性分支")
     p_ps.add_argument("--allow-main", action="store_true", help="兼容参数（默认已直接基于 main 提 PR 合并）")
     p_ps.add_argument("--skip-dirty-check", action="store_true")
+    p_ps.add_argument("--mirror-github", action="store_true", help="合并后同步推送目标分支至 GitHub 镜像仓库并输出 Actions 链接")
+    p_ps.add_argument("--github-repo", default=None, help=f"GitHub 镜像仓库（默认 {DEFAULT_GITHUB_MIRROR_REPO}）")
     p_ps.add_argument("--dry-run", action="store_true")
     p_ps.set_defaults(func=cmd_pr_ship)
+
+    p_mg = sub.add_parser("mirror-github", help="将指定 Gitee 远端分支同步推送至 GitHub 镜像仓库")
+    p_mg.add_argument("--branch", default="android", help="要镜像推送的分支名（默认 android）")
+    p_mg.add_argument("--github-repo", default=DEFAULT_GITHUB_MIRROR_REPO, help=f"GitHub 镜像仓库（默认 {DEFAULT_GITHUB_MIRROR_REPO}）")
+    p_mg.set_defaults(func=cmd_mirror_github)
 
     p_rm = sub.add_parser("release-main", help="兼容命令：将 dev 合并到 main（保留 dev 分支，自动写入 [deploy: ...] 标签）")
     p_rm.add_argument("--title", required=True)
