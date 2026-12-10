@@ -7,14 +7,17 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from dataclasses import dataclass
 import json
 import time
 from typing import Any
 from uuid import UUID, uuid4
 
 import jwt
+import numpy as np
 
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
@@ -76,6 +79,155 @@ def build_livekit_token(
         payload["name"] = name
     token = jwt.encode(payload, api_secret, algorithm="HS256")
     return token if isinstance(token, str) else token.decode("utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class _ServerVadResult:
+    """服务端 16kHz PCM 帧 VAD 判定结果。"""
+
+    speech_started: bool = False
+    speech_ended: bool = False
+    barge_in: bool = False
+    utterance_wav: bytes | None = None
+
+
+class _ServerVadSegmenter:
+    """服务端低延迟能量 VAD 分段器（与 Android/Web 本地 420ms 尾静音切分对齐）。
+
+    直接消费 LiveKit 解码后的 16kHz 单声道 PCM16 帧，消除 LiveKit SFU
+    ActiveSpeakersChanged 的 ~2s 静默保持滞后以及多余尾静音对 ASR 的拖慢。
+    """
+
+    def __init__(
+        self,
+        *,
+        sample_rate: int = 16_000,
+        speech_rms_threshold: float = 0.022,
+        barge_in_rms_threshold: float = 0.045,
+        barge_in_min_ms: float = 180.0,
+        silence_end_ms: float = 420.0,
+        min_speech_ms: float = 260.0,
+        pre_roll_ms: float = 200.0,
+        max_utterance_ms: float = 30_000.0,
+    ) -> None:
+        self._sample_rate = sample_rate
+        self._speech_rms = speech_rms_threshold
+        self._barge_in_rms = barge_in_rms_threshold
+        self._barge_in_min_ms = barge_in_min_ms
+        self._silence_end_ms = silence_end_ms
+        self._min_speech_ms = min_speech_ms
+        self._pre_roll_max_bytes = int(sample_rate * 2 * pre_roll_ms / 1000.0)
+        self._max_utterance_bytes = min(
+            MAX_ASR_WAV_BYTES,
+            int(sample_rate * 2 * max_utterance_ms / 1000.0),
+        )
+        self._pre_roll: deque[bytes] = deque()
+        self._pre_roll_bytes = 0
+        self._speech_buf = bytearray()
+        self._in_speech = False
+        self._speech_ms = 0.0
+        self._silence_ms = 0.0
+        self._barge_in_accum_ms = 0.0
+
+    @property
+    def in_speech(self) -> bool:
+        return self._in_speech
+
+    def reset(self) -> None:
+        self._pre_roll.clear()
+        self._pre_roll_bytes = 0
+        self._speech_buf.clear()
+        self._in_speech = False
+        self._speech_ms = 0.0
+        self._silence_ms = 0.0
+        self._barge_in_accum_ms = 0.0
+
+    def _push_pre_roll(self, raw: bytes) -> None:
+        self._pre_roll.append(raw)
+        self._pre_roll_bytes += len(raw)
+        while self._pre_roll_bytes > self._pre_roll_max_bytes and self._pre_roll:
+            removed = self._pre_roll.popleft()
+            self._pre_roll_bytes -= len(removed)
+
+    @staticmethod
+    def _compute_rms(raw: bytes) -> float:
+        sample_count = len(raw) // 2
+        if sample_count <= 0:
+            return 0.0
+        arr = np.frombuffer(raw[: sample_count * 2], dtype="<i2").astype(np.float32)
+        return float(np.sqrt(np.mean(arr * arr))) / 32768.0
+
+    def feed(self, raw: bytes, *, ai_active: bool = False) -> _ServerVadResult:
+        sample_count = len(raw) // 2
+        if sample_count <= 0:
+            return _ServerVadResult()
+
+        frame_ms = (sample_count * 1000.0) / self._sample_rate
+        rms = self._compute_rms(raw)
+
+        if not self._in_speech:
+            self._push_pre_roll(raw)
+            if ai_active:
+                if rms >= self._barge_in_rms:
+                    self._barge_in_accum_ms += frame_ms
+                    if self._barge_in_accum_ms >= self._barge_in_min_ms:
+                        self._in_speech = True
+                        self._speech_buf.clear()
+                        for chunk in self._pre_roll:
+                            self._speech_buf.extend(chunk)
+                        self._pre_roll.clear()
+                        self._pre_roll_bytes = 0
+                        self._speech_ms = self._barge_in_accum_ms
+                        self._silence_ms = 0.0
+                        self._barge_in_accum_ms = 0.0
+                        return _ServerVadResult(speech_started=True, barge_in=True)
+                else:
+                    self._barge_in_accum_ms = 0.0
+                return _ServerVadResult()
+
+            self._barge_in_accum_ms = 0.0
+            if rms >= self._speech_rms:
+                self._in_speech = True
+                self._speech_buf.clear()
+                for chunk in self._pre_roll:
+                    self._speech_buf.extend(chunk)
+                self._pre_roll.clear()
+                self._pre_roll_bytes = 0
+                self._speech_ms = frame_ms
+                self._silence_ms = 0.0
+                return _ServerVadResult(speech_started=True)
+            return _ServerVadResult()
+
+        self._speech_buf.extend(raw)
+        if rms >= self._speech_rms:
+            self._speech_ms += frame_ms
+            self._silence_ms = 0.0
+        else:
+            self._silence_ms += frame_ms
+
+        if self._silence_ms >= self._silence_end_ms or len(self._speech_buf) >= self._max_utterance_bytes:
+            wav: bytes | None = None
+            if self._speech_ms >= self._min_speech_ms and self._speech_buf:
+                wav = pcm16_to_wav(bytes(self._speech_buf), sample_rate=self._sample_rate)
+            self._speech_buf.clear()
+            self._in_speech = False
+            self._speech_ms = 0.0
+            self._silence_ms = 0.0
+            return _ServerVadResult(speech_ended=True, utterance_wav=wav)
+
+        return _ServerVadResult()
+
+    def force_flush(self) -> bytes | None:
+        """客户端显式提交 speech_end 时，若服务端 VAD 仍在收音则立即切分；若已自动提交则幂等跳过。"""
+        wav: bytes | None = None
+        if self._in_speech and self._speech_ms >= self._min_speech_ms and self._speech_buf:
+            wav = pcm16_to_wav(bytes(self._speech_buf), sample_rate=self._sample_rate)
+        self._speech_buf.clear()
+        self._in_speech = False
+        self._speech_ms = 0.0
+        self._silence_ms = 0.0
+        self._barge_in_accum_ms = 0.0
+        return wav
 
 
 class _LiveKitVoiceTransportAdapter:
@@ -365,7 +517,7 @@ class LiveKitVoiceSessionManager:
             chat_service=chat_service,
         )
 
-        pcm_buffer = bytearray()
+        server_vad = _ServerVadSegmenter()
         active_turn_task: asyncio.Task[None] | None = None
         turn_counter = 0
         stop_event = asyncio.Event()
@@ -442,6 +594,7 @@ class LiveKitVoiceSessionManager:
                 await send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
 
         async def consume_remote_audio(track: Any) -> None:
+            nonlocal active_turn_task
             stream = rtc.AudioStream(track, sample_rate=16_000, num_channels=1)
             try:
                 async for frame_event in stream:
@@ -450,11 +603,18 @@ class LiveKitVoiceSessionManager:
                     if not raw:
                         continue
                     last_activity[0] = time.monotonic()
-                    pcm_buffer.extend(raw)
-                    # 保留最近 30 秒 PCM（16kHz*2B*30s = 960KB），避免长时间静默撑大缓冲或拖慢 ASR
-                    max_rolling = min(MAX_ASR_WAV_BYTES, 16_000 * 2 * 30)
-                    if len(pcm_buffer) > max_rolling:
-                        del pcm_buffer[: len(pcm_buffer) - max_rolling]
+                    ai_active = active_turn_task is not None and not active_turn_task.done()
+                    vad_res = server_vad.feed(raw, ai_active=ai_active)
+                    if vad_res.speech_started:
+                        if vad_res.barge_in:
+                            await cancel_active_turn()
+                            await send_json({"type": "audio_abort", "turn_id": turn_counter})
+                        await send_json({"type": "vad_state", "speaking": True})
+                    if vad_res.speech_ended:
+                        await send_json({"type": "vad_state", "speaking": False})
+                    if vad_res.utterance_wav:
+                        await cancel_active_turn()
+                        active_turn_task = asyncio.create_task(run_turn(vad_res.utterance_wav, None))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -534,26 +694,24 @@ class LiveKitVoiceSessionManager:
                         session_cfg["voice_id"] = None
                     await send_json({"type": "session_ready", "thread_id": session_cfg.get("thread_id")})
                 elif cmd == "speech_start":
-                    # 保留最近 0.4s 预缓冲（12.8KB）避免切掉首音节，清空更早静默段
-                    pre_roll = 16_000 * 2 * 4 // 10
-                    if len(pcm_buffer) > pre_roll:
-                        del pcm_buffer[: len(pcm_buffer) - pre_roll]
+                    # 服务端实时 VAD 已持续维护 200ms 预滚缓冲，此处仅保活不清空正在录制的语音
+                    pass
                 elif cmd == "interrupt":
-                    pcm_buffer.clear()
+                    server_vad.reset()
                     await cancel_active_turn()
                     await send_json({"type": "audio_abort", "turn_id": turn_counter})
                 elif cmd == "speech_end":
-                    if not pcm_buffer:
+                    wav_bytes = server_vad.force_flush()
+                    if not wav_bytes:
                         return
-                    wav_bytes = pcm16_to_wav(bytes(pcm_buffer), sample_rate=16_000)
-                    pcm_buffer.clear()
+                    await send_json({"type": "vad_state", "speaking": False})
                     await cancel_active_turn()
                     active_turn_task = asyncio.create_task(run_turn(wav_bytes, None))
                 elif cmd == "text_turn":
                     text = str(data.get("text") or "").strip()
                     if not text:
                         return
-                    pcm_buffer.clear()
+                    server_vad.reset()
                     await cancel_active_turn()
                     active_turn_task = asyncio.create_task(run_turn(None, text))
 
