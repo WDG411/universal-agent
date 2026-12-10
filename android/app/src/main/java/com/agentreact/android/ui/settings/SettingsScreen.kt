@@ -85,6 +85,7 @@ import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
+import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.models.ModelsScreen
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
 import com.agentreact.android.ui.theme.FlPickerField
@@ -253,90 +254,14 @@ fun SettingsScreen(
                 }
 
                 GeneralSettingsTab.KNOWLEDGE -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                    ) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        FlSectionHeader(
-                            title = "知识库挂载管理",
-                            subtitle = "已挂载 ${prefs.mountedKbIds.count { id -> knowledgeBases.any { it.kbId == id } }} / ${knowledgeBases.size} 个知识库",
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        if (knowledgeBases.isEmpty()) {
-                            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                                Text("暂无可用知识库", style = MaterialTheme.typography.titleSmall)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "同步你在服务端创建的知识库后，可在此一键开启检索挂载",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(minSize = 156.dp),
-                                contentPadding = PaddingValues(bottom = 32.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(knowledgeBases, key = { it.kbId }) { kb ->
-                                    val mounted = kb.kbId in prefs.mountedKbIds
-                                    FlTonalCard(
-                                        containerColor = if (mounted) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainerLow
-                                        },
-                                        onClick = { onToggleKb(kb.kbId) },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Switch(
-                                                checked = mounted,
-                                                onCheckedChange = { onToggleKb(kb.kbId) },
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Text(
-                                            text = kb.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (kb.description.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = kb.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "${kb.readyDocCount}/${kb.documents.size} 份就绪文档",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    KnowledgeScreen(
+                        apiClient = apiClient,
+                        knowledgeBases = knowledgeBases,
+                        mountedKbIds = prefs.mountedKbIds,
+                        onToggleKb = onToggleKb,
+                        onRefresh = onRefreshAll,
+                        embedded = true,
+                    )
                 }
 
                 GeneralSettingsTab.VOICE -> {

@@ -862,6 +862,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                         )
 
                         WorkspacePage.KNOWLEDGE -> KnowledgeScreen(
+                            apiClient = apiClient,
                             knowledgeBases = knowledgeBases,
                             mountedKbIds = prefs.mountedKbIds,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
