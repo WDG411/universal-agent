@@ -22,4 +22,4 @@
 
 1. 使用 **Android Studio Ladybug (2024.2)+** 直接打开 `android/` 目录，IDE 会自动下载 Gradle 8.x 与依赖。
 2. 连接 Android 8.0+（推荐 Android 12+ 以体验壁纸动态取色）真机，点击 **Run** 安装调试。
-3. 首次打开填写后端 HTTPS 地址（默认 `https://agent.wdg.ccwu.cc:8444`）并登录，即可开始文字对话或点击语音按钮发起实时语音通话。
+3. 首次打开填写后端 HTTPS 地址（默认 `https://agent.wdg.ccwu.cc`）并登录，即可开始文字对话或点击语音按钮发起实时语音通话。
