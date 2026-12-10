@@ -2,7 +2,7 @@
 
 将原先「上传转写 → SSE 文字流 → 前端逐句二次 HTTP 拉音频」的三段多往返链路，
 收口为单条 SSE 连接：ASR 转写 → voice_graph 单跳流式生成 → 后端同进程按句并发合成并直推 audio_chunk 音频帧。
-原生兼容现有 VPS-A / Debian Nginx 反代（无需 WebSocket 升级头），且客户端中断连接时自动级联取消 LLM 与在途 TTS。
+原生兼容 Debian Nginx 反代（无需 WebSocket 升级头），且客户端中断连接时自动级联取消 LLM 与在途 TTS。
 """
 
 from __future__ import annotations
