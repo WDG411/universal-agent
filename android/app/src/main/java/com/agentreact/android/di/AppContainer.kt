@@ -10,6 +10,8 @@ import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.PreferencesStore
 import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.update.AppUpdater
+import com.agentreact.android.core.voice.LocalVoiceModelManager
+import com.agentreact.android.core.voice.resolveOnDeviceVoiceReadiness
 import com.agentreact.android.data.repository.AdminConsoleRepository
 import com.agentreact.android.data.repository.AuthRepository
 import com.agentreact.android.data.repository.ChatRepository
@@ -91,8 +93,16 @@ class AppContainer(
     val deviceMediaRepository = DeviceMediaRepository(application)
     val appUpdater = AppUpdater(application)
     val previewPlayer = VoicePreviewPlayer(application)
+    val localVoiceModelManager = LocalVoiceModelManager(
+        context = application,
+        transport = httpTransport,
+        scope = appScope,
+    )
 
-    private val voiceTransport = WsVoiceTransport(httpTransport)
+    private val voiceTransport = WsVoiceTransport(
+        transport = httpTransport,
+        clientTtsEnabled = { prefs -> resolveOnDeviceVoiceReadiness(prefs, localVoiceModelManager).useLocalTts },
+    )
     private val audioPort = NativeAudioEngine(application)
     private val foregroundGuard = AndroidCallForegroundGuard(application)
 

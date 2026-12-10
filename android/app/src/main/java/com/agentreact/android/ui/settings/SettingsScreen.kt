@@ -39,7 +39,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
@@ -95,6 +97,8 @@ import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
+import com.agentreact.android.core.voice.LocalVoiceModelManager
+import com.agentreact.android.core.voice.LocalVoiceStorageState
 import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.knowledge.KnowledgeViewModel
 import com.agentreact.android.ui.models.ModelsScreen
@@ -130,6 +134,7 @@ data class SettingsUiState(
     val preview: VoicePreviewUiState,
     val updateState: UpdateState,
     val canAccessConsole: Boolean = false,
+    val localVoice: LocalVoiceStorageState = LocalVoiceStorageState(),
 )
 
 data class SettingsActions(
@@ -152,6 +157,14 @@ data class SettingsActions(
     val onDownloadUpdate: (UpdateInfo) -> Unit,
     val onInstallUpdate: (File) -> Unit,
     val onOpenConsole: () -> Unit = {},
+    val onToggleLocalAsr: (Boolean) -> Unit = {},
+    val onToggleLocalTts: (Boolean) -> Unit = {},
+    val onDownloadAsrModel: () -> Unit = {},
+    val onDeleteAsrModel: () -> Unit = {},
+    val onDownloadVoiceModel: (voiceId: String, voiceName: String) -> Unit = { _, _ -> },
+    val onDeleteVoiceModel: (voiceId: String) -> Unit = {},
+    val onCancelModelDownload: () -> Unit = {},
+    val onClearLocalModels: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -762,6 +775,227 @@ fun SettingsScreen(
                                             color = MaterialTheme.colorScheme.onErrorContainer,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            val localVoice = uiState.localVoice
+                            val downloadableOnnxVoices = remember(allCustomVoices) {
+                                allCustomVoices.filter { it.isLocal && it.status == "ready" }
+                            }
+                            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                                FlSettingRow(
+                                    icon = Icons.Rounded.Memory,
+                                    title = "端侧语音引擎（离线低延迟）",
+                                    subtitle = if (localVoice.runtimeLinked) {
+                                        "已就绪 · 本地缓存 ${LocalVoiceModelManager.formatByteSize(localVoice.totalSizeBytes)}"
+                                    } else {
+                                        "未链接原生 AAR（自动回退云端） · 缓存 ${LocalVoiceModelManager.formatByteSize(localVoice.totalSizeBytes)}"
+                                    },
+                                )
+
+                                if (localVoice.isDownloading) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = localVoice.downloadLabel ?: "正在下载模型…",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            val prog = localVoice.downloadProgress
+                                            if (prog != null) {
+                                                LinearProgressIndicator(
+                                                    progress = { prog },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            }
+                                        }
+                                        TextButton(onClick = actions.onCancelModelDownload) {
+                                            Text("取消")
+                                        }
+                                    }
+                                }
+
+                                if (!localVoice.error.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = localVoice.error,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                )
+
+                                // 端侧 ASR 开关 + 模型下载/删除
+                                FlSettingRow(
+                                    icon = Icons.Rounded.Mic,
+                                    title = "优先端侧 ASR（SenseVoiceSmall）",
+                                    subtitle = if (localVoice.asrReady) {
+                                        "已下载（${LocalVoiceModelManager.formatByteSize(localVoice.asrSizeBytes)}）"
+                                    } else {
+                                        "未下载，开启后需先从服务端拉取模型包"
+                                    },
+                                    trailing = {
+                                        Switch(
+                                            checked = prefs.preferLocalAsr,
+                                            onCheckedChange = actions.onToggleLocalAsr,
+                                        )
+                                    },
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (!localVoice.asrReady) {
+                                        OutlinedButton(
+                                            onClick = actions.onDownloadAsrModel,
+                                            enabled = !localVoice.isDownloading,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("下载 SenseVoice 模型")
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = actions.onDeleteAsrModel,
+                                            enabled = !localVoice.isDownloading,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("移除离线 ASR 模型")
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                )
+
+                                // 端侧 TTS 开关 + 私有 ONNX 音色包管理
+                                FlSettingRow(
+                                    icon = Icons.Rounded.RecordVoiceOver,
+                                    title = "优先端侧 TTS（私有 ONNX 音色）",
+                                    subtitle = "选用 edge-tts 或 GPT-SoVITS 时自动走云端",
+                                    trailing = {
+                                        Switch(
+                                            checked = prefs.preferLocalTts,
+                                            onCheckedChange = actions.onToggleLocalTts,
+                                        )
+                                    },
+                                )
+
+                                if (downloadableOnnxVoices.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        downloadableOnnxVoices.forEach { voice ->
+                                            val downloaded = voice.id in localVoice.downloadedVoiceIds
+                                            val bytes = localVoice.voiceSizesBytes[voice.id] ?: 0L
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = voice.name,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = if (downloaded) {
+                                                                "已缓存本地 · ${LocalVoiceModelManager.formatByteSize(bytes)}"
+                                                            } else {
+                                                                "未下载到本地"
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                    if (downloaded) {
+                                                        IconButton(
+                                                            onClick = { actions.onDeleteVoiceModel(voice.id) },
+                                                            enabled = !localVoice.isDownloading,
+                                                            modifier = Modifier.size(32.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                                contentDescription = "删除本地音色缓存",
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        IconButton(
+                                                            onClick = { actions.onDownloadVoiceModel(voice.id, voice.name) },
+                                                            enabled = !localVoice.isDownloading,
+                                                            modifier = Modifier.size(32.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Download,
+                                                                contentDescription = "下载到本地",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (localVoice.totalSizeBytes > 0L) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    TextButton(
+                                        onClick = actions.onClearLocalModels,
+                                        enabled = !localVoice.isDownloading,
+                                        modifier = Modifier.align(Alignment.End),
+                                    ) {
+                                        Text("清理全部本地模型缓存")
                                     }
                                 }
                             }

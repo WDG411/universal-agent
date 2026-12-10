@@ -32,6 +32,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class WsVoiceTransport(
     private val transport: AuthorizedHttpTransport,
+    private val clientTtsEnabled: (AppPreferences) -> Boolean = { false },
 ) : VoiceTransport {
     companion object {
         private const val MAX_RECONNECT_ATTEMPTS = 3
@@ -272,6 +273,7 @@ class WsVoiceTransport(
             }
             put("speed", JsonPrimitive(prefs.speechSpeed))
             put("stream_pcm", JsonPrimitive(true))
+            put("client_tts", JsonPrimitive(clientTtsEnabled(prefs)))
             put(
                 "kb_ids",
                 buildJsonArray {
