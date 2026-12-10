@@ -11,6 +11,7 @@ import com.agentreact.android.core.network.PreferencesStore
 import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.update.AppUpdater
 import com.agentreact.android.core.voice.LocalVoiceModelManager
+import com.agentreact.android.core.voice.SherpaOnnxSpeechProcessor
 import com.agentreact.android.core.voice.resolveOnDeviceVoiceReadiness
 import com.agentreact.android.data.repository.AdminConsoleRepository
 import com.agentreact.android.data.repository.AuthRepository
@@ -99,6 +100,8 @@ class AppContainer(
         scope = appScope,
     )
 
+    val sherpaSpeechProcessor = SherpaOnnxSpeechProcessor(localVoiceModelManager)
+
     private val voiceTransport = WsVoiceTransport(
         transport = httpTransport,
         clientTtsEnabled = { prefs -> resolveOnDeviceVoiceReadiness(prefs, localVoiceModelManager).useLocalTts },
@@ -117,6 +120,7 @@ class AppContainer(
         },
         prefsProvider = { livePrefs.get() },
         ensureThreadId = ensureThreadId,
+        onDeviceProcessor = sherpaSpeechProcessor,
     )
 
     init {
