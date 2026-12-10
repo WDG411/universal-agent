@@ -5,6 +5,7 @@ import com.agentreact.android.core.network.ChatResumeRequest
 import com.agentreact.android.core.network.ChatStreamRequest
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ResumeDecisionPayload
+import com.agentreact.android.core.network.SseFrame
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.data.repository.ChatRepository
 import kotlinx.coroutines.CancellationException
@@ -23,6 +24,7 @@ sealed interface ChatIntent {
     data object NewChat : ChatIntent
     data class SelectThread(val threadId: String) : ChatIntent
     data object ReloadActiveThread : ChatIntent
+    data object LoadThreadState : ChatIntent
     data class RenameThread(val threadId: String, val title: String) : ChatIntent
     data class PinThread(val threadId: String, val pinned: Boolean) : ChatIntent
     data class DeleteThread(val threadId: String) : ChatIntent
@@ -38,7 +40,7 @@ sealed interface ChatIntent {
 /**
  * 聊天工作台 UDF 状态管理器：
  * - 统一暴露 [state]（`StateFlow<ChatUiState>`）与单向意图入口 [onIntent]；
- * - 管理流式对话、HITL 恢复、异步合规事件订阅与语音通话自动建会话。
+ * - 管理流式对话、HITL 恢复、SSE 调试事件采集、服务端图状态拉取、异步合规事件订阅与语音通话自动建会话。
  */
 class ChatViewModel(
     private val chatRepository: ChatRepository,
@@ -58,6 +60,7 @@ class ChatViewModel(
             ChatIntent.NewChat -> startNewChat()
             is ChatIntent.SelectThread -> selectThread(intent.threadId)
             ChatIntent.ReloadActiveThread -> _state.value.activeThreadId?.let(::loadThreadHistory)
+            ChatIntent.LoadThreadState -> _state.value.activeThreadId?.let(::loadThreadState)
             is ChatIntent.RenameThread -> renameThread(intent.threadId, intent.title)
             is ChatIntent.PinThread -> pinThread(intent.threadId, intent.pinned)
             is ChatIntent.DeleteThread -> deleteThread(intent.threadId)
@@ -167,6 +170,59 @@ class ChatViewModel(
         }
     }
 
+    private fun loadThreadState(threadId: String) {
+        scope.launch {
+            _state.update { it.copy(isLoadingThreadState = true) }
+            runCatching { chatRepository.fetchThreadStateJson(threadId) }
+                .onSuccess { stateJson ->
+                    _state.update { cur ->
+                        cur.copy(
+                            liveStateJsonByThread = cur.liveStateJsonByThread + (threadId to stateJson),
+                            isLoadingThreadState = false,
+                        )
+                    }
+                }
+                .onFailure {
+                    _state.update { it.copy(isLoadingThreadState = false) }
+                }
+        }
+    }
+
+    private fun recordDiagnosticFrame(
+        threadId: String,
+        frame: SseFrame,
+        prompt: String? = null,
+        resumedInterruptId: String? = null,
+    ) {
+        _state.update { cur ->
+            val currentTurns = cur.diagnosticTurnsByThread[threadId].orEmpty()
+            val (nextTurns, liveStateJson) = ChatDiagnosticsLog.appendFrame(
+                turns = currentTurns,
+                frame = frame,
+                prompt = prompt,
+                resumedInterruptId = resumedInterruptId,
+            )
+            val nextStates = if (liveStateJson != null) {
+                cur.liveStateJsonByThread + (threadId to liveStateJson)
+            } else {
+                cur.liveStateJsonByThread
+            }
+            cur.copy(
+                diagnosticTurnsByThread = cur.diagnosticTurnsByThread + (threadId to nextTurns),
+                liveStateJsonByThread = nextStates,
+            )
+        }
+    }
+
+    private fun finishDiagnosticStream(threadId: String) {
+        _state.update { cur ->
+            val currentTurns = cur.diagnosticTurnsByThread[threadId] ?: return@update cur
+            cur.copy(
+                diagnosticTurnsByThread = cur.diagnosticTurnsByThread + (threadId to ChatDiagnosticsLog.finishStream(currentTurns)),
+            )
+        }
+    }
+
     private fun renameThread(threadId: String, title: String) {
         scope.launch {
             runCatching { chatRepository.renameThread(threadId, title) }.onSuccess { updated ->
@@ -199,7 +255,13 @@ class ChatViewModel(
                     )
                 }
             }
-            _state.update { cur -> cur.copy(threads = cur.threads.filterNot { it.threadId == threadId }) }
+            _state.update { cur ->
+                cur.copy(
+                    threads = cur.threads.filterNot { it.threadId == threadId },
+                    diagnosticTurnsByThread = cur.diagnosticTurnsByThread - threadId,
+                    liveStateJsonByThread = cur.liveStateJsonByThread - threadId,
+                )
+            }
             runCatching { chatRepository.deleteThread(threadId) }
         }
     }
@@ -248,6 +310,7 @@ class ChatViewModel(
                 knowledgeBases.any { it.kbId == id }
             }
             val validModels = currentPrefs.selectedModels.filterValues { it.isNotBlank() }
+
             val req = ChatStreamRequest(
                 threadId = targetThreadId,
                 message = text,
@@ -259,6 +322,9 @@ class ChatViewModel(
                 chatRepository.streamChat(
                     request = req,
                     onCallCreated = { call -> activeChatCall = call },
+                    onRawFrame = { frame ->
+                        recordDiagnosticFrame(threadId = targetThreadId, frame = frame, prompt = text)
+                    },
                 ).collect { ev ->
                     _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
                 }
@@ -268,6 +334,7 @@ class ChatViewModel(
                 }
             }
 
+            finishDiagnosticStream(targetThreadId)
             activeChatCall = null
             _state.update { it.copy(isStreaming = false) }
             refreshThreads()
@@ -305,6 +372,13 @@ class ChatViewModel(
                         decision = decision,
                     ),
                     onCallCreated = { call -> activeChatCall = call },
+                    onRawFrame = { frame ->
+                        recordDiagnosticFrame(
+                            threadId = currentThreadId,
+                            frame = frame,
+                            resumedInterruptId = interrupt.interruptId,
+                        )
+                    },
                 ).collect { ev ->
                     _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
                 }
@@ -314,6 +388,7 @@ class ChatViewModel(
                 }
             }
 
+            finishDiagnosticStream(currentThreadId)
             activeChatCall = null
             _state.update { it.copy(isStreaming = false) }
             syncThreadMessagesIfActive(currentThreadId)
