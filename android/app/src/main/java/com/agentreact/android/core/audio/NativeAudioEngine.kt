@@ -12,41 +12,32 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import com.agentreact.android.voice.VoiceAudioPort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.sqrt
 
 enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
 
 /**
- * 原生 Android 通信级音频引擎：
+ * 原生 Android 通信级音频引擎（实现 [VoiceAudioPort]）：
  * - AudioManager.MODE_IN_COMMUNICATION + 硬件级 AcousticEchoCanceler / NoiseSuppressor / AGC
- * - 16kHz 单声道 PCM 采集 + 100ms 预滚缓冲 + 快速能量门控 VAD（420ms 尾静音切分）
- * - 支持边说话边吐出 20ms PCM 帧（用于 WebSocket 全双工实时推流）
+ * - 16kHz 单声道 PCM 采集，VAD 分段与 WAV 封装委托给纯 JVM 模块 [VadSegmenter]
  * - 常驻低延迟 AudioTrack 流式播报 24kHz PCM 分片（零落盘、零 MediaPlayer 冷启动、句间无缝衔接）
  * - 保留 MediaPlayer 兜底支持传统 MP3/WAV 整帧播放，所有播放访问统一加锁串行化
  */
-class NativeAudioEngine(private val context: Context) {
+class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
 
     companion object {
-        const val SAMPLE_RATE = 16_000
+        const val SAMPLE_RATE = VadSegmenter.DEFAULT_SAMPLE_RATE
         const val DEFAULT_PCM_PLAYBACK_RATE = 24_000
-        private const val SPEECH_RMS_THRESHOLD = 0.022f
-        private const val SILENCE_END_MS = 420L
-        private const val MIN_UTTERANCE_MS = 320L
-        private const val MAX_UTTERANCE_MS = 40_000L
-        private const val PRE_ROLL_FRAMES = 5 // 5 * 20ms = 100ms 预滚，避免首字被切
         private const val MAX_CONSECUTIVE_READ_ERRORS = 5
     }
 
@@ -79,7 +70,7 @@ class NativeAudioEngine(private val context: Context) {
         }
     }
 
-    fun configureCommunicationAudio(route: AudioRoute) {
+    override fun configureCommunicationAudio(route: AudioRoute) {
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         @Suppress("DEPRECATION")
         when (route) {
@@ -101,11 +92,11 @@ class NativeAudioEngine(private val context: Context) {
         }
     }
 
-    fun setMuted(isMuted: Boolean) {
+    override fun setMuted(isMuted: Boolean) {
         muted = isMuted
     }
 
-    fun setPlaybackVolume(volume: Float) {
+    override fun setPlaybackVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         currentVolume = clamped
         synchronized(playbackLock) {
@@ -115,12 +106,12 @@ class NativeAudioEngine(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun startCapture(
+    override fun startCapture(
         scope: CoroutineScope,
         onAmplitude: (Float) -> Unit,
         onSpeakingChanged: (Boolean) -> Unit,
-        onPcmFrame: ((ByteArray) -> Unit)? = null,
-        onError: ((String) -> Unit)? = null,
+        onPcmFrame: ((ByteArray) -> Unit)?,
+        onError: ((String) -> Unit)?,
         onUtteranceCaptured: (wavBytes: ByteArray, durationSec: Float, rms: Float) -> Unit,
     ) {
         stopCapture()
@@ -176,13 +167,7 @@ class NativeAudioEngine(private val context: Context) {
 
         captureJob = scope.launch(Dispatchers.IO) {
             val frameShorts = ShortArray(SAMPLE_RATE / 50) // 20ms 帧
-            val pcmBuffer = ByteArrayOutputStream()
-            val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES)
-            var inSpeech = false
-            var speechStartMs = 0L
-            var lastVoiceMs = 0L
-            var rmsSum = 0.0
-            var rmsFrames = 0
+            val segmenter = VadSegmenter(sampleRate = SAMPLE_RATE)
             var consecutiveReadErrors = 0
 
             while (isActive) {
@@ -203,62 +188,30 @@ class NativeAudioEngine(private val context: Context) {
                 consecutiveReadErrors = 0
 
                 if (muted) {
-                    if (inSpeech) {
-                        inSpeech = false
-                        pcmBuffer.reset()
+                    if (segmenter.reset()) {
                         onSpeakingChanged(false)
                     }
-                    preRoll.clear()
                     onAmplitude(0f)
                     continue
                 }
 
-                val rms = computeRms(frameShorts, read)
-                onAmplitude((rms * 8f).coerceIn(0f, 1f))
-                val now = System.currentTimeMillis()
-                val frameBytes = shortsToLittleEndianBytes(frameShorts, read)
-
-                if (rms >= SPEECH_RMS_THRESHOLD) {
-                    if (!inSpeech) {
-                        inSpeech = true
-                        speechStartMs = now
-                        pcmBuffer.reset()
-                        rmsSum = 0.0
-                        rmsFrames = 0
-                        for (preFrame in preRoll) {
-                            pcmBuffer.write(preFrame)
-                            onPcmFrame?.invoke(preFrame)
-                        }
-                        preRoll.clear()
-                        onSpeakingChanged(true)
-                    }
-                    lastVoiceMs = now
+                val frameResult = segmenter.processFrame(
+                    samples = frameShorts,
+                    count = read,
+                    nowMs = System.currentTimeMillis(),
+                )
+                onAmplitude(frameResult.amplitude)
+                if (frameResult.speakingChanged == true) {
+                    onSpeakingChanged(true)
                 }
-
-                if (inSpeech) {
-                    pcmBuffer.write(frameBytes)
-                    onPcmFrame?.invoke(frameBytes)
-                    rmsSum += rms
-                    rmsFrames += 1
-
-                    val elapsed = now - speechStartMs
-                    val silentFor = now - lastVoiceMs
-                    if (silentFor >= SILENCE_END_MS || elapsed >= MAX_UTTERANCE_MS) {
-                        inSpeech = false
-                        onSpeakingChanged(false)
-                        val pcm = pcmBuffer.toByteArray()
-                        pcmBuffer.reset()
-                        val durationSec = pcm.size / 2f / SAMPLE_RATE
-                        if (durationSec * 1000f >= MIN_UTTERANCE_MS) {
-                            val avgRms = if (rmsFrames > 0) (rmsSum / rmsFrames).toFloat() else 0f
-                            onUtteranceCaptured(encodeWav(pcm, SAMPLE_RATE), durationSec, avgRms)
-                        }
-                    }
-                } else {
-                    if (preRoll.size >= PRE_ROLL_FRAMES) {
-                        preRoll.removeFirst()
-                    }
-                    preRoll.addLast(frameBytes)
+                frameResult.pcmFramesToEmit.forEach { pcm ->
+                    onPcmFrame?.invoke(pcm)
+                }
+                if (frameResult.speakingChanged == false) {
+                    onSpeakingChanged(false)
+                }
+                frameResult.capturedUtterance?.let { utterance ->
+                    onUtteranceCaptured(utterance.wavBytes, utterance.durationSec, utterance.avgRms)
                 }
             }
         }
@@ -314,10 +267,7 @@ class NativeAudioEngine(private val context: Context) {
         return track
     }
 
-    /**
-     * 低延迟写入原始 s16le 单声道 PCM 分片至常驻 AudioTrack，零写盘、零解码冷启动。
-     */
-    fun writePcmChunk(bytes: ByteArray, sampleRate: Int = DEFAULT_PCM_PLAYBACK_RATE, onWritten: () -> Unit) {
+    override fun writePcmChunk(bytes: ByteArray, sampleRate: Int, onWritten: () -> Unit) {
         val gen = playbackGen.get()
         val executor = getOrCreatePlaybackExecutor()
         runCatching {
@@ -347,7 +297,7 @@ class NativeAudioEngine(private val context: Context) {
         }
     }
 
-    fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) {
+    override fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) {
         val gen = playbackGen.incrementAndGet()
         val executor = getOrCreatePlaybackExecutor()
         runCatching {
@@ -417,9 +367,8 @@ class NativeAudioEngine(private val context: Context) {
         }
     }
 
-    fun stopPlayback() {
+    override fun stopPlayback() {
         playbackGen.incrementAndGet()
-        // 立即暂停并冲刷 AudioTrack 缓冲区，让打断在毫秒内静音，无需等当前 write 阻塞结束。
         synchronized(playbackLock) {
             runCatching {
                 pcmTrack?.pause()
@@ -460,7 +409,7 @@ class NativeAudioEngine(private val context: Context) {
         releasePcmTrackLocked()
     }
 
-    fun stopCapture() {
+    override fun stopCapture() {
         captureJob?.cancel()
         captureJob = null
         runCatching { audioRecord?.stop() }
@@ -471,7 +420,7 @@ class NativeAudioEngine(private val context: Context) {
         runCatching { agc?.release() }; agc = null
     }
 
-    fun release() {
+    override fun release() {
         stopCapture()
         playbackGen.incrementAndGet()
         val exec = synchronized(playbackLock) {
@@ -484,39 +433,5 @@ class NativeAudioEngine(private val context: Context) {
         audioManager.mode = AudioManager.MODE_NORMAL
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = false
-    }
-
-    private fun computeRms(samples: ShortArray, count: Int): Float {
-        var sum = 0.0
-        for (i in 0 until count) {
-            val norm = samples[i] / 32768.0
-            sum += norm * norm
-        }
-        return sqrt(sum / count).toFloat()
-    }
-
-    private fun shortsToLittleEndianBytes(samples: ShortArray, count: Int): ByteArray {
-        val buf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until count) buf.putShort(samples[i])
-        return buf.array()
-    }
-
-    private fun encodeWav(pcm: ByteArray, sampleRate: Int): ByteArray {
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray())
-            putInt(36 + pcm.size)
-            put("WAVE".toByteArray())
-            put("fmt ".toByteArray())
-            putInt(16)
-            putShort(1) // PCM
-            putShort(1) // Mono
-            putInt(sampleRate)
-            putInt(sampleRate * 2)
-            putShort(2)
-            putShort(16)
-            put("data".toByteArray())
-            putInt(pcm.size)
-        }
-        return header.array() + pcm
     }
 }

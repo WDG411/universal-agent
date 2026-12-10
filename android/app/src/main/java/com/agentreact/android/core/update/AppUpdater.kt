@@ -15,18 +15,15 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.agentreact.android.BuildConfig
-import com.agentreact.android.core.network.AgentApiClient
-import kotlinx.coroutines.CancellationException
+import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.SseStreamClient
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -228,24 +225,25 @@ class AppUpdater(private val context: Context) {
     /**
      * 优先查询后端 Webhook 缓存的最新版本，若后端尚未收到推送则自动回退到 GitHub Releases API。
      */
-    suspend fun checkForUpdate(apiClient: AgentApiClient? = null): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
-        if (apiClient != null) {
-            val fromBackend = runCatching {
-                apiClient.executeAuthorized {
-                    apiClient.buildAuthorizedGetRequest("/app/android-release/latest")
-                }.use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val raw = resp.body?.string()?.trim().orEmpty()
-                    if (raw.isBlank() || raw == "null") return@use null
-                    json.decodeFromString(BackendAndroidRelease.serializer(), raw).toUpdateInfoOrNull()
+    suspend fun checkForUpdate(transport: AuthorizedHttpTransport? = null): Result<UpdateInfo?> =
+        withContext(Dispatchers.IO) {
+            if (transport != null) {
+                val fromBackend = runCatching {
+                    transport.executeAuthorized {
+                        transport.buildAuthorizedGetRequest("/app/android-release/latest")
+                    }.use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val raw = resp.body?.string()?.trim().orEmpty()
+                        if (raw.isBlank() || raw == "null") return@use null
+                        json.decodeFromString(BackendAndroidRelease.serializer(), raw).toUpdateInfoOrNull()
+                    }
+                }.getOrNull()
+                if (fromBackend != null) {
+                    return@withContext Result.success(fromBackend)
                 }
-            }.getOrNull()
-            if (fromBackend != null) {
-                return@withContext Result.success(fromBackend)
             }
+            checkGitHubRelease()
         }
-        checkGitHubRelease()
-    }
 
     private suspend fun checkGitHubRelease(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
@@ -286,69 +284,26 @@ class AppUpdater(private val context: Context) {
     }
 
     /**
-     * 订阅后端 `/api/app/android-release/events` SSE 长连接，GitHub Actions 构建完成后秒级收到新版本通知。
+     * 复用统一 [SseStreamClient] 订阅后端 `/api/app/android-release/events` SSE 长连接，
+     * GitHub Actions 构建完成后秒级收到新版本通知。
      */
-    suspend fun subscribeReleaseEvents(
-        apiClient: AgentApiClient,
-        onRelease: (UpdateInfo) -> Unit,
-    ) = withContext(Dispatchers.IO) {
-        var backoffMs = 3_000L
-        while (currentCoroutineContext().isActive) {
-            var activeCall: Call? = null
-            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { activeCall?.cancel() }
-            try {
-                apiClient.executeAuthorized(
-                    onCallCreated = { activeCall = it },
-                    streaming = true,
-                ) {
-                    apiClient.buildAuthorizedGetRequest(
-                        path = "/app/android-release/events",
-                        accept = "text/event-stream",
-                    )
-                }.use { resp ->
-                    if (!resp.isSuccessful) {
-                        error("HTTP ${resp.code}")
-                    }
-                    backoffMs = 3_000L
-                    val source = resp.body?.source() ?: return@use
-                    var eventType = ""
-                    val dataLines = StringBuilder()
-
-                    while (currentCoroutineContext().isActive && !source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        when {
-                            line.startsWith("event:") -> eventType = line.removePrefix("event:").trim()
-                            line.startsWith("data:") -> {
-                                if (dataLines.isNotEmpty()) dataLines.append('\n')
-                                dataLines.append(line.removePrefix("data:").trim())
-                            }
-                            line.isBlank() -> {
-                                if (eventType == "release" && dataLines.isNotEmpty()) {
-                                    runCatching {
-                                        json.decodeFromString(
-                                            BackendAndroidRelease.serializer(),
-                                            dataLines.toString(),
-                                        ).toUpdateInfoOrNull()
-                                    }.getOrNull()?.let(onRelease)
-                                }
-                                eventType = ""
-                                dataLines.setLength(0)
-                            }
-                        }
-                    }
-                }
-            } catch (ce: CancellationException) {
-                activeCall?.cancel()
-                throw ce
-            } catch (_: Throwable) {
-                // 网络抖动或服务重启时指数退避重连
-            } finally {
-                cancelHandle.dispose()
-                activeCall = null
-            }
-            delay(backoffMs)
-            backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
-        }
+    fun subscribeReleaseEvents(
+        transport: AuthorizedHttpTransport,
+        sseClient: SseStreamClient,
+    ): Flow<UpdateInfo> = sseClient.subscribeWithBackoff(
+        initialBackoffMs = 3_000L,
+        maxBackoffMs = 30_000L,
+        buildRequest = {
+            transport.buildAuthorizedGetRequest(
+                path = "/app/android-release/events",
+                accept = "text/event-stream",
+            )
+        },
+    ).mapNotNull { frame ->
+        if (frame.event != "release" || frame.data.isBlank()) return@mapNotNull null
+        runCatching {
+            json.decodeFromString(BackendAndroidRelease.serializer(), frame.data).toUpdateInfoOrNull()
+        }.getOrNull()
     }
 
     suspend fun downloadApk(

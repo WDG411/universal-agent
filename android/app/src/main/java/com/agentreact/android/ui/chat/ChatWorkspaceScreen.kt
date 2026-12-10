@@ -108,6 +108,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.agentreact.android.core.media.AttachmentMessageComposer
+import com.agentreact.android.core.media.ComposerAttachment
+import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AnnouncementItem
 import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
@@ -124,33 +127,49 @@ private val QUICK_PROMPTS = listOf(
     "给我 3 个周末放松又充实的安排建议",
 )
 
+data class ChatWorkspaceContext(
+    val knowledgeBases: List<KnowledgeBaseItem>,
+    val mountedKbIds: Set<String>,
+    val modelCatalog: ModelMetaResponse?,
+    val selectedModels: Map<String, String>,
+    val announcements: List<AnnouncementItem>,
+    val dismissedAnnouncementKeys: Set<String>,
+    val voiceLabel: String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatWorkspaceScreen(
-    threadTitle: String?,
-    messages: List<ThreadMessageItem>,
-    isLoadingMessages: Boolean,
-    isStreaming: Boolean,
-    streamError: String?,
-    pendingInterrupt: InterruptPayload?,
-    knowledgeBases: List<KnowledgeBaseItem>,
-    mountedKbIds: Set<String>,
-    modelCatalog: ModelMetaResponse?,
-    selectedModels: Map<String, String>,
-    announcements: List<AnnouncementItem>,
-    dismissedAnnouncementKeys: Set<String>,
-    voiceLabel: String,
+    chatState: ChatUiState,
+    workspace: ChatWorkspaceContext,
+    mediaRepository: DeviceMediaRepository,
+    onChatIntent: (ChatIntent) -> Unit,
     onOpenDrawer: () -> Unit,
-    onNewChat: () -> Unit,
     onStartVoiceCall: () -> Unit,
-    onSendMessage: (String) -> Unit,
-    onStopStreaming: () -> Unit,
     onToggleKb: (String) -> Unit,
     onSelectRoleModel: (role: String, modelId: String?) -> Unit,
     onClearRoleModels: () -> Unit,
     onDismissAnnouncement: (key: String) -> Unit,
-    onResolveInterrupt: (action: String, inputText: String?) -> Unit,
 ) {
+    val threadTitle = chatState.activeThread?.title
+    val messages = chatState.messages
+    val isLoadingMessages = chatState.isLoadingMessages
+    val isStreaming = chatState.isStreaming
+    val streamError = chatState.streamError
+    val pendingInterrupt = chatState.pendingInterrupt
+    val knowledgeBases = workspace.knowledgeBases
+    val mountedKbIds = workspace.mountedKbIds
+    val modelCatalog = workspace.modelCatalog
+    val selectedModels = workspace.selectedModels
+    val announcements = workspace.announcements
+    val dismissedAnnouncementKeys = workspace.dismissedAnnouncementKeys
+    val voiceLabel = workspace.voiceLabel
+    val onNewChat: () -> Unit = { onChatIntent(ChatIntent.NewChat) }
+    val onSendMessage: (String) -> Unit = { text -> onChatIntent(ChatIntent.SendMessage(text, knowledgeBases)) }
+    val onStopStreaming: () -> Unit = { onChatIntent(ChatIntent.StopStreaming) }
+    val onResolveInterrupt: (String, String?) -> Unit = { action, input ->
+        onChatIntent(ChatIntent.ResolveInterrupt(action, input))
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -273,6 +292,7 @@ fun ChatWorkspaceScreen(
         },
         bottomBar = {
             ChatComposerBar(
+                mediaRepository = mediaRepository,
                 text = inputText,
                 onTextChange = { inputText = it },
                 isStreaming = isStreaming,
@@ -319,8 +339,7 @@ fun ChatWorkspaceScreen(
                             onSendMessage(trimmed)
                         } else {
                             scope.launch {
-                                val combined = buildOutgoingMessageWithAttachments(
-                                    context = context,
+                                val combined = mediaRepository.buildOutgoingMessageWithAttachments(
                                     userText = trimmed,
                                     attachments = attachmentsSnapshot,
                                 )
@@ -1107,6 +1126,7 @@ private fun HitlInterruptCard(
 
 @Composable
 private fun ChatComposerBar(
+    mediaRepository: DeviceMediaRepository,
     text: String,
     onTextChange: (String) -> Unit,
     isStreaming: Boolean,
@@ -1151,6 +1171,7 @@ private fun ChatComposerBar(
             ) {
                 pendingAttachments.forEach { att ->
                     PendingAttachmentChip(
+                        mediaRepository = mediaRepository,
                         attachment = att,
                         onRemove = { onRemoveAttachment(att.id) },
                     )
@@ -1320,6 +1341,7 @@ private fun ChatComposerBar(
 
         AnimatedVisibility(visible = attachmentPanelOpen) {
             ComposerAttachmentTray(
+                mediaRepository = mediaRepository,
                 mountedKbCount = mountedKbs.size,
                 pendingAttachments = pendingAttachments,
                 onClose = onCloseAttachmentPanel,
@@ -1334,13 +1356,13 @@ private fun ChatComposerBar(
 
 @Composable
 private fun PendingAttachmentChip(
+    mediaRepository: DeviceMediaRepository,
     attachment: ComposerAttachment,
     onRemove: () -> Unit,
 ) {
-    val context = LocalContext.current
     if (attachment.isImage) {
         val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = attachment.uri) {
-            value = loadAttachmentThumbnail(context, attachment.uri, sizePx = 160)
+            value = mediaRepository.loadThumbnail(attachment.uri, sizePx = 160)
         }
         Box(modifier = Modifier.size(60.dp)) {
             Surface(
@@ -1407,7 +1429,7 @@ private fun PendingAttachmentChip(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val sizeText = formatAttachmentSize(attachment.sizeBytes)
+                    val sizeText = AttachmentMessageComposer.formatFileSize(attachment.sizeBytes)
                     if (sizeText.isNotBlank()) {
                         Text(
                             text = sizeText,

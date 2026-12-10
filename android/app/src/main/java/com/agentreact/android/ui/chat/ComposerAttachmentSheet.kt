@@ -1,17 +1,8 @@
 package com.agentreact.android.ui.chat
 
 import android.Manifest
-import android.content.ContentUris
-import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
-import android.provider.MediaStore
-import android.provider.OpenableColumns
-import android.util.LruCache
-import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,7 +61,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -82,236 +72,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
+import com.agentreact.android.core.media.ComposerAttachment
+import com.agentreact.android.core.media.DeviceMediaRepository
+import com.agentreact.android.core.media.GalleryPhotoItem
 import com.agentreact.android.ui.theme.FlTonalCard
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.UUID
-
-data class ComposerAttachment(
-    val id: String = UUID.randomUUID().toString(),
-    val uri: Uri,
-    val displayName: String,
-    val mimeType: String,
-    val sizeBytes: Long,
-    val isImage: Boolean,
-)
-
-private data class GalleryPhotoItem(
-    val id: Long,
-    val uri: Uri,
-    val displayName: String,
-    val mimeType: String,
-    val sizeBytes: Long,
-)
-
-private val thumbnailCache = object : LruCache<String, ImageBitmap>(80) {}
-
-internal fun formatAttachmentSize(bytes: Long): String {
-    if (bytes <= 0L) return ""
-    return when {
-        bytes < 1024L -> "${bytes} B"
-        bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024f)} KB"
-        else -> "${"%.1f".format(bytes / 1024f / 1024f)} MB"
-    }
-}
-
-internal fun resolveUriAttachment(context: Context, uri: Uri, forceImage: Boolean = false): ComposerAttachment {
-    val resolver = context.contentResolver
-    var name = uri.lastPathSegment?.substringAfterLast('/') ?: "未命名文件"
-    var size = 0L
-    runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0 && !c.isNull(nameIdx)) {
-                    name = c.getString(nameIdx)
-                }
-                if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
-                    size = c.getLong(sizeIdx)
-                }
-            }
-        }
-    }
-    val mime = resolver.getType(uri) ?: if (forceImage) "image/jpeg" else "application/octet-stream"
-    val isImage = forceImage || mime.startsWith("image/", ignoreCase = true)
-    return ComposerAttachment(
-        uri = uri,
-        displayName = name,
-        mimeType = mime,
-        sizeBytes = size,
-        isImage = isImage,
-    )
-}
-
-internal suspend fun loadAttachmentThumbnail(context: Context, uri: Uri, sizePx: Int = 240): ImageBitmap? {
-    val cacheKey = "${uri}_$sizePx"
-    thumbnailCache.get(cacheKey)?.let { return it }
-    return withContext(Dispatchers.IO) {
-        val bmp: Bitmap? = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
-            } else {
-                decodeSampledBitmap(context, uri, sizePx)
-            }
-        }.getOrNull() ?: runCatching {
-            decodeSampledBitmap(context, uri, sizePx)
-        }.getOrNull()
-
-        bmp?.asImageBitmap()?.also { thumbnailCache.put(cacheKey, it) }
-    }
-}
-
-private fun decodeSampledBitmap(context: Context, uri: Uri, reqSize: Int): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, bounds)
-    }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (bounds.outWidth / sample > reqSize * 2 || bounds.outHeight / sample > reqSize * 2) {
-        sample *= 2
-    }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return context.contentResolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, opts)
-    }
-}
-
-private val TEXT_LIKE_EXTENSIONS = setOf(
-    "txt", "md", "markdown", "json", "csv", "tsv", "log", "xml", "yaml", "yml",
-    "toml", "ini", "conf", "py", "kt", "kts", "java", "js", "jsx", "ts", "tsx",
-    "html", "htm", "css", "scss", "sql", "sh", "bash", "c", "cpp", "h", "hpp",
-    "go", "rs", "rb", "php", "swift",
-)
-
-internal suspend fun buildOutgoingMessageWithAttachments(
-    context: Context,
-    userText: String,
-    attachments: List<ComposerAttachment>,
-): String = withContext(Dispatchers.IO) {
-    if (attachments.isEmpty()) return@withContext userText.trim()
-    val parts = mutableListOf<String>()
-    val trimmed = userText.trim()
-    if (trimmed.isNotEmpty()) {
-        parts.add(trimmed)
-    }
-
-    var remainingBudget = 12_000
-    attachments.forEach { att ->
-        val sizeStr = formatAttachmentSize(att.sizeBytes).let { if (it.isNotBlank()) " ($it)" else "" }
-        val ext = att.displayName.substringAfterLast('.', "").lowercase()
-        val isTextFile = !att.isImage && (
-            att.mimeType.startsWith("text/", ignoreCase = true) ||
-                att.mimeType in setOf("application/json", "application/xml", "application/javascript") ||
-                ext in TEXT_LIKE_EXTENSIONS
-            )
-
-        if (isTextFile && remainingBudget > 256) {
-            val content = runCatching {
-                context.contentResolver.openInputStream(att.uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
-                    val buf = CharArray(remainingBudget)
-                    val read = reader.read(buf)
-                    if (read > 0) String(buf, 0, read) else ""
-                }
-            }.getOrNull().orEmpty()
-
-            if (content.isNotBlank()) {
-                val truncated = content.length >= remainingBudget
-                remainingBudget = (remainingBudget - content.length).coerceAtLeast(0)
-                val suffix = if (truncated) "\n…（文件内容已截断）" else ""
-                parts.add("【附件文件：${att.displayName}$sizeStr】\n```\n$content$suffix\n```")
-            } else {
-                parts.add("【已附加文件：${att.displayName}$sizeStr】")
-            }
-        } else if (att.isImage) {
-            parts.add("【已附加图片：${att.displayName}$sizeStr】")
-        } else {
-            parts.add("【已附加文件：${att.displayName}$sizeStr】")
-        }
-    }
-
-    parts.joinToString("\n\n").take(15_800)
-}
-
-private fun hasGalleryReadPermission(context: Context): Boolean {
-    return when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
-        }
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-        }
-        else -> {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
-    }
-}
-
-private fun galleryPermissionsToRequest(): Array<String> = when {
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
-        Manifest.permission.READ_MEDIA_IMAGES,
-        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-    )
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
-        Manifest.permission.READ_MEDIA_IMAGES,
-    )
-    else -> arrayOf(
-        Manifest.permission.READ_EXTERNAL_STORAGE,
-    )
-}
-
-private suspend fun queryDevicePhotos(context: Context, limit: Int = 500): List<GalleryPhotoItem> =
-    withContext(Dispatchers.IO) {
-        val result = mutableListOf<GalleryPhotoItem>()
-        val projection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.MIME_TYPE,
-            MediaStore.Images.Media.SIZE,
-        )
-        runCatching {
-            context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                "${MediaStore.Images.Media.DATE_MODIFIED} DESC",
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE)
-                val sizeCol = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
-                while (cursor.moveToNext() && result.size < limit) {
-                    val id = cursor.getLong(idCol)
-                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    val name = if (nameCol >= 0 && !cursor.isNull(nameCol)) cursor.getString(nameCol) else "IMG_$id.jpg"
-                    val mime = if (mimeCol >= 0 && !cursor.isNull(mimeCol)) cursor.getString(mimeCol) else "image/jpeg"
-                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
-                    result.add(GalleryPhotoItem(id, uri, name, mime, size))
-                }
-            }
-        }
-        result
-    }
-
-private fun createTempCameraUri(context: Context): Uri {
-    val dir = File(context.cacheDir, "captures").apply { mkdirs() }
-    val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
-    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-}
 
 /**
  * 紧贴输入框下方的内联扩展托盘（不遮挡输入框）：
  * - 顶部四宫格：知识库 / 打电话 / 文件 / 拍照
  * - 下方 4 列相册照片：点击即实时同步到上方输入框预览条，无需额外点「添加」；选完可直接点输入框打字或发送
  * - 向上滑动手势或上滑相册区域平滑展开至近全屏浏览全部照片，下滑自动收起
+ * - 非 UI 媒体查询、权限判断与缩略图缓存均委托给 [DeviceMediaRepository]。
  */
 @Composable
 fun ComposerAttachmentTray(
+    mediaRepository: DeviceMediaRepository,
     mountedKbCount: Int,
     pendingAttachments: List<ComposerAttachment>,
     onClose: () -> Unit,
@@ -332,7 +107,7 @@ fun ComposerAttachmentTray(
         label = "attachment_tray_height",
     )
 
-    var galleryGranted by remember { mutableStateOf(hasGalleryReadPermission(context)) }
+    var galleryGranted by remember { mutableStateOf(mediaRepository.hasGalleryReadPermission()) }
     var photos by remember { mutableStateOf<List<GalleryPhotoItem>>(emptyList()) }
     var loadingPhotos by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -341,7 +116,7 @@ fun ComposerAttachmentTray(
     val galleryPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
-        galleryGranted = hasGalleryReadPermission(context)
+        galleryGranted = mediaRepository.hasGalleryReadPermission()
     }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
@@ -350,7 +125,7 @@ fun ComposerAttachmentTray(
         val captured = pendingCameraUri
         pendingCameraUri = null
         if (success && captured != null) {
-            onAddAttachments(listOf(resolveUriAttachment(context, captured, forceImage = true)))
+            onAddAttachments(listOf(mediaRepository.resolveUriAttachment(captured, forceImage = true)))
         }
     }
 
@@ -358,7 +133,7 @@ fun ComposerAttachmentTray(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
-            val uri = createTempCameraUri(context)
+            val uri = mediaRepository.createTempCameraUri()
             pendingCameraUri = uri
             takePictureLauncher.launch(uri)
         }
@@ -368,7 +143,7 @@ fun ComposerAttachmentTray(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            onAddAttachments(uris.map { resolveUriAttachment(context, it, forceImage = false) })
+            onAddAttachments(uris.map { mediaRepository.resolveUriAttachment(it, forceImage = false) })
         }
     }
 
@@ -376,14 +151,14 @@ fun ComposerAttachmentTray(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 9),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            onAddAttachments(uris.map { resolveUriAttachment(context, it, forceImage = true) })
+            onAddAttachments(uris.map { mediaRepository.resolveUriAttachment(it, forceImage = true) })
         }
     }
 
     LaunchedEffect(galleryGranted) {
         if (galleryGranted) {
             loadingPhotos = true
-            photos = queryDevicePhotos(context)
+            photos = mediaRepository.queryDevicePhotos()
             loadingPhotos = false
         }
     }
@@ -419,7 +194,6 @@ fun ComposerAttachmentTray(
             .height(animatedHeight)
             .padding(top = 6.dp),
     ) {
-        // 顶部拖拽条：支持上滑展开全部照片 / 下滑收起或关闭
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -450,7 +224,6 @@ fun ComposerAttachmentTray(
             ) {}
         }
 
-        // 四宫格快捷操作：知识库 / 打电话 / 文件 / 拍照
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -507,7 +280,7 @@ fun ComposerAttachmentTray(
                         Manifest.permission.CAMERA,
                     ) == PackageManager.PERMISSION_GRANTED
                     if (granted) {
-                        val uri = createTempCameraUri(context)
+                        val uri = mediaRepository.createTempCameraUri()
                         pendingCameraUri = uri
                         takePictureLauncher.launch(uri)
                     } else {
@@ -520,7 +293,6 @@ fun ComposerAttachmentTray(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // 相册标题栏
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -585,7 +357,9 @@ fun ComposerAttachmentTray(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(
-                            onClick = { galleryPermissionLauncher.launch(galleryPermissionsToRequest()) },
+                            onClick = {
+                                galleryPermissionLauncher.launch(mediaRepository.galleryPermissionsToRequest())
+                            },
                             modifier = Modifier.weight(1f),
                         ) {
                             Text("授权相册")
@@ -640,6 +414,7 @@ fun ComposerAttachmentTray(
                     items(photos, key = { it.id }) { photo ->
                         val selectedIndex = selectedUriOrder.indexOf(photo.uri)
                         GalleryPhotoTile(
+                            mediaRepository = mediaRepository,
                             photo = photo,
                             selectedNumber = if (selectedIndex >= 0) selectedIndex + 1 else null,
                             onToggle = {
@@ -737,13 +512,13 @@ private fun AttachmentActionTile(
 
 @Composable
 private fun GalleryPhotoTile(
+    mediaRepository: DeviceMediaRepository,
     photo: GalleryPhotoItem,
     selectedNumber: Int?,
     onToggle: () -> Unit,
 ) {
-    val context = LocalContext.current
     val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = photo.uri) {
-        value = loadAttachmentThumbnail(context, photo.uri, sizePx = 220)
+        value = mediaRepository.loadThumbnail(photo.uri, sizePx = 220)
     }
 
     val selected = selectedNumber != null
