@@ -24,6 +24,27 @@ interface VoiceControlsProps {
 
 const voiceSettingsChanged = '语音设置已变化，请检查模型和音色，再开启语音通话';
 
+function createLinkedAbortController(...signals: Array<AbortSignal | undefined>) {
+  const controller = new AbortController();
+  const cleanups: Array<() => void> = [];
+  for (const signal of signals) {
+    if (!signal) continue;
+    if (signal.aborted) {
+      controller.abort();
+      break;
+    }
+    const onAbort = () => controller.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    cleanups.push(() => signal.removeEventListener('abort', onAbort));
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      for (const cleanup of cleanups) cleanup();
+    },
+  };
+}
+
 export function VoiceControls({
   accountId,
   threadId,
@@ -35,6 +56,7 @@ export function VoiceControls({
   const [muted, setMuted] = useState(false);
   const [settingsError, setSettingsError] = useState<string>();
   const activeSelection = useRef<VoiceSelection | null>(null);
+  const callSessionAbortRef = useRef<AbortController | null>(null);
   const callThreadIdRef = useRef<string | undefined>(threadId);
   const prevThreadIdRef = useRef<string | undefined>(threadId);
 
@@ -65,6 +87,11 @@ export function VoiceControls({
     if (threadId) callThreadIdRef.current = threadId;
   }, [threadId]);
 
+  useEffect(() => () => {
+    callSessionAbortRef.current?.abort();
+    callSessionAbortRef.current = null;
+  }, []);
+
   const voiceLabel = useMemo(() => {
     if (!voiceId || !config.data) return '默认音色';
     const sys = config.data.system_voices.find((item) => item.id === voiceId);
@@ -86,14 +113,16 @@ export function VoiceControls({
   }, [onEnsureThread]);
 
   const dispatchVoiceTurn = useCallback(async (input: { audio?: Blob; text?: string }, signal?: AbortSignal) => {
-    if (!asrId || !voiceId) return;
-    const target = voicePlaybackTarget(queryClient.getQueryData(voiceConfigurationKey(accountId)), voiceId);
-    if (!target) {
-      setSettingsError(voiceSettingsChanged);
-      return;
-    }
+    const linked = createLinkedAbortController(callSessionAbortRef.current?.signal, signal);
     try {
+      if (linked.signal.aborted || !asrId || !voiceId) return;
+      const target = voicePlaybackTarget(queryClient.getQueryData(voiceConfigurationKey(accountId)), voiceId);
+      if (!target) {
+        setSettingsError(voiceSettingsChanged);
+        return;
+      }
       const activeThreadId = await resolveThreadId();
+      if (linked.signal.aborted) return;
       await sendVoiceTurn({
         threadId: activeThreadId,
         audio: input.audio,
@@ -104,12 +133,15 @@ export function VoiceControls({
         speed,
         kbIds,
         models,
-      }, signal);
+      }, linked.signal);
     } catch (err) {
+      if (linked.signal.aborted) return;
       if (isVoiceSelectionError(err)) {
         setSettingsError(voiceSettingsChanged);
         void queryClient.invalidateQueries({ queryKey: voiceConfigurationKey(accountId) });
       }
+    } finally {
+      linked.dispose();
     }
   }, [accountId, asrId, kbIds, models, queryClient, resolveThreadId, sendVoiceTurn, speed, voiceId]);
 
@@ -123,9 +155,11 @@ export function VoiceControls({
   }, [asrId, assistantCaptionRef, models]);
 
   const handleBargeInConfirmed = useCallback((text: string) => {
+    const sessionSignal = callSessionAbortRef.current?.signal;
+    if (sessionSignal?.aborted) return;
     // 语义确认有效打断：立刻中止旧流并直接携带已转写文本进入新轮次（零二次 ASR）
     interrupt();
-    void dispatchVoiceTurn({ text });
+    void dispatchVoiceTurn({ text }, sessionSignal);
   }, [dispatchVoiceTurn, interrupt]);
 
   const {
@@ -147,6 +181,8 @@ export function VoiceControls({
 
   const hangUp = useCallback((message?: string) => {
     activeSelection.current = null;
+    callSessionAbortRef.current?.abort();
+    callSessionAbortRef.current = null;
     setMuted(false);
     stop();
     interrupt();
@@ -195,6 +231,8 @@ export function VoiceControls({
       openSettings();
       return;
     }
+    callSessionAbortRef.current?.abort();
+    callSessionAbortRef.current = new AbortController();
     activeSelection.current = selection;
     callThreadIdRef.current = threadId;
     setMuted(false);

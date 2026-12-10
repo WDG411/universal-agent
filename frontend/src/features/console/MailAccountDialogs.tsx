@@ -1,6 +1,6 @@
-// 发信邮箱池管理弹窗集合：新建/编辑 SMTP 配置（支持密码回显）、连通性测试与删除确认。
+// 发信邮箱池管理弹窗集合：新建/编辑 SMTP 配置（支持按需解密密码回显）、连通性测试与删除确认。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { toast } from 'sonner';
 import type { MailAccountItem } from '@/protocol/api';
@@ -9,6 +9,7 @@ import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { Switch } from '@/shared/components/ui/Switch';
+import { decryptTransportSecret, isTransportSecret } from '@/shared/lib/secretTransport';
 import {
   useCreateMailAccount,
   useDeleteMailAccount,
@@ -49,13 +50,19 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
 
   const isEdit = editor?.kind === 'edit';
   const editItem = isEdit ? editor.item : null;
+  const rawPassword = editItem?.password ?? null;
+  const needsDecrypt = Boolean(rawPassword && isTransportSecret(rawPassword));
+  const initialPlainPassword = rawPassword && !needsDecrypt ? rawPassword : '';
 
   const [name, setName] = useState(editItem?.name ?? '');
   const [smtpHost, setSmtpHost] = useState(editItem?.smtp_host ?? 'smtp.qq.com');
   const [smtpPort, setSmtpPort] = useState(String(editItem?.smtp_port ?? 465));
   const [useTls, setUseTls] = useState(editItem?.use_tls ?? true);
   const [username, setUsername] = useState(editItem?.username ?? '');
-  const [password, setPassword] = useState(editItem?.password ?? '');
+  const [initialPassword, setInitialPassword] = useState(initialPlainPassword);
+  const [password, setPassword] = useState(initialPlainPassword);
+  const [decrypting, setDecrypting] = useState(needsDecrypt);
+  const [decryptError, setDecryptError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [fromEmail, setFromEmail] = useState(editItem?.from_email ?? '');
   const [fromName, setFromName] = useState(editItem?.from_name ?? 'Universal Agent');
@@ -63,8 +70,35 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
   const [enabled, setEnabled] = useState(editItem?.enabled ?? true);
   const [testRecipient, setTestRecipient] = useState(defaultTestEmail);
 
+  useEffect(() => {
+    if (!isEdit || !rawPassword || !isTransportSecret(rawPassword)) {
+      return undefined;
+    }
+    let cancelled = false;
+    void decryptTransportSecret(rawPassword).then((result) => {
+      if (cancelled) return;
+      if (result.ok) {
+        const plain = result.value ?? '';
+        setInitialPassword(plain);
+        setPassword(plain);
+        setDecryptError(null);
+      } else {
+        setInitialPassword('');
+        setPassword('');
+        setDecryptError(result.reason);
+      }
+      setDecrypting(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isEdit, rawPassword]);
+
+  const secretBlocked = isEdit && (decrypting || Boolean(decryptError));
+
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (secretBlocked) return;
     const portNum = Number(smtpPort);
     const prioNum = Number(priority);
     if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
@@ -108,7 +142,6 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
     }
 
     if (editor?.kind === 'edit') {
-      const initialPassword = editor.item.password ?? '';
       const nextPassword = password !== initialPassword ? (password || null) : null;
       updateMutation.mutate(
         {
@@ -328,21 +361,26 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                     id="mail-pass"
                     type={showPassword ? 'text' : 'password'}
                     value={password}
+                    disabled={secretBlocked}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="输入邮箱授权码 / 密码"
+                    placeholder={decrypting ? '正在解密授权码…' : '输入邮箱授权码 / 密码'}
                     autoComplete="new-password"
                     required={editor.kind === 'create'}
                     className="pr-9"
                   />
                   <button
                     type="button"
+                    disabled={secretBlocked}
                     aria-label={showPassword ? '隐藏授权码' : '显示授权码'}
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                    className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {showPassword ? <EyeOff aria-hidden="true" className="size-3.5" /> : <Eye aria-hidden="true" className="size-3.5" />}
                   </button>
                 </div>
+                {decryptError && (
+                  <p role="alert" className="text-xs text-[#DC2626]">{decryptError}</p>
+                )}
               </div>
             </div>
 
@@ -388,7 +426,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
               <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
                 取消
               </Button>
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" disabled={busy || secretBlocked}>
                 {busy ? '保存中…' : '保存'}
               </Button>
             </div>

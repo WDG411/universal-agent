@@ -1,8 +1,9 @@
-// 控制台共享查询键、密文解包原语与声明式变更 Hook（消除各子域重复的 invalidate/optimistic 模板代码）。
+// 控制台共享查询键、密文透传原语与声明式变更 Hook（消除各子域重复的 invalidate/optimistic 模板代码）。
+// 密文字段保留在 React Query 缓存中，仅在对应编辑弹窗打开时按需在本地解密。
 
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { httpGet, httpPost } from '@/shared/api/http';
-import { decryptTransportSecret, getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
+import { getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
 export const CONSOLE_USERS_STALE_MS = 30_000;
 export const CONSOLE_LIST_STALE_MS = 2 * 60_000;
@@ -19,21 +20,12 @@ export const consoleQueryKeys = {
   mailAccounts: ['console', 'mail-accounts'] as const,
 };
 
-export async function decryptPasswordField<T extends { password?: string | null }>(item: T): Promise<T> {
-  if (item.password === undefined || item.password === null) return item;
-  return {
-    ...item,
-    password: await decryptTransportSecret(item.password),
-  };
-}
-
 export async function getSecretList<T extends { password?: string | null }>(
   path: string,
   signal?: AbortSignal,
 ): Promise<T[]> {
   const headers = await getClientPubkeyHeaders();
-  const list = await httpGet<T[]>(path, undefined, signal, headers);
-  return Promise.all(list.map(decryptPasswordField));
+  return httpGet<T[]>(path, undefined, signal, headers);
 }
 
 export async function postSecretItem<TReq, TRes extends { password?: string | null }>(
@@ -41,8 +33,7 @@ export async function postSecretItem<TReq, TRes extends { password?: string | nu
   body: TReq,
 ): Promise<TRes> {
   const headers = await getClientPubkeyHeaders();
-  const item = await httpPost<TReq, TRes>(path, body, undefined, headers);
-  return decryptPasswordField(item);
+  return httpPost<TReq, TRes>(path, body, undefined, headers);
 }
 
 interface ConsoleMutationOptions<TReq, TRes> {

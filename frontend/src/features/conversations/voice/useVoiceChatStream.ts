@@ -160,6 +160,8 @@ export function useVoiceChatStream() {
   }, [stopAudio]);
 
   const sendVoiceTurn = useCallback(async (params: VoiceTurnParams, externalSignal?: AbortSignal) => {
+    if (externalSignal?.aborted) return;
+
     interrupt();
     const controller = new AbortController();
     streamControllerRef.current = controller;
@@ -285,8 +287,10 @@ export function useVoiceChatStream() {
       }
     } finally {
       externalSignal?.removeEventListener('abort', onExternalAbort);
-      if (streamControllerRef.current === controller) {
+      const isCurrentStream = streamControllerRef.current === controller;
+      if (isCurrentStream) {
         streamControllerRef.current = null;
+        setIsStreaming(false);
       }
       const ownsController = useChatStore.getState().controllers[params.threadId] === controller;
       if (ownsController) {
@@ -295,7 +299,6 @@ export function useVoiceChatStream() {
         void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(params.threadId) });
         void queryClient.invalidateQueries({ queryKey: threadQueryKeys.state(params.threadId) });
       }
-      setIsStreaming(false);
     }
   }, [drainAudio, interrupt, queryClient, stopAudio]);
 

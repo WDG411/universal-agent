@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, Header
 
 from app.common.schemas import OkResponse
-from app.core.crypto import CLIENT_PUBKEY_HEADER, seal_secret_for_client
+from app.core.crypto import CLIENT_PUBKEY_HEADER, decrypt_key, encrypt_key, seal_secret_for_client
 from app.infra.idempotency import optional_idempotency_key, run_idempotent
 from app.modules.auth.deps import require_permission
 from app.modules.auth.models import User
@@ -50,14 +50,25 @@ async def create_mail_account(
     idempotency_key: str | None = Depends(optional_idempotency_key),
     client_pubkey: str | None = Header(default=None, alias=CLIENT_PUBKEY_HEADER),
 ) -> MailAccountItem:
-    created = await run_idempotent(
+    async def _create_with_encrypted_password() -> MailAccountItem:
+        created = await service.create_mail_account(actor, request)
+        if created.password is not None:
+            return created.model_copy(update={"password": encrypt_key(created.password).decode("ascii")})
+        return created
+
+    cached = await run_idempotent(
         scope="console-mail-create",
         actor_id=actor.id,
         key=idempotency_key,
         response_model=MailAccountItem,
-        action=lambda: service.create_mail_account(actor, request),
+        action=_create_with_encrypted_password,
     )
-    return _seal_mail_password(created, client_pubkey)
+    plain_item = (
+        cached.model_copy(update={"password": decrypt_key(cached.password.encode("ascii"))})
+        if cached.password is not None
+        else cached
+    )
+    return _seal_mail_password(plain_item, client_pubkey)
 
 
 @router.post("/mail-accounts/update", response_model=MailAccountItem, summary="更新发信邮箱配置")

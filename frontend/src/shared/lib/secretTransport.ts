@@ -4,6 +4,10 @@
 const TRANSPORT_SECRET_PREFIX = 'enc:v1:';
 export const CLIENT_PUBKEY_HEADER = 'X-Client-Pubkey';
 
+export type DecryptSecretResult =
+  | { ok: true; value: string | null }
+  | { ok: false; reason: string };
+
 interface EphemeralKeyPair {
   privateKey: CryptoKey;
   publicKeySpkiB64: string;
@@ -63,6 +67,10 @@ function getOrCreateKeyPair(): Promise<EphemeralKeyPair | null> {
   return keyPairPromise;
 }
 
+export function isTransportSecret(value: string | null | undefined): boolean {
+  return typeof value === 'string' && value.startsWith(TRANSPORT_SECRET_PREFIX);
+}
+
 /** 生成用于请求头的客户端临时公钥（不支持 WebCrypto 的非安全上下文自动降级为空头）。 */
 export async function getClientPubkeyHeaders(): Promise<Record<string, string>> {
   const pair = await getOrCreateKeyPair();
@@ -70,16 +78,30 @@ export async function getClientPubkeyHeaders(): Promise<Record<string, string>> 
   return { [CLIENT_PUBKEY_HEADER]: pair.publicKeySpkiB64 };
 }
 
-/** 解密后端使用客户端临时公钥封装的 `enc:v1:...` 混合密文；非密文值原样透传。 */
-export async function decryptTransportSecret(value: string | null | undefined): Promise<string | null> {
-  if (value === null || value === undefined) return null;
-  if (!value.startsWith(TRANSPORT_SECRET_PREFIX)) return value;
+/** 解密后端使用客户端临时公钥封装的 `enc:v1:...` 混合密文；返回显式判别联合类型以区分空值与解密失败。 */
+export async function decryptTransportSecret(value: string | null | undefined): Promise<DecryptSecretResult> {
+  if (value === null || value === undefined) {
+    return { ok: true, value: null };
+  }
+  if (!value.startsWith(TRANSPORT_SECRET_PREFIX)) {
+    return { ok: true, value };
+  }
 
   const pair = await getOrCreateKeyPair();
-  if (!pair) return null;
+  if (!pair) {
+    return {
+      ok: false,
+      reason: '当前浏览器环境不支持 WebCrypto 解密，请在 HTTPS 环境下刷新重试',
+    };
+  }
 
   const parts = value.slice(TRANSPORT_SECRET_PREFIX.length).split('.');
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) {
+    return {
+      ok: false,
+      reason: '凭据密文格式异常，请刷新页面重新拉取后再编辑',
+    };
+  }
 
   try {
     const wrappedKey = base64ToBytes(parts[0]);
@@ -103,8 +125,11 @@ export async function decryptTransportSecret(value: string | null | undefined): 
       aesKey,
       toArrayBuffer(ciphertext),
     );
-    return new TextDecoder().decode(plainBuffer);
+    return { ok: true, value: new TextDecoder().decode(plainBuffer) };
   } catch {
-    return null;
+    return {
+      ok: false,
+      reason: '凭据解密失败（会话密钥可能已失效），请刷新页面后重试',
+    };
   }
 }
