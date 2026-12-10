@@ -36,9 +36,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,8 +76,10 @@ import com.agentreact.android.core.network.ModelViewItem
 import com.agentreact.android.core.network.PlatformViewItem
 import com.agentreact.android.core.network.ProviderViewItem
 import com.agentreact.android.core.network.RoleViewItem
-import com.agentreact.android.ui.theme.FlPickerField
+import com.agentreact.android.ui.theme.FlDataTable
 import com.agentreact.android.ui.theme.FlSectionHeader
+import com.agentreact.android.ui.theme.FlTableColumn
+import com.agentreact.android.ui.theme.FlTableFilter
 import com.agentreact.android.ui.theme.FlTonalCard
 import kotlinx.coroutines.launch
 
@@ -99,7 +100,7 @@ private fun modelKindLabel(kind: String): String = when (kind) {
 }
 
 private fun formatQuota(remaining: Long?, total: Long?, unit: String?, exhausted: Boolean): String? {
-    if (exhausted) return "免费额度已耗尽"
+    if (exhausted) return "已耗尽"
     if (total == null || remaining == null) return null
     val suffix = when (unit) {
         "tokens" -> "tokens"
@@ -107,7 +108,7 @@ private fun formatQuota(remaining: Long?, total: Long?, unit: String?, exhausted
         "seconds" -> "秒"
         else -> unit.orEmpty()
     }
-    return "余 $remaining / $total $suffix".trim()
+    return "$remaining / $total $suffix".trim()
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -132,7 +133,6 @@ fun ModelsScreen(
     var editingModel by remember { mutableStateOf<ModelViewItem?>(null) }
     var creatingModel by remember { mutableStateOf(false) }
     var deletingModel by remember { mutableStateOf<ModelViewItem?>(null) }
-    var kindFilter by remember { mutableStateOf<String?>(null) }
 
     fun reload(silent: Boolean = false) {
         scope.launch {
@@ -175,24 +175,6 @@ fun ModelsScreen(
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
             )
-        },
-        floatingActionButton = {
-            if (canManage && activeTab != ModelConsoleTab.ROLES) {
-                FloatingActionButton(
-                    onClick = {
-                        if (activeTab == ModelConsoleTab.PLATFORMS) {
-                            creatingPlatform = true
-                        } else {
-                            creatingModel = true
-                        }
-                    },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = if (activeTab == ModelConsoleTab.PLATFORMS) "新增平台" else "新增模型",
-                    )
-                }
-            }
         },
     ) { innerPadding ->
         Column(
@@ -345,7 +327,7 @@ fun ModelsScreen(
                                                 Spacer(modifier = Modifier.height(3.dp))
                                                 Text(
                                                     text = displayLabel,
-                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -366,247 +348,367 @@ fun ModelsScreen(
                         }
 
                         ModelConsoleTab.MODELS -> {
-                            val kinds = remember(data.models) {
-                                data.models.map { it.kind }.distinct()
+                            val kindOptions = remember(data.models) {
+                                data.models.map { it.kind }.distinct().map { it to modelKindLabel(it) }
                             }
-                            val filtered = remember(data.models, kindFilter) {
-                                if (kindFilter == null) data.models else data.models.filter { it.kind == kindFilter }
+                            val platformOptions = remember(data.platforms) {
+                                data.platforms.map { it.id to it.name }
                             }
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                if (kinds.size > 1) {
-                                    item {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            FilterChip(
-                                                selected = kindFilter == null,
-                                                onClick = { kindFilter = null },
-                                                label = { Text("全部 (${data.models.size})") },
-                                            )
-                                            kinds.forEach { k ->
-                                                FilterChip(
-                                                    selected = kindFilter == k,
-                                                    onClick = { kindFilter = if (kindFilter == k) null else k },
-                                                    label = { Text(modelKindLabel(k)) },
-                                                )
-                                            }
-                                        }
+                            val statusOptions = remember {
+                                listOf("enabled" to "已启用", "disabled" to "已停用")
+                            }
+                            val modelFilters = remember(kindOptions, platformOptions) {
+                                buildList {
+                                    if (kindOptions.isNotEmpty()) {
+                                        add(FlTableFilter<ModelViewItem>("kind", "类型", kindOptions) { it.kind })
                                     }
-                                }
-                                items(filtered, key = { it.id }) { model ->
-                                    val platform = platformMap[model.platformId]
-                                    val quotaText = formatQuota(
-                                        model.quotaRemaining,
-                                        model.quotaTotal,
-                                        model.quotaUnit,
-                                        model.quotaExhausted,
+                                    if (platformOptions.isNotEmpty()) {
+                                        add(FlTableFilter<ModelViewItem>("platform", "平台", platformOptions) { it.platformId })
+                                    }
+                                    add(
+                                        FlTableFilter<ModelViewItem>("status", "状态", statusOptions) {
+                                            if (it.enabled) "enabled" else "disabled"
+                                        },
                                     )
-                                    FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                                        Column(modifier = Modifier.padding(16.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = model.displayName,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Text(
-                                                        text = "${platform?.name ?: "未知平台"} · ${model.upstreamName}",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                                Switch(
-                                                    checked = model.enabled,
-                                                    enabled = canManage && !busy,
-                                                    onCheckedChange = { checked ->
-                                                        scope.launch {
-                                                            busy = true
-                                                            errorMsg = null
-                                                            runCatching {
-                                                                apiClient.updateModel(
-                                                                    ModelUpdateRequest(
-                                                                        id = model.id,
-                                                                        displayName = model.displayName,
-                                                                        upstreamName = model.upstreamName,
-                                                                        platformId = model.platformId,
-                                                                        kind = model.kind,
-                                                                        enabled = checked,
-                                                                        temperature = model.temperature,
-                                                                        maxTokens = model.maxTokens,
-                                                                        disableThinking = model.disableThinking,
-                                                                        dimensions = model.dimensions,
-                                                                    ),
-                                                                )
-                                                            }.onSuccess {
-                                                                feedback = if (checked) "已启用 ${model.displayName}" else "已停用 ${model.displayName}"
-                                                                reload(silent = true)
-                                                                onCatalogMutated()
-                                                            }.onFailure {
-                                                                errorMsg = it.message ?: "更新模型状态失败"
-                                                            }
-                                                            busy = false
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                                ) {
-                                                    Text(
-                                                        text = modelKindLabel(model.kind),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                    )
-                                                }
-                                                model.dimensions?.let { dim ->
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                    ) {
-                                                        Text(
-                                                            text = "${dim}维",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                        )
-                                                    }
-                                                }
-                                                if (model.disableThinking) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                    ) {
-                                                        Text(
-                                                            text = "关闭思考",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                        )
-                                                    }
-                                                }
-                                                quotaText?.let { q ->
-                                                    Surface(
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        color = if (model.quotaExhausted) {
-                                                            MaterialTheme.colorScheme.errorContainer
-                                                        } else {
-                                                            MaterialTheme.colorScheme.tertiaryContainer
-                                                        },
-                                                    ) {
-                                                        Text(
-                                                            text = q,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (model.quotaExhausted) {
-                                                                MaterialTheme.colorScheme.onErrorContainer
-                                                            } else {
-                                                                MaterialTheme.colorScheme.onTertiaryContainer
-                                                            },
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (canManage) {
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.End,
-                                                ) {
-                                                    TextButton(
-                                                        onClick = { editingModel = model },
-                                                        enabled = !busy,
-                                                    ) {
-                                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(modifier = Modifier.width(4.dp))
-                                                        Text("编辑")
-                                                    }
-                                                    TextButton(
-                                                        onClick = { deletingModel = model },
-                                                        enabled = !busy,
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Rounded.Delete,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.error,
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                        Spacer(modifier = Modifier.width(4.dp))
-                                                        Text("删除", color = MaterialTheme.colorScheme.error)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
-                        }
-
-                        ModelConsoleTab.PLATFORMS -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                items(data.platforms, key = { it.id }) { platform ->
-                                    val providerLabel = data.providers.firstOrNull { it.name == platform.provider }?.label
-                                        ?: platform.provider
-                                    val count = data.models.count { it.platformId == platform.id }
-                                    FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                                        Column(modifier = Modifier.padding(16.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = platform.name,
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                    Text(
-                                                        text = "$providerLabel · $count 个模型 · ${if (platform.hasApiKey) "已配置密钥" else "未配置密钥"}",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                            }
-                                            platform.baseUrl?.takeIf { it.isNotBlank() }?.let { url ->
-                                                Spacer(modifier = Modifier.height(6.dp))
+                            val modelColumns = remember(platformMap, canManage, busy) {
+                                buildList<FlTableColumn<ModelViewItem>> {
+                                    add(
+                                        FlTableColumn(
+                                            id = "name",
+                                            header = "模型名称",
+                                            width = 185.dp,
+                                            sortKey = { it.displayName.lowercase() },
+                                        ) { model ->
+                                            Column {
                                                 Text(
-                                                    text = url,
+                                                    text = model.displayName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = model.upstreamName,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 2,
+                                                    maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                            if (canManage) {
-                                                Spacer(modifier = Modifier.height(8.dp))
+                                        },
+                                    )
+                                    add(
+                                        FlTableColumn(
+                                            id = "kind",
+                                            header = "类型",
+                                            width = 84.dp,
+                                            sortKey = { it.kind },
+                                        ) { model ->
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = modelKindLabel(model.kind),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        },
+                                    )
+                                    add(
+                                        FlTableColumn(
+                                            id = "platform",
+                                            header = "所属平台",
+                                            width = 120.dp,
+                                            sortKey = { platformMap[it.platformId]?.name.orEmpty().lowercase() },
+                                        ) { model ->
+                                            Text(
+                                                text = platformMap[model.platformId]?.name ?: "未知平台",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                    add(
+                                        FlTableColumn(
+                                            id = "quota",
+                                            header = "剩余额度",
+                                            width = 136.dp,
+                                            sortKey = { it.quotaRemaining ?: Long.MAX_VALUE },
+                                        ) { model ->
+                                            val quotaText = formatQuota(
+                                                model.quotaRemaining,
+                                                model.quotaTotal,
+                                                model.quotaUnit,
+                                                model.quotaExhausted,
+                                            )
+                                            if (quotaText != null) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = if (model.quotaExhausted) {
+                                                        MaterialTheme.colorScheme.errorContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.tertiaryContainer
+                                                    },
+                                                ) {
+                                                    Text(
+                                                        text = quotaText,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (model.quotaExhausted) {
+                                                            MaterialTheme.colorScheme.onErrorContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                                        },
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    text = "—",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        },
+                                    )
+                                    add(
+                                        FlTableColumn(
+                                            id = "status",
+                                            header = "启用",
+                                            width = 76.dp,
+                                            alignment = Alignment.Center,
+                                            sortKey = { if (it.enabled) 0 else 1 },
+                                        ) { model ->
+                                            Switch(
+                                                checked = model.enabled,
+                                                enabled = canManage && !busy,
+                                                onCheckedChange = { checked ->
+                                                    scope.launch {
+                                                        busy = true
+                                                        errorMsg = null
+                                                        runCatching {
+                                                            apiClient.updateModel(
+                                                                ModelUpdateRequest(
+                                                                    id = model.id,
+                                                                    displayName = model.displayName,
+                                                                    upstreamName = model.upstreamName,
+                                                                    platformId = model.platformId,
+                                                                    kind = model.kind,
+                                                                    enabled = checked,
+                                                                    temperature = model.temperature,
+                                                                    maxTokens = model.maxTokens,
+                                                                    disableThinking = model.disableThinking,
+                                                                    dimensions = model.dimensions,
+                                                                ),
+                                                            )
+                                                        }.onSuccess {
+                                                            feedback = if (checked) "已启用 ${model.displayName}" else "已停用 ${model.displayName}"
+                                                            reload(silent = true)
+                                                            onCatalogMutated()
+                                                        }.onFailure {
+                                                            errorMsg = it.message ?: "更新模型状态失败"
+                                                        }
+                                                        busy = false
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    )
+                                    if (canManage) {
+                                        add(
+                                            FlTableColumn(
+                                                id = "actions",
+                                                header = "操作",
+                                                width = 96.dp,
+                                                alignment = Alignment.CenterEnd,
+                                            ) { model ->
                                                 Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.End,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    IconButton(
+                                                        onClick = { editingModel = model },
+                                                        enabled = !busy,
+                                                        modifier = Modifier.size(34.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Edit,
+                                                            contentDescription = "编辑",
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { deletingModel = model },
+                                                        enabled = !busy,
+                                                        modifier = Modifier.size(34.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Delete,
+                                                            contentDescription = "删除",
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            FlDataTable(
+                                label = "模型",
+                                data = data.models,
+                                columns = modelColumns,
+                                getRowId = { it.id },
+                                filters = modelFilters,
+                                searchText = { m ->
+                                    "${m.displayName} ${m.upstreamName} ${platformMap[m.platformId]?.name.orEmpty()} ${modelKindLabel(m.kind)}"
+                                },
+                                searchPlaceholder = "搜索模型名称、标识或平台",
+                                action = if (canManage) {
+                                    {
+                                        FilledTonalButton(
+                                            onClick = { creatingModel = true },
+                                            enabled = !busy,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.height(42.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("新增", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+
+                        ModelConsoleTab.PLATFORMS -> {
+                            val providerOptions = remember(data.platforms, data.providers) {
+                                data.platforms.map { it.provider }.distinct().map { p ->
+                                    p to (data.providers.firstOrNull { it.name == p }?.label ?: p)
+                                }
+                            }
+                            val platformFilters = remember(providerOptions) {
+                                if (providerOptions.size > 1) {
+                                    listOf(FlTableFilter<PlatformViewItem>("provider", "服务商", providerOptions) { it.provider })
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                            val modelCountByPlatform = remember(data.models) {
+                                data.models.groupingBy { it.platformId }.eachCount()
+                            }
+                            val platformColumns = remember(data.providers, modelCountByPlatform, canManage, busy) {
+                                buildList<FlTableColumn<PlatformViewItem>> {
+                                    add(
+                                        FlTableColumn(
+                                            id = "name",
+                                            header = "平台名称",
+                                            width = 150.dp,
+                                            sortKey = { it.name.lowercase() },
+                                        ) { platform ->
+                                            Column {
+                                                Text(
+                                                    text = platform.name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = if (platform.hasApiKey) "已配置密钥" else "未配置密钥",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (platform.hasApiKey) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                    add(
+                                        FlTableColumn(
+                                            id = "provider",
+                                            header = "服务商",
+                                            width = 110.dp,
+                                            sortKey = { it.provider },
+                                        ) { platform ->
+                                            val providerLabel = data.providers.firstOrNull { it.name == platform.provider }?.label
+                                                ?: platform.provider
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = providerLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        },
+                                    )
+                                    add(
+                                        FlTableColumn(
+                                            id = "count",
+                                            header = "模型数",
+                                            width = 76.dp,
+                                            alignment = Alignment.Center,
+                                            sortKey = { modelCountByPlatform[it.id] ?: 0 },
+                                        ) { platform ->
+                                            Text(
+                                                text = "${modelCountByPlatform[platform.id] ?: 0}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        },
+                                    )
+                                    add(
+                                        FlTableColumn(
+                                            id = "baseUrl",
+                                            header = "接口地址",
+                                            width = 200.dp,
+                                            sortKey = { it.baseUrl.orEmpty() },
+                                        ) { platform ->
+                                            Text(
+                                                text = platform.baseUrl?.takeIf { it.isNotBlank() } ?: "默认地址",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                    )
+                                    if (canManage) {
+                                        add(
+                                            FlTableColumn(
+                                                id = "actions",
+                                                header = "操作",
+                                                width = 132.dp,
+                                                alignment = Alignment.CenterEnd,
+                                            ) { platform ->
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
                                                     if (platform.provider == "dashscope") {
-                                                        TextButton(
+                                                        IconButton(
                                                             enabled = !busy,
+                                                            modifier = Modifier.size(34.dp),
                                                             onClick = {
                                                                 scope.launch {
                                                                     busy = true
@@ -624,38 +726,69 @@ fun ModelsScreen(
                                                                 }
                                                             },
                                                         ) {
-                                                            Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                            Spacer(modifier = Modifier.width(4.dp))
-                                                            Text("同步百炼")
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.CloudSync,
+                                                                contentDescription = "同步百炼",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
                                                         }
                                                     }
-                                                    TextButton(
+                                                    IconButton(
                                                         onClick = { editingPlatform = platform },
                                                         enabled = !busy,
-                                                    ) {
-                                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(modifier = Modifier.width(4.dp))
-                                                        Text("编辑")
-                                                    }
-                                                    TextButton(
-                                                        onClick = { deletingPlatform = platform },
-                                                        enabled = !busy,
+                                                        modifier = Modifier.size(34.dp),
                                                     ) {
                                                         Icon(
-                                                            Icons.Rounded.Delete,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.error,
-                                                            modifier = Modifier.size(16.dp),
+                                                            imageVector = Icons.Rounded.Edit,
+                                                            contentDescription = "编辑",
+                                                            modifier = Modifier.size(18.dp),
                                                         )
-                                                        Spacer(modifier = Modifier.width(4.dp))
-                                                        Text("删除", color = MaterialTheme.colorScheme.error)
+                                                    }
+                                                    IconButton(
+                                                        onClick = { deletingPlatform = platform },
+                                                        enabled = !busy,
+                                                        modifier = Modifier.size(34.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Delete,
+                                                            contentDescription = "删除",
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
                                                     }
                                                 }
-                                            }
-                                        }
+                                            },
+                                        )
                                     }
                                 }
                             }
+
+                            FlDataTable(
+                                label = "平台",
+                                data = data.platforms,
+                                columns = platformColumns,
+                                getRowId = { it.id },
+                                filters = platformFilters,
+                                searchText = { p -> "${p.name} ${p.provider} ${p.baseUrl.orEmpty()}" },
+                                searchPlaceholder = "搜索平台名称、服务商或地址",
+                                action = if (canManage) {
+                                    {
+                                        FilledTonalButton(
+                                            onClick = { creatingPlatform = true },
+                                            enabled = !busy,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.height(42.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("新增", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
                         }
                     }
                 }

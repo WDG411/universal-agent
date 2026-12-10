@@ -1,5 +1,6 @@
 package com.agentreact.android.ui.chat
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -50,12 +52,18 @@ import kotlinx.coroutines.delay
 
 private sealed interface MdBlock {
     data class Code(val language: String, val content: String) : MdBlock
+    data class Table(
+        val headers: List<String>,
+        val alignments: List<TextAlign>,
+        val rows: List<List<String>>,
+    ) : MdBlock
     data class TextBlock(val lines: List<String>) : MdBlock
 }
 
 private val ORDERED_LIST_RE = Regex("""^(\d+)\.\s+(.*)$""")
 private val MD_LINK_RE = Regex("""\[([^\]]+)]\((https?://[^)]+)\)""")
 private val SOURCE_LINK_RE = Regex("""\[([^\]]+)]\(#source-([a-zA-Z0-9_-]+)\)""")
+private val TABLE_SEP_RE = Regex("""^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$""")
 
 @Composable
 fun MarkdownText(
@@ -132,6 +140,18 @@ fun MarkdownText(
                                 )
                             }
                         }
+                    }
+
+                    is MdBlock.Table -> {
+                        MarkdownTableBlock(
+                            table = block,
+                            textColor = textColor,
+                            inlineCodeBg = inlineCodeBg,
+                            primaryColor = primaryColor,
+                            citationBg = citationBg,
+                            citationFg = citationFg,
+                            sourceNumbers = sourceNumbers,
+                        )
                     }
 
                     is MdBlock.TextBlock -> {
@@ -231,6 +251,106 @@ fun MarkdownText(
     }
 }
 
+@Composable
+private fun MarkdownTableBlock(
+    table: MdBlock.Table,
+    textColor: Color,
+    inlineCodeBg: Color,
+    primaryColor: Color,
+    citationBg: Color,
+    citationFg: Color,
+    sourceNumbers: Map<String, Int>,
+) {
+    val colCount = table.headers.size.coerceAtLeast(1)
+    val colWidth = when {
+        colCount <= 2 -> 160.dp
+        colCount == 3 -> 132.dp
+        else -> 120.dp
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            Column {
+                Row(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                ) {
+                    table.headers.forEachIndexed { idx, header ->
+                        Text(
+                            text = renderInline(header, inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = textColor,
+                            textAlign = table.alignments.getOrElse(idx) { TextAlign.Start },
+                            modifier = Modifier
+                                .width(colWidth)
+                                .padding(horizontal = 8.dp),
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                table.rows.forEachIndexed { rowIdx, cells ->
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                if (rowIdx % 2 == 1) {
+                                    MaterialTheme.colorScheme.surfaceContainerLowest
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                            )
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                    ) {
+                        for (colIdx in 0 until colCount) {
+                            val cellText = cells.getOrElse(colIdx) { "" }
+                            Text(
+                                text = renderInline(cellText, inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                                color = textColor,
+                                textAlign = table.alignments.getOrElse(colIdx) { TextAlign.Start },
+                                modifier = Modifier
+                                    .width(colWidth)
+                                    .padding(horizontal = 8.dp),
+                            )
+                        }
+                    }
+                    if (rowIdx < table.rows.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun splitTableRow(line: String): List<String> {
+    var s = line.trim()
+    if (s.startsWith("|")) s = s.drop(1)
+    if (s.endsWith("|")) s = s.dropLast(1)
+    return s.split("|").map { it.trim() }
+}
+
+private fun parseTableAlignments(sepLine: String, colCount: Int): List<TextAlign> {
+    val cells = splitTableRow(sepLine)
+    return List(colCount) { idx ->
+        val token = cells.getOrElse(idx) { "---" }.trim()
+        when {
+            token.startsWith(":") && token.endsWith(":") -> TextAlign.Center
+            token.endsWith(":") -> TextAlign.End
+            else -> TextAlign.Start
+        }
+    }
+}
+
 private fun parseBlocks(markdown: String): List<MdBlock> {
     val lines = markdown.replace("\r\n", "\n").split("\n")
     val result = mutableListOf<MdBlock>()
@@ -246,7 +366,9 @@ private fun parseBlocks(markdown: String): List<MdBlock> {
         }
     }
 
-    for (line in lines) {
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
         val trimmed = line.trimStart()
         if (trimmed.startsWith("```")) {
             if (!inCode) {
@@ -260,10 +382,29 @@ private fun parseBlocks(markdown: String): List<MdBlock> {
                 inCode = false
                 codeLang = ""
             }
+            i++
         } else if (inCode) {
             codeBuf.add(line)
+            i++
+        } else if (
+            i + 1 < lines.size &&
+            line.contains("|") &&
+            TABLE_SEP_RE.matches(lines[i + 1].trim())
+        ) {
+            val headers = splitTableRow(line)
+            val alignments = parseTableAlignments(lines[i + 1], headers.size)
+            val bodyRows = mutableListOf<List<String>>()
+            var j = i + 2
+            while (j < lines.size && lines[j].trim().isNotEmpty() && lines[j].contains("|")) {
+                bodyRows.add(splitTableRow(lines[j]))
+                j++
+            }
+            flushText()
+            result.add(MdBlock.Table(headers = headers, alignments = alignments, rows = bodyRows))
+            i = j
         } else {
             textBuf.add(line)
+            i++
         }
     }
     if (inCode && codeBuf.isNotEmpty()) {
