@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class CallVisualState {
     OFF,
@@ -62,6 +63,7 @@ class VoiceCallController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audioEngine = NativeAudioEngine(context)
     private val playbackQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
+    private val pendingPcmChunks = AtomicInteger(0)
 
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
@@ -84,6 +86,7 @@ class VoiceCallController(
         if (_state.value.active) return
         activeThreadId = initialThreadId
         wsConnected = false
+        pendingPcmChunks.set(0)
         _state.value = VoiceCallUiState(
             active = true,
             visualState = CallVisualState.CONNECTING,
@@ -221,6 +224,12 @@ class VoiceCallController(
         trigger()
     }
 
+    private fun parsePcmSampleRate(mediaType: String): Int {
+        val match = Regex("rate=(\\d+)", RegexOption.IGNORE_CASE).find(mediaType)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(8_000, 48_000)
+            ?: NativeAudioEngine.DEFAULT_PCM_PLAYBACK_RATE
+    }
+
     private fun handleTransportEvent(event: VoiceTransportEvent) {
         if (!_state.value.active) return
         when (event) {
@@ -235,11 +244,29 @@ class VoiceCallController(
                 upsertLatestAssistantCaption(currentAssistantText.toString())
             }
             is VoiceTransportEvent.AudioChunk -> {
-                playbackQueue.add(event.bytes to event.mediaType)
-                drainPlaybackQueue()
+                if (event.mediaType.startsWith("audio/pcm", ignoreCase = true)) {
+                    val sampleRate = parsePcmSampleRate(event.mediaType)
+                    pendingPcmChunks.incrementAndGet()
+                    isPlaying = true
+                    refreshVisualState(userSpeaking = false)
+                    audioEngine.writePcmChunk(event.bytes, sampleRate) {
+                        scope.launch {
+                            if (!_state.value.active) return@launch
+                            val remaining = pendingPcmChunks.decrementAndGet().coerceAtLeast(0)
+                            if (remaining == 0 && playbackQueue.isEmpty()) {
+                                isPlaying = false
+                                refreshVisualState(userSpeaking = false)
+                            }
+                        }
+                    }
+                } else {
+                    playbackQueue.add(event.bytes to event.mediaType)
+                    drainPlaybackQueue()
+                }
             }
             is VoiceTransportEvent.AudioAbort -> {
                 playbackQueue.clear()
+                pendingPcmChunks.set(0)
                 audioEngine.stopPlayback()
                 isPlaying = false
                 refreshVisualState(userSpeaking = false)
@@ -274,6 +301,7 @@ class VoiceCallController(
     private fun cancelCurrentTurnAndAudio() {
         wsTransport.sendInterrupt()
         playbackQueue.clear()
+        pendingPcmChunks.set(0)
         audioEngine.stopPlayback()
         audioEngine.setPlaybackVolume(1.0f)
         isStreaming = false

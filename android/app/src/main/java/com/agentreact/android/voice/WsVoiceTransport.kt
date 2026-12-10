@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 全双工二进制 WebSocket 语音传输层（对接 WS /api/voice/ws）：
  * - 通话期间复用单条长连接，边说话边推送 20ms PCM 二进制帧；
- * - 服务端首句逗号快切并直接下推原始音频二进制帧（无 Base64 开销）；
+ * - 协商开启 stream_pcm=true，服务端边合成边下推 24kHz 原始 PCM 分片（零整句等待与零 Base64 开销）；
  * - 支持毫秒级同连接 interrupt 打断、turn_id 串帧过滤、401/403/4401 令牌续期重连与网络断线指数退避重连。
  */
 class WsVoiceTransport(
@@ -272,6 +272,7 @@ class WsVoiceTransport(
                 put("system_model_id", JsonNull)
             }
             put("speed", JsonPrimitive(prefs.speechSpeed))
+            put("stream_pcm", JsonPrimitive(true))
             put(
                 "kb_ids",
                 buildJsonArray {
