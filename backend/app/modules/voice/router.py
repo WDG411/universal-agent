@@ -3,6 +3,9 @@ from contextlib import aclosing
 from io import SEEK_END
 import json
 from pathlib import Path
+import os
+import tempfile
+import zipfile
 from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
@@ -16,7 +19,7 @@ from app.core.config import settings
 from app.core.exceptions import ApplicationError, UnauthorizedError
 from app.core.logging import get_logger
 from app.infra.redis import enforce_rate_limit
-from app.infra.speech import MAX_ASR_WAV_BYTES, MAX_ENROLL_WAV_BYTES
+from app.infra.speech import MAX_ASR_WAV_BYTES, MAX_ENROLL_WAV_BYTES, is_sensevoice_ready
 from app.modules.auth.deps import get_stream_identity, get_stream_user_id
 from app.modules.auth.sessions import AccessIdentity
 from app.modules.auth.streams import guarded_stream
@@ -274,6 +277,68 @@ async def voice_chat_stream(
         guarded_sse(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+def _collect_sensevoice_assets(model_dir: Path) -> list[Path]:
+    """收集端侧离线识别所需的 SenseVoiceSmall 权重与词表文件。"""
+    if not is_sensevoice_ready(model_dir):
+        return []
+    assets: list[Path] = []
+    for name in ("model.int8.onnx", "model.onnx"):
+        candidate = model_dir / name
+        if candidate.is_file():
+            assets.append(candidate)
+            break
+    tokens = model_dir / "tokens.txt"
+    if tokens.is_file():
+        assets.append(tokens)
+    return assets
+
+
+@router.get("/asr-model/info", summary="获取端侧 SenseVoiceSmall 离线模型元信息")
+async def get_asr_model_info(_user_id: UserId) -> dict[str, object]:
+    model_dir = Path(settings.voice.sensevoice_path)
+    assets = _collect_sensevoice_assets(model_dir)
+    size_bytes = sum(p.stat().st_size for p in assets) if assets else 0
+    return {
+        "id": "local:sensevoice-small",
+        "ready": len(assets) >= 2,
+        "size_bytes": size_bytes,
+        "files": [p.name for p in assets],
+    }
+
+
+def _pack_sensevoice_zip(assets: list[Path]) -> Path:
+    fd, tmp_name = tempfile.mkstemp(prefix="sensevoice_mobile_", suffix=".zip")
+    os.close(fd)
+    archive = Path(tmp_name)
+    # ONNX 权重本身已高度压缩，使用 ZIP_STORED 避免 Debian CPU 重复压缩开销
+    with zipfile.ZipFile(archive, mode="w", compression=zipfile.ZIP_STORED) as zf:
+        for asset in assets:
+            zf.write(asset, arcname=asset.name)
+    return archive
+
+
+@router.get("/asr-model/download", response_class=FileResponse, summary="下载端侧 SenseVoiceSmall 离线模型包")
+async def download_asr_model(_user_id: UserId) -> FileResponse:
+    model_dir = Path(settings.voice.sensevoice_path)
+    assets = _collect_sensevoice_assets(model_dir)
+    if len(assets) < 2:
+        raise ApplicationError(
+            "服务端尚未就绪 SenseVoiceSmall 模型文件，请稍后重试",
+            status_code=503,
+            code="ASR_MODEL_NOT_READY",
+        )
+    archive = await to_thread.run_sync(_pack_sensevoice_zip, assets)
+    return FileResponse(
+        archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="sensevoice-small.zip"',
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(lambda: archive.unlink(missing_ok=True)),
     )
 
 

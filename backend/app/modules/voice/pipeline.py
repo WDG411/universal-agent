@@ -229,6 +229,7 @@ class VoiceTurnInput:
     audio_bytes: bytes | None = None
     text: str | None = None
     stream_pcm: bool = False
+    skip_tts: bool = False
     max_tts_concurrency: int = 2
 
 
@@ -332,7 +333,7 @@ class VoiceTurnPipeline:
 
         def _schedule_clause(clause: str) -> None:
             nonlocal next_seq
-            if tts_cancelled:
+            if turn.skip_tts or tts_cancelled:
                 return
             seq = next_seq
             next_seq += 1
