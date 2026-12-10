@@ -220,10 +220,30 @@ data class RetrievedChunkItem(
 )
 
 @Serializable
+data class KnowledgeRetrievalConfig(
+    @SerialName("chunk_strategy") val chunkStrategy: String = "parent_child_markdown",
+    @SerialName("child_chunk_size") val childChunkSize: Int = 500,
+    @SerialName("child_chunk_overlap") val childChunkOverlap: Int = 50,
+    @SerialName("embedding_model") val embeddingModel: String = "",
+    @SerialName("hybrid_bm25") val hybridBm25: Boolean = true,
+    @SerialName("rerank_enabled") val rerankEnabled: Boolean = true,
+    @SerialName("rerank_model") val rerankModel: String = "",
+    @SerialName("top_k") val topK: Int = 4,
+    @SerialName("query_strategy") val queryStrategy: String = "single",
+)
+
+@Serializable
+data class UpdateKnowledgeConfigRequest(
+    @SerialName("kb_id") val kbId: String,
+    val config: KnowledgeRetrievalConfig,
+)
+
+@Serializable
 data class KnowledgeBaseItem(
     @SerialName("kb_id") val kbId: String,
     val name: String,
     val description: String = "",
+    val config: KnowledgeRetrievalConfig = KnowledgeRetrievalConfig(),
     val documents: List<KnowledgeDocumentItem> = emptyList(),
 ) {
     val readyDocCount: Int

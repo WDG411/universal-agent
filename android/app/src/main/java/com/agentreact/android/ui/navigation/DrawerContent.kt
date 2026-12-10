@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.ChatThreadItem
 
@@ -312,6 +313,7 @@ fun DrawerContent(
                                     DropdownMenu(
                                         expanded = menuOpen,
                                         onDismissRequest = { menuOpen = false },
+                                        modifier = Modifier.width(156.dp),
                                     ) {
                                         DropdownMenuItem(
                                             text = { Text(if (thread.isPinned) "取消置顶" else "置顶") },
@@ -404,10 +406,12 @@ fun DrawerContent(
                 DropdownMenu(
                     expanded = accountMenuOpen,
                     onDismissRequest = { accountMenuOpen = false },
+                    offset = DpOffset(x = 8.dp, y = (-6).dp),
+                    modifier = Modifier.width(220.dp),
                 ) {
                     if (canAccessConsole) {
                         DropdownMenuItem(
-                            text = { Text("控制台") },
+                            text = { Text("控制台", maxLines = 1, softWrap = false) },
                             leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
                             onClick = {
                                 accountMenuOpen = false
@@ -416,7 +420,7 @@ fun DrawerContent(
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("通用") },
+                        text = { Text("通用", maxLines = 1, softWrap = false) },
                         leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                         onClick = {
                             accountMenuOpen = false
@@ -425,7 +429,7 @@ fun DrawerContent(
                     )
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     DropdownMenuItem(
-                        text = { Text("退出登录", color = MaterialTheme.colorScheme.error) },
+                        text = { Text("退出登录", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) },
                         leadingIcon = {
                             Icon(
                                 Icons.AutoMirrored.Rounded.Logout,

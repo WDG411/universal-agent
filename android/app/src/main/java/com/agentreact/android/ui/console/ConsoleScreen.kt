@@ -77,6 +77,7 @@ import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlTableColumn
 import com.agentreact.android.ui.theme.FlTableFilter
 import com.agentreact.android.ui.theme.FlTonalCard
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class ConsoleTab(
@@ -176,6 +177,13 @@ fun ConsoleScreen(
                 errorMsg = err.message ?: "加载控制台数据失败"
             }
             loading = false
+        }
+    }
+
+    LaunchedEffect(feedback) {
+        if (feedback != null) {
+            delay(2200)
+            feedback = null
         }
     }
 
@@ -303,18 +311,12 @@ fun ConsoleScreen(
                             .fillMaxWidth()
                             .padding(top = 8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { feedback = null }) { Text("关闭") }
-                        }
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
                     }
                 }
 
@@ -580,7 +582,6 @@ fun ConsoleScreen(
                                                                 )
                                                             }.onSuccess { updated ->
                                                                 users = users.map { if (it.id == updated.id) updated else it }
-                                                                feedback = "已${if (checked) "启用" else "禁用"}用户 ${u.username}"
                                                             }.onFailure { err ->
                                                                 errorMsg = err.message ?: "更新用户状态失败"
                                                             }
@@ -835,7 +836,6 @@ fun ConsoleScreen(
                                                         runCatching { apiClient.toggleConsoleApi(api.key, checked) }
                                                             .onSuccess { updated ->
                                                                 apis = apis.map { if (it.key == updated.key) updated else it }
-                                                                feedback = "已${if (checked) "启用" else "停用"}接口 ${api.path}"
                                                             }
                                                             .onFailure { err ->
                                                                 errorMsg = err.message ?: "切换接口状态失败"
@@ -932,7 +932,6 @@ fun ConsoleScreen(
                                                             .onSuccess { updated ->
                                                                 prompts = prompts.map { if (it.key == updated.key) updated else it }
                                                                 promptDrafts[updated.key] = updated.content
-                                                                feedback = "已恢复「${item.name}」为默认值"
                                                             }
                                                             .onFailure { err ->
                                                                 errorMsg = err.message ?: "重置提示词失败"
@@ -953,7 +952,6 @@ fun ConsoleScreen(
                                                             .onSuccess { updated ->
                                                                 prompts = prompts.map { if (it.key == updated.key) updated else it }
                                                                 promptDrafts[updated.key] = updated.content
-                                                                feedback = "已保存「${item.name}」"
                                                             }
                                                             .onFailure { err ->
                                                                 errorMsg = err.message ?: "保存提示词失败"
@@ -1038,7 +1036,6 @@ fun ConsoleScreen(
                                                             runCatching { apiClient.toggleConsoleMailAccount(m.id, checked) }
                                                                 .onSuccess { updated ->
                                                                     mailAccounts = mailAccounts.map { if (it.id == updated.id) updated else it }
-                                                                    feedback = "已${if (checked) "启用" else "停用"}发信账号 ${m.name}"
                                                                 }
                                                                 .onFailure { err ->
                                                                     errorMsg = err.message ?: "切换邮箱状态失败"
@@ -1169,7 +1166,6 @@ fun ConsoleScreen(
                                                             runCatching { apiClient.toggleConsoleAnnouncement(a.id, checked) }
                                                                 .onSuccess { updated ->
                                                                     announcements = announcements.map { if (it.id == updated.id) updated else it }
-                                                                    feedback = "已${if (checked) "发布" else "下线"}公告「${a.title}」"
                                                                 }
                                                                 .onFailure { err ->
                                                                     errorMsg = err.message ?: "切换公告状态失败"
@@ -1261,7 +1257,6 @@ fun ConsoleScreen(
                             runCatching { apiClient.deleteConsoleUser(target.id) }
                                 .onSuccess {
                                     users = users.filterNot { it.id == target.id }
-                                    feedback = "已删除用户 ${target.username}"
                                 }
                                 .onFailure { err -> errorMsg = err.message ?: "删除用户失败" }
                             busy = false
@@ -1291,7 +1286,6 @@ fun ConsoleScreen(
                             runCatching { apiClient.deleteConsoleRole(target.code) }
                                 .onSuccess {
                                     roles = roles.filterNot { it.code == target.code }
-                                    feedback = "已删除角色 ${target.name}"
                                 }
                                 .onFailure { err -> errorMsg = err.message ?: "删除角色失败" }
                             busy = false
@@ -1361,7 +1355,6 @@ fun ConsoleScreen(
                             runCatching { apiClient.deleteConsoleMailAccount(target.id) }
                                 .onSuccess {
                                     mailAccounts = mailAccounts.filterNot { it.id == target.id }
-                                    feedback = "已删除发信账号 ${target.name}"
                                 }
                                 .onFailure { err -> errorMsg = err.message ?: "删除发信账号失败" }
                             busy = false
@@ -1456,7 +1449,6 @@ fun ConsoleScreen(
                                 } else {
                                     announcements.map { if (it.id == saved.id) saved else it }
                                 }
-                                feedback = if (editing == null) "已新建公告「$t」" else "已更新公告「$t」"
                             }.onFailure { err ->
                                 errorMsg = err.message ?: "保存公告失败"
                             }
@@ -1492,7 +1484,6 @@ fun ConsoleScreen(
                             runCatching { apiClient.deleteConsoleAnnouncement(target.id) }
                                 .onSuccess {
                                     announcements = announcements.filterNot { it.id == target.id }
-                                    feedback = "已删除公告「${target.title}」"
                                 }
                                 .onFailure { err -> errorMsg = err.message ?: "删除公告失败" }
                             busy = false
