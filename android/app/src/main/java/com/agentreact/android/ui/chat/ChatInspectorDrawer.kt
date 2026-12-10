@@ -3,6 +3,7 @@ package com.agentreact.android.ui.chat
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.MotionEvent
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -16,6 +17,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -252,6 +254,12 @@ fun ChatInspectorDrawer(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.36f))
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { change, _ ->
+                            // 消费遮罩层上的横向滑动，防止穿透触发左侧会话抽屉
+                            change.consume()
+                        }
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -277,6 +285,12 @@ fun ChatInspectorDrawer(
                     .fillMaxHeight()
                     .pointerInput(Unit) {
                         detectTapGestures { /* 消费面板内空白点击，防止穿透关闭 */ }
+                    }
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { change, _ ->
+                            // 在 Main 通道兜底消费未被子横向滚动组件处理的横向滑动，防止穿透到外层抽屉
+                            change.consume()
+                        }
                     },
             ) {
                 Column(
@@ -487,7 +501,7 @@ private fun BrowserTabStrip(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WebBrowserTabView(
@@ -703,6 +717,15 @@ private fun WebBrowserTabView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     WebView(context).apply {
+                        setOnTouchListener { v, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN,
+                                MotionEvent.ACTION_MOVE -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                                MotionEvent.ACTION_UP,
+                                MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                            }
+                            false
+                        }
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.useWideViewPort = true
