@@ -18,6 +18,13 @@ export interface PostSseOptions<TReq> {
   onFrame: (frame: SseFrame) => void;
 }
 
+export interface PostFormSseOptions {
+  path: string;
+  formData: FormData;
+  signal?: AbortSignal;
+  onFrame: (frame: SseFrame) => void;
+}
+
 export interface ResumeSseOptions {
   path: string;
   lastEventId?: string;
@@ -80,7 +87,7 @@ async function readSseStream(
   let buffer = '';
 
   try {
-    while (true) {
+    while (!request.signal?.aborted) {
       const { value, done } = await reader.read();
       if (done) break;
       // 保留流式解码器跨块状态，避免网络分片截断多字节 UTF-8 字符。
@@ -89,15 +96,18 @@ async function readSseStream(
       buffer = blocks.pop() ?? '';
 
       for (const block of blocks) {
+        if (request.signal?.aborted) break;
         const parsed = parseSseBlock(block);
         if (parsed) onFrame(parsed);
       }
     }
 
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      const parsed = parseSseBlock(buffer);
-      if (parsed) onFrame(parsed);
+    if (!request.signal?.aborted) {
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        const parsed = parseSseBlock(buffer);
+        if (parsed) onFrame(parsed);
+      }
     }
   } finally {
     reader.releaseLock();
@@ -137,6 +147,24 @@ export function postSseStream<TReq>({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
+    },
+    onFrame,
+  );
+}
+
+/** 以 multipart/form-data 发起 POST 请求并消费 SSE 事件流（不显式设置 Content-Type 以保留 boundary）。 */
+export function postFormSseStream({
+  path,
+  formData,
+  signal,
+  onFrame,
+}: PostFormSseOptions): Promise<void> {
+  return readSseStream(
+    path,
+    {
+      method: 'POST',
+      body: formData,
       signal,
     },
     onFrame,

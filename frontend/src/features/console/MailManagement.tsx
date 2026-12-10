@@ -3,11 +3,9 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Pencil, Plus, Send, Trash2 } from 'lucide-react';
-import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { MailAccountItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
@@ -16,6 +14,7 @@ import { cn } from '@/shared/lib/cn';
 import { formatDateTime } from '@/shared/lib/format';
 import { useConsoleMailAccounts, useToggleMailAccount } from './api';
 import { MailAccountDialogs, type MailEditorState } from './MailAccountDialogs';
+import { formatApiError, useActionToast } from './useCrudEditor';
 
 export function MailManagement() {
   const currentUser = useAuthStore((s) => s.user);
@@ -24,22 +23,20 @@ export function MailManagement() {
   const listQuery = useConsoleMailAccounts();
   const toggleMutation = useToggleMailAccount();
   const [editor, setEditor] = useState<MailEditorState | null>(null);
+  const actionToast = useActionToast();
 
   const handleToggle = useCallback(
     (item: MailAccountItem, nextEnabled: boolean) => {
       toggleMutation.mutate(
         { id: item.id, enabled: nextEnabled },
-        {
-          onSuccess: (updated) => {
-            toast.success(updated.enabled ? `已启用发信邮箱「${updated.name}」` : `已停用发信邮箱「${updated.name}」`);
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '切换发信邮箱状态失败');
-          },
-        },
+        actionToast.mutationCallbacks({
+          successMessage: (updated) =>
+            updated.enabled ? `已启用发信邮箱「${updated.name}」` : `已停用发信邮箱「${updated.name}」`,
+          errorFallback: '切换发信邮箱状态失败',
+        }),
       );
     },
-    [toggleMutation],
+    [actionToast, toggleMutation],
   );
 
   const filters = useMemo<TableColumnFilter<MailAccountItem>[]>(
@@ -219,7 +216,7 @@ export function MailManagement() {
   if (listQuery.isError) {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-        <span>{listQuery.error instanceof ApiError ? listQuery.error.message : '加载发信邮箱池失败'}</span>
+        <span>{formatApiError(listQuery.error, '加载发信邮箱池失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void listQuery.refetch()}>重试</Button>
       </div>
     );

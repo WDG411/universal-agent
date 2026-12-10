@@ -22,9 +22,11 @@ from app.infra.speech import (
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
     DashScopeSpeech,
+    DashScopeTtsAdapter,
     EdgeTtsAdapter,
     GptSovitsTtsAdapter,
     SherpaOnnxTtsAdapter,
+    SpeechEmptyAudioError,
     SpeechInputError,
     SpeechProviderError,
     TtsAdapter,
@@ -61,6 +63,8 @@ __all__ = ["VoiceService", "_enforce_voice_cache_limit", "speech_error"]
 def speech_error(error: SpeechProviderError) -> ApplicationError:
     if isinstance(error, SpeechInputError):
         return ApplicationError(str(error), status_code=422, code="INVALID_SPEECH_INPUT")
+    if isinstance(error, SpeechEmptyAudioError):
+        return ApplicationError(str(error), status_code=502, code="VOICE_EMPTY_AUDIO")
     return ApplicationError(str(error), status_code=502, code="SPEECH_UPSTREAM_ERROR")
 
 
@@ -330,22 +334,20 @@ class VoiceService:
             result = await chain.synthesize(request)
         except SpeechProviderError as exc:
             raise speech_error(exc) from exc
-        return self._wrap_local_stream(result.stream), result.media_type
+        return self._wrap_tts_stream(result.stream), result.media_type
 
-    async def _prepare_synthesis(
+    async def _resolve_tts_plan(
         self,
         user_id: int,
         target: PlaybackRequest,
-        text: str | None = None,
-        *,
-        speed: float = 1.0,
-    ) -> tuple[AsyncGenerator[bytes, None], str]:
+        text: str | None,
+    ) -> tuple[list[TtsAdapter], str]:
+        """解析目标音色对应的 TtsAdapter 策略列表与实际播报文本，统一收口 Edge / GPT-SoVITS / SherpaOnnx / DashScope。"""
         if target.system_model_id is not None:
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
-                adapter = EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts)
-                return await self._run_tts_chain(TtsFallbackChain([adapter]), TtsRequest(text=spoken, speed=speed))
+                return [EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts)], spoken
 
         if target.voice_id is not None:
             async with open_session() as session:
@@ -374,32 +376,18 @@ class VoiceService:
                         )
                         for endpoint in settings.voice.gptsovits_endpoints
                     ]
-                    return await self._run_tts_chain(TtsFallbackChain(adapters), TtsRequest(text=spoken, speed=speed))
+                    return adapters, spoken
 
-                adapter = SherpaOnnxTtsAdapter(
-                    runtime_dir,
-                    num_threads=settings.voice.num_threads,
-                    synthesizer=synthesize_local_onnx_wav,
-                )
-                return self._wrap_local_stream(adapter.synthesize(TtsRequest(text=spoken, speed=speed))), adapter.media_type
+                return [
+                    SherpaOnnxTtsAdapter(
+                        runtime_dir,
+                        num_threads=settings.voice.num_threads,
+                        synthesizer=synthesize_local_onnx_wav,
+                    )
+                ], spoken
 
-        return self._synthesize_dashscope(user_id, target, text, speed=speed), "audio/mpeg"
-
-    @staticmethod
-    async def _wrap_local_stream(stream: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
-        try:
-            async with aclosing(stream):
-                async for chunk in stream:
-                    yield chunk
-        except SpeechProviderError as exc:
-            raise speech_error(exc) from exc
-
-    async def _synthesize_dashscope(
-        self, user_id: int, target: PlaybackRequest, text: str | None = None, *, speed: float = 1.0,
-    ) -> AsyncGenerator[bytes, None]:
-        if target.voice_id is not None:
             profile, model = await self._voice_model(user_id, target.voice_id, for_playback=True)
-            upstream_voice = profile.upstream_voice_id
+            upstream_voice: str | None = profile.upstream_voice_id
             preview = _PREVIEW_TEXT
         else:
             assert target.system_model_id is not None
@@ -409,16 +397,41 @@ class VoiceService:
                 raise ApplicationError("请选择可用的系统音色", status_code=422, code="INVALID_SPEECH_MODEL")
             upstream_voice = None
             preview = spec.system_preview
+
         spoken = text if text is not None else preview
+
+        async def _on_dashscope_error(exc: SpeechProviderError) -> None:
+            if is_free_tier_exhausted_error(exc):
+                await mark_model_quota_exhausted(user_id=user_id, model_ref=model.id)
+
+        async def _on_dashscope_complete(char_count: int) -> None:
+            await record_model_quota_usage(user_id=user_id, model_ref=model.id, amount=char_count)
+
+        dashscope_adapter = DashScopeTtsAdapter(
+            _provider(model),
+            model=model.upstream_name,
+            voice=upstream_voice,
+            on_error=_on_dashscope_error,
+            on_complete=_on_dashscope_complete,
+        )
+        return [dashscope_adapter], spoken
+
+    async def _prepare_synthesis(
+        self,
+        user_id: int,
+        target: PlaybackRequest,
+        text: str | None = None,
+        *,
+        speed: float = 1.0,
+    ) -> tuple[AsyncGenerator[bytes, None], str]:
+        adapters, spoken = await self._resolve_tts_plan(user_id, target, text)
+        return await self._run_tts_chain(TtsFallbackChain(adapters), TtsRequest(text=spoken, speed=speed))
+
+    @staticmethod
+    async def _wrap_tts_stream(stream: AsyncGenerator[bytes, None]) -> AsyncGenerator[bytes, None]:
         try:
-            stream = _provider(model).synthesize(model.upstream_name, upstream_voice, spoken, speed=speed)
             async with aclosing(stream):
                 async for chunk in stream:
                     yield chunk
         except SpeechProviderError as exc:
-            if is_free_tier_exhausted_error(exc):
-                await mark_model_quota_exhausted(user_id=user_id, model_ref=model.id)
             raise speech_error(exc) from exc
-        else:
-            if spoken:
-                await record_model_quota_usage(user_id=user_id, model_ref=model.id, amount=len(spoken))

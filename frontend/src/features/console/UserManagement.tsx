@@ -3,11 +3,9 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { LogOut, Pencil, ShieldCheck, Trash2 } from 'lucide-react';
-import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { ConsoleUserItem, ConsoleUserStatus } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
@@ -18,6 +16,7 @@ import {
   useConsoleUsers,
   useSetConsoleUserStatus,
 } from './api';
+import { formatApiError, useActionToast } from './useCrudEditor';
 import { UserManagementDialogs, type UserModalState } from './UserManagementDialogs';
 
 const DEFAULT_ROLE_LABELS: Record<string, string> = {
@@ -46,27 +45,23 @@ export function UserManagement() {
   const rolesQuery = useConsoleRoles({ enabled: canReadRoles || canAssignRoles });
   const setStatusMutation = useSetConsoleUserStatus();
   const [modal, setModal] = useState<UserModalState | null>(null);
+  const actionToast = useActionToast();
 
   const handleToggleStatus = useCallback(
     (item: ConsoleUserItem, nextEnabled: boolean) => {
       const nextStatus: ConsoleUserStatus = nextEnabled ? 'active' : 'disabled';
       setStatusMutation.mutate(
         { user_id: item.id, status: nextStatus },
-        {
-          onSuccess: (updated) => {
-            toast.success(
-              updated.status === 'active'
-                ? `已启用用户 ${updated.username}`
-                : `已禁用用户 ${updated.username}`,
-            );
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '切换用户状态失败');
-          },
-        },
+        actionToast.mutationCallbacks({
+          successMessage: (updated) =>
+            updated.status === 'active'
+              ? `已启用用户 ${updated.username}`
+              : `已禁用用户 ${updated.username}`,
+          errorFallback: '切换用户状态失败',
+        }),
       );
     },
-    [setStatusMutation],
+    [actionToast, setStatusMutation],
   );
 
   const roleNameMap = useMemo(() => {
@@ -262,7 +257,7 @@ export function UserManagement() {
   if (usersQuery.isError) {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-        <span>{usersQuery.error instanceof ApiError ? usersQuery.error.message : '加载用户列表失败'}</span>
+        <span>{formatApiError(usersQuery.error, '加载用户列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void usersQuery.refetch()}>重试</Button>
       </div>
     );

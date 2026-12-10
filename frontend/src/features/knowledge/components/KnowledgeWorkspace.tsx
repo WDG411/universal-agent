@@ -17,7 +17,6 @@ import type { KnowledgeBaseItem, KnowledgeDocumentItem } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
-import type { SelectOption } from '@/shared/components/ui/Select';
 import { cn } from '@/shared/lib/cn';
 import {
   useDeleteKnowledgeDocument,
@@ -25,6 +24,7 @@ import {
   useUpdateKnowledgeConfig,
   useUploadKnowledgeDocument,
 } from '../api';
+import { useKnowledgeModelOptions } from '../hooks/useKnowledgeModelOptions';
 import { useQueuedKnowledgeConfig } from '../hooks/useQueuedKnowledgeConfig';
 import { DocumentIngestDialog } from './DocumentIngestDialog';
 import { KnowledgeBaseSidebar } from './KnowledgeBaseSidebar';
@@ -32,19 +32,6 @@ import { KnowledgeChunkSettingsForm, type ChunkDraft } from './KnowledgeChunkSet
 import { KnowledgeDocumentList } from './KnowledgeDocumentList';
 import { KnowledgeRetrievalSettings } from './KnowledgeRetrievalSettings';
 import { KnowledgeRetrievePanel } from './KnowledgeRetrievePanel';
-
-function ensureCurrentOption(options: SelectOption[], currentValue?: string, currentLabel = '未命名模型'): SelectOption[] {
-  if (!currentValue || options.some((opt) => opt.value === currentValue)) {
-    return options;
-  }
-  return [
-    ...options,
-    {
-      value: currentValue,
-      label: currentLabel,
-    },
-  ];
-}
 
 export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBaseDeleted: (kbId: string) => void }) {
   const modelCatalog = useModelCatalog();
@@ -141,32 +128,15 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
 
   const handlePatchConfig = useQueuedKnowledgeConfig(activeKb, updateConfigMutation.mutateAsync);
 
-  const roles = modelCatalog.data?.role_options ?? [];
-  const labelForModel = (id: string) => modelCatalog.data?.model_labels?.[id] ?? '未命名模型';
-  const rerankRole = roles.find((item) => item.kind === 'rerank');
-  const rerankModels = rerankRole?.models ?? [];
-  const defaultReranker = rerankRole?.default_model && rerankModels.includes(rerankRole.default_model)
-    ? rerankRole.default_model
-    : rerankModels[0];
-  const embeddingRole = roles.find((item) => item.kind === 'embedding');
-  const embeddingModels = embeddingRole?.models ?? [];
-  const activeEmbeddingOptions: SelectOption[] = embeddingModels.map((model) => ({
-    value: model,
-    label: labelForModel(model),
-  }));
-  const defaultEmbeddingForIngest = (activeKb?.config.embedding_model && embeddingModels.includes(activeKb.config.embedding_model))
-    ? activeKb.config.embedding_model
-    : (embeddingRole?.default_model && embeddingModels.includes(embeddingRole.default_model))
-      ? embeddingRole.default_model
-      : embeddingModels[0] ?? '';
-  const rerankOptions = ensureCurrentOption(
-    rerankModels.map((model) => ({ value: model, label: labelForModel(model) })), activeKb?.config.rerank_model,
-    activeKb ? labelForModel(activeKb.config.rerank_model) : undefined,
-  );
-  const embeddingOptions = ensureCurrentOption(
-    activeEmbeddingOptions, activeKb?.config.embedding_model,
-    activeKb ? labelForModel(activeKb.config.embedding_model) : undefined,
-  );
+  const {
+    hasEmbeddingModels,
+    hasRerankModels,
+    activeEmbeddingOptions,
+    embeddingOptions,
+    rerankOptions,
+    defaultEmbeddingForIngest,
+    defaultReranker,
+  } = useKnowledgeModelOptions(modelCatalog.data, activeKb?.config);
 
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[#f8fafc] md:flex-row">
@@ -227,7 +197,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                     disabled={updateConfigMutation.isPending || uploadDocMutation.isPending}
                     isSaving={updateConfigMutation.isPending}
                     hasChanges={hasChunkChanges}
-                    hasEmbeddingModels={embeddingModels.length > 0}
+                    hasEmbeddingModels={hasEmbeddingModels}
                     embeddingOptions={embeddingOptions}
                     onChange={setChunkDraft}
                     onSubmit={(event) => void saveChunkSettings(event)}
@@ -279,7 +249,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                   isUpdating={updateConfigMutation.isPending}
                   defaultReranker={defaultReranker}
                   rerankOptions={rerankOptions}
-                  hasRerankModels={rerankModels.length > 0}
+                  hasRerankModels={hasRerankModels}
                   onPatchConfig={handlePatchConfig}
                 />
               </Tabs.Content>

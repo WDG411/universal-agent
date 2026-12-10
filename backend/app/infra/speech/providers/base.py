@@ -14,6 +14,10 @@ from ..audio_codec import SpeechProviderError
 logger = get_logger(__name__)
 
 
+class SpeechEmptyAudioError(SpeechProviderError):
+    """TTS 引擎正常结束但未产出任何音频帧。"""
+
+
 @dataclass(frozen=True, slots=True)
 class TtsRequest:
     """统一的语音合成入参值对象。"""
@@ -89,7 +93,7 @@ class TtsFallbackChain:
                     continue
                 if last_error is not None:
                     raise last_error from exc
-                raise SpeechProviderError("未收到语音音频，请重试") from exc
+                raise SpeechEmptyAudioError("未收到语音音频，请重试") from exc
             return TtsStreamResult(
                 stream=_prepend_first_chunk(first, stream),
                 media_type=adapter.media_type,

@@ -11,7 +11,7 @@ from langchain_core.runnables import Runnable
 
 from .factory import EmbeddingSpec, ModelFactory, ModelSpec, ProviderSpec, RerankSpec
 from .registry import ModelNotFoundError, ModelRegistry
-from .rerank import DashScopeReranker, RerankItem
+from .rerank import DashScopeReranker, Reranker, RerankItem
 from .strategies import ProviderStrategy, get_provider_strategy, register_provider_strategy
 
 
@@ -50,7 +50,6 @@ class ModelRuntime:
             self._retired.append((now, replacement))
             return
         if current is not None:
-            # Existing streams may still hold clients from the previous snapshot.
             self._retired.append((now, current[1]))
         self._catalogs[user_id] = (version, replacement)
         self._catalogs.move_to_end(user_id)
@@ -139,15 +138,15 @@ def get_role_embedding(role: str, *, user_id: int) -> Embeddings:
     return model_registry.for_user(user_id).get_embedding_by_role(role)
 
 
-def get_reranker(model_name: str, *, user_id: int) -> DashScopeReranker:
-    """按显式重排模型名获取 DashScopeReranker 实例。"""
+def get_reranker(model_name: str, *, user_id: int) -> Reranker:
+    """按显式重排模型名获取 Reranker 实例。"""
     if not model_name or not model_name.strip():
         raise ValueError("调用 get_reranker 时必须显式传入 model_name")
     return model_registry.for_user(user_id).get_reranker(model_name)
 
 
-def get_role_reranker(role: str, *, user_id: int) -> DashScopeReranker:
-    """按显式职能名（如 'rerank'）获取 DashScopeReranker 实例。"""
+def get_role_reranker(role: str, *, user_id: int) -> Reranker:
+    """按显式职能名（如 'rerank'）获取 Reranker 实例。"""
     if not role or not role.strip():
         raise ValueError("调用 get_role_reranker 时必须显式传入 role 名称")
     return model_registry.for_user(user_id).get_reranker_by_role(role)
@@ -164,6 +163,7 @@ __all__ = [
     "ProviderStrategy",
     "RerankItem",
     "RerankSpec",
+    "Reranker",
     "get_chat_model",
     "get_embedding_model",
     "get_provider_strategy",

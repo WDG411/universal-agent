@@ -1,4 +1,4 @@
-# 前后端通信协议规范（API & SSE & HITL）
+# 前后端通信协议规范（API & SSE & WS & HITL）
 
 > 本文档为 `agent-react` 前后端通信契约。
 > 任何接口或事件变更必须按 **本文档 → 后端 `schemas` → 前端 `src/protocol/` → 具体实现** 的顺序同步更新。
@@ -8,12 +8,12 @@
 ## 1. 基础约定
 
 - **接口前缀**：统一 `/api/<模块>/<动作>`，**不使用 `/v1` 版本前缀**（健康探针 `GET /health` 与 `GET /health/ready` 挂载在根路径）。
-- **HTTP 方法**：采用 **RPC 风格，全站仅使用 `GET`（查询）和 `POST`（变更 / 流式执行）**，不使用 `PUT`、`PATCH`、`DELETE`。
+- **HTTP 方法**：采用 **RPC 风格，全站 HTTP 接口仅使用 `GET`（查询 / SSE 订阅）和 `POST`（变更 / 流式执行）**，不使用 `PUT`、`PATCH`、`DELETE`；实时全双工语音另提供 `WS /api/voice/ws` 二进制 WebSocket 通道。
 - **本地地址与代理**：
   - 后端：`http://127.0.0.1:8000`
   - 前端：`http://127.0.0.1:5173`，Vite 将 `/api/*` 反向代理至后端 `http://127.0.0.1:8000`（后端同时保留本地 CORS 配置便于独立调试）。
-- **字段命名**：JSON 请求体、响应体及 SSE 载荷统一使用 **`snake_case`**。
-- **鉴权方式**：**JWT Bearer Token**。除注册、实时查重、发码、登录、刷新、登出和健康探针外，接口需携带请求头：
+- **字段命名**：JSON 请求体、响应体及 SSE/WS 载荷统一使用 **`snake_case`**。
+- **鉴权方式**：**JWT Bearer Token**。除注册、实时查重、发码、登录、刷新、登出、健康探针及带 `X-Webhook-Secret` 的发版 Webhook 外，接口需携带请求头：
   ```http
   Authorization: Bearer <access_token>
   ```
@@ -40,10 +40,10 @@
 | `POST /api/auth/register` | `{ username, email, email_code, password }` | `{ id, username, email, roles, permissions, created_at }` | 校验邮箱验证码后注册新用户 |
 | `POST /api/auth/login` | `{ username, password }` | `{ access_token, token_type: "bearer", user: UserInfo }` | 创建登录会话，签发短期 JWT 和刷新 Cookie |
 | `POST /api/auth/refresh` | HttpOnly Cookie `agent_refresh` | 与登录相同 | 轮换刷新凭证并换发 JWT |
-| `POST /api/auth/logout` | Cookie `agent_refresh` | `{ ok: true }` | 撤销当前登录会话，清除 Cookie，并通知已开 SSE |
+| `POST /api/auth/logout` | Cookie `agent_refresh` | `{ ok: true }` | 撤销当前登录会话，清除 Cookie，并通知已开 SSE / WS |
 | `GET /api/auth/me` | Header JWT | `{ id, username, email, roles, permissions, created_at }` | 获取当前登录用户及实时 RBAC 角色与权限码 |
 
-访问令牌包含 `sid`。业务接口查验 PostgreSQL 的账号与会话状态，Redis 命中已撤销状态时可提前拒绝。刷新 Cookie 的路径为 `/api/auth`，使用 `HttpOnly`、`SameSite=Strict` 以及部署环境的 `Secure` 设置。Cookie 认证检查浏览器来源。发现已用刷新凭证被重放时撤销该家族，返回 401 `REFRESH_REUSED`。统一请求层合并并行 401 的刷新请求，成功后仅重试原请求一次。会话撤销会关闭已建立的知识库和对话 SSE，通知漏送时由周期性回源兜底。
+访问令牌包含 `sid`。业务接口查验 PostgreSQL 的账号与会话状态，Redis 命中已撤销状态时可提前拒绝。刷新 Cookie 的路径为 `/api/auth`，使用 `HttpOnly`、`SameSite=Strict` 以及部署环境的 `Secure` 设置。Cookie 认证检查浏览器来源。发现已用刷新凭证被重放时撤销该家族，返回 401 `REFRESH_REUSED`。统一请求层合并并行 401 的刷新请求，成功后仅重试原请求一次。会话撤销会关闭已建立的知识库、对话、安卓更新 SSE 与语音 WebSocket，通知漏送时由周期性回源兜底。
 
 登录、注册、实时查重、发码和对话执行均接入 Redis 滑动窗口限流。超额返回 429 `RATE_LIMITED`，限流服务暂不可用时返回 503 `RATE_LIMIT_UNAVAILABLE`。访问会话校验可回源 PostgreSQL。
 
@@ -66,7 +66,7 @@
 | `POST /api/console/roles/delete` | `{ code }` | `{ ok: true }` | 删除自定义角色（需 `console:roles:write`；禁止删除系统内置角色） |
 | `GET /api/console/apis` | Header JWT | `ManagedApiItem[]` | 获取受控公开接口开关清单（走 Redis 缓存；需 `console:apis:read`） |
 | `POST /api/console/apis/toggle` | `{ key, enabled }` | `ManagedApiItem` | 切换受控接口开放状态（需 `console:apis:write`） |
-| `GET /api/console/prompts` | Header JWT | `SystemPromptItem[]` | 获取各模型职责系统提示词与合规规则条款配置（走 Redis 缓存；需 `system:settings:write`） |
+| `GET /api/console/prompts` | Header JWT | `SystemPromptItem[]` | 获取各模型职责系统提示词（`router` / `chitchat` / `normal` / `reviewer` / `document_repair`）与合规规则条款配置（走 Redis 缓存；需 `system:settings:write`） |
 | `POST /api/console/prompts/update` | `{ key, content }` | `SystemPromptItem` | 保存自定义系统提示词或合规规则条款（需 `system:settings:write`） |
 | `POST /api/console/prompts/reset` | `{ key }` | `SystemPromptItem` | 将指定系统提示词或规则重置为内置默认值（需 `system:settings:write`） |
 | `GET /api/console/announcements` | Header JWT | `AnnouncementItem[]` | 获取全部系统公告（含草稿与已发布，走 Redis 缓存；需 `console:announcements:read`） |
@@ -88,19 +88,23 @@
 
 | 方法与路径 | 请求参数 / Body | 响应核心字段 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /api/chat-thread/list` | — | `ChatThread[]` | 当前用户会话列表（按更新时间倒序） |
-| `POST /api/chat-thread/create` | `{ title? }` | `ChatThread`（含 `thread_id`） | 创建新会话（支持 `Idempotency-Key`） |
-| `POST /api/chat-thread/rename` | `{ thread_id, title }` | `ChatThread` | 重命名会话 |
+| `GET /api/chat-thread/list` | — | `ChatThreadItem[]` | 当前用户会话列表（置顶会话按 `pinned_at DESC` 排在顶部，其余按 `updated_at DESC` 倒序） |
+| `POST /api/chat-thread/create` | `{ title? }` | `ChatThreadItem`（含 `thread_id`） | 创建新会话（支持 `Idempotency-Key`） |
+| `POST /api/chat-thread/rename` | `{ thread_id, title }` | `ChatThreadItem` | 重命名会话 |
+| `POST /api/chat-thread/pin` | `{ thread_id, pinned: boolean }` | `ChatThreadItem` | 置顶或取消置顶会话（写入或清空 `pinned_at`） |
 | `POST /api/chat-thread/delete` | `{ thread_id }` | `{ ok: true }` | 删除会话及关联执行尝试 |
 | `GET /api/chat-thread/messages` | Query: `thread_id` | `{ thread_id, messages: MessageItem[], pending_interrupt: InterruptPayload \| null }` | 拉取历史消息（含合规告警卡片字段 `compliance_violation`）与挂起的 HITL 中断态 |
 | `GET /api/chat-thread/state` | Query: `thread_id` | `{ thread_id, next_nodes: string[], checkpoint_id: string \| null, values: Record<string, any> }` | 获取当前 Graph State 快照 |
+
+`ChatThreadItem` 核心字段：`{ thread_id, title, is_pinned, pinned_at, created_at, updated_at }`（未置顶时 `is_pinned: false, pinned_at: null`）。
 
 ### 2.3 对话与 HITL 执行（`chat`）
 
 | 方法与路径 | 请求参数 / Body | 响应类型 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST /api/chat/stream` | `{ thread_id, message, kb_ids?, models? }` | `text/event-stream` | 发送新消息（可选挂载知识库和覆盖模型），流式返回带事件 `id` 的执行事件 |
+| `POST /api/chat/stream` | `{ thread_id, message, kb_ids?, models?, voice_mode? }` | `text/event-stream` | 发送新消息（可选挂载知识库、覆盖模型及开启 `voice_mode` 语音模式），流式返回带事件 `id` 的执行事件 |
 | `POST /api/chat/resume` | `{ thread_id, interrupt_id, decision }` | `text/event-stream` | 提交 HITL 人工决策恢复统一执行图，继续流式返回 |
+| `GET /api/chat/events` | Header JWT | `text/event-stream` | 订阅当前用户的会话异步事件（连接建立推送 `ready`，空闲每 25 秒发送 `: keepalive`，后台合规审核命中违规时推送 `compliance_violation` 替换事件） |
 | `GET /api/chat/runs/{run_id}/events` | Header `Last-Event-ID` 或 Query `last_event_id` | `text/event-stream` | 从 Redis Streams 缓冲按 `Last-Event-ID` 补拉断线期间遗漏的 SSE 事件（支持弱网续传） |
 
 `decision` 结构约定：
@@ -128,8 +132,8 @@
 | `POST /api/knowledge/delete` | `{ kb_id }` | `{ ok: true }` | 删除知识库并清理 Milvus 子向量与 MinIO 对象存储原文/检查点（兼容历史磁盘路径） |
 | `POST /api/knowledge/document-upload` | `multipart/form-data`: `kb_id`, `file` | `KnowledgeDocumentItem` | 流式保存原文件至 MinIO，状态为 `uploaded`（HTTP 201） |
 | `POST /api/knowledge/document-recommend-chunking` | `{ doc_id }` | `{ chunking: ChunkingConfig, reason: string }` | 基于待入库文件的元数据和结构统计生成建议 |
-| `POST /api/knowledge/document-ingest` | `{ doc_id, chunking?: ChunkingConfig }` | `KnowledgeDocumentItem` | 确认入库，提交后台队列（HTTP 202） |
-| `POST /api/knowledge/document-retry` | `{ doc_id }` | `KnowledgeDocumentItem` | 使用原文件重试失败任务（HTTP 202） |
+| `POST /api/knowledge/document-ingest` | `{ doc_id, chunking?: ChunkingConfig, embedding_model?: string }` | `KnowledgeDocumentItem` | 确认入库，提交后台队列（HTTP 202；支持按文档独立指定 `embedding_model`） |
+| `POST /api/knowledge/document-retry` | `{ doc_id, embedding_model?: string }` | `KnowledgeDocumentItem` | 使用原文件重试失败任务（HTTP 202） |
 | `POST /api/knowledge/document-toggle` | `{ doc_id, enabled }` | `KnowledgeDocumentItem` | 启用或停用指定文档检索（即时生效） |
 | `POST /api/knowledge/document-delete` | `{ doc_id }` | `{ ok: true }` | 删除指定文档并清理 Milvus 子块、PG 父块与 MinIO 对象 |
 | `POST /api/knowledge/retrieve` | `{ query, kb_ids, top_k? }` | `RetrievedChunkItem[]` | 查询扩展、混合召回与重排预览 |
@@ -140,7 +144,7 @@
 
 上传只保存原文件。策略推荐由 `chunking_advisor` 角色模型根据文件格式、大小、可读取的 PDF 页数或文本结构计数给出。推荐请求只使用元数据与统计值。建议包含 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap` 和理由。推荐服务不可用时返回 503，文档仍可按默认配置入库。
 
-确认时省略 `chunking` 即使用知识库当前的默认分块设置，传入的策略只应用于该文档。后端保存当次入库配置，向量模型沿用知识库索引。知识库内只有待确认的文档时仍可更改向量模型。富格式文件（PDF / Office / 图片）在确认和重试时严格校验当前账号已在 `knowledge.user_settings` 中配置个人 MinerU Token，服务端不提供公共兜底。长 PDF 仍按页范围分批解析，合并后执行语义分块。
+确认时省略 `chunking` 即使用知识库当前的默认分块设置，传入的策略只应用于该文档；省略 `embedding_model` 时沿用库当前偏好或全局默认向量职责，显式传入时仅记录在该文档的入库尝试中。富格式文件（PDF / Office / 图片）在确认和重试时严格校验当前账号已在 `knowledge.user_settings` 中配置个人 MinerU Token，服务端不提供公共兜底。长 PDF 仍按页范围分批解析，解析后可选由 `document_repair` 角色执行 LLM 版式修复优化，合并后执行语义分块。
 
 确认和重试返回 `status: "processing"`，表示任务已提交给独立 Worker。Worker 使用 PostgreSQL 通知唤醒和租约回收。在途文档遇到向量代际切换时回到 `queued`，继续复用原解析检查点。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留文档 ID、确认入库时的设置和已完成批次。状态为 `uploaded` 的文档可以删除，排队或执行中的文档及其知识库删除请求返回 409。
 
@@ -151,10 +155,10 @@
 | 方法与路径 | 响应核心字段 | 说明 |
 | :--- | :--- | :--- |
 | `GET /api/meta/models` | `{ loaded_models, roles, role_options, model_labels }` | 获取各职责的可用模型与当前职责绑定 |
-| `GET /api/models/list` | `{ can_manage, platforms, models, providers, roles }` | 设置页模型、提供商和权限 |
+| `GET /api/models/list` | `{ can_manage, platforms, models, providers, roles }` | 设置页模型（含免费额度追踪字段）、提供商和权限 |
 | `POST /api/models/platforms/create` | `{ ok }` | 新增个人平台连接 |
 | `POST /api/models/platforms/update` | `{ ok, reindex_documents }` | 更新个人平台，地址或协议变化时安排受影响的向量文档重建 |
-| `POST /api/models/platforms/delete` | `{ ok }` | 传 `{ id, model_ids }`，一次删除平台及确认框列出的模型 |
+| `POST /api/models/platforms/delete` | `{ ok }` | 传 `{ id, model_ids, force? }`，一次删除平台及确认框列出的模型 |
 | `POST /api/models/platforms/import-bailian` | `{ ok, added_models }` | 传 `{ id }`，动态同步百炼兼容模型到指定 DashScope 平台（自动过滤三方未开通模型与非兼容模型） |
 | `POST /api/models/platforms/import-bailian-speech` | `{ ok, added_models }` | 传 `{ id }`，批量导入百炼语音识别与合成预设模型 |
 | `POST /api/models/platforms/quotas` | `{ ok, platform_id, models }` | 传 `{ id }`，查询指定 DashScope 平台（须已保存 API Key）下各模型的实时限流与定价信息 |
@@ -164,7 +168,9 @@
 | `POST /api/models/clear-local-voice-profiles` | `{ ok: true, removed_voice_profiles }` | 传 `{ id }`，清理本人指定 TTS 模型的本地音色引用 |
 | `POST /api/models/set-role` | `{ ok }` | 传 `{ role, model_id }` 统一修改职责绑定（控制台与对话选择器共用） |
 
-目录读写以登录账号为范围，默认职责由各账号自行绑定。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。模型编辑使用稳定的内部 `id`，同一账号在同一平台下的上游名称唯一。新账号的个人平台、模型和默认职责绑定均为空。提供商选项与职责定义供用户手动配置。
+`ModelEntry` 除基础连接与生成参数外，包含模态类型 `kind`（`chat` / `embedding` / `rerank` / `asr` / `tts` / `vision`）与免费额度追踪字段：`quota_total`、`quota_used`、`quota_remaining`、`quota_unit`、`quota_reset_policy`、`quota_expires_at`、`quota_exhausted`。调用百炼上游命中 `403 AllocationQuota.FreeTierOnly` 时，后端自动将该模型标记为 `quota_exhausted: true`。目录默认职责 `CatalogRole` 涵盖 `router`、`chitchat`、`normal`、`reviewer`、`query_expansion`、`embedding`、`rerank`、`chunking_advisor`、`document_repair`。
+
+目录读写以登录账号为范围，默认职责由各账号自行绑定。平台新建和编辑接收 `name`、`provider`、`base_url` 和 `api_key`。模型编辑使用稳定的内部 `id`，同一账号在同一平台下的上游名称大小写不敏感唯一（`lower(upstream_name)`）。新账号的个人平台、模型和默认职责绑定均为空。提供商选项与职责定义供用户手动配置。
 
 `base_url` 为 `null` 时使用部署配置或提供商默认地址。DashScope（阿里云百炼）平台支持自动归一化用户粘贴的 `API Host`、裸域名或 `/api/v1` 地址为 `/compatible-mode/v1`。要求认证的提供商在保存平台时必须填写 API Key。提供商元数据通过 `requires_api_key` 声明该要求。常规账号可使用默认地址及官方 HTTPS 端点，管理员可为自己的平台配置自定义网关。更换地址或提供商时需要明确替换或清除旧密钥。平台响应返回所有者配置的 Base URL、`has_api_key` 及面向账号本人解密回显的 `api_key`。
 
@@ -182,28 +188,48 @@
 
 `POST /api/chat/stream` 可传 `models`，以职责为键、模型 ID 为值。对话流程支持 `router`（意图）、`chitchat`（闲聊）、`normal`（正常）、`reviewer`（审核）。知识库检索另支持 `query_expansion`、`embedding`、`rerank`。省略的职责沿用服务端或知识库默认值。无效职责或模型返回 422。显式选择向量模型时，所有挂载的知识库须使用该模型，否则返回 409。未挂载时，显式选择将检索范围限制为该模型的知识库。HITL 恢复沿用原轮次的选择。
 
-
 ### 2.6 语音对话（`voice`）
 
 | 方法与路径 | 请求参数 / Body | 响应 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /api/voice/config` | — | `{ asr_models, tts_models, voices, system_voices }` | 获取启用的语音模型、私有音色和系统音色 |
+| `GET /api/voice/config` | — | `{ asr_models, tts_models, voices, system_voices }` | 获取启用的语音模型（含额度字段）、私有音色和系统音色 |
 | `POST /api/voice/transcribe` | `multipart/form-data` 的 `model_id`、`audio` | `{ text }` | 识别一轮语音，空文本表示没有识别结果 |
 | `POST /api/voice/enroll` | `multipart/form-data` 的 `model_id`、`name`、`audio` | `VoiceProfile` | 将本人样本提交百炼创建私有音色 |
-| `POST /api/voice/import-onnx` | `multipart/form-data` 的 `name`、`archive` | `VoiceProfile` | 导入自有音色模型包（自动识别 Piper ONNX / GPT-SoVITS 并流式上传至 MinIO） |
+| `POST /api/voice/import-onnx` | `multipart/form-data` 的 `name`、`package` | `VoiceProfile` | 导入自有音色模型包（自动识别 Piper ONNX / GPT-SoVITS 并流式上传至 MinIO） |
 | `GET /api/voice/download/{voice_id}` | 路径参数 `voice_id` | 二进制文件流（`FileResponse`） | 导出下载当前用户拥有的自有音色模型包 |
 | `POST /api/voice/delete` | `{ voice_id, local_only? }` | `{ ok: true, remote_deleted }` | 删除当前用户的音色。默认先在百炼或 MinIO 删除 |
-| `POST /api/voice/preview` | `{ voice_id }` 或 `{ system_model_id }` | 流式 `audio/mpeg` / `audio/wav` | 使用就绪音色播报试听文案 |
-| `POST /api/voice/synthesize` | `{ thread_id, message_id, voice_id }` 或 `{ thread_id, message_id, system_model_id }` | 流式 `audio/mpeg` / `audio/wav` | 朗读用户会话中已完成轮次的最终助手回复 |
-| `POST /api/voice/chat/stream` | `multipart/form-data`（`thread_id`、`audio`、`voice_id`/`system_model_id`、`kb_ids`、`models` 等） | `text/event-stream` | 单连接流式语音对话（服务端转写 + 主图生成 + 句级分段合成与直推音频帧，受 `guarded_stream` 保护） |
+| `POST /api/voice/preview` | `{ voice_id, speed?, text? }` 或 `{ system_model_id, speed?, text? }` | 流式 `audio/mpeg` / `audio/wav`（带 `X-Voice-Speed-Applied: server`） | 使用就绪音色试听默认文案或朗读自定义 `text`（可选 `speed` 调节语速） |
+| `POST /api/voice/barge-in` | `multipart/form-data`：`audio`、`asr_model_id`、`speaking_context?`、`models?` | `{ action: "interrupt" \| "ignore", text, reason }` | 两层语义打断判定：快速转写候选插话并结合当前播报上下文识别是否为有效新指令（区分“嗯/好的”等附和语） |
+| `POST /api/voice/chat/stream` | `multipart/form-data`：`thread_id`、`asr_model_id`、`audio?`、`text?`、`voice_id?`、`system_model_id?`、`speed?`、`kb_ids?`、`models?` | `text/event-stream` | 单连接流式语音对话（ASR 转写或复用已转写 `text` + `voice_graph` 流式生成 + 句级并发合成直推 `transcript` / `audio_chunk` / `audio_abort` / `audio_error` 及对话 SSE 帧，受 `guarded_stream` 保护） |
+| `WS /api/voice/ws` | Header `Authorization: Bearer <token>` 或 Query `?token=<token>` | 双向 JSON 控制帧 + 二进制音频帧 | 全双工二进制实时语音 WebSocket 通道（支持 `stream_pcm: true` 24kHz PCM16 极速增量推流与即时 `interrupt` 打断） |
 
-模型列表项为 `{ id, label }`。`tts_models` 列出可用于音色复刻的模型，`system_voices` 列出以模型 ID 选择的 Sambert 系统音色，试听文案按音色支持的语种选择。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
+#### 全双工二进制语音 WebSocket 协议（`WS /api/voice/ws`）
 
-`VoiceProfile` 为 `{ id, model_id, name, status }`，状态为 `pending`、`ready` 或 `failed`。音色和会话均按 JWT 用户校验归属，未就绪的音色返回 409。转写与录入均接收 16 kHz 单声道 16 位 PCM WAV。转写最多 45 秒，音色录入 10 至 60 秒。应用持久化私有音色的标识和状态，录入样本、输入录音和合成音频均随请求处理。
+- **鉴权与吊销**：握手时校验 JWT（支持 `Authorization: Bearer` 头或 `?token=` 查询参数），鉴权失败或会话被管理员/登出吊销时以 WebSocket 关闭码 `4401` 断开。
+- **客户端上行帧**：
+  - JSON 控制帧：
+    - `{"type": "ping"}`：心跳探测，服务端回复 `{"type": "pong"}`；
+    - `{"type": "session_start", "thread_id", "asr_model_id?", "voice_id?", "system_model_id?", "speed?", "kb_ids?", "models?", "stream_pcm?": boolean}`：配置会话参数并清空音频缓冲，服务端回复 `{"type": "ready"}`；
+    - `{"type": "speech_end"}`：结束本轮 16kHz PCM16 上行录音，封装为 WAV 并触发 `VoiceTurnPipeline` 执行；
+    - `{"type": "text_turn", "text"}`：跳过 ASR，直接用已转写文本触发语音回复轮次；
+    - `{"type": "interrupt"}`：立即取消当前在途生成与 TTS，清空缓冲并下发 `audio_abort`。
+  - Binary 帧：客户端麦克风采集的 16kHz 单声道 16-bit PCM 原始字节流（上限受 `MAX_ASR_WAV_BYTES - 44` 约束）。
+- **服务端下行帧**：
+  - `{"type": "ready"}` / `{"type": "pong"}`；
+  - `{"type": "transcript", "turn_id", "text"}`：本轮 ASR 转写结果；
+  - `{"type": "token", "turn_id", "content"}`：实时助手字幕增量；
+  - **音频帧成对下发**（由连接级 `send_lock` 保证原子顺序）：先发 JSON 帧 `{"type": "audio_meta", "turn_id", "seq", "media_type"}`，紧随一条 Binary 帧携带原始音频字节；当 `session_start` 开启 `stream_pcm: true` 时，服务端通过 `StreamingPcmDecoder` 增量解码并下发 `media_type: "audio/pcm;rate=24000;channels=1;bits=16"` 原始 PCM 块，否则下发 `audio/mpeg` 或 `audio/wav`；
+  - `{"type": "audio_abort", "turn_id"}`：打断或合规违规时通知客户端立即清空音频播放缓冲；
+  - `{"type": "error", "code", "message"}`：业务或合成错误；
+  - `{"type": "done", "turn_id", "status"}`：本轮结束（`completed` / `error`）。
+
+模型列表项 `VoiceModelOption` 包含 `{ id, label, is_free?, quota_total?, quota_used?, quota_remaining?, quota_reset_policy?, quota_expires_at?, quota_exhausted? }`。`tts_models` 列出可用于音色复刻的模型，`system_voices` 列出微软免费 Edge TTS 系统音色与百炼 Sambert 系统音色。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
+
+`VoiceProfile` 为 `{ id, model_id, name, status, is_local? }`，状态为 `pending`、`ready` 或 `failed`。音色和会话均按 JWT 用户校验归属，未就绪的音色返回 409。转写与录入均接收 16 kHz 单声道 16 位 PCM WAV。转写最多 45 秒，音色录入 10 至 60 秒。应用持久化私有音色的标识和状态，录入样本、输入录音和合成音频均随请求处理。
 
 音色默认删除时，百炼确认删除或确认音色已不存在后返回 `remote_deleted: true`。百炼端无法确认时返回 `502 VOICE_REMOTE_DELETE_FAILED`，保留本地记录以便重试。显式传 `local_only: true` 可独立移除本地记录，返回 `remote_deleted: false`，音色可能仍留在百炼。
 
-没有可朗读的正文时返回 `422 VOICE_REPLY_EMPTY`。超出合成长度的回复朗读前段，并提示剩余内容见文字回复。预取首帧期间发现会话已撤销时返回 `401 SESSION_REVOKED`。流中途撤销时停止输出音频。
+预取首帧期间发现会话已撤销时返回 `401 SESSION_REVOKED`。流中途撤销时停止输出音频。
 
 #### 百炼语音预设
 
@@ -217,6 +243,16 @@
 | `qwen-voice-enrollment` | 属于音色注册服务。本次支持复刻的 Qwen-Audio-TTS 和 CosyVoice 模型走百炼的 `voice-enrollment` 接口 |
 
 协议参考 [百炼语音识别](https://help.aliyun.com/en/model-studio/real-time-speech-recognition-user-guide)、[短音频同步转写](https://help.aliyun.com/en/model-studio/non-realtime-speech-recognition-user-guide)、[Sambert WebSocket](https://help.aliyun.com/zh/model-studio/sambert-websocket-api)及[音色复刻](https://help.aliyun.com/en/model-studio/voice-clone-design-http-api)。
+
+### 2.7 Android 客户端发版推送（`app_updates`）
+
+| 方法与路径 | 请求参数 / Body / Header | 响应核心字段 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `POST /api/app/android-release/webhook` | Header `X-Webhook-Secret` + Body `AndroidReleasePayload` | `{ ok: true, build_number, subscribers }` | 接收 GitHub Actions 安卓构建完成 Webhook（校验密钥与受信任 GitHub HTTPS `apk_url`），持久化至 Redis（30 天 TTL）并广播至所有在线 SSE 订阅者 |
+| `GET /api/app/android-release/latest` | Header JWT | `AndroidReleasePayload \| null` | 查询最新已发布的安卓构建版本元数据（优先读内存，回退读 Redis） |
+| `GET /api/app/android-release/events` | Header JWT | `text/event-stream` | 订阅安卓新版本实时推送（建连若已有版本立即推送 `release`，否则推送 `ready`；空闲每 25 秒发 `: keepalive`，新版本发布时秒级推送 `release`） |
+
+`AndroidReleasePayload` 字段：`{ build_number, version_name, title, notes, apk_url, apk_size_bytes, sha, published_at }`，其中 `apk_url` 仅允许 `https://` 且主机位于 `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`。
 
 ---
 
@@ -250,7 +286,7 @@ data: <json_string>
 
 ```
 
-**对话事件约束**：每条事件的 JSON `data` 均包含 `run_id`（单次执行唯一 ID，前端用于关联流式块与防止会话切换串台），事件同时写入 Redis Streams 缓冲供断线续传。
+**对话事件约束**：对话主链路事件的 JSON `data` 均包含 `run_id`（单次执行唯一 ID，前端用于关联流式块与防止会话切换串台），事件同时写入 Redis Streams 缓冲供断线续传。
 
 当前每次发送或恢复各自分配 `run_id`。服务端在 `conversation.run_attempts` 记录尝试、图版本和终态，会话历史继续从既有 Checkpoint 读取。
 
@@ -260,11 +296,11 @@ data: <json_string>
 | `thread_title` | `{ run_id, thread_id, title }` | 意图节点在默认标题的会话中生成并写入标题后，立即刷新会话列表 |
 | `node_start` | `{ run_id, node, task_id? }` | 高亮当前正在执行的 Graph 节点 |
 | `node_end` | `{ run_id, node, task_id? }` | 标记节点完成 |
-| `token` | `{ run_id, message_id, content, reasoning?, provisional? }` | 模型实时流式增量分片（当前默认 `provisional: false`，直接逐 Token 写入助手消息气泡） |
+| `token` | `{ run_id, message_id, content, reasoning?, provisional? }` | 模型实时流式增量分片（默认 `provisional: false`，直接逐 Token 写入助手消息气泡） |
 | `answer` | `{ run_id, message_id, content }` | 模型步骤完成且无工具调用时发布完整正文，并收起本轮执行过程 |
 | `progress` | `{ run_id, message_id, progress_id, text }` | 追加模型主动发布的进度说明，运行结束后折叠到本轮执行过程 |
 | `message_remove` | `{ run_id, message_id }` | 撤回指定消息气泡（保留协议兼容） |
-| `compliance_violation` | `{ run_id, message_id, blocked_message_id, violated_rules, reason, notice }` | 并行旁路合规审核命中违规：立即隐藏已流式输出的正文并替换为规则告警卡片（仅展示 `notice` 与 `violated_rules`，不向终端用户暴露内部 `reason`） |
+| `compliance_violation` | `{ thread_id?, run_id, message_id, blocked_message_id, violated_rules, reason?, notice }` | 回复后异步合规审核（经 `/api/chat/events` 推送）或语音流内合规复核命中违规：立即隐藏目标助手回复并替换为规则告警卡片（仅展示 `notice` 与 `violated_rules`，不向终端用户暴露内部 `reason`） |
 | `tool_call` | `{ run_id, message_id?, tool_call_id, name, args }` | 记录工具调用事件（状态：`running`） |
 | `tool_result` | `{ run_id, tool_call_id, name, output, is_error, sources? }` | 更新对应工具卡片为 `success` / `error` |
 | `interrupt` | `{ run_id, interrupt_id, kind, title, description?, payload }` | 挂起执行并按 `kind` 查前端注册表渲染 HITL 交互卡片 |
@@ -274,14 +310,18 @@ data: <json_string>
 
 ---
 
-节点起止来自 LangGraph 的 `tasks` 模式。当前主图节点为 `route_node`、`chitchat` 与 `normal`（`orchestrator-4`），合规审核由流式适配器旁路并行执行，不再作为串行图节点阻塞首字输出。标题由意图节点的 `updates` 先行发布，用户手动标题优先。同名节点可通过 `task_id` 区分。工具调用、结果与正文补发来自 `updates`，模型正文增量来自 `messages`。
+节点起止来自 LangGraph 的 `tasks` 模式。当前主图节点为 `route_node`、`chitchat` 与 `normal`（`orchestrator-4`，语音流式对话为 `voice-orchestrator-1`）。文字对话流式回复直出完结后，由 `PostReplyComplianceCoordinator` 在后台异步执行合规审核并争抢会话检查点写锁回写，命中违规时经用户级 `GET /api/chat/events` 推送 `compliance_violation`（携带 `thread_id`）替换对应消息气泡，不再作为串行图节点阻塞首字输出或拖慢流结束。标题由意图节点的 `updates` 先行发布，用户手动标题优先。同名节点可通过 `task_id` 区分。工具调用、结果与正文补发来自 `updates`，模型正文增量来自 `messages`。
+
 对话历史通过消息和 Checkpoint 恢复工具调用、返回结果、合规告警卡片（`MessageItem.compliance_violation`）与挂起的 HITL 卡片。节点起止用于当前流式状态和调试抽屉。
+
 模型可调用 `report_progress` 发布简短的用户可读说明。后端从 `updates` 提取该调用并发出 `progress`。历史消息的 `progress` 数组包含 `{ progress_id, text }`，供刷新后回看。进度文案与正文 token 分开归约。
+
 完成后的 `duration_ms` 为本轮从发送到完成的耗时，含人工等待时间。同一值保存在历史用户消息中。路由与审核模型的输出不会进入正文事件。
 
-`final_message_id` 仅在本轮完成、合规审核通过（`review_passed=True`）且检查点中的最终助手回复含正文时下发。语音模式以这个字段触发朗读，包括最终完成的 HITL 恢复；触发 `compliance_violation` 拦截时不返回 `final_message_id`。
+`final_message_id` 在本轮正常完成且检查点中的最终助手回复含正文时下发。
 
 知识库工具的 `sources` 是本次检索命中的来源快照数组。每项包含 `parent_id`、`kb_id`、`doc_id`、`file_name`、`section_path` 和 `content`。回答通过 `[来源](#source-<parent_id>)` 引用本轮来源，前端显示紧凑的编号并提供就近的来源预览。历史消息的 `tool_calls[].sources` 提供相同快照。
+
 明确要求运行 RAG 或检索知识库时，本轮至少尝试一次检索。传入 `kb_ids` 时检索限定在这些库。为空时检索当前用户拥有的可用知识库。引用取自实际召回结果。
 
 ## 5. HITL 全链路闭环约定

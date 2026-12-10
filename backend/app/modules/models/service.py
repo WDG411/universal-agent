@@ -1,6 +1,10 @@
-# 模型目录应用服务门面（Facade）：协调平台连接、模型 CRUD 与角色绑定，将百炼同步与语音目录委派至专职子域服务。
+# 模型目录应用服务门面（Facade）：协调平台连接、模型 CRUD、插件化引用守卫与角色绑定，将百炼同步与语音目录委派至专职子域服务。
 
-from collections.abc import Collection, Iterable
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator, Collection, Iterable, Sequence
+from contextlib import asynccontextmanager
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -61,15 +65,91 @@ from .speech_service import (
 )
 
 __all__ = [
+    "KnowledgeReferenceGuard",
     "ModelCatalogService",
+    "ModelReferenceGuard",
+    "RoleBindingReferenceGuard",
     "SpeechModelConnection",
     "SpeechModelOption",
+    "VoiceProfileReferenceGuard",
     "get_user_catalog",
     "listen_for_model_changes",
     "refresh_model_catalog",
 ]
 
 logger = get_logger(__name__)
+
+
+class ModelReferenceGuard(Protocol):
+    """跨领域模型引用守卫协议（Plugin Seam）：隔离目录服务与角色、知识库、语音等下游依赖。"""
+
+    @property
+    def name(self) -> str: ...
+
+    async def find_references(self, user_id: int, model_ids: Collection[str]) -> list[Any]: ...
+
+    async def clear_references(self, user_id: int, model_ids: Collection[str]) -> None: ...
+
+
+class RoleBindingReferenceGuard:
+    """角色绑定引用守卫：检查并清理默认职责绑定（及目录内关联引用）。"""
+
+    def __init__(self, repo: ModelCatalogRepository) -> None:
+        self._repo = repo
+
+    @property
+    def name(self) -> str:
+        return "roles"
+
+    async def find_references(self, user_id: int, model_ids: Collection[str]) -> list[str]:
+        return await self._repo.referenced_roles(model_ids, user_id)
+
+    async def clear_references(self, user_id: int, model_ids: Collection[str]) -> None:
+        await self._repo.clear_model_references(model_ids, user_id)
+
+
+class KnowledgeReferenceGuard:
+    """知识库与入库任务引用守卫：检查知识库重排引用与活跃入库任务。"""
+
+    def __init__(self, repo: ModelCatalogRepository) -> None:
+        self._repo = repo
+
+    @property
+    def name(self) -> str:
+        return "knowledge"
+
+    async def find_references(
+        self, user_id: int, model_ids: Collection[str],
+    ) -> list[tuple[str, Any]]:
+        bases = await self._repo.referenced_knowledge_bases(model_ids, user_id)
+        jobs = await self._repo.referenced_ingestion_jobs(model_ids, user_id)
+        refs: list[tuple[str, Any]] = [("knowledge_base", name) for name in bases]
+        refs.extend(("ingestion_job", job) for job in jobs)
+        return refs
+
+    async def clear_references(self, user_id: int, model_ids: Collection[str]) -> None:
+        # 知识库重排字段与活跃入库任务随 ModelCatalogRepository.clear_model_references 原子清理
+        return None
+
+
+class VoiceProfileReferenceGuard:
+    """语音复刻音色引用守卫：检查并清理本地 TTS 音色记录。"""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    @property
+    def name(self) -> str:
+        return "voice_profiles"
+
+    async def find_references(self, user_id: int, model_ids: Collection[str]) -> list[str]:
+        if not model_ids:
+            return []
+        return await voice_profile_models(self._session, user_id, model_ids)
+
+    async def clear_references(self, user_id: int, model_ids: Collection[str]) -> None:
+        for tts_id in model_ids:
+            await clear_local_voice_profiles(self._session, user_id, tts_id)
 
 
 def _new_entry(user_id: int, payload: ModelCreate) -> ModelEntry:
@@ -84,11 +164,25 @@ def _provider_kinds(provider: str) -> tuple[CatalogModelKind, ...]:
 
 
 class ModelCatalogService:
-    """模型目录服务门面：对外保持稳定契约，内部组合百炼同步与语音模型子域服务。"""
+    """模型目录服务门面：对外保持稳定契约，内部组合引用守卫插件、百炼同步与语音模型子域服务。"""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        reference_guards: Sequence[ModelReferenceGuard] | None = None,
+    ) -> None:
         self.session = session
         self.repo = ModelCatalogRepository(session)
+        self._guards: tuple[ModelReferenceGuard, ...] = (
+            tuple(reference_guards)
+            if reference_guards is not None
+            else (
+                RoleBindingReferenceGuard(self.repo),
+                KnowledgeReferenceGuard(self.repo),
+                VoiceProfileReferenceGuard(self.session),
+            )
+        )
         self.bailian = BailianIntegrationService(
             session,
             self.repo,
@@ -202,7 +296,7 @@ class ModelCatalogService:
             ],
         )
 
-    # 事务控制与引用校验
+    # 事务控制与统一写路径上下文
     async def _start_edit(self, user: User) -> CatalogRevision:
         return await self.repo.revision(user.id, writable=True)
 
@@ -224,6 +318,21 @@ class ModelCatalogService:
                 raise ConflictError("该平台已有同名上游模型", code="MODEL_ALREADY_EXISTS") from exc
             raise ConflictError("模型仍被引用，无法完成修改", code="MODEL_IN_USE") from exc
         model_registry.install(owner, version, replacement)
+
+    @asynccontextmanager
+    async def catalog_mutation(
+        self,
+        user: User,
+        *,
+        invalidate_platforms: Iterable[UUID] = (),
+    ) -> AsyncGenerator[set[UUID], None]:
+        """收口目录写路径的通用事务闭环：加目录行锁 → 提交并递增版本号/刷新注册表 → 清理百炼配额 Redis 缓存。"""
+        revision = await self._start_edit(user)
+        dirty_platforms: set[UUID] = set(invalidate_platforms)
+        yield dirty_platforms
+        await self._finish_edit(revision)
+        if dirty_platforms:
+            await cache_delete(*(bailian_quotas_key(pid) for pid in dirty_platforms))
 
     async def _get(self, user_id: int, model_id: str) -> ModelEntry:
         model = await self.session.get(ModelEntry, model_id)
@@ -252,8 +361,19 @@ class ModelCatalogService:
                 code="UNSUPPORTED_SPEECH_UPSTREAM",
             )
 
+    def _voice_guards(self) -> list[ModelReferenceGuard]:
+        return [guard for guard in self._guards if guard.name == "voice_profiles"]
+
+    def _catalog_guards(self) -> list[ModelReferenceGuard]:
+        return [guard for guard in self._guards if guard.name != "voice_profiles"]
+
     async def _check_voice_references(self, user_id: int, model_ids: Iterable[str]) -> None:
-        referenced = await voice_profile_models(self.session, user_id, model_ids)
+        ids = tuple(model_ids)
+        if not ids:
+            return
+        referenced: list[str] = []
+        for guard in self._voice_guards():
+            referenced.extend(await guard.find_references(user_id, ids))
         if referenced:
             raise ConflictError(
                 "模型仍被复刻音色引用，请先处理本地音色记录",
@@ -264,9 +384,11 @@ class ModelCatalogService:
     async def _cleanup_references(
         self, user_id: int, model_ids: Collection[str], tts_model_ids: Iterable[str],
     ) -> None:
-        await self.repo.clear_model_references(model_ids, user_id)
-        for tts_id in tts_model_ids:
-            await clear_local_voice_profiles(self.session, user_id, tts_id)
+        tts_ids = tuple(tts_model_ids)
+        for guard in self._guards:
+            target_ids: Collection[str] = tts_ids if guard.name == "voice_profiles" else model_ids
+            if target_ids:
+                await guard.clear_references(user_id, target_ids)
 
     @staticmethod
     def _apply_platform(platform: ModelPlatform, payload: PlatformCreate) -> None:
@@ -299,10 +421,27 @@ class ModelCatalogService:
         return count
 
     async def _check_unused(self, model_ids: Collection[str], user_id: int) -> None:
-        roles = await self.repo.referenced_roles(model_ids, user_id)
-        bases = await self.repo.referenced_knowledge_bases(model_ids, user_id)
-        jobs = await self.repo.referenced_ingestion_jobs(model_ids, user_id)
-        if not (roles or bases or jobs):
+        roles: list[str] = []
+        bases: list[str] = []
+        jobs: list[tuple[str, str, str]] = []
+        extra_refs: dict[str, list[Any]] = {}
+
+        for guard in self._catalog_guards():
+            found = await guard.find_references(user_id, model_ids)
+            if not found:
+                continue
+            if guard.name == "roles":
+                roles.extend(found)
+            elif guard.name == "knowledge":
+                for kind, item in found:
+                    if kind == "knowledge_base":
+                        bases.append(item)
+                    elif kind == "ingestion_job":
+                        jobs.append(item)
+            else:
+                extra_refs[guard.name] = found
+
+        if not (roles or bases or jobs or extra_refs):
             return
         visible_jobs = [
             IngestionReference(file_name=file_name, knowledge_base=base_name, status=status)
@@ -312,106 +451,101 @@ class ModelCatalogService:
             roles=[ROLE_SPECS[role].label if role in ROLE_SPECS else role for role in roles],
             knowledge_bases=bases,
             ingestion_jobs=visible_jobs,
-        )
-        raise ConflictError("存在模型引用，请先处理以下条目", code="MODEL_IN_USE", detail=detail.model_dump())
+        ).model_dump()
+        if extra_refs:
+            detail["custom_references"] = extra_refs
+        raise ConflictError("存在模型引用，请先处理以下条目", code="MODEL_IN_USE", detail=detail)
 
     # 平台、模型与职责 CRUD
     async def create_platform(self, user: User, payload: PlatformCreate) -> None:
-        revision = await self._start_edit(user)
-        platform = ModelPlatform(user_id=user.id)
-        self._apply_platform(platform, payload)
-        self.session.add(platform)
-        await self._finish_edit(revision)
+        async with self.catalog_mutation(user):
+            platform = ModelPlatform(user_id=user.id)
+            self._apply_platform(platform, payload)
+            self.session.add(platform)
 
     async def update_platform(self, user: User, payload: PlatformUpdate) -> ModelSaveResponse:
-        revision = await self._start_edit(user)
-        platform = await self._get_platform(user.id, payload.id)
-        attached = await self.repo.platform_models(platform.id, user.id)
-        for entry in attached:
-            self._check_kind(payload.provider, entry.kind)
-
-        previous_connection = platform.provider, platform.base_url
-        self._apply_platform(platform, payload)
         reindex_count = 0
-        if (platform.provider, platform.base_url) != previous_connection:
-            await self._check_voice_references(user.id, (entry.id for entry in attached if entry.kind == "tts"))
-            reindex_count = await self._reindex([entry for entry in attached if entry.kind == "embedding"])
+        async with self.catalog_mutation(user) as dirty_platforms:
+            platform = await self._get_platform(user.id, payload.id)
+            attached = await self.repo.platform_models(platform.id, user.id)
+            for entry in attached:
+                self._check_kind(payload.provider, entry.kind)
 
-        await self._finish_edit(revision)
-        await cache_delete(bailian_quotas_key(platform.id))
+            previous_connection = platform.provider, platform.base_url
+            self._apply_platform(platform, payload)
+            if (platform.provider, platform.base_url) != previous_connection:
+                await self._check_voice_references(user.id, (entry.id for entry in attached if entry.kind == "tts"))
+                reindex_count = await self._reindex([entry for entry in attached if entry.kind == "embedding"])
+            dirty_platforms.add(platform.id)
         return ModelSaveResponse(reindex_documents=reindex_count)
 
     async def delete_platform(self, user: User, payload: PlatformDelete) -> None:
-        revision = await self._start_edit(user)
-        platform = await self._get_platform(user.id, payload.id)
-        platform_id = platform.id
-        attached = await self.repo.platform_models(platform_id, user.id)
-        model_ids = {model.id for model in attached}
-        if model_ids != set(payload.model_ids):
-            raise ConflictError("关联模型列表已变化，请核对后重新确认", code="MODEL_PLATFORM_MODELS_CHANGED")
-        if model_ids:
-            tts_ids = [model.id for model in attached if model.kind == "tts"]
-            if payload.force:
-                await self._cleanup_references(user.id, model_ids, tts_ids)
-            else:
-                await self._check_unused(model_ids, user.id)
-                await self._check_voice_references(user.id, tts_ids)
-            try:
-                await self.repo.delete_platform_models(platform_id, user.id, model_ids)
-            except IntegrityError as exc:
-                await self.session.rollback()
-                raise ConflictError("模型仍被引用，无法完成删除", code="MODEL_IN_USE") from exc
-        await self.session.delete(platform)
-        await self._finish_edit(revision)
-        await cache_delete(bailian_quotas_key(platform_id))
+        async with self.catalog_mutation(user) as dirty_platforms:
+            platform = await self._get_platform(user.id, payload.id)
+            platform_id = platform.id
+            attached = await self.repo.platform_models(platform_id, user.id)
+            model_ids = {model.id for model in attached}
+            if model_ids != set(payload.model_ids):
+                raise ConflictError("关联模型列表已变化，请核对后重新确认", code="MODEL_PLATFORM_MODELS_CHANGED")
+            if model_ids:
+                tts_ids = [model.id for model in attached if model.kind == "tts"]
+                if payload.force:
+                    await self._cleanup_references(user.id, model_ids, tts_ids)
+                else:
+                    await self._check_unused(model_ids, user.id)
+                    await self._check_voice_references(user.id, tts_ids)
+                try:
+                    await self.repo.delete_platform_models(platform_id, user.id, model_ids)
+                except IntegrityError as exc:
+                    await self.session.rollback()
+                    raise ConflictError("模型仍被引用，无法完成删除", code="MODEL_IN_USE") from exc
+            await self.session.delete(platform)
+            dirty_platforms.add(platform_id)
 
     async def create(self, user: User, payload: ModelCreate) -> None:
-        revision = await self._start_edit(user)
-        platform = await self._get_platform(user.id, payload.platform_id)
-        self._check_kind(platform.provider, payload.kind)
-        self._check_speech_upstream(payload.kind, payload.upstream_name)
-        self.session.add(_new_entry(user.id, payload))
-        await self._finish_edit(revision)
-        await cache_delete(bailian_quotas_key(platform.id))
+        async with self.catalog_mutation(user) as dirty_platforms:
+            platform = await self._get_platform(user.id, payload.platform_id)
+            self._check_kind(platform.provider, payload.kind)
+            self._check_speech_upstream(payload.kind, payload.upstream_name)
+            self.session.add(_new_entry(user.id, payload))
+            dirty_platforms.add(platform.id)
 
     async def update(self, user: User, payload: ModelUpdate) -> ModelSaveResponse:
-        revision = await self._start_edit(user)
-        model = await self._get(user.id, payload.id)
-        platform = await self._get_platform(user.id, payload.platform_id)
-        self._check_kind(platform.provider, payload.kind)
-        self._check_speech_upstream(payload.kind, payload.upstream_name)
-        if model.kind == "tts" and (model.kind, model.upstream_name, model.platform_id) != (
-            payload.kind, payload.upstream_name, payload.platform_id,
-        ):
-            await self._check_voice_references(user.id, (model.id,))
-        if payload.kind != model.kind or (not payload.enabled and model.enabled):
-            await self._check_unused((model.id,), user.id)
+        reindex_count = 0
+        async with self.catalog_mutation(user) as dirty_platforms:
+            model = await self._get(user.id, payload.id)
+            platform = await self._get_platform(user.id, payload.platform_id)
+            self._check_kind(platform.provider, payload.kind)
+            self._check_speech_upstream(payload.kind, payload.upstream_name)
+            if model.kind == "tts" and (model.kind, model.upstream_name, model.platform_id) != (
+                payload.kind, payload.upstream_name, payload.platform_id,
+            ):
+                await self._check_voice_references(user.id, (model.id,))
+            if payload.kind != model.kind or (not payload.enabled and model.enabled):
+                await self._check_unused((model.id,), user.id)
 
-        old_platform_id = model.platform_id
-        old_space = (model.upstream_name, model.platform_id, model.dimensions)
-        for field_name, value in payload.model_dump(exclude={"id"}).items():
-            setattr(model, field_name, value)
-        new_space = (model.upstream_name, model.platform_id, model.dimensions)
-        reindex_count = await self._reindex([model]) if model.kind == "embedding" and old_space != new_space else 0
-
-        await self._finish_edit(revision)
-        await cache_delete(bailian_quotas_key(old_platform_id), bailian_quotas_key(platform.id))
+            old_platform_id = model.platform_id
+            old_space = (model.upstream_name, model.platform_id, model.dimensions)
+            for field_name, value in payload.model_dump(exclude={"id"}).items():
+                setattr(model, field_name, value)
+            new_space = (model.upstream_name, model.platform_id, model.dimensions)
+            reindex_count = await self._reindex([model]) if model.kind == "embedding" and old_space != new_space else 0
+            dirty_platforms.update((old_platform_id, platform.id))
         return ModelSaveResponse(reindex_documents=reindex_count)
 
     async def delete(self, user: User, payload: ModelKey) -> None:
-        revision = await self._start_edit(user)
-        model = await self._get(user.id, payload.id)
-        platform_id = model.platform_id
-        tts_ids = (model.id,) if model.kind == "tts" else ()
-        if payload.force:
-            await self._cleanup_references(user.id, (model.id,), tts_ids)
-        else:
-            await self._check_unused((model.id,), user.id)
-            if tts_ids:
-                await self._check_voice_references(user.id, tts_ids)
-        await self.session.delete(model)
-        await self._finish_edit(revision)
-        await cache_delete(bailian_quotas_key(platform_id))
+        async with self.catalog_mutation(user) as dirty_platforms:
+            model = await self._get(user.id, payload.id)
+            platform_id = model.platform_id
+            tts_ids = (model.id,) if model.kind == "tts" else ()
+            if payload.force:
+                await self._cleanup_references(user.id, (model.id,), tts_ids)
+            else:
+                await self._check_unused((model.id,), user.id)
+                if tts_ids:
+                    await self._check_voice_references(user.id, tts_ids)
+            await self.session.delete(model)
+            dirty_platforms.add(platform_id)
 
     async def _require_role_model(self, user_id: int, role: CatalogRole, model_id: str) -> ModelEntry:
         model = await self._get(user_id, model_id)
@@ -421,11 +555,10 @@ class ModelCatalogService:
         return model
 
     async def set_role(self, user: User, payload: RoleUpdate) -> None:
-        revision = await self._start_edit(user)
-        binding = await self.session.get(RoleBinding, {"role": payload.role, "user_id": user.id})
-        model = await self._require_role_model(user.id, payload.role, payload.model_id)
-        if binding is None:
-            self.session.add(RoleBinding(user_id=user.id, role=payload.role, kind=model.kind, model_id=model.id))
-        else:
-            binding.model_id = model.id
-        await self._finish_edit(revision)
+        async with self.catalog_mutation(user):
+            binding = await self.session.get(RoleBinding, {"role": payload.role, "user_id": user.id})
+            model = await self._require_role_model(user.id, payload.role, payload.model_id)
+            if binding is None:
+                self.session.add(RoleBinding(user_id=user.id, role=payload.role, kind=model.kind, model_id=model.id))
+            else:
+                binding.model_id = model.id

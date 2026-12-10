@@ -15,12 +15,10 @@ from app.infra.redis import enforce_rate_limit
 from app.modules.auth.deps import get_stream_identity
 from app.modules.auth.sessions import AccessIdentity
 from app.modules.auth.streams import SessionRevocations, guarded_stream
-from app.modules.conversations.models import ChatThread
 from app.modules.conversations.service import ChatThreadService
 
-from .engine.execution import RunExecution
 from .schemas import ChatResumeRequest, ChatStreamRequest
-from .service import ChatService
+from .service import ChatService, PreparedRun
 from .stream_buffer import append_run_event, register_run_meta, replay_run_events, verify_run_owner
 from .thread_events import ThreadEventBus
 
@@ -35,9 +33,7 @@ class StreamContext:
     service: ChatService
     identity: AccessIdentity
     revocations: SessionRevocations
-    execution: RunExecution
-    thread: ChatThread
-    request: ChatStreamRequest | ChatResumeRequest
+    prepared: PreparedRun
 
 
 def get_chat_service(request: Request) -> ChatService:
@@ -60,9 +56,9 @@ async def prepare_stream_context(
     identity: AccessIdentity = Depends(get_stream_identity),
     service: ChatService = Depends(get_chat_service),
 ) -> AsyncGenerator[StreamContext, None]:
-    async with service.prepare_run(identity.user_id, request) as (execution, thread, prepared):
+    async with service.prepare_run(identity.user_id, request) as prepared:
         await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)
-        yield StreamContext(service, identity, http.app.state.session_revocations, execution, thread, prepared)
+        yield StreamContext(service, identity, http.app.state.session_revocations, prepared)
 
 
 async def prepare_resume_context(
@@ -71,13 +67,13 @@ async def prepare_resume_context(
     identity: AccessIdentity = Depends(get_stream_identity),
     service: ChatService = Depends(get_chat_service),
 ) -> AsyncGenerator[StreamContext, None]:
-    async with service.prepare_run(identity.user_id, request) as (execution, thread, prepared):
+    async with service.prepare_run(identity.user_id, request) as prepared:
         await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)
-        yield StreamContext(service, identity, http.app.state.session_revocations, execution, thread, prepared)
+        yield StreamContext(service, identity, http.app.state.session_revocations, prepared)
 
 
 async def _sse_events(ctx: StreamContext) -> AsyncGenerator[ServerSentEvent, None]:
-    events = ctx.service.stream_run(ctx.execution, ctx.thread, ctx.request)
+    events = ctx.service.stream_run(ctx.prepared)
     registered_run_id: str | None = None
     async with aclosing(guarded_stream(events, ctx.identity, ctx.revocations)) as stream:
         async for event in stream:
@@ -90,7 +86,7 @@ async def _sse_events(ctx: StreamContext) -> AsyncGenerator[ServerSentEvent, Non
                     await register_run_meta(
                         run_id_hex,
                         user_id=ctx.identity.user_id,
-                        thread_id=ctx.thread.id,
+                        thread_id=ctx.prepared.thread.id,
                     )
                 entry_id = await append_run_event(run_id_hex, event.event, raw_data)
             yield ServerSentEvent(id=entry_id, event=event.event, raw_data=raw_data)
