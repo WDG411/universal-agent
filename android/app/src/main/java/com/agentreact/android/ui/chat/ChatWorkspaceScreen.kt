@@ -97,8 +97,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -150,6 +153,8 @@ fun ChatWorkspaceScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var inputText by remember { mutableStateOf("") }
     var pendingAttachments by remember { mutableStateOf<List<ComposerAttachment>>(emptyList()) }
     var showAttachmentSheet by remember { mutableStateOf(false) }
@@ -192,10 +197,15 @@ fun ChatWorkspaceScreen(
             }
     }
 
-    // 键盘打开且用户原本处于底部附近时，兜底贴底展示最新一条完整回复
+    // 键盘打开时自动收起底部扩展托盘，并在用户处于底部附近时贴底展示最新回复
     LaunchedEffect(imeBottomPx > 0) {
-        if (imeBottomPx > 0 && isNearBottom && listState.layoutInfo.totalItemsCount > 0) {
-            listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
+        if (imeBottomPx > 0) {
+            if (showAttachmentSheet) {
+                showAttachmentSheet = false
+            }
+            if (isNearBottom && listState.layoutInfo.totalItemsCount > 0) {
+                listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
+            }
         }
     }
 
@@ -275,12 +285,34 @@ fun ChatWorkspaceScreen(
                 onRemoveAttachment = { attId ->
                     pendingAttachments = pendingAttachments.filterNot { it.id == attId }
                 },
-                onOpenAttachmentPanel = { showAttachmentSheet = !showAttachmentSheet },
+                onToggleAttachment = { att ->
+                    pendingAttachments = if (pendingAttachments.any { it.uri == att.uri }) {
+                        pendingAttachments.filterNot { it.uri == att.uri }
+                    } else if (pendingAttachments.size < 9) {
+                        pendingAttachments + att
+                    } else {
+                        pendingAttachments
+                    }
+                },
+                onAddAttachments = { added ->
+                    pendingAttachments = (pendingAttachments + added).distinctBy { it.uri }.take(9)
+                },
+                onOpenAttachmentPanel = {
+                    val nextOpen = !showAttachmentSheet
+                    if (nextOpen) {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                    showAttachmentSheet = nextOpen
+                },
+                onCloseAttachmentPanel = { showAttachmentSheet = false },
+                onOpenKnowledgeBase = { showKbSheet = true },
                 onOpenModelPicker = { showModelSheet = true },
                 onSend = {
                     val trimmed = inputText.trim()
                     val attachmentsSnapshot = pendingAttachments
                     if ((trimmed.isNotEmpty() || attachmentsSnapshot.isNotEmpty()) && !isStreaming) {
+                        showAttachmentSheet = false
                         inputText = ""
                         pendingAttachments = emptyList()
                         if (attachmentsSnapshot.isEmpty()) {
@@ -420,18 +452,6 @@ fun ChatWorkspaceScreen(
                 }
             }
         }
-    }
-
-    if (showAttachmentSheet) {
-        ComposerAttachmentSheet(
-            mountedKbCount = mountedKbs.size,
-            onDismiss = { showAttachmentSheet = false },
-            onOpenKnowledgeBase = { showKbSheet = true },
-            onStartVoiceCall = onStartVoiceCall,
-            onAddAttachments = { added ->
-                pendingAttachments = (pendingAttachments + added).distinctBy { it.uri }
-            },
-        )
     }
 
     if (showKbSheet) {
@@ -729,6 +749,7 @@ private fun UserMessageBubble(
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
+                modifier = Modifier.widthIn(min = 148.dp),
             ) {
                 DropdownMenuItem(
                     text = { Text("复制") },
@@ -1096,7 +1117,11 @@ private fun ChatComposerBar(
     hasModelCatalog: Boolean,
     onRemoveKb: (String) -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onToggleAttachment: (ComposerAttachment) -> Unit,
+    onAddAttachments: (List<ComposerAttachment>) -> Unit,
     onOpenAttachmentPanel: () -> Unit,
+    onCloseAttachmentPanel: () -> Unit,
+    onOpenKnowledgeBase: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -1108,9 +1133,13 @@ private fun ChatComposerBar(
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .imePadding(),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
         if (pendingAttachments.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -1227,7 +1256,13 @@ private fun ChatComposerBar(
                             color = MaterialTheme.colorScheme.onSurface,
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused && attachmentPanelOpen) {
+                                    onCloseAttachmentPanel()
+                                }
+                            },
                     )
                 }
 
@@ -1280,6 +1315,19 @@ private fun ChatComposerBar(
                     }
                 }
             }
+        }
+        }
+
+        AnimatedVisibility(visible = attachmentPanelOpen) {
+            ComposerAttachmentTray(
+                mountedKbCount = mountedKbs.size,
+                pendingAttachments = pendingAttachments,
+                onClose = onCloseAttachmentPanel,
+                onOpenKnowledgeBase = onOpenKnowledgeBase,
+                onStartVoiceCall = onStartVoiceCall,
+                onToggleAttachment = onToggleAttachment,
+                onAddAttachments = onAddAttachments,
+            )
         }
     }
 }

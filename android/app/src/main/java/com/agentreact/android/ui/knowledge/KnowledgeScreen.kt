@@ -4,7 +4,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,15 +39,16 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -56,14 +56,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
+import com.agentreact.android.core.network.KnowledgeRetrievalConfig
 import com.agentreact.android.core.network.RetrievedChunkItem
 import com.agentreact.android.ui.theme.FlDataTable
 import com.agentreact.android.ui.theme.FlSectionHeader
@@ -78,11 +80,14 @@ import com.agentreact.android.ui.theme.FlTableColumn
 import com.agentreact.android.ui.theme.FlTableFilter
 import com.agentreact.android.ui.theme.FlTonalCard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private enum class KbDetailTab(val label: String) {
     DOCUMENTS("文档列表"),
+    CONFIG("切块与检索"),
     RETRIEVE("召回测试"),
 }
 
@@ -126,8 +131,16 @@ fun KnowledgeScreen(
     var selectedKbId by remember { mutableStateOf<String?>(null) }
     var detailTab by remember { mutableStateOf(KbDetailTab.DOCUMENTS) }
     var busy by remember { mutableStateOf(false) }
-    var feedback by remember { mutableStateOf<String?>(null) }
+    // 仅用于需要告知用户的非直观情形（如后台入库中、无召回结果），2.2 秒后自动消失，无需手动关闭
+    var transientNotice by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(transientNotice) {
+        if (transientNotice != null) {
+            delay(2200)
+            transientNotice = null
+        }
+    }
 
     // Create / Edit / Delete KB dialogs
     var creatingKb by remember { mutableStateOf(false) }
@@ -176,7 +189,6 @@ fun KnowledgeScreen(
                         mimeType = mimeType,
                         bytes = bytes,
                     )
-                    // 上传完成后立即触发入库（采用知识库默认分块与向量模型）
                     runCatching { apiClient.ingestKnowledgeDocument(doc.docId) }
                     uploadedCount += 1
                 }.onFailure { err ->
@@ -185,10 +197,10 @@ fun KnowledgeScreen(
                 }
             }
             if (uploadedCount > 0) {
-                feedback = if (failedCount == 0) {
-                    "已上传 $uploadedCount 份文档并开始入库"
+                if (failedCount > 0) {
+                    errorMsg = "已上传 $uploadedCount 份文档，另有 $failedCount 份失败"
                 } else {
-                    "已上传 $uploadedCount 份文档（$failedCount 份失败）"
+                    transientNotice = "已上传 $uploadedCount 份文档，后台入库中"
                 }
                 onRefresh()
             }
@@ -257,33 +269,27 @@ fun KnowledgeScreen(
                 }
             }
 
-            feedback?.let { msg ->
+            transientNotice?.let { msg ->
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),
                 ) {
-                    Row(
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { feedback = null }) { Text("关闭") }
-                    }
+                    )
                 }
             }
 
             errorMsg?.let { err ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),
@@ -306,7 +312,6 @@ fun KnowledgeScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             if (selectedKb == null) {
-                // 知识库总览列表
                 if (knowledgeBases.isEmpty()) {
                     FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -453,7 +458,7 @@ fun KnowledgeScreen(
                                     Spacer(modifier = Modifier.weight(1f))
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = "管理文档",
+                                            text = "管理与策略",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.primary,
                                         )
@@ -470,7 +475,7 @@ fun KnowledgeScreen(
                     }
                 }
             } else {
-                // 单个知识库详情：文档列表 + 召回测试
+                // 单个知识库详情：文档列表 / 切块与检索 / 召回测试（对齐主分支网页端）
                 SingleChoiceSegmentedButtonRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -553,10 +558,7 @@ fun KnowledgeScreen(
                                                 busy = true
                                                 errorMsg = null
                                                 runCatching { apiClient.toggleKnowledgeDocument(doc.docId, checked) }
-                                                    .onSuccess {
-                                                        feedback = "已${if (checked) "启用" else "停用"}文档「${doc.name}」"
-                                                        onRefresh()
-                                                    }
+                                                    .onSuccess { onRefresh() }
                                                     .onFailure { err -> errorMsg = err.message ?: "切换文档状态失败" }
                                                 busy = false
                                             }
@@ -579,7 +581,7 @@ fun KnowledgeScreen(
                                                                 apiClient.retryKnowledgeDocument(doc.docId)
                                                             }
                                                         }.onSuccess {
-                                                            feedback = "已提交「${doc.name}」重新入库"
+                                                            transientNotice = "已提交「${doc.name}」后台入库"
                                                             onRefresh()
                                                         }.onFailure { err ->
                                                             errorMsg = err.message ?: "入库请求失败"
@@ -634,6 +636,23 @@ fun KnowledgeScreen(
                         )
                     }
 
+                    KbDetailTab.CONFIG -> {
+                        KnowledgeConfigEditor(
+                            kb = selectedKb,
+                            busy = busy,
+                            onSave = { nextConfig ->
+                                scope.launch {
+                                    busy = true
+                                    errorMsg = null
+                                    runCatching { apiClient.updateKnowledgeConfig(selectedKb.kbId, nextConfig) }
+                                        .onSuccess { onRefresh() }
+                                        .onFailure { err -> errorMsg = err.message ?: "保存切块与检索配置失败" }
+                                    busy = false
+                                }
+                            },
+                        )
+                    }
+
                     KbDetailTab.RETRIEVE -> {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -662,7 +681,7 @@ fun KnowledgeScreen(
                                             )
                                         }.onSuccess { list ->
                                             retrievedChunks = list
-                                            if (list.isEmpty()) feedback = "未召回相关片段"
+                                            if (list.isEmpty()) transientNotice = "未召回相关片段"
                                         }.onFailure { err ->
                                             errorMsg = err.message ?: "召回测试失败"
                                         }
@@ -764,7 +783,7 @@ fun KnowledgeScreen(
                                 text = if (selectedKb != null) {
                                     "${selectedKb.readyDocCount}/${selectedKb.documents.size} 份就绪文档"
                                 } else {
-                                    "创建、上传文档并挂载到对话与语音通话"
+                                    "创建、配置切块检索并挂载到对话"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -853,8 +872,7 @@ fun KnowledgeScreen(
                                 } else {
                                     apiClient.updateKnowledgeBase(kbId = editing.kbId, name = n, description = d)
                                 }
-                            }.onSuccess { saved ->
-                                feedback = if (editing == null) "已新建知识库「${saved.name}」" else "已更新知识库「${saved.name}」"
+                            }.onSuccess {
                                 onRefresh()
                             }.onFailure { err ->
                                 errorMsg = err.message ?: "保存知识库失败"
@@ -891,7 +909,6 @@ fun KnowledgeScreen(
                             runCatching { apiClient.deleteKnowledgeBase(target.kbId) }
                                 .onSuccess {
                                     if (selectedKbId == target.kbId) selectedKbId = null
-                                    feedback = "已删除知识库「${target.name}」"
                                     onRefresh()
                                 }
                                 .onFailure { err -> errorMsg = err.message ?: "删除知识库失败" }
@@ -920,10 +937,7 @@ fun KnowledgeScreen(
                             busy = true
                             errorMsg = null
                             runCatching { apiClient.deleteKnowledgeDocument(target.docId) }
-                                .onSuccess {
-                                    feedback = "已删除文档「${target.name}」"
-                                    onRefresh()
-                                }
+                                .onSuccess { onRefresh() }
                                 .onFailure { err -> errorMsg = err.message ?: "删除文档失败" }
                             busy = false
                         }
@@ -934,6 +948,241 @@ fun KnowledgeScreen(
                 TextButton(onClick = { deletingDoc = null }) { Text("取消") }
             },
         )
+    }
+}
+
+@Composable
+private fun KnowledgeConfigEditor(
+    kb: KnowledgeBaseItem,
+    busy: Boolean,
+    onSave: (KnowledgeRetrievalConfig) -> Unit,
+) {
+    val cfg = kb.config
+    var chunkStrategy by remember(kb.kbId, cfg) { mutableStateOf(cfg.chunkStrategy) }
+    var childChunkSize by remember(kb.kbId, cfg) { mutableIntStateOf(cfg.childChunkSize.coerceIn(128, 2000)) }
+    var childChunkOverlap by remember(kb.kbId, cfg) { mutableIntStateOf(cfg.childChunkOverlap.coerceIn(0, 500)) }
+    var hybridBm25 by remember(kb.kbId, cfg) { mutableStateOf(cfg.hybridBm25) }
+    var rerankEnabled by remember(kb.kbId, cfg) { mutableStateOf(cfg.rerankEnabled) }
+    var topK by remember(kb.kbId, cfg) { mutableIntStateOf(cfg.topK.coerceIn(1, 20)) }
+    var queryStrategy by remember(kb.kbId, cfg) { mutableStateOf(cfg.queryStrategy) }
+    var embeddingModel by remember(kb.kbId, cfg) { mutableStateOf(cfg.embeddingModel) }
+    var rerankModel by remember(kb.kbId, cfg) { mutableStateOf(cfg.rerankModel) }
+
+    val safeOverlap = childChunkOverlap.coerceAtMost((childChunkSize - 1).coerceAtLeast(0))
+    val currentDraft = KnowledgeRetrievalConfig(
+        chunkStrategy = chunkStrategy,
+        childChunkSize = childChunkSize,
+        childChunkOverlap = safeOverlap,
+        embeddingModel = embeddingModel.trim(),
+        hybridBm25 = hybridBm25,
+        rerankEnabled = rerankEnabled,
+        rerankModel = rerankModel.trim(),
+        topK = topK,
+        queryStrategy = queryStrategy,
+    )
+    val dirty = currentDraft != cfg
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            FlSectionHeader(
+                title = "文档切块策略",
+                subtitle = "新上传文档默认按此分块参数入库",
+            )
+        }
+        item {
+            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "分块模式",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val strategies = listOf(
+                        "parent_child_markdown" to "Markdown 父子分块",
+                        "recursive_character" to "递归字符分块",
+                    )
+                    strategies.forEachIndexed { idx, (code, label) ->
+                        SegmentedButton(
+                            selected = chunkStrategy == code,
+                            onClick = { chunkStrategy = code },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = strategies.size),
+                            label = { Text(label, maxLines = 1) },
+                        )
+                    }
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("子块长度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("$childChunkSize 字符", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = childChunkSize.toFloat(),
+                    onValueChange = {
+                        val nextSize = (it / 32f).roundToInt() * 32
+                        childChunkSize = nextSize.coerceIn(128, 2000)
+                        if (childChunkOverlap >= childChunkSize) {
+                            childChunkOverlap = (childChunkSize - 16).coerceAtLeast(0)
+                        }
+                    },
+                    valueRange = 128f..2000f,
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("相邻重叠长度", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("$safeOverlap 字符", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = safeOverlap.toFloat(),
+                    onValueChange = {
+                        val maxAllowed = (childChunkSize - 1).coerceAtMost(500).coerceAtLeast(0)
+                        childChunkOverlap = ((it / 10f).roundToInt() * 10).coerceIn(0, maxAllowed)
+                    },
+                    valueRange = 0f..500f,
+                )
+            }
+        }
+
+        item {
+            FlSectionHeader(
+                title = "混合检索与重排",
+                subtitle = "控制对话检索与召回测试的默认行为",
+            )
+        }
+        item {
+            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("BM25 关键词混合检索", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "结合语义向量与关键词精确匹配",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = hybridBm25, onCheckedChange = { hybridBm25 = it })
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("启用 Rerank 精排", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "对粗排结果二次打分排序，提升精准度",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = rerankEnabled, onCheckedChange = { rerankEnabled = it })
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+
+                Text("查询策略", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Spacer(modifier = Modifier.height(6.dp))
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    val qStrategies = listOf(
+                        "single" to "单次直检",
+                        "multi_query" to "多路查询改写",
+                    )
+                    qStrategies.forEachIndexed { idx, (code, label) ->
+                        SegmentedButton(
+                            selected = queryStrategy == code,
+                            onClick = { queryStrategy = code },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = qStrategies.size),
+                            label = { Text(label, maxLines = 1) },
+                        )
+                    }
+                }
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("召回片段数（Top-K）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("$topK 条", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = topK.toFloat(),
+                    onValueChange = { topK = it.roundToInt().coerceIn(1, 20) },
+                    valueRange = 1f..20f,
+                    steps = 18,
+                )
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+
+                OutlinedTextField(
+                    value = embeddingModel,
+                    onValueChange = { embeddingModel = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    label = { Text("默认向量模型（留空使用全局默认）") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = rerankModel,
+                    onValueChange = { rerankModel = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    label = { Text("默认重排模型（留空使用全局默认）") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        item {
+            Button(
+                enabled = !busy && dirty,
+                onClick = { onSave(currentDraft) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (dirty) "保存切块与检索配置" else "配置已是最新")
+            }
+        }
     }
 }
 

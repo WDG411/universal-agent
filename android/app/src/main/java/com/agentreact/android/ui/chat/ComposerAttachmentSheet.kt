@@ -15,10 +15,14 @@ import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,13 +33,13 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,22 +48,18 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -67,11 +67,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -299,23 +304,39 @@ private fun createTempCameraUri(context: Context): Uri {
     return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 紧贴输入框下方的内联扩展托盘（不遮挡输入框）：
+ * - 顶部四宫格：知识库 / 打电话 / 文件 / 拍照
+ * - 下方 4 列相册照片：点击即实时同步到上方输入框预览条，无需额外点「添加」；选完可直接点输入框打字或发送
+ * - 向上滑动手势或上滑相册区域平滑展开至近全屏浏览全部照片，下滑自动收起
+ */
 @Composable
-fun ComposerAttachmentSheet(
+fun ComposerAttachmentTray(
     mountedKbCount: Int,
-    onDismiss: () -> Unit,
+    pendingAttachments: List<ComposerAttachment>,
+    onClose: () -> Unit,
     onOpenKnowledgeBase: () -> Unit,
     onStartVoiceCall: () -> Unit,
+    onToggleAttachment: (ComposerAttachment) -> Unit,
     onAddAttachments: (List<ComposerAttachment>) -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val collapsedHeight = 310.dp
+    val expandedHeight = (screenHeightDp * 0.68f).dp.coerceAtLeast(440.dp)
+
+    var trayExpanded by remember { mutableStateOf(false) }
+    var dragAccumulator by remember { mutableFloatStateOf(0f) }
+    val animatedHeight by animateDpAsState(
+        targetValue = if (trayExpanded) expandedHeight else collapsedHeight,
+        label = "attachment_tray_height",
+    )
 
     var galleryGranted by remember { mutableStateOf(hasGalleryReadPermission(context)) }
     var photos by remember { mutableStateOf<List<GalleryPhotoItem>>(emptyList()) }
     var loadingPhotos by remember { mutableStateOf(false) }
-    val selectedPhotoIds = remember { mutableStateListOf<Long>() }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val gridState = rememberLazyGridState()
 
     val galleryPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -330,7 +351,6 @@ fun ComposerAttachmentSheet(
         pendingCameraUri = null
         if (success && captured != null) {
             onAddAttachments(listOf(resolveUriAttachment(context, captured, forceImage = true)))
-            onDismiss()
         }
     }
 
@@ -349,7 +369,6 @@ fun ComposerAttachmentSheet(
     ) { uris ->
         if (uris.isNotEmpty()) {
             onAddAttachments(uris.map { resolveUriAttachment(context, it, forceImage = false) })
-            onDismiss()
         }
     }
 
@@ -358,7 +377,6 @@ fun ComposerAttachmentSheet(
     ) { uris ->
         if (uris.isNotEmpty()) {
             onAddAttachments(uris.map { resolveUriAttachment(context, it, forceImage = true) })
-            onDismiss()
         }
     }
 
@@ -370,247 +388,272 @@ fun ComposerAttachmentSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    val gridNestedScroll = remember(gridState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!trayExpanded && available.y < -12f) {
+                    trayExpanded = true
+                    return Offset(0f, available.y)
+                }
+                if (
+                    trayExpanded &&
+                    available.y > 24f &&
+                    gridState.firstVisibleItemIndex == 0 &&
+                    gridState.firstVisibleItemScrollOffset == 0
+                ) {
+                    trayExpanded = false
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    val selectedUriOrder = remember(pendingAttachments) {
+        pendingAttachments.map { it.uri }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(animatedHeight)
+            .padding(top = 6.dp),
     ) {
-        Column(
+        // 顶部拖拽条：支持上滑展开全部照片 / 下滑收起或关闭
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp),
-        ) {
-            // 顶部四宫格快捷操作：知识库 / 打电话 / 文件 / 拍照（融入系统 Material 3 Tonal 风格）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                AttachmentActionTile(
-                    icon = Icons.AutoMirrored.Rounded.MenuBook,
-                    label = "知识库",
-                    badge = if (mountedKbCount > 0) "$mountedKbCount" else null,
-                    containerColor = if (mountedKbCount > 0) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    iconTint = if (mountedKbCount > 0) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    onClick = {
-                        onDismiss()
-                        onOpenKnowledgeBase()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                AttachmentActionTile(
-                    icon = Icons.Rounded.Call,
-                    label = "打电话",
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    onClick = {
-                        onDismiss()
-                        onStartVoiceCall()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                AttachmentActionTile(
-                    icon = Icons.Rounded.AttachFile,
-                    label = "文件",
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    onClick = {
-                        documentPickerLauncher.launch(arrayOf("*/*"))
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                AttachmentActionTile(
-                    icon = Icons.Rounded.PhotoCamera,
-                    label = "拍照",
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    onClick = {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.CAMERA,
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) {
-                            val uri = createTempCameraUri(context)
-                            pendingCameraUri = uri
-                            takePictureLauncher.launch(uri)
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                .fillMaxWidth()
+                .draggable(
+                    orientation = Orientation.Vertical,
+                    state = rememberDraggableState { delta -> dragAccumulator += delta },
+                    onDragStarted = { dragAccumulator = 0f },
+                    onDragStopped = {
+                        when {
+                            dragAccumulator < -45f -> trayExpanded = true
+                            dragAccumulator > 65f -> {
+                                if (trayExpanded) trayExpanded = false else onClose()
+                            }
                         }
+                        dragAccumulator = 0f
                     },
-                    modifier = Modifier.weight(1f),
                 )
+                .clickable { trayExpanded = !trayExpanded }
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp),
+            ) {}
+        }
+
+        // 四宫格快捷操作：知识库 / 打电话 / 文件 / 拍照
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AttachmentActionTile(
+                icon = Icons.AutoMirrored.Rounded.MenuBook,
+                label = "知识库",
+                badge = if (mountedKbCount > 0) "$mountedKbCount" else null,
+                containerColor = if (mountedKbCount > 0) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
+                iconTint = if (mountedKbCount > 0) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+                onClick = {
+                    onClose()
+                    onOpenKnowledgeBase()
+                },
+                modifier = Modifier.weight(1f),
+            )
+            AttachmentActionTile(
+                icon = Icons.Rounded.Call,
+                label = "打电话",
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = {
+                    onClose()
+                    onStartVoiceCall()
+                },
+                modifier = Modifier.weight(1f),
+            )
+            AttachmentActionTile(
+                icon = Icons.Rounded.AttachFile,
+                label = "文件",
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = {
+                    documentPickerLauncher.launch(arrayOf("*/*"))
+                },
+                modifier = Modifier.weight(1f),
+            )
+            AttachmentActionTile(
+                icon = Icons.Rounded.PhotoCamera,
+                label = "拍照",
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                iconTint = MaterialTheme.colorScheme.primary,
+                onClick = {
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CAMERA,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        val uri = createTempCameraUri(context)
+                        pendingCameraUri = uri
+                        takePictureLauncher.launch(uri)
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 相册标题栏
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (photos.isNotEmpty()) "相册照片（${photos.size}）" else "相册照片",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (galleryGranted) {
+                TextButton(
+                    onClick = {
+                        systemPhotoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("系统相册", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        when {
+            !galleryGranted -> {
+                FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "授权访问相册",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "授权后可在此直接点选并上滑浏览全部照片",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = { galleryPermissionLauncher.launch(galleryPermissionsToRequest()) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("授权相册")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                systemPhotoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("系统相册选取")
+                        }
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            loadingPhotos && photos.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                }
+            }
 
-            // 相册标题栏（上滑即可展开查看全部照片）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            photos.isEmpty() -> {
+                FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = if (photos.isNotEmpty()) "相册照片（${photos.size}）" else "相册照片",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "上滑展开浏览全部照片，点击即可多选",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = "暂未发现本地照片",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (selectedPhotoIds.isNotEmpty()) {
-                    Button(
-                        onClick = {
-                            val chosen = selectedPhotoIds.mapNotNull { id ->
-                                photos.firstOrNull { it.id == id }
-                            }.map { item ->
-                                ComposerAttachment(
-                                    uri = item.uri,
-                                    displayName = item.displayName,
-                                    mimeType = item.mimeType,
-                                    sizeBytes = item.sizeBytes,
-                                    isImage = true,
-                                )
-                            }
-                            if (chosen.isNotEmpty()) {
-                                onAddAttachments(chosen)
-                                onDismiss()
-                            }
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Text("添加 (${selectedPhotoIds.size})")
-                    }
-                } else if (galleryGranted) {
-                    TextButton(
-                        onClick = {
-                            systemPhotoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                    ) {
-                        Text("系统相册")
-                    }
-                }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            when {
-                !galleryGranted -> {
-                    FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(40.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PhotoLibrary,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "授权访问相册",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    state = gridState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .nestedScroll(gridNestedScroll),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(photos, key = { it.id }) { photo ->
+                        val selectedIndex = selectedUriOrder.indexOf(photo.uri)
+                        GalleryPhotoTile(
+                            photo = photo,
+                            selectedNumber = if (selectedIndex >= 0) selectedIndex + 1 else null,
+                            onToggle = {
+                                onToggleAttachment(
+                                    ComposerAttachment(
+                                        uri = photo.uri,
+                                        displayName = photo.displayName,
+                                        mimeType = photo.mimeType,
+                                        sizeBytes = photo.sizeBytes,
+                                        isImage = true,
+                                    ),
                                 )
-                                Text(
-                                    text = "授权后可在此直接预览并上滑浏览全部照片",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilledTonalButton(
-                                onClick = { galleryPermissionLauncher.launch(galleryPermissionsToRequest()) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("授权相册")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    systemPhotoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                    )
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("系统相册选取")
-                            }
-                        }
-                    }
-                }
-
-                loadingPhotos && photos.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
-                    }
-                }
-
-                photos.isEmpty() -> {
-                    FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "暂未发现本地照片",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            },
                         )
-                    }
-                }
-
-                else -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(photos, key = { it.id }) { photo ->
-                            val selectedIndex = selectedPhotoIds.indexOf(photo.id)
-                            GalleryPhotoTile(
-                                photo = photo,
-                                selectedNumber = if (selectedIndex >= 0) selectedIndex + 1 else null,
-                                onToggle = {
-                                    if (selectedIndex >= 0) {
-                                        selectedPhotoIds.removeAt(selectedIndex)
-                                    } else if (selectedPhotoIds.size < 9) {
-                                        selectedPhotoIds.add(photo.id)
-                                    }
-                                },
-                            )
-                        }
                     }
                 }
             }
@@ -629,34 +672,34 @@ private fun AttachmentActionTile(
     badge: String? = null,
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = containerColor,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 14.dp, horizontal = 6.dp),
+                .padding(vertical = 11.dp, horizontal = 6.dp),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(36.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = icon,
                             contentDescription = label,
                             tint = iconTint,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
@@ -675,7 +718,7 @@ private fun AttachmentActionTile(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = 4.dp)
+                        .padding(end = 3.dp)
                         .size(18.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {

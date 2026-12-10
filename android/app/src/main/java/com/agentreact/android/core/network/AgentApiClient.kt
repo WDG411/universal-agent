@@ -329,6 +329,22 @@ class AgentApiClient(
             }
         }
 
+    suspend fun updateKnowledgeConfig(
+        kbId: String,
+        config: KnowledgeRetrievalConfig,
+    ): KnowledgeBaseItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(
+            UpdateKnowledgeConfigRequest(kbId = kbId, config = config),
+        )
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/knowledge/update-config"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
     suspend fun deleteKnowledgeBase(kbId: String): OkResponse = withContext(Dispatchers.IO) {
         val payload = json.encodeToString(DeleteKnowledgeBaseRequest(kbId = kbId))
         executeAuthorizedJson {
