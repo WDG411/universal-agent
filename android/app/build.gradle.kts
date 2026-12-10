@@ -49,7 +49,9 @@ android {
             }
         }
         release {
-            isMinifyEnabled = true
+            // 首阶段切 Release 先关闭 debuggable 并保持 isMinifyEnabled = false，
+            // 避免未补齐 kotlinx.serialization / OkHttp ProGuard 规则前触发线上序列化崩溃。
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -57,12 +57,15 @@ class VoicePreviewPlayer(private val context: Context) {
                     )
                     setDataSource(tempFile.absolutePath)
                     setOnCompletionListener {
+                        // 先判断代际再 stop()，否则 stop() 自增 playGen 会导致回调永远不触发。
+                        val isCurrent = playGen.get() == gen
                         stop()
-                        if (playGen.get() == gen) onFinished()
+                        if (isCurrent) onFinished()
                     }
                     setOnErrorListener { _, what, extra ->
+                        val isCurrent = playGen.get() == gen
                         stop()
-                        if (playGen.get() == gen) onError("试听播放失败（$what/$extra）")
+                        if (isCurrent) onError("试听播放失败（$what/$extra）")
                         true
                     }
                     prepare()
@@ -82,9 +85,10 @@ class VoicePreviewPlayer(private val context: Context) {
                     tempFile.delete()
                 }
             }.onFailure { err ->
+                val isCurrent = playGen.get() == gen
                 tempFile.delete()
                 stop()
-                if (playGen.get() == gen) onError("试听启动失败：${err.message}")
+                if (isCurrent) onError("试听启动失败：${err.message}")
             }
         }
     }

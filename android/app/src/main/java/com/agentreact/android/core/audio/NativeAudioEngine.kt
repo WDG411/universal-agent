@@ -14,6 +14,7 @@ import android.media.audiofx.NoiseSuppressor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
@@ -43,6 +44,7 @@ class NativeAudioEngine(private val context: Context) {
         private const val MIN_UTTERANCE_MS = 320L
         private const val MAX_UTTERANCE_MS = 40_000L
         private const val PRE_ROLL_FRAMES = 5 // 5 * 20ms = 100ms 预滚，避免首字被切
+        private const val MAX_CONSECUTIVE_READ_ERRORS = 5
     }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -112,36 +114,59 @@ class NativeAudioEngine(private val context: Context) {
         onAmplitude: (Float) -> Unit,
         onSpeakingChanged: (Boolean) -> Unit,
         onPcmFrame: ((ByteArray) -> Unit)? = null,
+        onError: ((String) -> Unit)? = null,
         onUtteranceCaptured: (wavBytes: ByteArray, durationSec: Float, rms: Float) -> Unit,
     ) {
         stopCapture()
-        val minBuf = AudioRecord.getMinBufferSize(
+        val rawMinBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(SAMPLE_RATE / 5 * 2)
-
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2,
         )
+        if (rawMinBuf <= 0) {
+            onError?.invoke("麦克风采集参数不受当前设备支持")
+            return
+        }
+        val minBuf = rawMinBuf.coerceAtLeast(SAMPLE_RATE / 5 * 2)
+
+        val record = runCatching {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2,
+            )
+        }.getOrElse { err ->
+            onError?.invoke("麦克风初始化失败：${err.message ?: "请检查录音权限"}")
+            return
+        }
+
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            runCatching { record.release() }
+            onError?.invoke("麦克风未就绪，可能正被其他应用占用")
+            return
+        }
         audioRecord = record
 
         val sessionId = record.audioSessionId
         if (AcousticEchoCanceler.isAvailable()) {
-            aec = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+            aec = runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
         if (NoiseSuppressor.isAvailable()) {
-            ns = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+            ns = runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
         if (AutomaticGainControl.isAvailable()) {
-            agc = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+            agc = runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
         }
 
-        record.startRecording()
+        val started = runCatching { record.startRecording() }.isSuccess &&
+            record.recordingState == AudioRecord.RECORDSTATE_RECORDING
+        if (!started) {
+            stopCapture()
+            onError?.invoke("无法启动麦克风采集，请重试")
+            return
+        }
 
         captureJob = scope.launch(Dispatchers.IO) {
             val frameShorts = ShortArray(SAMPLE_RATE / 50) // 20ms 帧
@@ -152,10 +177,24 @@ class NativeAudioEngine(private val context: Context) {
             var lastVoiceMs = 0L
             var rmsSum = 0.0
             var rmsFrames = 0
+            var consecutiveReadErrors = 0
 
             while (isActive) {
                 val read = record.read(frameShorts, 0, frameShorts.size)
-                if (read <= 0) continue
+                if (read < 0) {
+                    consecutiveReadErrors += 1
+                    if (read == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                        onError?.invoke("麦克风采集异常中断（错误码 $read）")
+                        break
+                    }
+                    delay(20L)
+                    continue
+                }
+                if (read == 0) {
+                    delay(10L)
+                    continue
+                }
+                consecutiveReadErrors = 0
 
                 if (muted) {
                     if (inSpeech) {

@@ -27,10 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.agentreact.android.BuildConfig
-import com.agentreact.android.core.audio.VoicePreviewPlayer
-import com.agentreact.android.core.network.AgentApiClient
 import com.agentreact.android.core.network.AnnouncementItem
-import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ChatResumeRequest
 import com.agentreact.android.core.network.ChatSseEvent
 import com.agentreact.android.core.network.ChatStreamRequest
@@ -39,13 +36,11 @@ import com.agentreact.android.core.network.ComplianceViolationItem
 import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ModelMetaResponse
-import com.agentreact.android.core.network.PreferencesStore
 import com.agentreact.android.core.network.ProgressItem
 import com.agentreact.android.core.network.ResumeDecisionPayload
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.core.network.ToolCallItem
 import com.agentreact.android.core.network.VoiceConfiguration
-import com.agentreact.android.core.update.AppUpdater
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.auth.LoginScreen
@@ -54,26 +49,26 @@ import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.settings.SettingsScreen
 import com.agentreact.android.ui.theme.AgentVoiceTheme
 import com.agentreact.android.ui.voice.VoiceCallScreen
-import com.agentreact.android.voice.VoiceCallController
-import com.agentreact.android.voice.WsVoiceTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 @Composable
-fun AppShell(prefsStore: PreferencesStore) {
+fun AppShell(viewModel: AppShellViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val prefs by prefsStore.preferences.collectAsState(initial = AppPreferences())
-    val livePrefs = remember { AtomicReference(prefs) }
-    livePrefs.set(prefs)
+    val prefsStore = viewModel.prefsStore
+    val livePrefs = viewModel.livePrefs
+    val prefs by viewModel.prefs.collectAsState()
 
-    val appUpdater = remember { AppUpdater(context.applicationContext) }
-    val previewPlayer = remember { VoicePreviewPlayer(context.applicationContext) }
+    val appUpdater = viewModel.appUpdater
+    val previewPlayer = viewModel.previewPlayer
+    val apiClient = viewModel.apiClient
+    val callController = viewModel.callController
+
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var activePage by remember { mutableStateOf(WorkspacePage.CHAT) }
 
@@ -109,45 +104,14 @@ fun AppShell(prefsStore: PreferencesStore) {
     var voiceConfig by remember { mutableStateOf<VoiceConfiguration?>(null) }
     var pendingCallThreadId by remember { mutableStateOf<String?>(null) }
 
-    val sessionExpiredHandlerRef = remember { AtomicReference<() -> Unit>({}) }
-
-    val apiClient = remember {
-        AgentApiClient(
-            baseUrlProvider = { livePrefs.get().serverUrl },
-            tokenProvider = { livePrefs.get().accessToken },
-            refreshTokenProvider = { livePrefs.get().refreshToken },
-            onTokensRefreshed = { newAccess, newRefresh ->
-                livePrefs.updateAndGet { current ->
-                    current.copy(
-                        accessToken = newAccess,
-                        refreshToken = newRefresh.ifBlank { current.refreshToken },
-                    )
-                }
-                scope.launch {
-                    prefsStore.updateTokens(newAccess, newRefresh)
-                }
-            },
-            onSessionExpired = {
-                sessionExpiredHandlerRef.get().invoke()
-            },
-        )
-    }
-    val wsTransport = remember { WsVoiceTransport(apiClient) }
-
-    val callController = remember {
-        VoiceCallController(
-            context = context.applicationContext,
-            wsTransport = wsTransport,
-            prefsProvider = { livePrefs.get() },
-            ensureThreadId = {
-                val created = apiClient.createThread("语音通话")
-                threads = listOf(created) + threads
-                activeThreadId = created.threadId
-                created.threadId
-            },
-        )
-    }
     val callState by callController.state.collectAsState()
+
+    viewModel.ensureVoiceThreadHandlerRef.set {
+        val created = apiClient.createThread("语音通话")
+        threads = listOf(created) + threads
+        activeThreadId = created.threadId
+        created.threadId
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -198,7 +162,7 @@ fun AppShell(prefsStore: PreferencesStore) {
         previewPlayingVoiceId = null
     }
 
-    sessionExpiredHandlerRef.set {
+    viewModel.sessionExpiredHandlerRef.set {
         scope.launch(Dispatchers.Main) {
             if (livePrefs.get().accessToken.isBlank()) return@launch
             activeChatCall?.cancel()
@@ -267,8 +231,7 @@ fun AppShell(prefsStore: PreferencesStore) {
             activeChatCall?.cancel()
             downloadUpdateJob?.cancel()
             previewJob?.cancel()
-            previewPlayer.release()
-            callController.hangUp()
+            previewPlayer.stop()
         }
     }
 
