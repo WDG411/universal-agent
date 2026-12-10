@@ -40,13 +40,14 @@ import com.agentreact.android.core.network.ProgressItem
 import com.agentreact.android.core.network.ResumeDecisionPayload
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.core.network.ToolCallItem
+import com.agentreact.android.core.network.UserInfo
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.auth.LoginScreen
 import com.agentreact.android.ui.chat.ChatWorkspaceScreen
+import com.agentreact.android.ui.console.ConsoleScreen
 import com.agentreact.android.ui.knowledge.KnowledgeScreen
-import com.agentreact.android.ui.models.ModelsScreen
 import com.agentreact.android.ui.settings.SettingsScreen
 import com.agentreact.android.ui.theme.AgentVoiceTheme
 import com.agentreact.android.ui.voice.VoiceCallScreen
@@ -74,6 +75,7 @@ fun AppShell(viewModel: AppShellViewModel) {
     var activePage by remember { mutableStateOf(WorkspacePage.CHAT) }
 
     // Auth & global states
+    var currentUser by remember { mutableStateOf<UserInfo?>(null) }
     var loginLoading by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
     var settingsStatus by remember { mutableStateOf<String?>(null) }
@@ -106,6 +108,13 @@ fun AppShell(viewModel: AppShellViewModel) {
     var pendingCallThreadId by remember { mutableStateOf<String?>(null) }
 
     val callState by callController.state.collectAsState()
+
+    val userPermissions = remember(currentUser) {
+        currentUser?.permissions.orEmpty().toSet()
+    }
+    val canAccessConsole = remember(userPermissions) {
+        "console:access" in userPermissions
+    }
 
     viewModel.ensureVoiceThreadHandlerRef.set {
         val created = apiClient.createThread("语音通话")
@@ -173,6 +182,7 @@ fun AppShell(viewModel: AppShellViewModel) {
             callController.hangUp()
             livePrefs.updateAndGet { it.copy(accessToken = "", refreshToken = "") }
             prefsStore.clearSession()
+            currentUser = null
             threads = emptyList()
             activeThreadId = null
             messages = emptyList()
@@ -316,6 +326,7 @@ fun AppShell(viewModel: AppShellViewModel) {
     fun refreshAll() {
         if (livePrefs.get().accessToken.isBlank()) return
         scope.launch {
+            runCatching { apiClient.fetchMe() }.onSuccess { currentUser = it }
             runCatching { apiClient.listThreads() }.onSuccess { threads = it }
             runCatching { apiClient.listKnowledgeBases() }.onSuccess { knowledgeBases = it }
             runCatching { apiClient.fetchModelCatalog() }.onSuccess { modelCatalog = it }
@@ -659,6 +670,26 @@ fun AppShell(viewModel: AppShellViewModel) {
         }
     }
 
+    fun performLogout() {
+        scope.launch {
+            drawerState.close()
+            stopVoicePreview()
+            activeChatCall?.cancel()
+            callController.hangUp()
+            prefsStore.clearSession()
+            currentUser = null
+            threads = emptyList()
+            activeThreadId = null
+            messages = emptyList()
+            knowledgeBases = emptyList()
+            modelCatalog = null
+            announcements = emptyList()
+            voiceConfig = null
+            pendingInterrupt = null
+            loginError = null
+        }
+    }
+
     val activeThread = remember(threads, activeThreadId) {
         threads.find { it.threadId == activeThreadId }
     }
@@ -694,6 +725,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                         runCatching {
                             val session = apiClient.login(username.trim(), password)
                             val resolvedName = session.response.user?.username ?: username.trim()
+                            currentUser = session.response.user
                             livePrefs.updateAndGet {
                                 it.copy(
                                     accessToken = session.response.accessToken,
@@ -727,6 +759,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                         DrawerContent(
                             username = prefs.username,
                             activePage = activePage,
+                            canAccessConsole = canAccessConsole,
                             threads = threads,
                             activeThreadId = activeThreadId,
                             onSelectPage = { page ->
@@ -781,24 +814,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                                     runCatching { apiClient.deleteThread(threadId) }
                                 }
                             },
-                            onLogout = {
-                                scope.launch {
-                                    drawerState.close()
-                                    stopVoicePreview()
-                                    activeChatCall?.cancel()
-                                    callController.hangUp()
-                                    prefsStore.clearSession()
-                                    threads = emptyList()
-                                    activeThreadId = null
-                                    messages = emptyList()
-                                    knowledgeBases = emptyList()
-                                    modelCatalog = null
-                                    announcements = emptyList()
-                                    voiceConfig = null
-                                    pendingInterrupt = null
-                                    loginError = null
-                                }
-                            },
+                            onLogout = ::performLogout,
                         )
                     },
                 ) {
@@ -853,14 +869,10 @@ fun AppShell(viewModel: AppShellViewModel) {
                             onRefresh = ::refreshAll,
                         )
 
-                        WorkspacePage.MODELS -> ModelsScreen(
-                            apiClient = apiClient,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onCatalogMutated = ::refreshAll,
-                        )
-
                         WorkspacePage.SETTINGS -> SettingsScreen(
+                            apiClient = apiClient,
                             prefs = prefs,
+                            knowledgeBases = knowledgeBases,
                             voiceConfig = voiceConfig,
                             statusMessage = settingsStatus,
                             previewLoadingVoiceId = previewLoadingVoiceId,
@@ -871,29 +883,15 @@ fun AppShell(viewModel: AppShellViewModel) {
                                 stopVoicePreview()
                                 activePage = WorkspacePage.CHAT
                             },
+                            onToggleKb = { kbId -> scope.launch { prefsStore.toggleKnowledgeBase(kbId) } },
+                            onRefreshAll = ::refreshAll,
                             onSaveServerUrl = { url ->
                                 scope.launch {
                                     prefsStore.updateServerUrl(url)
                                     settingsStatus = "已保存服务端地址"
                                 }
                             },
-                            onLogout = {
-                                scope.launch {
-                                    stopVoicePreview()
-                                    activeChatCall?.cancel()
-                                    callController.hangUp()
-                                    prefsStore.clearSession()
-                                    threads = emptyList()
-                                    activeThreadId = null
-                                    messages = emptyList()
-                                    knowledgeBases = emptyList()
-                                    modelCatalog = null
-                                    announcements = emptyList()
-                                    voiceConfig = null
-                                    pendingInterrupt = null
-                                    loginError = null
-                                }
-                            },
+                            onLogout = ::performLogout,
                             onSelectAsr = { asrId ->
                                 scope.launch { prefsStore.updateVoiceSelection(asrId = asrId) }
                             },
@@ -946,6 +944,13 @@ fun AppShell(viewModel: AppShellViewModel) {
                                     updateState = current.copy(needsPermissionHint = !launched)
                                 }
                             },
+                        )
+
+                        WorkspacePage.CONSOLE -> ConsoleScreen(
+                            apiClient = apiClient,
+                            permissions = userPermissions,
+                            currentUserId = currentUser?.id,
+                            onBack = { activePage = WorkspacePage.CHAT },
                         )
                     }
                 }
