@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class CallVisualState {
     OFF,
@@ -92,8 +93,10 @@ internal data class CallSessionFsm(
  * 实时语音通话控制器（基于显式 FSM 与可测试端口注入）：
  * - 通过构造参数注入 [VoiceTransport]、[VoiceAudioPort]、[CallForegroundGuard]、[BargeInEvaluator]
  *   与可选的端侧离线语音处理器 [OnDeviceSpeechProcessor]；
- * - 开启端侧 ASR 时跳过 PCM 上行，本地转写后直接发送 `text_turn`；
- * - 开启端侧 TTS 时协商 `client_tts=true`，在收到 `AssistantToken` 后本地断句合成并写入 PCM 播放通道。
+ * - 通话建立时并发预热端侧 ASR / TTS 模型，消除首轮冷启动延迟；
+ * - 开启端侧 ASR 时跳过 PCM 上行，本地转写后即时上屏字幕并发送 `text_turn`；
+ * - 开启端侧 TTS 时协商 `client_tts=true`，在收到 `AssistantToken` 后本地断句流式合成并写入 PCM 播放通道；
+ * - 支持通话中免断线热切换音色与知识库。
  */
 class VoiceCallController(
     private val voiceTransport: VoiceTransport,
@@ -108,6 +111,7 @@ class VoiceCallController(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val playbackQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
     private val sentenceChunker = OnDeviceSentenceChunker()
+    private val ttsGeneration = AtomicInteger(0)
 
     private val fsm = MutableStateFlow(CallSessionFsm())
     private val _state = MutableStateFlow(VoiceCallUiState())
@@ -115,6 +119,7 @@ class VoiceCallController(
 
     private var activeThreadId: String? = null
     private var wsConnectJob: Job? = null
+    private var prewarmJob: Job? = null
     private var bargeInJob: Job? = null
     private var localAsrJob: Job? = null
     private var localTtsJob: Job? = null
@@ -151,6 +156,16 @@ class VoiceCallController(
 
         if (activeLocalTtsDir != null) {
             startLocalTtsWorker()
+        }
+
+        // 与 WebSocket 建连并行预热端侧 ASR / TTS 模型，消除首轮冷启动加载耗时
+        if (onDeviceProcessor != null && (activeLocalAsrDir != null || activeLocalTtsDir != null)) {
+            prewarmJob?.cancel()
+            val asrDir = activeLocalAsrDir
+            val ttsDir = activeLocalTtsDir
+            prewarmJob = scope.launch {
+                runCatching { onDeviceProcessor.prewarm(asrDir, ttsDir) }
+            }
         }
 
         wsConnectJob?.cancel()
@@ -194,6 +209,43 @@ class VoiceCallController(
         )
     }
 
+    /**
+     * 通话中免断线热更新音色、知识库与端侧推理策略：
+     * 同步刷新端侧 ASR/TTS 目录与预热状态，并下发最新 `session_start` 给服务端，下一轮对话即时生效。
+     */
+    fun onPreferencesChanged(prefs: AppPreferences) {
+        if (!fsm.value.active) return
+        val readiness = onDeviceProcessor?.resolveReadiness(prefs)
+        val newAsrDir = readiness?.asrDir
+        val newTtsDir = readiness?.ttsDir
+        val ttsChanged = newTtsDir?.absolutePath != activeLocalTtsDir?.absolutePath
+        val asrChanged = newAsrDir?.absolutePath != activeLocalAsrDir?.absolutePath
+        activeLocalAsrDir = newAsrDir
+        activeLocalTtsDir = newTtsDir
+
+        if (newTtsDir != null) {
+            if (localTtsChannel == null) {
+                startLocalTtsWorker()
+            }
+        } else {
+            stopLocalTtsWorker()
+        }
+
+        if (onDeviceProcessor != null && ((asrChanged && newAsrDir != null) || (ttsChanged && newTtsDir != null))) {
+            prewarmJob?.cancel()
+            prewarmJob = scope.launch {
+                runCatching {
+                    onDeviceProcessor.prewarm(
+                        asrDir = if (asrChanged) newAsrDir else null,
+                        ttsDir = if (ttsChanged) newTtsDir else null,
+                    )
+                }
+            }
+        }
+
+        voiceTransport.updateSessionConfig(prefs)
+    }
+
     fun toggleMute() {
         val nextMuted = !fsm.value.muted
         audioPort.setMuted(nextMuted)
@@ -222,6 +274,8 @@ class VoiceCallController(
     fun hangUp() {
         wsConnectJob?.cancel()
         wsConnectJob = null
+        prewarmJob?.cancel()
+        prewarmJob = null
         bargeInJob?.cancel()
         bargeInJob = null
         localAsrJob?.cancel()
@@ -240,27 +294,36 @@ class VoiceCallController(
 
     private fun startLocalTtsWorker() {
         stopLocalTtsWorker()
+        val generation = ttsGeneration.incrementAndGet()
         val channel = Channel<String>(Channel.UNLIMITED)
         localTtsChannel = channel
         localTtsJob = scope.launch {
             val processor = onDeviceProcessor ?: return@launch
             for (clause in channel) {
-                if (!fsm.value.active) break
+                if (!fsm.value.active || ttsGeneration.get() != generation) break
                 val ttsDir = activeLocalTtsDir ?: break
                 val speed = prefsProvider().speechSpeed
-                val pcm = runCatching {
-                    processor.synthesizeClause(ttsDir, clause, speed)
-                }.getOrNull() ?: continue
-                if (!fsm.value.active || pcm.pcm16Bytes.isEmpty()) continue
-                updateFsm { it.copy(pendingPcmChunks = it.pendingPcmChunks + 1, userSpeaking = false) }
-                audioPort.writePcmChunk(pcm.pcm16Bytes, pcm.sampleRate) {
-                    scope.launch {
-                        if (!fsm.value.active) return@launch
-                        updateFsm { cur ->
-                            cur.copy(
-                                pendingPcmChunks = (cur.pendingPcmChunks - 1).coerceAtLeast(0),
-                                userSpeaking = false,
-                            )
+                runCatching {
+                    processor.synthesizeClauseStreaming(
+                        ttsDir = ttsDir,
+                        text = clause,
+                        speed = speed,
+                        isActive = { fsm.value.active && ttsGeneration.get() == generation },
+                    ) { pcm ->
+                        if (!fsm.value.active || ttsGeneration.get() != generation || pcm.pcm16Bytes.isEmpty()) {
+                            return@synthesizeClauseStreaming
+                        }
+                        updateFsm { it.copy(pendingPcmChunks = it.pendingPcmChunks + 1, userSpeaking = false) }
+                        audioPort.writePcmChunk(pcm.pcm16Bytes, pcm.sampleRate) {
+                            scope.launch {
+                                if (!fsm.value.active) return@launch
+                                updateFsm { cur ->
+                                    cur.copy(
+                                        pendingPcmChunks = (cur.pendingPcmChunks - 1).coerceAtLeast(0),
+                                        userSpeaking = false,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -269,6 +332,7 @@ class VoiceCallController(
     }
 
     private fun stopLocalTtsWorker() {
+        ttsGeneration.incrementAndGet()
         localTtsJob?.cancel()
         localTtsJob = null
         localTtsChannel?.close()
@@ -325,6 +389,7 @@ class VoiceCallController(
                 }.getOrNull()?.trim()
                 if (!fsm.value.active) return@launch
                 if (!transcript.isNullOrBlank()) {
+                    appendCaption(CaptionRole.USER, transcript)
                     startWsTurn { voiceTransport.sendTextTurn(transcript) }
                 } else {
                     updateFsm { it.copy(isStreaming = false, userSpeaking = false) }
@@ -461,8 +526,15 @@ class VoiceCallController(
     }
 
     private fun appendCaption(role: CaptionRole, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
         _state.update { state ->
-            state.copy(captions = (state.captions + CaptionEntry(role, text)).takeLast(24))
+            val last = state.captions.lastOrNull()
+            if (last != null && last.role == role && last.text == trimmed) {
+                state
+            } else {
+                state.copy(captions = (state.captions + CaptionEntry(role, trimmed)).takeLast(24))
+            }
         }
     }
 

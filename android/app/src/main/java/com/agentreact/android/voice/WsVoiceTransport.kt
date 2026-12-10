@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 全双工二进制 WebSocket 语音传输层（对接 WS /api/voice/ws，实现 [VoiceTransport]）：
  * - 通话期间复用单条长连接，边说话边推送 20ms PCM 二进制帧；
  * - 协商开启 stream_pcm=true，服务端边合成边下推 24kHz 原始 PCM 分片（零整句等待与零 Base64 开销）；
+ * - 支持通话中免断线热更新音色、知识库与 client_tts 协商状态；
  * - 支持毫秒级同连接 interrupt 打断、turn_id 串帧过滤、401/403/4401 令牌续期重连与网络断线指数退避重连。
  */
 class WsVoiceTransport(
@@ -92,6 +93,15 @@ class WsVoiceTransport(
         openSocket(threadId, prefs)
     }
 
+    override fun updateSessionConfig(prefs: AppPreferences) {
+        lastPrefs = prefs
+        val ws = webSocket
+        val tid = lastThreadId
+        if (isOpen && ws != null && !tid.isNullOrBlank()) {
+            sendSessionStart(ws, tid, prefs)
+        }
+    }
+
     private fun shouldDropForTurn(incomingTurnId: String?): Boolean {
         if (suppressStaleUntilNextTurn) return true
         val current = activeTurnId
@@ -114,7 +124,7 @@ class WsVoiceTransport(
                     isOpen = true
                     retriedAuth.set(false)
                     reconnectAttempts.set(0)
-                    sendSessionStart(ws, threadId, prefs)
+                    sendSessionStart(ws, threadId, lastPrefs ?: prefs)
                     eventCallback?.invoke(VoiceTransportEvent.Connected)
                 }
 

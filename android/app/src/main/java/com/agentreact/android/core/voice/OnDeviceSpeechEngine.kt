@@ -56,8 +56,9 @@ fun resolveOnDeviceVoiceReadiness(
 }
 
 /**
- * 1:1 复刻后端 `FastSentenceSplitter` 的端侧流式断句器：
- * 在开启 `client_tts=true` 后，将服务端下发的 `assistant_token` 增量文本即时切分为适合端侧 TTS 播报的短句。
+ * 针对端侧 CPU 推理优化的流式断句器：
+ * 在开启 `client_tts=true` 后，将服务端下发的 `assistant_token` 增量文本切分为更紧凑的短句，
+ * 显著降低首字出声延迟（TTFA）并避免长句在手机端整句阻塞合成。
  */
 class OnDeviceSentenceChunker {
     companion object {
@@ -69,9 +70,10 @@ class OnDeviceSentenceChunker {
         private val FIRST_CLAUSE_RE = Regex("[，,、：:。！？!?；;\\n]|\\.(?=\\s)")
 
         private const val FIRST_CLAUSE_MIN_CHARS = 4
-        private const val FIRST_CLAUSE_HARD_CHARS = 16
+        private const val FIRST_CLAUSE_HARD_CHARS = 12
         private const val NEXT_SENTENCE_MIN_CHARS = 8
-        private const val MAX_CHUNK_CHARS = 80
+        private const val NEXT_COMMA_SPLIT_MIN_CHARS = 16
+        private const val MAX_CHUNK_CHARS = 42
     }
 
     private var full = StringBuilder()
@@ -145,6 +147,20 @@ class OnDeviceSentenceChunker {
                         emittedCount += 1
                         consumed += endIdx
                         continue
+                    }
+                }
+                // 端侧 CPU 遇到较长从句时提前在逗号/顿号处切分，避免整句合成卡顿
+                if (slice.length >= NEXT_COMMA_SPLIT_MIN_CHARS) {
+                    val commaMatch = FIRST_CLAUSE_RE.find(slice, startIndex = NEXT_COMMA_SPLIT_MIN_CHARS - 4)
+                    if (commaMatch != null && commaMatch.range.last + 1 <= MAX_CHUNK_CHARS) {
+                        val endIdx = commaMatch.range.last + 1
+                        val cleaned = cleanSpoken(slice.substring(0, endIdx))
+                        if (hasSpokenChars(cleaned)) {
+                            sentences.add(cleaned)
+                            emittedCount += 1
+                            consumed += endIdx
+                            continue
+                        }
                     }
                 }
                 if (!flush && slice.length >= MAX_CHUNK_CHARS) {

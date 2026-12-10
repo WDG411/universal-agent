@@ -248,6 +248,12 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun clearMountedKnowledgeBases() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.MOUNTED_KB_IDS] = emptySet()
+        }
+    }
+
     suspend fun updateRoleModel(role: String, modelId: String?) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.SELECTED_MODELS_JSON]

@@ -329,7 +329,17 @@ fun AppShell(viewModel: AppShellViewModel) {
                 VoiceCallScreen(
                     uiState = callState,
                     voiceLabel = activeVoiceLabel,
-                    kbCount = prefs.mountedKbIds.size,
+                    voiceConfig = sessionState.voiceConfig,
+                    selectedVoiceId = prefs.selectedVoiceId,
+                    selectedVoiceIsSystem = prefs.selectedVoiceIsSystem,
+                    downloadedVoiceIds = localVoiceState.downloadedVoiceIds,
+                    knowledgeBases = sessionState.knowledgeBases,
+                    mountedKbIds = prefs.mountedKbIds,
+                    onSelectVoice = { voiceId, isSystem ->
+                        viewModel.updateVoiceSelection(voiceId = voiceId, isSystem = isSystem)
+                    },
+                    onToggleKb = viewModel::toggleKnowledgeBase,
+                    onClearKbs = viewModel::clearMountedKnowledgeBases,
                     onToggleMute = viewModel.callController::toggleMute,
                     onCycleAudioRoute = viewModel.callController::cycleAudioRoute,
                     onManualInterrupt = viewModel.callController::manualInterrupt,

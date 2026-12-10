@@ -132,7 +132,19 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
 
     // 偏好写入转发（供 UI 轻量调用，避免 Composable 直接操作 DataStore）
     fun toggleKnowledgeBase(kbId: String) {
-        scope.launch { container.prefsStore.toggleKnowledgeBase(kbId) }
+        scope.launch {
+            container.prefsStore.toggleKnowledgeBase(kbId)
+            val current = container.livePrefs.get()
+            val updatedIds = if (kbId in current.mountedKbIds) current.mountedKbIds - kbId else current.mountedKbIds + kbId
+            callController.onPreferencesChanged(current.copy(mountedKbIds = updatedIds))
+        }
+    }
+
+    fun clearMountedKnowledgeBases() {
+        scope.launch {
+            container.prefsStore.clearMountedKnowledgeBases()
+            callController.onPreferencesChanged(container.livePrefs.get().copy(mountedKbIds = emptySet()))
+        }
     }
 
     fun updateRoleModel(role: String, modelId: String?) {
@@ -160,6 +172,14 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
                 isSystem = isSystem,
                 speed = speed,
             )
+            val current = container.livePrefs.get()
+            val updated = current.copy(
+                selectedAsrId = asrId ?: current.selectedAsrId,
+                selectedVoiceId = voiceId ?: current.selectedVoiceId,
+                selectedVoiceIsSystem = isSystem ?: current.selectedVoiceIsSystem,
+                speechSpeed = speed?.coerceIn(0.8f, 1.4f) ?: current.speechSpeed,
+            )
+            callController.onPreferencesChanged(updated)
         }
     }
 
@@ -192,6 +212,12 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
                 preferLocalAsr = preferLocalAsr,
                 preferLocalTts = preferLocalTts,
             )
+            val current = container.livePrefs.get()
+            val updated = current.copy(
+                preferLocalAsr = preferLocalAsr ?: current.preferLocalAsr,
+                preferLocalTts = preferLocalTts ?: current.preferLocalTts,
+            )
+            callController.onPreferencesChanged(updated)
         }
     }
 

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -42,13 +43,18 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +73,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.audio.AudioRoute
+import com.agentreact.android.core.network.KnowledgeBaseItem
+import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlStatusBadge
 import com.agentreact.android.ui.theme.FlStatusPill
@@ -75,17 +83,28 @@ import com.agentreact.android.voice.CaptionRole
 import com.agentreact.android.voice.VoiceCallUiState
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceCallScreen(
     uiState: VoiceCallUiState,
     voiceLabel: String,
-    kbCount: Int,
+    voiceConfig: VoiceConfiguration?,
+    selectedVoiceId: String,
+    selectedVoiceIsSystem: Boolean,
+    downloadedVoiceIds: Set<String>,
+    knowledgeBases: List<KnowledgeBaseItem>,
+    mountedKbIds: Set<String>,
+    onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
+    onToggleKb: (kbId: String) -> Unit,
+    onClearKbs: () -> Unit,
     onToggleMute: () -> Unit,
     onCycleAudioRoute: () -> Unit,
     onManualInterrupt: () -> Unit,
     onHangUp: () -> Unit,
 ) {
     var captionsExpanded by remember { mutableStateOf(false) }
+    var showVoiceSheet by remember { mutableStateOf(false) }
+    var showKbSheet by remember { mutableStateOf(false) }
     var elapsedSeconds by remember(uiState.active) { mutableIntStateOf(0) }
     val captionListState = rememberLazyListState()
 
@@ -202,9 +221,10 @@ fun VoiceCallScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FlStatusPill(
-                    text = "$voiceLabel · $durationText",
+                CallSelectorPill(
+                    text = voiceLabel,
                     dotColor = orbPrimary,
+                    onClick = { showVoiceSheet = true },
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -232,10 +252,12 @@ fun VoiceCallScreen(
                 }
             }
 
-            if (kbCount > 0) {
-                Spacer(modifier = Modifier.height(10.dp))
-                FlStatusPill(text = "已挂载 $kbCount 个知识库", dotColor = MaterialTheme.colorScheme.tertiary)
-            }
+            Spacer(modifier = Modifier.height(10.dp))
+            CallSelectorPill(
+                text = if (mountedKbIds.isEmpty()) "选择知识库（未挂载）" else "已挂载 ${mountedKbIds.size} 个知识库",
+                dotColor = if (mountedKbIds.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.tertiary,
+                onClick = { showKbSheet = true },
+            )
 
             Spacer(modifier = Modifier.weight(1f))
 
@@ -514,5 +536,346 @@ fun VoiceCallScreen(
                 }
             }
         }
+    }
+
+    if (showVoiceSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showVoiceSheet = false },
+            sheetState = sheetState,
+        ) {
+            VoicePickerSheetContent(
+                voiceConfig = voiceConfig,
+                selectedVoiceId = selectedVoiceId,
+                selectedVoiceIsSystem = selectedVoiceIsSystem,
+                downloadedVoiceIds = downloadedVoiceIds,
+                onSelect = { id, isSystem ->
+                    onSelectVoice(id, isSystem)
+                    showVoiceSheet = false
+                },
+            )
+        }
+    }
+
+    if (showKbSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showKbSheet = false },
+            sheetState = sheetState,
+        ) {
+            KnowledgePickerSheetContent(
+                knowledgeBases = knowledgeBases,
+                mountedKbIds = mountedKbIds,
+                onToggle = onToggleKb,
+                onClear = onClearKbs,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallSelectorPill(
+    text: String,
+    dotColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .clip(FlPillShape)
+            .clickable(onClick = onClick),
+        shape = FlPillShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoicePickerSheetContent(
+    voiceConfig: VoiceConfiguration?,
+    selectedVoiceId: String,
+    selectedVoiceIsSystem: Boolean,
+    downloadedVoiceIds: Set<String>,
+    onSelect: (voiceId: String, isSystem: Boolean) -> Unit,
+) {
+    val customVoices = voiceConfig?.voices.orEmpty()
+    val systemVoices = voiceConfig?.systemVoices.orEmpty()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = "切换音色模型",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "切换后将在下一句回复即时生效，无需挂断通话",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (customVoices.isEmpty() && systemVoices.isEmpty()) {
+            Text(
+                text = "暂无可用音色，请稍后重试",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 20.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (customVoices.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "我的音色",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(customVoices, key = { "custom_${it.id}" }) { voice ->
+                        val selected = !selectedVoiceIsSystem && selectedVoiceId == voice.id
+                        val isLocalReady = voice.id in downloadedVoiceIds
+                        VoiceOptionRow(
+                            title = voice.name,
+                            badge = if (isLocalReady) "端侧已就绪" else if (voice.isLocal) "自定义 ONNX" else "云端音色",
+                            badgeAccent = isLocalReady,
+                            selected = selected,
+                            onClick = { onSelect(voice.id, false) },
+                        )
+                    }
+                }
+                if (systemVoices.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "系统预置音色",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                        )
+                    }
+                    items(systemVoices, key = { "sys_${it.id}" }) { voice ->
+                        val selected = selectedVoiceIsSystem && selectedVoiceId == voice.id
+                        VoiceOptionRow(
+                            title = voice.label,
+                            badge = if (voice.isFree) "免费云端" else "系统云端",
+                            badgeAccent = false,
+                            selected = selected,
+                            onClick = { onSelect(voice.id, true) },
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun VoiceOptionRow(
+    title: String,
+    badge: String,
+    badgeAccent: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        border = BorderStroke(
+            width = if (selected) 1.dp else 0.6.dp,
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+            },
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                FlStatusBadge(
+                    text = badge,
+                    containerColor = if (badgeAccent) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (badgeAccent) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "已选中",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgePickerSheetContent(
+    knowledgeBases: List<KnowledgeBaseItem>,
+    mountedKbIds: Set<String>,
+    onToggle: (kbId: String) -> Unit,
+    onClear: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = "挂载知识库",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "勾选后下一轮语音问答即可检索对应知识库",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (mountedKbIds.isNotEmpty()) {
+                TextButton(onClick = onClear) {
+                    Text("清空")
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (knowledgeBases.isEmpty()) {
+            Text(
+                text = "暂无知识库，可先在知识库页面创建并导入文档",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 20.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(knowledgeBases, key = { it.kbId }) { kb ->
+                    val checked = kb.kbId in mountedKbIds
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (checked) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            width = if (checked) 1.dp else 0.6.dp,
+                            color = if (checked) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { onToggle(kb.kbId) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { onToggle(kb.kbId) },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = kb.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${kb.readyDocCount} 篇就绪文档" + if (kb.description.isNotBlank()) " · ${kb.description}" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
     }
 }
