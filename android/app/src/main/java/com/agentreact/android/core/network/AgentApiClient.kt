@@ -24,6 +24,7 @@ import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -299,6 +300,124 @@ class AgentApiClient(
     suspend fun listKnowledgeBases(): List<KnowledgeBaseItem> = withContext(Dispatchers.IO) {
         executeAuthorizedJson {
             Request.Builder().url(apiUrl("/knowledge/list")).withAuth().get().build()
+        }
+    }
+
+    suspend fun createKnowledgeBase(name: String, description: String = ""): KnowledgeBaseItem =
+        withContext(Dispatchers.IO) {
+            val payload = json.encodeToString(CreateKnowledgeBaseRequest(name = name, description = description))
+            executeAuthorizedJson {
+                Request.Builder()
+                    .url(apiUrl("/knowledge/create"))
+                    .withAuth()
+                    .post(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
+        }
+
+    suspend fun updateKnowledgeBase(kbId: String, name: String, description: String = ""): KnowledgeBaseItem =
+        withContext(Dispatchers.IO) {
+            val payload = json.encodeToString(
+                UpdateKnowledgeBaseRequest(kbId = kbId, name = name, description = description),
+            )
+            executeAuthorizedJson {
+                Request.Builder()
+                    .url(apiUrl("/knowledge/update"))
+                    .withAuth()
+                    .post(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
+        }
+
+    suspend fun deleteKnowledgeBase(kbId: String): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(DeleteKnowledgeBaseRequest(kbId = kbId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/knowledge/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun uploadKnowledgeDocument(
+        kbId: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): KnowledgeDocumentItem = withContext(Dispatchers.IO) {
+        val media = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
+        executeAuthorizedJson {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("kb_id", kbId)
+                .addFormDataPart("file", fileName, bytes.toRequestBody(media))
+                .build()
+            Request.Builder()
+                .url(apiUrl("/knowledge/document-upload"))
+                .withAuth()
+                .post(multipart)
+                .build()
+        }
+    }
+
+    suspend fun ingestKnowledgeDocument(docId: String): KnowledgeDocumentItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(IngestDocumentRequest(docId = docId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/knowledge/document-ingest"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun retryKnowledgeDocument(docId: String): KnowledgeDocumentItem = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(RetryDocumentRequest(docId = docId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/knowledge/document-retry"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun toggleKnowledgeDocument(docId: String, enabled: Boolean): KnowledgeDocumentItem =
+        withContext(Dispatchers.IO) {
+            val payload = json.encodeToString(ToggleDocumentRequest(docId = docId, enabled = enabled))
+            executeAuthorizedJson {
+                Request.Builder()
+                    .url(apiUrl("/knowledge/document-toggle"))
+                    .withAuth()
+                    .post(payload.toRequestBody(jsonMedia))
+                    .build()
+            }
+        }
+
+    suspend fun deleteKnowledgeDocument(docId: String): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(DeleteDocumentRequest(docId = docId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/knowledge/document-delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun retrieveKnowledgePreview(
+        query: String,
+        kbIds: List<String>,
+        topK: Int? = null,
+    ): List<RetrievedChunkItem> = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(RetrievePreviewRequest(query = query, kbIds = kbIds, topK = topK))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/knowledge/retrieve"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
         }
     }
 

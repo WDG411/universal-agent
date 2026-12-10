@@ -2,8 +2,10 @@ package com.agentreact.android.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -40,10 +44,12 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
@@ -62,21 +68,31 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +106,7 @@ import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.ui.theme.FlTonalCard
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val QUICK_PROMPTS = listOf(
     "帮我梳理今天的工作重点和待办清单",
@@ -125,7 +142,11 @@ fun ChatWorkspaceScreen(
     onDismissAnnouncement: (key: String) -> Unit,
     onResolveInterrupt: (action: String, inputText: String?) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf("") }
+    var pendingAttachments by remember { mutableStateOf<List<ComposerAttachment>>(emptyList()) }
+    var showAttachmentSheet by remember { mutableStateOf(false) }
     var showKbSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var inspectingCitation by remember { mutableStateOf<OrderedCitation?>(null) }
@@ -138,9 +159,49 @@ fun ChatWorkspaceScreen(
         knowledgeBases.associate { it.kbId to it.name }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, pendingInterrupt?.interruptId) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
+
+    // 参考 ChatGPT / Gemini / Claude：当软键盘弹起导致消息视口高度缩小时，
+    // 逐帧同步向上滚动相同像素，确保最新回复紧贴输入框上方不被键盘遮挡。
+    LaunchedEffect(listState) {
+        var prevViewportHeight = 0
+        snapshotFlow { listState.layoutInfo.viewportSize.height }
+            .collect { height ->
+                if (prevViewportHeight > 0 && height > 0 && height < prevViewportHeight && listState.layoutInfo.totalItemsCount > 0) {
+                    val delta = (prevViewportHeight - height).toFloat()
+                    listState.scrollBy(delta)
+                }
+                prevViewportHeight = height
+            }
+    }
+
+    // 键盘打开且用户原本处于底部附近时，兜底贴底展示最新一条完整回复
+    LaunchedEffect(imeBottomPx > 0) {
+        if (imeBottomPx > 0 && isNearBottom && listState.layoutInfo.totalItemsCount > 0) {
+            listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
+        }
+    }
+
+    // 新消息 / 流式输出增量时：仅当用户在底部附近（或刚发出新消息）自动跟随滚到底部
+    LaunchedEffect(messages.size, pendingInterrupt?.interruptId) {
+        if (listState.layoutInfo.totalItemsCount > 0) {
+            listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1)
+        }
+    }
+    LaunchedEffect(messages.lastOrNull()?.content?.length) {
+        if (isNearBottom && listState.layoutInfo.totalItemsCount > 0) {
+            listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
         }
     }
 
@@ -199,17 +260,37 @@ fun ChatWorkspaceScreen(
                 text = inputText,
                 onTextChange = { inputText = it },
                 isStreaming = isStreaming,
+                attachmentPanelOpen = showAttachmentSheet,
                 mountedKbs = mountedKbs,
+                pendingAttachments = pendingAttachments,
                 customModelCount = selectedModels.size,
                 hasModelCatalog = modelCatalog?.roleOptions?.any { it.models.isNotEmpty() } == true,
                 onRemoveKb = onToggleKb,
-                onOpenKbPicker = { showKbSheet = true },
+                onRemoveAttachment = { attId ->
+                    pendingAttachments = pendingAttachments.filterNot { it.id == attId }
+                },
+                onOpenAttachmentPanel = { showAttachmentSheet = !showAttachmentSheet },
                 onOpenModelPicker = { showModelSheet = true },
                 onSend = {
                     val trimmed = inputText.trim()
-                    if (trimmed.isNotEmpty() && !isStreaming) {
+                    val attachmentsSnapshot = pendingAttachments
+                    if ((trimmed.isNotEmpty() || attachmentsSnapshot.isNotEmpty()) && !isStreaming) {
                         inputText = ""
-                        onSendMessage(trimmed)
+                        pendingAttachments = emptyList()
+                        if (attachmentsSnapshot.isEmpty()) {
+                            onSendMessage(trimmed)
+                        } else {
+                            scope.launch {
+                                val combined = buildOutgoingMessageWithAttachments(
+                                    context = context,
+                                    userText = trimmed,
+                                    attachments = attachmentsSnapshot,
+                                )
+                                if (combined.isNotBlank()) {
+                                    onSendMessage(combined)
+                                }
+                            }
+                        }
                     }
                 },
                 onStop = onStopStreaming,
@@ -296,10 +377,48 @@ fun ChatWorkspaceScreen(
                                 }
                             }
                         }
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isNearBottom && messages.isNotEmpty(),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = 12.dp),
+                        ) {
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    scope.launch {
+                                        val total = listState.layoutInfo.totalItemsCount
+                                        if (total > 0) {
+                                            listState.animateScrollToItem(total - 1)
+                                        }
+                                    }
+                                },
+                                shape = CircleShape,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "回到底部",
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showAttachmentSheet) {
+        ComposerAttachmentSheet(
+            mountedKbCount = mountedKbs.size,
+            onDismiss = { showAttachmentSheet = false },
+            onOpenKnowledgeBase = { showKbSheet = true },
+            onStartVoiceCall = onStartVoiceCall,
+            onAddAttachments = { added ->
+                pendingAttachments = (pendingAttachments + added).distinctBy { it.uri }
+            },
+        )
     }
 
     if (showKbSheet) {
@@ -872,16 +991,20 @@ private fun ChatComposerBar(
     text: String,
     onTextChange: (String) -> Unit,
     isStreaming: Boolean,
+    attachmentPanelOpen: Boolean,
     mountedKbs: List<KnowledgeBaseItem>,
+    pendingAttachments: List<ComposerAttachment>,
     customModelCount: Int,
     hasModelCatalog: Boolean,
     onRemoveKb: (String) -> Unit,
-    onOpenKbPicker: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onOpenAttachmentPanel: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onStartVoiceCall: () -> Unit,
 ) {
+    val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -890,6 +1013,24 @@ private fun ChatComposerBar(
             .imePadding()
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
+        if (pendingAttachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                pendingAttachments.forEach { att ->
+                    PendingAttachmentChip(
+                        attachment = att,
+                        onRemove = { onRemoveAttachment(att.id) },
+                    )
+                }
+            }
+        }
+
         if (mountedKbs.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -929,13 +1070,17 @@ private fun ChatComposerBar(
                 verticalAlignment = Alignment.Bottom,
             ) {
                 IconButton(
-                    onClick = onOpenKbPicker,
+                    onClick = onOpenAttachmentPanel,
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "挂载知识库",
-                        tint = if (mountedKbs.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        imageVector = if (attachmentPanelOpen) Icons.Rounded.Close else Icons.Rounded.Add,
+                        contentDescription = "更多功能与附件",
+                        tint = if (attachmentPanelOpen || mountedKbs.isNotEmpty() || pendingAttachments.isNotEmpty()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
 
@@ -977,7 +1122,7 @@ private fun ChatComposerBar(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(
                             onSend = {
-                                if (text.isNotBlank() && !isStreaming) onSend()
+                                if (canSend && !isStreaming) onSend()
                             },
                         ),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -1007,7 +1152,7 @@ private fun ChatComposerBar(
                             )
                         }
                     }
-                    text.isNotBlank() -> {
+                    canSend -> {
                         FilledIconButton(
                             onClick = onSend,
                             modifier = Modifier.size(38.dp),
@@ -1035,6 +1180,107 @@ private fun ChatComposerBar(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAttachmentChip(
+    attachment: ComposerAttachment,
+    onRemove: () -> Unit,
+) {
+    val context = LocalContext.current
+    if (attachment.isImage) {
+        val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = attachment.uri) {
+            value = loadAttachmentThumbnail(context, attachment.uri, sizePx = 160)
+        }
+        Box(modifier = Modifier.size(60.dp)) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (thumb != null) {
+                    Image(
+                        bitmap = thumb!!,
+                        contentDescription = attachment.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onRemove),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "移除图片",
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.widthIn(max = 140.dp)) {
+                    Text(
+                        text = attachment.displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val sizeText = formatAttachmentSize(attachment.sizeBytes)
+                    if (sizeText.isNotBlank()) {
+                        Text(
+                            text = sizeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.size(22.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "移除文件",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
             }
         }
