@@ -108,6 +108,67 @@ jobs:
             echo "- **直链下载**: https://github.com/${REPO_SLUG}/releases/download/android-dev/universal-agent-android-dev.apk"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Notify build failure by email
+        if: failure()
+        env:
+          SMTP_HOST: ${{ secrets.NOTIFY_SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.NOTIFY_SMTP_PORT }}
+          SMTP_USER: ${{ secrets.NOTIFY_SMTP_USER }}
+          SMTP_PASS: ${{ secrets.NOTIFY_SMTP_PASS }}
+          TO_EMAIL: ${{ secrets.NOTIFY_TO_EMAIL }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          if [ -z "$SMTP_HOST" ] || [ -z "$SMTP_USER" ] || [ -z "$SMTP_PASS" ]; then
+            echo "NOTIFY_SMTP_HOST / NOTIFY_SMTP_USER / NOTIFY_SMTP_PASS not configured; skipping failure email."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, smtplib
+          from email.message import EmailMessage
+
+          host = os.environ["SMTP_HOST"].strip()
+          port = int(os.environ.get("SMTP_PORT", "").strip() or "465")
+          user = os.environ["SMTP_USER"].strip()
+          password = os.environ["SMTP_PASS"].strip()
+          to_email = os.environ.get("TO_EMAIL", "").strip() or "xiangshi005@gmail.com"
+          run_id = os.environ["RUN_ID"]
+          run_number = os.environ["RUN_NUMBER"]
+          ref_name = os.environ["REF_NAME"]
+          sha = os.environ["COMMIT_SHA"]
+          short_sha = sha[:7]
+          repo = os.environ["REPO_SLUG"]
+          run_url = f"https://github.com/{repo}/actions/runs/{run_id}"
+
+          msg = EmailMessage()
+          msg["Subject"] = f"[{repo}] Android Build Failed (#{run_number} - {short_sha})"
+          msg["From"] = user
+          msg["To"] = to_email
+          msg.set_content(
+              f"Android Release APK 构建失败\n\n"
+              f"Repository: {repo}\n"
+              f"Branch: {ref_name}\n"
+              f"Build Number: #{run_number}\n"
+              f"Run ID: {run_id}\n"
+              f"Commit: {sha}\n"
+              f"Run URL: {run_url}\n"
+          )
+
+          if port == 465:
+              with smtplib.SMTP_SSL(host, port, timeout=20) as s:
+                  s.login(user, password)
+                  s.send_message(msg)
+          else:
+              with smtplib.SMTP(host, port, timeout=20) as s:
+                  s.starttls()
+                  s.login(user, password)
+                  s.send_message(msg)
+          print(f"Failure email sent to {to_email} for run {run_id}")
+          PY
+
   publish-release:
     name: Publish Android Pre-release
     needs: build-release-apk
