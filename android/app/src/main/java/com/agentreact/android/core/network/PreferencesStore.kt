@@ -30,6 +30,8 @@ const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+enum class VoiceTransportMode { AUTO, WEBRTC, WS }
+
 data class AppPreferences(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val accessToken: String = "",
@@ -49,6 +51,7 @@ data class AppPreferences(
     val autoDownloadUpdates: Boolean = true,
     val preferLocalAsr: Boolean = false,
     val preferLocalTts: Boolean = false,
+    val voiceTransportMode: VoiceTransportMode = VoiceTransportMode.AUTO,
 )
 
 /**
@@ -136,6 +139,7 @@ class PreferencesStore(private val context: Context) {
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
         val PREFER_LOCAL_ASR = booleanPreferencesKey("prefer_local_asr")
         val PREFER_LOCAL_TTS = booleanPreferencesKey("prefer_local_tts")
+        val VOICE_TRANSPORT_MODE = stringPreferencesKey("voice_transport_mode")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -178,6 +182,7 @@ class PreferencesStore(private val context: Context) {
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
             preferLocalAsr = prefs[Keys.PREFER_LOCAL_ASR] ?: false,
             preferLocalTts = prefs[Keys.PREFER_LOCAL_TTS] ?: false,
+            voiceTransportMode = prefs[Keys.VOICE_TRANSPORT_MODE]?.let { runCatching { VoiceTransportMode.valueOf(it) }.getOrNull() } ?: VoiceTransportMode.AUTO,
         )
     }
 
@@ -298,5 +303,9 @@ class PreferencesStore(private val context: Context) {
             preferLocalAsr?.let { prefs[Keys.PREFER_LOCAL_ASR] = it }
             preferLocalTts?.let { prefs[Keys.PREFER_LOCAL_TTS] = it }
         }
+    }
+
+    suspend fun updateVoiceTransportMode(mode: VoiceTransportMode) {
+        context.dataStore.edit { it[Keys.VOICE_TRANSPORT_MODE] = mode.name }
     }
 }

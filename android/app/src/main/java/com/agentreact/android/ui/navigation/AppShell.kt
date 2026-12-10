@@ -324,6 +324,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                             onCheckUpdate = viewModel.updateCoordinator::checkManually,
                             onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
                             onInstallUpdate = viewModel.updateCoordinator::installApk,
+                            onSelectVoiceTransportMode = viewModel::updateVoiceTransportMode,
                             onToggleLocalAsr = { enabled -> viewModel.updateLocalVoiceEngine(preferLocalAsr = enabled) },
                             onToggleLocalTts = { enabled -> viewModel.updateLocalVoiceEngine(preferLocalTts = enabled) },
                             onDownloadAsrModel = viewModel.localVoiceModelManager::downloadAsrModel,
