@@ -69,6 +69,7 @@ fun AppShell(viewModel: AppShellViewModel) {
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var activePage by remember { mutableStateOf(WorkspacePage.CHAT) }
+    var isInspectorOpen by remember { mutableStateOf(false) }
     var requestedNotificationPermission by remember { mutableStateOf(false) }
     var pendingCallThreadId by remember { mutableStateOf<String?>(null) }
 
@@ -117,6 +118,15 @@ fun AppShell(viewModel: AppShellViewModel) {
 
     LaunchedEffect(activePage) {
         dismissKeyboard()
+        if (activePage != WorkspacePage.CHAT) {
+            isInspectorOpen = false
+        }
+    }
+
+    LaunchedEffect(isInspectorOpen) {
+        if (isInspectorOpen && drawerState.isOpen) {
+            drawerState.close()
+        }
     }
 
     LaunchedEffect(callState.active) {
@@ -185,9 +195,20 @@ fun AppShell(viewModel: AppShellViewModel) {
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
+            val drawerOpenOrAnimating =
+                drawerState.isOpen ||
+                    drawerState.targetValue == DrawerValue.Open ||
+                    drawerState.isAnimationRunning
+            val drawerGesturesEnabled = shouldEnableNavigationDrawerGestures(
+                callActive = callState.active,
+                activePage = activePage,
+                inspectorOpen = isInspectorOpen,
+                drawerOpenOrAnimating = drawerOpenOrAnimating,
+            )
+
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !callState.active,
+                gesturesEnabled = drawerGesturesEnabled,
                 drawerContent = {
                     DrawerContent(
                         username = prefs.username,
@@ -236,8 +257,11 @@ fun AppShell(viewModel: AppShellViewModel) {
                             voiceLabel = activeVoiceLabel,
                         ),
                         mediaRepository = viewModel.mediaRepository,
+                        isInspectorOpen = isInspectorOpen,
+                        onInspectorOpenChange = { isInspectorOpen = it },
                         onChatIntent = viewModel.chatViewModel::onIntent,
                         onOpenDrawer = {
+                            isInspectorOpen = false
                             dismissKeyboard()
                             scope.launch { drawerState.open() }
                         },
@@ -283,6 +307,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                             onRefreshAll = viewModel::refreshAll,
                             onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
                             onLogout = {
+                                isInspectorOpen = false
                                 scope.launch { drawerState.close() }
                                 viewModel.sessionCoordinator.logout()
                             },
@@ -337,5 +362,27 @@ fun AppShell(viewModel: AppShellViewModel) {
                 )
             }
         }
+    }
+}
+
+/**
+ * 统一判定左侧会话列表抽屉（ModalNavigationDrawer）是否允许滑动手势：
+ * - 通话浮层激活时一律禁用；
+ * - 左侧抽屉已打开或正处于开关动画中时保持启用，确保可正常向左滑关闭；
+ * - 左侧抽屉关闭状态下：CHAT 页仅在右侧检查器/内置浏览器关闭时允许右滑打开；
+ *   KNOWLEDGE 页保留顶层抽屉右滑打开；SETTINGS / CONSOLE 等二级页禁用右滑打开。
+ */
+internal fun shouldEnableNavigationDrawerGestures(
+    callActive: Boolean,
+    activePage: WorkspacePage,
+    inspectorOpen: Boolean,
+    drawerOpenOrAnimating: Boolean,
+): Boolean {
+    if (callActive) return false
+    if (drawerOpenOrAnimating) return true
+    return when (activePage) {
+        WorkspacePage.CHAT -> !inspectorOpen
+        WorkspacePage.KNOWLEDGE -> true
+        WorkspacePage.SETTINGS, WorkspacePage.CONSOLE -> false
     }
 }

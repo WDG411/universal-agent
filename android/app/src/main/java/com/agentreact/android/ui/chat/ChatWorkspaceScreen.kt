@@ -182,6 +182,8 @@ fun ChatWorkspaceScreen(
     chatState: ChatUiState,
     workspace: ChatWorkspaceContext,
     mediaRepository: DeviceMediaRepository,
+    isInspectorOpen: Boolean = false,
+    onInspectorOpenChange: (Boolean) -> Unit = {},
     onChatIntent: (ChatIntent) -> Unit,
     onOpenDrawer: () -> Unit,
     onStartVoiceCall: () -> Unit,
@@ -216,7 +218,6 @@ fun ChatWorkspaceScreen(
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showKbSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
-    var showInspectorPanel by remember { mutableStateOf(false) }
     var openInspectorTabs by remember { mutableStateOf<List<InspectorBrowserTab>>(emptyList()) }
     var activeInspectorTabId by remember { mutableStateOf(INSPECTOR_SSE_TAB_ID) }
     var nextBlankTabSeq by remember { mutableIntStateOf(1) }
@@ -228,8 +229,8 @@ fun ChatWorkspaceScreen(
         showAttachmentSheet = false
     }
 
-    BackHandler(enabled = showInspectorPanel) {
-        showInspectorPanel = false
+    BackHandler(enabled = isInspectorOpen) {
+        onInspectorOpenChange(false)
     }
 
     LaunchedEffect(chatState.activeThreadId) {
@@ -238,8 +239,8 @@ fun ChatWorkspaceScreen(
         nextBlankTabSeq = 1
     }
 
-    LaunchedEffect(showInspectorPanel, chatState.activeThreadId) {
-        if (showInspectorPanel && !chatState.activeThreadId.isNullOrBlank()) {
+    LaunchedEffect(isInspectorOpen, chatState.activeThreadId) {
+        if (isInspectorOpen && !chatState.activeThreadId.isNullOrBlank()) {
             onChatIntent(ChatIntent.LoadThreadState)
         }
     }
@@ -260,7 +261,7 @@ fun ChatWorkspaceScreen(
             openInspectorTabs = openInspectorTabs + InspectorBrowserTab.SourceTab(tabId, citation)
         }
         activeInspectorTabId = tabId
-        showInspectorPanel = true
+        onInspectorOpenChange(true)
     }
 
     val density = LocalDensity.current
@@ -375,22 +376,22 @@ fun ChatWorkspaceScreen(
                     actions = {
                         FilledTonalIconButton(
                             onClick = {
-                                val nextOpen = !showInspectorPanel
+                                val nextOpen = !isInspectorOpen
                                 if (nextOpen) {
                                     dismissInputOverlays()
                                 }
-                                showInspectorPanel = nextOpen
+                                onInspectorOpenChange(nextOpen)
                             },
                             modifier = Modifier
                                 .padding(end = 8.dp)
                                 .size(36.dp),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (showInspectorPanel) {
+                                containerColor = if (isInspectorOpen) {
                                     MaterialTheme.colorScheme.primaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
-                                contentColor = if (showInspectorPanel) {
+                                contentColor = if (isInspectorOpen) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
@@ -399,7 +400,7 @@ fun ChatWorkspaceScreen(
                         ) {
                             Icon(
                                 imageVector = PanelRightIcon,
-                                contentDescription = if (showInspectorPanel) "收起右侧面板" else "展开右侧面板",
+                                contentDescription = if (isInspectorOpen) "收起右侧面板" else "展开右侧面板",
                                 modifier = Modifier.size(19.dp),
                             )
                         }
@@ -597,7 +598,7 @@ fun ChatWorkspaceScreen(
         }
 
         ChatInspectorDrawer(
-            visible = showInspectorPanel,
+            visible = isInspectorOpen,
             threadId = chatState.activeThreadId,
             diagnosticTurns = chatState.activeDiagnosticTurns,
             threadStateJson = chatState.activeThreadStateJson,
@@ -635,7 +636,7 @@ fun ChatWorkspaceScreen(
             onRefreshState = {
                 onChatIntent(ChatIntent.LoadThreadState)
             },
-            onDismiss = { showInspectorPanel = false },
+            onDismiss = { onInspectorOpenChange(false) },
         )
     }
 
