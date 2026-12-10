@@ -58,7 +58,9 @@ def test_pin_request_to_ip_preserves_host_header_and_sni() -> None:
     assert pinned.url.host == "93.184.216.34"
     assert pinned.url.port == 8443
     assert pinned.headers["host"] == "api.example.com:8443"
-    assert pinned.extensions["sni_hostname"] == b"api.example.com"
+    # httpcore 1.x 要求 sni_hostname 为 str，传 bytes 会触发 'bytes' object has no attribute 'encode'
+    assert isinstance(pinned.extensions["sni_hostname"], str)
+    assert pinned.extensions["sni_hostname"] == "api.example.com"
 
 
 def test_llm_strategies_inject_safe_http_clients() -> None:

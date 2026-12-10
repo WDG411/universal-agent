@@ -94,7 +94,8 @@ def _pin_request_to_ip(request: httpx.Request, orig_host: str, verified_ip: str)
 
     extensions = dict(request.extensions)
     if request.url.scheme == "https":
-        extensions["sni_hostname"] = orig_host.encode("ascii")
+        # httpcore 1.x 将 sni_hostname 直接作为 server_hostname: str 传入 start_tls，不能传 bytes。
+        extensions["sni_hostname"] = orig_host.encode("idna").decode("ascii")
 
     return httpx.Request(
         method=request.method,
