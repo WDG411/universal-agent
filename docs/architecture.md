@@ -1,6 +1,6 @@
 # agent-react 架构与工程规范
 
-项目是通用 Agent 工作台。核心链路包括自动编排、实时逐 Token 流式输出与全链路并行合规拦截、工具调用、持久化检查点、HITL、可回看的执行过程、免费 Edge TTS 与多引擎个人音色混合语音对话、按文档独立向量化的多集合知识检索，以及 RBAC 系统管理控制台与数据大屏。后端与前端在同一仓库，接口以 [协议文档](protocol.md) 为准，发布验收接口见 [对外发布契约](deploy-contract.md)。
+项目是通用 Agent 工作台。核心链路包括自动编排、实时逐 Token 流式直出与回复后后台异步合规审核回写、工具调用、持久化检查点、HITL、可回看的执行过程、全双工 24kHz PCM WebSocket 与单连接 SSE 语音对话（含双层 Barge-in 与多引擎个人音色）、按文档独立向量化的多集合知识检索、RBAC 系统管理控制台与数据大屏，以及 Android 原生客户端实时发版推送。后端与前端在同一仓库，接口以 [协议文档](protocol.md) 为准，发布验收接口见 [对外发布契约](deploy-contract.md)。
 
 ## 后端
 
@@ -12,30 +12,34 @@ backend/app/
 ├── http.py                  # 请求日志、错误映射、CORS（暴露 X-Voice-Speed-Applied 与 X-Request-ID）
 ├── core/                    # 配置（统一 APP_SECRET_KEY + MinioSettings / VoiceSettings / RAGSettings）、日志、错误、安全与加解密原语（crypto.py）
 ├── common/                  # 可跨模块复用的类型与精简解耦的默认系统提示词元数据（prompts.py）
-├── infra/                   # PostgreSQL、MinIO 对象存储（object_storage.py）、system_models/system_settings、Checkpoint、事件循环安全 Redis、限流/幂等、指标采集、发信邮箱池、Milvus、LLM（strategies + factory + registry）、model_quota 与语音（speech/archive_manager + onnx_package + package_registry + providers/{base,edge_tts,sherpa_onnx,gptsovits} + audio_codec + ws_protocol + dashscope）
+├── infra/                   # PostgreSQL、MinIO 对象存储（object_storage.py）、system_models/system_settings、Checkpoint、事件循环安全 Redis、限流/幂等、指标采集、发信邮箱池、Milvus、LLM（strategies + factory + registry + rerank `Reranker` Protocol）、model_quota 与语音（speech/archive_manager + onnx_package + package_registry + pcm_decoder + providers/{base,edge_tts,sherpa_onnx,gptsovits} + audio_codec + ws_protocol + dashscope）
 └── modules/
     ├── auth/                # 账户、用户名/邮箱双模式登录、实时查重、邮箱验证码注册、JWT、可撤销会话、刷新轮换与 RBAC 权限
+    ├── app_updates/         # Android 原生客户端发版 Webhook、Redis 持久化兜底与 SSE 实时推送广播中心（AndroidReleaseHub）
     ├── console/             # 系统管理控制台（routers/* 拆分路由 + service.py 门面 + 6 子域服务 + users/roles/content 拆分页仓储 + analytics/*）
-    ├── conversations/       # 会话元数据、归属、标题、删除
-    ├── runs/                # 执行校验、尝试记录、Redis Streams 断线续传缓冲和 SSE API
+    ├── conversations/       # 会话元数据、归属、标题、置顶（pinned_at）与删除
+    ├── runs/                # 执行校验、尝试记录、Redis Streams 断线续传缓冲、PostReplyComplianceCoordinator、ThreadEventBus（/api/chat/events）与 SSE API
     │   └── engine/          # LangGraph 主图、按知识库动态裁剪工具的 workflows、模型策略、StreamingComplianceMonitor、checkpoint_writer、事件翻译与历史适配
-    ├── voice/               # 语音领域编排（service.py）+ 高内聚音色包资产与 LRU 缓存管理（package_store.py + garbage_collector.py）
+    ├── voice/               # 语音领域编排（service.py）、统一流式语音管线（pipeline.py `VoiceTurnPipeline`）、单连接 SSE（chat_stream.py）、全双工二进制 WS（ws_stream.py）、语义打断（barge_in.py）与音色包 LRU 缓存（package_store.py + garbage_collector.py）
     ├── knowledge/           # 知识库门面（service.py）+ document_service.py + vector_cleanup.py
     │   ├── ingestion/       # 分块建议、MinerU 解析、parse 后 LLM 修复优化（repairer.py / document_repair）、分块、队列消费
-    │   └── retrieval/       # 查询扩展、按文档向量模型动态聚合的多集合召回、RRF 融合与重排
-    └── models/              # 模型目录门面（service.py）+ bailian_service.py + bailian_catalog.py + speech_service.py + catalog_sync 运行时同步器
+    │   └── retrieval/       # 查询扩展、按文档向量模型动态聚合的多集合召回、RRF 融合与重排（面向 Reranker Protocol 解耦）
+    └── models/              # 模型目录门面（service.py）+ ModelReferenceGuard + bailian_service.py + bailian_catalog.py + speech_service.py + catalog_sync 运行时同步器
 ```
 
 - HTTP 路由负责鉴权、输入验证和响应编码。业务服务协调仓储与能力；复杂模块按深度模块（Deep Module）原则收口接口并拆分子域：
   - `console/router.py` 拆分为 `routers/{deps,users_router,roles_router,content_router,mail_router}.py`，`console/service.py` 组合 6 个子域服务，`console/analytics.py` 拆出 `analytics_metrics.py` 与 `analytics_schemas.py`；
-  - `models/service.py` 组合 `bailian_service.py` 与 `speech_service.py`，`models/catalog_sync.py` 负责运行时 `ModelRegistry` 快照构建与 `LISTEN/NOTIFY` 失效同步；
-  - `infra/llm/strategies.py` 采用 Strategy + Registry + Template Method 对接四大平台官方包，`infra/model_quota.py` 负责调用额度消耗累加及百炼 403 `AllocationQuota.FreeTierOnly` 即时熔断标记；
+  - `models/service.py` 组合 `ModelReferenceGuard`（集中校验默认职责、知识库、历史入库与私有音色引用约束）、`bailian_service.py` 与 `speech_service.py`，`models/catalog_sync.py` 负责运行时 `ModelRegistry` 快照构建与 `LISTEN/NOTIFY` 失效同步；
+  - `infra/llm/strategies.py` 采用 Strategy + Registry + Template Method 对接四大平台官方包，`infra/llm/rerank.py` 提供 `Reranker` Protocol 抽象以解耦检索层与具体重排厂商实现（`DashScopeReranker` 等），`infra/model_quota.py` 负责调用额度消耗累加及百炼 403 `AllocationQuota.FreeTierOnly` 即时熔断标记；
   - `knowledge/service.py` 组合 `document_service.py` 与 `vector_cleanup.py`；上传原始文件与解析断点（`_checkpoints/{doc_id}/`）均存 MinIO 独立业务桶（`infra/object_storage.py`，PG `documents.storage_path` 记录 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{ext}`，兼容存量本地路径），知识库实现零本地磁盘持久化；`ParentChunkRepository.fetch_scoped_configs` 按范围内已启用就绪文档的实际向量模型动态聚合，采用确定性多库配置合并（`_merge_scoped_configs`）并执行多集合 RRF 融合检索；
-  - `infra/speech/` 与 `modules/voice/` 采用策略与存储分离设计：
+  - `infra/speech/` 与 `modules/voice/` 采用策略、管线与存储分离设计：
+    - `voice/pipeline.py`（`VoiceTurnPipeline`）统一承载「ASR 转写 / 预转写文本 → `voice_graph` 单跳生成 → 流式断句（`SentenceSplitter`）→ 并发有序 TTS → 合规级联取消」核心闭环，通过 `VoiceTransportAdapter` Protocol 分别适配单连接 SSE（`voice/chat_stream.py`）与全双工二进制 WebSocket（`voice/ws_stream.py`）；
+    - `infra/speech/pcm_decoder.py`（`StreamingPcmDecoder`）将上游 MP3/WAV 流增量解码为 24kHz 单声道 16-bit PCM 二进制帧（`stream_pcm=true`），供 WebSocket 客户端实现极低首帧延迟播放；
     - `archive_manager.py` 通过 `_ModelArchiveManager` 优先从 MinIO（`voice-models/system/sensevoice-small/`）拉取 `SenseVoiceSmall`（离线 CPU 语音识别），缺失时单飞下载（`hf-mirror.com` / GitHub）并自动回写归档至 MinIO，本地缓存至 XDG 目录；
     - `providers/edge_tts.py` 提供 6 个免费微软中文神经系统音色（晓晓、云希、晓伊、云健、云扬、云夏），系统音色不混入用户付费 API 模型，且不做跨音色静默降级；
     - `package_registry.py`（OCP 策略注册表）自动识别用户上传的自有 **Piper ONNX** 与 **GPT-SoVITS** 音色压缩包（含 Zip Bomb / Zip Slip 防护），`modules/voice/package_store.py`（`VoicePackageStore`）封装流式上传至 MinIO `voice-models` 桶、临时目录（`VOICE_STORAGE_DIR/tmp`，避开 `/tmp` tmpfs）、按需解压至默认 XDG 缓存目录（`$XDG_CACHE_HOME/agent-react/voice`，默认 `~/.cache/agent-react/voice`）与 `VOICE_CACHE_MAX_BYTES`（默认 2 GiB）按 mtime LRU 淘汰；`garbage_collector.py` 豁免 `system/` 前缀；
-    - `providers/gptsovits.py` 对接多端点 `api_v2.py` 推理服务（同引擎多端点切换 + 30s 短时熔断，全部不可达时直接明确报错）；全链路（Edge / Piper ONNX / GPT-SoVITS / DashScope CosyVoice & Sambert）统一透传语速参数，并下发 `X-Voice-Speed-Applied: server` 响应头。
+    - `providers/gptsovits.py` 对接多端点 `api_v2.py` 推理服务（同引擎多端点切换 + 30s 短时熔断，全部不可达时直接明确报错）；全链路（Edge / Piper ONNX / GPT-SoVITS / DashScope CosyVoice & Sambert）统一透传语速参数，并下发 `X-Voice-Speed-Applied: server` 响应头；
+  - `modules/app_updates/router.py`（`AndroidReleaseHub`）接收 GitHub Actions 构建完成 Webhook（校验 `X-Webhook-Secret` 与受信任 GitHub HTTPS APK 域名），写入 Redis（30 天 TTL 兜底重启）并通过 `/api/app/android-release/events` SSE 秒级推送至在线客户端。
 - **依赖方向严格单向且由静态 AST 测试强制门禁**（`backend/tests/test_internal_imports.py` 的 `test_layer_dependency_boundaries`）：
   - `modules -> (core, common, infra)`，禁止 `core`/`common`/`infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；
   - `modules/runs/engine/` 禁止依赖 `fastapi` 或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止依赖 `fastapi`；
@@ -44,7 +48,7 @@ backend/app/
   - 应用主密钥统一配置为 `APP_SECRET_KEY`（兼容旧 `JWT_SECRET_KEY`），JWT 签名、用户密码（`AES-256-GCM`）与敏感凭据存库（`Fernet`）均从同一主密钥按用途派生，并平滑兼容历史独立密钥密文解密；
   - 模型 API Key、MinerU Token、控制台用户密码与 SMTP 密码在 HTTP 响应中通过 `core/crypto.py` 的 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:...`）信封加密，前端 `shared/lib/secretTransport.ts` 本地解密展示明文。
 - **就绪探针与代理边界**：`GET /health` 保留轻量存活返回，`GET /health/ready` 并发实测 PostgreSQL、Redis、MinIO 与 Milvus，任一故障返回 `503` 并逐项标明异常；`uvicorn.run` 显式配置 `proxy_headers=True` 与 `forwarded_allow_ips="127.0.0.1"` 以安全还原代理客户端 IP。
-- `modules/runs/engine` 适配 LangGraph。未启用知识库（`kb_ids` 为空）时动态裁剪检索工具；主图单向无环链路 `START → route_node → [chitchat | normal] → END`，流式输出通过单一 `anyio.CancelScope` 与旁路 `StreamingComplianceMonitor` 并行合规审核（支持 `fail_closed` 策略）。
+- **回复直出完结 + 后台异步合规审核回写**：`modules/runs/engine` 适配 LangGraph，未启用知识库（`kb_ids` 为空）时动态裁剪检索工具；主图单向无环链路 `START → route_node → [chitchat | normal] → END`，流式回复不再被合规节点阻塞，逐 Token 直出直至 `done` 完结；随后由 `PostReplyComplianceCoordinator` 派发后台异步审核任务（构建多轮上下文 + 工具输出交由 `StreamingComplianceMonitor.review_completed_turn` 复核），完成后争抢 `RunGate` 检查点写锁（`make_run_gate_write_lock`）将审核结果回写至 LangGraph Checkpoint；若命中违规，通过用户级 `ThreadEventBus`（`GET /api/chat/events`）实时推送 `compliance_violation` 替换事件至前端，将对应消息无缝替换为合规告警卡片。
 - PostgreSQL 包含 6 个 Schema，全库统一遵循逻辑外键规范并由 `test_db_orm_alignment.py` 门禁守护；Redis 客户端绑定当前事件循环防止跨 loop 复用失效连接，故障时静默降级回源 PostgreSQL。
 
 ## 前端
@@ -55,19 +59,19 @@ frontend/src/
 ├── assets/                  # 静态资源
 ├── features/
 │   ├── auth/                # 登录/注册（支持用户名或邮箱登录、实时查重、邮箱验证码倒计时）、会话状态与 RBAC 权限判定
-│   ├── console/             # 管理员控制台（ConsolePage、analytics/* 数据大屏、用户/角色/接口/提示词/邮箱池/公告管理）
+│   ├── console/             # 管理员控制台（ConsolePage、useCrudEditor + useActionToast 通用 CRUD 状态机、analytics/* 数据大屏、用户/角色/接口/提示词/邮箱池/公告管理）
 │   ├── conversations/
-│   │   ├── runtime/         # SSE 生命周期（含 Last-Event-ID 断线续传）、状态归约与模型配置
-│   │   ├── components/      # 会话视图、记忆化单轮历史、滚动同步、紧凑单行输入控件与账号菜单
+│   │   ├── runtime/         # SSE 生命周期（含 Last-Event-ID 断线续传与 /api/chat/events 异步合规替换监听）、状态归约与模型配置
+│   │   ├── components/      # 会话视图、置顶会话排序、记忆化单轮历史、滚动同步、紧凑单行输入控件与账号菜单
 │   │   ├── execution/       # 运行过程与工具展示
 │   │   ├── hitl/            # 人工输入和决策卡片
-│   │   └── voice/           # VAD 录音转写、MP3/WAV 自适应播放（带客户端 playbackRate 兜底）、统一 Select 个人音色管理（VoiceProfileList）与自有音色包导入导出
+│   │   └── voice/           # 全双工通话与双层 Barge-in（useVoiceSession）、单连接流式语音（useVoiceChatStream）、无 React 依赖有序音频帧播放器（AudioFrameQueuePlayer）、统一 Select 个人音色管理（VoiceProfileList）与自有音色包导入导出
 │   ├── diagnostics/         # 多标签侧边工作面板（SseInspectorView + SourceTabView）
-│   ├── knowledge/           # 知识库工作区、KnowledgeChunkSettingsForm 分块配置与 MinerU 设置页
-│   └── models/              # 模型控制台、额度展示与领域内自动选型
-├── protocol/                # HTTP、SSE、控制台与语音的强类型 DTO
-├── shared/                  # 统一 401 刷新与跨标签守卫（api/token.ts + api/http.ts）、端到端密文解密（lib/secretTransport.ts）、移动端视口同步、版本轮询与共享 UI 基元
+│   ├── knowledge/           # 知识库工作区、纯计算模型选项解析（hooks/useKnowledgeModelOptions.ts）、KnowledgeChunkSettingsForm 分块配置与 MinerU 设置页
+│   └── models/              # 模型控制台、免费额度追踪展示与领域内自动选型
+├── protocol/                # 按业务域拆分的强类型 DTO（auth.ts / conversations.ts / models.ts / knowledge.ts / console.ts / voice.ts + api.ts Barrel 兼容重导出 + events.ts / voice.ts 穷尽式 SSE 解码器）
+├── shared/                  # 统一 401 刷新与跨标签守卫（api/token.ts + api/http.ts）、共享 JSON/FormData SSE 流读取器（api/sse.ts）、端到端密文解密（lib/secretTransport.ts）、移动端视口同步、版本轮询与共享 UI 基元
 └── styles/                  # Tailwind v4 入口与全局排版/Markdown 样式
 ```
 
-- 前端分层依赖由 `frontend/eslint.config.js` 的 `no-restricted-imports` 门禁守护（禁止 `shared -> features|app`、`protocol -> features|app|shared` 以及跨 `feature` 直接导入内部 Zustand `store`）；修改前端时确保 `npx tsc -b` 与 `npx eslint src` 0 errors。
+- 前端分层依赖由 `frontend/eslint.config.js` 的 `no-restricted-imports` 门禁守护（禁止 `shared -> features|app`、`protocol -> features|app|shared` 以及跨 `feature` 直接导入内部 Zustand `store`）；纯计算与协议解码模块配套 Vitest 单元测试；修改前端时确保 `npx tsc -b`、`npx eslint src` 与 `npm test -- --run` 全部 0 errors 通过。

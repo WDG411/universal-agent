@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from math import isfinite
 import time
@@ -14,7 +14,7 @@ from langchain_core.documents import Document
 
 from app.common.knowledge import RetrievedChunk
 from app.core.logging import get_logger
-from app.infra.llm import ModelRegistry, get_reranker, get_role_reranker
+from app.infra.llm import ModelRegistry, Reranker, get_reranker, get_role_reranker
 from app.infra.milvus import get_embedding_store
 from app.modules.models.service import get_user_catalog
 
@@ -24,6 +24,10 @@ from .repository import ParentChunkRepository, RetrievedParent
 
 logger = get_logger(__name__)
 _MAX_CANDIDATE_WINDOW = 120
+
+CatalogLoader = Callable[[int], Awaitable[Any]]
+VectorStoreFactory = Callable[..., Awaitable[Any]]
+RerankerFactory = Callable[[int, str | None], Reranker]
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,21 @@ class _ResolvedRetrievalOptions:
     rerank_enabled: bool
     rerank_model: str | None
     query_strategy: QueryStrategy
+
+
+class _ClassOrInstanceMethod:
+    """同时支持类调用（兼容静态调用）与实例调用（使用注入依赖）的方法描述符。"""
+
+    def __init__(self, func: Callable[..., Any]) -> None:
+        self._func = func
+
+    def __get__(self, instance: Any, owner: type[Any]) -> Callable[..., Any]:
+        target = instance if instance is not None else owner()
+        return lambda *args, **kwargs: self._func(target, *args, **kwargs)
+
+
+def _default_reranker_factory(user_id: int, model: str | None) -> Reranker:
+    return get_reranker(model, user_id=user_id) if model else get_role_reranker("rerank", user_id=user_id)
 
 
 def _build_milvus_filter(user_id: int, kb_ids: Sequence[UUID] | None) -> str:
@@ -129,12 +148,44 @@ def _group_model_searches(user_id: int, indexes: Sequence[Any]) -> list[tuple[st
 
 
 class HybridParentRetriever:
-    """查询扩展 → 子块召回 → 父块资格过滤与融合 → 可选重排。"""
+    """查询扩展 → 子块召回 → 父块资格过滤与融合 → 可选重排。
 
-    @staticmethod
-    async def list_scoped_embedding_models(user_id: int, kb_ids: Sequence[UUID]) -> list[str]:
+    支持通过 __init__ 可选构造注入仓储、目录加载器、向量库工厂与精排工厂，
+    默认回落生产实现并保持既有类/静态调用方式 100% 向后兼容。
+    """
+
+    def __init__(
+        self,
+        *,
+        parent_repo: Any | None = None,
+        catalog_loader: CatalogLoader | None = None,
+        vector_store_factory: VectorStoreFactory | None = None,
+        reranker_factory: RerankerFactory | None = None,
+    ) -> None:
+        self._parent_repo = parent_repo
+        self._catalog_loader = catalog_loader
+        self._vector_store_factory = vector_store_factory
+        self._reranker_factory = reranker_factory
+
+    def _repo(self) -> Any:
+        return self._parent_repo if self._parent_repo is not None else ParentChunkRepository
+
+    def _load_catalog(self, user_id: int) -> Awaitable[Any]:
+        loader = self._catalog_loader if self._catalog_loader is not None else get_user_catalog
+        return loader(user_id)
+
+    def _get_vector_store(self, model_name: str, *, catalog: ModelRegistry) -> Awaitable[Any]:
+        factory = self._vector_store_factory if self._vector_store_factory is not None else get_embedding_store
+        return factory(model_name, catalog=catalog)
+
+    def _build_reranker(self, user_id: int, model: str | None) -> Reranker:
+        factory = self._reranker_factory if self._reranker_factory is not None else _default_reranker_factory
+        return factory(user_id, model)
+
+    @_ClassOrInstanceMethod
+    async def list_scoped_embedding_models(self, user_id: int, kb_ids: Sequence[UUID]) -> list[str]:
         """返回指定知识库范围内已就绪文档实际使用的向量模型列表（供 runs 层校验索引兼容性）。"""
-        indexes = await ParentChunkRepository.fetch_scoped_configs(user_id, kb_ids)
+        indexes = await self._repo().fetch_scoped_configs(user_id, kb_ids)
         return list(dict.fromkeys(index.embedding_model for index in indexes))
 
     async def retrieve(
@@ -158,13 +209,13 @@ class HybridParentRetriever:
 
         indexes = [
             index
-            for index in await ParentChunkRepository.fetch_scoped_configs(user_id, kb_ids)
+            for index in await self._repo().fetch_scoped_configs(user_id, kb_ids)
             if embedding_model is None or index.embedding_model == embedding_model
         ]
         if not indexes:
             return []
 
-        catalog = await get_user_catalog(user_id)
+        catalog = await self._load_catalog(user_id)
         if not kb_ids:
             available_embeddings = set(catalog.list_embeddings())
             usable_indexes = [index for index in indexes if index.embedding_model in available_embeddings]
@@ -269,12 +320,17 @@ class HybridParentRetriever:
             score=round(score, 4),
         )
 
-    @staticmethod
+    @_ClassOrInstanceMethod
     async def _search_indexes(
-        catalog: ModelRegistry, queries: list[str], searches: list[tuple[str, str]], fetch_k: int, hybrid_bm25: bool,
+        self,
+        catalog: ModelRegistry,
+        queries: list[str],
+        searches: list[tuple[str, str]],
+        fetch_k: int,
+        hybrid_bm25: bool,
     ) -> list[list[tuple[Document, float]]]:
         groups = await asyncio.gather(*(
-            HybridParentRetriever._search_queries(catalog, queries, model_name, expr, fetch_k, hybrid_bm25)
+            self._search_queries(catalog, queries, model_name, expr, fetch_k, hybrid_bm25)
             for model_name, expr in searches
         ), return_exceptions=True)
         hits = []
@@ -291,11 +347,17 @@ class HybridParentRetriever:
             raise failures[0]
         return hits
 
-    @staticmethod
+    @_ClassOrInstanceMethod
     async def _search_queries(
-        catalog: ModelRegistry, queries: list[str], model_name: str, expr: str, fetch_k: int, hybrid_bm25: bool,
+        self,
+        catalog: ModelRegistry,
+        queries: list[str],
+        model_name: str,
+        expr: str,
+        fetch_k: int,
+        hybrid_bm25: bool,
     ) -> list[list[tuple[Document, float]]]:
-        store = await get_embedding_store(model_name, catalog=catalog)
+        store = await self._get_vector_store(model_name, catalog=catalog)
         responses = await asyncio.gather(*(
             store.search(query=query, expr=expr, fetch_k=fetch_k, hybrid_bm25=hybrid_bm25)
             for query in queries
@@ -310,9 +372,12 @@ class HybridParentRetriever:
                 hits.append(response)
         return hits
 
-    @staticmethod
+    @_ClassOrInstanceMethod
     async def _eligible_rankings(
-        user_id: int, kb_ids: Sequence[UUID] | None, hits: list[list[tuple[Document, float]]],
+        self,
+        user_id: int,
+        kb_ids: Sequence[UUID] | None,
+        hits: list[list[tuple[Document, float]]],
     ) -> tuple[list[list[Candidate]], dict[UUID, RetrievedParent]]:
         rankings = [rank_unique_parents(result) for result in hits]
         parent_ids = list(dict.fromkeys(candidate.parent_id for ranking in rankings for candidate in ranking))
@@ -321,7 +386,7 @@ class HybridParentRetriever:
         scope = set(kb_ids or [])
         parents = {
             parent.id: parent
-            for parent in await ParentChunkRepository.fetch_enabled_isolated(user_id, parent_ids)
+            for parent in await self._repo().fetch_enabled_isolated(user_id, parent_ids)
             if not scope or parent.kb_id in scope
         }
         return [
@@ -329,10 +394,16 @@ class HybridParentRetriever:
             for ranking in rankings
         ], parents
 
-    @staticmethod
-    async def _rerank(user_id: int, query: str, candidates: list[Candidate], model: str | None) -> list[Candidate]:
+    @_ClassOrInstanceMethod
+    async def _rerank(
+        self,
+        user_id: int,
+        query: str,
+        candidates: list[Candidate],
+        model: str | None,
+    ) -> list[Candidate]:
         try:
-            reranker = get_reranker(model, user_id=user_id) if model else get_role_reranker("rerank", user_id=user_id)
+            reranker = self._build_reranker(user_id, model)
             items = await reranker.rerank(
                 query=query, documents=[candidate.excerpt for candidate in candidates], top_n=len(candidates),
             )

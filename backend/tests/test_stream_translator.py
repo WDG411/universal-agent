@@ -10,7 +10,8 @@ import pytest
 
 from app.modules.runs.engine.history import CheckpointHistory
 from app.modules.runs.engine.schemas import ReviewDecision
-from app.modules.runs.engine.stream import GraphStreamTranslator, classify_execution_error
+from app.modules.runs.compliance_coordinator import PostReplyComplianceCoordinator
+from app.modules.runs.engine.stream import GraphEventTranslator, GraphStreamTranslator, classify_execution_error
 
 
 # 将事件对象转成简单元组，方便对输出顺序与载荷作精确比较。
@@ -172,13 +173,8 @@ async def test_post_reply_compliance_runs_after_stream_finishes_and_notifies_vio
     async def on_violation(_tid, _rid, payload):
         pushed.append(payload)
 
-    translator = GraphStreamTranslator(
-        run_id="r_post",
-        thread_id=uuid4(),
-        review_strategy=fake_review,
-        on_compliance_violation=on_violation,
-        spawn_background_task=lambda coro: (t := asyncio.create_task(coro), spawned.append(t))[0],
-    )
+    thread_id = uuid4()
+    translator = GraphEventTranslator(run_id="r_post", thread_id=thread_id)
     events = [
         event async for event in translator.stream(
             graph=graph,
@@ -187,12 +183,29 @@ async def test_post_reply_compliance_runs_after_stream_finishes_and_notifies_vio
         )
     ]
 
-    # 输出完即结束本轮，不提前截断流
+    # 输出完即结束本轮，纯翻译器不触发任何写操作或后台任务
     assert emitted_chunks == 3
     assert events[-1].event == "done"
     assert events[-1].data["status"] == "completed"
+    assert translator.summary is not None
+    assert translator.summary.reply_text == chunk_text * 3
+    assert translator.summary.final_message_id == "m_stream"
+    graph.aupdate_state.assert_not_called()
+
+    coordinator = PostReplyComplianceCoordinator(
+        spawn_task=lambda coro: (t := asyncio.create_task(coro), spawned.append(t))[0],
+    )
+    coordinator.schedule(
+        graph=graph,
+        config={},
+        summary=translator.summary,
+        snapshot=translator.last_snapshot,
+        review_strategy=fake_review,
+        incoming_user_message=HumanMessage(id="u1", content="测试"),
+        on_compliance_violation=on_violation,
+    )
     assert len(spawned) == 1
-    await asyncio.gather(*spawned)
+    await coordinator.wait_all()
 
     # 审核只执行一次，且审核的是完整回复正文
     assert seen_candidates == [chunk_text * 3]

@@ -90,6 +90,7 @@ erDiagram
 | `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 会话所有者，用于列表筛选和归属检查。 |
 | `title` | `varchar(200)` | 必填，默认 `新会话` | 侧栏展示的会话标题。 |
 | `title_source` | `varchar(20)` | 必填，默认 `default`，CHECK 限定 `default / auto / user` | 标题来源。默认标题可被首轮自动命名覆盖；`auto` 表示模型生成，`user` 表示创建时指定或手动重命名。 |
+| `pinned_at` | `timestamptz` | 可空，默认 `NULL` | 置顶时间戳（`NULL` 表示未置顶；非空时侧栏按 `pinned_at DESC NULLS LAST, updated_at DESC` 排在顶部）。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 会话创建时间。 |
 | `updated_at` | `timestamptz` | 必填，默认当前时间 | 会话最后活跃或更新的时间。发送、恢复和标题变更等操作会触发更新，侧栏据此排序。 |
 
@@ -117,8 +118,9 @@ erDiagram
 | `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 知识库所有者，用于业务鉴权和检索范围计算。 |
 | `name` | `varchar(120)` | 必填 | 知识库显示名称。 |
 | `description` | `varchar(500)` | 必填，默认空字符串 | 用户填写的知识库用途说明。 |
-| `embedding_model` | `text` | 必填、非空字符串 | 库实际绑定的嵌入模型，用于定位 Milvus 集合，也是新任务的模型来源。 |
+| `embedding_model` | `text` | 必填，默认空字符串 `''`（允许留空） | 可选的默认向量模型偏好（逻辑外键 → `model_catalog.models.id`）；自迁移 `005` 起解除非空约束，留空时入库按文档显式参数或全局默认向量职责选取，具体索引向量模型按文档独立记录于 `knowledge.ingestion_jobs.embedding_model`。 |
 | `config` | `jsonb` | 必填，JSON 对象 | 当前默认分块与检索参数。内部字段见 [知识库配置](#knowledge-config)。 |
+| `rerank_model` | `text` | 可空，持久化生成列（`GENERATED ALWAYS AS (NULLIF(config->>'rerank_model', '')) STORED`） | 从 `config` 提取的重排模型 ID，供索引与模型引用守卫快速查询。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 知识库创建时间。 |
 | `updated_at` | `timestamptz` | 必填，默认当前时间 | 名称/描述更新、配置更新或文档入库成功等操作刷新该值。用于知识库列表排序，以及未挂载时选取检索默认配置。 |
 
@@ -174,10 +176,14 @@ erDiagram
 | --- | --- | --- | --- |
 | `id` | `bigint` | 主键，`GENERATED ALWAYS AS IDENTITY` | 尝试 ID。按文档取最大 ID 即最新尝试。 |
 | `doc_id` | `uuid` | 必填，逻辑外键 → `knowledge.documents.id` | 被处理的文档。 |
+| `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 任务所属账号，用于多租户维度的向量模型历史引用校验。 |
 | `status` | `varchar(16)` | 必填，默认 `queued`，CHECK 限定取值 | `queued` 排队，`parsing` 解析，`indexing` 写索引，`succeeded` 成功，`failed` 失败。每个文档最多有一条处于前三种状态的任务。 |
 | `chunking` | `jsonb` | 必填，JSON 对象 | 确认时冻结的 `chunk_strategy`、`child_chunk_size`、`child_chunk_overlap`。重试复制上一条尝试的值。 |
 | `reuse_parent_chunks` | `boolean` | 必填，默认 `false` | 向量模型变更触发的重建从既有父块生成子块，跳过 OCR 并保留引用 ID。 |
-| `embedding_model` | `text` | 必填、非空字符串 | 本次写入 Milvus 所用的向量模型。重试沿用上一条尝试。 |
+| `embedding_model` | `text` | 必填、非空字符串 | 本次写入 Milvus 所用的向量模型（逻辑外键 → `model_catalog.models.id`）。重试沿用上一条尝试或显式覆盖。 |
+| `catalog_id` | `uuid` | 可空 | 本次写入的目标向量模型代际标识（对应 `model_catalog.models.catalog_id`）。 |
+| `lease_token` | `uuid` | 可空 | Worker 每次领取任务时签发的所有权凭证，发布前用于防止并发覆盖。 |
+| `lease_until` | `timestamptz` | 可空 | 租约到期时间；Worker 崩溃超时后允许其他 Worker 重新领取回收。 |
 | `error_message` | `varchar(1000)` | 失败时必填，其他状态为空 | 保留这一次失败的原因，重试时旧记录继续可查。 |
 | `queued_at` | `timestamptz` | 必填，默认当前时间 | 进入队列的时间，是消费顺序的首要排序键。 |
 | `started_at` | `timestamptz` | 排队时可空 | 首次开始处理的时间。进程停机回到排队时保留原值。 |
@@ -212,7 +218,8 @@ erDiagram
 | --- | --- | --- |
 | `users_username_key` | `(username)`，唯一 | 登录查找账号及注册去重。 |
 | `users_email_key` | `(email)`，唯一 | 注册邮箱实时查重与唯一性约束。 |
-| `ix_threads_owner_activity` | `(user_id, updated_at DESC)` | 加载会话侧栏。 |
+| `ix_threads_owner_activity` | `(user_id, updated_at DESC)` | 加载会话侧栏（历史索引）。 |
+| `ix_threads_owner_pin_activity` | `(user_id, pinned_at DESC NULLS LAST, updated_at DESC)` | 置顶优先排序加载会话侧栏（迁移 `002`）。 |
 | `ix_run_attempts_thread_time` | `(thread_id, created_at)` | 查询会话下的尝试。 |
 | `ix_bases_owner_activity` | `(user_id, updated_at DESC)` | 查询用户知识库及默认配置。 |
 | `bases_id_user_id_key` | `(id, user_id)`，唯一 | 知识库归属联合唯一索引。 |
@@ -228,6 +235,7 @@ erDiagram
 | `ix_refresh_tokens_session` | `(session_id)` | 按会话查找与撤销刷新令牌链。 |
 | `ix_voice_profiles_owner` / `ix_voice_profiles_model` | `(user_id)` / `(model_id)` | 列出账号音色与校验 TTS 模型引用。 |
 | `ix_models_platform` | `(platform_id)` | 按平台级联列出或删除关联模型。 |
+| `ux_models_owner_platform_upstream_lower` | `(user_id, platform_id, lower(upstream_name))`，唯一 | 防止同一用户同一平台下出现仅大小写不同的重复上游模型（迁移 `004`）。 |
 | `ix_role_bindings_owner_model` | `(user_id, model_id)` | 多租户维度校验默认职责引用。 |
 | `ix_bases_owner_embedding_model` / `ix_bases_owner_rerank_model` | `(user_id, embedding_model)` / `(user_id, rerank_model)` | 多租户维度校验知识库向量/重排模型引用。 |
 | `ix_ingestion_jobs_lease` | `(lease_until)` | 回收超时租约任务。 |
@@ -250,12 +258,18 @@ erDiagram
 | 同上 | `display_name` | `text`，控制台展示名。 |
 | 同上 | `upstream_name` | `text`，实际发给提供商的模型名称。 |
 | 同上 | `platform_id` | `uuid` 逻辑外键，与 `user_id` 共同关联平台。确认删除平台时由应用层事务级联清理模型，仍被职责、知识库、入库或音色引用的模型会阻止操作。 |
-| 同上 | `kind` | `text`，对话（`chat`）、向量（`embedding`）、重排（`rerank`）、语音识别（`asr`）或语音合成（`tts`）。 |
+| 同上 | `kind` | `text`，CHECK 限定对话（`chat`）、向量（`embedding`）、重排（`rerank`）、语音识别（`asr`）、语音合成（`tts`）或视觉（`vision`）。 |
 | 同上 | `enabled` | `boolean`，是否进入运行候选。 |
 | 同上 | `temperature` | `double precision`，可空的对话温度。 |
 | 同上 | `max_tokens` | `integer`，可空的对话最大输出长度。 |
 | 同上 | `disable_thinking` | `boolean`，对话适配器禁用思考开关。 |
 | 同上 | `dimensions` | `integer`，仅用于向量。修改时分配新的物理索引代际并排队重建。 |
+| 同上 | `quota_total` | `bigint`，可空（CHECK `>= 0`），模型初始免费总额度（未配置则不追踪剩余量）。 |
+| 同上 | `quota_used` | `bigint`，必填，默认 `0`（CHECK `>= 0`），累计已消耗额度。 |
+| 同上 | `quota_unit` | `text`，可空，额度计量单位（如 `tokens`、`chars`、`seconds`）。 |
+| 同上 | `quota_reset_policy` | `text`，可空，额度重置策略说明（如一次性免费赠送、按月重置）。 |
+| 同上 | `quota_expires_at` | `timestamptz`，可空，免费额度到期时间（迁移 `004`）。 |
+| 同上 | `quota_exhausted` | `boolean`，必填，默认 `false`，额度已耗尽或上游 403 `AllocationQuota.FreeTierOnly` 熔断标记（迁移 `004`）。 |
 | 同上 | `updated_at` | `timestamptz`，模型最后更新时刻。 |
 | `model_catalog.role_bindings` | `user_id`, `role` | 复合主键，每个账号独立绑定应用职责。 |
 | 同上 | `kind` | `text`，允许绑定的模型类型。 |
@@ -412,11 +426,20 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | `run:stream:{run_id}`、`run:meta:{run_id}` | Stream + String / 600s | 对话 SSE 断线续传缓冲（`GET /api/chat/runs/{run_id}/events` 按 `Last-Event-ID` 补拉）。 |
 | `analytics:dau:{date}`、`analytics:online`、`analytics:daily:{date}` | HLL / ZSET / HASH | 实时日活、5 分钟在线人数与当日业务指标计数，定时刷盘至 `system.daily_metrics`。 |
 | `analytics:overview:{days}` | JSON String / 30s | 数据大屏聚合视图短时缓存。 |
+| `app:android_release:latest` | JSON String / 30d | 最新 Android 客户端发版元数据持久化兜底，支持服务重启后继续响应查询与 SSE 建连推送。 |
 
-### 7.3 数据库演进机制
+### 7.3 数据库演进机制与迁移记录
 
 - **初始化基线**：空库首次启动由 Docker 执行 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 与 [02-checkpoint.sql](../deploy/postgres/init/02-checkpoint.sql)。
-- **增量迁移**：后续所有改表按编号追加到 [deploy/postgres/migrations/](../deploy/postgres/migrations/README.md)，通过 `python3 scripts/db_migrate.py status` / `up [--dry-run]` 事务执行。
+- **增量迁移**：后续所有改表按编号追加到 [deploy/postgres/migrations/](../deploy/postgres/migrations/README.md)，通过 `python3 scripts/db_migrate.py status` / `up [--dry-run]` 事务执行。已合入迁移清单：
+
+| 迁移脚本 | 变更内容 |
+| :--- | :--- |
+| `001_drop_physical_foreign_keys.sql` | 幂等移除 5 个业务 Schema 全部物理外键约束，全库对齐逻辑外键规范 |
+| `002_conversation_pin.sql` | `conversation.threads` 新增 `pinned_at` 列与置顶优先排序索引 `ix_threads_owner_pin_activity` |
+| `003_model_quota_tracking.sql` | `model_catalog.models` 扩展 `vision` 模态枚举并新增 `quota_total`、`quota_used`、`quota_unit`、`quota_reset_policy` 4 列 |
+| `004_model_quota_expiry_and_dedupe.sql` | `model_catalog.models` 新增 `quota_expires_at`、`quota_exhausted` 2 列，清理大小写重复模型并建立唯一索引 `ux_models_owner_platform_upstream_lower` |
+| `005_kb_optional_embedding.sql` | 移除 `knowledge.bases.embedding_model` 非空 CHECK 约束并设默认值为 `''`，向量模型按文档独立记录于 `knowledge.ingestion_jobs` |
 
 ### 7.4 全库逻辑外键规范（已落地）
 

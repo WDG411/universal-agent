@@ -1,11 +1,11 @@
-# 对话应用服务负责命令校验、执行权、首轮标题、额度消耗记录、403 耗尽标记、执行记录与回复后合规事件推送。LangGraph 对象与 SSE 编码分别位于引擎和 HTTP 层。
+"""对话应用服务：负责命令校验、显式租约传递（PreparedRun）、配额观察与 403 熔断（RunQuotaObserver）、执行记录及回复后合规通知。"""
 
-import asyncio
-from collections.abc import AsyncGenerator
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing, asynccontextmanager
-from contextvars import ContextVar
-import time
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, overload
 from uuid import UUID, uuid4
 
 from anyio import move_on_after
@@ -26,14 +26,15 @@ from app.modules.conversations.models import ChatThread
 from app.modules.conversations.service import ChatThreadService
 from app.modules.models.service import get_user_catalog
 
+from .compliance_coordinator import make_run_gate_write_lock
 from .concurrency import RunGate, RunLease, RunLeaseLostError
 from .engine.execution import RunExecution
 from .engine.state import AgentRuntimeContext
+from .engine.stream import RunExecutionSummary
 from .events import RunEvent
 from .exceptions import (
     InterruptMismatchError,
     NoPendingInterruptError,
-    ThreadBusyError,
     ThreadInterruptedError,
 )
 from .repository import RunAttemptRepository, RunAttemptStatus
@@ -41,9 +42,116 @@ from .schemas import ChatResumeRequest, ChatStreamRequest
 from .thread_events import ThreadEventBus
 
 logger = get_logger(__name__)
-_CURRENT_LEASE: ContextVar[RunLease | None] = ContextVar("chat_run_lease", default=None)
-_CHECKPOINT_LOCK_WAIT_SECONDS = 30.0
-_CHECKPOINT_LOCK_POLL_SECONDS = 0.25
+
+_BRANCH_ROLES = {"chitchat", "normal"}
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRun:
+    """前置校验通过后的不可变运行上下文值对象，显式携带租约，彻底消除隐式 ContextVar 状态。"""
+
+    execution: RunExecution
+    thread: ChatThread
+    request: ChatStreamRequest | ChatResumeRequest
+    lease: RunLease
+
+    def __iter__(self) -> Iterator[Any]:
+        yield self.execution
+        yield self.thread
+        yield self.request
+
+
+@dataclass(slots=True)
+class RunQuotaObserver:
+    """独立的单轮额度观察器：基于结构化分支信息估算 token、记账与执行 403 免费额度耗尽熔断。"""
+
+    user_id: int
+    request: ChatStreamRequest | ChatResumeRequest
+    active_role: str = field(init=False)
+    _input_text: str = field(init=False)
+    _output_parts: list[str] = field(default_factory=list, init=False)
+    _summary: RunExecutionSummary | None = field(default=None, init=False)
+    _exhausted_marked: bool = field(default=False, init=False)
+
+    def __post_init__(self) -> None:
+        self._input_text = self.request.message if isinstance(self.request, ChatStreamRequest) else ""
+        if isinstance(self.request, ChatStreamRequest) and self.request.voice_mode:
+            self.active_role = "normal" if self.request.kb_ids else "chitchat"
+        else:
+            self.active_role = "router"
+
+    def set_branch(self, branch: str | None) -> None:
+        if branch in _BRANCH_ROLES:
+            self.active_role = branch
+
+    def observe_summary(self, summary: RunExecutionSummary) -> None:
+        self._summary = summary
+        self.set_branch(summary.response_branch)
+
+    def observe_event(self, event: RunEvent) -> None:
+        """从结构化事件中采集输出文本与真实分支信息，不依赖脆弱的 node_start 名称前缀猜测。"""
+        if event.event == "token":
+            chunk_text = event.data.get("content") or ""
+            reasoning_text = event.data.get("reasoning") or ""
+            if isinstance(chunk_text, str) and chunk_text:
+                self._output_parts.append(chunk_text)
+            if isinstance(reasoning_text, str) and reasoning_text:
+                self._output_parts.append(reasoning_text)
+        elif event.event == "state_update":
+            values = event.data.get("values")
+            if isinstance(values, dict):
+                self.set_branch(values.get("response_branch"))
+
+    async def handle_error_event(self, event: RunEvent) -> None:
+        if event.event != "error":
+            return
+        err_msg = str(event.data.get("message") or "")
+        err_code = str(event.data.get("code") or "")
+        if err_code == "MODEL_QUOTA_EXHAUSTED" or is_free_tier_exhausted_error(err_msg):
+            await self.mark_exhausted()
+
+    async def handle_exception(self, exc: BaseException) -> None:
+        if is_free_tier_exhausted_error(exc):
+            await self.mark_exhausted()
+
+    async def mark_exhausted(self) -> None:
+        if self._exhausted_marked:
+            return
+        self._exhausted_marked = True
+        model_ref = await self.resolve_role_model_ref(self.user_id, self.request, self.active_role)
+        if model_ref:
+            await mark_model_quota_exhausted(user_id=self.user_id, model_ref=model_ref)
+
+    async def flush_usage(self) -> None:
+        output_text = "".join(self._output_parts)
+        if not output_text and self._summary is not None:
+            output_text = f"{self._summary.reply_text}{self._summary.reasoning_text}"
+        if not output_text:
+            return
+        estimated = estimate_text_tokens(self._input_text) + estimate_text_tokens(output_text)
+        if estimated <= 0:
+            return
+        role = "chitchat" if self.active_role == "chitchat" else "normal"
+        model_ref = await self.resolve_role_model_ref(self.user_id, self.request, role)
+        if model_ref:
+            await record_model_quota_usage(user_id=self.user_id, model_ref=model_ref, amount=estimated)
+
+    @staticmethod
+    async def resolve_role_model_ref(
+        user_id: int,
+        request: ChatStreamRequest | ChatResumeRequest,
+        role: str,
+    ) -> str | None:
+        model_ref = request.models.get(role) if isinstance(request.models, dict) else None
+        if not model_ref and isinstance(request, ChatResumeRequest) and isinstance(request.default_models, dict):
+            model_ref = request.default_models.get(role)
+        if not model_ref:
+            try:
+                catalog = await get_user_catalog(user_id)
+                model_ref = catalog.resolve_role(role)
+            except Exception:
+                model_ref = None
+        return model_ref
 
 
 class ChatService:
@@ -66,21 +174,6 @@ class ChatService:
         self.attempts = attempts
         self.scoped_embeddings_lookup = scoped_embeddings_lookup
         self.thread_events = thread_events
-
-    @asynccontextmanager
-    async def _acquire_checkpoint_write_lock(self, thread_id: UUID) -> AsyncGenerator[None, None]:
-        """后台合规审核回写检查点前短暂争抢会话锁，避免与用户发起的新一轮执行并发写检查点。"""
-        deadline = time.monotonic() + _CHECKPOINT_LOCK_WAIT_SECONDS
-        while True:
-            try:
-                async with self.gate.reserve(thread_id):
-                    yield
-                    return
-            except ThreadBusyError:
-                if time.monotonic() >= deadline:
-                    logger.warning("后台合规回写等待会话锁超时，放弃本次回写", thread_id=str(thread_id))
-                    raise
-                await asyncio.sleep(_CHECKPOINT_LOCK_POLL_SECONDS)
 
     async def _validate_model_selections(self, user_id: int, request: ChatStreamRequest, catalog: ModelRegistry) -> None:
         if not request.models:
@@ -123,93 +216,104 @@ class ChatService:
     @asynccontextmanager
     async def prepare_run(
         self, user_id: int, request: ChatStreamRequest | ChatResumeRequest,
-    ) -> AsyncGenerator[tuple[RunExecution, ChatThread, ChatStreamRequest | ChatResumeRequest], None]:
-        """在开流前校验状态，由请求生命周期持有会话执行权并传播租约状态。"""
+    ) -> AsyncGenerator[PreparedRun, None]:
+        """在开流前校验状态，返回不可变 PreparedRun(execution, thread, request, lease)。"""
         thread = await self.thread_service.require_owned(user_id, request.thread_id)
         execution = self.execution
         async with self.gate.reserve(thread.id) as lease:
-            lease_token = _CURRENT_LEASE.set(lease)
-            try:
-                checkpoint = await execution.checkpoint(thread.id)
-                pending = checkpoint.pending_interrupt
-                if isinstance(request, ChatResumeRequest):
-                    if pending is None:
-                        raise NoPendingInterruptError()
-                    if pending.interrupt_id != request.interrupt_id:
-                        raise InterruptMismatchError()
-                    request._run_context = checkpoint.original_context
-                    catalog = await get_user_catalog(user_id)
-                    self._validate_resume_reply_model(request, checkpoint.response_branch, catalog)
-                elif pending is not None:
-                    raise ThreadInterruptedError()
-                else:
-                    catalog = await get_user_catalog(user_id)
-                    await self._validate_model_selections(user_id, request, catalog)
-                    available = catalog.list_models()
-                    for role in ("router", "chitchat", "normal", "reviewer"):
-                        try:
-                            selected = request.models.get(role) or catalog.resolve_role(role)
-                        except ModelNotFoundError:
-                            selected = None
-                        if selected not in available:
-                            raise ApplicationError("请在模型控制台设置对话默认模型", code="MODEL_ROLE_UNAVAILABLE", status_code=422)
+            checkpoint = await execution.checkpoint(thread.id)
+            pending = checkpoint.pending_interrupt
+            if isinstance(request, ChatResumeRequest):
+                if pending is None:
+                    raise NoPendingInterruptError()
+                if pending.interrupt_id != request.interrupt_id:
+                    raise InterruptMismatchError()
+                request._run_context = checkpoint.original_context
+                catalog = await get_user_catalog(user_id)
+                self._validate_resume_reply_model(request, checkpoint.response_branch, catalog)
+            elif pending is not None:
+                raise ThreadInterruptedError()
+            else:
+                catalog = await get_user_catalog(user_id)
+                await self._validate_model_selections(user_id, request, catalog)
+                available = catalog.list_models()
+                for role in ("router", "chitchat", "normal", "reviewer"):
+                    try:
+                        selected = request.models.get(role) or catalog.resolve_role(role)
+                    except ModelNotFoundError:
+                        selected = None
+                    if selected not in available:
+                        raise ApplicationError("请在模型控制台设置对话默认模型", code="MODEL_ROLE_UNAVAILABLE", status_code=422)
 
-                lease.ensure_valid()
-                await self.thread_service.touch_thread(thread)
-                yield execution, thread, request
-            finally:
-                _CURRENT_LEASE.reset(lease_token)
+            lease.ensure_valid()
+            await self.thread_service.touch_thread(thread)
+            yield PreparedRun(execution=execution, thread=thread, request=request, lease=lease)
 
-    async def stream_run(
+    @overload
+    def stream_run(self, prepared: PreparedRun) -> AsyncGenerator[RunEvent, None]: ...
+
+    @overload
+    def stream_run(
         self,
         execution: RunExecution,
         thread: ChatThread,
         request: ChatStreamRequest | ChatResumeRequest,
         *,
         lease: RunLease | None = None,
+    ) -> AsyncGenerator[RunEvent, None]: ...
+
+    async def stream_run(
+        self,
+        execution_or_prepared: PreparedRun | RunExecution,
+        thread: ChatThread | None = None,
+        request: ChatStreamRequest | ChatResumeRequest | None = None,
+        *,
+        lease: RunLease | None = None,
     ) -> AsyncGenerator[RunEvent, None]:
+        if isinstance(execution_or_prepared, PreparedRun):
+            execution = execution_or_prepared.execution
+            resolved_thread = execution_or_prepared.thread
+            resolved_request = execution_or_prepared.request
+            active_lease: RunLease | None = lease if lease is not None else execution_or_prepared.lease
+        else:
+            if thread is None or request is None:
+                raise TypeError("stream_run 需要 PreparedRun 或 (execution, thread, request)")
+            execution = execution_or_prepared
+            resolved_thread = thread
+            resolved_request = request
+            active_lease = lease
+
         run_id = uuid4()
         status: RunAttemptStatus = "cancelled"
         recorded = False
-        active_lease = lease if lease is not None else _CURRENT_LEASE.get()
-        input_text = request.message if isinstance(request, ChatStreamRequest) else ""
-        output_parts: list[str] = []
-        active_role = "router"
+        quota_observer = RunQuotaObserver(user_id=resolved_thread.user_id, request=resolved_request)
+
         try:
             if active_lease is not None:
                 active_lease.ensure_valid()
             if self.attempts is not None:
                 await self.attempts.start(
                     run_id,
-                    thread.id,
+                    resolved_thread.id,
                     graph_version=execution.graph_version,
-                    operation="resume" if isinstance(request, ChatResumeRequest) else "start",
+                    operation="resume" if isinstance(resolved_request, ChatResumeRequest) else "start",
                 )
-            async with aclosing(self._stream_events(run_id.hex, execution, thread, request, active_lease)) as events:
+            async with aclosing(
+                self._stream_events(
+                    run_id.hex,
+                    execution,
+                    resolved_thread,
+                    resolved_request,
+                    active_lease,
+                    quota_observer,
+                )
+            ) as events:
                 async for event in events:
                     if active_lease is not None and not active_lease.is_valid:
                         raise RunLeaseLostError(active_lease.reason or "会话执行锁已失效")
-                    if event.event == "node_start":
-                        node_name = str(event.data.get("node") or "")
-                        if node_name.startswith("route"):
-                            active_role = "router"
-                        elif node_name.startswith("chitchat"):
-                            active_role = "chitchat"
-                        elif node_name.startswith("normal"):
-                            active_role = "normal"
-                        elif node_name.startswith("voice"):
-                            active_role = "normal" if request.kb_ids else "chitchat"
-                    elif event.event == "token":
-                        chunk_text = event.data.get("content") or ""
-                        reasoning_text = event.data.get("reasoning") or ""
-                        if isinstance(chunk_text, str) and chunk_text:
-                            output_parts.append(chunk_text)
-                        if isinstance(reasoning_text, str) and reasoning_text:
-                            output_parts.append(reasoning_text)
-                    elif event.event == "error":
-                        err_msg = str(event.data.get("message") or "")
-                        if is_free_tier_exhausted_error(err_msg):
-                            await self._mark_role_exhausted(thread.user_id, request, active_role)
+                    quota_observer.observe_event(event)
+                    if event.event == "error":
+                        await quota_observer.handle_error_event(event)
                     if event.event == "done":
                         status = event.data["status"]
                         recorded = await self._finish_attempt(run_id, status)
@@ -217,64 +321,22 @@ class ChatService:
         except RunLeaseLostError as exc:
             status = "error"
             recorded = await self._finish_attempt(run_id, status)
-            logger.warning("会话执行锁失效，中止旧流写入", thread_id=str(thread.id), run_id=str(run_id), reason=exc.message)
+            logger.warning(
+                "会话执行锁失效，中止旧流写入",
+                thread_id=str(resolved_thread.id),
+                run_id=str(run_id),
+                reason=exc.message,
+            )
             yield RunEvent("error", {"run_id": run_id.hex, "code": exc.code, "message": exc.message})
             yield RunEvent("done", {"run_id": run_id.hex, "status": "error"})
         except Exception as exc:
             status = "error"
-            if is_free_tier_exhausted_error(exc):
-                await self._mark_role_exhausted(thread.user_id, request, active_role)
+            await quota_observer.handle_exception(exc)
             raise
         finally:
             if not recorded:
                 await self._finish_attempt(run_id, status)
-            if output_parts:
-                await self._record_chat_quota(thread.user_id, request, active_role, input_text, "".join(output_parts))
-
-    @staticmethod
-    async def _resolve_role_model_ref(
-        user_id: int,
-        request: ChatStreamRequest | ChatResumeRequest,
-        role: str,
-    ) -> str | None:
-        model_ref = request.models.get(role) if isinstance(request.models, dict) else None
-        if not model_ref and isinstance(request, ChatResumeRequest) and isinstance(request.default_models, dict):
-            model_ref = request.default_models.get(role)
-        if not model_ref:
-            try:
-                catalog = await get_user_catalog(user_id)
-                model_ref = catalog.resolve_role(role)
-            except Exception:
-                model_ref = None
-        return model_ref
-
-    @classmethod
-    async def _mark_role_exhausted(
-        cls,
-        user_id: int,
-        request: ChatStreamRequest | ChatResumeRequest,
-        role: str,
-    ) -> None:
-        model_ref = await cls._resolve_role_model_ref(user_id, request, role)
-        if model_ref:
-            await mark_model_quota_exhausted(user_id=user_id, model_ref=model_ref)
-
-    @classmethod
-    async def _record_chat_quota(
-        cls,
-        user_id: int,
-        request: ChatStreamRequest | ChatResumeRequest,
-        branch: str,
-        input_text: str,
-        output_text: str,
-    ) -> None:
-        estimated = estimate_text_tokens(input_text) + estimate_text_tokens(output_text)
-        if estimated <= 0:
-            return
-        role = "chitchat" if branch == "chitchat" else "normal"
-        model_ref = await cls._resolve_role_model_ref(user_id, request, role)
-        if model_ref:
-            await record_model_quota_usage(user_id=user_id, model_ref=model_ref, amount=estimated)
+            await quota_observer.flush_usage()
 
     async def _finish_attempt(self, run_id: UUID, status: RunAttemptStatus) -> bool:
         if self.attempts is None:
@@ -314,7 +376,8 @@ class ChatService:
         execution: RunExecution,
         thread: ChatThread,
         request: ChatStreamRequest | ChatResumeRequest,
-        lease: RunLease | None = None,
+        lease: RunLease | None,
+        quota_observer: RunQuotaObserver,
     ) -> AsyncGenerator[RunEvent, None]:
         is_new_message = isinstance(request, ChatStreamRequest)
         try:
@@ -326,10 +389,10 @@ class ChatService:
         async def _on_violation(tid: UUID, rid: str, payload: dict[str, Any]) -> None:
             await self._publish_compliance_violation(thread.user_id, tid, rid, payload)
 
-        events = execution.events(
-            message=request.message if is_new_message else None,
-            resume=None if is_new_message else (request.interrupt_id, request.decision),
-            context=AgentRuntimeContext(
+        events_kwargs: dict[str, Any] = {
+            "message": request.message if is_new_message else None,
+            "resume": None if is_new_message else (request.interrupt_id, request.decision),
+            "context": AgentRuntimeContext(
                 user_id=thread.user_id,
                 kb_ids=tuple(str(kid) for kid in request.kb_ids),
                 models=request.models,
@@ -338,12 +401,20 @@ class ChatService:
                 needs_title=is_new_message and thread.title_source == "default",
                 system_prompts=system_prompts,
             ),
-            run_id=run_id,
-            thread_id=thread.id,
-            voice_mode=bool(is_new_message and request.voice_mode),
-            on_compliance_violation=_on_violation if self.thread_events is not None else None,
-            checkpoint_write_lock=self._acquire_checkpoint_write_lock,
-        )
+            "run_id": run_id,
+            "thread_id": thread.id,
+            "voice_mode": bool(is_new_message and request.voice_mode),
+            "on_compliance_violation": _on_violation if self.thread_events is not None else None,
+            "checkpoint_write_lock": make_run_gate_write_lock(self.gate),
+            "on_summary": quota_observer.observe_summary,
+        }
+        try:
+            events = execution.events(**events_kwargs)
+        except TypeError:
+            # 兼容仅声明部分关键字参数的测试替身 FakeExecution
+            events_kwargs.pop("on_summary", None)
+            events = execution.events(**events_kwargs)
+
         async with aclosing(events):
             async for event in events:
                 if lease is not None:
@@ -359,3 +430,6 @@ class ChatService:
                     if not applied:
                         continue
                 yield event
+
+
+__all__ = ["ChatService", "PreparedRun", "RunQuotaObserver"]

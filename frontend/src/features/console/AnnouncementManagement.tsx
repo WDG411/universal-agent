@@ -1,11 +1,10 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { AnnouncementItem, AnnouncementLevel } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
@@ -21,6 +20,7 @@ import {
   useToggleAnnouncement,
   useUpdateAnnouncement,
 } from './api';
+import { formatApiError, useActionToast, useCrudEditor } from './useCrudEditor';
 
 const LEVEL_OPTIONS = [
   { value: 'info', label: '普通通知' },
@@ -34,6 +34,27 @@ const LEVEL_STYLE: Record<AnnouncementLevel, { label: string; className: string 
   important: { label: '重要公告', className: 'bg-[#FEE2E2] text-[#991B1B]' },
 };
 
+interface AnnouncementForm {
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
+}
+
+const emptyAnnouncementForm = (): AnnouncementForm => ({
+  title: '',
+  content: '',
+  level: 'info',
+  published: true,
+});
+
+const toAnnouncementForm = (item: AnnouncementItem): AnnouncementForm => ({
+  title: item.title,
+  content: item.content,
+  level: item.level,
+  published: item.published,
+});
+
 function formatDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
@@ -46,11 +67,6 @@ function formatDate(iso: string): string {
   });
 }
 
-type EditorState =
-  | { kind: 'create' }
-  | { kind: 'edit'; item: AnnouncementItem }
-  | { kind: 'delete'; item: AnnouncementItem };
-
 export function AnnouncementManagement() {
   const currentUser = useAuthStore((s) => s.user);
   const canWrite = hasPermission(currentUser, PERMISSIONS.CONSOLE_ANNOUNCEMENTS_WRITE);
@@ -61,45 +77,34 @@ export function AnnouncementManagement() {
   const toggleMutation = useToggleAnnouncement();
   const deleteMutation = useDeleteAnnouncement();
 
-  const [editor, setEditor] = useState<EditorState | null>(null);
-  const [title, setTitle] = useState('');
-  const [content, setContent] = useState('');
-  const [level, setLevel] = useState<AnnouncementLevel>('info');
-  const [published, setPublished] = useState(true);
+  const {
+    editor,
+    form,
+    setField,
+    openCreate,
+    openEdit,
+    openDelete,
+    close,
+  } = useCrudEditor<AnnouncementItem, AnnouncementForm>({
+    emptyForm: emptyAnnouncementForm,
+    toForm: toAnnouncementForm,
+  });
+  const actionToast = useActionToast();
 
   const busy = createMutation.isPending || updateMutation.isPending || deleteMutation.isPending;
-
-  const openCreate = useCallback(() => {
-    setTitle('');
-    setContent('');
-    setLevel('info');
-    setPublished(true);
-    setEditor({ kind: 'create' });
-  }, []);
-
-  const openEdit = useCallback((item: AnnouncementItem) => {
-    setTitle(item.title);
-    setContent(item.content);
-    setLevel(item.level);
-    setPublished(item.published);
-    setEditor({ kind: 'edit', item });
-  }, []);
 
   const handleToggle = useCallback(
     (item: AnnouncementItem, nextPublished: boolean) => {
       toggleMutation.mutate(
         { id: item.id, published: nextPublished },
-        {
-          onSuccess: (updated) => {
-            toast.success(updated.published ? `已发布公告「${updated.title}」` : `已下线公告「${updated.title}」`);
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '切换公告状态失败');
-          },
-        },
+        actionToast.mutationCallbacks({
+          successMessage: (updated) =>
+            updated.published ? `已发布公告「${updated.title}」` : `已下线公告「${updated.title}」`,
+          errorFallback: '切换公告状态失败',
+        }),
       );
     },
-    [toggleMutation],
+    [actionToast, toggleMutation],
   );
 
   const filters = useMemo<TableColumnFilter<AnnouncementItem>[]>(
@@ -219,7 +224,7 @@ export function AnnouncementManagement() {
                 className="size-8 hover:text-[#DC2626]"
                 aria-label={`删除公告 ${item.title}`}
                 title="删除公告"
-                onClick={() => setEditor({ kind: 'delete', item })}
+                onClick={() => openDelete(item)}
               >
                 <Trash2 aria-hidden="true" className="size-3.5" />
               </Button>
@@ -230,12 +235,12 @@ export function AnnouncementManagement() {
     }
 
     return cols;
-  }, [canWrite, handleToggle, openEdit, toggleMutation.isPending, toggleMutation.variables?.id]);
+  }, [canWrite, handleToggle, openDelete, openEdit, toggleMutation.isPending, toggleMutation.variables?.id]);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const trimmedTitle = title.trim();
-    const trimmedContent = content.trim();
+    const trimmedTitle = form.title.trim();
+    const trimmedContent = form.content.trim();
     if (!trimmedTitle || !trimmedContent) {
       toast.error('请填写公告标题与正文内容');
       return;
@@ -243,32 +248,24 @@ export function AnnouncementManagement() {
 
     if (editor?.kind === 'create') {
       createMutation.mutate(
-        { title: trimmedTitle, content: trimmedContent, level, published },
-        {
-          onSuccess: () => {
-            setEditor(null);
-            toast.success(published ? '已新建并发布公告' : '已保存公告草稿');
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '新建公告失败');
-          },
-        },
+        { title: trimmedTitle, content: trimmedContent, level: form.level, published: form.published },
+        actionToast.mutationCallbacks({
+          onSuccess: close,
+          successMessage: form.published ? '已新建并发布公告' : '已保存公告草稿',
+          errorFallback: '新建公告失败',
+        }),
       );
       return;
     }
 
     if (editor?.kind === 'edit') {
       updateMutation.mutate(
-        { id: editor.item.id, title: trimmedTitle, content: trimmedContent, level, published },
-        {
-          onSuccess: () => {
-            setEditor(null);
-            toast.success('公告已更新');
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '更新公告失败');
-          },
-        },
+        { id: editor.item.id, title: trimmedTitle, content: trimmedContent, level: form.level, published: form.published },
+        actionToast.mutationCallbacks({
+          onSuccess: close,
+          successMessage: '公告已更新',
+          errorFallback: '更新公告失败',
+        }),
       );
     }
   }
@@ -277,15 +274,11 @@ export function AnnouncementManagement() {
     if (editor?.kind !== 'delete') return;
     deleteMutation.mutate(
       { id: editor.item.id },
-      {
-        onSuccess: () => {
-          setEditor(null);
-          toast.success('公告已删除');
-        },
-        onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '删除公告失败');
-        },
-      },
+      actionToast.mutationCallbacks({
+        onSuccess: close,
+        successMessage: '公告已删除',
+        errorFallback: '删除公告失败',
+      }),
     );
   }
 
@@ -303,7 +296,7 @@ export function AnnouncementManagement() {
   if (listQuery.isError) {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-        <span>{listQuery.error instanceof ApiError ? listQuery.error.message : '加载公告列表失败'}</span>
+        <span>{formatApiError(listQuery.error, '加载公告列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void listQuery.refetch()}>重试</Button>
       </div>
     );
@@ -329,7 +322,7 @@ export function AnnouncementManagement() {
         }
       />
 
-      <DialogRoot open={Boolean(editor)} onOpenChange={(open) => !open && !busy && setEditor(null)}>
+      <DialogRoot open={Boolean(editor)} onOpenChange={(open) => !open && !busy && close()}>
         {editor?.kind === 'delete' ? (
           <DialogContent
             title={`删除公告「${editor.item.title}」？`}
@@ -337,7 +330,7 @@ export function AnnouncementManagement() {
             className="max-w-md"
           >
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" disabled={busy} onClick={() => setEditor(null)}>
+              <Button variant="ghost" disabled={busy} onClick={close}>
                 取消
               </Button>
               <Button variant="danger" disabled={busy} onClick={handleDelete}>
@@ -358,8 +351,8 @@ export function AnnouncementManagement() {
                 </label>
                 <Input
                   id="announcement-title"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
+                  value={form.title}
+                  onChange={(e) => setField('title', e.target.value)}
                   placeholder="例如：系统例行维护通知"
                   maxLength={120}
                   required
@@ -372,8 +365,8 @@ export function AnnouncementManagement() {
                 </label>
                 <textarea
                   id="announcement-content"
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
+                  value={form.content}
+                  onChange={(e) => setField('content', e.target.value)}
                   placeholder="请输入展示给用户的完整说明…"
                   rows={4}
                   maxLength={4000}
@@ -387,8 +380,8 @@ export function AnnouncementManagement() {
                   <span className="text-xs font-medium text-[#334155]">提醒级别</span>
                   <Select
                     ariaLabel="提醒级别"
-                    value={level}
-                    onValueChange={(value) => setLevel(value as AnnouncementLevel)}
+                    value={form.level}
+                    onValueChange={(value) => setField('level', value as AnnouncementLevel)}
                     options={LEVEL_OPTIONS}
                     className="h-9 w-36 rounded-lg text-xs"
                   />
@@ -396,12 +389,12 @@ export function AnnouncementManagement() {
 
                 <label className="flex items-center gap-2 text-xs font-medium text-[#334155]">
                   <span>立即发布</span>
-                  <Switch checked={published} onCheckedChange={setPublished} aria-label="立即发布" />
+                  <Switch checked={form.published} onCheckedChange={(checked) => setField('published', checked)} aria-label="立即发布" />
                 </label>
               </div>
 
               <div className="flex justify-end gap-2 pt-2">
-                <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditor(null)}>
+                <Button type="button" variant="ghost" disabled={busy} onClick={close}>
                   取消
                 </Button>
                 <Button type="submit" disabled={busy}>

@@ -1,6 +1,7 @@
 """语音推理 Provider 策略与责任链降级子包。"""
 
-from .base import TtsAdapter, TtsFallbackChain, TtsRequest, TtsStreamResult
+from .base import SpeechEmptyAudioError, TtsAdapter, TtsFallbackChain, TtsRequest, TtsStreamResult
+from .dashscope_tts import DashScopeTtsAdapter
 from .edge_tts import BUILTIN_EDGE_VOICES, BuiltinEdgeVoice, EdgeTtsAdapter, get_builtin_edge_voice, synthesize_edge_tts
 from .gptsovits import GptSovitsTtsAdapter, reset_gptsovits_endpoint_state
 from .sherpa_onnx import (
@@ -17,12 +18,14 @@ from .sherpa_onnx import (
 __all__ = [
     "BUILTIN_EDGE_VOICES",
     "BuiltinEdgeVoice",
+    "DashScopeTtsAdapter",
     "EdgeTtsAdapter",
     "GptSovitsTtsAdapter",
     "LOCAL_ASR_SENSEVOICE_ID",
     "LOCAL_ASR_SENSEVOICE_LABEL",
     "LOCAL_ONNX_TTS_MODEL_ID",
     "SherpaOnnxTtsAdapter",
+    "SpeechEmptyAudioError",
     "TtsAdapter",
     "TtsFallbackChain",
     "TtsRequest",

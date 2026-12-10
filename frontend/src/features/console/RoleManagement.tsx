@@ -1,11 +1,10 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { RoleItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
@@ -20,11 +19,28 @@ import {
   useUpdateRole,
 } from './api';
 import { PermissionTree } from './PermissionTree';
+import { formatApiError, useActionToast, useCrudEditor } from './useCrudEditor';
 
-type EditorState =
-  | { kind: 'create' }
-  | { kind: 'edit'; role: RoleItem }
-  | { kind: 'delete'; role: RoleItem };
+interface RoleForm {
+  code: string;
+  name: string;
+  description: string;
+  selectedPerms: string[];
+}
+
+const emptyRoleForm = (): RoleForm => ({
+  code: '',
+  name: '',
+  description: '',
+  selectedPerms: [PERMISSIONS.CONSOLE_ACCESS],
+});
+
+const toRoleForm = (role: RoleItem): RoleForm => ({
+  code: role.code,
+  name: role.name,
+  description: role.description,
+  selectedPerms: role.permissions,
+});
 
 const ADMIN_CORE_PERMISSIONS = new Set<string>([
   PERMISSIONS.CONSOLE_ACCESS,
@@ -46,29 +62,21 @@ export function RoleManagement() {
   const updateMutation = useUpdateRole();
   const deleteMutation = useDeleteRole();
 
-  const [editor, setEditor] = useState<EditorState | null>(null);
-  const [code, setCode] = useState('');
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
+  const {
+    editor,
+    form,
+    setField,
+    openCreate,
+    openEdit,
+    openDelete,
+    close,
+  } = useCrudEditor<RoleItem, RoleForm>({
+    emptyForm: emptyRoleForm,
+    toForm: toRoleForm,
+  });
+  const actionToast = useActionToast();
 
   const busy = createMutation.isPending || updateMutation.isPending || deleteMutation.isPending;
-
-  const openCreate = useCallback(() => {
-    setCode('');
-    setName('');
-    setDescription('');
-    setSelectedPerms([PERMISSIONS.CONSOLE_ACCESS]);
-    setEditor({ kind: 'create' });
-  }, []);
-
-  const openEdit = useCallback((role: RoleItem) => {
-    setCode(role.code);
-    setName(role.name);
-    setDescription(role.description);
-    setSelectedPerms(role.permissions);
-    setEditor({ kind: 'edit', role });
-  }, []);
 
   const filters = useMemo<TableColumnFilter<RoleItem>[]>(
     () => [
@@ -186,7 +194,7 @@ export function RoleManagement() {
                 disabled={item.is_system}
                 aria-label={`删除角色 ${item.name}`}
                 title={item.is_system ? '系统内置角色不可删除' : '删除角色'}
-                onClick={() => setEditor({ kind: 'delete', role: item })}
+                onClick={() => openDelete(item)}
               >
                 <Trash2 aria-hidden="true" className="size-3.5" />
               </Button>
@@ -197,12 +205,12 @@ export function RoleManagement() {
     }
 
     return cols;
-  }, [canWrite, openEdit]);
+  }, [canWrite, openDelete, openEdit]);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const trimmedCode = code.trim();
-    const trimmedName = name.trim();
+    const trimmedCode = form.code.trim();
+    const trimmedName = form.name.trim();
     if (!trimmedName) {
       toast.error('请填写角色名称');
       return;
@@ -214,49 +222,38 @@ export function RoleManagement() {
         return;
       }
       createMutation.mutate(
-        { code: trimmedCode, name: trimmedName, description: description.trim(), permissions: selectedPerms },
-        {
-          onSuccess: () => {
-            setEditor(null);
-            toast.success(`已创建角色 ${trimmedName}`);
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '创建角色失败');
-          },
-        },
+        { code: trimmedCode, name: trimmedName, description: form.description.trim(), permissions: form.selectedPerms },
+        actionToast.mutationCallbacks({
+          onSuccess: close,
+          successMessage: `已创建角色 ${trimmedName}`,
+          errorFallback: '创建角色失败',
+        }),
       );
       return;
     }
 
     if (editor?.kind === 'edit') {
       updateMutation.mutate(
-        { code: editor.role.code, name: trimmedName, description: description.trim(), permissions: selectedPerms },
-        {
-          onSuccess: () => {
-            setEditor(null);
-            toast.success(`已保存角色 ${trimmedName}`);
-          },
-          onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '更新角色失败');
-          },
-        },
+        { code: editor.item.code, name: trimmedName, description: form.description.trim(), permissions: form.selectedPerms },
+        actionToast.mutationCallbacks({
+          onSuccess: close,
+          successMessage: `已保存角色 ${trimmedName}`,
+          errorFallback: '更新角色失败',
+        }),
       );
     }
   }
 
   function handleDelete() {
     if (editor?.kind !== 'delete') return;
+    const roleName = editor.item.name;
     deleteMutation.mutate(
-      { code: editor.role.code },
-      {
-        onSuccess: () => {
-          setEditor(null);
-          toast.success(`已删除角色 ${editor.role.name}`);
-        },
-        onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '删除角色失败');
-        },
-      },
+      { code: editor.item.code },
+      actionToast.mutationCallbacks({
+        onSuccess: close,
+        successMessage: `已删除角色 ${roleName}`,
+        errorFallback: '删除角色失败',
+      }),
     );
   }
 
@@ -274,13 +271,13 @@ export function RoleManagement() {
   if (rolesQuery.isError) {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-        <span>{rolesQuery.error instanceof ApiError ? rolesQuery.error.message : '加载角色列表失败'}</span>
+        <span>{formatApiError(rolesQuery.error, '加载角色列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void rolesQuery.refetch()}>重试</Button>
       </div>
     );
   }
 
-  const isEditingAdmin = editor?.kind === 'edit' && editor.role.code === 'admin';
+  const isEditingAdmin = editor?.kind === 'edit' && editor.item.code === 'admin';
 
   return (
     <>
@@ -302,15 +299,15 @@ export function RoleManagement() {
         }
       />
 
-      <DialogRoot open={Boolean(editor)} onOpenChange={(open) => !open && !busy && setEditor(null)}>
+      <DialogRoot open={Boolean(editor)} onOpenChange={(open) => !open && !busy && close()}>
         {editor?.kind === 'delete' ? (
           <DialogContent
-            title={`删除角色「${editor.role.name}」？`}
+            title={`删除角色「${editor.item.name}」？`}
             description="删除后该角色将从所有关联用户中移除，操作不可恢复"
             className="max-w-md"
           >
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" disabled={busy} onClick={() => setEditor(null)}>
+              <Button variant="ghost" disabled={busy} onClick={close}>
                 取消
               </Button>
               <Button variant="danger" disabled={busy} onClick={handleDelete}>
@@ -320,7 +317,7 @@ export function RoleManagement() {
           </DialogContent>
         ) : editor ? (
           <DialogContent
-            title={editor.kind === 'create' ? '新建角色' : `编辑角色 · ${editor.role.name}`}
+            title={editor.kind === 'create' ? '新建角色' : `编辑角色 · ${editor.item.name}`}
             description="在权限树中勾选模块或细粒度权限点，保存后立即对关联用户生效"
             className="max-w-lg"
           >
@@ -332,8 +329,8 @@ export function RoleManagement() {
                   </label>
                   <Input
                     id="role-code"
-                    value={code}
-                    onChange={(e) => setCode(e.target.value)}
+                    value={form.code}
+                    onChange={(e) => setField('code', e.target.value)}
                     disabled={editor.kind === 'edit'}
                     placeholder="例如 ops_editor"
                     maxLength={40}
@@ -347,8 +344,8 @@ export function RoleManagement() {
                   </label>
                   <Input
                     id="role-name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
+                    value={form.name}
+                    onChange={(e) => setField('name', e.target.value)}
                     placeholder="例如 公告运营"
                     maxLength={80}
                     required
@@ -362,23 +359,23 @@ export function RoleManagement() {
                 </label>
                 <Input
                   id="role-desc"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  value={form.description}
+                  onChange={(e) => setField('description', e.target.value)}
                   placeholder="简要说明该角色的职责边界"
                   maxLength={255}
                 />
               </div>
 
               <PermissionTree
-                key={editor.kind === 'edit' ? editor.role.code : 'create'}
+                key={editor.kind === 'edit' ? editor.item.code : 'create'}
                 permissions={permsQuery.data ?? []}
-                selected={selectedPerms}
+                selected={form.selectedPerms}
                 lockedCodes={isEditingAdmin ? ADMIN_CORE_PERMISSIONS : undefined}
-                onChange={setSelectedPerms}
+                onChange={(perms) => setField('selectedPerms', perms)}
               />
 
               <div className="flex justify-end gap-2 pt-1">
-                <Button type="button" variant="ghost" disabled={busy} onClick={() => setEditor(null)}>
+                <Button type="button" variant="ghost" disabled={busy} onClick={close}>
                   取消
                 </Button>
                 <Button type="submit" disabled={busy}>
