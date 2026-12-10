@@ -153,7 +153,7 @@ class SseStreamClient(
                 }
                 line.isBlank() -> {
                     if (dataLines.isNotEmpty()) {
-                        onFrame(SseFrame(event = eventType, data = dataLines.toString()))
+                        onFrame(SseFrame(event = eventType.ifBlank { "message" }, data = dataLines.toString()))
                     }
                     eventType = ""
                     dataLines.setLength(0)
