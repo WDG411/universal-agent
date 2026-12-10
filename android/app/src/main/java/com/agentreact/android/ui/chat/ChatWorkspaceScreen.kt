@@ -70,7 +70,6 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -97,6 +96,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -217,8 +217,9 @@ fun ChatWorkspaceScreen(
     var showKbSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showInspectorPanel by remember { mutableStateOf(false) }
-    var openCitationTabs by remember { mutableStateOf<List<OrderedCitation>>(emptyList()) }
-    var activeInspectorTabKey by remember { mutableStateOf(INSPECTOR_TRACE_TAB_KEY) }
+    var openInspectorTabs by remember { mutableStateOf<List<InspectorBrowserTab>>(emptyList()) }
+    var activeInspectorTabId by remember { mutableStateOf(INSPECTOR_SSE_TAB_ID) }
+    var nextBlankTabSeq by remember { mutableIntStateOf(1) }
     val listState = rememberLazyListState()
 
     val dismissInputOverlays: () -> Unit = {
@@ -232,8 +233,15 @@ fun ChatWorkspaceScreen(
     }
 
     LaunchedEffect(chatState.activeThreadId) {
-        openCitationTabs = emptyList()
-        activeInspectorTabKey = INSPECTOR_TRACE_TAB_KEY
+        openInspectorTabs = emptyList()
+        activeInspectorTabId = INSPECTOR_SSE_TAB_ID
+        nextBlankTabSeq = 1
+    }
+
+    LaunchedEffect(showInspectorPanel, chatState.activeThreadId) {
+        if (showInspectorPanel && !chatState.activeThreadId.isNullOrBlank()) {
+            onChatIntent(ChatIntent.LoadThreadState)
+        }
     }
 
     val mountedKbs = remember(knowledgeBases, mountedKbIds) {
@@ -241,6 +249,44 @@ fun ChatWorkspaceScreen(
     }
     val kbNameMap = remember(knowledgeBases) {
         knowledgeBases.associate { it.kbId to it.name }
+    }
+    val allThreadCitations = remember(messages, kbNameMap) {
+        val seen = LinkedHashMap<String, OrderedCitation>()
+        messages.forEach { msg ->
+            if (msg.role != "user") {
+                val sources = msg.toolCalls.flatMap { it.sources }
+                if (sources.isNotEmpty()) {
+                    buildTurnCitations(msg.content, sources, kbNameMap).items.forEach { item ->
+                        seen.putIfAbsent(item.inspectorTabId(), item)
+                    }
+                }
+            }
+        }
+        seen.values.toList()
+    }
+
+    val openCitationTab: (String?, OrderedCitation) -> Unit = { targetBlankTabId, citation ->
+        val tabId = citation.inspectorTabId()
+        val existing = openInspectorTabs.any { it.id == tabId }
+        if (existing) {
+            openInspectorTabs = openInspectorTabs.map { tab ->
+                if (tab.id == tabId) InspectorBrowserTab.SourceTab(tabId, citation) else tab
+            }.let { tabs ->
+                if (targetBlankTabId != null && targetBlankTabId != tabId) {
+                    tabs.filterNot { it.id == targetBlankTabId }
+                } else {
+                    tabs
+                }
+            }
+        } else if (targetBlankTabId != null && openInspectorTabs.any { it.id == targetBlankTabId }) {
+            openInspectorTabs = openInspectorTabs.map { tab ->
+                if (tab.id == targetBlankTabId) InspectorBrowserTab.SourceTab(tabId, citation) else tab
+            }
+        } else {
+            openInspectorTabs = openInspectorTabs + InspectorBrowserTab.SourceTab(tabId, citation)
+        }
+        activeInspectorTabId = tabId
+        showInspectorPanel = true
     }
 
     val density = LocalDensity.current
@@ -378,7 +424,7 @@ fun ChatWorkspaceScreen(
                             ),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.ViewSidebar,
+                                imageVector = PanelRightIcon,
                                 contentDescription = if (showInspectorPanel) "收起右侧面板" else "展开右侧面板",
                                 modifier = Modifier.size(19.dp),
                             )
@@ -523,12 +569,7 @@ fun ChatWorkspaceScreen(
                                             showFooterActions = msg.id == latestAssistantId,
                                             onInspectCitation = { citation ->
                                                 dismissInputOverlays()
-                                                val tabKey = citation.inspectorTabKey()
-                                                if (openCitationTabs.none { it.inspectorTabKey() == tabKey }) {
-                                                    openCitationTabs = openCitationTabs + citation
-                                                }
-                                                activeInspectorTabKey = tabKey
-                                                showInspectorPanel = true
+                                                openCitationTab(null, citation)
                                             },
                                         )
                                     }
@@ -583,24 +624,34 @@ fun ChatWorkspaceScreen(
 
         ChatInspectorDrawer(
             visible = showInspectorPanel,
-            activeThread = chatState.activeThread,
-            messages = messages,
-            isStreaming = isStreaming,
-            mountedKbs = mountedKbs,
-            modelCatalog = modelCatalog,
-            selectedModels = selectedModels,
-            openCitations = openCitationTabs,
-            activeTabKey = activeInspectorTabKey,
-            onSelectTab = { activeInspectorTabKey = it },
-            onCloseCitationTab = { tabKey ->
-                val idx = openCitationTabs.indexOfFirst { it.inspectorTabKey() == tabKey }
-                val remaining = openCitationTabs.filterNot { it.inspectorTabKey() == tabKey }
-                openCitationTabs = remaining
-                if (activeInspectorTabKey == tabKey) {
-                    activeInspectorTabKey = remaining.getOrNull((idx - 1).coerceAtLeast(0))
-                        ?.inspectorTabKey()
-                        ?: INSPECTOR_TRACE_TAB_KEY
+            threadId = chatState.activeThreadId,
+            diagnosticTurns = chatState.activeDiagnosticTurns,
+            threadStateJson = chatState.activeThreadStateJson,
+            isLoadingThreadState = chatState.isLoadingThreadState,
+            allThreadCitations = allThreadCitations,
+            openTabs = openInspectorTabs,
+            activeTabId = activeInspectorTabId,
+            onSelectTab = { activeInspectorTabId = it },
+            onNewBlankTab = {
+                val newId = "new-tab-$nextBlankTabSeq"
+                nextBlankTabSeq += 1
+                openInspectorTabs = openInspectorTabs + InspectorBrowserTab.NewTab(id = newId)
+                activeInspectorTabId = newId
+            },
+            onOpenCitationInTab = { targetBlankTabId, citation ->
+                openCitationTab(targetBlankTabId, citation)
+            },
+            onCloseTab = { tabId ->
+                val idx = openInspectorTabs.indexOfFirst { it.id == tabId }
+                val remaining = openInspectorTabs.filterNot { it.id == tabId }
+                openInspectorTabs = remaining
+                if (activeInspectorTabId == tabId) {
+                    activeInspectorTabId = remaining.getOrNull((idx - 1).coerceAtLeast(0))?.id
+                        ?: INSPECTOR_SSE_TAB_ID
                 }
+            },
+            onRefreshState = {
+                onChatIntent(ChatIntent.LoadThreadState)
             },
             onDismiss = { showInspectorPanel = false },
         )

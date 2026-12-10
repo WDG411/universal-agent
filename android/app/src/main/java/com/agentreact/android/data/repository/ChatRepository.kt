@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -31,13 +32,17 @@ import okhttp3.Call
 
 /**
  * 会话与流式对话领域仓储：
- * - 负责会话 CRUD、历史消息加载、对话 SSE 流式解码（/chat/stream）、HITL 恢复（/chat/resume）与异步合规事件订阅（/chat/events）。
+ * - 负责会话 CRUD、历史消息加载、服务端图状态拉取、对话 SSE 流式解码（/chat/stream）、HITL 恢复（/chat/resume）与异步合规事件订阅（/chat/events）。
  */
 class ChatRepository(
     private val transport: AuthorizedHttpTransport,
     private val sseClient: SseStreamClient,
 ) {
     private val json: Json get() = transport.json
+    private val prettyJson = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+    }
 
     suspend fun listThreads(): List<ChatThreadItem> = transport.getJson("/chat-thread/list")
 
@@ -57,9 +62,15 @@ class ChatRepository(
     suspend fun fetchThreadMessages(threadId: String): ThreadMessagesResponse =
         transport.getJson("/chat-thread/messages?thread_id=$threadId")
 
+    suspend fun fetchThreadStateJson(threadId: String): String {
+        val element: JsonElement = transport.getJson("/chat-thread/state?thread_id=$threadId")
+        return prettyJson.encodeToString(JsonElement.serializer(), element)
+    }
+
     fun streamChat(
         request: ChatStreamRequest,
         onCallCreated: ((Call) -> Unit)? = null,
+        onRawFrame: ((SseFrame) -> Unit)? = null,
     ): Flow<ChatSseEvent> {
         val payload = json.encodeToString(request)
         return sseClient.streamOnce(
@@ -71,12 +82,16 @@ class ChatRepository(
                     accept = "text/event-stream",
                 )
             },
-        ).mapNotNull(::decodeChatSseFrame)
+        ).mapNotNull { frame ->
+            onRawFrame?.invoke(frame)
+            decodeChatSseFrame(frame)
+        }
     }
 
     fun resumeChat(
         request: ChatResumeRequest,
         onCallCreated: ((Call) -> Unit)? = null,
+        onRawFrame: ((SseFrame) -> Unit)? = null,
     ): Flow<ChatSseEvent> {
         val payload = json.encodeToString(request)
         return sseClient.streamOnce(
@@ -88,7 +103,10 @@ class ChatRepository(
                     accept = "text/event-stream",
                 )
             },
-        ).mapNotNull(::decodeChatSseFrame)
+        ).mapNotNull { frame ->
+            onRawFrame?.invoke(frame)
+            decodeChatSseFrame(frame)
+        }
     }
 
     /**

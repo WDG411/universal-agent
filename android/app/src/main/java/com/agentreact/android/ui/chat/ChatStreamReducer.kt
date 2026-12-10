@@ -17,9 +17,18 @@ data class ChatUiState(
     val isStreaming: Boolean = false,
     val streamError: String? = null,
     val pendingInterrupt: InterruptPayload? = null,
+    val diagnosticTurnsByThread: Map<String, List<DiagnosticTurn>> = emptyMap(),
+    val liveStateJsonByThread: Map<String, String> = emptyMap(),
+    val isLoadingThreadState: Boolean = false,
 ) {
     val activeThread: ChatThreadItem?
         get() = threads.find { it.threadId == activeThreadId }
+
+    val activeDiagnosticTurns: List<DiagnosticTurn>
+        get() = activeThreadId?.let { diagnosticTurnsByThread[it] }.orEmpty()
+
+    val activeThreadStateJson: String?
+        get() = activeThreadId?.let { liveStateJsonByThread[it] }
 }
 
 /**
