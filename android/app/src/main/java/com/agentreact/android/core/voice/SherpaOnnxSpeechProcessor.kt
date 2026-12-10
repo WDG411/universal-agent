@@ -10,6 +10,8 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -25,15 +27,31 @@ data class SynthesizedPcmAudio(
  */
 interface OnDeviceSpeechProcessor {
     fun resolveReadiness(prefs: AppPreferences): OnDeviceVoiceReadiness
+    suspend fun prewarm(asrDir: File?, ttsDir: File?) {}
     suspend fun transcribeWav(asrDir: File, wavBytes: ByteArray): String?
     suspend fun synthesizeClause(ttsDir: File, text: String, speed: Float): SynthesizedPcmAudio?
+    suspend fun synthesizeClauseStreaming(
+        ttsDir: File,
+        text: String,
+        speed: Float,
+        isActive: () -> Boolean,
+        onChunk: (SynthesizedPcmAudio) -> Unit,
+    ) {
+        if (!isActive()) return
+        val full = synthesizeClause(ttsDir, text, speed) ?: return
+        if (isActive() && full.pcm16Bytes.isNotEmpty()) {
+            onChunk(full)
+        }
+    }
+
     fun release()
 }
 
 /**
  * 基于官方 `sherpa-onnx 1.13.8 (arm64-v8a)` 原生 JNI 的手机端离线推理引擎：
  * - ASR：加载 `SenseVoiceSmall`（`model.int8.onnx` + `tokens.txt`），启用逆文本正则化（ITN）；
- * - TTS：加载用户自有 Piper VITS `.onnx` 音色包（自动定位 `.onnx` / `tokens.txt` / `lexicon.txt` / `espeak-ng-data` / `dict`）。
+ * - TTS：加载用户自有 Piper VITS `.onnx` 音色包（自动定位 `.onnx` / `tokens.txt` / `lexicon.txt` / `espeak-ng-data` / `dict`）；
+ * - 支持通话启动时并行预热（消除首轮冷启动卡顿）、多核线程自适应（最高 4 核）与流式回调合成（支持毫秒级打断）。
  */
 class SherpaOnnxSpeechProcessor(
     private val modelManager: LocalVoiceModelManager,
@@ -41,6 +59,9 @@ class SherpaOnnxSpeechProcessor(
 
     private val asrLock = Any()
     private val ttsLock = Any()
+
+    // 现代 8 核 ARM64 手机上 4 线程是 ONNX Runtime 推理速度与核间调度的最佳平衡点
+    private val inferenceThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
 
     @Volatile
     private var cachedAsrPath: String? = null
@@ -52,6 +73,22 @@ class SherpaOnnxSpeechProcessor(
 
     override fun resolveReadiness(prefs: AppPreferences): OnDeviceVoiceReadiness =
         resolveOnDeviceVoiceReadiness(prefs, modelManager)
+
+    override suspend fun prewarm(asrDir: File?, ttsDir: File?) = coroutineScope {
+        val asrJob = asrDir?.let { dir ->
+            async(Dispatchers.Default) {
+                synchronized(asrLock) { getOrCreateRecognizerLocked(dir) }
+            }
+        }
+        val ttsJob = ttsDir?.let { dir ->
+            async(Dispatchers.Default) {
+                synchronized(ttsLock) { getOrCreateTtsLocked(dir) }
+            }
+        }
+        asrJob?.await()
+        ttsJob?.await()
+        Unit
+    }
 
     override suspend fun transcribeWav(asrDir: File, wavBytes: ByteArray): String? =
         withContext(Dispatchers.Default) {
@@ -94,6 +131,52 @@ class SherpaOnnxSpeechProcessor(
         }
     }
 
+    override suspend fun synthesizeClauseStreaming(
+        ttsDir: File,
+        text: String,
+        speed: Float,
+        isActive: () -> Boolean,
+        onChunk: (SynthesizedPcmAudio) -> Unit,
+    ) = withContext(Dispatchers.Default) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty() || !isActive()) return@withContext
+
+        synchronized(ttsLock) {
+            if (!isActive()) return@synchronized
+            val tts = getOrCreateTtsLocked(ttsDir) ?: return@synchronized
+            val sampleRate = tts.sampleRate().coerceAtLeast(8_000)
+            var emittedViaCallback = false
+            val audio = tts.generateWithCallback(
+                text = cleaned,
+                sid = 0,
+                speed = speed.coerceIn(0.8f, 1.4f),
+            ) { samples ->
+                if (!isActive()) {
+                    0
+                } else {
+                    if (samples.isNotEmpty()) {
+                        emittedViaCallback = true
+                        onChunk(
+                            SynthesizedPcmAudio(
+                                pcm16Bytes = floatSamplesToPcm16Le(samples),
+                                sampleRate = sampleRate,
+                            ),
+                        )
+                    }
+                    1
+                }
+            }
+            if (!emittedViaCallback && isActive() && audio.samples.isNotEmpty() && audio.sampleRate > 0) {
+                onChunk(
+                    SynthesizedPcmAudio(
+                        pcm16Bytes = floatSamplesToPcm16Le(audio.samples),
+                        sampleRate = audio.sampleRate,
+                    ),
+                )
+            }
+        }
+    }
+
     override fun release() {
         synchronized(asrLock) {
             runCatching { cachedRecognizer?.release() }
@@ -127,7 +210,7 @@ class SherpaOnnxSpeechProcessor(
                     useInverseTextNormalization = true,
                 ),
                 tokens = tokensFile.absolutePath,
-                numThreads = 2,
+                numThreads = inferenceThreads,
                 debug = false,
                 provider = "cpu",
             ),
@@ -166,7 +249,7 @@ class SherpaOnnxSpeechProcessor(
                     dataDir = dataDir?.absolutePath.orEmpty(),
                     dictDir = dictDir?.absolutePath.orEmpty(),
                 ),
-                numThreads = 2,
+                numThreads = inferenceThreads,
                 debug = false,
                 provider = "cpu",
             ),

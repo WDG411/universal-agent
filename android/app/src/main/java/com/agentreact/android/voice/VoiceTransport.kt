@@ -28,6 +28,7 @@ interface VoiceTransport {
         onEvent: (VoiceTransportEvent) -> Unit,
     )
 
+    fun updateSessionConfig(prefs: AppPreferences) {}
     fun sendPcmFrame(pcmBytes: ByteArray)
     fun commitSpeech()
     fun sendTextTurn(text: String)
