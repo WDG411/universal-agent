@@ -162,29 +162,16 @@ class LiveKitVoiceTransport(
                     eventCallback?.invoke(VoiceTransportEvent.RemoteSpeakingChanged(nowRemoteSpeaking))
                 }
 
-                if (nowLocalSpeaking != localSpeaking) {
-                    localSpeaking = nowLocalSpeaking
+                // 语音切分与打断已由服务端 420ms 实时 PCM VAD 直接驱动（零 SFU ActiveSpeakers 滞后），
+                // 此处仅在未收到服务端 vad_state 时作为弱视觉辅助，不再延迟 750ms 补发 speech_end。
+                if (nowLocalSpeaking && !localSpeaking) {
+                    localSpeaking = true
                     eventCallback?.invoke(
                         VoiceTransportEvent.LocalAudioState(
-                            speaking = nowLocalSpeaking,
-                            amplitude = if (nowLocalSpeaking) 0.65f else 0.0f,
+                            speaking = true,
+                            amplitude = 0.65f,
                         ),
                     )
-                    if (nowLocalSpeaking) {
-                        speechEndDebounceJob?.cancel()
-                        if (remoteSpeaking) {
-                            sendInterrupt()
-                        }
-                        publishJson(buildJsonObject { put("type", JsonPrimitive("speech_start")) })
-                    } else {
-                        speechEndDebounceJob?.cancel()
-                        speechEndDebounceJob = scope.launch {
-                            delay(SPEECH_END_SILENCE_MS)
-                            if (!localSpeaking && !isMuted && !closedByUser.get()) {
-                                commitSpeech()
-                            }
-                        }
-                    }
                 }
             }
             is RoomEvent.Disconnected -> {
@@ -211,10 +198,28 @@ class LiveKitVoiceTransport(
         val type = obj["type"]?.jsonPrimitive?.contentOrNull
         val incomingTurnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull
 
+        if (type == "vad_state") {
+            val speaking = obj["speaking"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+            if (!isMuted || !speaking) {
+                localSpeaking = speaking
+                eventCallback?.invoke(
+                    VoiceTransportEvent.LocalAudioState(
+                        speaking = speaking,
+                        amplitude = if (speaking) 0.65f else 0.0f,
+                    ),
+                )
+            }
+            return
+        }
+
         if (type == "turn_start" || type == "session_ready") {
             if (!incomingTurnId.isNullOrBlank()) {
                 activeTurnId = incomingTurnId
                 suppressStaleUntilNextTurn = false
+                if (localSpeaking) {
+                    localSpeaking = false
+                    eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
+                }
             }
             return
         }

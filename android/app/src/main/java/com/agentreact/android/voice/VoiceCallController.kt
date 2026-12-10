@@ -450,7 +450,15 @@ class VoiceCallController(
                 updateFsm { it.copy(wsConnected = true, userSpeaking = false) }
                 _state.update { it.copy(error = null) }
             }
-            is VoiceTransportEvent.Transcript -> appendCaption(CaptionRole.USER, event.text)
+            is VoiceTransportEvent.Transcript -> {
+                currentAssistantText = StringBuilder()
+                sentenceChunker.reset()
+                if (activeLocalTtsDir != null && localTtsChannel == null) {
+                    startLocalTtsWorker()
+                }
+                updateFsm { it.copy(isStreaming = true, userSpeaking = false, checkingBargeIn = false) }
+                appendCaption(CaptionRole.USER, event.text)
+            }
             is VoiceTransportEvent.AssistantToken -> {
                 currentAssistantText.append(event.delta)
                 upsertLatestAssistantCaption(currentAssistantText.toString())
