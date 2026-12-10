@@ -60,7 +60,7 @@ class VoiceCallControllerTest {
 
     private class FakeVoiceAudioPort : VoiceAudioPort {
         var configuredRoute: AudioRoute? = null
-        var muted = false
+        var mutedState = false
         val volumeHistory = mutableListOf<Float>()
         val pendingPcmCompletions = mutableListOf<() -> Unit>()
         val pendingEncodedCompletions = mutableListOf<() -> Unit>()
@@ -77,7 +77,7 @@ class VoiceCallControllerTest {
         }
 
         override fun setMuted(isMuted: Boolean) {
-            muted = isMuted
+            mutedState = isMuted
         }
 
         override fun setPlaybackVolume(volume: Float) {
