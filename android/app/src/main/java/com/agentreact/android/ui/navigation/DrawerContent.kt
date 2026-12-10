@@ -24,10 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
@@ -38,7 +36,6 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -63,9 +60,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.ChatThreadItem
@@ -83,7 +81,6 @@ enum class WorkspacePage {
 fun DrawerContent(
     username: String,
     activePage: WorkspacePage,
-    canAccessConsole: Boolean,
     threads: List<ChatThreadItem>,
     activeThreadId: String?,
     onSelectPage: (WorkspacePage) -> Unit,
@@ -92,14 +89,18 @@ fun DrawerContent(
     onRenameThread: (threadId: String, title: String) -> Unit,
     onPinThread: (threadId: String, pinned: Boolean) -> Unit,
     onDeleteThread: (threadId: String) -> Unit,
-    onLogout: () -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
     var searchQuery by remember { mutableStateOf("") }
     var renamingThread by remember { mutableStateOf<ChatThreadItem?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var deletingThread by remember { mutableStateOf<ChatThreadItem?>(null) }
-    var accountMenuOpen by remember { mutableStateOf(false) }
-    var confirmLogout by remember { mutableStateOf(false) }
 
     val (pinnedThreads, recentThreads) = remember(threads, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -161,7 +162,10 @@ fun DrawerContent(
             Spacer(modifier = Modifier.height(12.dp))
 
             Button(
-                onClick = onNewChat,
+                onClick = {
+                    dismissKeyboard()
+                    onNewChat()
+                },
                 shape = FlPillShape,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -189,14 +193,20 @@ fun DrawerContent(
                         selected = activePage == WorkspacePage.CHAT,
                         label = "对话",
                         icon = Icons.Rounded.ChatBubbleOutline,
-                        onClick = { onSelectPage(WorkspacePage.CHAT) },
+                        onClick = {
+                            dismissKeyboard()
+                            onSelectPage(WorkspacePage.CHAT)
+                        },
                         modifier = Modifier.weight(1f),
                     )
                     SegmentTab(
                         selected = activePage == WorkspacePage.KNOWLEDGE,
                         label = "知识库",
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
-                        onClick = { onSelectPage(WorkspacePage.KNOWLEDGE) },
+                        onClick = {
+                            dismissKeyboard()
+                            onSelectPage(WorkspacePage.KNOWLEDGE)
+                        },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -302,7 +312,10 @@ fun DrawerContent(
                             DrawerThreadRow(
                                 thread = thread,
                                 selected = activePage == WorkspacePage.CHAT && thread.threadId == activeThreadId,
-                                onSelect = { onSelectThread(thread.threadId) },
+                                onSelect = {
+                                    dismissKeyboard()
+                                    onSelectThread(thread.threadId)
+                                },
                                 onTogglePin = { onPinThread(thread.threadId, !thread.isPinned) },
                                 onRename = {
                                     renameDraft = thread.title
@@ -320,7 +333,10 @@ fun DrawerContent(
                             DrawerThreadRow(
                                 thread = thread,
                                 selected = activePage == WorkspacePage.CHAT && thread.threadId == activeThreadId,
-                                onSelect = { onSelectThread(thread.threadId) },
+                                onSelect = {
+                                    dismissKeyboard()
+                                    onSelectThread(thread.threadId)
+                                },
                                 onTogglePin = { onPinThread(thread.threadId, !thread.isPinned) },
                                 onRename = {
                                     renameDraft = thread.title
@@ -333,103 +349,65 @@ fun DrawerContent(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // 底部 FlClash 风格账号卡片 + 宽菜单
-            Box(modifier = Modifier.fillMaxWidth()) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+            // 底部极简账号栏：点击直接进入设置页
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (activePage == WorkspacePage.SETTINGS) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    Color.Transparent
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        dismissKeyboard()
+                        onSelectPage(WorkspacePage.SETTINGS)
+                    },
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { accountMenuOpen = true },
+                        .padding(horizontal = 8.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = username.take(1).uppercase().ifBlank { "U" },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = username.ifBlank { "已登录账号" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (canAccessConsole) "通用设置 · 系统控制台" else "通用设置",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.UnfoldMore,
-                            contentDescription = "账号与设置菜单",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
+                        Text(
+                            text = username.take(1).uppercase().ifBlank { "U" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
-                }
-
-                DropdownMenu(
-                    expanded = accountMenuOpen,
-                    onDismissRequest = { accountMenuOpen = false },
-                    offset = DpOffset(x = 8.dp, y = (-6).dp),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.width(224.dp),
-                ) {
-                    if (canAccessConsole) {
-                        DropdownMenuItem(
-                            text = { Text("控制台", maxLines = 1, softWrap = false) },
-                            leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
-                            onClick = {
-                                accountMenuOpen = false
-                                onSelectPage(WorkspacePage.CONSOLE)
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("通用", maxLines = 1, softWrap = false) },
-                        leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                        onClick = {
-                            accountMenuOpen = false
-                            onSelectPage(WorkspacePage.SETTINGS)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = username.ifBlank { "已登录账号" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activePage == WorkspacePage.SETTINGS) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
                         },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    DropdownMenuItem(
-                        text = { Text("退出登录", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Logout,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        },
-                        onClick = {
-                            accountMenuOpen = false
-                            confirmLogout = true
-                        },
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "打开设置",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -479,25 +457,6 @@ fun DrawerContent(
             },
             dismissButton = {
                 TextButton(onClick = { deletingThread = null }) { Text("取消") }
-            },
-        )
-    }
-
-    if (confirmLogout) {
-        AlertDialog(
-            onDismissRequest = { confirmLogout = false },
-            title = { Text("退出登录") },
-            text = { Text("确认退出当前账号吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmLogout = false
-                        onLogout()
-                    },
-                ) { Text("退出", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmLogout = false }) { Text("取消") }
             },
         )
     }

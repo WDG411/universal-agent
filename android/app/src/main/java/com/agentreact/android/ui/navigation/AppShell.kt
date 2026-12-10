@@ -22,8 +22,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.core.content.ContextCompat
 import com.agentreact.android.ui.auth.LoginScreen
 import com.agentreact.android.ui.chat.ChatIntent
@@ -36,6 +39,8 @@ import com.agentreact.android.ui.settings.SettingsScreen
 import com.agentreact.android.ui.settings.SettingsUiState
 import com.agentreact.android.ui.theme.AgentVoiceTheme
 import com.agentreact.android.ui.voice.VoiceCallScreen
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 /**
@@ -46,6 +51,13 @@ import kotlinx.coroutines.launch
 fun AppShell(viewModel: AppShellViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     val prefs by viewModel.prefs.collectAsState()
     val sessionState by viewModel.sessionCoordinator.state.collectAsState()
@@ -86,6 +98,29 @@ fun AppShell(viewModel: AppShellViewModel) {
             viewModel.launchVoiceCall(threadId)
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(drawerState) {
+        snapshotFlow {
+            drawerState.targetValue == DrawerValue.Open ||
+                drawerState.currentValue == DrawerValue.Open ||
+                drawerState.isAnimationRunning
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                dismissKeyboard()
+            }
+    }
+
+    LaunchedEffect(activePage) {
+        dismissKeyboard()
+    }
+
+    LaunchedEffect(callState.active) {
+        if (callState.active) {
+            dismissKeyboard()
         }
     }
 
@@ -156,7 +191,6 @@ fun AppShell(viewModel: AppShellViewModel) {
                     DrawerContent(
                         username = prefs.username,
                         activePage = activePage,
-                        canAccessConsole = sessionState.canAccessConsole,
                         threads = chatState.threads,
                         activeThreadId = chatState.activeThreadId,
                         onSelectPage = { page ->
@@ -185,10 +219,6 @@ fun AppShell(viewModel: AppShellViewModel) {
                         onDeleteThread = { threadId ->
                             viewModel.chatViewModel.onIntent(ChatIntent.DeleteThread(threadId))
                         },
-                        onLogout = {
-                            scope.launch { drawerState.close() }
-                            viewModel.sessionCoordinator.logout()
-                        },
                     )
                 },
             ) {
@@ -206,7 +236,10 @@ fun AppShell(viewModel: AppShellViewModel) {
                         ),
                         mediaRepository = viewModel.mediaRepository,
                         onChatIntent = viewModel.chatViewModel::onIntent,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenDrawer = {
+                            dismissKeyboard()
+                            scope.launch { drawerState.open() }
+                        },
                         onStartVoiceCall = ::requestStartVoiceCall,
                         onToggleKb = viewModel::toggleKnowledgeBase,
                         onSelectRoleModel = viewModel::updateRoleModel,
@@ -218,7 +251,10 @@ fun AppShell(viewModel: AppShellViewModel) {
                         viewModel = viewModel.knowledgeViewModel,
                         knowledgeBases = sessionState.knowledgeBases,
                         mountedKbIds = prefs.mountedKbIds,
-                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenDrawer = {
+                            dismissKeyboard()
+                            scope.launch { drawerState.open() }
+                        },
                         onToggleKb = viewModel::toggleKnowledgeBase,
                     )
 
@@ -230,11 +266,16 @@ fun AppShell(viewModel: AppShellViewModel) {
                             statusMessage = sessionState.settingsStatus,
                             preview = previewState,
                             updateState = updateState,
+                            canAccessConsole = sessionState.canAccessConsole,
                         ),
                         actions = SettingsActions(
                             onBack = {
                                 viewModel.voicePreviewController.stop()
                                 activePage = WorkspacePage.CHAT
+                            },
+                            onOpenConsole = {
+                                viewModel.voicePreviewController.stop()
+                                activePage = WorkspacePage.CONSOLE
                             },
                             onToggleKb = viewModel::toggleKnowledgeBase,
                             onRefreshAll = viewModel::refreshAll,

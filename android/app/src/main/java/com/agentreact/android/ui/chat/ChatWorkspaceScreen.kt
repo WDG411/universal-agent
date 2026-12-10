@@ -1,5 +1,6 @@
 package com.agentreact.android.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
@@ -13,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -109,6 +112,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -199,7 +203,6 @@ fun ChatWorkspaceScreen(
     val announcements = workspace.announcements
     val dismissedAnnouncementKeys = workspace.dismissedAnnouncementKeys
     val voiceLabel = workspace.voiceLabel
-    val onNewChat: () -> Unit = { onChatIntent(ChatIntent.NewChat) }
     val onSendMessage: (String) -> Unit = { text -> onChatIntent(ChatIntent.SendMessage(text, knowledgeBases)) }
     val onStopStreaming: () -> Unit = { onChatIntent(ChatIntent.StopStreaming) }
     val onResolveInterrupt: (String, String?) -> Unit = { action, input ->
@@ -213,8 +216,25 @@ fun ChatWorkspaceScreen(
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showKbSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
-    var inspectingCitation by remember { mutableStateOf<OrderedCitation?>(null) }
+    var showInspectorPanel by remember { mutableStateOf(false) }
+    var openCitationTabs by remember { mutableStateOf<List<OrderedCitation>>(emptyList()) }
+    var activeInspectorTabKey by remember { mutableStateOf(INSPECTOR_TRACE_TAB_KEY) }
     val listState = rememberLazyListState()
+
+    val dismissInputOverlays: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        showAttachmentSheet = false
+    }
+
+    BackHandler(enabled = showInspectorPanel) {
+        showInspectorPanel = false
+    }
+
+    LaunchedEffect(chatState.activeThreadId) {
+        openCitationTabs = emptyList()
+        activeInspectorTabKey = INSPECTOR_TRACE_TAB_KEY
+    }
 
     val mountedKbs = remember(knowledgeBases, mountedKbIds) {
         knowledgeBases.filter { it.kbId in mountedKbIds }
@@ -233,6 +253,15 @@ fun ChatWorkspaceScreen(
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                 lastVisible >= total - 2
             }
+        }
+    }
+
+    // 列表开始滚动时立即收起软键盘并关闭底部扩展托盘
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            showAttachmentSheet = false
         }
     }
 
@@ -274,265 +303,307 @@ fun ChatWorkspaceScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Rounded.Menu, contentDescription = "打开侧栏")
-                    }
-                },
-                title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = threadTitle?.takeIf { it.isNotBlank() } ?: "Universal Agent",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val subtitleParts = buildList {
-                            if (mountedKbs.isNotEmpty()) add("知识库 ${mountedKbs.size}")
-                            if (selectedModels.isNotEmpty()) add("模型 ${selectedModels.size}")
-                        }
-                        if (subtitleParts.isNotEmpty()) {
-                            Surface(
-                                shape = FlPillShape,
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                            ) {
-                                Text(
-                                    text = subtitleParts.joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-                    }
-                },
-                actions = {
-                    FilledTonalIconButton(
-                        onClick = onNewChat,
-                        modifier = Modifier.size(36.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.EditNote,
-                            contentDescription = "新对话",
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    FilledTonalIconButton(
-                        onClick = onStartVoiceCall,
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(36.dp),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = "实时语音通话",
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            ChatComposerBar(
-                mediaRepository = mediaRepository,
-                text = inputText,
-                onTextChange = { inputText = it },
-                isStreaming = isStreaming,
-                attachmentPanelOpen = showAttachmentSheet,
-                mountedKbs = mountedKbs,
-                pendingAttachments = pendingAttachments,
-                customModelCount = selectedModels.size,
-                hasModelCatalog = modelCatalog?.roleOptions?.any { it.models.isNotEmpty() } == true,
-                onRemoveKb = onToggleKb,
-                onRemoveAttachment = { attId ->
-                    pendingAttachments = pendingAttachments.filterNot { it.id == attId }
-                },
-                onToggleAttachment = { att ->
-                    pendingAttachments = if (pendingAttachments.any { it.uri == att.uri }) {
-                        pendingAttachments.filterNot { it.uri == att.uri }
-                    } else if (pendingAttachments.size < 9) {
-                        pendingAttachments + att
-                    } else {
-                        pendingAttachments
-                    }
-                },
-                onAddAttachments = { added ->
-                    pendingAttachments = (pendingAttachments + added).distinctBy { it.uri }.take(9)
-                },
-                onOpenAttachmentPanel = {
-                    val nextOpen = !showAttachmentSheet
-                    if (nextOpen) {
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                    }
-                    showAttachmentSheet = nextOpen
-                },
-                onCloseAttachmentPanel = { showAttachmentSheet = false },
-                onOpenKnowledgeBase = { showKbSheet = true },
-                onOpenModelPicker = { showModelSheet = true },
-                onSend = {
-                    val trimmed = inputText.trim()
-                    val attachmentsSnapshot = pendingAttachments
-                    if ((trimmed.isNotEmpty() || attachmentsSnapshot.isNotEmpty()) && !isStreaming) {
-                        showAttachmentSheet = false
-                        inputText = ""
-                        pendingAttachments = emptyList()
-                        if (attachmentsSnapshot.isEmpty()) {
-                            onSendMessage(trimmed)
-                        } else {
-                            scope.launch {
-                                val combined = mediaRepository.buildOutgoingMessageWithAttachments(
-                                    userText = trimmed,
-                                    attachments = attachmentsSnapshot,
-                                )
-                                if (combined.isNotBlank()) {
-                                    onSendMessage(combined)
-                                }
-                            }
-                        }
-                    }
-                },
-                onStop = onStopStreaming,
-                onStartVoiceCall = onStartVoiceCall,
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            AnnouncementBannerStrip(
-                announcements = announcements,
-                dismissedKeys = dismissedAnnouncementKeys,
-                onDismiss = onDismissAnnouncement,
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-            ) {
-                when {
-                    isLoadingMessages && messages.isEmpty() -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(28.dp),
-                                strokeWidth = 2.5.dp,
-                            )
-                            Text(
-                                text = "正在加载历史消息…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    messages.isEmpty() -> {
-                        ChatWelcomeStage(
-                            voiceLabel = voiceLabel,
-                            errorMessage = streamError,
-                            onPickPrompt = { prompt ->
-                                if (!isStreaming) onSendMessage(prompt)
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                dismissInputOverlays()
+                                onOpenDrawer()
                             },
-                            onStartVoiceCall = onStartVoiceCall,
-                        )
-                    }
-                    else -> {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
-                            val latestAssistantId = messages.lastOrNull { it.role != "user" }?.id
-                            items(messages, key = { it.id }) { msg ->
-                                if (msg.role == "user") {
-                                    UserMessageBubble(
-                                        message = msg,
-                                        onEditMessage = { content ->
-                                            inputText = content
-                                        },
-                                    )
-                                } else {
-                                    AssistantMessageBlock(
-                                        message = msg,
-                                        kbNameMap = kbNameMap,
-                                        isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
-                                        showFooterActions = msg.id == latestAssistantId,
-                                        onInspectCitation = { inspectingCitation = it },
-                                    )
-                                }
+                            Icon(Icons.Rounded.Menu, contentDescription = "打开侧栏")
+                        }
+                    },
+                    title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = threadTitle?.takeIf { it.isNotBlank() } ?: "Universal Agent",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val subtitleParts = buildList {
+                                if (mountedKbs.isNotEmpty()) add("知识库 ${mountedKbs.size}")
+                                if (selectedModels.isNotEmpty()) add("模型 ${selectedModels.size}")
                             }
-
-                            if (pendingInterrupt != null) {
-                                item(key = "interrupt_${pendingInterrupt.interruptId}") {
-                                    HitlInterruptCard(
-                                        interrupt = pendingInterrupt,
-                                        onResolve = onResolveInterrupt,
+                            if (subtitleParts.isNotEmpty()) {
+                                Surface(
+                                    shape = FlPillShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                ) {
+                                    Text(
+                                        text = subtitleParts.joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
                                     )
-                                }
-                            }
-
-                            if (!streamError.isNullOrBlank()) {
-                                item(key = "stream_error") {
-                                    ErrorBannerCard(message = streamError)
                                 }
                             }
                         }
-
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !isNearBottom && messages.isNotEmpty(),
+                    },
+                    actions = {
+                        FilledTonalIconButton(
+                            onClick = {
+                                val nextOpen = !showInspectorPanel
+                                if (nextOpen) {
+                                    dismissInputOverlays()
+                                }
+                                showInspectorPanel = nextOpen
+                            },
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 16.dp, bottom = 12.dp),
-                        ) {
-                            SmallFloatingActionButton(
-                                onClick = {
-                                    scope.launch {
-                                        val total = listState.layoutInfo.totalItemsCount
-                                        if (total > 0) {
-                                            listState.animateScrollToItem(total - 1)
-                                        }
-                                    }
+                                .padding(end = 8.dp)
+                                .size(36.dp),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (showInspectorPanel) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
                                 },
-                                shape = CircleShape,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                contentColor = if (showInspectorPanel) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            ),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ViewSidebar,
+                                contentDescription = if (showInspectorPanel) "收起右侧面板" else "展开右侧面板",
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                ChatComposerBar(
+                    mediaRepository = mediaRepository,
+                    text = inputText,
+                    onTextChange = { inputText = it },
+                    isStreaming = isStreaming,
+                    attachmentPanelOpen = showAttachmentSheet,
+                    mountedKbs = mountedKbs,
+                    pendingAttachments = pendingAttachments,
+                    customModelCount = selectedModels.size,
+                    hasModelCatalog = modelCatalog?.roleOptions?.any { it.models.isNotEmpty() } == true,
+                    onRemoveKb = onToggleKb,
+                    onRemoveAttachment = { attId ->
+                        pendingAttachments = pendingAttachments.filterNot { it.id == attId }
+                    },
+                    onToggleAttachment = { att ->
+                        pendingAttachments = if (pendingAttachments.any { it.uri == att.uri }) {
+                            pendingAttachments.filterNot { it.uri == att.uri }
+                        } else if (pendingAttachments.size < 9) {
+                            pendingAttachments + att
+                        } else {
+                            pendingAttachments
+                        }
+                    },
+                    onAddAttachments = { added ->
+                        pendingAttachments = (pendingAttachments + added).distinctBy { it.uri }.take(9)
+                    },
+                    onOpenAttachmentPanel = {
+                        val nextOpen = !showAttachmentSheet
+                        if (nextOpen) {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        }
+                        showAttachmentSheet = nextOpen
+                    },
+                    onCloseAttachmentPanel = { showAttachmentSheet = false },
+                    onOpenKnowledgeBase = { showKbSheet = true },
+                    onOpenModelPicker = { showModelSheet = true },
+                    onSend = {
+                        val trimmed = inputText.trim()
+                        val attachmentsSnapshot = pendingAttachments
+                        if ((trimmed.isNotEmpty() || attachmentsSnapshot.isNotEmpty()) && !isStreaming) {
+                            showAttachmentSheet = false
+                            inputText = ""
+                            pendingAttachments = emptyList()
+                            if (attachmentsSnapshot.isEmpty()) {
+                                onSendMessage(trimmed)
+                            } else {
+                                scope.launch {
+                                    val combined = mediaRepository.buildOutgoingMessageWithAttachments(
+                                        userText = trimmed,
+                                        attachments = attachmentsSnapshot,
+                                    )
+                                    if (combined.isNotBlank()) {
+                                        onSendMessage(combined)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onStop = onStopStreaming,
+                    onStartVoiceCall = onStartVoiceCall,
+                )
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                AnnouncementBannerStrip(
+                    announcements = announcements,
+                    dismissedKeys = dismissedAnnouncementKeys,
+                    onDismiss = onDismissAnnouncement,
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { dismissInputOverlays() })
+                        },
+                ) {
+                    when {
+                        isLoadingMessages && messages.isEmpty() -> {
+                            Column(
+                                modifier = Modifier.align(Alignment.Center),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "回到底部",
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(28.dp),
+                                    strokeWidth = 2.5.dp,
                                 )
+                                Text(
+                                    text = "正在加载历史消息…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        messages.isEmpty() -> {
+                            ChatWelcomeStage(
+                                voiceLabel = voiceLabel,
+                                errorMessage = streamError,
+                                onPickPrompt = { prompt ->
+                                    if (!isStreaming) onSendMessage(prompt)
+                                },
+                                onStartVoiceCall = onStartVoiceCall,
+                                onScrollDismissInput = dismissInputOverlays,
+                            )
+                        }
+                        else -> {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                            ) {
+                                val latestAssistantId = messages.lastOrNull { it.role != "user" }?.id
+                                items(messages, key = { it.id }) { msg ->
+                                    if (msg.role == "user") {
+                                        UserMessageBubble(
+                                            message = msg,
+                                            onEditMessage = { content ->
+                                                inputText = content
+                                            },
+                                        )
+                                    } else {
+                                        AssistantMessageBlock(
+                                            message = msg,
+                                            kbNameMap = kbNameMap,
+                                            isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
+                                            showFooterActions = msg.id == latestAssistantId,
+                                            onInspectCitation = { citation ->
+                                                dismissInputOverlays()
+                                                val tabKey = citation.inspectorTabKey()
+                                                if (openCitationTabs.none { it.inspectorTabKey() == tabKey }) {
+                                                    openCitationTabs = openCitationTabs + citation
+                                                }
+                                                activeInspectorTabKey = tabKey
+                                                showInspectorPanel = true
+                                            },
+                                        )
+                                    }
+                                }
+
+                                if (pendingInterrupt != null) {
+                                    item(key = "interrupt_${pendingInterrupt.interruptId}") {
+                                        HitlInterruptCard(
+                                            interrupt = pendingInterrupt,
+                                            onResolve = onResolveInterrupt,
+                                        )
+                                    }
+                                }
+
+                                if (!streamError.isNullOrBlank()) {
+                                    item(key = "stream_error") {
+                                        ErrorBannerCard(message = streamError)
+                                    }
+                                }
+                            }
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !isNearBottom && messages.isNotEmpty(),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 16.dp, bottom = 12.dp),
+                            ) {
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val total = listState.layoutInfo.totalItemsCount
+                                            if (total > 0) {
+                                                listState.animateScrollToItem(total - 1)
+                                            }
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "回到底部",
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
+        ChatInspectorDrawer(
+            visible = showInspectorPanel,
+            activeThread = chatState.activeThread,
+            messages = messages,
+            isStreaming = isStreaming,
+            mountedKbs = mountedKbs,
+            modelCatalog = modelCatalog,
+            selectedModels = selectedModels,
+            openCitations = openCitationTabs,
+            activeTabKey = activeInspectorTabKey,
+            onSelectTab = { activeInspectorTabKey = it },
+            onCloseCitationTab = { tabKey ->
+                val idx = openCitationTabs.indexOfFirst { it.inspectorTabKey() == tabKey }
+                val remaining = openCitationTabs.filterNot { it.inspectorTabKey() == tabKey }
+                openCitationTabs = remaining
+                if (activeInspectorTabKey == tabKey) {
+                    activeInspectorTabKey = remaining.getOrNull((idx - 1).coerceAtLeast(0))
+                        ?.inspectorTabKey()
+                        ?: INSPECTOR_TRACE_TAB_KEY
+                }
+            },
+            onDismiss = { showInspectorPanel = false },
+        )
     }
 
     if (showKbSheet) {
@@ -639,13 +710,6 @@ fun ChatWorkspaceScreen(
             onDismiss = { showModelSheet = false },
         )
     }
-
-    inspectingCitation?.let { citation ->
-        SourceCitationSheet(
-            citation = citation,
-            onDismiss = { inspectingCitation = null },
-        )
-    }
 }
 
 @Composable
@@ -683,9 +747,17 @@ private fun ChatWelcomeStage(
     errorMessage: String?,
     onPickPrompt: (String) -> Unit,
     onStartVoiceCall: () -> Unit,
+    onScrollDismissInput: () -> Unit,
 ) {
     val promptRows = remember { BENTO_QUICK_PROMPTS.chunked(2) }
+    val welcomeListState = rememberLazyListState()
+    LaunchedEffect(welcomeListState.isScrollInProgress) {
+        if (welcomeListState.isScrollInProgress) {
+            onScrollDismissInput()
+        }
+    }
     LazyColumn(
+        state = welcomeListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1499,13 +1571,6 @@ private fun ChatComposerBar(
                                 modifier = Modifier.size(19.dp),
                             )
                         }
-
-                        ComposerToolPill(
-                            icon = Icons.AutoMirrored.Rounded.MenuBook,
-                            label = if (mountedKbs.isNotEmpty()) "知识库 ${mountedKbs.size}" else "知识库",
-                            active = mountedKbs.isNotEmpty(),
-                            onClick = onOpenKnowledgeBase,
-                        )
 
                         if (hasModelCatalog) {
                             ComposerToolPill(

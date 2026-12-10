@@ -1,5 +1,6 @@
 package com.agentreact.android.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -9,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,15 +21,19 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Cloud
@@ -35,22 +41,26 @@ import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -62,7 +72,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -73,10 +82,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
@@ -90,17 +101,18 @@ import com.agentreact.android.ui.models.ModelsScreen
 import com.agentreact.android.ui.models.ModelsViewModel
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
 import com.agentreact.android.ui.theme.FlPickerField
-import com.agentreact.android.ui.theme.FlPillTabRow
-import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlSettingRow
 import com.agentreact.android.ui.theme.FlTonalCard
 import java.io.File
 
-private enum class GeneralSettingsTab(val label: String, val icon: ImageVector) {
-    MODELS("模型控制台", Icons.Rounded.Tune),
-    KNOWLEDGE("知识库", Icons.AutoMirrored.Rounded.MenuBook),
-    VOICE("语音", Icons.Rounded.GraphicEq),
-    CLIENT("客户端", Icons.Rounded.Smartphone),
+private enum class SettingsSubPage(val title: String) {
+    HOME("设置"),
+    ACCOUNT("账号与服务"),
+    MODELS("模型控制台"),
+    KNOWLEDGE("知识库"),
+    APPEARANCE("外观"),
+    VOICE("语音与朗读音色"),
+    UPDATE("检查更新"),
 }
 
 private enum class VoicePickerSheet {
@@ -117,6 +129,7 @@ data class SettingsUiState(
     val statusMessage: String?,
     val preview: VoicePreviewUiState,
     val updateState: UpdateState,
+    val canAccessConsole: Boolean = false,
 )
 
 data class SettingsActions(
@@ -138,6 +151,7 @@ data class SettingsActions(
     val onCheckUpdate: () -> Unit,
     val onDownloadUpdate: (UpdateInfo) -> Unit,
     val onInstallUpdate: (File) -> Unit,
+    val onOpenConsole: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -153,11 +167,12 @@ fun SettingsScreen(
     val preview = uiState.preview
     val updateState = uiState.updateState
 
-    var activeTab by remember { mutableStateOf(GeneralSettingsTab.MODELS) }
+    var activeSubPage by remember { mutableStateOf(SettingsSubPage.HOME) }
     var modelsRefreshTick by remember { mutableIntStateOf(0) }
     var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
     var editingServer by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(VoicePickerSheet.NONE) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
 
     val asrModels = voiceConfig?.asrModels.orEmpty()
     val systemVoices = voiceConfig?.systemVoices.orEmpty()
@@ -173,24 +188,70 @@ fun SettingsScreen(
         if (!prefs.selectedVoiceIsSystem) allCustomVoices.find { it.id == prefs.selectedVoiceId } else null
     }
 
+    val activeVoiceLabel = remember(activeSystemVoice, activeCustomVoice) {
+        activeSystemVoice?.label ?: activeCustomVoice?.name ?: "默认"
+    }
+
+    val themeModeShortLabel = when (prefs.themeMode) {
+        ThemeMode.SYSTEM -> "系统"
+        ThemeMode.LIGHT -> "浅色"
+        ThemeMode.DARK -> "深色"
+    }
+
+    val leaveSubPage = {
+        if (activeSubPage == SettingsSubPage.VOICE) {
+            actions.onStopPreview()
+        }
+        activeSubPage = SettingsSubPage.HOME
+    }
+
+    BackHandler(enabled = activeSubPage != SettingsSubPage.HOME) {
+        leaveSubPage()
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            CenterAlignedTopAppBar(
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 navigationIcon = {
-                    IconButton(onClick = actions.onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回工作台")
+                    FilledTonalIconButton(
+                        onClick = {
+                            if (activeSubPage == SettingsSubPage.HOME) {
+                                actions.onBack()
+                            } else {
+                                leaveSubPage()
+                            }
+                        },
+                        modifier = Modifier
+                            .padding(start = 12.dp)
+                            .size(36.dp),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = if (activeSubPage == SettingsSubPage.HOME) "返回工作台" else "返回设置",
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 },
                 title = {
-                    Text("通用设置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = activeSubPage.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 },
                 actions = {
-                    if (activeTab == GeneralSettingsTab.MODELS || activeTab == GeneralSettingsTab.KNOWLEDGE) {
+                    if (activeSubPage == SettingsSubPage.MODELS || activeSubPage == SettingsSubPage.KNOWLEDGE) {
                         IconButton(
                             onClick = {
-                                if (activeTab == GeneralSettingsTab.MODELS) {
+                                if (activeSubPage == SettingsSubPage.MODELS) {
                                     modelsRefreshTick += 1
                                 }
                                 actions.onRefreshAll()
@@ -203,35 +264,182 @@ fun SettingsScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            FlPillTabRow(
-                items = GeneralSettingsTab.entries,
-                selectedItem = activeTab,
-                labelProvider = { it.label },
-                iconProvider = { it.icon },
-                onSelect = { tab ->
-                    if (activeTab == GeneralSettingsTab.VOICE && tab != GeneralSettingsTab.VOICE) {
-                        actions.onStopPreview()
+            when (activeSubPage) {
+                SettingsSubPage.HOME -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        item {
+                            SettingsGroupSection(label = "账户") {
+                                SettingsListRow(
+                                    icon = Icons.Rounded.PersonOutline,
+                                    title = "账号与服务",
+                                    trailingText = prefs.username.ifBlank { "已登录" },
+                                    onClick = { activeSubPage = SettingsSubPage.ACCOUNT },
+                                )
+                                SettingsRowDivider()
+                                SettingsListRow(
+                                    icon = Icons.Rounded.Tune,
+                                    title = "模型控制台",
+                                    onClick = { activeSubPage = SettingsSubPage.MODELS },
+                                )
+                                SettingsRowDivider()
+                                SettingsListRow(
+                                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                                    title = "知识库管理",
+                                    trailingText = "${uiState.knowledgeBases.size} 个",
+                                    onClick = { activeSubPage = SettingsSubPage.KNOWLEDGE },
+                                )
+                                if (uiState.canAccessConsole) {
+                                    SettingsRowDivider()
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.AdminPanelSettings,
+                                        title = "系统控制台",
+                                        onClick = actions.onOpenConsole,
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            SettingsGroupSection(label = "应用") {
+                                SettingsListRow(
+                                    icon = Icons.Rounded.LightMode,
+                                    title = "外观",
+                                    trailingText = themeModeShortLabel,
+                                    onClick = { activeSubPage = SettingsSubPage.APPEARANCE },
+                                )
+                            }
+                        }
+
+                        item {
+                            SettingsGroupSection(label = "语音") {
+                                SettingsListRow(
+                                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                    title = "朗读音色与识别",
+                                    trailingText = activeVoiceLabel,
+                                    onClick = { activeSubPage = SettingsSubPage.VOICE },
+                                )
+                            }
+                        }
+
+                        item {
+                            SettingsGroupSection(label = "关于") {
+                                SettingsListRow(
+                                    icon = Icons.Rounded.Info,
+                                    title = "检查更新",
+                                    trailingText = "${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE})",
+                                    onClick = { activeSubPage = SettingsSubPage.UPDATE },
+                                )
+                            }
+                        }
+
+                        item {
+                            SettingsGroupCard {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showLogoutDialog = true }
+                                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Text(
+                                        text = "退出登录",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    activeTab = tab
-                },
-            )
+                }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                SettingsSubPage.ACCOUNT -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item {
+                            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                                FlSettingRow(
+                                    icon = Icons.Rounded.AccountCircle,
+                                    title = prefs.username.ifBlank { "已登录账号" },
+                                    subtitle = "已连接，对话与知识库同步中",
+                                )
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                )
+                                FlSettingRow(
+                                    icon = Icons.Rounded.Cloud,
+                                    title = "服务端地址（IPv6 优先）",
+                                    subtitle = prefs.serverUrl,
+                                    trailing = {
+                                        TextButton(onClick = { editingServer = !editingServer }) {
+                                            Text(if (editingServer) "收起" else "修改")
+                                        }
+                                    },
+                                )
+                                AnimatedVisibility(visible = editingServer) {
+                                    Column(modifier = Modifier.padding(top = 6.dp)) {
+                                        OutlinedTextField(
+                                            value = serverDraft,
+                                            onValueChange = { serverDraft = it },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(14.dp),
+                                            label = { Text("后端 URL（如 https://agent.wdg.ccwu.cc）") },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Button(
+                                            onClick = {
+                                                actions.onSaveServerUrl(serverDraft)
+                                                editingServer = false
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text("保存服务端地址")
+                                        }
+                                    }
+                                }
+                                if (!uiState.statusMessage.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = uiState.statusMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
-            when (activeTab) {
-                GeneralSettingsTab.MODELS -> ModelsScreen(
+                SettingsSubPage.MODELS -> ModelsScreen(
                     viewModel = modelsViewModel,
                     onOpenDrawer = {},
                     embedded = true,
                     refreshTrigger = modelsRefreshTick,
                 )
 
-                GeneralSettingsTab.KNOWLEDGE -> KnowledgeScreen(
+                SettingsSubPage.KNOWLEDGE -> KnowledgeScreen(
                     viewModel = knowledgeViewModel,
                     knowledgeBases = uiState.knowledgeBases,
                     mountedKbIds = prefs.mountedKbIds,
@@ -239,13 +447,198 @@ fun SettingsScreen(
                     embedded = true,
                 )
 
-                GeneralSettingsTab.VOICE -> {
+                SettingsSubPage.APPEARANCE -> {
+                    val accentRows = remember { ACCENT_PALETTE_OPTIONS.chunked(3) }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        item { FlSectionHeader(title = "语音识别与播报", icon = Icons.Rounded.GraphicEq) }
+                        item {
+                            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
+                                FlSettingRow(
+                                    icon = Icons.Rounded.ColorLens,
+                                    title = "跟随系统壁纸取色",
+                                    subtitle = "Android 12+ 自动采用系统 Material You 主题色",
+                                    trailing = {
+                                        Switch(
+                                            checked = prefs.dynamicColor,
+                                            onCheckedChange = actions.onToggleDynamicColor,
+                                        )
+                                    },
+                                )
+
+                                AnimatedVisibility(visible = !prefs.dynamicColor) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        accentRows.forEach { rowOptions ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                rowOptions.forEach { option ->
+                                                    val picked = prefs.accentKey == option.key
+                                                    val bgColor by animateColorAsState(
+                                                        targetValue = if (picked) {
+                                                            MaterialTheme.colorScheme.primaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.surfaceContainer
+                                                        },
+                                                        animationSpec = tween(180),
+                                                        label = "accent_bg",
+                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = bgColor,
+                                                        border = if (picked) {
+                                                            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                                        } else {
+                                                            BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .clickable { actions.onSelectAccentKey(option.key) },
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(20.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(option.previewColor),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                if (picked) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.Check,
+                                                                        contentDescription = null,
+                                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                                        modifier = Modifier.size(13.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                            Text(
+                                                                text = option.label,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
+                                                                color = if (picked) {
+                                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurface
+                                                                },
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                )
+
+                                FlSettingRow(
+                                    icon = Icons.Rounded.DarkMode,
+                                    title = "纯黑 OLED 模式",
+                                    subtitle = "深色模式下使用纯黑背景更省电",
+                                    trailing = {
+                                        Switch(
+                                            checked = prefs.amoledPureBlack,
+                                            onCheckedChange = actions.onToggleAmoledBlack,
+                                        )
+                                    },
+                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                val themeCards = listOf(
+                                    Triple(ThemeMode.SYSTEM, "跟随系统", Icons.Rounded.BrightnessAuto),
+                                    Triple(ThemeMode.LIGHT, "浅色模式", Icons.Rounded.LightMode),
+                                    Triple(ThemeMode.DARK, "深色模式", Icons.Rounded.DarkMode),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    themeCards.forEach { (mode, label, icon) ->
+                                        val selected = prefs.themeMode == mode
+                                        val cardBg by animateColorAsState(
+                                            targetValue = if (selected) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainer
+                                            },
+                                            animationSpec = tween(180),
+                                            label = "theme_mode_bg",
+                                        )
+                                        val cardFg by animateColorAsState(
+                                            targetValue = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            animationSpec = tween(180),
+                                            label = "theme_mode_fg",
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = cardBg,
+                                            border = if (selected) {
+                                                BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                            } else {
+                                                BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable { actions.onSelectThemeMode(mode) },
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    tint = cardFg,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = cardFg,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubPage.VOICE -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         item {
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(
@@ -376,240 +769,12 @@ fun SettingsScreen(
                     }
                 }
 
-                GeneralSettingsTab.CLIENT -> {
-                    val accentRows = remember { ACCENT_PALETTE_OPTIONS.chunked(3) }
+                SettingsSubPage.UPDATE -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        item { FlSectionHeader(title = "账号与服务", icon = Icons.Rounded.Cloud) }
-                        item {
-                            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                                FlSettingRow(
-                                    icon = Icons.Rounded.AccountCircle,
-                                    title = prefs.username.ifBlank { "已登录账号" },
-                                    subtitle = "已连接，对话与知识库同步中",
-                                    trailing = {
-                                        OutlinedButton(
-                                            onClick = actions.onLogout,
-                                            shape = RoundedCornerShape(12.dp),
-                                        ) { Text("退出") }
-                                    },
-                                )
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                )
-                                FlSettingRow(
-                                    icon = Icons.Rounded.Cloud,
-                                    title = "服务端地址（IPv6 优先）",
-                                    subtitle = prefs.serverUrl,
-                                    trailing = {
-                                        TextButton(onClick = { editingServer = !editingServer }) {
-                                            Text(if (editingServer) "收起" else "修改")
-                                        }
-                                    },
-                                )
-                                AnimatedVisibility(visible = editingServer) {
-                                    Column(modifier = Modifier.padding(top = 6.dp)) {
-                                        OutlinedTextField(
-                                            value = serverDraft,
-                                            onValueChange = { serverDraft = it },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(14.dp),
-                                            label = { Text("后端 URL（如 https://agent.wdg.ccwu.cc）") },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Button(
-                                            onClick = {
-                                                actions.onSaveServerUrl(serverDraft)
-                                                editingServer = false
-                                            },
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("保存服务端地址")
-                                        }
-                                    }
-                                }
-                                if (!uiState.statusMessage.isNullOrBlank()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = uiState.statusMessage,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-                        }
-
-                        item { FlSectionHeader(title = "外观与主题", icon = Icons.Rounded.ColorLens) }
-                        item {
-                            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                                FlSettingRow(
-                                    icon = Icons.Rounded.ColorLens,
-                                    title = "跟随系统壁纸取色",
-                                    subtitle = "Android 12+ 自动采用系统 Material You 主题色",
-                                    trailing = { Switch(checked = prefs.dynamicColor, onCheckedChange = actions.onToggleDynamicColor) },
-                                )
-
-                                AnimatedVisibility(visible = !prefs.dynamicColor) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        accentRows.forEach { rowOptions ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                rowOptions.forEach { option ->
-                                                    val picked = prefs.accentKey == option.key
-                                                    val bgColor by animateColorAsState(
-                                                        targetValue = if (picked) {
-                                                            MaterialTheme.colorScheme.primaryContainer
-                                                        } else {
-                                                            MaterialTheme.colorScheme.surfaceContainer
-                                                        },
-                                                        animationSpec = tween(180),
-                                                        label = "accent_bg",
-                                                    )
-                                                    Surface(
-                                                        shape = RoundedCornerShape(14.dp),
-                                                        color = bgColor,
-                                                        border = if (picked) {
-                                                            BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-                                                        } else {
-                                                            BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                                        },
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .clickable { actions.onSelectAccentKey(option.key) },
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                        ) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .size(20.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(option.previewColor),
-                                                                contentAlignment = Alignment.Center,
-                                                            ) {
-                                                                if (picked) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Rounded.Check,
-                                                                        contentDescription = null,
-                                                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                                                        modifier = Modifier.size(13.dp),
-                                                                    )
-                                                                }
-                                                            }
-                                                            Text(
-                                                                text = option.label,
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
-                                                                color = if (picked) {
-                                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                                } else {
-                                                                    MaterialTheme.colorScheme.onSurface
-                                                                },
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                FlSettingRow(
-                                    icon = Icons.Rounded.DarkMode,
-                                    title = "纯黑 OLED 模式",
-                                    subtitle = "深色模式下使用纯黑背景更省电",
-                                    trailing = { Switch(checked = prefs.amoledPureBlack, onCheckedChange = actions.onToggleAmoledBlack) },
-                                )
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                // FlClash 风格三选一视觉主题模式卡
-                                val themeCards = listOf(
-                                    Triple(ThemeMode.SYSTEM, "跟随系统", Icons.Rounded.BrightnessAuto),
-                                    Triple(ThemeMode.LIGHT, "浅色模式", Icons.Rounded.LightMode),
-                                    Triple(ThemeMode.DARK, "深色模式", Icons.Rounded.DarkMode),
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    themeCards.forEach { (mode, label, icon) ->
-                                        val selected = prefs.themeMode == mode
-                                        val cardBg by animateColorAsState(
-                                            targetValue = if (selected) {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceContainer
-                                            },
-                                            animationSpec = tween(180),
-                                            label = "theme_mode_bg",
-                                        )
-                                        val cardFg by animateColorAsState(
-                                            targetValue = if (selected) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            animationSpec = tween(180),
-                                            label = "theme_mode_fg",
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = cardBg,
-                                            border = if (selected) {
-                                                BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-                                            } else {
-                                                BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .clickable { actions.onSelectThemeMode(mode) },
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = icon,
-                                                    contentDescription = null,
-                                                    tint = cardFg,
-                                                    modifier = Modifier.size(20.dp),
-                                                )
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                    color = cardFg,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        item { FlSectionHeader(title = "应用更新", icon = Icons.Rounded.SystemUpdate) }
                         item {
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(
@@ -645,6 +810,29 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("退出登录", fontWeight = FontWeight.SemiBold) },
+            text = { Text("确定要退出当前账号吗？退出后需要重新登录以同步对话与知识库。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutDialog = false
+                        actions.onLogout()
+                    },
+                ) {
+                    Text("退出登录", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     if (activeSheet != VoicePickerSheet.NONE) {
@@ -760,6 +948,96 @@ fun SettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SettingsGroupSection(
+    label: String,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
+        )
+        SettingsGroupCard(content = content)
+    }
+}
+
+@Composable
+private fun SettingsGroupCard(
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun SettingsListRow(
+    icon: ImageVector,
+    title: String,
+    trailingText: String? = null,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!trailingText.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsRowDivider() {
+    HorizontalDivider(
+        thickness = 0.6.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        modifier = Modifier.padding(start = 52.dp, end = 16.dp),
+    )
 }
 
 @Composable
