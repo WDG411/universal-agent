@@ -76,8 +76,12 @@ class AgentApiClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(Ipv6PreferDns)
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.SECONDS) // 支持长连接 WebSocket / 文字流 / 更新推送
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    val streamClient: OkHttpClient = httpClient.newBuilder()
+        .readTimeout(0, TimeUnit.SECONDS) // 专供 WebSocket / SSE 长连接
         .pingInterval(20, TimeUnit.SECONDS) // WebSocket 心跳保活
         .build()
 
@@ -174,10 +178,12 @@ class AgentApiClient(
      */
     fun executeAuthorized(
         onCallCreated: ((Call) -> Unit)? = null,
+        streaming: Boolean = false,
         buildRequest: () -> Request,
     ): Response {
+        val targetClient = if (streaming) streamClient else httpClient
         val tokenBefore = tokenProvider()
-        val firstCall = httpClient.newCall(buildRequest())
+        val firstCall = targetClient.newCall(buildRequest())
         onCallCreated?.invoke(firstCall)
         val firstResp = firstCall.execute()
         if (firstResp.code != 401) {
@@ -191,7 +197,7 @@ class AgentApiClient(
             throw IOException("登录状态已过期，请重新登录")
         }
 
-        val retryCall = httpClient.newCall(buildRequest())
+        val retryCall = targetClient.newCall(buildRequest())
         onCallCreated?.invoke(retryCall)
         val retryResp = retryCall.execute()
         if (retryResp.code == 401) {
@@ -379,7 +385,7 @@ class AgentApiClient(
         onEvent: (ChatSseEvent) -> Unit,
         buildRequest: () -> Request,
     ) {
-        executeAuthorized(onCallCreated = onCallCreated, buildRequest = buildRequest).use { resp ->
+        executeAuthorized(onCallCreated = onCallCreated, streaming = true, buildRequest = buildRequest).use { resp ->
             if (!resp.isSuccessful) {
                 val raw = resp.body?.string().orEmpty().take(240)
                 throw IOException("HTTP ${resp.code}: $raw")

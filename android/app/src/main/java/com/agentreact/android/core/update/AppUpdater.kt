@@ -20,10 +20,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -34,6 +37,11 @@ private const val RELEASE_API_URL =
     "https://api.github.com/repos/WDG411/universal-agent/releases/tags/android-dev"
 private const val UPDATE_NOTIFICATION_CHANNEL_ID = "app_updates"
 private const val UPDATE_NOTIFICATION_ID = 4102
+private val ALLOWED_APK_HOSTS = setOf(
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
 
 @Serializable
 private data class GitHubReleaseResponse(
@@ -92,8 +100,13 @@ class AppUpdater(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    private fun isTrustedApkUrl(url: String): Boolean {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        return parsed.scheme == "https" && parsed.host.lowercase() in ALLOWED_APK_HOSTS
+    }
+
     private fun BackendAndroidRelease.toUpdateInfoOrNull(): UpdateInfo? {
-        if (buildNumber <= BuildConfig.VERSION_CODE || apkUrl.isBlank()) return null
+        if (buildNumber <= BuildConfig.VERSION_CODE || !isTrustedApkUrl(apkUrl)) return null
         return UpdateInfo(
             buildNumber = buildNumber,
             versionName = versionName.ifBlank { "0.1.$buildNumber" },
@@ -171,8 +184,13 @@ class AppUpdater(private val context: Context) {
     ) = withContext(Dispatchers.IO) {
         var backoffMs = 3_000L
         while (currentCoroutineContext().isActive) {
+            var activeCall: Call? = null
+            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { activeCall?.cancel() }
             try {
-                apiClient.executeAuthorized {
+                apiClient.executeAuthorized(
+                    onCallCreated = { activeCall = it },
+                    streaming = true,
+                ) {
                     apiClient.buildAuthorizedGetRequest(
                         path = "/app/android-release/events",
                         accept = "text/event-stream",
@@ -210,9 +228,13 @@ class AppUpdater(private val context: Context) {
                     }
                 }
             } catch (ce: CancellationException) {
+                activeCall?.cancel()
                 throw ce
             } catch (_: Throwable) {
                 // 网络抖动或服务重启时指数退避重连
+            } finally {
+                cancelHandle.dispose()
+                activeCall = null
             }
             delay(backoffMs)
             backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
@@ -224,6 +246,7 @@ class AppUpdater(private val context: Context) {
         onProgress: (progress: Float, downloadedBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            require(isTrustedApkUrl(info.apkUrl)) { "不受信任的 APK 下载地址" }
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val tempFile = File(updatesDir, "universal-agent-android-dev.apk.part")
             val targetFile = File(updatesDir, "universal-agent-android-dev.apk")
