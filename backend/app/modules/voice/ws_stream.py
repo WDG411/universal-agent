@@ -172,6 +172,7 @@ async def handle_voice_websocket(
         "kb_ids": [],
         "models": {},
         "stream_pcm": False,
+        "client_tts": False,
     }
     pcm_buffer = bytearray()
     turn_counter = 0
@@ -223,6 +224,7 @@ async def handle_voice_websocket(
             audio_bytes=wav_bytes,
             text=pre_text,
             stream_pcm=bool(session_cfg.get("stream_pcm")),
+            skip_tts=bool(session_cfg.get("client_tts")),
             max_tts_concurrency=4,
         )
         adapter = _WsVoiceTransportAdapter(
@@ -284,6 +286,7 @@ async def handle_voice_websocket(
                         "kb_ids",
                         "models",
                         "stream_pcm",
+                        "client_tts",
                     ):
                         if key in data:
                             session_cfg[key] = data[key]

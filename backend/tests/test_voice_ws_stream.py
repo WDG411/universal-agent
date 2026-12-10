@@ -212,3 +212,54 @@ async def test_ws_voice_stream_pcm_emits_incremental_24k_pcm_frames(monkeypatch:
     assert all(m.get("media_type") == ws_stream.PCM_STREAM_MEDIA_TYPE for m in audio_metas)
     assert sum(len(b) for b in ws.sent_bytes) > 20_000
     assert any(m["type"] == "done" and m.get("status") == "completed" for m in ws.sent_json)
+
+
+@pytest.mark.asyncio
+async def test_ws_voice_client_tts_skips_server_synthesis(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = AccessIdentity(user_id=42, sid=uuid4())
+
+    async def _fake_auth(_ws: Any) -> AccessIdentity:
+        return identity
+
+    monkeypatch.setattr(ws_stream, "_authenticate_ws", _fake_auth)
+
+    thread_id = str(uuid4())
+    ws = _FakeWebSocket([
+        {
+            "type": "websocket.receive",
+            "text": json.dumps({
+                "type": "session_start",
+                "thread_id": thread_id,
+                "client_tts": True,
+            }),
+        },
+        {"type": "websocket.receive", "text": json.dumps({"type": "text_turn", "text": "端侧合成测试"})},
+    ])
+    voice_service = _FakeVoiceService()
+    chat_service = _FakeChatService()
+
+    await asyncio.wait_for(ws_stream.handle_voice_websocket(ws, voice_service, chat_service), timeout=5.0)
+
+    assert voice_service.preview_payloads == []
+    assert ws.sent_bytes == []
+    assert any(m["type"] == "token" for m in ws.sent_json)
+    assert any(m["type"] == "done" and m.get("status") == "completed" for m in ws.sent_json)
+
+
+def test_pack_sensevoice_assets_creates_valid_zip(tmp_path: Any) -> None:
+    import zipfile
+    from app.modules.voice.router import _collect_sensevoice_assets, _pack_sensevoice_zip
+
+    (tmp_path / "model.int8.onnx").write_bytes(b"fake-onnx-data")
+    (tmp_path / "tokens.txt").write_text("a 0\nb 1\n", encoding="utf-8")
+
+    assets = _collect_sensevoice_assets(tmp_path)
+    assert [a.name for a in assets] == ["model.int8.onnx", "tokens.txt"]
+
+    archive = _pack_sensevoice_zip(assets)
+    try:
+        assert archive.is_file()
+        with zipfile.ZipFile(archive, "r") as zf:
+            assert set(zf.namelist()) == {"model.int8.onnx", "tokens.txt"}
+    finally:
+        archive.unlink(missing_ok=True)
