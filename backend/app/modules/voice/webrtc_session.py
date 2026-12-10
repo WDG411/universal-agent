@@ -12,7 +12,7 @@ from contextlib import suppress
 import json
 import time
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import jwt
 
@@ -26,7 +26,7 @@ from app.infra.speech import (
 )
 from app.modules.runs.service import ChatService
 
-from .pipeline import VoiceTurnInput, VoiceTurnPipeline
+from .pipeline import FastSentenceSplitter, VoiceTurnInput, VoiceTurnPipeline
 from .service import VoiceService
 
 logger = get_logger(__name__)
@@ -154,6 +154,64 @@ class _LiveKitVoiceTransportAdapter:
         del payload
         await self.flush_audio()
         await self._send_json({"type": "done", "turn_id": self._turn_id, "status": status})
+
+
+def _build_webrtc_pipeline(
+    *,
+    voice_service: VoiceService,
+    chat_service: ChatService,
+) -> VoiceTurnPipeline:
+    """构造与 WebSocket 语音流一致的实时断句编排管道。"""
+    return VoiceTurnPipeline(
+        voice_service=voice_service,
+        chat_service=chat_service,
+        splitter_factory=FastSentenceSplitter,
+        stop_on_compliance_violation=True,
+        stop_on_chat_error=True,
+        default_error_code="VOICE_WEBRTC_ERROR",
+    )
+
+
+def _build_webrtc_turn_input(
+    *,
+    user_id: int,
+    session_cfg: dict[str, Any],
+    wav_bytes: bytes | None,
+    text_override: str | None,
+) -> tuple[VoiceTurnInput | None, tuple[str, str] | None]:
+    """校验并转换会话配置为 VoiceTurnInput（与 ws_stream 保持同一字段与类型约束）。"""
+    thread_raw = session_cfg.get("thread_id")
+    if not thread_raw:
+        return None, ("MISSING_THREAD", "缺少会话 ID")
+    try:
+        thread_uuid = UUID(str(thread_raw))
+    except ValueError:
+        return None, ("INVALID_THREAD", "会话 ID 格式无效")
+
+    raw_voice_id = session_cfg.get("voice_id")
+    try:
+        voice_uuid = UUID(str(raw_voice_id)) if raw_voice_id else None
+        kb_ids = [UUID(str(x)) for x in (session_cfg.get("kb_ids") or [])]
+    except ValueError:
+        return None, ("INVALID_PARAM", "音色或知识库 ID 格式无效")
+
+    raw_system_model = session_cfg.get("system_model_id")
+    turn_input = VoiceTurnInput(
+        user_id=user_id,
+        thread_id=thread_uuid,
+        asr_model_id=str(session_cfg.get("asr_model_id") or "local:sensevoice-small"),
+        voice_id=voice_uuid,
+        system_model_id=str(raw_system_model) if raw_system_model else None,
+        speed=max(0.8, min(1.4, float(session_cfg.get("speed") or 1.0))),
+        kb_ids=kb_ids,
+        models=dict(session_cfg.get("models") or {}),
+        audio_bytes=wav_bytes,
+        text=text_override,
+        stream_pcm=True,
+        skip_tts=bool(session_cfg.get("client_tts")),
+        max_tts_concurrency=4,
+    )
+    return turn_input, None
 
 
 class LiveKitVoiceSessionManager:
@@ -288,17 +346,24 @@ class LiveKitVoiceSessionManager:
         audio_source = rtc.AudioSource(_LIVEKIT_OUT_SAMPLE_RATE, _LIVEKIT_OUT_CHANNELS)
         local_track = rtc.LocalAudioTrack.create_audio_track("agent-voice", audio_source)
 
+        default_system_model = (
+            None if initial_cfg.get("voice_id") else "local:edge-tts:zh-CN-XiaoxiaoNeural"
+        )
         session_cfg: dict[str, Any] = {
             "thread_id": initial_cfg.get("thread_id"),
             "asr_model_id": initial_cfg.get("asr_model_id") or "local:sensevoice-small",
             "voice_id": initial_cfg.get("voice_id"),
-            "system_model_id": initial_cfg.get("system_model_id"),
+            "system_model_id": initial_cfg.get("system_model_id") or default_system_model,
             "speed": float(initial_cfg.get("speed") or 1.0),
-            "kb_ids": initial_cfg.get("kb_ids"),
-            "models": initial_cfg.get("models"),
+            "kb_ids": list(initial_cfg.get("kb_ids") or []),
+            "models": dict(initial_cfg.get("models") or {}),
             "stream_pcm": True,
             "client_tts": bool(initial_cfg.get("client_tts")),
         }
+        pipeline = _build_webrtc_pipeline(
+            voice_service=voice_service,
+            chat_service=chat_service,
+        )
 
         pcm_buffer = bytearray()
         active_turn_task: asyncio.Task[None] | None = None
@@ -340,9 +405,16 @@ class LiveKitVoiceSessionManager:
             current_turn_id = turn_counter
             last_activity[0] = time.monotonic()
 
-            thread_id = session_cfg.get("thread_id")
-            if not thread_id:
-                await send_json({"type": "error", "code": "MISSING_THREAD", "message": "请先初始化 thread_id"})
+            turn_input, err = _build_webrtc_turn_input(
+                user_id=user_id,
+                session_cfg=session_cfg,
+                wav_bytes=wav_bytes,
+                text_override=text_override,
+            )
+            if err is not None or turn_input is None:
+                code, message = err or ("INVALID_PARAM", "语音会话参数无效")
+                await send_json({"type": "error", "code": code, "message": message})
+                await send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
                 return
 
             await send_json({"type": "turn_start", "turn_id": current_turn_id})
@@ -352,24 +424,22 @@ class LiveKitVoiceSessionManager:
                 capture_pcm24k=capture_pcm24k,
                 clear_audio=clear_audio,
             )
-            pipeline = VoiceTurnPipeline(voice_service, chat_service)
-            await pipeline.run(
-                VoiceTurnInput(
-                    user_id=user_id,
-                    thread_id=str(thread_id),
-                    asr_model_id=str(session_cfg.get("asr_model_id") or "local:sensevoice-small"),
-                    voice_id=session_cfg.get("voice_id"),
-                    system_model_id=session_cfg.get("system_model_id"),
-                    speed=float(session_cfg.get("speed") or 1.0),
-                    kb_ids=session_cfg.get("kb_ids"),
-                    models=session_cfg.get("models"),
-                    wav_bytes=wav_bytes,
-                    transcript_override=text_override,
-                    stream_pcm=True,
-                    skip_tts=bool(session_cfg.get("client_tts")),
-                ),
-                adapter,
-            )
+            try:
+                await pipeline.execute(turn_input, adapter)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.exception(
+                    "LiveKit 语音轮次执行失败",
+                    room=room_name,
+                    turn_id=current_turn_id,
+                )
+                await send_json({
+                    "type": "error",
+                    "code": "VOICE_WEBRTC_ERROR",
+                    "message": f"语音处理异常：{exc}",
+                })
+                await send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
 
         async def consume_remote_audio(track: Any) -> None:
             stream = rtc.AudioStream(track, sample_rate=16_000, num_channels=1)
@@ -429,6 +499,19 @@ class LiveKitVoiceSessionManager:
             cmd = data.get("type")
 
             async def _handle_cmd() -> None:
+                nonlocal active_turn_task
+                try:
+                    await _dispatch_cmd()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "LiveKit DataChannel 命令处理异常",
+                        room=room_name,
+                        cmd=cmd,
+                    )
+
+            async def _dispatch_cmd() -> None:
                 nonlocal active_turn_task
                 if cmd == "ping":
                     await send_json({"type": "pong"})
