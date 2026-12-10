@@ -47,6 +47,8 @@ data class AppPreferences(
     val selectedModels: Map<String, String> = emptyMap(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoDownloadUpdates: Boolean = true,
+    val preferLocalAsr: Boolean = false,
+    val preferLocalTts: Boolean = false,
 )
 
 /**
@@ -132,6 +134,8 @@ class PreferencesStore(private val context: Context) {
         val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
+        val PREFER_LOCAL_ASR = booleanPreferencesKey("prefer_local_asr")
+        val PREFER_LOCAL_TTS = booleanPreferencesKey("prefer_local_tts")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -172,6 +176,8 @@ class PreferencesStore(private val context: Context) {
             selectedModels = decodedModels,
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
+            preferLocalAsr = prefs[Keys.PREFER_LOCAL_ASR] ?: false,
+            preferLocalTts = prefs[Keys.PREFER_LOCAL_TTS] ?: false,
         )
     }
 
@@ -275,6 +281,16 @@ class PreferencesStore(private val context: Context) {
     suspend fun updateAutoDownloadUpdates(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.AUTO_DOWNLOAD_UPDATES] = enabled
+        }
+    }
+
+    suspend fun updateLocalVoiceEngine(
+        preferLocalAsr: Boolean? = null,
+        preferLocalTts: Boolean? = null,
+    ) {
+        context.dataStore.edit { prefs ->
+            preferLocalAsr?.let { prefs[Keys.PREFER_LOCAL_ASR] = it }
+            preferLocalTts?.let { prefs[Keys.PREFER_LOCAL_TTS] = it }
         }
     }
 }

@@ -63,6 +63,7 @@ fun AppShell(viewModel: AppShellViewModel) {
     val sessionState by viewModel.sessionCoordinator.state.collectAsState()
     val chatState by viewModel.chatViewModel.state.collectAsState()
     val updateState by viewModel.updateCoordinator.state.collectAsState()
+    val localVoiceState by viewModel.localVoiceModelManager.state.collectAsState()
     val previewState by viewModel.voicePreviewController.state.collectAsState()
     val callState by viewModel.callController.state.collectAsState()
 
@@ -267,6 +268,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                             preview = previewState,
                             updateState = updateState,
                             canAccessConsole = sessionState.canAccessConsole,
+                            localVoice = localVoiceState,
                         ),
                         actions = SettingsActions(
                             onBack = {
@@ -297,6 +299,14 @@ fun AppShell(viewModel: AppShellViewModel) {
                             onCheckUpdate = viewModel.updateCoordinator::checkManually,
                             onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
                             onInstallUpdate = viewModel.updateCoordinator::installApk,
+                            onToggleLocalAsr = { enabled -> viewModel.updateLocalVoiceEngine(preferLocalAsr = enabled) },
+                            onToggleLocalTts = { enabled -> viewModel.updateLocalVoiceEngine(preferLocalTts = enabled) },
+                            onDownloadAsrModel = viewModel.localVoiceModelManager::downloadAsrModel,
+                            onDeleteAsrModel = viewModel.localVoiceModelManager::deleteAsrModel,
+                            onDownloadVoiceModel = viewModel.localVoiceModelManager::downloadVoiceModel,
+                            onDeleteVoiceModel = viewModel.localVoiceModelManager::deleteVoiceModel,
+                            onCancelModelDownload = viewModel.localVoiceModelManager::cancelActiveDownload,
+                            onClearLocalModels = viewModel.localVoiceModelManager::clearAllModels,
                         ),
                         modelsViewModel = viewModel.modelsViewModel,
                         knowledgeViewModel = viewModel.knowledgeViewModel,

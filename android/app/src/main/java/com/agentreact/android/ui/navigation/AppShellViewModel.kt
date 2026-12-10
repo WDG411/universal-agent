@@ -31,6 +31,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
     val container = AppContainer(application = application, appScope = scope)
     val prefs: StateFlow<AppPreferences> = container.prefs
     val mediaRepository = container.deviceMediaRepository
+    val localVoiceModelManager = container.localVoiceModelManager
 
     val chatViewModel = ChatViewModel(
         chatRepository = container.chatRepository,
@@ -180,6 +181,18 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
 
     fun updateAutoDownloadUpdates(enabled: Boolean) {
         scope.launch { container.prefsStore.updateAutoDownloadUpdates(enabled) }
+    }
+
+    fun updateLocalVoiceEngine(
+        preferLocalAsr: Boolean? = null,
+        preferLocalTts: Boolean? = null,
+    ) {
+        scope.launch {
+            container.prefsStore.updateLocalVoiceEngine(
+                preferLocalAsr = preferLocalAsr,
+                preferLocalTts = preferLocalTts,
+            )
+        }
     }
 
     override fun onCleared() {
