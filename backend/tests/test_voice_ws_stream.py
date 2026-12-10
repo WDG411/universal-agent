@@ -1,15 +1,18 @@
-"""端到端测试全双工语音 WebSocket 主链路（防止 run_turn 缩进回归与音色互斥字段冲突）。"""
+"""端到端测试全双工语音 WebSocket 主链路（防止 run_turn 缩进回归、音色互斥冲突并验证流式 PCM 直推）。"""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+import io
 import json
 from types import SimpleNamespace
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
+import av
+import numpy as np
 import pytest
 
 from app.modules.auth.sessions import AccessIdentity
@@ -85,6 +88,21 @@ class _FakeChatService:
         yield SimpleNamespace(event="done", data={"status": "completed"})
 
 
+def _make_real_mp3_bytes(duration_sec: float = 0.6, rate: int = 24_000) -> bytes:
+    buf = io.BytesIO()
+    out = av.open(buf, mode="w", format="mp3")
+    stream = out.add_stream("libmp3lame", rate=rate)
+    samples = (np.sin(2 * np.pi * 440 * np.arange(int(rate * duration_sec)) / rate) * 12000).astype(np.int16)
+    frame = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="s16", layout="mono")
+    frame.sample_rate = rate
+    for pkt in stream.encode(frame):
+        out.mux(pkt)
+    for pkt in stream.encode(None):
+        out.mux(pkt)
+    out.close()
+    return buf.getvalue()
+
+
 @pytest.mark.asyncio
 async def test_ws_voice_text_turn_emits_transcript_tokens_audio_and_done(monkeypatch: pytest.MonkeyPatch) -> None:
     identity = AccessIdentity(user_id=42, sid=uuid4())
@@ -125,7 +143,6 @@ async def test_ws_voice_custom_voice_id_auto_clears_default_system_model_id(monk
 
     thread_id = str(uuid4())
     custom_voice_id = uuid4()
-    # 模拟客户端只传 voice_id 而未显式传 system_model_id=None
     ws = _FakeWebSocket([
         {
             "type": "websocket.receive",
@@ -143,10 +160,55 @@ async def test_ws_voice_custom_voice_id_auto_clears_default_system_model_id(monk
 
     await asyncio.wait_for(ws_stream.handle_voice_websocket(ws, voice_service, chat_service), timeout=3.0)
 
-    # 未出现任何 TTS_FAILED 错误，且 PlaybackRequest 的互斥校验通过
     assert not any(m.get("code") == "TTS_FAILED" for m in ws.sent_json)
     assert any(m["type"] == "done" and m.get("status") == "completed" for m in ws.sent_json)
     assert len(voice_service.preview_payloads) >= 1
     assert voice_service.preview_payloads[0].voice_id == custom_voice_id
     assert voice_service.preview_payloads[0].system_model_id is None
     assert len(voice_service.transcribe_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_ws_voice_stream_pcm_emits_incremental_24k_pcm_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = AccessIdentity(user_id=42, sid=uuid4())
+
+    async def _fake_auth(_ws: Any) -> AccessIdentity:
+        return identity
+
+    monkeypatch.setattr(ws_stream, "_authenticate_ws", _fake_auth)
+
+    real_mp3 = _make_real_mp3_bytes(duration_sec=0.6)
+
+    class _StreamingMp3VoiceService(_FakeVoiceService):
+        async def preview(self, user_id: int, payload: PlaybackRequest):
+            self.preview_payloads.append(payload)
+
+            async def _gen() -> AsyncGenerator[bytes, None]:
+                for i in range(0, len(real_mp3), 1024):
+                    yield real_mp3[i:i + 1024]
+                    await asyncio.sleep(0)
+
+            return _gen(), "audio/mpeg"
+
+    thread_id = str(uuid4())
+    ws = _FakeWebSocket([
+        {
+            "type": "websocket.receive",
+            "text": json.dumps({
+                "type": "session_start",
+                "thread_id": thread_id,
+                "stream_pcm": True,
+            }),
+        },
+        {"type": "websocket.receive", "text": json.dumps({"type": "text_turn", "text": "测试流式 PCM"})},
+    ])
+    voice_service = _StreamingMp3VoiceService()
+    chat_service = _FakeChatService()
+
+    await asyncio.wait_for(ws_stream.handle_voice_websocket(ws, voice_service, chat_service), timeout=5.0)
+
+    audio_metas = [m for m in ws.sent_json if m.get("type") == "audio_meta"]
+    assert len(audio_metas) >= 2
+    assert all(m.get("media_type") == ws_stream.PCM_STREAM_MEDIA_TYPE for m in audio_metas)
+    assert sum(len(b) for b in ws.sent_bytes) > 20_000
+    assert any(m["type"] == "done" and m.get("status") == "completed" for m in ws.sent_json)
