@@ -70,7 +70,7 @@ class WsVoiceTransport(
 
     private fun openSocket(threadId: String, prefs: AppPreferences) {
         val req = api.buildVoiceWebSocketRequest()
-        webSocket = api.httpClient.newWebSocket(
+        webSocket = api.streamClient.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
