@@ -10,8 +10,6 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -51,17 +49,20 @@ interface OnDeviceSpeechProcessor {
  * 基于官方 `sherpa-onnx 1.13.8 (arm64-v8a)` 原生 JNI 的手机端离线推理引擎：
  * - ASR：加载 `SenseVoiceSmall`（`model.int8.onnx` + `tokens.txt`），启用逆文本正则化（ITN）；
  * - TTS：加载用户自有 Piper VITS `.onnx` 音色包（自动定位 `.onnx` / `tokens.txt` / `lexicon.txt` / `espeak-ng-data` / `dict`）；
- * - 支持通话启动时并行预热（消除首轮冷启动卡顿）、多核线程自适应（最高 4 核）与流式回调合成（支持毫秒级打断）。
+ * - 原生会话创建统一串行化（避免并发初始化 Ort::Env / espeak-ng 全局状态引发 JNI 崩溃与内存峰值抖动），
+ *   并使用稳定验证的 `tts.generate()` 替代原生 JNI 回调。
  */
 class SherpaOnnxSpeechProcessor(
     private val modelManager: LocalVoiceModelManager,
 ) : OnDeviceSpeechProcessor {
 
+    private val nativeInitLock = Any()
     private val asrLock = Any()
     private val ttsLock = Any()
 
-    // 现代 8 核 ARM64 手机上 4 线程是 ONNX Runtime 推理速度与核间调度的最佳平衡点
-    private val inferenceThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+    // SenseVoiceSmall 启用 2-3 核加速识别，Piper VITS 保持 2 核避免小张量线程同步开销与内存飙升
+    private val asrThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 3)
+    private val ttsThreads: Int = 2
 
     @Volatile
     private var cachedAsrPath: String? = null
@@ -74,19 +75,16 @@ class SherpaOnnxSpeechProcessor(
     override fun resolveReadiness(prefs: AppPreferences): OnDeviceVoiceReadiness =
         resolveOnDeviceVoiceReadiness(prefs, modelManager)
 
-    override suspend fun prewarm(asrDir: File?, ttsDir: File?) = coroutineScope {
-        val asrJob = asrDir?.let { dir ->
-            async(Dispatchers.Default) {
-                synchronized(asrLock) { getOrCreateRecognizerLocked(dir) }
-            }
+    /**
+     * 串行预热端侧 ASR 与 TTS 模型：避免并发构造两个 ONNX Runtime / espeak-ng 原生会话引发崩溃或 OOM。
+     */
+    override suspend fun prewarm(asrDir: File?, ttsDir: File?) = withContext(Dispatchers.Default) {
+        if (asrDir != null) {
+            synchronized(asrLock) { getOrCreateRecognizerLocked(asrDir) }
         }
-        val ttsJob = ttsDir?.let { dir ->
-            async(Dispatchers.Default) {
-                synchronized(ttsLock) { getOrCreateTtsLocked(dir) }
-            }
+        if (ttsDir != null) {
+            synchronized(ttsLock) { getOrCreateTtsLocked(ttsDir) }
         }
-        asrJob?.await()
-        ttsJob?.await()
         Unit
     }
 
@@ -137,43 +135,11 @@ class SherpaOnnxSpeechProcessor(
         speed: Float,
         isActive: () -> Boolean,
         onChunk: (SynthesizedPcmAudio) -> Unit,
-    ) = withContext(Dispatchers.Default) {
-        val cleaned = text.trim()
-        if (cleaned.isEmpty() || !isActive()) return@withContext
-
-        synchronized(ttsLock) {
-            if (!isActive()) return@synchronized
-            val tts = getOrCreateTtsLocked(ttsDir) ?: return@synchronized
-            val sampleRate = tts.sampleRate().coerceAtLeast(8_000)
-            var emittedViaCallback = false
-            val audio = tts.generateWithCallback(
-                text = cleaned,
-                sid = 0,
-                speed = speed.coerceIn(0.8f, 1.4f),
-            ) { samples ->
-                if (!isActive()) {
-                    0
-                } else {
-                    if (samples.isNotEmpty()) {
-                        emittedViaCallback = true
-                        onChunk(
-                            SynthesizedPcmAudio(
-                                pcm16Bytes = floatSamplesToPcm16Le(samples),
-                                sampleRate = sampleRate,
-                            ),
-                        )
-                    }
-                    1
-                }
-            }
-            if (!emittedViaCallback && isActive() && audio.samples.isNotEmpty() && audio.sampleRate > 0) {
-                onChunk(
-                    SynthesizedPcmAudio(
-                        pcm16Bytes = floatSamplesToPcm16Le(audio.samples),
-                        sampleRate = audio.sampleRate,
-                    ),
-                )
-            }
+    ) {
+        if (!isActive()) return
+        val full = synthesizeClause(ttsDir, text, speed) ?: return
+        if (isActive() && full.pcm16Bytes.isNotEmpty()) {
+            onChunk(full)
         }
     }
 
@@ -195,32 +161,37 @@ class SherpaOnnxSpeechProcessor(
         if (cachedAsrPath == dirPath && cachedRecognizer != null) {
             return cachedRecognizer
         }
-        runCatching { cachedRecognizer?.release() }
-        cachedRecognizer = null
-        cachedAsrPath = null
-
-        val modelFile = findPreferredAsrModel(asrDir) ?: return null
-        val tokensFile = findFileByName(asrDir, "tokens.txt") ?: return null
-
-        val config = OfflineRecognizerConfig(
-            modelConfig = OfflineModelConfig(
-                senseVoice = OfflineSenseVoiceModelConfig(
-                    model = modelFile.absolutePath,
-                    language = "auto",
-                    useInverseTextNormalization = true,
-                ),
-                tokens = tokensFile.absolutePath,
-                numThreads = inferenceThreads,
-                debug = false,
-                provider = "cpu",
-            ),
-        )
-        return runCatching {
-            OfflineRecognizer(assetManager = null, config = config).also {
-                cachedRecognizer = it
-                cachedAsrPath = dirPath
+        return synchronized(nativeInitLock) {
+            if (cachedAsrPath == dirPath && cachedRecognizer != null) {
+                return@synchronized cachedRecognizer
             }
-        }.getOrNull()
+            runCatching { cachedRecognizer?.release() }
+            cachedRecognizer = null
+            cachedAsrPath = null
+
+            val modelFile = findPreferredAsrModel(asrDir) ?: return@synchronized null
+            val tokensFile = findFileByName(asrDir, "tokens.txt") ?: return@synchronized null
+
+            val config = OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    senseVoice = OfflineSenseVoiceModelConfig(
+                        model = modelFile.absolutePath,
+                        language = "auto",
+                        useInverseTextNormalization = true,
+                    ),
+                    tokens = tokensFile.absolutePath,
+                    numThreads = asrThreads,
+                    debug = false,
+                    provider = "cpu",
+                ),
+            )
+            runCatching {
+                OfflineRecognizer(assetManager = null, config = config).also {
+                    cachedRecognizer = it
+                    cachedAsrPath = dirPath
+                }
+            }.getOrNull()
+        }
     }
 
     private fun getOrCreateTtsLocked(ttsDir: File): OfflineTts? {
@@ -228,39 +199,44 @@ class SherpaOnnxSpeechProcessor(
         if (cachedTtsPath == dirPath && cachedTts != null) {
             return cachedTts
         }
-        runCatching { cachedTts?.release() }
-        cachedTts = null
-        cachedTtsPath = null
-
-        val onnxFile = ttsDir.walkTopDown()
-            .firstOrNull { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
-            ?: return null
-        val tokensFile = findFileByName(ttsDir, "tokens.txt") ?: return null
-        val lexiconFile = findFileByName(ttsDir, "lexicon.txt")
-        val dataDir = findDirByName(ttsDir, "espeak-ng-data")
-        val dictDir = findDirByName(ttsDir, "dict")
-
-        val config = OfflineTtsConfig(
-            model = OfflineTtsModelConfig(
-                vits = OfflineTtsVitsModelConfig(
-                    model = onnxFile.absolutePath,
-                    lexicon = lexiconFile?.absolutePath.orEmpty(),
-                    tokens = tokensFile.absolutePath,
-                    dataDir = dataDir?.absolutePath.orEmpty(),
-                    dictDir = dictDir?.absolutePath.orEmpty(),
-                ),
-                numThreads = inferenceThreads,
-                debug = false,
-                provider = "cpu",
-            ),
-            maxNumSentences = 1,
-        )
-        return runCatching {
-            OfflineTts(assetManager = null, config = config).also {
-                cachedTts = it
-                cachedTtsPath = dirPath
+        return synchronized(nativeInitLock) {
+            if (cachedTtsPath == dirPath && cachedTts != null) {
+                return@synchronized cachedTts
             }
-        }.getOrNull()
+            runCatching { cachedTts?.release() }
+            cachedTts = null
+            cachedTtsPath = null
+
+            val onnxFile = ttsDir.walkTopDown()
+                .firstOrNull { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
+                ?: return@synchronized null
+            val tokensFile = findFileByName(ttsDir, "tokens.txt") ?: return@synchronized null
+            val lexiconFile = findFileByName(ttsDir, "lexicon.txt")
+            val dataDir = findDirByName(ttsDir, "espeak-ng-data")
+            val dictDir = findDirByName(ttsDir, "dict")
+
+            val config = OfflineTtsConfig(
+                model = OfflineTtsModelConfig(
+                    vits = OfflineTtsVitsModelConfig(
+                        model = onnxFile.absolutePath,
+                        lexicon = lexiconFile?.absolutePath.orEmpty(),
+                        tokens = tokensFile.absolutePath,
+                        dataDir = dataDir?.absolutePath.orEmpty(),
+                        dictDir = dictDir?.absolutePath.orEmpty(),
+                    ),
+                    numThreads = ttsThreads,
+                    debug = false,
+                    provider = "cpu",
+                ),
+                maxNumSentences = 1,
+            )
+            runCatching {
+                OfflineTts(assetManager = null, config = config).also {
+                    cachedTts = it
+                    cachedTtsPath = dirPath
+                }
+            }.getOrNull()
+        }
     }
 
     private fun findPreferredAsrModel(dir: File): File? {
