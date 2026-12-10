@@ -1,7 +1,9 @@
 """全双工二进制 WebSocket 实时语音对话通道（WS /api/voice/ws）：
 
 - 上行：客户端边说边推 16kHz/16bit 单声道原始 PCM 二进制帧，停顿时发 `speech_end` 零上传延迟触发转写；
-- 下行：LLM 流式生成配合首句逗号快切（>=5字即起播），TTS 音频以原始二进制帧直推（无 Base64 膨胀）；
+- 下行：LLM 流式生成配合首句逗号/16字极速快切，支持两种音频下发模式：
+  1) `stream_pcm=true`（新版客户端）：TTS 边合成边增量解码为 24kHz/16bit 单声道原始 PCM 分片直推，消除整句攒包与端侧 MediaPlayer 冷启动延迟；
+  2) `stream_pcm=false`（兼容旧版客户端）：按句拼接原始 MP3/WAV 整帧下发；
 - 打断：同一条长连接接收 `interrupt` 指令，毫秒级级联取消在途 LLM 与 TTS 任务。
 """
 
@@ -15,7 +17,9 @@ import struct
 from typing import Any
 from uuid import UUID
 
+import av
 from fastapi import WebSocket, WebSocketDisconnect
+import numpy as np
 
 from app.core.exceptions import ApplicationError, UnauthorizedError
 from app.core.logging import get_logger
@@ -33,7 +37,12 @@ from .service import VoiceService
 
 logger = get_logger(__name__)
 
-_FIRST_CLAUSE_MIN_CHARS = 5
+PCM_STREAM_SAMPLE_RATE = 24_000
+PCM_STREAM_MEDIA_TYPE = f"audio/pcm;rate={PCM_STREAM_SAMPLE_RATE};channels=1;bits=16"
+_PCM_MIN_EMIT_BYTES = 4_800  # 100ms @ 24kHz s16le mono (48,000 B/s)
+
+_FIRST_CLAUSE_MIN_CHARS = 4
+_FIRST_CLAUSE_HARD_CHARS = 16
 _NEXT_SENTENCE_MIN_CHARS = 8
 _LONG_COMMA_SPLIT_CHARS = 24
 _MAX_CHUNK_CHARS = 80
@@ -42,8 +51,12 @@ _SENTENCE_END_RE = re.compile(r"[。！？!?；;\n]|\.(?=\s)")
 _COMMA_RE = re.compile(r"[，,、：:]")
 
 
+def _has_spoken_chars(text: str) -> bool:
+    return any(ch.isalnum() for ch in text)
+
+
 class FastSentenceBuffer:
-    """低延迟流式断句缓冲区：首句遇逗号满 5 字即刻触发 TTS，显著降低首字发声延迟（TTFA）。"""
+    """低延迟流式断句缓冲区：首句遇标点满 4 字或无标点满 16 字即刻触发 TTS，显著降低首字发声延迟（TTFA）。"""
 
     def __init__(self) -> None:
         self._full = ""
@@ -77,24 +90,38 @@ class FastSentenceBuffer:
             if not slice_text:
                 break
 
-            # 首句极速起播：遇到逗号/顿号/冒号/句末且满 5 字立刻送出
+            # 首句极速起播：遇到标点满 4 字立刻送出；无标点超过 16 字也立刻切分抢跑
             if self._emitted_count == 0:
                 m = _FIRST_CLAUSE_RE.search(slice_text)
-                if m is not None:
+                if m is not None and m.end() <= _FIRST_CLAUSE_HARD_CHARS + 4:
                     cleaned = _clean_spoken_fragment(slice_text[:m.end()])
-                    if len(cleaned) >= _FIRST_CLAUSE_MIN_CHARS or (flush and cleaned):
+                    if _has_spoken_chars(cleaned) and (len(cleaned) >= _FIRST_CLAUSE_MIN_CHARS or flush):
                         sentences.append(cleaned)
                         self._emitted_count += 1
                         consumed += m.end()
                         continue
+                if not flush and len(slice_text) >= _FIRST_CLAUSE_HARD_CHARS:
+                    # 若紧邻硬切点有句末标点，一并吞掉避免留下孤立标点
+                    cut = _FIRST_CLAUSE_HARD_CHARS
+                    if cut < len(slice_text) and _SENTENCE_END_RE.match(slice_text[cut]):
+                        cut += 1
+                    cleaned = _clean_spoken_fragment(slice_text[:cut])
+                    if _has_spoken_chars(cleaned):
+                        sentences.append(cleaned)
+                        self._emitted_count += 1
+                    consumed += cut
+                    continue
 
             # 后续常规断句：优先按句末标点切分
             m = _SENTENCE_END_RE.search(slice_text)
             if m is not None:
                 cleaned = _clean_spoken_fragment(slice_text[:m.end()])
-                if len(cleaned) >= _NEXT_SENTENCE_MIN_CHARS or (flush and cleaned):
+                if _has_spoken_chars(cleaned) and (len(cleaned) >= _NEXT_SENTENCE_MIN_CHARS or flush):
                     sentences.append(cleaned)
                     self._emitted_count += 1
+                    consumed += m.end()
+                    continue
+                if not _has_spoken_chars(cleaned):
                     consumed += m.end()
                     continue
 
@@ -103,7 +130,7 @@ class FastSentenceBuffer:
                 cm = _COMMA_RE.search(slice_text, _NEXT_SENTENCE_MIN_CHARS)
                 if cm is not None:
                     cleaned = _clean_spoken_fragment(slice_text[:cm.end()])
-                    if cleaned:
+                    if _has_spoken_chars(cleaned):
                         sentences.append(cleaned)
                         self._emitted_count += 1
                         consumed += cm.end()
@@ -112,7 +139,7 @@ class FastSentenceBuffer:
             # 硬上限保护
             if not flush and len(slice_text) >= _MAX_CHUNK_CHARS:
                 cleaned = _clean_spoken_fragment(slice_text[:_MAX_CHUNK_CHARS])
-                if cleaned:
+                if _has_spoken_chars(cleaned):
                     sentences.append(cleaned)
                     self._emitted_count += 1
                 consumed += _MAX_CHUNK_CHARS
@@ -122,13 +149,152 @@ class FastSentenceBuffer:
 
         if flush and consumed < len(remaining):
             tail = _clean_spoken_fragment(remaining[consumed:])
-            if tail and any(ch.isalnum() for ch in tail):
+            if _has_spoken_chars(tail):
                 sentences.append(tail)
                 self._emitted_count += 1
             consumed = len(remaining)
 
         self._cursor += consumed
         return sentences
+
+
+class StreamingPcmDecoder:
+    """将上游流式 MP3 / WAV 分片增量解码并重采样为 24kHz 16-bit 单声道 PCM 分片。"""
+
+    def __init__(
+        self,
+        media_type: str,
+        *,
+        target_rate: int = PCM_STREAM_SAMPLE_RATE,
+        min_emit_bytes: int = _PCM_MIN_EMIT_BYTES,
+    ) -> None:
+        self._media_type = media_type.lower()
+        self._target_rate = target_rate
+        self._min_emit_bytes = min_emit_bytes
+        self._is_wav = "wav" in self._media_type
+        self._is_mp3 = "mpeg" in self._media_type or "mp3" in self._media_type
+        self._out_buf = bytearray()
+
+        self._mp3_codec = av.CodecContext.create("mp3", "r") if self._is_mp3 else None
+        self._resampler = av.AudioResampler(format="s16", layout="mono", rate=target_rate)
+
+        self._wav_header_buf = bytearray()
+        self._wav_header_parsed = False
+        self._wav_rate = target_rate
+        self._wav_channels = 1
+        self._wav_bits = 16
+        self._wav_remainder = bytearray()
+
+    def _drain_ready_chunks(self, *, flush: bool = False) -> list[bytes]:
+        chunks: list[bytes] = []
+        while len(self._out_buf) >= self._min_emit_bytes:
+            take = self._min_emit_bytes - (self._min_emit_bytes % 2)
+            chunks.append(bytes(self._out_buf[:take]))
+            del self._out_buf[:take]
+        if flush and len(self._out_buf) >= 2:
+            even_len = len(self._out_buf) - (len(self._out_buf) % 2)
+            chunks.append(bytes(self._out_buf[:even_len]))
+            self._out_buf.clear()
+        return chunks
+
+    def _push_audio_frame(self, af: av.AudioFrame) -> None:
+        for rf in self._resampler.resample(af):
+            self._out_buf.extend(bytes(rf.planes[0]))
+
+    def _feed_mp3(self, data: bytes) -> None:
+        assert self._mp3_codec is not None
+        for pkt in self._mp3_codec.parse(data):
+            try:
+                for af in self._mp3_codec.decode(pkt):
+                    self._push_audio_frame(af)
+            except av.InvalidDataError:
+                continue
+
+    def _feed_wav_pcm(self, pcm_bytes: bytes) -> None:
+        if not pcm_bytes or self._wav_bits != 16:
+            return
+        frame_bytes = 2 * self._wav_channels
+        self._wav_remainder.extend(pcm_bytes)
+        usable = len(self._wav_remainder) - (len(self._wav_remainder) % frame_bytes)
+        if usable <= 0:
+            return
+        raw = bytes(self._wav_remainder[:usable])
+        del self._wav_remainder[:usable]
+
+        if self._wav_rate == self._target_rate and self._wav_channels == 1:
+            self._out_buf.extend(raw)
+            return
+
+        arr = np.frombuffer(raw, dtype=np.int16)
+        if self._wav_channels > 1:
+            arr = arr.reshape(-1, self._wav_channels).mean(axis=1).astype(np.int16)
+        af = av.AudioFrame.from_ndarray(arr.reshape(1, -1), format="s16", layout="mono")
+        af.sample_rate = self._wav_rate
+        self._push_audio_frame(af)
+
+    def _parse_wav_header(self) -> bytes | None:
+        buf = self._wav_header_buf
+        if len(buf) < 44 or buf[:4] != b"RIFF" or buf[8:12] != b"WAVE":
+            return None
+        pos = 12
+        while pos + 8 <= len(buf):
+            chunk_id = bytes(buf[pos:pos + 4])
+            chunk_size = struct.unpack_from("<I", buf, pos + 4)[0]
+            pos += 8
+            if chunk_id == b"fmt ":
+                if pos + chunk_size > len(buf):
+                    return None
+                if chunk_size >= 16:
+                    _, channels, sample_rate, _, _, bits = struct.unpack_from("<HHIIHH", buf, pos)
+                    self._wav_channels = max(1, int(channels))
+                    self._wav_rate = max(8_000, int(sample_rate))
+                    self._wav_bits = int(bits)
+                pos += chunk_size + (chunk_size % 2)
+            elif chunk_id == b"data":
+                self._wav_header_parsed = True
+                return bytes(buf[pos:])
+            else:
+                if pos + chunk_size > len(buf):
+                    return None
+                pos += chunk_size + (chunk_size % 2)
+        return None
+
+    def feed(self, data: bytes) -> list[bytes]:
+        if not data:
+            return []
+        if self._is_mp3:
+            self._feed_mp3(data)
+            return self._drain_ready_chunks(flush=False)
+        if self._is_wav:
+            if not self._wav_header_parsed:
+                self._wav_header_buf.extend(data)
+                initial_pcm = self._parse_wav_header()
+                if initial_pcm is None:
+                    return []
+                self._wav_header_buf.clear()
+                self._feed_wav_pcm(initial_pcm)
+            else:
+                self._feed_wav_pcm(data)
+            return self._drain_ready_chunks(flush=False)
+        return []
+
+    def flush(self) -> list[bytes]:
+        if self._is_mp3 and self._mp3_codec is not None:
+            for pkt in self._mp3_codec.parse(b""):
+                try:
+                    for af in self._mp3_codec.decode(pkt):
+                        self._push_audio_frame(af)
+                except av.InvalidDataError:
+                    continue
+            with suppress(av.InvalidDataError, av.EOFError):
+                for af in self._mp3_codec.decode(None):
+                    self._push_audio_frame(af)
+            for rf in self._resampler.resample(None):
+                self._out_buf.extend(bytes(rf.planes[0]))
+        elif self._is_wav and self._wav_header_parsed:
+            for rf in self._resampler.resample(None):
+                self._out_buf.extend(bytes(rf.planes[0]))
+        return self._drain_ready_chunks(flush=True)
 
 
 def _pcm16_to_wav(pcm: bytes, sample_rate: int = 16_000) -> bytes:
@@ -218,6 +384,7 @@ async def handle_voice_websocket(
         "speed": 1.0,
         "kb_ids": [],
         "models": {},
+        "stream_pcm": False,
     }
     pcm_buffer = bytearray()
     turn_counter = 0
@@ -260,6 +427,7 @@ async def handle_voice_websocket(
         system_model_id = str(session_cfg.get("system_model_id")) if session_cfg.get("system_model_id") else None
         speed = max(0.8, min(1.4, float(session_cfg.get("speed") or 1.0)))
         models = dict(session_cfg.get("models") or {})
+        stream_pcm = bool(session_cfg.get("stream_pcm"))
 
         if pre_text is not None and pre_text.strip():
             user_text = pre_text.strip()
@@ -281,28 +449,55 @@ async def handle_voice_websocket(
 
         await send_json_safe({"type": "transcript", "turn_id": turn_id, "text": user_text})
 
-        tts_sem = asyncio.Semaphore(2)
-        tts_tasks: list[tuple[int, asyncio.Task[tuple[str, bytes] | None]]] = []
+        tts_sem = asyncio.Semaphore(4)
+        # 每句独立队列：流式 PCM 模式下边合成边推入分片，_drain_audio 按句序实时消费，消除整句攒包等待。
+        tts_entries: list[tuple[int, asyncio.Queue[tuple[str, bytes] | Exception | None], asyncio.Task[None]]] = []
         tts_cancelled = False
         sentence_buf = FastSentenceBuffer()
         next_seq = 0
         chat_finished = asyncio.Event()
         tts_notify = asyncio.Event()
 
-        async def _synthesize_clause(clause: str) -> tuple[str, bytes] | None:
-            async with tts_sem:
-                payload = PlaybackRequest(
-                    voice_id=voice_uuid,
-                    system_model_id=system_model_id,
-                    speed=speed,
-                    text=clause,
-                )
-                stream, media_type = await voice_service.preview(identity.user_id, payload)
-                chunks: list[bytes] = []
-                async with aclosing(stream):
-                    async for part in stream:
-                        chunks.append(part)
-                return media_type, b"".join(chunks)
+        async def _synthesize_clause(
+            clause: str,
+            out_q: asyncio.Queue[tuple[str, bytes] | Exception | None],
+        ) -> None:
+            try:
+                async with tts_sem:
+                    payload = PlaybackRequest(
+                        voice_id=voice_uuid,
+                        system_model_id=system_model_id,
+                        speed=speed,
+                        text=clause,
+                    )
+                    stream, media_type = await voice_service.preview(identity.user_id, payload)
+                    if stream_pcm and ("mpeg" in media_type.lower() or "mp3" in media_type.lower() or "wav" in media_type.lower()):
+                        decoder = StreamingPcmDecoder(media_type)
+                        async with aclosing(stream):
+                            async for part in stream:
+                                if tts_cancelled:
+                                    return
+                                for pcm_chunk in decoder.feed(part):
+                                    await out_q.put((PCM_STREAM_MEDIA_TYPE, pcm_chunk))
+                        if not tts_cancelled:
+                            for pcm_chunk in decoder.flush():
+                                await out_q.put((PCM_STREAM_MEDIA_TYPE, pcm_chunk))
+                    else:
+                        chunks: list[bytes] = []
+                        async with aclosing(stream):
+                            async for part in stream:
+                                if tts_cancelled:
+                                    return
+                                chunks.append(part)
+                        merged = b"".join(chunks)
+                        if merged and not tts_cancelled:
+                            await out_q.put((media_type, merged))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                await out_q.put(exc)
+            finally:
+                await out_q.put(None)
 
         def _schedule_clause(clause: str) -> None:
             nonlocal next_seq
@@ -310,19 +505,23 @@ async def handle_voice_websocket(
                 return
             seq = next_seq
             next_seq += 1
-            tts_tasks.append((seq, asyncio.create_task(_synthesize_clause(clause))))
+            q: asyncio.Queue[tuple[str, bytes] | Exception | None] = asyncio.Queue()
+            task = asyncio.create_task(_synthesize_clause(clause, q))
+            tts_entries.append((seq, q, task))
             tts_notify.set()
 
         async def _cancel_tts() -> None:
             nonlocal tts_cancelled
             tts_cancelled = True
-            for _, t in tts_tasks:
+            for _, q, t in tts_entries:
                 if not t.done():
                     t.cancel()
-            for _, t in tts_tasks:
+                with suppress(Exception):
+                    q.put_nowait(None)
+            for _, _, t in tts_entries:
                 with suppress(asyncio.CancelledError, Exception):
                     await t
-            tts_tasks.clear()
+            tts_entries.clear()
             tts_notify.set()
 
         async def _drain_audio() -> None:
@@ -330,28 +529,28 @@ async def handle_voice_websocket(
             while True:
                 if tts_cancelled:
                     return
-                if idx < len(tts_tasks):
-                    seq, t = tts_tasks[idx]
+                if idx < len(tts_entries):
+                    seq, q, _ = tts_entries[idx]
                     idx += 1
-                    try:
-                        res = await t
-                    except asyncio.CancelledError:
-                        return
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("WS 语音单句合成失败", seq=seq, reason=str(exc))
-                        safe_msg = exc.message if isinstance(exc, ApplicationError) else "语音合成失败"
-                        await send_json_safe({"type": "error", "code": "TTS_FAILED", "message": safe_msg})
-                        continue
-                    if tts_cancelled or res is None:
-                        return
-                    media_type, raw_audio = res
-                    if raw_audio:
-                        await send_audio_frame(turn_id, seq, media_type, raw_audio)
+                    while True:
+                        if tts_cancelled:
+                            return
+                        item = await q.get()
+                        if item is None or tts_cancelled:
+                            break
+                        if isinstance(item, Exception):
+                            logger.warning("WS 语音单句合成失败", seq=seq, reason=str(item))
+                            safe_msg = item.message if isinstance(item, ApplicationError) else "语音合成失败"
+                            await send_json_safe({"type": "error", "code": "TTS_FAILED", "message": safe_msg})
+                            break
+                        media_type, raw_audio = item
+                        if raw_audio:
+                            await send_audio_frame(turn_id, seq, media_type, raw_audio)
                 elif chat_finished.is_set():
                     return
                 else:
                     tts_notify.clear()
-                    if idx < len(tts_tasks) or chat_finished.is_set() or tts_cancelled:
+                    if idx < len(tts_entries) or chat_finished.is_set() or tts_cancelled:
                         continue
                     await tts_notify.wait()
 
@@ -465,7 +664,16 @@ async def handle_voice_websocket(
                 if cmd == "ping":
                     await send_json_safe({"type": "pong"})
                 elif cmd == "session_start":
-                    for key in ("thread_id", "asr_model_id", "voice_id", "system_model_id", "speed", "kb_ids", "models"):
+                    for key in (
+                        "thread_id",
+                        "asr_model_id",
+                        "voice_id",
+                        "system_model_id",
+                        "speed",
+                        "kb_ids",
+                        "models",
+                        "stream_pcm",
+                    ):
                         if key in data:
                             session_cfg[key] = data[key]
                     # 兼容客户端切换自定义音色时未显式清空默认 system_model_id，或切换系统音色时未清零 voice_id
