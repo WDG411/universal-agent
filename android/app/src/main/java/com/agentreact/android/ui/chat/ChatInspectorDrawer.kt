@@ -1,5 +1,11 @@
 package com.agentreact.android.ui.chat
 
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -29,33 +35,39 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,12 +83,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.agentreact.android.ui.theme.FlPillShape
 import kotlinx.coroutines.delay
 
@@ -93,7 +108,6 @@ val PanelRightIcon: ImageVector by lazy {
         viewportWidth = 24f,
         viewportHeight = 24f,
     ).apply {
-        // rect x=3 y=3 width=18 height=18 rx=2
         path(
             fill = null,
             stroke = SolidColor(Color.Black),
@@ -112,7 +126,6 @@ val PanelRightIcon: ImageVector by lazy {
             quadTo(3f, 3f, 5f, 3f)
             close()
         }
-        // M15 3v18
         path(
             fill = null,
             stroke = SolidColor(Color.Black),
@@ -166,9 +179,10 @@ sealed interface InspectorBrowserTab {
             get() = citation.source.fileName.ifBlank { "来源 #${citation.number}" }
     }
 
-    data class NewTab(
+    data class WebTab(
         override val id: String,
         override val title: String = "新标签页",
+        val url: String = "",
     ) : InspectorBrowserTab
 }
 
@@ -180,10 +194,35 @@ private enum class SseSubTab(val label: String) {
     STATE("图状态"),
 }
 
+private data class BrowserBookmark(
+    val label: String,
+    val url: String,
+)
+
+private val DEFAULT_BOOKMARKS = listOf(
+    BrowserBookmark("Google", "https://www.google.com"),
+    BrowserBookmark("GitHub", "https://github.com"),
+    BrowserBookmark("Gitee", "https://gitee.com"),
+    BrowserBookmark("Wikipedia", "https://zh.wikipedia.org"),
+)
+
+private fun normalizeBrowserUrl(rawInput: String): String {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) return ""
+    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+        return trimmed
+    }
+    if (!trimmed.contains(' ') && trimmed.contains('.')) {
+        return "https://$trimmed"
+    }
+    return "https://www.google.com/search?q=${Uri.encode(trimmed)}"
+}
+
 /**
- * 内置多标签页右侧工作面板（1:1 对齐 main 分支 `InspectorDrawer.tsx` + `SseInspectorView.tsx` + `SourceTabView.tsx`）：
- * - 类内置浏览器顶部标签栏：首位固定不可关闭的「SSE 调试」页，支持 `+` 新开标签页与动态打开可关闭的引用溯源标签页；
- * - 「SSE 调试」页支持「事件流」（按轮次分组折叠、连续 token 合并与原始 JSON 展开）与「图状态」（LangGraph State JSON）切换；
+ * 内置多标签页右侧工作面板（类 Antigravity / Codex / main 分支内置浏览器）：
+ * - 顶部标签栏：首位固定不可关闭的「SSE 调试」页，支持 `+` 新开内置浏览器标签页与动态打开可关闭的引用溯源标签页；
+ * - 「SSE 调试」页支持「事件流」与「图状态」切换；
+ * - 「新标签页」是完整的内置浏览器（前进/后退/刷新/地址栏/WebView 网页浏览）；
  * - 引用溯源标签页呈现编号/正文引用/知识库徽章、章节路径面包屑、一键复制与 Markdown 正文。
  */
 @Composable
@@ -193,12 +232,11 @@ fun ChatInspectorDrawer(
     diagnosticTurns: List<DiagnosticTurn>,
     threadStateJson: String?,
     isLoadingThreadState: Boolean,
-    allThreadCitations: List<OrderedCitation>,
     openTabs: List<InspectorBrowserTab>,
     activeTabId: String,
     onSelectTab: (String) -> Unit,
-    onNewBlankTab: () -> Unit,
-    onOpenCitationInTab: (targetBlankTabId: String?, citation: OrderedCitation) -> Unit,
+    onNewWebTab: () -> Unit,
+    onUpdateWebTab: (tabId: String, url: String, title: String?) -> Unit,
     onCloseTab: (String) -> Unit,
     onRefreshState: () -> Unit,
     onDismiss: () -> Unit,
@@ -234,8 +272,8 @@ fun ChatInspectorDrawer(
                 shadowElevation = 14.dp,
                 shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
                 modifier = Modifier
-                    .fillMaxWidth(0.90f)
-                    .widthIn(max = 380.dp)
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 400.dp)
                     .fillMaxHeight()
                     .pointerInput(Unit) {
                         detectTapGestures { /* 消费面板内空白点击，防止穿透关闭 */ }
@@ -247,12 +285,11 @@ fun ChatInspectorDrawer(
                         .statusBarsPadding()
                         .navigationBarsPadding(),
                 ) {
-                    // 类内置浏览器顶部标签栏：固定「SSE 调试」+ 可关闭动态标签页 +「+」新标签按钮 + 右侧关闭抽屉按钮
                     BrowserTabStrip(
                         openTabs = openTabs,
                         activeTabId = activeTabId,
                         onSelectTab = onSelectTab,
-                        onNewBlankTab = onNewBlankTab,
+                        onNewWebTab = onNewWebTab,
                         onCloseTab = onCloseTab,
                         onDismiss = onDismiss,
                     )
@@ -279,11 +316,9 @@ fun ChatInspectorDrawer(
                             citation = activeTab.citation,
                         )
 
-                        is InspectorBrowserTab.NewTab -> NewBrowserTabView(
-                            tabId = activeTab.id,
-                            allCitations = allThreadCitations,
-                            onPickCitation = { citation -> onOpenCitationInTab(activeTab.id, citation) },
-                            onJumpToSse = { onSelectTab(INSPECTOR_SSE_TAB_ID) },
+                        is InspectorBrowserTab.WebTab -> WebBrowserTabView(
+                            tab = activeTab,
+                            onUpdateTab = { url, title -> onUpdateWebTab(activeTab.id, url, title) },
                         )
                     }
                 }
@@ -297,7 +332,7 @@ private fun BrowserTabStrip(
     openTabs: List<InspectorBrowserTab>,
     activeTabId: String,
     onSelectTab: (String) -> Unit,
-    onNewBlankTab: () -> Unit,
+    onNewWebTab: () -> Unit,
     onCloseTab: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -384,7 +419,7 @@ private fun BrowserTabStrip(
                             imageVector = if (tab is InspectorBrowserTab.SourceTab) {
                                 Icons.Rounded.Description
                             } else {
-                                Icons.Rounded.Tab
+                                Icons.Rounded.Public
                             },
                             contentDescription = null,
                             tint = if (selected) {
@@ -425,14 +460,13 @@ private fun BrowserTabStrip(
                 }
             }
 
-            // 内置浏览器「+」新标签页按钮
             IconButton(
-                onClick = onNewBlankTab,
+                onClick = onNewWebTab,
                 modifier = Modifier.size(28.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "新建标签页",
+                    contentDescription = "新建浏览器标签页",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
@@ -453,6 +487,276 @@ private fun BrowserTabStrip(
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WebBrowserTabView(
+    tab: InspectorBrowserTab.WebTab,
+    onUpdateTab: (url: String, title: String?) -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    var addressInput by remember(tab.id, tab.url) { mutableStateOf(tab.url) }
+    var canGoBack by remember(tab.id) { mutableStateOf(false) }
+    var canGoForward by remember(tab.id) { mutableStateOf(false) }
+    var isLoading by remember(tab.id) { mutableStateOf(false) }
+    var progress by remember(tab.id) { mutableIntStateOf(0) }
+    var webViewRef by remember(tab.id) { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(tab.id) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    val navigateTo: (String) -> Unit = { raw ->
+        val normalized = normalizeBrowserUrl(raw)
+        if (normalized.isNotBlank()) {
+            focusManager.clearFocus(force = true)
+            addressInput = normalized
+            onUpdateTab(normalized, null)
+            webViewRef?.loadUrl(normalized)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 浏览器顶部导航工具栏：后退 / 前进 / 刷新 / 地址栏
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            IconButton(
+                onClick = { webViewRef?.goBack() },
+                enabled = canGoBack,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "后退",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = { webViewRef?.goForward() },
+                enabled = canGoForward,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = "前进",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = {
+                    if (isLoading) {
+                        webViewRef?.stopLoading()
+                    } else if (tab.url.isNotBlank()) {
+                        webViewRef?.reload()
+                    }
+                },
+                enabled = tab.url.isNotBlank(),
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = if (isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                    contentDescription = if (isLoading) "停止加载" else "刷新",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+
+            Surface(
+                shape = FlPillShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (addressInput.isEmpty()) {
+                        Text(
+                            text = "输入网址或搜索…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = addressInput,
+                        onValueChange = { addressInput = it },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(
+                            onGo = { navigateTo(addressInput) },
+                        ),
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        if (isLoading && progress in 1..99) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+            )
+        } else {
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            )
+        }
+
+        if (tab.url.isBlank()) {
+            // 空白新标签页：纯粹的内置浏览器起始页
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "内置浏览器",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "在上方输入网址或搜索词，直接在此浏览网页",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DEFAULT_BOOKMARKS.forEach { item ->
+                        Surface(
+                            shape = FlPillShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .clip(FlPillShape)
+                                .clickable { navigateTo(item.url) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { context ->
+                    WebView(context).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                isLoading = true
+                                if (!url.isNullOrBlank()) {
+                                    addressInput = url
+                                    onUpdateTab(url, view?.title)
+                                }
+                                canGoBack = view?.canGoBack() == true
+                                canGoForward = view?.canGoForward() == true
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                isLoading = false
+                                if (!url.isNullOrBlank()) {
+                                    addressInput = url
+                                    onUpdateTab(url, view?.title)
+                                }
+                                canGoBack = view?.canGoBack() == true
+                                canGoForward = view?.canGoForward() == true
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress
+                            }
+
+                            override fun onReceivedTitle(view: WebView?, title: String?) {
+                                val currentUrl = view?.url ?: tab.url
+                                if (!title.isNullOrBlank()) {
+                                    onUpdateTab(currentUrl, title)
+                                }
+                            }
+                        }
+                        webViewRef = this
+                        loadUrl(tab.url)
+                    }
+                },
+                update = { webView ->
+                    webViewRef = webView
+                    if (tab.url.isNotBlank() && webView.url != tab.url && !isLoading) {
+                        webView.loadUrl(tab.url)
+                    }
+                },
+            )
+        }
+    }
+}
+
 @Composable
 private fun SseDebuggerView(
     threadId: String?,
@@ -464,7 +768,6 @@ private fun SseDebuggerView(
     var subTab by remember { mutableStateOf(SseSubTab.EVENTS) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部二选一胶囊切换条：「事件流」|「图状态」
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -875,7 +1178,6 @@ private fun SourceTabDetailView(citation: OrderedCitation) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部元信息头（对齐 SourceTabView.tsx）
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1030,148 +1332,6 @@ private fun SourceTabDetailView(citation: OrderedCitation) {
                     markdown = citation.source.content,
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NewBrowserTabView(
-    tabId: String,
-    allCitations: List<OrderedCitation>,
-    onPickCitation: (OrderedCitation) -> Unit,
-    onJumpToSse: () -> Unit,
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item(key = "header_$tabId") {
-            Text(
-                text = "快速打开",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onJumpToSse),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = ActivityIcon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "SSE 调试器",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "查看当前会话实时事件流与图状态",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-
-        item(key = "sources_header_$tabId") {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "当前对话引用溯源（${allCitations.size}）",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        if (allCitations.isEmpty()) {
-            item(key = "no_sources_$tabId") {
-                Text(
-                    text = "当前对话尚无知识库引用片段，点击消息中的引用徽章或等待检索结果后可在此打开",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
-            }
-        } else {
-            itemsIndexed(allCitations, key = { idx, c -> "${c.inspectorTabId()}_$idx" }) { _, citation ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onPickCitation(citation) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Text(
-                                text = "${citation.number}",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = citation.source.fileName.ifBlank { "来源片段" },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (citation.source.sectionPath.isNotEmpty()) {
-                                Text(
-                                    text = citation.source.sectionPath.joinToString(" › "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
             }
         }
     }

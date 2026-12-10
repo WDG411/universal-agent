@@ -250,37 +250,11 @@ fun ChatWorkspaceScreen(
     val kbNameMap = remember(knowledgeBases) {
         knowledgeBases.associate { it.kbId to it.name }
     }
-    val allThreadCitations = remember(messages, kbNameMap) {
-        val seen = LinkedHashMap<String, OrderedCitation>()
-        messages.forEach { msg ->
-            if (msg.role != "user") {
-                val sources = msg.toolCalls.flatMap { it.sources }
-                if (sources.isNotEmpty()) {
-                    buildTurnCitations(msg.content, sources, kbNameMap).items.forEach { item ->
-                        seen.putIfAbsent(item.inspectorTabId(), item)
-                    }
-                }
-            }
-        }
-        seen.values.toList()
-    }
-
-    val openCitationTab: (String?, OrderedCitation) -> Unit = { targetBlankTabId, citation ->
+    val openCitationTab: (OrderedCitation) -> Unit = { citation ->
         val tabId = citation.inspectorTabId()
-        val existing = openInspectorTabs.any { it.id == tabId }
-        if (existing) {
+        if (openInspectorTabs.any { it.id == tabId }) {
             openInspectorTabs = openInspectorTabs.map { tab ->
                 if (tab.id == tabId) InspectorBrowserTab.SourceTab(tabId, citation) else tab
-            }.let { tabs ->
-                if (targetBlankTabId != null && targetBlankTabId != tabId) {
-                    tabs.filterNot { it.id == targetBlankTabId }
-                } else {
-                    tabs
-                }
-            }
-        } else if (targetBlankTabId != null && openInspectorTabs.any { it.id == targetBlankTabId }) {
-            openInspectorTabs = openInspectorTabs.map { tab ->
-                if (tab.id == targetBlankTabId) InspectorBrowserTab.SourceTab(tabId, citation) else tab
             }
         } else {
             openInspectorTabs = openInspectorTabs + InspectorBrowserTab.SourceTab(tabId, citation)
@@ -569,7 +543,7 @@ fun ChatWorkspaceScreen(
                                             showFooterActions = msg.id == latestAssistantId,
                                             onInspectCitation = { citation ->
                                                 dismissInputOverlays()
-                                                openCitationTab(null, citation)
+                                                openCitationTab(citation)
                                             },
                                         )
                                     }
@@ -628,18 +602,26 @@ fun ChatWorkspaceScreen(
             diagnosticTurns = chatState.activeDiagnosticTurns,
             threadStateJson = chatState.activeThreadStateJson,
             isLoadingThreadState = chatState.isLoadingThreadState,
-            allThreadCitations = allThreadCitations,
             openTabs = openInspectorTabs,
             activeTabId = activeInspectorTabId,
             onSelectTab = { activeInspectorTabId = it },
-            onNewBlankTab = {
-                val newId = "new-tab-$nextBlankTabSeq"
+            onNewWebTab = {
+                val newId = "web-tab-$nextBlankTabSeq"
                 nextBlankTabSeq += 1
-                openInspectorTabs = openInspectorTabs + InspectorBrowserTab.NewTab(id = newId)
+                openInspectorTabs = openInspectorTabs + InspectorBrowserTab.WebTab(id = newId)
                 activeInspectorTabId = newId
             },
-            onOpenCitationInTab = { targetBlankTabId, citation ->
-                openCitationTab(targetBlankTabId, citation)
+            onUpdateWebTab = { tabId, url, title ->
+                openInspectorTabs = openInspectorTabs.map { tab ->
+                    if (tab is InspectorBrowserTab.WebTab && tab.id == tabId) {
+                        val nextTitle = title?.takeIf { it.isNotBlank() }
+                            ?: tab.title.takeIf { it != "新标签页" }
+                            ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/").ifBlank { "新标签页" }
+                        tab.copy(url = url, title = nextTitle)
+                    } else {
+                        tab
+                    }
+                }
             },
             onCloseTab = { tabId ->
                 val idx = openInspectorTabs.indexOfFirst { it.id == tabId }
