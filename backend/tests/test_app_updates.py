@@ -87,3 +87,17 @@ def test_release_hub_wakes_active_subscribers() -> None:
             assert pending.is_set()
 
     asyncio.run(_run())
+
+
+def test_webhook_rejects_untrusted_apk_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    app_updates_module.release_hub.reset()
+    monkeypatch.setattr(app_updates_module, "_configured_webhook_secret", lambda: "top-secret")
+    client = TestClient(_make_app())
+    bad = _sample_payload(build_number=77)
+    bad["apk_url"] = "https://evil.example.com/app.apk"
+    resp = client.post(
+        "/api/app/android-release/webhook",
+        json=bad,
+        headers={"X-Webhook-Secret": "top-secret"},
+    )
+    assert resp.status_code == 422

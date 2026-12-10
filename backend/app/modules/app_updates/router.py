@@ -7,10 +7,11 @@ from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing, contextmanager
 import hmac
 import json
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import load_merged_env
 from app.core.logging import get_logger
@@ -25,6 +26,11 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/app/android-release", tags=["客户端更新"])
 
 _REDIS_RELEASE_TTL_SECONDS = 30 * 86400
+_ALLOWED_APK_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
 
 
 class AndroidReleasePayload(BaseModel):
@@ -38,6 +44,16 @@ class AndroidReleasePayload(BaseModel):
     apk_size_bytes: int = Field(default=0, ge=0)
     sha: str = Field(default="", max_length=64)
     published_at: str = Field(default="", max_length=64)
+
+    @field_validator("apk_url")
+    @classmethod
+    def _validate_apk_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        parsed = urlparse(cleaned)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host not in _ALLOWED_APK_HOSTS:
+            raise ValueError("apk_url 必须为受信任 GitHub HTTPS 下载地址")
+        return cleaned
 
 
 class AndroidReleaseWebhookResponse(BaseModel):
