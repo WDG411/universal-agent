@@ -106,7 +106,12 @@ class SessionCoordinator(
             runCatching { authRepository.fetchMe() }
                 .onSuccess { user -> _state.update { it.copy(currentUser = user) } }
             runCatching { knowledgeRepository.listKnowledgeBases() }
-                .onSuccess { list -> _state.update { it.copy(knowledgeBases = list) } }
+                .onSuccess { list ->
+                    _state.update { it.copy(knowledgeBases = list) }
+                    runCatching {
+                        prefsStore.pruneMountedKnowledgeBases(list.mapTo(HashSet()) { it.kbId })
+                    }
+                }
             runCatching { modelConsoleRepository.fetchModelCatalog() }
                 .onSuccess { catalog -> _state.update { it.copy(modelCatalog = catalog) } }
             runCatching { adminConsoleRepository.fetchActiveAnnouncements() }

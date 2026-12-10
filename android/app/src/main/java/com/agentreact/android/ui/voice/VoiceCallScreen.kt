@@ -107,6 +107,10 @@ fun VoiceCallScreen(
     var showKbSheet by remember { mutableStateOf(false) }
     var elapsedSeconds by remember(uiState.active) { mutableIntStateOf(0) }
     val captionListState = rememberLazyListState()
+    val effectiveMountedKbIds = remember(knowledgeBases, mountedKbIds) {
+        val validIds = knowledgeBases.mapTo(HashSet()) { it.kbId }
+        mountedKbIds.filterTo(LinkedHashSet()) { it in validIds }
+    }
 
     LaunchedEffect(uiState.active) {
         if (!uiState.active) return@LaunchedEffect
@@ -257,8 +261,8 @@ fun VoiceCallScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
             CallSelectorPill(
-                text = if (mountedKbIds.isEmpty()) "选择知识库（未挂载）" else "已挂载 ${mountedKbIds.size} 个知识库",
-                dotColor = if (mountedKbIds.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.tertiary,
+                text = if (effectiveMountedKbIds.isEmpty()) "选择知识库（未挂载）" else "已挂载 ${effectiveMountedKbIds.size} 个知识库",
+                dotColor = if (effectiveMountedKbIds.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.tertiary,
                 onClick = { showKbSheet = true },
             )
 
@@ -568,7 +572,7 @@ fun VoiceCallScreen(
         ) {
             KnowledgePickerSheetContent(
                 knowledgeBases = knowledgeBases,
-                mountedKbIds = mountedKbIds,
+                mountedKbIds = effectiveMountedKbIds,
                 onToggle = onToggleKb,
                 onClear = onClearKbs,
             )

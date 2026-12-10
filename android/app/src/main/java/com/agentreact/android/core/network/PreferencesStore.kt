@@ -259,6 +259,16 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun pruneMountedKnowledgeBases(validIds: Set<String>) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.MOUNTED_KB_IDS] ?: return@edit
+            val filtered = current.filterTo(LinkedHashSet()) { it in validIds }
+            if (filtered.size != current.size) {
+                prefs[Keys.MOUNTED_KB_IDS] = filtered
+            }
+        }
+    }
+
     suspend fun updateRoleModel(role: String, modelId: String?) {
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.SELECTED_MODELS_JSON]
