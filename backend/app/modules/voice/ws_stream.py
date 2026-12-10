@@ -328,98 +328,98 @@ async def handle_voice_websocket(
         async def _drain_audio() -> None:
             idx = 0
             while True:
-                    if tts_cancelled:
+                if tts_cancelled:
+                    return
+                if idx < len(tts_tasks):
+                    seq, t = tts_tasks[idx]
+                    idx += 1
+                    try:
+                        res = await t
+                    except asyncio.CancelledError:
                         return
-                    if idx < len(tts_tasks):
-                        seq, t = tts_tasks[idx]
-                        idx += 1
-                        try:
-                            res = await t
-                        except asyncio.CancelledError:
-                            return
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning("WS 语音单句合成失败", seq=seq, reason=str(exc))
-                            safe_msg = exc.message if isinstance(exc, ApplicationError) else "语音合成失败"
-                            await send_json_safe({"type": "error", "code": "TTS_FAILED", "message": safe_msg})
-                            continue
-                        if tts_cancelled or res is None:
-                            return
-                        media_type, raw_audio = res
-                        if raw_audio:
-                            await send_audio_frame(turn_id, seq, media_type, raw_audio)
-                    elif chat_finished.is_set():
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("WS 语音单句合成失败", seq=seq, reason=str(exc))
+                        safe_msg = exc.message if isinstance(exc, ApplicationError) else "语音合成失败"
+                        await send_json_safe({"type": "error", "code": "TTS_FAILED", "message": safe_msg})
+                        continue
+                    if tts_cancelled or res is None:
                         return
-                    else:
-                        tts_notify.clear()
-                        if idx < len(tts_tasks) or chat_finished.is_set() or tts_cancelled:
-                            continue
-                        await tts_notify.wait()
+                    media_type, raw_audio = res
+                    if raw_audio:
+                        await send_audio_frame(turn_id, seq, media_type, raw_audio)
+                elif chat_finished.is_set():
+                    return
+                else:
+                    tts_notify.clear()
+                    if idx < len(tts_tasks) or chat_finished.is_set() or tts_cancelled:
+                        continue
+                    await tts_notify.wait()
 
-            drainer = asyncio.create_task(_drain_audio())
-            try:
-                chat_req = ChatStreamRequest(
-                    thread_id=thread_uuid,
-                    message=user_text,
-                    kb_ids=kb_ids,
-                    models=models,  # type: ignore[arg-type]
-                    voice_mode=True,
-                )
-                async with chat_service.prepare_run(identity.user_id, chat_req) as (execution, thread, prepared):
-                    async with aclosing(chat_service.stream_run(execution, thread, prepared)) as events:
-                        async for ev in events:
-                            if ev.event == "compliance_violation":
-                                await _cancel_tts()
-                                await send_json_safe({"type": "audio_abort", "turn_id": turn_id})
-                                await send_json_safe({
-                                    "type": "error",
-                                    "code": "COMPLIANCE_VIOLATION",
-                                    "message": "当前回复触发内容安全策略已中止播报",
-                                })
-                                break
-                            if ev.event == "token":
-                                content = ev.data.get("content")
-                                if isinstance(content, str) and content:
-                                    for clause in sentence_buf.feed(content):
-                                        _schedule_clause(clause)
-                                    await send_json_safe({"type": "token", "turn_id": turn_id, "content": content})
-                            elif ev.event == "done":
-                                for tail in sentence_buf.flush():
-                                    _schedule_clause(tail)
-                                break
-                            elif ev.event == "error":
-                                await send_json_safe({
-                                    "type": "error",
-                                    "code": "CHAT_ERROR",
-                                    "message": str(ev.data.get("message") or "对话生成失败"),
-                                })
-                                break
-                chat_finished.set()
-                tts_notify.set()
-                await drainer
-                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "completed"})
-            except ApplicationError as exc:
-                await _cancel_tts()
-                await send_json_safe({"type": "error", "code": exc.code, "message": exc.message})
-                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-            except asyncio.CancelledError:
-                await _cancel_tts()
-                if not drainer.done():
-                    drainer.cancel()
-                    with suppress(asyncio.CancelledError, Exception):
-                        await drainer
-                raise
-            except Exception:  # noqa: BLE001
-                logger.exception("WS 流式语音主链路异常", thread_id=str(thread_uuid))
-                await _cancel_tts()
-                await send_json_safe({"type": "error", "code": "VOICE_WS_ERROR", "message": "语音对话处理失败，请重试"})
-                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-            finally:
-                chat_finished.set()
-                tts_notify.set()
-                if not drainer.done():
-                    drainer.cancel()
-                    with suppress(asyncio.CancelledError, Exception):
-                        await drainer
+        drainer = asyncio.create_task(_drain_audio())
+        try:
+            chat_req = ChatStreamRequest(
+                thread_id=thread_uuid,
+                message=user_text,
+                kb_ids=kb_ids,
+                models=models,  # type: ignore[arg-type]
+                voice_mode=True,
+            )
+            async with chat_service.prepare_run(identity.user_id, chat_req) as (execution, thread, prepared):
+                async with aclosing(chat_service.stream_run(execution, thread, prepared)) as events:
+                    async for ev in events:
+                        if ev.event == "compliance_violation":
+                            await _cancel_tts()
+                            await send_json_safe({"type": "audio_abort", "turn_id": turn_id})
+                            await send_json_safe({
+                                "type": "error",
+                                "code": "COMPLIANCE_VIOLATION",
+                                "message": "当前回复触发内容安全策略已中止播报",
+                            })
+                            break
+                        if ev.event == "token":
+                            content = ev.data.get("content")
+                            if isinstance(content, str) and content:
+                                for clause in sentence_buf.feed(content):
+                                    _schedule_clause(clause)
+                                await send_json_safe({"type": "token", "turn_id": turn_id, "content": content})
+                        elif ev.event == "done":
+                            for tail in sentence_buf.flush():
+                                _schedule_clause(tail)
+                            break
+                        elif ev.event == "error":
+                            await send_json_safe({
+                                "type": "error",
+                                "code": "CHAT_ERROR",
+                                "message": str(ev.data.get("message") or "对话生成失败"),
+                            })
+                            break
+            chat_finished.set()
+            tts_notify.set()
+            await drainer
+            await send_json_safe({"type": "done", "turn_id": turn_id, "status": "completed"})
+        except ApplicationError as exc:
+            await _cancel_tts()
+            await send_json_safe({"type": "error", "code": exc.code, "message": exc.message})
+            await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
+        except asyncio.CancelledError:
+            await _cancel_tts()
+            if not drainer.done():
+                drainer.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await drainer
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("WS 流式语音主链路异常", thread_id=str(thread_uuid))
+            await _cancel_tts()
+            await send_json_safe({"type": "error", "code": "VOICE_WS_ERROR", "message": "语音对话处理失败，请重试"})
+            await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
+        finally:
+            chat_finished.set()
+            tts_notify.set()
+            if not drainer.done():
+                drainer.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await drainer
 
     revocations = getattr(websocket.app.state, "session_revocations", None)
     revoke_ctx = revocations.subscribe(identity.sid) if revocations is not None else nullcontext(None)
@@ -458,6 +458,8 @@ async def handle_voice_websocket(
                     data = json.loads(raw_text)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(data, dict):
+                    continue
 
                 cmd = data.get("type")
                 if cmd == "ping":
@@ -466,6 +468,11 @@ async def handle_voice_websocket(
                     for key in ("thread_id", "asr_model_id", "voice_id", "system_model_id", "speed", "kb_ids", "models"):
                         if key in data:
                             session_cfg[key] = data[key]
+                    # 兼容客户端切换自定义音色时未显式清空默认 system_model_id，或切换系统音色时未清零 voice_id
+                    if data.get("voice_id") and "system_model_id" not in data:
+                        session_cfg["system_model_id"] = None
+                    elif data.get("system_model_id") and "voice_id" not in data:
+                        session_cfg["voice_id"] = None
                     pcm_buffer.clear()
                     await send_json_safe({"type": "ready"})
                 elif cmd == "interrupt":

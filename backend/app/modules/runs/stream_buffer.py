@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.core.logging import get_logger
 from app.infra.database import open_session
-from app.infra.redis import cache_key, get_redis
+from app.infra.redis import cache_key, get_blocking_redis, get_redis
 from app.modules.conversations.models import ChatThread
 
 from .repository import RunAttempt
@@ -124,7 +124,7 @@ async def replay_run_events(
 
     while True:
         try:
-            response = await get_redis().xread({key: cursor}, count=100, block=block_ms)
+            response = await get_blocking_redis().xread({key: cursor}, count=100, block=block_ms)
         except RedisError:
             logger.warning("Redis Stream 断线续传读取中断", run_id=run_id_hex)
             return
@@ -150,7 +150,7 @@ async def replay_run_events(
         if elapsed >= 4.0 and not await _is_run_still_running(run_id_hex):
             # 再做一次非阻塞补读，避免漏掉刚落盘的 done 帧
             try:
-                tail = await get_redis().xread({key: cursor}, count=100, block=10)
+                tail = await get_blocking_redis().xread({key: cursor}, count=100, block=10)
             except RedisError:
                 return
             if tail:
