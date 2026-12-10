@@ -134,7 +134,10 @@ fun VoiceCallScreen(
         CallVisualState.SPEAKING -> "正在回答" to "直接开口即可打断"
         CallVisualState.THINKING -> "思考中…" to "正在生成语音回复"
         CallVisualState.LISTENING_ACTIVE -> "正在聆听…" to "说完停顿自动发送"
-        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> "请说话" to "通话中 · $durationText"
+        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> {
+            val transportSuffix = uiState.transportLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+            "请说话" to "${transportSuffix}通话中 · $durationText"
+        }
     }
 
     val routeLabel = when (uiState.audioRoute) {

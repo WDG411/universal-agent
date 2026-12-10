@@ -16,6 +16,9 @@ sealed interface VoiceTransportEvent {
     data object AudioAbort : VoiceTransportEvent
     data class Error(val message: String) : VoiceTransportEvent
     data object Done : VoiceTransportEvent
+    data class TransportModeChanged(val label: String, val managesNativeAudio: Boolean) : VoiceTransportEvent
+    data class LocalAudioState(val speaking: Boolean, val amplitude: Float) : VoiceTransportEvent
+    data class RemoteSpeakingChanged(val speaking: Boolean) : VoiceTransportEvent
 }
 
 /**
@@ -28,7 +31,9 @@ interface VoiceTransport {
         onEvent: (VoiceTransportEvent) -> Unit,
     )
 
+    fun prefersNativeAudio(prefs: AppPreferences): Boolean = false
     fun updateSessionConfig(prefs: AppPreferences) {}
+    fun setMuted(muted: Boolean) {}
     fun sendPcmFrame(pcmBytes: ByteArray)
     fun commitSpeech()
     fun sendTextTurn(text: String)

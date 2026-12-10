@@ -58,6 +58,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,6 +95,7 @@ import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ThemeMode
+import com.agentreact.android.core.network.VoiceTransportMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
@@ -157,6 +159,7 @@ data class SettingsActions(
     val onDownloadUpdate: (UpdateInfo) -> Unit,
     val onInstallUpdate: (File) -> Unit,
     val onOpenConsole: () -> Unit = {},
+    val onSelectVoiceTransportMode: (VoiceTransportMode) -> Unit = {},
     val onToggleLocalAsr: (Boolean) -> Unit = {},
     val onToggleLocalTts: (Boolean) -> Unit = {},
     val onDownloadAsrModel: () -> Unit = {},
@@ -840,6 +843,41 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onErrorContainer,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                )
+
+                                // 实时通话传输通道（LiveKit WebRTC / WebSocket 兼容）
+                                FlSettingRow(
+                                    icon = Icons.Rounded.GraphicEq,
+                                    title = "通话传输通道",
+                                    subtitle = when (prefs.voiceTransportMode) {
+                                        VoiceTransportMode.AUTO -> "自动优先 LiveKit WebRTC（不可用自动回退 WS）"
+                                        VoiceTransportMode.WEBRTC -> "仅使用 LiveKit WebRTC（原生 AEC3/降噪）"
+                                        VoiceTransportMode.WS -> "仅使用经典 WebSocket 通道"
+                                    },
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(
+                                        VoiceTransportMode.AUTO to "自动",
+                                        VoiceTransportMode.WEBRTC to "WebRTC",
+                                        VoiceTransportMode.WS to "WS",
+                                    ).forEach { (mode, label) ->
+                                        FilterChip(
+                                            selected = prefs.voiceTransportMode == mode,
+                                            onClick = { actions.onSelectVoiceTransportMode(mode) },
+                                            label = { Text(label) },
+                                            modifier = Modifier.weight(1f),
                                         )
                                     }
                                 }

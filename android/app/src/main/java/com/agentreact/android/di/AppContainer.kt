@@ -20,6 +20,8 @@ import com.agentreact.android.data.repository.KnowledgeRepository
 import com.agentreact.android.data.repository.ModelConsoleRepository
 import com.agentreact.android.data.repository.VoiceConfigRepository
 import com.agentreact.android.voice.BargeInEvaluator
+import com.agentreact.android.voice.DualVoiceTransport
+import com.agentreact.android.voice.LiveKitVoiceTransport
 import com.agentreact.android.voice.VoiceCallController
 import com.agentreact.android.voice.WsVoiceTransport
 import kotlinx.coroutines.CoroutineScope
@@ -102,9 +104,21 @@ class AppContainer(
 
     val sherpaSpeechProcessor = SherpaOnnxSpeechProcessor(localVoiceModelManager)
 
-    private val voiceTransport = WsVoiceTransport(
+    private val clientTtsPredicate: (AppPreferences) -> Boolean = { prefs ->
+        resolveOnDeviceVoiceReadiness(prefs, localVoiceModelManager).useLocalTts
+    }
+    private val wsVoiceTransport = WsVoiceTransport(
         transport = httpTransport,
-        clientTtsEnabled = { prefs -> resolveOnDeviceVoiceReadiness(prefs, localVoiceModelManager).useLocalTts },
+        clientTtsEnabled = clientTtsPredicate,
+    )
+    private val liveKitVoiceTransport = LiveKitVoiceTransport(
+        appContext = application.applicationContext,
+        transport = httpTransport,
+        clientTtsEnabled = clientTtsPredicate,
+    )
+    private val voiceTransport = DualVoiceTransport(
+        webRtcTransport = liveKitVoiceTransport,
+        wsTransport = wsVoiceTransport,
     )
     private val audioPort = NativeAudioEngine(application)
     private val foregroundGuard = AndroidCallForegroundGuard(application)

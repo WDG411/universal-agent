@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ThemeMode
+import com.agentreact.android.core.network.VoiceTransportMode
 import com.agentreact.android.core.update.AppUpdateCoordinator
 import com.agentreact.android.di.AppContainer
 import com.agentreact.android.ui.chat.ChatIntent
@@ -197,6 +198,10 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
                 accentKey = accentKey,
             )
         }
+    }
+
+    fun updateVoiceTransportMode(mode: VoiceTransportMode) {
+        scope.launch { container.prefsStore.updateVoiceTransportMode(mode) }
     }
 
     fun updateAutoDownloadUpdates(enabled: Boolean) {

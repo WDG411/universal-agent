@@ -41,3 +41,23 @@ data class VoiceBargeInResponse(
     val text: String = "",
     val reason: String = "",
 )
+
+@Serializable
+data class VoiceWebRtcSessionRequest(
+    @SerialName("thread_id") val threadId: String? = null,
+    @SerialName("asr_model_id") val asrModelId: String? = null,
+    @SerialName("voice_id") val voiceId: String? = null,
+    @SerialName("system_model_id") val systemModelId: String? = null,
+    val speed: Float = 1.0f,
+    @SerialName("kb_ids") val kbIds: List<String> = emptyList(),
+    val models: Map<String, String> = emptyMap(),
+    @SerialName("client_tts") val clientTts: Boolean = false,
+)
+
+@Serializable
+data class VoiceWebRtcSessionResponse(
+    val url: String,
+    val room: String,
+    val token: String,
+    val identity: String,
+)
