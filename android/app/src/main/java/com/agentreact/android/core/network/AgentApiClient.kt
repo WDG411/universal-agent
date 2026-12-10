@@ -1,11 +1,19 @@
 package com.agentreact.android.core.network
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
@@ -300,6 +308,143 @@ class AgentApiClient(
         }
     }
 
+    // ==================== 模型配置控制台接口 ====================
+
+    suspend fun fetchModelConsole(): ModelConsoleResponse = withContext(Dispatchers.IO) {
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/list?include_secrets=false"))
+                .withAuth()
+                .get()
+                .build()
+        }
+    }
+
+    suspend fun createPlatform(
+        name: String,
+        provider: String,
+        baseUrl: String?,
+        apiKey: String?,
+    ): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(
+            PlatformCreateRequest(
+                name = name.trim(),
+                provider = provider,
+                baseUrl = baseUrl?.trim()?.ifBlank { null },
+                apiKey = apiKey?.trim()?.ifBlank { null },
+            ),
+        )
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/platforms/create"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun updatePlatform(
+        id: String,
+        name: String,
+        provider: String,
+        baseUrl: String?,
+        apiKey: String?,
+        clearApiKey: Boolean = false,
+    ): ModelSaveResponse = withContext(Dispatchers.IO) {
+        val bodyObj = buildJsonObject {
+            put("id", JsonPrimitive(id))
+            put("name", JsonPrimitive(name.trim()))
+            put("provider", JsonPrimitive(provider))
+            val trimmedUrl = baseUrl?.trim().orEmpty()
+            if (trimmedUrl.isNotEmpty()) {
+                put("base_url", JsonPrimitive(trimmedUrl))
+            } else {
+                put("base_url", JsonNull)
+            }
+            if (clearApiKey) {
+                put("api_key", JsonNull)
+            } else {
+                val trimmedKey = apiKey?.trim().orEmpty()
+                if (trimmedKey.isNotEmpty()) {
+                    put("api_key", JsonPrimitive(trimmedKey))
+                }
+            }
+        }
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/platforms/update"))
+                .withAuth()
+                .post(bodyObj.toString().toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun deletePlatform(id: String, force: Boolean = false): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(PlatformDeleteRequest(id = id, force = force))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/platforms/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun importBailianModels(platformId: String): ImportBailianResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(PlatformKeyRequest(id = platformId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/platforms/import-bailian"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun createModel(request: ModelCreateRequest): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(request)
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/create"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun updateModel(request: ModelUpdateRequest): ModelSaveResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(request)
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/update"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun deleteModel(id: String, force: Boolean = false): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(ModelDeleteRequest(id = id, force = force))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/delete"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
+    suspend fun setDefaultModelRole(role: String, modelId: String): OkResponse = withContext(Dispatchers.IO) {
+        val payload = json.encodeToString(RoleUpdateRequest(role = role, modelId = modelId))
+        executeAuthorizedJson {
+            Request.Builder()
+                .url(apiUrl("/models/set-role"))
+                .withAuth()
+                .post(payload.toRequestBody(jsonMedia))
+                .build()
+        }
+    }
+
     suspend fun fetchActiveAnnouncements(): List<AnnouncementItem> = withContext(Dispatchers.IO) {
         executeAuthorizedJson {
             Request.Builder().url(apiUrl("/announcements/active")).withAuth().get().build()
@@ -340,6 +485,77 @@ class AgentApiClient(
             val mediaType = resp.header("Content-Type") ?: "audio/mpeg"
             bytes to mediaType
         }
+    }
+
+    /**
+     * 订阅用户级异步会话事件流（GET /api/chat/events）：
+     * 回复结束后后台异步合规审核若判定违规，立即收到 compliance_violation 并原地替换违规卡片。
+     */
+    suspend fun subscribeChatEvents(
+        onComplianceViolation: (AsyncComplianceViolationEvent) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        var backoffMs = 2_000L
+        while (currentCoroutineContext().isActive) {
+            var activeCall: Call? = null
+            val handle = currentCoroutineContext().job.invokeOnCompletion { activeCall?.cancel() }
+            try {
+                executeAuthorized(
+                    onCallCreated = { activeCall = it },
+                    streaming = true,
+                ) {
+                    buildAuthorizedGetRequest("/chat/events", accept = "text/event-stream")
+                }.use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("HTTP ${resp.code}")
+                    }
+                    backoffMs = 2_000L
+                    val source = resp.body?.source() ?: return@use
+                    var eventType = ""
+                    val dataLines = StringBuilder()
+                    while (currentCoroutineContext().isActive && !source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        when {
+                            line.startsWith("event:") -> eventType = line.removePrefix("event:").trim()
+                            line.startsWith("data:") -> {
+                                if (dataLines.isNotEmpty()) dataLines.append('\n')
+                                dataLines.append(line.removePrefix("data:").trim())
+                            }
+                            line.isBlank() -> {
+                                if (eventType == "compliance_violation" && dataLines.isNotEmpty()) {
+                                    parseAsyncComplianceEvent(dataLines.toString())?.let(onComplianceViolation)
+                                }
+                                eventType = ""
+                                dataLines.setLength(0)
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (!currentCoroutineContext().isActive) break
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+            } finally {
+                handle.dispose()
+                activeCall = null
+            }
+        }
+    }
+
+    private fun parseAsyncComplianceEvent(rawJson: String): AsyncComplianceViolationEvent? {
+        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
+        val threadId = obj.str("thread_id")
+        val messageId = obj.str("message_id")
+        val notice = obj.str("notice")
+        val rules = obj["violated_rules"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+        if (threadId.isBlank() && messageId.isBlank()) return null
+        return AsyncComplianceViolationEvent(
+            threadId = threadId,
+            messageId = messageId,
+            notice = notice,
+            violatedRules = rules,
+        )
     }
 
     suspend fun streamChat(

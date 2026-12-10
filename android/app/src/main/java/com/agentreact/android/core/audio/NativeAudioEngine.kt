@@ -6,6 +6,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -33,12 +34,14 @@ enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
  * - AudioManager.MODE_IN_COMMUNICATION + 硬件级 AcousticEchoCanceler / NoiseSuppressor / AGC
  * - 16kHz 单声道 PCM 采集 + 100ms 预滚缓冲 + 快速能量门控 VAD（420ms 尾静音切分）
  * - 支持边说话边吐出 20ms PCM 帧（用于 WebSocket 全双工实时推流）
- * - 后台专用单线程准备与播放音频帧，销毁时回收线程池，所有 MediaPlayer 访问统一加锁串行化
+ * - 常驻低延迟 AudioTrack 流式播报 24kHz PCM 分片（零落盘、零 MediaPlayer 冷启动、句间无缝衔接）
+ * - 保留 MediaPlayer 兜底支持传统 MP3/WAV 整帧播放，所有播放访问统一加锁串行化
  */
 class NativeAudioEngine(private val context: Context) {
 
     companion object {
         const val SAMPLE_RATE = 16_000
+        const val DEFAULT_PCM_PLAYBACK_RATE = 24_000
         private const val SPEECH_RMS_THRESHOLD = 0.022f
         private const val SILENCE_END_MS = 420L
         private const val MIN_UTTERANCE_MS = 320L
@@ -58,6 +61,8 @@ class NativeAudioEngine(private val context: Context) {
     private var captureJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
     private var activeTempFile: File? = null
+    private var pcmTrack: AudioTrack? = null
+    private var pcmTrackRate: Int = 0
 
     @Volatile
     private var muted: Boolean = false
@@ -105,6 +110,7 @@ class NativeAudioEngine(private val context: Context) {
         currentVolume = clamped
         synchronized(playbackLock) {
             runCatching { mediaPlayer?.setVolume(clamped, clamped) }
+            runCatching { pcmTrack?.setVolume(clamped) }
         }
     }
 
@@ -258,13 +264,99 @@ class NativeAudioEngine(private val context: Context) {
         }
     }
 
+    private fun ensurePcmTrackLocked(sampleRate: Int): AudioTrack? {
+        val existing = pcmTrack
+        if (existing != null && pcmTrackRate == sampleRate && existing.state == AudioTrack.STATE_INITIALIZED) {
+            if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                runCatching { existing.play() }
+            }
+            runCatching { existing.setVolume(currentVolume) }
+            return existing
+        }
+        releasePcmTrackLocked()
+        val rawMin = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        if (rawMin <= 0) return null
+        val bufferSize = (rawMin * 2).coerceAtLeast(sampleRate / 5 * 2)
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(bufferSize)
+                .build()
+        }.getOrNull() ?: return null
+
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            return null
+        }
+        runCatching {
+            track.setVolume(currentVolume)
+            track.play()
+        }
+        pcmTrack = track
+        pcmTrackRate = sampleRate
+        return track
+    }
+
+    /**
+     * 低延迟写入原始 s16le 单声道 PCM 分片至常驻 AudioTrack，零写盘、零解码冷启动。
+     */
+    fun writePcmChunk(bytes: ByteArray, sampleRate: Int = DEFAULT_PCM_PLAYBACK_RATE, onWritten: () -> Unit) {
+        val gen = playbackGen.get()
+        val executor = getOrCreatePlaybackExecutor()
+        runCatching {
+            executor.execute {
+                if (playbackGen.get() != gen) {
+                    onWritten()
+                    return@execute
+                }
+                val track = synchronized(playbackLock) {
+                    releaseMediaPlayerLocked()
+                    ensurePcmTrackLocked(sampleRate)
+                }
+                if (track != null && bytes.isNotEmpty()) {
+                    var offset = 0
+                    while (offset < bytes.size && playbackGen.get() == gen) {
+                        val written = runCatching {
+                            track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_BLOCKING)
+                        }.getOrDefault(-1)
+                        if (written <= 0) break
+                        offset += written
+                    }
+                }
+                onWritten()
+            }
+        }.onFailure {
+            onWritten()
+        }
+    }
+
     fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) {
         val gen = playbackGen.incrementAndGet()
         val executor = getOrCreatePlaybackExecutor()
         runCatching {
             executor.execute {
                 if (playbackGen.get() != gen) return@execute
-                synchronized(playbackLock) { releasePlayerLocked() }
+                synchronized(playbackLock) {
+                    releasePcmTrackLocked()
+                    releaseMediaPlayerLocked()
+                }
                 val ext = if (mediaType.contains("wav", ignoreCase = true)) "wav" else "mp3"
                 val tempFile = runCatching {
                     File.createTempFile("voice_chunk_", ".$ext", context.cacheDir).apply {
@@ -327,6 +419,13 @@ class NativeAudioEngine(private val context: Context) {
 
     fun stopPlayback() {
         playbackGen.incrementAndGet()
+        // 立即暂停并冲刷 AudioTrack 缓冲区，让打断在毫秒内静音，无需等当前 write 阻塞结束。
+        synchronized(playbackLock) {
+            runCatching {
+                pcmTrack?.pause()
+                pcmTrack?.flush()
+            }
+        }
         val exec = synchronized(playbackLock) { playbackExecutor }
         if (exec != null && !exec.isShutdown) {
             runCatching {
@@ -339,12 +438,26 @@ class NativeAudioEngine(private val context: Context) {
         }
     }
 
-    private fun releasePlayerLocked() {
+    private fun releaseMediaPlayerLocked() {
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null
         activeTempFile?.delete()
         activeTempFile = null
+    }
+
+    private fun releasePcmTrackLocked() {
+        runCatching { pcmTrack?.pause() }
+        runCatching { pcmTrack?.flush() }
+        runCatching { pcmTrack?.stop() }
+        runCatching { pcmTrack?.release() }
+        pcmTrack = null
+        pcmTrackRate = 0
+    }
+
+    private fun releasePlayerLocked() {
+        releaseMediaPlayerLocked()
+        releasePcmTrackLocked()
     }
 
     fun stopCapture() {

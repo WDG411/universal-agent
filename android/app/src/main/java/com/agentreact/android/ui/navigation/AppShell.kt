@@ -46,6 +46,7 @@ import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.auth.LoginScreen
 import com.agentreact.android.ui.chat.ChatWorkspaceScreen
 import com.agentreact.android.ui.knowledge.KnowledgeScreen
+import com.agentreact.android.ui.models.ModelsScreen
 import com.agentreact.android.ui.settings.SettingsScreen
 import com.agentreact.android.ui.theme.AgentVoiceTheme
 import com.agentreact.android.ui.voice.VoiceCallScreen
@@ -356,6 +357,35 @@ fun AppShell(viewModel: AppShellViewModel) {
         appUpdater.subscribeReleaseEvents(apiClient) { info ->
             scope.launch(Dispatchers.Main) {
                 handleIncomingRelease(info)
+            }
+        }
+    }
+
+    // 订阅用户级异步会话事件流（回复结束后后台异步合规审核触发违规时原地替换为违规卡片）
+    LaunchedEffect(prefs.accessToken, prefs.serverUrl) {
+        if (prefs.accessToken.isBlank()) return@LaunchedEffect
+        apiClient.subscribeChatEvents { ev ->
+            scope.launch(Dispatchers.Main) {
+                if (ev.threadId.isNotBlank() && activeThreadId != ev.threadId) return@launch
+                val violation = ComplianceViolationItem(
+                    violatedRules = ev.violatedRules,
+                    notice = ev.notice,
+                )
+                val matchedById = ev.messageId.isNotBlank() && messages.any { it.id == ev.messageId }
+                if (matchedById) {
+                    messages = messages.map { msg ->
+                        if (msg.id == ev.messageId) msg.copy(complianceViolation = violation) else msg
+                    }
+                } else {
+                    val targetIdx = messages.indexOfLast {
+                        it.role != "user" && it.complianceViolation == null
+                    }
+                    if (targetIdx >= 0) {
+                        messages = messages.mapIndexed { idx, msg ->
+                            if (idx == targetIdx) msg.copy(complianceViolation = violation) else msg
+                        }
+                    }
+                }
             }
         }
     }
@@ -821,6 +851,12 @@ fun AppShell(viewModel: AppShellViewModel) {
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onToggleKb = { kbId -> scope.launch { prefsStore.toggleKnowledgeBase(kbId) } },
                             onRefresh = ::refreshAll,
+                        )
+
+                        WorkspacePage.MODELS -> ModelsScreen(
+                            apiClient = apiClient,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onCatalogMutated = ::refreshAll,
                         )
 
                         WorkspacePage.SETTINGS -> SettingsScreen(

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -63,6 +64,7 @@ import com.agentreact.android.core.network.ChatThreadItem
 enum class WorkspacePage {
     CHAT,
     KNOWLEDGE,
+    MODELS,
     SETTINGS,
 }
 
@@ -165,6 +167,13 @@ fun DrawerContent(
                         label = "知识库",
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         onClick = { onSelectPage(WorkspacePage.KNOWLEDGE) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SegmentTab(
+                        selected = activePage == WorkspacePage.MODELS,
+                        label = "模型",
+                        icon = Icons.Rounded.Tune,
+                        onClick = { onSelectPage(WorkspacePage.MODELS) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -492,14 +501,15 @@ private fun SegmentTab(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
-            Spacer(modifier = Modifier.width(5.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         }
     }
