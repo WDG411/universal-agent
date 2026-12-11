@@ -252,7 +252,6 @@ jobs:
           )
           FAILED=0
           for WEBHOOK_URL in \
-            "https://push.wdg.ccwu.cc:8445/hooks/android-release" \
             "https://push.wdg.ccwu.cc:8445/hooks/android-release-g15"; do
             echo "Notifying ${WEBHOOK_URL} ..."
             if curl -fsS --max-time 15 -X POST "$WEBHOOK_URL" \
