@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 双协议语音传输层路由器（LiveKit WebRTC + WebSocket 自动回退）：
@@ -25,6 +26,8 @@ class DualVoiceTransport(
     private val connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : VoiceTransport {
+
+    private enum class ConnectState { PENDING, CONNECTED, FALLBACK }
 
     companion object {
         const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
@@ -63,12 +66,11 @@ class DualVoiceTransport(
             }
             VoiceTransportMode.AUTO -> {
                 activeDelegate = webRtcTransport
-                val connected = AtomicBoolean(false)
-                val fellBack = AtomicBoolean(false)
+                val connectState = AtomicReference(ConnectState.PENDING)
 
                 fun fallbackToWs() {
-                    if (closed.get() || connected.get()) return
-                    if (fellBack.compareAndSet(false, true)) {
+                    if (closed.get()) return
+                    if (connectState.compareAndSet(ConnectState.PENDING, ConnectState.FALLBACK)) {
                         connectTimeoutJob?.cancel()
                         connectTimeoutJob = null
                         runCatching { webRtcTransport.close() }
@@ -84,23 +86,24 @@ class DualVoiceTransport(
                 }
 
                 webRtcTransport.connect(threadId, prefs) { event ->
-                    if (closed.get() || fellBack.get()) return@connect
+                    if (closed.get() || connectState.get() == ConnectState.FALLBACK) return@connect
                     when (event) {
                         is VoiceTransportEvent.Connected -> {
-                            connected.set(true)
-                            connectTimeoutJob?.cancel()
-                            connectTimeoutJob = null
-                            onEvent(event)
-                        }
-                        is VoiceTransportEvent.Error -> {
-                            if (!connected.get()) {
-                                fallbackToWs()
-                            } else {
+                            if (connectState.compareAndSet(ConnectState.PENDING, ConnectState.CONNECTED)) {
+                                connectTimeoutJob?.cancel()
+                                connectTimeoutJob = null
                                 onEvent(event)
                             }
                         }
+                        is VoiceTransportEvent.Error -> {
+                            when (connectState.get()) {
+                                ConnectState.PENDING -> fallbackToWs()
+                                ConnectState.CONNECTED -> onEvent(event)
+                                else -> Unit
+                            }
+                        }
                         is VoiceTransportEvent.Done -> {
-                            if (connected.get()) {
+                            if (connectState.get() == ConnectState.CONNECTED) {
                                 onEvent(event)
                             }
                         }

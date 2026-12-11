@@ -509,7 +509,10 @@ class VoiceCallController(
             }
             is VoiceTransportEvent.Reconnecting -> {
                 emitAmplitude(0f, force = true)
-                updateFsm { it.copy(reconnecting = true, userSpeaking = false) }
+                if (transportManagesNativeAudio) {
+                    voiceTransport.setRemoteAudioVolume(1.0f)
+                }
+                updateFsm { it.copy(reconnecting = true, isRemoteWebRtcSpeaking = false, userSpeaking = false) }
             }
             is VoiceTransportEvent.Reconnected -> {
                 updateFsm { it.copy(reconnecting = false, wsConnected = true) }
@@ -605,7 +608,10 @@ class VoiceCallController(
                 }
             }
             is VoiceTransportEvent.RemoteSpeakingChanged -> {
-                updateFsm { it.copy(isRemoteWebRtcSpeaking = event.speaking) }
+                val snapshot = updateFsm { it.copy(isRemoteWebRtcSpeaking = event.speaking) }
+                if (transportManagesNativeAudio && !event.speaking && !snapshot.isAiActive) {
+                    voiceTransport.setRemoteAudioVolume(1.0f)
+                }
             }
         }
     }
