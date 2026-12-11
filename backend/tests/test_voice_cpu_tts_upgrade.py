@@ -136,7 +136,10 @@ def test_clean_spoken_fragment_strips_urls_tables_and_emojis() -> None:
 
 
 @pytest.mark.asyncio
-async def test_voice_service_resolves_kokoro_and_edge_fallback_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_voice_service_routes_kokoro_and_edge_independently_without_cross_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     assert len(BUILTIN_KOKORO_VOICES) >= 5
     assert get_builtin_kokoro_voice("local:kokoro:zf_001") is not None
     assert get_builtin_edge_voice("local:edge-tts:zh-TW-HsiaoChenNeural") is not None
@@ -145,9 +148,13 @@ async def test_voice_service_resolves_kokoro_and_edge_fallback_chain(tmp_path: P
     svc = VoiceService()
     kokoro_dir = tmp_path / "kokoro"
     kokoro_dir.mkdir()
+    (kokoro_dir / "model.onnx").write_bytes(b"fp32")
+    (kokoro_dir / "voices.bin").write_bytes(b"voices")
+    (kokoro_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
     monkeypatch.setattr(settings.voice, "kokoro_model_dir", str(kokoro_dir))
+    assert is_kokoro_ready(kokoro_dir) is True
 
-    # 1. Kokoro 未就绪时，Edge 不挂载 Kokoro 降级；直接选 Kokoro 仍返回 KokoroSystemTtsAdapter（触发后台下载提示）
+    # 即使本地 Kokoro 已就绪，选择 Edge 音色也仅返回单一 EdgeTtsAdapter，不做跨音色静默降级
     edge_adapters, _ = await svc._resolve_tts_plan(
         1,
         PlaybackRequest(system_model_id="local:edge-tts:zh-CN-XiaoxiaoNeural", text="你好"),
@@ -163,18 +170,3 @@ async def test_voice_service_resolves_kokoro_and_edge_fallback_chain(tmp_path: P
     )
     assert len(kokoro_adapters) == 1
     assert isinstance(kokoro_adapters[0], KokoroSystemTtsAdapter)
-
-    # 2. Kokoro 就绪后，Edge 音色自动挂载 Kokoro 作为降级链第二顺位
-    (kokoro_dir / "model.onnx").write_bytes(b"fp32")
-    (kokoro_dir / "voices.bin").write_bytes(b"voices")
-    (kokoro_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
-    assert is_kokoro_ready(kokoro_dir) is True
-
-    edge_with_fallback, _ = await svc._resolve_tts_plan(
-        1,
-        PlaybackRequest(system_model_id="local:edge-tts:zh-CN-XiaoxiaoNeural", text="你好"),
-        "你好",
-    )
-    assert len(edge_with_fallback) == 2
-    assert isinstance(edge_with_fallback[0], EdgeTtsAdapter)
-    assert isinstance(edge_with_fallback[1], KokoroSystemTtsAdapter)

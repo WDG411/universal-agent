@@ -37,7 +37,6 @@ from app.infra.speech import (
     get_builtin_edge_voice,
     get_builtin_kokoro_voice,
     get_tts_spec,
-    is_kokoro_ready,
     is_self_owned_voice,
     synthesize_edge_tts,
     synthesize_local_onnx_wav,
@@ -347,7 +346,7 @@ class VoiceService:
         target: PlaybackRequest,
         text: str | None,
     ) -> tuple[list[TtsAdapter], str]:
-        """解析目标音色对应的 TtsAdapter 策略列表与实际播报文本，统一收口 Kokoro / Edge / GPT-SoVITS / SherpaOnnx / DashScope。"""
+        """解析目标音色对应的 TtsAdapter 策略列表与实际播报文本，不做跨音色静默降级。"""
         if target.system_model_id is not None:
             builtin_kokoro = get_builtin_kokoro_voice(target.system_model_id)
             if builtin_kokoro is not None:
@@ -365,22 +364,7 @@ class VoiceService:
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
-                adapters: list[TtsAdapter] = [
-                    EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts),
-                ]
-                # 当本地 Kokoro 已就绪时，自动挂入降级链，防止 Edge-TTS 网络波动导致通话静音中断
-                if is_kokoro_ready(settings.voice.kokoro_path):
-                    default_kokoro = BUILTIN_KOKORO_VOICES[0]
-                    adapters.append(
-                        KokoroSystemTtsAdapter(
-                            settings.voice.kokoro_path,
-                            sid=default_kokoro.sid,
-                            speaker_code=default_kokoro.speaker_code,
-                            num_threads=settings.voice.num_threads,
-                            synthesizer=synthesize_local_onnx_wav,
-                        )
-                    )
-                return adapters, spoken
+                return [EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts)], spoken
 
         if target.voice_id is not None:
             async with open_session() as session:
