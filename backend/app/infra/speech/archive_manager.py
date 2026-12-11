@@ -28,6 +28,13 @@ _SENSEVOICE_DOWNLOAD_URLS = (
     f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSEVOICE_ARCHIVE}",
 )
 
+# 采用 FP32 非量化版 kokoro-multi-lang-v1_1（24kHz 原生采样率、103 说话人含 100 个中英双语人声），
+# 规避 int8 量化版在 Linux x64 短文本 STFT 卷积中偶发 NaN 爆音的问题。
+_KOKORO_ARCHIVE = "kokoro-multi-lang-v1_1.tar.bz2"
+_KOKORO_DOWNLOAD_URLS = (
+    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{_KOKORO_ARCHIVE}",
+)
+
 
 @dataclass(slots=True)
 class _ModelArchiveManager:
@@ -42,6 +49,7 @@ class _ModelArchiveManager:
     hf_files: tuple[str, ...] = ()
     hf_dirs: tuple[str, ...] = ()
     minio_prefix: str | None = None
+    minio_archive_name: str | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _downloading: bool = field(default=False, init=False)
 
@@ -62,6 +70,19 @@ class _ModelArchiveManager:
         thread.start()
         return True
 
+    def _extract_tar_bz2(self, archive_path: Path, extract_root: Path) -> Path | None:
+        extract_root.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive_path, "r:bz2") as tar:
+            if hasattr(tarfile, "data_filter"):
+                tar.extractall(path=extract_root, filter="data")
+            else:
+                tar.extractall(path=extract_root)
+        extracted_dirs = [p for p in extract_root.iterdir() if p.is_dir()]
+        if not extracted_dirs:
+            logger.warning("语音模型压缩包结构异常，未找到模型目录", model=self.display_name)
+            return None
+        return extracted_dirs[0]
+
     def ensure_downloaded(self, model_dir: Path, *, urls: tuple[str, ...] | None = None) -> bool:
         if self.ready_check(model_dir):
             return True
@@ -75,11 +96,17 @@ class _ModelArchiveManager:
             with tempfile.TemporaryDirectory(prefix="voice_model_") as tmp:
                 tmp_path = Path(tmp)
                 staged_dir: Path | None = None
+                downloaded_archive: Path | None = None
 
                 from_minio = False
                 if urls is None and self.minio_prefix:
                     minio_stage = tmp_path / "minio_stage"
-                    if self._fetch_from_minio(minio_stage):
+                    if self.minio_archive_name:
+                        minio_archive = tmp_path / self.minio_archive_name
+                        if self._fetch_archive_from_minio(minio_archive):
+                            staged_dir = self._extract_tar_bz2(minio_archive, minio_stage)
+                            from_minio = staged_dir is not None
+                    elif self._fetch_from_minio(minio_stage):
                         staged_dir = minio_stage
                         from_minio = True
 
@@ -94,32 +121,27 @@ class _ModelArchiveManager:
                     if not resolved_urls or not self._fetch_archive(archive_path, resolved_urls):
                         logger.warning("本地语音模型自动下载失败", model=self.display_name)
                         return False
-                    extract_root = tmp_path / "extract"
-                    extract_root.mkdir(parents=True, exist_ok=True)
-                    with tarfile.open(archive_path, "r:bz2") as tar:
-                        if hasattr(tarfile, "data_filter"):
-                            tar.extractall(path=extract_root, filter="data")
-                        else:
-                            tar.extractall(path=extract_root)
-                    extracted_dirs = [p for p in extract_root.iterdir() if p.is_dir()]
-                    if not extracted_dirs:
-                        logger.warning("语音模型压缩包结构异常，未找到模型目录", model=self.display_name)
+                    downloaded_archive = archive_path
+                    staged_dir = self._extract_tar_bz2(archive_path, tmp_path / "extract")
+                    if staged_dir is None:
                         return False
-                    staged_dir = extracted_dirs[0]
 
                 self._commit_files(staged_dir, model_dir)
 
-            ready = self.ready_check(model_dir)
-            if ready:
-                if not from_minio and urls is None and self.minio_prefix:
-                    self._upload_to_minio(model_dir)
-                logger.info(
-                    "本地语音模型已自动就绪",
-                    model=self.display_name,
-                    model_dir=str(model_dir),
-                    source="minio" if from_minio else "upstream",
-                )
-            return ready
+                ready = self.ready_check(model_dir)
+                if ready:
+                    if not from_minio and urls is None and self.minio_prefix:
+                        if self.minio_archive_name and downloaded_archive is not None:
+                            self._upload_archive_to_minio(downloaded_archive)
+                        else:
+                            self._upload_to_minio(model_dir)
+                    logger.info(
+                        "本地语音模型已自动就绪",
+                        model=self.display_name,
+                        model_dir=str(model_dir),
+                        source="minio" if from_minio else "upstream",
+                    )
+                return ready
         except Exception:  # noqa: BLE001
             logger.warning("本地语音模型自动下载流程异常", model=self.display_name, exc_info=True)
             return False
@@ -131,6 +153,41 @@ class _ModelArchiveManager:
         if self.copy_files:
             return self.copy_files
         return self.hf_files
+
+    def _fetch_archive_from_minio(self, dest_archive: Path) -> bool:
+        if not self.minio_prefix or not self.minio_archive_name:
+            return False
+        try:
+            from app.core.config import settings
+            from app.infra.object_storage import MINIO_SCHEME, get_object_storage
+
+            store = get_object_storage()
+            bucket = settings.minio.voice_bucket
+            uri = f"{MINIO_SCHEME}{bucket}/{self.minio_prefix}/{self.minio_archive_name}"
+            if not store._exists_sync(uri):
+                return False
+            dest_archive.parent.mkdir(parents=True, exist_ok=True)
+            store._download_to_sync(uri, dest_archive)
+            logger.info("已从 MinIO 回源系统语音模型压缩包", model=self.display_name, prefix=self.minio_prefix)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("从 MinIO 回源系统语音压缩包失败，将回退至公网下载", model=self.display_name, reason=str(exc))
+            return False
+
+    def _upload_archive_to_minio(self, archive_path: Path) -> None:
+        if not self.minio_prefix or not self.minio_archive_name or not archive_path.is_file():
+            return
+        try:
+            from app.core.config import settings
+            from app.infra.object_storage import get_object_storage
+
+            store = get_object_storage()
+            bucket = settings.minio.voice_bucket
+            object_key = f"{self.minio_prefix}/{self.minio_archive_name}"
+            store._put_file_sync(bucket, object_key, archive_path, "application/x-bzip2")
+            logger.info("已将系统语音模型压缩包归档写入 MinIO", model=self.display_name, prefix=self.minio_prefix)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("系统语音模型压缩包回写 MinIO 失败（不影响本地缓存使用）", model=self.display_name, reason=str(exc))
 
     def _fetch_from_minio(self, stage_dir: Path) -> bool:
         if not self.minio_prefix:
@@ -235,7 +292,7 @@ class _ModelArchiveManager:
             try:
                 logger.info("开始下载本地语音模型压缩包", model=self.display_name, url=url)
                 req = urllib.request.Request(url, headers=_DOWNLOAD_HEADERS)
-                with urllib.request.urlopen(req, timeout=180) as resp, archive_path.open("wb") as out:
+                with urllib.request.urlopen(req, timeout=300) as resp, archive_path.open("wb") as out:
                     shutil.copyfileobj(resp, out)
                 return True
             except Exception as exc:  # noqa: BLE001
@@ -275,14 +332,23 @@ def is_sensevoice_ready(model_dir: Path) -> bool:
     return has_onnx and (model_dir / "tokens.txt").is_file()
 
 
+def is_kokoro_ready(model_dir: Path) -> bool:
+    """检查本地 Kokoro 多语种 ONNX 模型是否已完整就绪（model.onnx + voices.bin + tokens.txt）。"""
+    if not model_dir.is_dir():
+        return False
+    has_onnx = any(p.is_file() for p in model_dir.rglob("*.onnx"))
+    has_voices = any(p.is_file() for p in model_dir.rglob("voices.bin"))
+    has_tokens = any(p.is_file() for p in model_dir.rglob("tokens.txt"))
+    return has_onnx and has_voices and has_tokens
+
+
 def is_offline_tts_ready(model_dir: Path) -> bool:
-    """检查自有 Piper ONNX 音色目录是否包含 .onnx 与 tokens.txt。"""
+    """检查自有 ONNX 音色目录是否包含 .onnx 与 tokens.txt（兼容 Piper VITS / Kokoro / Matcha）。"""
     if not model_dir.is_dir():
         return False
     return any(p.is_file() for p in model_dir.rglob("*.onnx")) and any(
         p.is_file() for p in model_dir.rglob("tokens.txt")
     )
-
 
 
 _sensevoice_manager = _ModelArchiveManager(
@@ -294,6 +360,16 @@ _sensevoice_manager = _ModelArchiveManager(
     hf_repo=_SENSEVOICE_HF_REPO,
     hf_files=("model.int8.onnx", "tokens.txt"),
     minio_prefix="system/sensevoice-small",
+)
+
+_kokoro_manager = _ModelArchiveManager(
+    display_name="Kokoro-v1.1-zh",
+    archive_name=_KOKORO_ARCHIVE,
+    default_urls=_KOKORO_DOWNLOAD_URLS,
+    ready_check=is_kokoro_ready,
+    copy_files=None,
+    minio_prefix="system/kokoro-multi-lang-v1_1",
+    minio_archive_name=_KOKORO_ARCHIVE,
 )
 
 
@@ -310,3 +386,18 @@ async def warmup_sensevoice_model(model_dir: Path) -> None:
     if is_sensevoice_ready(model_dir):
         return
     await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
+
+
+def ensure_kokoro_model_downloaded(
+    model_dir: Path,
+    *,
+    urls: tuple[str, ...] | None = None,
+) -> bool:
+    return _kokoro_manager.ensure_downloaded(model_dir, urls=urls)
+
+
+async def warmup_kokoro_model(model_dir: Path) -> None:
+    """应用启动后台非阻塞预热：缺失时自动拉取 Kokoro-v1.1-zh 并归档 MinIO，绝不阻塞启动。"""
+    if is_kokoro_ready(model_dir):
+        return
+    await asyncio.to_thread(ensure_kokoro_model_downloaded, model_dir)

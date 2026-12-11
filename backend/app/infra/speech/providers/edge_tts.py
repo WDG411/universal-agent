@@ -54,6 +54,24 @@ BUILTIN_EDGE_VOICES: tuple[BuiltinEdgeVoice, ...] = (
         label="云夏",
         preview_text="你好，我是云夏，你可以直接跟我说话。",
     ),
+    BuiltinEdgeVoice(
+        id="local:edge-tts:zh-TW-HsiaoChenNeural",
+        voice_name="zh-TW-HsiaoChenNeural",
+        label="晓臻",
+        preview_text="你好，我是晓臻，语气比较自然柔和，你可以直接跟我说话。",
+    ),
+    BuiltinEdgeVoice(
+        id="local:edge-tts:zh-TW-YunJheNeural",
+        voice_name="zh-TW-YunJheNeural",
+        label="云哲",
+        preview_text="你好，我是云哲，你可以直接跟我说话。",
+    ),
+    BuiltinEdgeVoice(
+        id="local:edge-tts:zh-HK-HiuMaanNeural",
+        voice_name="zh-HK-HiuMaanNeural",
+        label="晓曼（粤语）",
+        preview_text="你好，我系晓曼，你可以直接同我倾计。",
+    ),
 )
 _EDGE_VOICE_BY_ID: dict[str, BuiltinEdgeVoice] = {v.id: v for v in BUILTIN_EDGE_VOICES}
 

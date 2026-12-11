@@ -18,6 +18,7 @@ from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota
 from app.infra.object_storage import get_object_storage
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
+    BUILTIN_KOKORO_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
@@ -25,6 +26,7 @@ from app.infra.speech import (
     DashScopeTtsAdapter,
     EdgeTtsAdapter,
     GptSovitsTtsAdapter,
+    KokoroSystemTtsAdapter,
     SherpaOnnxTtsAdapter,
     SpeechEmptyAudioError,
     SpeechInputError,
@@ -33,7 +35,9 @@ from app.infra.speech import (
     TtsFallbackChain,
     TtsRequest,
     get_builtin_edge_voice,
+    get_builtin_kokoro_voice,
     get_tts_spec,
+    is_kokoro_ready,
     is_self_owned_voice,
     synthesize_edge_tts,
     synthesize_local_onnx_wav,
@@ -117,6 +121,7 @@ class VoiceService:
         await self._refresh_pending(user_id, profiles)
         enrollment_models: list[VoiceModelOption] = []
         system_voices: list[VoiceModelOption] = [
+            *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_KOKORO_VOICES),
             *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_EDGE_VOICES),
         ]
         for model in tts_models:
@@ -342,12 +347,40 @@ class VoiceService:
         target: PlaybackRequest,
         text: str | None,
     ) -> tuple[list[TtsAdapter], str]:
-        """解析目标音色对应的 TtsAdapter 策略列表与实际播报文本，统一收口 Edge / GPT-SoVITS / SherpaOnnx / DashScope。"""
+        """解析目标音色对应的 TtsAdapter 策略列表与实际播报文本，统一收口 Kokoro / Edge / GPT-SoVITS / SherpaOnnx / DashScope。"""
         if target.system_model_id is not None:
+            builtin_kokoro = get_builtin_kokoro_voice(target.system_model_id)
+            if builtin_kokoro is not None:
+                spoken = text if text is not None else builtin_kokoro.preview_text
+                return [
+                    KokoroSystemTtsAdapter(
+                        settings.voice.kokoro_path,
+                        sid=builtin_kokoro.sid,
+                        speaker_code=builtin_kokoro.speaker_code,
+                        num_threads=settings.voice.num_threads,
+                        synthesizer=synthesize_local_onnx_wav,
+                    )
+                ], spoken
+
             builtin_edge = get_builtin_edge_voice(target.system_model_id)
             if builtin_edge is not None:
                 spoken = text if text is not None else builtin_edge.preview_text
-                return [EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts)], spoken
+                adapters: list[TtsAdapter] = [
+                    EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts),
+                ]
+                # 当本地 Kokoro 已就绪时，自动挂入降级链，防止 Edge-TTS 网络波动导致通话静音中断
+                if is_kokoro_ready(settings.voice.kokoro_path):
+                    default_kokoro = BUILTIN_KOKORO_VOICES[0]
+                    adapters.append(
+                        KokoroSystemTtsAdapter(
+                            settings.voice.kokoro_path,
+                            sid=default_kokoro.sid,
+                            speaker_code=default_kokoro.speaker_code,
+                            num_threads=settings.voice.num_threads,
+                            synthesizer=synthesize_local_onnx_wav,
+                        )
+                    )
+                return adapters, spoken
 
         if target.voice_id is not None:
             async with open_session() as session:
@@ -366,7 +399,7 @@ class VoiceService:
                             status_code=503,
                             code="VOICE_ENDPOINT_UNCONFIGURED",
                         )
-                    adapters: list[TtsAdapter] = [
+                    gptsovits_adapters: list[TtsAdapter] = [
                         GptSovitsTtsAdapter(
                             base_url=endpoint,
                             voice_dir=runtime_dir,
@@ -376,7 +409,7 @@ class VoiceService:
                         )
                         for endpoint in settings.voice.gptsovits_endpoints
                     ]
-                    return adapters, spoken
+                    return gptsovits_adapters, spoken
 
                 return [
                     SherpaOnnxTtsAdapter(

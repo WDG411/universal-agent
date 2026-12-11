@@ -10,7 +10,7 @@ import numpy as np
 
 PCM_STREAM_SAMPLE_RATE = 24_000
 PCM_STREAM_MEDIA_TYPE = f"audio/pcm;rate={PCM_STREAM_SAMPLE_RATE};channels=1;bits=16"
-PCM_MIN_EMIT_BYTES = 4_800  # 100ms @ 24kHz s16le mono (48,000 B/s)
+PCM_MIN_EMIT_BYTES = 1_920  # 40ms @ 24kHz s16le mono (48,000 B/s，对齐 LiveKit 20ms 帧倍数以降低首包缓冲延迟)
 
 
 def pcm16_to_wav(pcm: bytes, sample_rate: int = 16_000) -> bytes:

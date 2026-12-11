@@ -28,7 +28,17 @@ logger = get_logger(__name__)
 CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
 _SOURCE_LINK_RE = re.compile(r"\[[^\]\n]+\]\(#source-[^)]+\)")
 _MD_LINK_RE = re.compile(r"!?\[([^\]\n]+)\]\([^)]+\)")
+_BARE_URL_RE = re.compile(r"https?://\S+")
 _MD_PREFIX_RE = re.compile(r"(?m)^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?|[*+-][ \t]+)")
+_MD_TABLE_SEP_RE = re.compile(r"(?m)^[ \t]*\|?[:\-| \t]+\|?[ \t]*$")
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "]+",
+)
 
 _SENTENCE_END_RE = re.compile(r"[。！？!?；;\n]|\.(?=\s)")
 _FIRST_CLAUSE_RE = re.compile(r"[，,、：:。！？!?；;\n]|\.(?=\s)")
@@ -43,8 +53,17 @@ def clean_spoken_fragment(raw: str) -> str:
     cleaned = CODE_BLOCK_RE.sub(" 代码见文字回复。 ", raw)
     cleaned = _SOURCE_LINK_RE.sub("", cleaned)
     cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _BARE_URL_RE.sub(" 链接见文字 ", cleaned)
+    cleaned = _MD_TABLE_SEP_RE.sub(" ", cleaned)
     cleaned = _MD_PREFIX_RE.sub("", cleaned)
-    cleaned = cleaned.replace("**", "").replace("*", "").replace("`", "").replace("~", "")
+    cleaned = _EMOJI_RE.sub("", cleaned)
+    cleaned = (
+        cleaned.replace("**", "")
+        .replace("*", "")
+        .replace("`", "")
+        .replace("~", "")
+        .replace("|", " ")
+    )
     return " ".join(cleaned.split()).strip()
 
 
