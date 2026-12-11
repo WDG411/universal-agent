@@ -10,39 +10,30 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.DataPublishReliability
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 基于 LiveKit Android SDK（libwebrtc）的全双工实时语音传输层：
  * - 通过 `POST /api/voice/webrtc/session` 获取房间令牌并加入自托管 LiveKit SFU；
  * - 启用 libwebrtc 原生 3A（AEC3 回声消除 / NS 降噪 / AGC 自动增益）+ Opus 全双工音频轨；
- * - 通过可靠 DataChannel 复用与 `/api/voice/ws` 一致的 JSON 控制信令（`session_start` / `speech_start` / `speech_end` / `text_turn` / `interrupt`）。
+ * - 通过可靠 DataChannel 复用 [VoiceSignalingCodec] 与 [VoiceTurnGate]，与 `/api/voice/ws` 保持一致的信令协议与串帧门控。
  */
 class LiveKitVoiceTransport(
     private val appContext: Context,
     private val transport: AuthorizedHttpTransport,
     private val clientTtsEnabled: (AppPreferences) -> Boolean = { false },
 ) : VoiceTransport {
-    companion object {
-        private const val SPEECH_END_SILENCE_MS = 750L
-    }
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val closedByUser = AtomicBoolean(true)
+    private val turnGate = VoiceTurnGate()
 
     @Volatile
     private var room: Room? = null
@@ -57,12 +48,6 @@ class LiveKitVoiceTransport(
     private var lastPrefs: AppPreferences? = null
 
     @Volatile
-    private var activeTurnId: String? = null
-
-    @Volatile
-    private var suppressStaleUntilNextTurn: Boolean = false
-
-    @Volatile
     private var isMuted: Boolean = false
 
     @Volatile
@@ -73,7 +58,6 @@ class LiveKitVoiceTransport(
 
     private var connectJob: Job? = null
     private var eventsJob: Job? = null
-    private var speechEndDebounceJob: Job? = null
 
     override fun prefersNativeAudio(prefs: AppPreferences): Boolean = true
 
@@ -87,8 +71,7 @@ class LiveKitVoiceTransport(
         lastThreadId = threadId
         lastPrefs = prefs
         eventCallback = onEvent
-        activeTurnId = null
-        suppressStaleUntilNextTurn = false
+        turnGate.reset()
         isMuted = false
         localSpeaking = false
         remoteSpeaking = false
@@ -134,6 +117,8 @@ class LiveKitVoiceTransport(
                     ),
                 )
                 eventCallback?.invoke(VoiceTransportEvent.Connected)
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Exception) {
                 if (closedByUser.get()) return@launch
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: "连接 LiveKit WebRTC 失败"
@@ -163,7 +148,7 @@ class LiveKitVoiceTransport(
                 }
 
                 // 语音切分与打断已由服务端 420ms 实时 PCM VAD 直接驱动（零 SFU ActiveSpeakers 滞后），
-                // 此处仅在未收到服务端 vad_state 时作为弱视觉辅助，不再延迟 750ms 补发 speech_end。
+                // 此处仅在未收到服务端 vad_state 时作为弱视觉辅助。
                 if (nowLocalSpeaking && !localSpeaking) {
                     localSpeaking = true
                     eventCallback?.invoke(
@@ -184,75 +169,65 @@ class LiveKitVoiceTransport(
         }
     }
 
-    private fun shouldDropForTurn(incomingTurnId: String?): Boolean {
-        if (suppressStaleUntilNextTurn) return true
-        val current = activeTurnId
-        if (current != null && !incomingTurnId.isNullOrBlank() && incomingTurnId != current) {
-            return true
-        }
-        return false
-    }
-
     private fun handleDataJson(text: String) {
-        val obj = runCatching { transport.json.decodeFromString<JsonObject>(text) }.getOrNull() ?: return
-        val type = obj["type"]?.jsonPrimitive?.contentOrNull
-        val incomingTurnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull
+        val msg = VoiceSignalingCodec.decodeDownstream(
+            rawJson = text,
+            json = transport.json,
+            defaultErrorMessage = "服务端语音处理失败",
+        ) ?: return
 
-        if (type == "vad_state") {
-            val speaking = obj["speaking"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
-            if (!isMuted || !speaking) {
-                localSpeaking = speaking
+        if (msg is VoiceSignalingMessage.VadState) {
+            if (!isMuted || !msg.speaking) {
+                localSpeaking = msg.speaking
                 eventCallback?.invoke(
                     VoiceTransportEvent.LocalAudioState(
-                        speaking = speaking,
-                        amplitude = if (speaking) 0.65f else 0.0f,
+                        speaking = msg.speaking,
+                        amplitude = if (msg.speaking) 0.65f else 0.0f,
                     ),
                 )
             }
             return
         }
 
-        if (type == "turn_start" || type == "session_ready") {
-            if (!incomingTurnId.isNullOrBlank()) {
-                activeTurnId = incomingTurnId
-                suppressStaleUntilNextTurn = false
-                if (localSpeaking) {
-                    localSpeaking = false
-                    eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
-                }
+        if (msg is VoiceSignalingMessage.TurnStart) {
+            if (turnGate.onTurnStart(msg.turnId) && localSpeaking) {
+                localSpeaking = false
+                eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
             }
             return
         }
 
-        if (shouldDropForTurn(incomingTurnId)) return
-        if (activeTurnId == null && !incomingTurnId.isNullOrBlank()) {
-            activeTurnId = incomingTurnId
-        }
+        if (!turnGate.acceptIncoming(msg.turnId)) return
 
-        when (type) {
-            "transcript" -> {
-                val t = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (t.isNotBlank()) eventCallback?.invoke(VoiceTransportEvent.Transcript(t))
+        when (msg) {
+            is VoiceSignalingMessage.Transcript -> {
+                if (msg.text.isNotBlank()) {
+                    eventCallback?.invoke(VoiceTransportEvent.Transcript(msg.text))
+                }
             }
-            "token" -> {
-                val c = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (c.isNotEmpty()) eventCallback?.invoke(VoiceTransportEvent.AssistantToken(c))
+            is VoiceSignalingMessage.Token -> {
+                if (msg.content.isNotEmpty()) {
+                    eventCallback?.invoke(VoiceTransportEvent.AssistantToken(msg.content))
+                }
             }
-            "audio_abort" -> {
+            is VoiceSignalingMessage.AudioAbort -> {
                 remoteSpeaking = false
                 eventCallback?.invoke(VoiceTransportEvent.RemoteSpeakingChanged(false))
                 eventCallback?.invoke(VoiceTransportEvent.AudioAbort)
             }
-            "error" -> {
-                val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "服务端语音处理失败"
-                eventCallback?.invoke(VoiceTransportEvent.Error(msg))
+            is VoiceSignalingMessage.Error -> {
+                eventCallback?.invoke(VoiceTransportEvent.Error(msg.message))
             }
-            "done" -> {
-                activeTurnId = null
+            is VoiceSignalingMessage.Done -> {
+                turnGate.onDone(msg.turnId)
                 remoteSpeaking = false
                 eventCallback?.invoke(VoiceTransportEvent.RemoteSpeakingChanged(false))
                 eventCallback?.invoke(VoiceTransportEvent.Done)
             }
+            is VoiceSignalingMessage.AudioMeta,
+            is VoiceSignalingMessage.VadState,
+            is VoiceSignalingMessage.TurnStart,
+            -> Unit
         }
     }
 
@@ -272,33 +247,18 @@ class LiveKitVoiceTransport(
     override fun updateSessionConfig(prefs: AppPreferences) {
         lastPrefs = prefs
         val tid = lastThreadId ?: return
-        val payload = buildJsonObject {
-            put("type", JsonPrimitive("session_start"))
-            put("thread_id", JsonPrimitive(tid))
-            put("asr_model_id", JsonPrimitive(prefs.selectedAsrId))
-            if (prefs.selectedVoiceIsSystem) {
-                put("system_model_id", JsonPrimitive(prefs.selectedVoiceId))
-                put("voice_id", JsonNull)
-            } else {
-                put("voice_id", JsonPrimitive(prefs.selectedVoiceId))
-                put("system_model_id", JsonNull)
-            }
-            put("speed", JsonPrimitive(prefs.speechSpeed.toDouble()))
-            put("kb_ids", buildJsonArray { prefs.mountedKbIds.forEach { add(JsonPrimitive(it)) } })
-            put("models", buildJsonObject {
-                prefs.selectedModels.forEach { (role, modelId) ->
-                    if (modelId.isNotBlank()) put(role, JsonPrimitive(modelId))
-                }
-            })
-            put("client_tts", JsonPrimitive(clientTtsEnabled(prefs)))
-        }
+        val payload = VoiceSignalingCodec.encodeSessionStart(
+            threadId = tid,
+            prefs = prefs,
+            clientTts = clientTtsEnabled(prefs),
+            streamPcm = false,
+        )
         publishJson(payload)
     }
 
     override fun setMuted(muted: Boolean) {
         isMuted = muted
         if (muted) {
-            speechEndDebounceJob?.cancel()
             localSpeaking = false
             eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
         }
@@ -313,26 +273,20 @@ class LiveKitVoiceTransport(
     }
 
     override fun commitSpeech() {
-        suppressStaleUntilNextTurn = false
-        publishJson(buildJsonObject { put("type", JsonPrimitive("speech_end")) })
+        turnGate.beginNewTurn()
+        publishJson(VoiceSignalingCodec.encodeSpeechEnd())
     }
 
     override fun sendTextTurn(text: String) {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
-        suppressStaleUntilNextTurn = false
-        publishJson(
-            buildJsonObject {
-                put("type", JsonPrimitive("text_turn"))
-                put("text", JsonPrimitive(cleaned))
-            },
-        )
+        turnGate.beginNewTurn()
+        publishJson(VoiceSignalingCodec.encodeTextTurn(cleaned))
     }
 
     override fun sendInterrupt() {
-        suppressStaleUntilNextTurn = true
-        activeTurnId = null
-        publishJson(buildJsonObject { put("type", JsonPrimitive("interrupt")) })
+        turnGate.interrupt()
+        publishJson(VoiceSignalingCodec.encodeInterrupt())
     }
 
     private fun cleanupRoom(target: Room?) {
@@ -347,14 +301,11 @@ class LiveKitVoiceTransport(
         connectJob = null
         eventsJob?.cancel()
         eventsJob = null
-        speechEndDebounceJob?.cancel()
-        speechEndDebounceJob = null
         scope.coroutineContext.cancelChildren()
         cleanupRoom(room)
         room = null
         eventCallback = null
-        activeTurnId = null
-        suppressStaleUntilNextTurn = false
+        turnGate.reset()
         localSpeaking = false
         remoteSpeaking = false
     }

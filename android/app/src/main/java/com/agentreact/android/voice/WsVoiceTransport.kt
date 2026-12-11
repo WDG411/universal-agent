@@ -8,14 +8,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -23,13 +15,15 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 全双工二进制 WebSocket 语音传输层（对接 WS /api/voice/ws，实现 [VoiceTransport]）：
  * - 通话期间复用单条长连接，边说话边推送 20ms PCM 二进制帧；
  * - 协商开启 stream_pcm=true，服务端边合成边下推 24kHz 原始 PCM 分片（零整句等待与零 Base64 开销）；
  * - 支持通话中免断线热更新音色、知识库与 client_tts 协商状态；
- * - 支持毫秒级同连接 interrupt 打断、turn_id 串帧过滤、401/403/4401 令牌续期重连与网络断线指数退避重连。
+ * - 使用 [connectionGen] 代际号消除 OkHttp 快回调导致的新连接误判 stale 竞态；
+ * - 复用 [VoiceSignalingCodec] 与 [VoiceTurnGate] 完成 JSON 信令编解码与 turn_id 串帧门控。
  */
 class WsVoiceTransport(
     private val transport: AuthorizedHttpTransport,
@@ -44,6 +38,8 @@ class WsVoiceTransport(
     private val retriedAuth = AtomicBoolean(false)
     private val closedByUser = AtomicBoolean(true)
     private val reconnectAttempts = AtomicInteger(0)
+    private val connectionGen = AtomicLong(0L)
+    private val turnGate = VoiceTurnGate()
 
     @Volatile
     private var webSocket: WebSocket? = null
@@ -59,12 +55,6 @@ class WsVoiceTransport(
 
     @Volatile
     private var pendingAudioTurnId: String? = null
-
-    @Volatile
-    private var activeTurnId: String? = null
-
-    @Volatile
-    private var suppressStaleUntilNextTurn: Boolean = false
 
     @Volatile
     private var eventCallback: ((VoiceTransportEvent) -> Unit)? = null
@@ -87,9 +77,8 @@ class WsVoiceTransport(
         eventCallback = onEvent
         retriedAuth.set(false)
         reconnectAttempts.set(0)
-        activeTurnId = null
+        turnGate.reset()
         pendingAudioTurnId = null
-        suppressStaleUntilNextTurn = false
         openSocket(threadId, prefs)
     }
 
@@ -102,25 +91,18 @@ class WsVoiceTransport(
         }
     }
 
-    private fun shouldDropForTurn(incomingTurnId: String?): Boolean {
-        if (suppressStaleUntilNextTurn) return true
-        val current = activeTurnId
-        if (current != null && !incomingTurnId.isNullOrBlank() && incomingTurnId != current) {
-            return true
-        }
-        return false
-    }
-
     private fun openSocket(threadId: String, prefs: AppPreferences) {
         val req = transport.buildVoiceWebSocketRequest()
-        webSocket = transport.streamClient.newWebSocket(
+        val gen = connectionGen.incrementAndGet()
+        val createdWs = transport.streamClient.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
-                    if (ws !== webSocket) {
+                    if (connectionGen.get() != gen) {
                         ws.close(1000, "stale")
                         return
                     }
+                    webSocket = ws
                     isOpen = true
                     retriedAuth.set(false)
                     reconnectAttempts.set(0)
@@ -129,55 +111,55 @@ class WsVoiceTransport(
                 }
 
                 override fun onMessage(ws: WebSocket, text: String) {
-                    if (ws !== webSocket) return
-                    val obj = runCatching { transport.json.decodeFromString<JsonObject>(text) }.getOrNull() ?: return
-                    val type = obj["type"]?.jsonPrimitive?.contentOrNull
-                    val incomingTurnId = obj["turn_id"]?.jsonPrimitive?.contentOrNull
+                    if (connectionGen.get() != gen) return
+                    val msg = VoiceSignalingCodec.decodeDownstream(
+                        rawJson = text,
+                        json = transport.json,
+                        defaultErrorMessage = "语音处理失败",
+                    ) ?: return
 
-                    if (type == "turn_start" || type == "session_ready") {
-                        if (!incomingTurnId.isNullOrBlank()) {
-                            activeTurnId = incomingTurnId
-                            suppressStaleUntilNextTurn = false
-                        }
+                    if (msg is VoiceSignalingMessage.TurnStart) {
+                        turnGate.onTurnStart(msg.turnId)
                         return
                     }
 
-                    if (shouldDropForTurn(incomingTurnId)) return
-                    if (activeTurnId == null && !incomingTurnId.isNullOrBlank()) {
-                        activeTurnId = incomingTurnId
-                    }
+                    if (!turnGate.acceptIncoming(msg.turnId)) return
 
-                    when (type) {
-                        "transcript" -> {
-                            val t = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (t.isNotBlank()) eventCallback?.invoke(VoiceTransportEvent.Transcript(t))
-                        }
-                        "token" -> {
-                            val c = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            if (c.isNotEmpty()) eventCallback?.invoke(VoiceTransportEvent.AssistantToken(c))
-                        }
-                        "audio_meta" -> {
-                            pendingAudioSeq = obj["seq"]?.jsonPrimitive?.intOrNull ?: 0
-                            pendingAudioMediaType = obj["media_type"]?.jsonPrimitive?.contentOrNull ?: "audio/mpeg"
-                            pendingAudioTurnId = incomingTurnId
-                        }
-                        "audio_abort" -> eventCallback?.invoke(VoiceTransportEvent.AudioAbort)
-                        "error" -> {
-                            val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: "语音处理失败"
-                            eventCallback?.invoke(VoiceTransportEvent.Error(msg))
-                        }
-                        "done" -> {
-                            if (incomingTurnId == null || incomingTurnId == activeTurnId) {
-                                activeTurnId = null
+                    when (msg) {
+                        is VoiceSignalingMessage.Transcript -> {
+                            if (msg.text.isNotBlank()) {
+                                eventCallback?.invoke(VoiceTransportEvent.Transcript(msg.text))
                             }
+                        }
+                        is VoiceSignalingMessage.Token -> {
+                            if (msg.content.isNotEmpty()) {
+                                eventCallback?.invoke(VoiceTransportEvent.AssistantToken(msg.content))
+                            }
+                        }
+                        is VoiceSignalingMessage.AudioMeta -> {
+                            pendingAudioSeq = msg.seq
+                            pendingAudioMediaType = msg.mediaType
+                            pendingAudioTurnId = msg.turnId
+                        }
+                        is VoiceSignalingMessage.AudioAbort -> {
+                            eventCallback?.invoke(VoiceTransportEvent.AudioAbort)
+                        }
+                        is VoiceSignalingMessage.Error -> {
+                            eventCallback?.invoke(VoiceTransportEvent.Error(msg.message))
+                        }
+                        is VoiceSignalingMessage.Done -> {
+                            turnGate.onDone(msg.turnId)
                             eventCallback?.invoke(VoiceTransportEvent.Done)
                         }
+                        is VoiceSignalingMessage.VadState,
+                        is VoiceSignalingMessage.TurnStart,
+                        -> Unit
                     }
                 }
 
                 override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                    if (ws !== webSocket) return
-                    if (shouldDropForTurn(pendingAudioTurnId)) return
+                    if (connectionGen.get() != gen) return
+                    if (turnGate.shouldDrop(pendingAudioTurnId)) return
                     val raw = bytes.toByteArray()
                     if (raw.isNotEmpty()) {
                         eventCallback?.invoke(
@@ -191,24 +173,24 @@ class WsVoiceTransport(
                 }
 
                 override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                    if (ws !== webSocket) return
+                    if (connectionGen.get() != gen) return
                     isOpen = false
                     ws.close(1000, null)
                     if (closedByUser.get()) return
                     if (code == 4401 || code == 1008) {
-                        handleAuthFailure(ws)
+                        handleAuthFailure(gen)
                     } else if (code != 1000 && code != 1001) {
-                        scheduleReconnect(ws, "语音通道意外断开（code $code）")
+                        scheduleReconnect(gen, "语音通道意外断开（code $code）")
                     }
                 }
 
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                    if (ws !== webSocket) return
+                    if (connectionGen.get() != gen) return
                     isOpen = false
                     if (closedByUser.get()) return
                     val code = response?.code
                     if (code == 401 || code == 403) {
-                        handleAuthFailure(ws)
+                        handleAuthFailure(gen)
                         return
                     }
                     if (code == 404) {
@@ -222,13 +204,18 @@ class WsVoiceTransport(
                         null -> t.message ?: "语音通道连接失败"
                         else -> "语音通道连接失败（HTTP $code）"
                     }
-                    scheduleReconnect(ws, detail)
+                    scheduleReconnect(gen, detail)
                 }
             },
         )
+        if (connectionGen.get() == gen) {
+            webSocket = createdWs
+        } else {
+            createdWs.close(1000, "stale")
+        }
     }
 
-    private fun scheduleReconnect(failedWs: WebSocket, errorDetail: String) {
+    private fun scheduleReconnect(failedGen: Long, errorDetail: String) {
         val attempt = reconnectAttempts.incrementAndGet()
         if (attempt > MAX_RECONNECT_ATTEMPTS) {
             eventCallback?.invoke(VoiceTransportEvent.Error(errorDetail))
@@ -238,7 +225,7 @@ class WsVoiceTransport(
         val backoffMs = INITIAL_RECONNECT_DELAY_MS shl (attempt - 1)
         scope.launch {
             delay(backoffMs)
-            if (closedByUser.get() || webSocket !== failedWs) return@launch
+            if (closedByUser.get() || connectionGen.get() != failedGen) return@launch
             val tid = lastThreadId
             val p = lastPrefs
             if (tid != null && p != null) {
@@ -247,11 +234,11 @@ class WsVoiceTransport(
         }
     }
 
-    private fun handleAuthFailure(failedWs: WebSocket) {
+    private fun handleAuthFailure(failedGen: Long) {
         if (retriedAuth.compareAndSet(false, true)) {
             scope.launch {
                 val refreshed = transport.refreshSessionBlocking()
-                if (closedByUser.get() || webSocket !== failedWs) return@launch
+                if (closedByUser.get() || connectionGen.get() != failedGen) return@launch
                 val tid = lastThreadId
                 val p = lastPrefs
                 if (refreshed && tid != null && p != null) {
@@ -270,37 +257,12 @@ class WsVoiceTransport(
     }
 
     private fun sendSessionStart(ws: WebSocket, threadId: String, prefs: AppPreferences) {
-        val payload = buildJsonObject {
-            put("type", JsonPrimitive("session_start"))
-            put("thread_id", JsonPrimitive(threadId))
-            put("asr_model_id", JsonPrimitive(prefs.selectedAsrId))
-            if (prefs.selectedVoiceIsSystem) {
-                put("system_model_id", JsonPrimitive(prefs.selectedVoiceId))
-                put("voice_id", JsonNull)
-            } else {
-                put("voice_id", JsonPrimitive(prefs.selectedVoiceId))
-                put("system_model_id", JsonNull)
-            }
-            put("speed", JsonPrimitive(prefs.speechSpeed))
-            put("stream_pcm", JsonPrimitive(true))
-            put("client_tts", JsonPrimitive(clientTtsEnabled(prefs)))
-            put(
-                "kb_ids",
-                buildJsonArray {
-                    prefs.mountedKbIds.forEach { add(JsonPrimitive(it)) }
-                },
-            )
-            if (prefs.selectedModels.isNotEmpty()) {
-                put(
-                    "models",
-                    buildJsonObject {
-                        prefs.selectedModels.forEach { (role, modelId) ->
-                            put(role, JsonPrimitive(modelId))
-                        }
-                    },
-                )
-            }
-        }
+        val payload = VoiceSignalingCodec.encodeSessionStart(
+            threadId = threadId,
+            prefs = prefs,
+            clientTts = clientTtsEnabled(prefs),
+            streamPcm = true,
+        )
         ws.send(payload.toString())
     }
 
@@ -311,41 +273,34 @@ class WsVoiceTransport(
 
     override fun commitSpeech() {
         if (!isOpen) return
-        activeTurnId = null
+        turnGate.beginNewTurn()
         pendingAudioTurnId = null
-        suppressStaleUntilNextTurn = false
-        webSocket?.send("""{"type":"speech_end"}""")
+        webSocket?.send(VoiceSignalingCodec.encodeSpeechEnd().toString())
     }
 
     override fun sendTextTurn(text: String) {
         if (!isOpen || text.isBlank()) return
-        activeTurnId = null
+        turnGate.beginNewTurn()
         pendingAudioTurnId = null
-        suppressStaleUntilNextTurn = false
-        val payload = buildJsonObject {
-            put("type", JsonPrimitive("text_turn"))
-            put("text", JsonPrimitive(text))
-        }
-        webSocket?.send(payload.toString())
+        webSocket?.send(VoiceSignalingCodec.encodeTextTurn(text).toString())
     }
 
     override fun sendInterrupt() {
-        activeTurnId = null
+        turnGate.interrupt()
         pendingAudioTurnId = null
-        suppressStaleUntilNextTurn = true
         if (!isOpen) return
-        webSocket?.send("""{"type":"interrupt"}""")
+        webSocket?.send(VoiceSignalingCodec.encodeInterrupt().toString())
     }
 
     override fun close() {
         closedByUser.set(true)
+        connectionGen.incrementAndGet()
         scope.coroutineContext.cancelChildren()
         isOpen = false
         retriedAuth.set(false)
         reconnectAttempts.set(0)
-        activeTurnId = null
+        turnGate.reset()
         pendingAudioTurnId = null
-        suppressStaleUntilNextTurn = false
         val ws = webSocket
         webSocket = null
         eventCallback = null

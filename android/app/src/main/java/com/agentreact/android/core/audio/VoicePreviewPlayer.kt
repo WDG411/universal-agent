@@ -47,8 +47,9 @@ class VoicePreviewPlayer(private val context: Context) {
                 return@launch
             }
 
+            var createdPlayer: MediaPlayer? = null
             runCatching {
-                val player = MediaPlayer().apply {
+                val player = MediaPlayer().also { createdPlayer = it }.apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -74,6 +75,7 @@ class VoicePreviewPlayer(private val context: Context) {
                     if (playGen.get() == gen) {
                         activeTempFile = tempFile
                         mediaPlayer = player
+                        createdPlayer = null
                         player.start()
                         true
                     } else {
@@ -81,10 +83,12 @@ class VoicePreviewPlayer(private val context: Context) {
                     }
                 }
                 if (!started) {
+                    createdPlayer = null
                     runCatching { player.release() }
                     tempFile.delete()
                 }
             }.onFailure { err ->
+                runCatching { createdPlayer?.release() }
                 val isCurrent = playGen.get() == gen
                 tempFile.delete()
                 stop()

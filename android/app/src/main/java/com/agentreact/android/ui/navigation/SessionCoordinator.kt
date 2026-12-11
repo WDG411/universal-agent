@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 
 data class SessionUiState(
     val currentUser: UserInfo? = null,
@@ -41,7 +42,7 @@ data class SessionUiState(
  * 全局会话与工作台元数据协调器：
  * - 统一管理登录、登出、401 全局过期事件（订阅 [AuthorizedHttpTransport.sessionExpiredEvents] SharedFlow，
  *   彻底消灭 AtomicReference 回调槽与两处重复清场逻辑）；
- * - 集中刷新当前用户、知识库列表、模型目录、活跃公告与语音配置。
+ * - 使用 `supervisorScope` 并发刷新当前用户、知识库列表、模型目录、活跃公告与语音配置，降低冷启动耗时。
  */
 class SessionCoordinator(
     private val transport: AuthorizedHttpTransport,
@@ -103,21 +104,33 @@ class SessionCoordinator(
     fun refreshWorkspaceData() {
         if (prefsProvider().accessToken.isBlank()) return
         scope.launch {
-            runCatching { authRepository.fetchMe() }
-                .onSuccess { user -> _state.update { it.copy(currentUser = user) } }
-            runCatching { knowledgeRepository.listKnowledgeBases() }
-                .onSuccess { list ->
-                    _state.update { it.copy(knowledgeBases = list) }
-                    runCatching {
-                        prefsStore.pruneMountedKnowledgeBases(list.mapTo(HashSet()) { it.kbId })
-                    }
+            supervisorScope {
+                launch {
+                    runCatching { authRepository.fetchMe() }
+                        .onSuccess { user -> _state.update { it.copy(currentUser = user) } }
                 }
-            runCatching { modelConsoleRepository.fetchModelCatalog() }
-                .onSuccess { catalog -> _state.update { it.copy(modelCatalog = catalog) } }
-            runCatching { adminConsoleRepository.fetchActiveAnnouncements() }
-                .onSuccess { list -> _state.update { it.copy(announcements = list) } }
-            runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
-                .onSuccess { cfg -> _state.update { it.copy(voiceConfig = cfg) } }
+                launch {
+                    runCatching { knowledgeRepository.listKnowledgeBases() }
+                        .onSuccess { list ->
+                            _state.update { it.copy(knowledgeBases = list) }
+                            runCatching {
+                                prefsStore.pruneMountedKnowledgeBases(list.mapTo(HashSet()) { it.kbId })
+                            }
+                        }
+                }
+                launch {
+                    runCatching { modelConsoleRepository.fetchModelCatalog() }
+                        .onSuccess { catalog -> _state.update { it.copy(modelCatalog = catalog) } }
+                }
+                launch {
+                    runCatching { adminConsoleRepository.fetchActiveAnnouncements() }
+                        .onSuccess { list -> _state.update { it.copy(announcements = list) } }
+                }
+                launch {
+                    runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
+                        .onSuccess { cfg -> _state.update { it.copy(voiceConfig = cfg) } }
+                }
+            }
         }
     }
 

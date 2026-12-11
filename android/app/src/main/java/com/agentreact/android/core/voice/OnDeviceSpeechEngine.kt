@@ -68,6 +68,7 @@ class OnDeviceSentenceChunker {
         private val MD_PREFIX_RE = Regex("(?m)^[ \\t]{0,3}(?:#{1,6}[ \\t]+|>[ \\t]?|[*+-][ \\t]+)")
         private val SENTENCE_END_RE = Regex("[。！？!?；;\\n]|\\.(?=\\s)")
         private val FIRST_CLAUSE_RE = Regex("[，,、：:。！？!?；;\\n]|\\.(?=\\s)")
+        private val WHITESPACE_RE = Regex("\\s+")
 
         private const val FIRST_CLAUSE_MIN_CHARS = 4
         private const val FIRST_CLAUSE_HARD_CHARS = 12
@@ -208,6 +209,6 @@ class OnDeviceSentenceChunker {
         cleaned = MD_LINK_RE.replace(cleaned, "$1")
         cleaned = MD_PREFIX_RE.replace(cleaned, "")
         cleaned = cleaned.replace("**", "").replace("*", "").replace("`", "").replace("~", "")
-        return cleaned.trim().replace(Regex("\\s+"), " ")
+        return WHITESPACE_RE.replace(cleaned.trim(), " ")
     }
 }

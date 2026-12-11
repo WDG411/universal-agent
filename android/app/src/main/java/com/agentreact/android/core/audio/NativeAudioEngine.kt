@@ -29,9 +29,10 @@ enum class AudioRoute { SPEAKER, EARPIECE, BLUETOOTH }
 /**
  * 原生 Android 通信级音频引擎（实现 [VoiceAudioPort]）：
  * - AudioManager.MODE_IN_COMMUNICATION + 硬件级 AcousticEchoCanceler / NoiseSuppressor / AGC
- * - 16kHz 单声道 PCM 采集，VAD 分段与 WAV 封装委托给纯 JVM 模块 [VadSegmenter]
- * - 常驻低延迟 AudioTrack 流式播报 24kHz PCM 分片（零落盘、零 MediaPlayer 冷启动、句间无缝衔接）
- * - 保留 MediaPlayer 兜底支持传统 MP3/WAV 整帧播放，所有播放访问统一加锁串行化
+ * - 16kHz 单声道 PCM 采集，VAD 分段与 WAV 封装委托给纯 JVM 模块 [VadSegmenter]；
+ *   采集资源的 `release()` 统一收口到采集协程 `finally` 块，消除 `read()` 与 `release()` 并发竞态；
+ * - 常驻低延迟 AudioTrack 流式播报 24kHz PCM 分片（零落盘、零 MediaPlayer 冷启动、句间无缝衔接）；
+ * - 保留 MediaPlayer 兜底支持传统 MP3/WAV 整帧播放，所有播放访问及销毁统一经 `playbackExecutor` 串行化。
  */
 class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
 
@@ -43,6 +44,7 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val playbackLock = Any()
+    private val captureLock = Any()
     private var playbackExecutor: ExecutorService? = null
     private val playbackGen = AtomicLong(0L)
     private var audioRecord: AudioRecord? = null
@@ -54,6 +56,9 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
     private var activeTempFile: File? = null
     private var pcmTrack: AudioTrack? = null
     private var pcmTrackRate: Int = 0
+
+    @Volatile
+    private var captureStopping: Boolean = false
 
     @Volatile
     private var muted: Boolean = false
@@ -144,76 +149,116 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
             onError?.invoke("麦克风未就绪，可能正被其他应用占用")
             return
         }
-        audioRecord = record
 
         val sessionId = record.audioSessionId
-        if (AcousticEchoCanceler.isAvailable()) {
-            aec = runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        val localAec = if (AcousticEchoCanceler.isAvailable()) {
+            runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        } else {
+            null
         }
-        if (NoiseSuppressor.isAvailable()) {
-            ns = runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        val localNs = if (NoiseSuppressor.isAvailable()) {
+            runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        } else {
+            null
         }
-        if (AutomaticGainControl.isAvailable()) {
-            agc = runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        val localAgc = if (AutomaticGainControl.isAvailable()) {
+            runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        } else {
+            null
         }
 
         val started = runCatching { record.startRecording() }.isSuccess &&
             record.recordingState == AudioRecord.RECORDSTATE_RECORDING
         if (!started) {
-            stopCapture()
+            releaseCaptureResources(record, localAec, localNs, localAgc)
             onError?.invoke("无法启动麦克风采集，请重试")
             return
         }
 
-        captureJob = scope.launch(Dispatchers.IO) {
+        synchronized(captureLock) {
+            audioRecord = record
+            aec = localAec
+            ns = localNs
+            agc = localAgc
+            captureStopping = false
+        }
+
+        val job = scope.launch(Dispatchers.IO) {
             val frameShorts = ShortArray(SAMPLE_RATE / 50) // 20ms 帧
             val segmenter = VadSegmenter(sampleRate = SAMPLE_RATE)
             var consecutiveReadErrors = 0
 
-            while (isActive) {
-                val read = record.read(frameShorts, 0, frameShorts.size)
-                if (read < 0) {
-                    consecutiveReadErrors += 1
-                    if (read == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
-                        onError?.invoke("麦克风采集异常中断（错误码 $read）")
-                        break
+            try {
+                while (isActive && !captureStopping) {
+                    val read = record.read(frameShorts, 0, frameShorts.size)
+                    if (!isActive || captureStopping) break
+                    if (read < 0) {
+                        consecutiveReadErrors += 1
+                        if (read == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                            onError?.invoke("麦克风采集异常中断（错误码 $read）")
+                            break
+                        }
+                        delay(20L)
+                        continue
                     }
-                    delay(20L)
-                    continue
-                }
-                if (read == 0) {
-                    delay(10L)
-                    continue
-                }
-                consecutiveReadErrors = 0
+                    if (read == 0) {
+                        delay(10L)
+                        continue
+                    }
+                    consecutiveReadErrors = 0
 
-                if (muted) {
-                    if (segmenter.reset()) {
+                    if (muted) {
+                        if (segmenter.reset()) {
+                            onSpeakingChanged(false)
+                        }
+                        onAmplitude(0f)
+                        continue
+                    }
+
+                    val frameResult = segmenter.processFrame(
+                        samples = frameShorts,
+                        count = read,
+                        nowMs = System.currentTimeMillis(),
+                    )
+                    onAmplitude(frameResult.amplitude)
+                    if (frameResult.speakingChanged == true) {
+                        onSpeakingChanged(true)
+                    }
+                    frameResult.pcmFramesToEmit.forEach { pcm ->
+                        onPcmFrame?.invoke(pcm)
+                    }
+                    if (frameResult.speakingChanged == false) {
                         onSpeakingChanged(false)
                     }
-                    onAmplitude(0f)
-                    continue
+                    frameResult.capturedUtterance?.let { utterance ->
+                        onUtteranceCaptured(utterance.wavBytes, utterance.durationSec, utterance.avgRms)
+                    }
                 }
-
-                val frameResult = segmenter.processFrame(
-                    samples = frameShorts,
-                    count = read,
-                    nowMs = System.currentTimeMillis(),
-                )
-                onAmplitude(frameResult.amplitude)
-                if (frameResult.speakingChanged == true) {
-                    onSpeakingChanged(true)
-                }
-                frameResult.pcmFramesToEmit.forEach { pcm ->
-                    onPcmFrame?.invoke(pcm)
-                }
-                if (frameResult.speakingChanged == false) {
-                    onSpeakingChanged(false)
-                }
-                frameResult.capturedUtterance?.let { utterance ->
-                    onUtteranceCaptured(utterance.wavBytes, utterance.durationSec, utterance.avgRms)
-                }
+            } finally {
+                releaseCaptureResources(record, localAec, localNs, localAgc)
             }
+        }
+        synchronized(captureLock) {
+            captureJob = job
+        }
+    }
+
+    private fun releaseCaptureResources(
+        targetRecord: AudioRecord?,
+        targetAec: AcousticEchoCanceler?,
+        targetNs: NoiseSuppressor?,
+        targetAgc: AutomaticGainControl?,
+    ) {
+        runCatching { targetRecord?.stop() }
+        runCatching { targetRecord?.release() }
+        runCatching { targetAec?.release() }
+        runCatching { targetNs?.release() }
+        runCatching { targetAgc?.release() }
+        synchronized(captureLock) {
+            if (audioRecord === targetRecord) audioRecord = null
+            if (aec === targetAec) aec = null
+            if (ns === targetNs) ns = null
+            if (agc === targetAgc) agc = null
         }
     }
 
@@ -321,8 +366,9 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
                     return@execute
                 }
 
+                var createdPlayer: MediaPlayer? = null
                 runCatching {
-                    val player = MediaPlayer().apply {
+                    val player = MediaPlayer().also { createdPlayer = it }.apply {
                         setAudioAttributes(
                             AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -346,6 +392,7 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
                         if (playbackGen.get() == gen) {
                             activeTempFile = tempFile
                             mediaPlayer = player
+                            createdPlayer = null
                             player.setVolume(currentVolume, currentVolume)
                             player.start()
                             true
@@ -354,10 +401,12 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
                         }
                     }
                     if (!started) {
+                        createdPlayer = null
                         runCatching { player.release() }
                         tempFile.delete()
                     }
                 }.onFailure {
+                    runCatching { createdPlayer?.release() }
                     tempFile.delete()
                     if (playbackGen.get() == gen) onFinished()
                 }
@@ -410,28 +459,59 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
     }
 
     override fun stopCapture() {
-        captureJob?.cancel()
-        captureJob = null
-        runCatching { audioRecord?.stop() }
-        runCatching { audioRecord?.release() }
-        audioRecord = null
-        runCatching { aec?.release() }; aec = null
-        runCatching { ns?.release() }; ns = null
-        runCatching { agc?.release() }; agc = null
+        val job: Job?
+        val recordToStop: AudioRecord?
+        val leftoverAec: AcousticEchoCanceler?
+        val leftoverNs: NoiseSuppressor?
+        val leftoverAgc: AutomaticGainControl?
+        synchronized(captureLock) {
+            captureStopping = true
+            job = captureJob
+            captureJob = null
+            recordToStop = audioRecord
+            leftoverAec = aec
+            leftoverNs = ns
+            leftoverAgc = agc
+        }
+        // 仅唤醒阻塞中的 read()，真正的 AudioRecord/AEC/NS/AGC release 统一在采集协程 finally 块执行
+        runCatching { recordToStop?.stop() }
+        if (job != null) {
+            job.cancel()
+        } else {
+            releaseCaptureResources(recordToStop, leftoverAec, leftoverNs, leftoverAgc)
+        }
     }
 
     override fun release() {
         stopCapture()
         playbackGen.incrementAndGet()
         val exec = synchronized(playbackLock) {
+            runCatching {
+                pcmTrack?.pause()
+                pcmTrack?.flush()
+            }
             val current = playbackExecutor
             playbackExecutor = null
-            releasePlayerLocked()
             current
         }
-        exec?.shutdownNow()
+        if (exec != null && !exec.isShutdown) {
+            runCatching {
+                exec.execute {
+                    synchronized(playbackLock) { releasePlayerLocked() }
+                }
+            }.onFailure {
+                synchronized(playbackLock) { releasePlayerLocked() }
+            }
+            exec.shutdown()
+        } else {
+            synchronized(playbackLock) { releasePlayerLocked() }
+        }
         audioManager.mode = AudioManager.MODE_NORMAL
         @Suppress("DEPRECATION")
-        audioManager.isSpeakerphoneOn = false
+        runCatching {
+            audioManager.stopBluetoothSco()
+            audioManager.isBluetoothScoOn = false
+            audioManager.isSpeakerphoneOn = false
+        }
     }
 }

@@ -164,7 +164,10 @@ class VoiceCallControllerTest {
 
         // 下行文字与 PCM 音频块 -> SPEAKING
         transport.emit(VoiceTransportEvent.Transcript("今天天气怎么样"))
-        transport.emit(VoiceTransportEvent.AssistantToken("今天晴朗微风"))
+        transport.emit(VoiceTransportEvent.AssistantToken("今天晴朗"))
+        val firstAssistantId = controller.state.value.captions.last().id
+        transport.emit(VoiceTransportEvent.AssistantToken("微风"))
+        assertEquals(firstAssistantId, controller.state.value.captions.last().id)
         transport.emit(VoiceTransportEvent.AudioChunk(1, "audio/pcm;rate=24000", byteArrayOf(5, 6)))
         assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
         assertEquals(2, controller.state.value.captions.size)
@@ -179,6 +182,58 @@ class VoiceCallControllerTest {
         assertTrue(transport.closed)
         assertTrue(audioPort.released)
         assertFalse(controller.state.value.active)
+    }
+
+    @Test
+    fun `amplitude flow is independent and throttled by 50ms and 0_02 delta`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val audioPort = FakeVoiceAudioPort()
+        var nowMs = 1_000L
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "t-amp" },
+            dispatcher = dispatcher,
+            nowMsProvider = { nowMs },
+        )
+
+        controller.startCall("t-amp")
+        val stateBefore = controller.state.value
+        assertEquals(0f, controller.amplitude.value, 0.0001f)
+
+        // 变化小于 0.02 阈值被忽略
+        audioPort.onAmplitudeCallback?.invoke(0.01f)
+        assertEquals(0f, controller.amplitude.value, 0.0001f)
+
+        // 首次超过阈值立即发射
+        audioPort.onAmplitudeCallback?.invoke(0.25f)
+        assertEquals(0.25f, controller.amplitude.value, 0.0001f)
+
+        // 50ms 窗口内即使大幅变化也被节流
+        nowMs += 30L
+        audioPort.onAmplitudeCallback?.invoke(0.80f)
+        assertEquals(0.25f, controller.amplitude.value, 0.0001f)
+
+        // 超过 50ms 但变化小于 0.02 仍不发射
+        nowMs += 30L
+        audioPort.onAmplitudeCallback?.invoke(0.26f)
+        assertEquals(0.25f, controller.amplitude.value, 0.0001f)
+
+        // 超过 50ms 且变化 >= 0.02 正常更新，且不触发 VoiceCallUiState 重建
+        audioPort.onAmplitudeCallback?.invoke(0.60f)
+        assertEquals(0.60f, controller.amplitude.value, 0.0001f)
+        assertTrue(controller.state.value === stateBefore)
+
+        // 静音立即清零振幅
+        controller.toggleMute()
+        assertEquals(0f, controller.amplitude.value, 0.0001f)
+
+        controller.hangUp()
+        assertEquals(0f, controller.amplitude.value, 0.0001f)
     }
 
     @Test
