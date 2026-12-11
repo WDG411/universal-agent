@@ -10,9 +10,9 @@ import zipfile
 
 from .audio_codec import SpeechInputError, SpeechProviderError
 
-# 解压安全上限：防高压缩比 Zip Bomb 写爆磁盘（兼容含 espeak-ng-data 的 Piper 中文音色包）
-MAX_ONNX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
-MAX_ONNX_SINGLE_FILE_BYTES = 300 * 1024 * 1024
+# 解压安全上限：防高压缩比 Zip Bomb 写爆磁盘（兼容 Piper VITS、Matcha-TTS 与 Kokoro FP32 音色包）
+MAX_ONNX_UNCOMPRESSED_BYTES = 768 * 1024 * 1024
+MAX_ONNX_SINGLE_FILE_BYTES = 450 * 1024 * 1024
 MAX_ONNX_ARCHIVE_FILES = 2_000
 _COPY_CHUNK_SIZE = 64 * 1024
 

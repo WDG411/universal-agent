@@ -1,7 +1,8 @@
-"""本地 sherpa-onnx 离线语音识别（SenseVoiceSmall）与语音合成（Piper ONNX）适配器。
+"""本地 sherpa-onnx 离线语音识别（SenseVoiceSmall）与多架构语音合成（Kokoro / Matcha / Piper VITS）适配器。
 
 并发与锁设计：
 - 模型加载采用「缓存快路径 + per-key singleflight 锁」，重初始化不占用全局缓存字典锁；
+- 多说话人模型（如 Kokoro-v1.1-zh 的 103 说话人）共享同一份缓存的 OfflineTts 实例，切换音色零冷启动；
 - CPU 推理通过有界信号量（BoundedSemaphore）限制并发数，避免高并发语音请求打满线程或竞争底层推理实例。
 """
 
@@ -10,7 +11,9 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass
 import io
+import json
 from pathlib import Path
 import shutil
 import threading
@@ -19,7 +22,9 @@ import wave
 from app.core.logging import get_logger
 
 from ..archive_manager import (
+    _kokoro_manager,
     _sensevoice_manager,
+    is_kokoro_ready,
     is_offline_tts_ready,
     is_sensevoice_ready,
 )
@@ -32,6 +37,64 @@ logger = get_logger(__name__)
 LOCAL_ASR_SENSEVOICE_ID = "local:sensevoice-small"
 LOCAL_ASR_SENSEVOICE_LABEL = "SenseVoiceSmall"
 LOCAL_ONNX_TTS_MODEL_ID = "local:sherpa-onnx"
+
+
+@dataclass(frozen=True, slots=True)
+class BuiltinKokoroVoice:
+    """内置本地 Kokoro-v1.1-zh 多语种音色（24kHz 原生采样率，纯 CPU 高拟真）。"""
+
+    id: str
+    sid: int
+    speaker_code: str
+    label: str
+    preview_text: str
+
+
+# kokoro-multi-lang-v1_1 (hexgrad/Kokoro-82M-v1.1-zh) 官方说话人 ID 映射：
+# zf_*（中文女声）位于 3..57，zm_*（中文男声）位于 58..102。
+BUILTIN_KOKORO_VOICES: tuple[BuiltinKokoroVoice, ...] = (
+    BuiltinKokoroVoice(
+        id="local:kokoro:zf_001",
+        sid=3,
+        speaker_code="zf_001",
+        label="Kokoro 晴岚",
+        preview_text="你好，我是晴岚，本地高拟真音色，你可以直接跟我说话。",
+    ),
+    BuiltinKokoroVoice(
+        id="local:kokoro:zf_002",
+        sid=4,
+        speaker_code="zf_002",
+        label="Kokoro 温婉",
+        preview_text="你好，我是温婉，你可以直接跟我说话。",
+    ),
+    BuiltinKokoroVoice(
+        id="local:kokoro:zf_003",
+        sid=5,
+        speaker_code="zf_003",
+        label="Kokoro 轻语",
+        preview_text="你好，我是轻语，你可以直接跟我说话。",
+    ),
+    BuiltinKokoroVoice(
+        id="local:kokoro:zm_009",
+        sid=58,
+        speaker_code="zm_009",
+        label="Kokoro 沉稳",
+        preview_text="你好，我是沉稳，本地高拟真男声，你可以直接跟我说话。",
+    ),
+    BuiltinKokoroVoice(
+        id="local:kokoro:zm_010",
+        sid=59,
+        speaker_code="zm_010",
+        label="Kokoro 朗润",
+        preview_text="你好，我是朗润，你可以直接跟我说话。",
+    ),
+)
+_KOKORO_VOICE_BY_ID: dict[str, BuiltinKokoroVoice] = {v.id: v for v in BUILTIN_KOKORO_VOICES}
+
+
+def get_builtin_kokoro_voice(model_id: str) -> BuiltinKokoroVoice | None:
+    return _KOKORO_VOICE_BY_ID.get(model_id)
+
 
 _TTS_CACHE_MAX = 4
 _tts_cache_lock = threading.Lock()
@@ -75,13 +138,25 @@ def _decode_wav_mono_float32(audio_bytes: bytes) -> tuple[list[float], int]:
 
 
 def _encode_wav_pcm16(samples: list[float] | object, sample_rate: int) -> bytes:
-    """将 float32 波形编码为标准 16-bit 单声道 WAV 字节，便于浏览器原生播放。"""
+    """将 float32 波形做 NaN 清洗、峰值防削波与 5ms 首尾淡入淡出后编码为标准 16-bit 单声道 WAV。"""
     try:
         import numpy as np
     except ImportError as exc:  # pragma: no cover
         raise SpeechProviderError("后端缺少 numpy 依赖，无法编码本地音频") from exc
 
     arr = np.asarray(samples, dtype=np.float32)
+    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
+    if arr.size > 0:
+        peak = float(np.max(np.abs(arr)))
+        if peak > 0.98:
+            arr = arr * (0.98 / peak)
+        fade_samples = min(int(sample_rate * 0.005), arr.size // 4)
+        if fade_samples > 1:
+            ramp = np.linspace(0.0, 1.0, fade_samples, dtype=np.float32)
+            arr = arr.copy()
+            arr[:fade_samples] *= ramp
+            arr[-fade_samples:] *= ramp[::-1]
+
     clipped = np.clip(arr, -1.0, 1.0)
     pcm16 = (clipped * 32767.0).astype(np.int16)
     buf = io.BytesIO()
@@ -171,6 +246,143 @@ def _get_tts_key_lock(cache_key: tuple[str, int]) -> threading.Lock:
         return lock
 
 
+def _read_manifest_sid(voice_dir: Path, default_sid: int = 0) -> int:
+    manifest_path = next((p for p in sorted(voice_dir.rglob("manifest.json")) if p.is_file()), None)
+    if manifest_path is None:
+        return default_sid
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("sid"), int) and data["sid"] >= 0:
+            return int(data["sid"])
+    except Exception:  # noqa: BLE001
+        return default_sid
+    return default_sid
+
+
+def _collect_rule_fsts(voice_dir: Path) -> str:
+    preferred_order = ("phone-zh.fst", "date-zh.fst", "number-zh.fst")
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for name in preferred_order:
+        for candidate in sorted(voice_dir.rglob(name)):
+            if candidate.is_file() and candidate not in seen:
+                found.append(candidate)
+                seen.add(candidate)
+    for candidate in sorted(voice_dir.rglob("*.fst")):
+        if candidate.is_file() and candidate not in seen:
+            found.append(candidate)
+            seen.add(candidate)
+    return ",".join(str(p) for p in found)
+
+
+def _collect_lexicons(voice_dir: Path) -> str:
+    preferred_order = ("lexicon-us-en.txt", "lexicon-zh.txt", "lexicon.txt")
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for name in preferred_order:
+        for candidate in sorted(voice_dir.rglob(name)):
+            if candidate.is_file() and candidate not in seen:
+                found.append(candidate)
+                seen.add(candidate)
+    return ",".join(str(p) for p in found)
+
+
+def _build_sherpa_tts_config(
+    sherpa_onnx: object,
+    voice_dir: Path,
+    num_threads: int,
+) -> tuple[object, str, Path]:
+    """按目录内资产自动识别 Kokoro / Matcha / Piper VITS 并构建对应的 OfflineTtsConfig。"""
+    onnx_files = sorted(p for p in voice_dir.rglob("*.onnx") if p.is_file())
+    tokens_files = sorted(p for p in voice_dir.rglob("tokens.txt") if p.is_file())
+    if not onnx_files:
+        raise SpeechInputError("音色包中未找到 .onnx 模型文件")
+    if not tokens_files:
+        raise SpeechInputError("音色包中未找到 tokens.txt 词表文件")
+
+    tokens_file = tokens_files[0]
+    espeak_dir = next((p for p in sorted(voice_dir.rglob("espeak-ng-data")) if p.is_dir()), None)
+    dict_dir = next((p for p in sorted(voice_dir.rglob("dict")) if p.is_dir()), None)
+    voices_bin = next((p for p in sorted(voice_dir.rglob("voices.bin")) if p.is_file()), None)
+    rule_fsts = _collect_rule_fsts(voice_dir)
+    lexicons = _collect_lexicons(voice_dir)
+
+    # 1. Kokoro 多语种架构（voices.bin + model.onnx + tokens.txt）
+    if voices_bin is not None and hasattr(sherpa_onnx, "OfflineTtsKokoroModelConfig"):
+        # 优先选择 FP32 model.onnx，规避 int8 短文本 STFT NaN 问题
+        preferred_kokoro = next((p for p in onnx_files if p.name == "model.onnx"), onnx_files[0])
+        kokoro_kwargs: dict[str, object] = {
+            "model": str(preferred_kokoro),
+            "voices": str(voices_bin),
+            "tokens": str(tokens_file),
+            "data_dir": str(espeak_dir) if espeak_dir is not None else "",
+        }
+        if dict_dir is not None:
+            kokoro_kwargs["dict_dir"] = str(dict_dir)
+        if lexicons:
+            kokoro_kwargs["lexicon"] = lexicons
+        kokoro_cfg = sherpa_onnx.OfflineTtsKokoroModelConfig(**kokoro_kwargs)  # type: ignore[attr-defined]
+        tts_cfg = sherpa_onnx.OfflineTtsConfig(  # type: ignore[attr-defined]
+            model=sherpa_onnx.OfflineTtsModelConfig(  # type: ignore[attr-defined]
+                kokoro=kokoro_cfg,
+                num_threads=num_threads,
+                provider="cpu",
+            ),
+            rule_fsts=rule_fsts,
+            max_num_sentences=1,
+        )
+        return tts_cfg, "kokoro", preferred_kokoro
+
+    # 2. Matcha-TTS 架构（声学模型 model-steps-*.onnx + 声码器 vocos*.onnx）
+    vocoder_file = next((p for p in onnx_files if "vocos" in p.name.lower() or "hifigan" in p.name.lower()), None)
+    acoustic_file = next((p for p in onnx_files if p != vocoder_file), None)
+    if vocoder_file is not None and acoustic_file is not None and hasattr(sherpa_onnx, "OfflineTtsMatchaModelConfig"):
+        matcha_kwargs: dict[str, object] = {
+            "acoustic_model": str(acoustic_file),
+            "vocoder": str(vocoder_file),
+            "tokens": str(tokens_file),
+            "data_dir": str(espeak_dir) if espeak_dir is not None else "",
+        }
+        if dict_dir is not None:
+            matcha_kwargs["dict_dir"] = str(dict_dir)
+        if lexicons:
+            matcha_kwargs["lexicon"] = lexicons
+        matcha_cfg = sherpa_onnx.OfflineTtsMatchaModelConfig(**matcha_kwargs)  # type: ignore[attr-defined]
+        tts_cfg = sherpa_onnx.OfflineTtsConfig(  # type: ignore[attr-defined]
+            model=sherpa_onnx.OfflineTtsModelConfig(  # type: ignore[attr-defined]
+                matcha=matcha_cfg,
+                num_threads=num_threads,
+                provider="cpu",
+            ),
+            rule_fsts=rule_fsts,
+            max_num_sentences=1,
+        )
+        return tts_cfg, "matcha", acoustic_file
+
+    # 3. Piper / VITS 默认架构
+    onnx_file, tokens_file, espeak_dir = find_onnx_voice_assets(voice_dir)
+    vits_kwargs: dict[str, object] = {
+        "model": str(onnx_file),
+        "tokens": str(tokens_file),
+        "data_dir": str(espeak_dir) if espeak_dir is not None else "",
+    }
+    if lexicons:
+        vits_kwargs["lexicon"] = lexicons
+    if dict_dir is not None:
+        vits_kwargs["dict_dir"] = str(dict_dir)
+    vits_cfg = sherpa_onnx.OfflineTtsVitsModelConfig(**vits_kwargs)  # type: ignore[attr-defined]
+    tts_cfg = sherpa_onnx.OfflineTtsConfig(  # type: ignore[attr-defined]
+        model=sherpa_onnx.OfflineTtsModelConfig(  # type: ignore[attr-defined]
+            vits=vits_cfg,
+            num_threads=num_threads,
+            provider="cpu",
+        ),
+        rule_fsts=rule_fsts,
+        max_num_sentences=1,
+    )
+    return tts_cfg, "vits", onnx_file
+
+
 def _load_local_onnx_tts(
     voice_dir: Path,
     num_threads: int,
@@ -178,7 +390,7 @@ def _load_local_onnx_tts(
     if not is_offline_tts_ready(voice_dir):
         raise SpeechProviderError("该音色模型文件已缺失，请重新导入")
 
-    onnx_file, tokens_file, espeak_dir = find_onnx_voice_assets(voice_dir)
+    onnx_file, _, _ = find_onnx_voice_assets(voice_dir)
     cache_key = (str(voice_dir.resolve()), onnx_file.stat().st_mtime_ns)
 
     # 快路径：已缓存直接命中，不阻塞于其他音色的冷加载
@@ -201,26 +413,14 @@ def _load_local_onnx_tts(
         except ImportError as exc:
             raise SpeechProviderError("后端尚未安装 sherpa-onnx，请执行 pip install sherpa-onnx") from exc
 
-        vits_cfg = sherpa_onnx.OfflineTtsVitsModelConfig(
-            model=str(onnx_file),
-            tokens=str(tokens_file),
-            data_dir=str(espeak_dir) if espeak_dir is not None else "",
-        )
-        tts_cfg = sherpa_onnx.OfflineTtsConfig(
-            model=sherpa_onnx.OfflineTtsModelConfig(
-                vits=vits_cfg,
-                num_threads=num_threads,
-                provider="cpu",
-            ),
-            max_num_sentences=1,
-        )
+        tts_cfg, engine_kind, primary_onnx = _build_sherpa_tts_config(sherpa_onnx, voice_dir, num_threads)
         engine = sherpa_onnx.OfflineTts(tts_cfg)
         with _tts_cache_lock:
             _tts_cache[cache_key] = engine
             while len(_tts_cache) > _TTS_CACHE_MAX:
                 evicted_key, _ = _tts_cache.popitem(last=False)
                 _tts_key_locks.pop(evicted_key, None)
-        logger.info("已加载本地 ONNX 语音合成模型", model_file=str(onnx_file))
+        logger.info("已加载本地 ONNX 语音合成模型", engine=engine_kind, model_file=str(primary_onnx))
         return engine
 
 
@@ -230,14 +430,16 @@ async def synthesize_local_onnx_wav(
     *,
     num_threads: int = 2,
     speed: float = 1.0,
+    sid: int | None = None,
 ) -> AsyncGenerator[bytes, None]:
-    """使用本地 sherpa-onnx VITS OfflineTts 合成 WAV 音频字节，支持语速调节（0.8x~1.4x）。"""
+    """使用本地 sherpa-onnx（Kokoro / Matcha / VITS）合成 WAV 音频字节，支持语速与多说话人 sid。"""
     def _run() -> bytes:
         engine = _load_local_onnx_tts(voice_dir, num_threads)
+        resolved_sid = sid if sid is not None else _read_manifest_sid(voice_dir, default_sid=0)
         with _tts_inference_sem:
-            audio = engine.generate(text, sid=0, speed=speed)  # type: ignore[attr-defined]
+            audio = engine.generate(text, sid=resolved_sid, speed=speed)  # type: ignore[attr-defined]
         samples = getattr(audio, "samples", None)
-        sample_rate = int(getattr(audio, "sample_rate", 22050))
+        sample_rate = int(getattr(audio, "sample_rate", 24000))
         if not samples:
             raise SpeechProviderError("语音模型未产出音频，请重试")
         return _encode_wav_pcm16(samples, sample_rate)
@@ -249,7 +451,7 @@ async def synthesize_local_onnx_wav(
 
 
 class SherpaOnnxTtsAdapter:
-    """基于本地 sherpa-onnx VITS（自有 Piper ONNX 音色包）的 TtsAdapter 实现。"""
+    """基于本地 sherpa-onnx（Kokoro / Matcha / Piper VITS）的 TtsAdapter 实现。"""
 
     media_type = "audio/wav"
 
@@ -258,15 +460,18 @@ class SherpaOnnxTtsAdapter:
         voice_dir: Path,
         *,
         num_threads: int = 2,
+        sid: int | None = None,
         synthesizer: Callable[..., AsyncGenerator[bytes, None]] = synthesize_local_onnx_wav,
     ) -> None:
         self._voice_dir = voice_dir
         self._num_threads = num_threads
+        self._sid = sid
         self._synthesizer = synthesizer
 
     @property
     def name(self) -> str:
-        return f"sherpa-onnx:{self._voice_dir.name}"
+        suffix = f":sid={self._sid}" if self._sid is not None else ""
+        return f"sherpa-onnx:{self._voice_dir.name}{suffix}"
 
     def is_available(self) -> bool:
         return is_offline_tts_ready(self._voice_dir)
@@ -277,4 +482,46 @@ class SherpaOnnxTtsAdapter:
             request.text,
             num_threads=self._num_threads,
             speed=request.speed,
+            sid=self._sid,
         )
+
+
+class KokoroSystemTtsAdapter:
+    """内置本地 Kokoro-v1.1-zh 系统音色适配器：未就绪时触发后台非阻塞下载，就绪后零冷启动复用单实例。"""
+
+    media_type = "audio/wav"
+
+    def __init__(
+        self,
+        model_dir: Path,
+        *,
+        sid: int,
+        speaker_code: str,
+        num_threads: int = 2,
+        synthesizer: Callable[..., AsyncGenerator[bytes, None]] = synthesize_local_onnx_wav,
+    ) -> None:
+        self._model_dir = model_dir
+        self._sid = sid
+        self._speaker_code = speaker_code
+        self._num_threads = num_threads
+        self._synthesizer = synthesizer
+
+    @property
+    def name(self) -> str:
+        return f"kokoro:{self._speaker_code}"
+
+    def is_available(self) -> bool:
+        return is_kokoro_ready(self._model_dir)
+
+    async def synthesize(self, request: TtsRequest) -> AsyncGenerator[bytes, None]:
+        if not is_kokoro_ready(self._model_dir):
+            _kokoro_manager.schedule_background_download(self._model_dir)
+            raise SpeechProviderError("本地 Kokoro 音色模型正在后台下载中，请稍候片刻再试")
+        async for chunk in self._synthesizer(
+            self._model_dir,
+            request.text,
+            num_threads=self._num_threads,
+            speed=request.speed,
+            sid=self._sid,
+        ):
+            yield chunk
