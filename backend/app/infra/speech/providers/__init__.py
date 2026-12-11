@@ -4,6 +4,12 @@ from .base import SpeechEmptyAudioError, TtsAdapter, TtsFallbackChain, TtsReques
 from .dashscope_tts import DashScopeTtsAdapter
 from .edge_tts import BUILTIN_EDGE_VOICES, BuiltinEdgeVoice, EdgeTtsAdapter, get_builtin_edge_voice, synthesize_edge_tts
 from .gptsovits import GptSovitsTtsAdapter, reset_gptsovits_endpoint_state
+from .local_qwen_tts import (
+    BUILTIN_LOCAL_TTS_VOICES,
+    BuiltinLocalTtsVoice,
+    LocalQwenTtsAdapter,
+    get_builtin_local_tts_voice,
+)
 from .sherpa_onnx import (
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
@@ -17,13 +23,16 @@ from .sherpa_onnx import (
 
 __all__ = [
     "BUILTIN_EDGE_VOICES",
+    "BUILTIN_LOCAL_TTS_VOICES",
     "BuiltinEdgeVoice",
+    "BuiltinLocalTtsVoice",
     "DashScopeTtsAdapter",
     "EdgeTtsAdapter",
     "GptSovitsTtsAdapter",
     "LOCAL_ASR_SENSEVOICE_ID",
     "LOCAL_ASR_SENSEVOICE_LABEL",
     "LOCAL_ONNX_TTS_MODEL_ID",
+    "LocalQwenTtsAdapter",
     "SherpaOnnxTtsAdapter",
     "SpeechEmptyAudioError",
     "TtsAdapter",
@@ -31,6 +40,7 @@ __all__ = [
     "TtsRequest",
     "TtsStreamResult",
     "get_builtin_edge_voice",
+    "get_builtin_local_tts_voice",
     "is_local_onnx_voice",
     "remove_onnx_voice_dir",
     "reset_gptsovits_endpoint_state",
