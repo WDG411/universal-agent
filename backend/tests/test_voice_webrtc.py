@@ -21,6 +21,7 @@ from app.modules.voice.webrtc_session import (
     _LiveKitVoiceTransportAdapter,
     _ServerVadSegmenter,
     _SessionTelemetry,
+    _record_session_turn_outcome,
     _TurnTelemetry,
     build_livekit_token,
 )
@@ -419,3 +420,51 @@ async def test_webrtc_turn_and_session_telemetry_metrics() -> None:
     assert sess_fields["turns_completed"] == 1
     assert sess_fields["barge_in_count"] == 1
     assert sess_fields["duration_s"] == 15.5
+
+
+def test_server_vad_noise_floor_not_contaminated_by_ai_echo_or_intra_speech_pause() -> None:
+    vad = _ServerVadSegmenter()
+    initial_floor = vad.noise_floor_rms
+    # AI 播报期间存在低于打断门限（0.045）但高于初始底噪的残余回声（RMS ~0.028）
+    echo_frame = _make_tone_frame(440.0, 0.04, ms=20)
+    for _ in range(40):
+        res = vad.feed(echo_frame, ai_active=True)
+        assert not res.speech_started
+        assert not res.barge_in
+    assert vad.noise_floor_rms <= initial_floor
+
+    # 正常说话进入 in_speech 后，词间轻音/停顿（低于 speech_thr 但高于底噪）也不应抬高底噪
+    speech_frame = _make_tone_frame(440.0, 0.18, ms=20)
+    soft_pause_frame = _make_tone_frame(440.0, 0.018, ms=20)  # RMS ~0.0127 < 0.018, > 0.006
+    onset = vad.feed(speech_frame, ai_active=False)
+    assert onset.speech_started is True
+    floor_before_pause = vad.noise_floor_rms
+    for _ in range(10):
+        vad.feed(soft_pause_frame, ai_active=False)
+    assert vad.in_speech is True
+    assert vad.noise_floor_rms <= floor_before_pause
+
+
+def test_record_session_turn_outcome_respects_turn_status() -> None:
+    sess = _SessionTelemetry(room_name="voice-1-outcome", user_id=1, started_at=0.0)
+
+    t_ok = _TurnTelemetry(turn_id=1, trigger="vad_speech_end", started_at=1.0)
+    t_ok.mark_done("completed", now=2.0)
+    sess.record_turn_start()
+    _record_session_turn_outcome(sess, t_ok)
+
+    t_err = _TurnTelemetry(turn_id=2, trigger="vad_speech_end", started_at=3.0)
+    t_err.mark_done("error", now=3.5)
+    sess.record_turn_start()
+    _record_session_turn_outcome(sess, t_err)
+
+    t_cancel = _TurnTelemetry(turn_id=3, trigger="text_turn", started_at=4.0)
+    t_cancel.mark_done("cancelled", now=4.2)
+    sess.record_turn_start()
+    _record_session_turn_outcome(sess, t_cancel)
+
+    fields = sess.to_log_fields(now=5.0)
+    assert fields["turns_started"] == 3
+    assert fields["turns_completed"] == 1
+    assert fields["turns_failed"] == 1
+    assert fields["turns_cancelled"] == 1

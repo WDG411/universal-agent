@@ -265,14 +265,6 @@ class _ServerVadSegmenter:
         return self._zcr_min <= zcr <= self._zcr_max
 
     @staticmethod
-    def _compute_rms(raw: bytes) -> float:
-        sample_count = len(raw) // 2
-        if sample_count <= 0:
-            return 0.0
-        arr = np.frombuffer(raw[: sample_count * 2], dtype="<i2").astype(np.float32)
-        return float(np.sqrt(np.mean(arr * arr))) / 32768.0
-
-    @staticmethod
     def _analyze_frame(raw: bytes) -> tuple[float, float, float]:
         sample_count = len(raw) // 2
         if sample_count <= 0:
@@ -319,7 +311,8 @@ class _ServerVadSegmenter:
                         )
                 else:
                     self._barge_in_accum_ms = 0.0
-                    self._update_noise_floor(rms)
+                    if rms < self._noise_floor_rms:
+                        self._update_noise_floor(rms)
                 return _ServerVadResult(amplitude=amplitude)
 
             self._barge_in_accum_ms = 0.0
@@ -344,7 +337,8 @@ class _ServerVadSegmenter:
             self._silence_ms = 0.0
         else:
             self._silence_ms += frame_ms
-            self._update_noise_floor(rms)
+            if rms < self._noise_floor_rms:
+                self._update_noise_floor(rms)
 
         if self._silence_ms >= self._silence_end_ms or len(self._speech_buf) >= self._max_utterance_bytes:
             wav: bytes | None = None
@@ -486,6 +480,19 @@ class _SessionTelemetry:
             "barge_in_count": self.barge_in_count,
             "duration_s": self.duration_s(now),
         }
+
+
+def _record_session_turn_outcome(
+    session_telemetry: _SessionTelemetry,
+    turn_telemetry: _TurnTelemetry,
+) -> None:
+    """根据轮次最终状态准确累加会话级成功/失败/取消计数。"""
+    if turn_telemetry.status == "error":
+        session_telemetry.record_turn_failed()
+    elif turn_telemetry.status == "cancelled":
+        session_telemetry.record_turn_cancelled()
+    else:
+        session_telemetry.record_turn_completed()
 
 
 class _LiveKitVoiceTransportAdapter:
@@ -915,7 +922,7 @@ class LiveKitVoiceSessionManager:
                 await pipeline.execute(turn_input, adapter)
                 if turn_telemetry.completed_at is None:
                     turn_telemetry.mark_done("completed")
-                session_telemetry.record_turn_completed()
+                _record_session_turn_outcome(session_telemetry, turn_telemetry)
                 logger.info(
                     "LiveKit 语音轮次 QoS 统计",
                     room=room_name,
