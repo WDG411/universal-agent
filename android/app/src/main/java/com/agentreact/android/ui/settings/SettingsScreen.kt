@@ -420,7 +420,7 @@ fun SettingsScreen(
                                             onValueChange = { serverDraft = it },
                                             singleLine = true,
                                             shape = RoundedCornerShape(14.dp),
-                                            label = { Text("后端 URL（如 https://agent.wdg.ccwu.cc）") },
+                                            label = { Text("后端 URL（如 https://temp.wdg.ccwu.cc）") },
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))

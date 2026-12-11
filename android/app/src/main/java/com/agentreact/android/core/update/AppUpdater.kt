@@ -404,16 +404,14 @@ class AppUpdater(private val context: Context) {
             if (!granted) return
         }
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                UPDATE_NOTIFICATION_CHANNEL_ID,
-                "应用更新",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "新版本构建完成并自动下载后提醒安装"
-            }
-            manager.createNotificationChannel(channel)
+        val channel = NotificationChannel(
+            UPDATE_NOTIFICATION_CHANNEL_ID,
+            "应用更新",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "新版本构建完成并自动下载后提醒安装"
         }
+        manager.createNotificationChannel(channel)
 
         val uri = FileProvider.getUriForFile(
             context,
