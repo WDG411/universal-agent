@@ -56,7 +56,7 @@ data class AppPreferences(
 
 /**
  * 基于 Android Keystore（AES-256-GCM）的本地令牌加解密工具。
- * 密文统一带 `ks:v1:` 前缀；读取旧版无前缀明文时原样透传，供覆盖安装平滑原地迁移。
+ * 密文统一带 `ks:v1:` 前缀；不接受或回退明文。
  */
 private object TokenCipher {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -65,8 +65,6 @@ private object TokenCipher {
     private const val PREFIX = "ks:v1:"
     private const val IV_LENGTH_BYTES = 12
     private const val TAG_LENGTH_BITS = 128
-
-    fun isEncrypted(stored: String): Boolean = stored.startsWith(PREFIX)
 
     private fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
@@ -88,7 +86,6 @@ private object TokenCipher {
 
     fun encrypt(plain: String): String {
         if (plain.isBlank()) return ""
-        if (isEncrypted(plain)) return plain
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -98,12 +95,11 @@ private object TokenCipher {
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
             PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse { plain }
+        }.getOrDefault("")
     }
 
     fun decrypt(stored: String): String {
-        if (stored.isBlank()) return ""
-        if (!isEncrypted(stored)) return stored
+        if (stored.isBlank() || !stored.startsWith(PREFIX)) return ""
         return runCatching {
             val combined = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
             if (combined.size <= IV_LENGTH_BYTES) return ""
@@ -144,21 +140,9 @@ class PreferencesStore(private val context: Context) {
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         val rawUrl = prefs[Keys.SERVER_URL]?.trim()?.trimEnd('/')
-        val normalizedUrl = when {
-            rawUrl.isNullOrBlank() -> DEFAULT_SERVER_URL
-            rawUrl == "https://agent.wdg.ccwu.cc:8444" -> DEFAULT_SERVER_URL
-            else -> rawUrl
-        }
-        val rawAsr = prefs[Keys.SELECTED_ASR_ID]
-        val normalizedAsr = when {
-            rawAsr.isNullOrBlank() || rawAsr == "local/sensevoice-small" -> DEFAULT_ASR_MODEL_ID
-            else -> rawAsr
-        }
-        val rawVoice = prefs[Keys.SELECTED_VOICE_ID]
-        val normalizedVoice = when {
-            rawVoice.isNullOrBlank() || rawVoice == "edge/zh-cn-xiaoxiao" -> DEFAULT_SYSTEM_VOICE_ID
-            else -> rawVoice
-        }
+        val normalizedUrl = if (rawUrl.isNullOrBlank()) DEFAULT_SERVER_URL else rawUrl
+        val normalizedAsr = prefs[Keys.SELECTED_ASR_ID]?.takeIf { it.isNotBlank() } ?: DEFAULT_ASR_MODEL_ID
+        val normalizedVoice = prefs[Keys.SELECTED_VOICE_ID]?.takeIf { it.isNotBlank() } ?: DEFAULT_SYSTEM_VOICE_ID
         val decodedModels = prefs[Keys.SELECTED_MODELS_JSON]
             ?.takeIf { it.isNotBlank() }
             ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
@@ -184,20 +168,6 @@ class PreferencesStore(private val context: Context) {
             preferLocalTts = prefs[Keys.PREFER_LOCAL_TTS] ?: false,
             voiceTransportMode = prefs[Keys.VOICE_TRANSPORT_MODE]?.let { runCatching { VoiceTransportMode.valueOf(it) }.getOrNull() } ?: VoiceTransportMode.AUTO,
         )
-    }
-
-    /** 覆盖安装后将旧版明文存储的 access_token / refresh_token 原地回写为 Keystore 密文，保持登录态不丢失。 */
-    suspend fun migratePlaintextTokensIfNeeded() {
-        context.dataStore.edit { prefs ->
-            val rawAccess = prefs[Keys.ACCESS_TOKEN].orEmpty()
-            if (rawAccess.isNotBlank() && !TokenCipher.isEncrypted(rawAccess)) {
-                prefs[Keys.ACCESS_TOKEN] = TokenCipher.encrypt(rawAccess)
-            }
-            val rawRefresh = prefs[Keys.REFRESH_TOKEN].orEmpty()
-            if (rawRefresh.isNotBlank() && !TokenCipher.isEncrypted(rawRefresh)) {
-                prefs[Keys.REFRESH_TOKEN] = TokenCipher.encrypt(rawRefresh)
-            }
-        }
     }
 
     suspend fun updateServerUrl(url: String) {

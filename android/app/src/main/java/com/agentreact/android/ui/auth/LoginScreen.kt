@@ -257,7 +257,7 @@ fun LoginScreen(
                             onValueChange = { serverUrl = it },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
-                            label = { Text("后端地址（如 https://agent.wdg.ccwu.cc）") },
+                            label = { Text("后端地址（如 https://temp.wdg.ccwu.cc）") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

@@ -25,7 +25,6 @@ import com.agentreact.android.voice.LiveKitVoiceTransport
 import com.agentreact.android.voice.VoiceCallController
 import com.agentreact.android.voice.WsVoiceTransport
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -138,9 +137,6 @@ class AppContainer(
     )
 
     init {
-        appScope.launch(Dispatchers.IO) {
-            runCatching { prefsStore.migratePlaintextTokensIfNeeded() }
-        }
         appScope.launch {
             prefsStore.preferences.collect { emitted ->
                 // 仅在 DataStore 真正发射新快照时更新 livePrefs，避免 Compose 重组用旧快照覆写刚刷新的令牌。
