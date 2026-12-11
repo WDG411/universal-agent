@@ -467,12 +467,8 @@ class GraphEventTranslator:
                 yield event
 
 
-# 向后兼容别名
-GraphStreamTranslator = GraphEventTranslator
-
 __all__ = [
     "GraphEventTranslator",
-    "GraphStreamTranslator",
     "RunExecutionSummary",
     "RunSummaryStatus",
     "classify_execution_error",

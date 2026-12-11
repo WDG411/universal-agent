@@ -4,7 +4,7 @@
 设计目标：
 - 将含敏感凭证的系统级数据（system.mail_accounts、初始管理员账号）与 Git 仓库隔离；
 - export：从当前数据库解密导出发信邮箱与管理员元数据至 deploy/postgres/seed/system_seed.local.json（已加入 .gitignore）；
-- apply：在新环境（本地重置或线上首次部署）用当前环境的 MODEL_API_KEY_ENCRYPTION_SECRET 重新加密并幂等写入，
+- apply：在新环境（本地重置或线上首次部署）用当前环境的 APP_SECRET_KEY 重新加密并幂等写入，
   彻底避免旧密文跨环境解密失败与授权码泄露风险。
 """
 
@@ -89,8 +89,8 @@ def resolve_database_url(explicit_url: str | None = None, env_file: Path = DEFAU
 
     host = _get("DB_HOST", "localhost")
     port = _get("DB_PORT", "5432")
-    user = quote_plus(_get("DB_USER", "learn_agent"))
-    password = quote_plus(_get("DB_PASSWORD", "learn_agent_dev"))
+    user = quote_plus(_get("INFRA_USER", "agent"))
+    password = quote_plus(_get("INFRA_PASSWORD", "agent_dev_pass"))
     name = _get("DB_NAME", "learn_agent")
     return f"postgresql://{user}:{password}@{host}:{port}/{name}"
 
@@ -372,8 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     db_url = resolve_database_url(args.database_url, args.env_file)
 
+    from app.core.crypto import decrypt_key, encrypt_key
     from app.core.security import hash_password
-    from app.modules.models.credentials import decrypt_key, encrypt_key
 
     if args.command == "export":
         with _connect(db_url) as conn:

@@ -1,4 +1,4 @@
-# 验证两项核心能力：1）无模型建库不读取目录也不自动填任何模型；2）知识库原始文件走 MinIO 对象存储（含存量本地路径兼容与失败回滚）。
+# 验证两项核心能力：1）无模型建库不读取目录也不自动填任何模型；2）知识库原始文件强制走 MinIO 对象存储（拒绝非 minio:// 路径与失败回滚）。
 
 from datetime import UTC, datetime
 import io
@@ -19,7 +19,7 @@ if "mineru" not in sys.modules:
     sys.modules["mineru"] = _mineru_stub
 
 from app.infra.object_storage import (
-    MinioDocumentStore,
+    ObjectStorage,
     build_minio_uri,
     make_checkpoint_prefix,
     is_minio_uri,
@@ -77,7 +77,7 @@ def test_first_put_initializes_lazy_client_without_waiting_on_its_bucket_lock(mo
     module = ModuleType("minio")
     module.Minio = lambda *args, **kwargs: client
     monkeypatch.setitem(sys.modules, "minio", module)
-    store = MinioDocumentStore()
+    store = ObjectStorage()
     source = tmp_path / "first.txt"
     source.write_bytes(b"first object")
 
@@ -129,9 +129,9 @@ async def test_create_knowledge_base_is_pure_container_without_touching_model_ca
 
 
 @pytest.mark.asyncio
-async def test_minio_document_store_roundtrip_prefix_cleanup_and_legacy_local_compat(tmp_path):
+async def test_object_storage_roundtrip_prefix_cleanup_and_rejects_local_path(tmp_path):
     fake_client = _FakeMinioClient()
-    store = MinioDocumentStore(client=fake_client)
+    store = ObjectStorage(client=fake_client)
 
     src = tmp_path / "sample.md"
     src.write_text("# 标题\n正文内容", encoding="utf-8")
@@ -152,10 +152,10 @@ async def test_minio_document_store_roundtrip_prefix_cleanup_and_legacy_local_co
 
     assert make_checkpoint_prefix(doc_id) == f"_checkpoints/{doc_id}/"
 
-    # 兼容存量本地文件路径
-    assert await store.exists(str(src)) is True
-    async with store.open_local_copy(str(src)) as legacy:
-        assert legacy == src
+    # 强制 minio:// URI，不再兼容本地文件路径
+    with pytest.raises(ValueError, match="非 MinIO 存储路径"):
+        async with store.open_local_copy(str(src)):
+            pass
 
     await store.delete_prefix(f"3/{kb_id}/", bucket="knowledge-documents")
     assert await store.exists(uri) is False
@@ -164,8 +164,8 @@ async def test_minio_document_store_roundtrip_prefix_cleanup_and_legacy_local_co
 @pytest.mark.asyncio
 async def test_upload_document_stores_object_in_minio_and_rolls_back_on_db_error(monkeypatch):
     fake_client = _FakeMinioClient()
-    store = MinioDocumentStore(client=fake_client)
-    monkeypatch.setattr(document_service, "get_document_store", lambda: store)
+    store = ObjectStorage(client=fake_client)
+    monkeypatch.setattr(document_service, "get_object_storage", lambda: store)
 
     kb_id = uuid4()
     saved_docs = []
@@ -206,9 +206,6 @@ async def test_upload_document_stores_object_in_minio_and_rolls_back_on_db_error
 
 def test_parse_checkpoint_persists_to_minio_without_local_files(tmp_path):
     """MinIO 文档的解析断点全程读写 MinIO，不在本地磁盘创建任何文件。"""
-    import io
-    from types import SimpleNamespace
-    from app.infra.object_storage import ObjectStorage
     from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
 
     class _MinioTextClient(_FakeMinioClient):
@@ -230,7 +227,7 @@ def test_parse_checkpoint_persists_to_minio_without_local_files(tmp_path):
     uri = build_minio_uri("knowledge-documents", f"1/{uuid4()}/{doc_id}.pdf")
 
     cp = ParseCheckpoint.for_document(doc_id, uri, storage=storage)
-    assert cp.path is None
+    assert cp.minio_prefix == make_checkpoint_prefix(doc_id)
     cp.set_total_pages(10)
     cp.save_batch(0, 5, "# 第一部分")
     cp.save_raw_markdown("# 原始")

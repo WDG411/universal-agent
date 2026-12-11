@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 import hashlib
 from pathlib import Path
-import shutil
 import tempfile
 from uuid import UUID, uuid4
 
@@ -17,13 +16,11 @@ from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
 from app.infra.object_storage import (
-    get_document_store,
-    is_minio_uri,
+    get_object_storage,
     make_checkpoint_prefix,
     make_knowledge_object_key,
 )
 from app.modules.knowledge.ingestion.chunking import ChunkingConfig, ChunkingRecommendation, recommend_chunking
-from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
 from app.modules.models.service import get_user_catalog
 
 from .exceptions import DocumentParseError, KnowledgeBaseNotFoundError, KnowledgeDocumentNotFoundError
@@ -95,14 +92,12 @@ class KnowledgeDocumentService:
         storage_uri: str | None = None
         try:
             await upload_file.seek(0)
-            upload_tmp_root = settings.rag.storage_path / "tmp"
-            upload_tmp_root.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="kb_upload_", dir=str(upload_tmp_root)) as tmp_dir:
+            with tempfile.TemporaryDirectory(prefix="kb_upload_") as tmp_dir:
                 tmp_path = Path(tmp_dir) / f"{doc_id}{suffix}"
                 size_bytes, content_sha256 = await asyncio.to_thread(spool_upload, tmp_path)
                 if not size_bytes:
                     raise DocumentParseError("上传文件为空")
-                storage_uri = await get_document_store().put_file(
+                storage_uri = await get_object_storage().put_file(
                     object_key, tmp_path, content_type=content_type,
                 )
 
@@ -123,7 +118,7 @@ class KnowledgeDocumentService:
             )
         except Exception:
             if storage_uri is not None:
-                await get_document_store().delete_object(storage_uri)
+                await get_object_storage().delete_object(storage_uri)
             raise
 
         return to_doc_item(doc)
@@ -146,7 +141,7 @@ class KnowledgeDocumentService:
         await self.repo.session.rollback()
         await get_user_catalog(user_id)
         try:
-            async with get_document_store().open_local_copy(storage_path) as source:
+            async with get_object_storage().open_local_copy(storage_path) as source:
                 return await recommend_chunking(
                     source, user_id=user_id, file_type=file_type, size_bytes=size_bytes, defaults=defaults,
                 )
@@ -166,7 +161,7 @@ class KnowledgeDocumentService:
         return kb, doc
 
     async def _validate_ingestion_source(self, user_id: int, doc: KnowledgeDocument) -> None:
-        if not await get_document_store().exists(doc.storage_path):
+        if not await get_object_storage().exists(doc.storage_path):
             raise ConflictError("原始文件已丢失，请重新上传", code="DOCUMENT_SOURCE_MISSING")
         token = await self._resolve_mineru_token(user_id)
         validate_upload_supported(doc.file_name, mineru_token=token)
@@ -265,13 +260,8 @@ class KnowledgeDocumentService:
                 generations=generations,
             )
         await self.repo.delete_document(doc)
-        store = get_document_store()
+        store = get_object_storage()
         await store.delete_object(storage_path)
-        if is_minio_uri(storage_path):
-            await store.delete_prefix(make_checkpoint_prefix(doc_id))
-        else:
-            checkpoint_dir = ParseCheckpoint.for_document(doc_id, storage_path).path
-            if checkpoint_dir is not None:
-                await asyncio.to_thread(shutil.rmtree, checkpoint_dir, ignore_errors=True)
+        await store.delete_prefix(make_checkpoint_prefix(doc_id))
         logger.info("删除知识库文档完成", user_id=user_id, doc_id=str(doc_id))
         return OkResponse()

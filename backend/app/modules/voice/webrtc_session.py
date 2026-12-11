@@ -655,7 +655,7 @@ class LiveKitVoiceSessionManager:
         voice_cfg = settings.voice
         if not voice_cfg.livekit_enabled:
             return {"enabled": False, "url": None, "reason": "LIVEKIT_DISABLED"}
-        if not voice_cfg.livekit_api_key or not voice_cfg.livekit_api_secret or not voice_cfg.livekit_public_url:
+        if not voice_cfg.livekit_api_key or not settings.app_secret or not voice_cfg.livekit_public_url:
             return {"enabled": False, "url": None, "reason": "LIVEKIT_NOT_CONFIGURED"}
         if _try_import_livekit_rtc() is None:
             return {"enabled": False, "url": None, "reason": "LIVEKIT_SDK_MISSING"}
@@ -723,14 +723,14 @@ class LiveKitVoiceSessionManager:
 
         user_token = build_livekit_token(
             api_key=voice_cfg.livekit_api_key,
-            api_secret=voice_cfg.livekit_api_secret,
+            api_secret=settings.app_secret,
             identity=user_identity,
             room_name=room_name,
             name=f"user-{user_id}",
         )
         agent_token = build_livekit_token(
             api_key=voice_cfg.livekit_api_key,
-            api_secret=voice_cfg.livekit_api_secret,
+            api_secret=settings.app_secret,
             identity=agent_identity,
             room_name=room_name,
             name="Universal Agent",

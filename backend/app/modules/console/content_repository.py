@@ -7,8 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.redis import active_announcements_key, cache_delete
-
-from .models import SystemAnnouncement, SystemMailAccount
+from app.infra.system_models import SystemAnnouncement, SystemMailAccount
 
 
 class ConsoleContentRepository:

@@ -5,10 +5,10 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infra.redis import cache_delete, system_setting_key
+from app.infra.system_models import SystemSetting
 from app.infra.system_settings import REGISTRATION_ENABLED_KEY, is_registration_enabled
 
 from .content_repository import ConsoleContentRepository
-from .models import SystemSetting
 from .roles_repository import ConsoleRolesRepository
 from .users_repository import ConsoleUsersRepository, pick_primary_role
 

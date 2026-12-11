@@ -10,8 +10,8 @@ from uuid import uuid4
 import pytest
 
 from app.core.exceptions import NotFoundError
+from app.infra.system_models import SystemAnnouncement
 from app.modules.auth.models import User
-from app.modules.console.models import SystemAnnouncement
 from app.modules.console.schemas import (
     CreateAnnouncementRequest,
     DeleteAnnouncementRequest,

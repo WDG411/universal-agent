@@ -2,9 +2,10 @@
 
 import os
 from pathlib import Path
+from urllib.parse import quote_plus
 
 from dotenv import dotenv_values
-from pydantic import AliasChoices, Field, PostgresDsn, computed_field
+from pydantic import Field, PostgresDsn, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +31,13 @@ class EnvSettings(BaseSettings):
     )
 
 
+class InfraSettings(EnvSettings):
+    """基础设施统一账号与密码（PostgreSQL / MinIO / Redis 共享同一组凭证）"""
+
+    user: str = Field(alias="INFRA_USER", default="agent")
+    password: str = Field(alias="INFRA_PASSWORD", default="agent_dev_pass")
+
+
 class AppSettings(EnvSettings):
     """Web 应用基础运行配置"""
 
@@ -37,6 +45,7 @@ class AppSettings(EnvSettings):
     host: str = Field(alias="APP_HOST")
     port: int = Field(alias="APP_PORT")
     debug: bool = Field(alias="APP_DEBUG")
+    deploy_secret: str = Field(alias="DEPLOY_SECRET", default="")
     cors_origins_raw: str = Field(
         alias="CORS_ORIGINS",
         default="http://localhost:5173,http://127.0.0.1:5173",
@@ -54,8 +63,8 @@ class DatabaseSettings(EnvSettings):
     host: str = Field(alias="DB_HOST")
     port: int = Field(alias="DB_PORT")
     name: str = Field(alias="DB_NAME")
-    user: str = Field(alias="DB_USER")
-    password: str = Field(alias="DB_PASSWORD")
+    user: str = Field(alias="INFRA_USER", default="agent")
+    password: str = Field(alias="INFRA_PASSWORD", default="agent_dev_pass")
     echo: bool = Field(alias="DB_ECHO", default=False)
     pool_size: int = Field(alias="DB_POOL_SIZE", default=5)
     max_overflow: int = Field(alias="DB_MAX_OVERFLOW", default=10)
@@ -87,9 +96,9 @@ class DatabaseSettings(EnvSettings):
 
 
 class JWTSettings(EnvSettings):
-    """统一应用密钥与令牌有效期配置（优先读取 APP_SECRET_KEY，向后兼容 JWT_SECRET_KEY）"""
+    """统一应用密钥与令牌有效期配置"""
 
-    secret_key: str = Field(validation_alias=AliasChoices("APP_SECRET_KEY", "JWT_SECRET_KEY"))
+    secret_key: str = Field(alias="APP_SECRET_KEY")
     algorithm: str = Field(alias="JWT_ALGORITHM", default="HS256")
     expire_minutes: int = Field(alias="JWT_ACCESS_EXPIRE_MINUTES", default=15, ge=1, le=60)
     refresh_days: int = Field(alias="AUTH_REFRESH_DAYS", default=30, ge=1, le=90)
@@ -97,17 +106,23 @@ class JWTSettings(EnvSettings):
 
 
 class RedisSettings(EnvSettings):
-    url: str = Field(alias="REDIS_URL", default="redis://127.0.0.1:6379/0")
+    """Redis 缓存与分布式限流配置（复用统一 INFRA_PASSWORD）"""
+
+    host: str = Field(alias="REDIS_HOST", default="127.0.0.1")
+    port: int = Field(alias="REDIS_PORT", default=6379)
+    db: int = Field(alias="REDIS_DB", default=0)
+    password: str = Field(alias="INFRA_PASSWORD", default="agent_dev_pass")
     key_prefix: str = Field(alias="REDIS_KEY_PREFIX", default="agent-react")
     login_per_minute: int = Field(alias="LOGIN_ATTEMPTS_PER_MINUTE", default=10, ge=1)
     runs_per_minute: int = Field(alias="CHAT_RUNS_PER_MINUTE", default=30, ge=1)
     uploads_per_minute: int = Field(alias="KNOWLEDGE_UPLOADS_PER_MINUTE", default=20, ge=1)
 
-
-class ModelCredentialsSettings(EnvSettings):
-    """历史遗留的独立密文密钥（可选，仅用于兼容解密存量密文；新加密统一使用 APP_SECRET_KEY）。"""
-
-    secret: str = Field(alias="MODEL_API_KEY_ENCRYPTION_SECRET", default="")
+    @computed_field
+    @property
+    def url(self) -> str:
+        if self.password:
+            return f"redis://:{quote_plus(self.password)}@{self.host}:{self.port}/{self.db}"
+        return f"redis://{self.host}:{self.port}/{self.db}"
 
 
 class LoggingSettings(EnvSettings):
@@ -134,8 +149,8 @@ class MinioSettings(EnvSettings):
     """MinIO 对象存储配置（与 deploy/docker-compose.yml 共用实例，知识库与语音模型包分别使用独立业务桶）。"""
 
     endpoint: str = Field(alias="MINIO_ENDPOINT", default="127.0.0.1:9000")
-    access_key: str = Field(alias="MINIO_ROOT_USER", default="minioadmin")
-    secret_key: str = Field(alias="MINIO_ROOT_PASSWORD", default="minioadmin2026")
+    access_key: str = Field(alias="INFRA_USER", default="agent")
+    secret_key: str = Field(alias="INFRA_PASSWORD", default="agent_dev_pass")
     secure: bool = Field(alias="MINIO_SECURE", default=False)
     knowledge_bucket: str = Field(alias="MINIO_KNOWLEDGE_BUCKET", default="knowledge-documents")
     voice_bucket: str = Field(alias="MINIO_VOICE_BUCKET", default="voice-models")
@@ -182,19 +197,16 @@ class VoiceSettings(EnvSettings):
     auto_download_kokoro: bool = Field(alias="VOICE_AUTO_DOWNLOAD_KOKORO", default=True)
     # 独立本地 GPU Qwen3-TTS 服务地址（未配置时节点自动隐藏 GPU 音色，不产生额外依赖或开销）
     local_tts_url: str = Field(alias="LOCAL_TTS_URL", default="")
-    local_tts_api_token: str = Field(alias="LOCAL_TTS_API_TOKEN", default="")
     local_tts_connect_timeout: float = Field(alias="LOCAL_TTS_CONNECT_TIMEOUT", default=3.0, gt=0)
     local_tts_read_timeout: float = Field(alias="LOCAL_TTS_READ_TIMEOUT", default=60.0, gt=0)
     # 逗号分隔的多端点优先级列表（例如：本机 RTX 3060 GPU 端点在前，Debian 本地 CPU 端点在后）
     gptsovits_endpoints_raw: str = Field(alias="VOICE_GPTSOVITS_ENDPOINTS", default="http://127.0.0.1:9880")
-    gptsovits_api_token: str = Field(alias="VOICE_GPTSOVITS_API_TOKEN", default="")
     gptsovits_connect_timeout: float = Field(alias="VOICE_GPTSOVITS_CONNECT_TIMEOUT", default=3.0, gt=0)
     gptsovits_read_timeout: float = Field(alias="VOICE_GPTSOVITS_READ_TIMEOUT", default=180.0, gt=0)
     livekit_enabled: bool = Field(alias="LIVEKIT_ENABLED", default=False)
     livekit_url: str = Field(alias="LIVEKIT_URL", default="http://127.0.0.1:7880")
     livekit_public_url: str = Field(alias="LIVEKIT_PUBLIC_URL", default="")
-    livekit_api_key: str = Field(alias="LIVEKIT_API_KEY", default="")
-    livekit_api_secret: str = Field(alias="LIVEKIT_API_SECRET", default="")
+    livekit_api_key: str = Field(alias="LIVEKIT_API_KEY", default="agent-react")
 
     @property
     def normalized_local_tts_url(self) -> str:
@@ -237,11 +249,11 @@ class VoiceSettings(EnvSettings):
 class Settings(BaseSettings):
     """聚合应用基础配置的顶层对象，模型清单由数据库维护"""
 
+    infra: InfraSettings = Field(default_factory=InfraSettings)
     app: AppSettings = Field(default_factory=AppSettings)
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     jwt: JWTSettings = Field(default_factory=JWTSettings)
-    model_credentials: ModelCredentialsSettings = Field(default_factory=ModelCredentialsSettings)
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     review: ReviewSettings = Field(default_factory=ReviewSettings)
     minio: MinioSettings = Field(default_factory=MinioSettings)
@@ -250,8 +262,13 @@ class Settings(BaseSettings):
 
     @property
     def app_secret(self) -> str:
-        """应用级统一主密钥（用于令牌签名、用户密码加密及敏感凭据存库加密）。"""
+        """应用级统一主密钥（用于令牌签名、用户密码加密、凭据存库加密及内部服务鉴权）。"""
         return self.jwt.secret_key.strip()
+
+    @property
+    def deploy_secret(self) -> str:
+        """发版与 Webhook 统一密钥（用于 GitHub Actions / Gitee 等发布回调鉴权）。"""
+        return self.app.deploy_secret.strip()
 
 
 settings = Settings()

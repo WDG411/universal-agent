@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, field_validator
 
-from app.core.config import load_merged_env
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.infra.redis import cache_key, get_redis
 from app.modules.auth.deps import get_current_user, get_stream_identity
@@ -116,10 +116,6 @@ class AndroidReleaseHub:
 release_hub = AndroidReleaseHub()
 
 
-def _configured_webhook_secret() -> str:
-    return load_merged_env().get("ANDROID_RELEASE_WEBHOOK_SECRET", "").strip()
-
-
 @router.post(
     "/webhook",
     response_model=AndroidReleaseWebhookResponse,
@@ -129,11 +125,11 @@ async def receive_android_release_webhook(
     payload: AndroidReleasePayload,
     x_webhook_secret: str | None = Header(default=None, alias="X-Webhook-Secret"),
 ) -> AndroidReleaseWebhookResponse:
-    expected = _configured_webhook_secret()
+    expected = settings.deploy_secret
     if not expected:
         raise HTTPException(
             status_code=503,
-            detail="服务端未配置 ANDROID_RELEASE_WEBHOOK_SECRET",
+            detail="服务端未配置 DEPLOY_SECRET",
         )
     if not x_webhook_secret or not hmac.compare_digest(x_webhook_secret.strip(), expected):
         raise HTTPException(status_code=401, detail="Webhook 密钥校验失败")

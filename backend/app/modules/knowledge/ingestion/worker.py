@@ -1,4 +1,4 @@
-# 独立消费文档入库队列，支持从 MinIO 或存量本地路径拉取原文件，延续解析检查点和父块写入协议。
+# 独立消费文档入库队列，从 MinIO 拉取原文件，延续解析检查点和父块写入协议。
 
 import asyncio
 from collections.abc import Awaitable, Callable  # 类型化传入的模型目录刷新能力。
@@ -17,7 +17,7 @@ from app.core.config import settings  # 提供 PostgreSQL 连接配置。
 from app.core.crypto import decrypt_key
 from app.core.logging import get_logger  # 记录任务阶段与异常。
 from app.infra.database import engine, open_session  # 长连接只持锁，业务状态使用短事务。
-from app.infra.object_storage import get_document_store
+from app.infra.object_storage import get_object_storage
 from app.modules.models.models import ModelEntry  # 最终提交时核对数据库代际。
 
 from ..exceptions import DocumentParseError  # 将无可用正文转为用户可读失败。
@@ -138,7 +138,7 @@ async def _prepare_markdown(
     if raw is None:
         mineru_token = await _resolve_user_mineru_token(user_id)
         try:
-            async with get_document_store().open_local_copy(storage_path) as source:
+            async with get_object_storage().open_local_copy(storage_path) as source:
                 raw = await strategies.parse(source, checkpoint=checkpoint, mineru_token=mineru_token)
         except FileNotFoundError as exc:
             raise DocumentParseError("原始文档文件已丢失，请重新上传") from exc
@@ -242,7 +242,7 @@ async def _index_document(
     except ParsePaused:  # 主动停机在页或向量批次边界暂停。
         await _reschedule(job, doc.user_id)  # 安全释放当前领取。
         return  # 保留解析进度供恢复。
-    if not job.reuse_parent_chunks:  # 真正发布成功后可删除临时解析产物（统一兼容 MinIO 与存量本地路径）。
+    if not job.reuse_parent_chunks:  # 真正发布成功后可删除 MinIO 临时解析产物。
         await asyncio.to_thread(checkpoint.clear)
 
 

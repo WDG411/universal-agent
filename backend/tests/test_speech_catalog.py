@@ -4,18 +4,18 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import settings
+from app.core.crypto import encrypt_key
 from app.core.exceptions import ApplicationError, ConflictError
 from app.modules.auth.models import User
 from app.modules.models import service, speech_service
 from app.modules.models.bailian_catalog import SPEECH_PRESETS
-from app.modules.models.credentials import encrypt_key
 from app.modules.models.models import ModelEntry, ModelPlatform
 from app.modules.models.schemas import ModelKey, ModelUpdate, PlatformDelete, PlatformKey, PlatformUpdate
 
 
 @pytest.fixture(autouse=True)
 def _encryption_secret(monkeypatch):
-    monkeypatch.setattr(settings.model_credentials, 'secret', 'test-independent-encryption-secret')
+    monkeypatch.setattr(settings.jwt, "secret_key", "test-unified-app-secret-32bytes-len")
 
 
 def test_speech_models_stay_out_of_llm_catalog(monkeypatch):

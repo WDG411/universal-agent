@@ -13,9 +13,9 @@ from app.infra.redis import (
     cache_get_or_load_list,
     console_apis_key,
 )
+from app.infra.system_models import SystemSetting
 from app.modules.auth.models import User
 
-from .models import SystemSetting
 from .repository import (
     ConsoleRepository,
     REGISTRATION_ENABLED_KEY,

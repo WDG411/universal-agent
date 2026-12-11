@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
+from app.core.config import settings
 import app.modules.app_updates.router as app_updates_module
 from app.modules.auth.deps import get_current_user
 
@@ -35,7 +36,7 @@ def _sample_payload(build_number: int = 42) -> dict[str, object]:
 
 def test_webhook_returns_503_when_secret_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
     app_updates_module.release_hub.reset()
-    monkeypatch.setattr(app_updates_module, "_configured_webhook_secret", lambda: "")
+    monkeypatch.setattr(settings.app, "deploy_secret", "")
     client = TestClient(_make_app())
 
     resp = client.post("/api/app/android-release/webhook", json=_sample_payload())
@@ -44,7 +45,7 @@ def test_webhook_returns_503_when_secret_unconfigured(monkeypatch: pytest.Monkey
 
 def test_webhook_rejects_invalid_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     app_updates_module.release_hub.reset()
-    monkeypatch.setattr(app_updates_module, "_configured_webhook_secret", lambda: "top-secret")
+    monkeypatch.setattr(settings.app, "deploy_secret", "top-deploy-secret")
     client = TestClient(_make_app())
 
     resp = client.post(
@@ -57,13 +58,13 @@ def test_webhook_rejects_invalid_secret(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_webhook_publishes_and_latest_returns_release(monkeypatch: pytest.MonkeyPatch) -> None:
     app_updates_module.release_hub.reset()
-    monkeypatch.setattr(app_updates_module, "_configured_webhook_secret", lambda: "top-secret")
+    monkeypatch.setattr(settings.app, "deploy_secret", "top-deploy-secret")
     client = TestClient(_make_app())
 
     resp = client.post(
         "/api/app/android-release/webhook",
         json=_sample_payload(build_number=55),
-        headers={"X-Webhook-Secret": "top-secret"},
+        headers={"X-Webhook-Secret": "top-deploy-secret"},
     )
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "build_number": 55, "subscribers": 0}
@@ -91,13 +92,13 @@ def test_release_hub_wakes_active_subscribers() -> None:
 
 def test_webhook_rejects_untrusted_apk_url(monkeypatch: pytest.MonkeyPatch) -> None:
     app_updates_module.release_hub.reset()
-    monkeypatch.setattr(app_updates_module, "_configured_webhook_secret", lambda: "top-secret")
+    monkeypatch.setattr(settings.app, "deploy_secret", "top-deploy-secret")
     client = TestClient(_make_app())
     bad = _sample_payload(build_number=77)
     bad["apk_url"] = "https://evil.example.com/app.apk"
     resp = client.post(
         "/api/app/android-release/webhook",
         json=bad,
-        headers={"X-Webhook-Secret": "top-secret"},
+        headers={"X-Webhook-Secret": "top-deploy-secret"},
     )
     assert resp.status_code == 422

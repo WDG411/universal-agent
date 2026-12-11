@@ -6,13 +6,13 @@ import base64
 from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from app.modules.runs.events import RunEvent
-from app.modules.voice.chat_stream import BackendSentenceBuffer, stream_voice_chat_sse
+from app.modules.voice.chat_stream import stream_voice_chat_sse
+from app.modules.voice.pipeline import StandardSentenceSplitter
 from app.modules.voice.schemas import Transcription
 
 
@@ -30,8 +30,8 @@ def _parse_sse(frames: list[str]) -> list[tuple[str, dict]]:
     return parsed
 
 
-def test_backend_sentence_buffer_splits_and_flushes_cleanly():
-    buf = BackendSentenceBuffer()
+def test_standard_sentence_splitter_splits_and_flushes_cleanly():
+    buf = StandardSentenceSplitter()
     assert buf.feed("你好") == []
     assert buf.feed("，我是你的语音助手，很高兴见到你。") == ["你好，我是你的语音助手，很高兴见到你。"]
     # 代码块未闭合期间不切分

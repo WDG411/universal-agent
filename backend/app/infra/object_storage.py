@@ -1,4 +1,4 @@
-"""通用对象存储封装（MinIO）：按独立业务桶持久化知识库原始文档与自有语音模型包，平滑兼容存量本地路径。"""
+"""通用对象存储封装（MinIO）：按独立业务桶持久化知识库原始文档、解析断点与自有语音模型包。"""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def make_checkpoint_prefix(doc_id: UUID) -> str:
 
 
 class ObjectStorage:
-    """通用 MinIO 对象存储客户端（线程安全懒加载，按业务桶隔离，兼容存量本地路径）。"""
+    """通用 MinIO 对象存储客户端（线程安全懒加载，按业务桶隔离，强制使用 minio:// URI）。"""
 
     def __init__(self, client: Any | None = None) -> None:
         self._client = client
@@ -187,8 +187,6 @@ class ObjectStorage:
             ) from exc
 
     def _exists_sync(self, storage_path: str) -> bool:
-        if not is_minio_uri(storage_path):
-            return Path(storage_path).is_file()
         bucket, key = parse_minio_uri(storage_path)
         try:
             self._get_client().stat_object(bucket, key)
@@ -201,7 +199,7 @@ class ObjectStorage:
     async def exists(self, storage_path: str) -> bool:
         try:
             return await asyncio.to_thread(self._exists_sync, storage_path)
-        except ApplicationError:
+        except (ApplicationError, ValueError):
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("检查 MinIO 对象存在性失败", storage_path=storage_path, exc_info=True)
@@ -227,14 +225,7 @@ class ObjectStorage:
     async def open_local_copy(
         self, storage_path: str, *, temp_dir: Path | None = None,
     ) -> AsyncGenerator[Path, None]:
-        """按需提供可供本地读取的临时文件路径；MinIO 对象拉取到临时目录并在退出时自动清理。"""
-        if not is_minio_uri(storage_path):
-            local_path = Path(storage_path)
-            if not await asyncio.to_thread(local_path.is_file):
-                raise FileNotFoundError(storage_path)
-            yield local_path
-            return
-
+        """将 MinIO 对象拉取到临时目录供本地读取，退出上下文时自动清理。"""
         _, key = parse_minio_uri(storage_path)
         filename = Path(key).name or "object"
         tmp_root: str | None = None
@@ -257,9 +248,6 @@ class ObjectStorage:
             yield dest_path
 
     def _delete_object_sync(self, storage_path: str) -> None:
-        if not is_minio_uri(storage_path):
-            Path(storage_path).unlink(missing_ok=True)
-            return
         bucket, key = parse_minio_uri(storage_path)
         try:
             self._get_client().remove_object(bucket, key)
@@ -328,14 +316,8 @@ class ObjectStorage:
             logger.warning("按前缀清理 MinIO 对象失败", bucket=target_bucket, prefix=prefix, exc_info=True)
 
 
-# 向后兼容别名：知识库等存量调用方仍可无缝使用 MinioDocumentStore / get_document_store
-MinioDocumentStore = ObjectStorage
 _object_storage = ObjectStorage()
 
 
 def get_object_storage() -> ObjectStorage:
-    return _object_storage
-
-
-def get_document_store() -> ObjectStorage:
     return _object_storage

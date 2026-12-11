@@ -1,11 +1,11 @@
-# 认证服务编排登录、邮箱验证码发送及注册。密码加解密与历史哈希校验交给受并发限制的线程，HTTP 异步循环负责其余流程。
+# 认证服务编排登录、邮箱验证码发送及注册。密码加解密交给受并发限制的线程，HTTP 异步循环负责其余流程。
 
 from anyio import CapacityLimiter, to_thread
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError
 from app.core.logging import get_logger
-from app.core.security import hash_password, is_reversible_password, verify_password
+from app.core.security import hash_password, verify_password
 from app.infra.mail import (
     EMAIL_CODE_COOLDOWN_SECONDS,
     EMAIL_CODE_TTL_SECONDS,
@@ -128,7 +128,7 @@ class AuthService:
         ip_address: str | None = None,
         user_agent: str | None = None,
     ) -> IssuedSession:
-        """验证账号（支持用户名或邮箱）和口令，历史不可逆哈希登录成功后自动升级为可逆密文，再创建可撤销会话"""
+        """验证账号（支持用户名或邮箱）和口令，通过后创建可撤销会话"""
         username = request.username.strip()
         user = await self.repo.get_by_username(username)
         if user is None and "@" in username:
@@ -144,10 +144,6 @@ class AuthService:
         if not matches:
             logger.warning("用户登录失败：凭证无效或账号已禁用", username=username)
             raise InvalidCredentialsError()
-
-        if not is_reversible_password(user.password_hash):
-            upgraded = await to_thread.run_sync(hash_password, request.password, limiter=_password_limiter)
-            await self.repo.update_password_hash(user, upgraded)
 
         issued = await self.sessions.create(user, ip_address=ip_address, user_agent=user_agent)
         logger.info("用户登录成功", user_id=user.id, username=user.username)

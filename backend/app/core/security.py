@@ -1,4 +1,4 @@
-# 统一维护可逆密码加解密、历史哈希兼容校验和令牌签发（共享统一应用主密钥）。
+# 统一维护可逆密码加解密与访问令牌签发（共享统一应用主密钥 APP_SECRET_KEY）。
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
@@ -11,12 +11,9 @@ from uuid import UUID, uuid4
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 import jwt
-from pwdlib import PasswordHash
 
 from app.core.config import settings
 from app.core.exceptions import UnauthorizedError
-
-_password_hasher = PasswordHash.recommended()
 
 # 隔离新账号库签发的令牌，防止旧令牌绑定到新库中复用的数字账号 ID。
 _TOKEN_ISSUER = "agent-react.identity.v2"
@@ -26,20 +23,9 @@ _AESGCM_NONCE_BYTES = 12
 
 
 def _derive_password_aesgcm(secret: str) -> AESGCM:
-    """基于给定主密钥派生独立 256-bit AES-GCM 密钥，用于可逆密码存储。"""
+    """基于统一主密钥派生独立 256-bit AES-GCM 密钥，用于可逆密码存储。"""
     key = sha256(b"agent-react:user-password:aesgcm:v1\0" + secret.encode("utf-8")).digest()
     return AESGCM(key)
-
-
-def _password_secret_candidates() -> list[str]:
-    primary = settings.app_secret
-    legacy = (settings.model_credentials.secret or "").strip()
-    candidates: list[str] = []
-    if primary:
-        candidates.append(primary)
-    if legacy and legacy not in candidates:
-        candidates.append(legacy)
-    return candidates
 
 
 def is_reversible_password(stored: str) -> bool:
@@ -56,7 +42,7 @@ def hash_password(plain_password: str) -> str:
 
 
 def decrypt_password(stored: str) -> str | None:
-    """解密可逆密码密文（优先使用统一主密钥，并兼容解密历史独立密钥密文）。"""
+    """使用统一应用主密钥解密可逆密码密文。"""
     if not is_reversible_password(stored):
         return None
     payload = stored[len(_REVERSIBLE_PREFIX):]
@@ -67,25 +53,21 @@ def decrypt_password(stored: str) -> str | None:
     if len(raw) <= _AESGCM_NONCE_BYTES:
         return None
     nonce, ciphertext = raw[:_AESGCM_NONCE_BYTES], raw[_AESGCM_NONCE_BYTES:]
-    for secret in _password_secret_candidates():
-        try:
-            return _derive_password_aesgcm(secret).decrypt(nonce, ciphertext, None).decode("utf-8")
-        except (InvalidTag, UnicodeDecodeError):
-            continue
-    return None
+    secret = settings.app_secret
+    if not secret:
+        return None
+    try:
+        return _derive_password_aesgcm(secret).decrypt(nonce, ciphertext, None).decode("utf-8")
+    except (InvalidTag, UnicodeDecodeError):
+        return None
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
-    """校验用户密码：优先解密可逆密文常量时间比对，同时兼容历史 Argon2 不可逆哈希。"""
-    if is_reversible_password(password_hash):
-        decrypted = decrypt_password(password_hash)
-        if decrypted is None:
-            return False
-        return hmac.compare_digest(decrypted.encode("utf-8"), plain_password.encode("utf-8"))
-    try:
-        return _password_hasher.verify(plain_password, password_hash)
-    except Exception:
+    """校验用户密码：解密可逆密文后常量时间比对。"""
+    decrypted = decrypt_password(password_hash)
+    if decrypted is None:
         return False
+    return hmac.compare_digest(decrypted.encode("utf-8"), plain_password.encode("utf-8"))
 
 
 # 写入用户标识与有效期并签名，客户端只携带签发的访问令牌。

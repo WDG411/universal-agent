@@ -9,13 +9,13 @@ from weakref import WeakValueDictionary
 from psycopg import AsyncConnection
 
 from app.core.config import load_merged_env, settings
+from app.core.crypto import decrypt_key
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.llm import ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS
 from app.infra.llm.roles import ROLE_SPECS
 
-from .credentials import decrypt_key
 from .models import ModelEntry, ModelPlatform, RoleBinding
 from .repository import CHANGE_CHANNEL, ModelCatalogRepository
 

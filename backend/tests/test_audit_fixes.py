@@ -1,10 +1,8 @@
-"""全量审核修复项专项单测：统一主密钥兼容解密、全链路语速透传、/health/ready 真实探针与音色缓存 LRU 上限。"""
+"""全量审核修复项专项单测：统一主密钥加解密、全链路语速透传、/health/ready 真实探针与音色缓存 LRU 上限。"""
 
 from __future__ import annotations
 
-from base64 import urlsafe_b64encode
 from contextlib import asynccontextmanager
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -13,8 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
-from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi.testclient import TestClient
 import pytest
 
@@ -28,7 +24,6 @@ if "mineru" not in sys.modules:
 
 from app.core import crypto, security
 from app.core.config import settings
-from app.infra.speech.dashscope import DashScopeSpeech
 from app.infra.speech.registry import TTSModelSpec
 from app.infra.speech.ws_protocol import DuplexWebSocketTTSStrategy, SambertWebSocketTTSStrategy
 from app.main import create_app
@@ -36,37 +31,18 @@ from app.modules.voice.schemas import PlaybackRequest
 from app.modules.voice.service import VoiceService, _enforce_voice_cache_limit
 
 
-def test_unified_app_secret_encrypts_and_decrypts_legacy_ciphertexts(monkeypatch):
-    """新写入统一使用 APP_SECRET_KEY，同时可无痛解密历史独立 MODEL_API_KEY_ENCRYPTION_SECRET 产生的密文。"""
-    primary = "unified-app-secret-2026-main"
-    legacy = "legacy-independent-model-secret-old"
+def test_unified_app_secret_encrypts_and_decrypts(monkeypatch):
+    """凭据 Fernet 加密与用户可逆密码 AES-GCM 统一由 APP_SECRET_KEY 派生。"""
+    primary = "unified-app-secret-2026-main-32bytes"
     monkeypatch.setattr(settings.jwt, "secret_key", primary)
-    monkeypatch.setattr(settings.model_credentials, "secret", legacy)
 
-    # 1. 新加密走统一主密钥
     token = crypto.encrypt_key("sk-new-secret")
     assert crypto.decrypt_key(token) == "sk-new-secret"
-    # 即使后续清空历史独立密钥，新密文依然正常解密
-    monkeypatch.setattr(settings.model_credentials, "secret", "")
-    assert crypto.decrypt_key(token) == "sk-new-secret"
 
-    # 2. 用历史独立密钥构造的存量 Fernet 密文，在配置了旧密钥时仍可平滑解密
-    monkeypatch.setattr(settings.model_credentials, "secret", legacy)
-    legacy_fernet_key = sha256(b"agent-react:model-api-key:v1\0" + legacy.encode("utf-8")).digest()
-    legacy_token = Fernet(urlsafe_b64encode(legacy_fernet_key)).encrypt(b"sk-legacy-db-row")
-    assert crypto.decrypt_key(legacy_token) == "sk-legacy-db-row"
-
-    # 3. 用户可逆密码：新写入走统一主密钥，历史独立密钥加密的密码也能正常校验和解密
     pw_hash = security.hash_password("MyPass!123")
     assert security.decrypt_password(pw_hash) == "MyPass!123"
     assert security.verify_password("MyPass!123", pw_hash)
-
-    legacy_aes_key = sha256(b"agent-react:user-password:aesgcm:v1\0" + legacy.encode("utf-8")).digest()
-    nonce = b"0123456789ab"
-    ct = AESGCM(legacy_aes_key).encrypt(nonce, b"LegacyPass!456", None)
-    legacy_pw = f"aesgcm${urlsafe_b64encode(nonce + ct).decode('ascii')}"
-    assert security.decrypt_password(legacy_pw) == "LegacyPass!456"
-    assert security.verify_password("LegacyPass!456", legacy_pw)
+    assert not security.verify_password("WrongPass!123", pw_hash)
 
 
 @pytest.mark.asyncio

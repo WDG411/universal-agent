@@ -15,9 +15,9 @@ from app.infra.redis import (
     cache_set_json,
     console_mail_accounts_key,
 )
+from app.infra.system_models import SystemMailAccount
 from app.modules.auth.models import User
 
-from .models import SystemMailAccount
 from .repository import ConsoleRepository
 from .schemas import (
     CreateMailAccountRequest,

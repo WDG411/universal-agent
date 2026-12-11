@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-from tempfile import TemporaryDirectory, mkdtemp
+from tempfile import mkdtemp
 from typing import BinaryIO
 from uuid import UUID, uuid4
 
@@ -34,7 +34,6 @@ from app.infra.speech import (
     is_gptsovits_dir_ready,
     is_offline_tts_ready,
     remove_onnx_voice_dir,
-    write_onnx_voice_zip,
 )
 
 from .repository import VoiceProfile
@@ -46,10 +45,6 @@ def _speech_error(error: SpeechProviderError) -> ApplicationError:
     if isinstance(error, SpeechInputError):
         return ApplicationError(str(error), status_code=422, code="INVALID_SPEECH_INPUT")
     return ApplicationError(str(error), status_code=502, code="SPEECH_UPSTREAM_ERROR")
-
-
-def legacy_local_voice_dir(user_id: int, voice_id: UUID) -> Path:
-    return settings.voice.storage_path / "profiles" / str(user_id) / str(voice_id)
 
 
 def cached_voice_dir(user_id: int, voice_id: UUID) -> Path:
@@ -184,27 +179,18 @@ class VoicePackageStore:
     @asynccontextmanager
     async def open_download(self, user_id: int, profile: VoiceProfile) -> AsyncGenerator[tuple[str, Path], None]:
         """在响应发送期间保留授权用户的音色 ZIP 临时文件（落磁盘 tmp 目录，退出自动清理）。"""
+        del user_id
         safe_name = re.sub(r'[\\/:*?"<>|]+', "_", profile.name).strip() or str(profile.id)
         filename = f"{safe_name}.zip"
         tmp_root = await to_thread.run_sync(ensure_voice_tmp_dir)
 
-        if is_minio_uri(profile.upstream_voice_id):
-            try:
-                async with self._get_storage().open_local_copy(
-                    profile.upstream_voice_id, temp_dir=tmp_root,
-                ) as archive:
-                    yield filename, archive
-            except FileNotFoundError as exc:
-                raise ApplicationError("音色模型包在对象存储中已丢失", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
-            return
-
-        with TemporaryDirectory(prefix="voice_export_", dir=str(tmp_root)) as directory:
-            archive = Path(directory) / "voice.zip"
-            try:
-                await to_thread.run_sync(write_onnx_voice_zip, legacy_local_voice_dir(user_id, profile.id), archive)
-            except SpeechProviderError as exc:
-                raise _speech_error(exc) from exc
-            yield filename, archive
+        try:
+            async with self._get_storage().open_local_copy(
+                profile.upstream_voice_id, temp_dir=tmp_root,
+            ) as archive:
+                yield filename, archive
+        except FileNotFoundError as exc:
+            raise ApplicationError("音色模型包在对象存储中已丢失", status_code=502, code="SPEECH_UPSTREAM_ERROR") from exc
 
     @staticmethod
     def _is_cache_ready(cache_dir: Path, model_id: str) -> bool:
@@ -216,9 +202,6 @@ class VoicePackageStore:
 
     async def ensure_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
         """为推理引擎准备可重建缓存目录；按 (user_id, voice_id) 单飞加锁，先解压至同级临时目录再原子切换。"""
-        if not is_minio_uri(profile.upstream_voice_id):
-            return legacy_local_voice_dir(user_id, profile.id)
-
         cache_dir = cached_voice_dir(user_id, profile.id)
         if self._is_cache_ready(cache_dir, profile.model_id):
             try:
@@ -264,8 +247,7 @@ class VoicePackageStore:
             return cache_dir
 
     async def cleanup(self, user_id: int, voice_id: UUID, upstream_voice_id: str | None) -> None:
-        """清理 MinIO 持久化对象与本地可重建缓存/历史目录。"""
+        """清理 MinIO 持久化对象与本地可重建缓存目录。"""
         if upstream_voice_id and is_minio_uri(upstream_voice_id):
             await self._get_storage().delete_object(upstream_voice_id)
         await asyncio.to_thread(remove_onnx_voice_dir, cached_voice_dir(user_id, voice_id))
-        await asyncio.to_thread(remove_onnx_voice_dir, legacy_local_voice_dir(user_id, voice_id))
