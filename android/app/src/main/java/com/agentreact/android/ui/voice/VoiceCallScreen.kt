@@ -122,6 +122,7 @@ fun VoiceCallScreen(
 
     val statusTitle = when (uiState.visualState) {
         CallVisualState.CONNECTING -> "正在连接…"
+        CallVisualState.RECONNECTING -> "网络重连中…"
         CallVisualState.MUTED -> "已静音"
         CallVisualState.CHECKING_BARGE_IN -> "识别插话中…"
         CallVisualState.SPEAKING -> "正在回答"
@@ -143,6 +144,7 @@ fun VoiceCallScreen(
 
     val targetOrbColor = when (uiState.visualState) {
         CallVisualState.MUTED -> MaterialTheme.colorScheme.outline
+        CallVisualState.RECONNECTING -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.78f)
         CallVisualState.CHECKING_BARGE_IN -> MaterialTheme.colorScheme.tertiary
         CallVisualState.LISTENING_ACTIVE -> MaterialTheme.colorScheme.secondary
         CallVisualState.SPEAKING -> MaterialTheme.colorScheme.primary
@@ -250,6 +252,7 @@ fun VoiceCallScreen(
                 active = uiState.active,
                 visualState = uiState.visualState,
                 transportLabel = uiState.transportLabel,
+                connectionQuality = uiState.connectionQuality,
             )
 
             if (!uiState.bargeInHint.isNullOrBlank()) {
@@ -601,6 +604,7 @@ private fun CallStatusSubtitle(
     active: Boolean,
     visualState: CallVisualState,
     transportLabel: String,
+    connectionQuality: String,
 ) {
     var elapsedSeconds by remember(active) { mutableIntStateOf(0) }
 
@@ -615,6 +619,7 @@ private fun CallStatusSubtitle(
 
     val statusSub = when (visualState) {
         CallVisualState.CONNECTING -> "启用全双工音频与回声消除"
+        CallVisualState.RECONNECTING -> "正在尝试恢复语音通道，请稍候"
         CallVisualState.MUTED -> "轻点下方麦克风恢复对话"
         CallVisualState.CHECKING_BARGE_IN -> "随口附和不会中断播报"
         CallVisualState.SPEAKING -> "直接开口即可打断"
@@ -627,12 +632,38 @@ private fun CallStatusSubtitle(
         }
     }
 
-    Text(
-        text = statusSub,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-    )
+    val qualityBadge = when (connectionQuality) {
+        "lost" -> "网络中断"
+        "poor" -> "弱网"
+        else -> null
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = statusSub,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (qualityBadge != null) {
+            FlStatusBadge(
+                text = qualityBadge,
+                containerColor = if (connectionQuality == "lost") {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                },
+                contentColor = if (connectionQuality == "lost") {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                },
+            )
+        }
+    }
 }
 
 @Composable

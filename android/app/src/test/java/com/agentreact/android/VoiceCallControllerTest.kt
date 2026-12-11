@@ -18,11 +18,24 @@ class VoiceCallControllerTest {
     private class FakeVoiceTransport : VoiceTransport {
         var connectedThreadId: String? = null
         var onEventCallback: ((VoiceTransportEvent) -> Unit)? = null
+        var prefersNativeAudioResult = false
+        val audioRouteHistory = mutableListOf<AudioRoute>()
+        val remoteVolumeHistory = mutableListOf<Float>()
         val sentPcmFrames = mutableListOf<ByteArray>()
         var commitCount = 0
         val sentTextTurns = mutableListOf<String>()
         var interruptCount = 0
         var closed = false
+
+        override fun prefersNativeAudio(prefs: AppPreferences): Boolean = prefersNativeAudioResult
+
+        override fun setAudioRoute(route: AudioRoute) {
+            audioRouteHistory.add(route)
+        }
+
+        override fun setRemoteAudioVolume(volume: Float) {
+            remoteVolumeHistory.add(volume)
+        }
 
         override fun connect(
             threadId: String,
@@ -60,6 +73,7 @@ class VoiceCallControllerTest {
 
     private class FakeVoiceAudioPort : VoiceAudioPort {
         var configuredRoute: AudioRoute? = null
+        val configuredRouteHistory = mutableListOf<AudioRoute>()
         var mutedState = false
         val volumeHistory = mutableListOf<Float>()
         val pendingPcmCompletions = mutableListOf<() -> Unit>()
@@ -74,6 +88,7 @@ class VoiceCallControllerTest {
 
         override fun configureCommunicationAudio(route: AudioRoute) {
             configuredRoute = route
+            configuredRouteHistory.add(route)
         }
 
         override fun setMuted(isMuted: Boolean) {
@@ -328,6 +343,162 @@ class VoiceCallControllerTest {
         assertEquals(1, audioPort.stopPlaybackCount)
         assertEquals(0, audioPort.pendingEncodedCompletions.size)
         assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `reconnecting transitions visual state preserving active call and captions then restores on reconnected`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val audioPort = FakeVoiceAudioPort()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "t-reconn" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("t-reconn")
+        transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.Transcript("你好"))
+        transport.emit(VoiceTransportEvent.AssistantToken("你好呀"))
+        transport.emit(VoiceTransportEvent.Done)
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+        assertEquals(2, controller.state.value.captions.size)
+
+        // 重连中：保持 active=true 与字幕不丢失，振幅归零且停止 PCM 上行
+        audioPort.onAmplitudeCallback?.invoke(0.5f)
+        transport.emit(VoiceTransportEvent.Reconnecting)
+        assertTrue(controller.state.value.active)
+        assertEquals(CallVisualState.RECONNECTING, controller.state.value.visualState)
+        assertEquals(2, controller.state.value.captions.size)
+        assertEquals(0f, controller.amplitude.value, 0.0001f)
+        audioPort.onPcmFrameCallback?.invoke(byteArrayOf(1, 2, 3))
+        assertEquals(0, transport.sentPcmFrames.size)
+
+        // 重连成功：清除临时错误并恢复聆听状态
+        transport.emit(VoiceTransportEvent.Error("网络波动"))
+        transport.emit(VoiceTransportEvent.Reconnected)
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+        assertEquals(null, controller.state.value.error)
+        assertEquals(2, controller.state.value.captions.size)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `connection quality change propagates to ui state`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val audioPort = FakeVoiceAudioPort()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "t-quality" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("t-quality")
+        transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.ConnectionQualityChanged("poor"))
+        assertEquals("poor", controller.state.value.connectionQuality)
+
+        transport.emit(VoiceTransportEvent.ConnectionQualityChanged("good"))
+        assertEquals("good", controller.state.value.connectionQuality)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `webrtc mode delegates audio route to transport without calling local audioPort`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport().apply { prefersNativeAudioResult = true }
+        val audioPort = FakeVoiceAudioPort()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "t-route" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("t-route")
+        assertEquals(listOf(AudioRoute.SPEAKER), transport.audioRouteHistory)
+        assertTrue(audioPort.configuredRouteHistory.isEmpty())
+
+        transport.emit(VoiceTransportEvent.TransportModeChanged("LiveKit", managesNativeAudio = true))
+        assertEquals(AudioRoute.SPEAKER, transport.audioRouteHistory.last())
+        assertTrue(audioPort.configuredRouteHistory.isEmpty())
+
+        controller.cycleAudioRoute()
+        assertEquals(AudioRoute.EARPIECE, controller.state.value.audioRoute)
+        assertEquals(AudioRoute.EARPIECE, transport.audioRouteHistory.last())
+        assertTrue(audioPort.configuredRouteHistory.isEmpty())
+
+        // 回退至 WebSocket 时由本地 audioPort 接管音频路由
+        transport.emit(VoiceTransportEvent.TransportModeChanged("WebSocket", managesNativeAudio = false))
+        assertEquals(AudioRoute.EARPIECE, audioPort.configuredRoute)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `webrtc instant local ducking lowers remote volume during ai active and restores on done or interrupt`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport().apply { prefersNativeAudioResult = true }
+        val audioPort = FakeVoiceAudioPort()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "t-duck" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("t-duck")
+        transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.TransportModeChanged("LiveKit", managesNativeAudio = true))
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+
+        // AI 播报期间用户说话 -> 瞬时压低远端音量至 0.2f
+        transport.emit(VoiceTransportEvent.LocalAudioState(speaking = true, amplitude = 0.5f))
+        assertEquals(0.2f, transport.remoteVolumeHistory.last(), 0.0001f)
+
+        // 用户停顿 -> 恢复至 1.0f
+        transport.emit(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0.05f))
+        assertEquals(1.0f, transport.remoteVolumeHistory.last(), 0.0001f)
+
+        // Done 恢复音量
+        transport.emit(VoiceTransportEvent.LocalAudioState(speaking = true, amplitude = 0.6f))
+        assertEquals(0.2f, transport.remoteVolumeHistory.last(), 0.0001f)
+        transport.emit(VoiceTransportEvent.Done)
+        assertEquals(1.0f, transport.remoteVolumeHistory.last(), 0.0001f)
+
+        // 手动打断恢复音量
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        transport.emit(VoiceTransportEvent.LocalAudioState(speaking = true, amplitude = 0.6f))
+        assertEquals(0.2f, transport.remoteVolumeHistory.last(), 0.0001f)
+        controller.manualInterrupt()
+        assertEquals(1.0f, transport.remoteVolumeHistory.last(), 0.0001f)
+
+        // 静音恢复音量
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        transport.emit(VoiceTransportEvent.LocalAudioState(speaking = true, amplitude = 0.6f))
+        assertEquals(0.2f, transport.remoteVolumeHistory.last(), 0.0001f)
+        controller.toggleMute()
+        assertEquals(1.0f, transport.remoteVolumeHistory.last(), 0.0001f)
 
         controller.hangUp()
     }

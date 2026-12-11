@@ -27,6 +27,7 @@ import kotlin.math.abs
 enum class CallVisualState {
     OFF,
     CONNECTING,
+    RECONNECTING,
     MUTED,
     LISTENING_IDLE,
     LISTENING_ACTIVE,
@@ -55,6 +56,7 @@ data class VoiceCallUiState(
     val error: String? = null,
     val captions: List<CaptionEntry> = emptyList(),
     val transportLabel: String = "",
+    val connectionQuality: String = "",
 )
 
 /**
@@ -65,6 +67,7 @@ data class VoiceCallUiState(
 internal data class CallSessionFsm(
     val active: Boolean = false,
     val wsConnected: Boolean = false,
+    val reconnecting: Boolean = false,
     val muted: Boolean = false,
     val isStreaming: Boolean = false,
     val pendingPcmChunks: Int = 0,
@@ -80,11 +83,12 @@ internal data class CallSessionFsm(
         get() = isStreaming || isPlaying
 
     val canStreamUserPcm: Boolean
-        get() = active && wsConnected && !muted && !isAiActive
+        get() = active && wsConnected && !reconnecting && !muted && !isAiActive
 
     fun deriveVisualState(): CallVisualState = when {
         !active -> CallVisualState.OFF
         muted -> CallVisualState.MUTED
+        reconnecting -> CallVisualState.RECONNECTING
         !wsConnected -> CallVisualState.CONNECTING
         checkingBargeIn -> CallVisualState.CHECKING_BARGE_IN
         isPlaying -> CallVisualState.SPEAKING
@@ -168,8 +172,9 @@ class VoiceCallController(
         activeLocalAsrDir = readiness?.asrDir
         activeLocalTtsDir = readiness?.ttsDir
 
+        val prefersNativeAudio = voiceTransport.prefersNativeAudio(prefs)
         captureStarted = false
-        transportManagesNativeAudio = false
+        transportManagesNativeAudio = prefersNativeAudio
         emitAmplitude(0f, force = true)
         fsm.value = CallSessionFsm(active = true)
         _state.value = VoiceCallUiState(
@@ -178,7 +183,11 @@ class VoiceCallController(
         )
 
         foregroundGuard.start()
-        audioPort.configureCommunicationAudio(AudioRoute.SPEAKER)
+        if (prefersNativeAudio) {
+            voiceTransport.setAudioRoute(AudioRoute.SPEAKER)
+        } else {
+            audioPort.configureCommunicationAudio(AudioRoute.SPEAKER)
+        }
         audioPort.setMuted(false)
 
         if (activeLocalTtsDir != null) {
@@ -212,7 +221,7 @@ class VoiceCallController(
             )
         }
 
-        if (!voiceTransport.prefersNativeAudio(prefs)) {
+        if (!prefersNativeAudio) {
             startLocalAudioCaptureIfNeeded()
         }
     }
@@ -309,6 +318,7 @@ class VoiceCallController(
         voiceTransport.setMuted(nextMuted)
         if (nextMuted) {
             audioPort.setPlaybackVolume(1.0f)
+            voiceTransport.setRemoteAudioVolume(1.0f)
             emitAmplitude(0f, force = true)
         }
         updateFsm { it.copy(muted = nextMuted, userSpeaking = false) }
@@ -321,7 +331,11 @@ class VoiceCallController(
             AudioRoute.EARPIECE -> AudioRoute.BLUETOOTH
             AudioRoute.BLUETOOTH -> AudioRoute.SPEAKER
         }
-        audioPort.configureCommunicationAudio(next)
+        if (transportManagesNativeAudio) {
+            voiceTransport.setAudioRoute(next)
+        } else {
+            audioPort.configureCommunicationAudio(next)
+        }
         _state.update { it.copy(audioRoute = next) }
     }
 
@@ -404,7 +418,7 @@ class VoiceCallController(
 
     private suspend fun handleUtterance(wavBytes: ByteArray, durationSec: Float, rms: Float) {
         val snapshot = fsm.value
-        if (!snapshot.active || snapshot.muted || !snapshot.wsConnected) return
+        if (!snapshot.active || snapshot.muted || !snapshot.wsConnected || snapshot.reconnecting) return
 
         if (snapshot.isAiActive) {
             if (durationSec < 0.45f || rms < 0.018f) {
@@ -490,8 +504,19 @@ class VoiceCallController(
         if (!fsm.value.active) return
         when (event) {
             is VoiceTransportEvent.Connected -> {
-                updateFsm { it.copy(wsConnected = true, userSpeaking = false) }
+                updateFsm { it.copy(wsConnected = true, reconnecting = false, userSpeaking = false) }
                 _state.update { it.copy(error = null) }
+            }
+            is VoiceTransportEvent.Reconnecting -> {
+                emitAmplitude(0f, force = true)
+                updateFsm { it.copy(reconnecting = true, userSpeaking = false) }
+            }
+            is VoiceTransportEvent.Reconnected -> {
+                updateFsm { it.copy(reconnecting = false, wsConnected = true) }
+                _state.update { it.copy(error = null) }
+            }
+            is VoiceTransportEvent.ConnectionQualityChanged -> {
+                _state.update { it.copy(connectionQuality = event.quality) }
             }
             is VoiceTransportEvent.Transcript -> {
                 currentAssistantText = StringBuilder()
@@ -537,6 +562,7 @@ class VoiceCallController(
                 }
                 playbackQueue.clear()
                 audioPort.stopPlayback()
+                voiceTransport.setRemoteAudioVolume(1.0f)
                 updateFsm {
                     it.copy(
                         pendingPcmChunks = 0,
@@ -554,6 +580,7 @@ class VoiceCallController(
                         localTtsChannel?.trySend(clause)
                     }
                 }
+                voiceTransport.setRemoteAudioVolume(1.0f)
                 updateFsm { it.copy(isStreaming = false, isRemoteWebRtcSpeaking = false, userSpeaking = false) }
             }
             is VoiceTransportEvent.TransportModeChanged -> {
@@ -564,13 +591,18 @@ class VoiceCallController(
                         captureStarted = false
                         audioPort.stopCapture()
                     }
+                    voiceTransport.setAudioRoute(_state.value.audioRoute)
                 } else {
+                    audioPort.configureCommunicationAudio(_state.value.audioRoute)
                     startLocalAudioCaptureIfNeeded()
                 }
             }
             is VoiceTransportEvent.LocalAudioState -> {
                 emitAmplitude(event.amplitude, force = true)
-                updateFsm { it.copy(userSpeaking = event.speaking) }
+                val snapshot = updateFsm { it.copy(userSpeaking = event.speaking) }
+                if (transportManagesNativeAudio && snapshot.isAiActive && !snapshot.muted) {
+                    voiceTransport.setRemoteAudioVolume(if (event.speaking) 0.2f else 1.0f)
+                }
             }
             is VoiceTransportEvent.RemoteSpeakingChanged -> {
                 updateFsm { it.copy(isRemoteWebRtcSpeaking = event.speaking) }
@@ -597,6 +629,7 @@ class VoiceCallController(
 
     private fun cancelCurrentTurnAndAudio() {
         voiceTransport.sendInterrupt()
+        voiceTransport.setRemoteAudioVolume(1.0f)
         if (activeLocalTtsDir != null) {
             startLocalTtsWorker()
         }
@@ -608,6 +641,7 @@ class VoiceCallController(
                 isStreaming = false,
                 pendingPcmChunks = 0,
                 isPlayingEncoded = false,
+                isRemoteWebRtcSpeaking = false,
                 checkingBargeIn = false,
                 userSpeaking = false,
             )

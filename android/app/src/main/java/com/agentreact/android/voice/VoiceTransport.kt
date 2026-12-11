@@ -10,6 +10,9 @@ import kotlinx.coroutines.CoroutineScope
  */
 sealed interface VoiceTransportEvent {
     data object Connected : VoiceTransportEvent
+    data object Reconnecting : VoiceTransportEvent
+    data object Reconnected : VoiceTransportEvent
+    data class ConnectionQualityChanged(val quality: String) : VoiceTransportEvent
     data class Transcript(val text: String) : VoiceTransportEvent
     data class AssistantToken(val delta: String) : VoiceTransportEvent
     data class AudioChunk(val seq: Int, val mediaType: String, val bytes: ByteArray) : VoiceTransportEvent
@@ -34,6 +37,8 @@ interface VoiceTransport {
     fun prefersNativeAudio(prefs: AppPreferences): Boolean = false
     fun updateSessionConfig(prefs: AppPreferences) {}
     fun setMuted(muted: Boolean) {}
+    fun setAudioRoute(route: AudioRoute) {}
+    fun setRemoteAudioVolume(volume: Float) {}
     fun sendPcmFrame(pcmBytes: ByteArray)
     fun commitSpeech()
     fun sendTextTurn(text: String)

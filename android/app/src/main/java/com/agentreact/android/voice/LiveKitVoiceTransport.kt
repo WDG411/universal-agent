@@ -1,36 +1,68 @@
 package com.agentreact.android.voice
 
 import android.content.Context
+import android.util.Log
+import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.VoiceWebRtcSessionRequest
 import com.agentreact.android.core.network.VoiceWebRtcSessionResponse
+import com.twilio.audioswitch.AudioDevice
+import io.livekit.android.AudioOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
+import io.livekit.android.RoomOptions
+import io.livekit.android.audio.AudioProcessorInterface
+import io.livekit.android.audio.AudioProcessorOptions
+import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.AudioPresets
+import io.livekit.android.room.participant.AudioTrackPublishDefaults
+import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.track.DataPublishReliability
+import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.RemoteAudioTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * 基于 LiveKit Android SDK（libwebrtc）的全双工实时语音传输层：
  * - 通过 `POST /api/voice/webrtc/session` 获取房间令牌并加入自托管 LiveKit SFU；
- * - 启用 libwebrtc 原生 3A（AEC3 回声消除 / NS 降噪 / AGC 自动增益）+ Opus 全双工音频轨；
- * - 通过可靠 DataChannel 复用 [VoiceSignalingCodec] 与 [VoiceTurnGate]，与 `/api/voice/ws` 保持一致的信令协议与串帧门控。
+ * - 启用 libwebrtc 原生 3A（AEC3 回声消除 / NS 降噪 / AGC 自动增益）+ Opus SPEECH（DTX/RED）全双工音频轨；
+ * - 集成 LiveKit [AudioSwitchHandler] 统一管理听筒/扬声器/蓝牙路由，避免与 [com.agentreact.android.core.audio.NativeAudioEngine] 抢占；
+ * - 通过 [AudioProcessorInterface] 本地实时计算采集 RMS 波形（~50ms 节流），并支持远端音轨实时音量压低（ducking）；
+ * - 通过单消费者 FIFO [Channel] 严格保序发送可靠 DataChannel 信令，并透传重连与网络质量事件。
  */
 class LiveKitVoiceTransport(
     private val appContext: Context,
     private val transport: AuthorizedHttpTransport,
     private val clientTtsEnabled: (AppPreferences) -> Boolean = { false },
 ) : VoiceTransport {
+
+    companion object {
+        private const val TAG = "LiveKitVoiceTransport"
+        private const val AMPLITUDE_EMIT_INTERVAL_MS = 50L
+        private const val AMPLITUDE_SMOOTHING_ALPHA = 0.35f
+        private const val AMPLITUDE_NOISE_FLOOR = 0.015f
+        private const val LOCAL_SPEAKING_AMPLITUDE_THRESHOLD = 0.08f
+        private const val SPEECH_RMS_NORM_INT16 = 6_000f
+        private const val SPEECH_RMS_NORM_FLOAT = 0.2f
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val closedByUser = AtomicBoolean(true)
     private val turnGate = VoiceTurnGate()
@@ -56,8 +88,63 @@ class LiveKitVoiceTransport(
     @Volatile
     private var remoteSpeaking: Boolean = false
 
+    @Volatile
+    private var desiredAudioRoute: AudioRoute = AudioRoute.SPEAKER
+
+    @Volatile
+    private var remoteAudioVolume: Float = 1.0f
+
+    @Volatile
+    private var lastLocalAmplitude: Float = 0f
+
     private var connectJob: Job? = null
     private var eventsJob: Job? = null
+    private var outboundJob: Job? = null
+    private var outboundChannel: Channel<JsonObject>? = null
+
+    private inner class LocalAmplitudeProcessor : AudioProcessorInterface {
+        @Volatile
+        private var smoothedAmplitude: Float = 0f
+
+        @Volatile
+        private var lastEmitMs: Long = 0L
+
+        override fun isEnabled(): Boolean = true
+
+        override fun getName(): String = "agentreact-local-amplitude"
+
+        override fun initializeAudioProcessing(sampleRateHz: Int, numChannels: Int) {
+            smoothedAmplitude = 0f
+            lastEmitMs = 0L
+        }
+
+        override fun resetAudioProcessing(newRate: Int) {
+            smoothedAmplitude = 0f
+            lastEmitMs = 0L
+        }
+
+        override fun processAudio(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
+            if (closedByUser.get() || isMuted || numFrames <= 0) return
+            val rawAmplitude = computeNormalizedRms(buffer, numFrames)
+            val nextSmoothed = smoothedAmplitude * (1f - AMPLITUDE_SMOOTHING_ALPHA) +
+                rawAmplitude * AMPLITUDE_SMOOTHING_ALPHA
+            val cleanAmplitude = if (nextSmoothed < AMPLITUDE_NOISE_FLOOR) 0f else nextSmoothed.coerceIn(0f, 1f)
+            smoothedAmplitude = cleanAmplitude
+            lastLocalAmplitude = cleanAmplitude
+
+            val nowMs = System.nanoTime() / 1_000_000L
+            if (nowMs - lastEmitMs < AMPLITUDE_EMIT_INTERVAL_MS) return
+            lastEmitMs = nowMs
+
+            val speakingNow = localSpeaking || cleanAmplitude >= LOCAL_SPEAKING_AMPLITUDE_THRESHOLD
+            eventCallback?.invoke(
+                VoiceTransportEvent.LocalAudioState(
+                    speaking = speakingNow,
+                    amplitude = cleanAmplitude,
+                ),
+            )
+        }
+    }
 
     override fun prefersNativeAudio(prefs: AppPreferences): Boolean = true
 
@@ -75,6 +162,10 @@ class LiveKitVoiceTransport(
         isMuted = false
         localSpeaking = false
         remoteSpeaking = false
+        lastLocalAmplitude = 0f
+
+        val signalingChannel = Channel<JsonObject>(Channel.BUFFERED)
+        outboundChannel = signalingChannel
 
         connectJob = scope.launch {
             try {
@@ -94,7 +185,37 @@ class LiveKitVoiceTransport(
                 )
                 if (closedByUser.get()) return@launch
 
-                val lkRoom = LiveKit.create(appContext = appContext)
+                val audioSwitchHandler = AudioSwitchHandler(appContext).apply {
+                    preferredDeviceList = preferredDevicesFor(desiredAudioRoute)
+                }
+                val roomOptions = RoomOptions(
+                    audioTrackCaptureDefaults = LocalAudioTrackOptions(
+                        noiseSuppression = true,
+                        echoCancellation = true,
+                        autoGainControl = true,
+                        highPassFilter = true,
+                        typingNoiseDetection = true,
+                    ),
+                    audioTrackPublishDefaults = AudioTrackPublishDefaults(
+                        audioBitrate = AudioPresets.SPEECH.maxBitrate,
+                        dtx = true,
+                        red = true,
+                    ),
+                )
+                val overrides = LiveKitOverrides(
+                    audioOptions = AudioOptions(
+                        audioHandler = audioSwitchHandler,
+                        audioProcessorOptions = AudioProcessorOptions(
+                            capturePostProcessor = LocalAmplitudeProcessor(),
+                            capturePostBypass = false,
+                        ),
+                    ),
+                )
+                val lkRoom = LiveKit.create(
+                    appContext = appContext,
+                    options = roomOptions,
+                    overrides = overrides,
+                )
                 room = lkRoom
 
                 eventsJob = scope.launch {
@@ -110,6 +231,10 @@ class LiveKitVoiceTransport(
                 }
 
                 lkRoom.localParticipant.setMicrophoneEnabled(!isMuted)
+                applyAudioRoute(lkRoom, desiredAudioRoute)
+                applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
+                startOutboundSignalingLoop(lkRoom, signalingChannel)
+
                 eventCallback?.invoke(
                     VoiceTransportEvent.TransportModeChanged(
                         label = "WebRTC",
@@ -130,12 +255,47 @@ class LiveKitVoiceTransport(
         }
     }
 
+    private fun startOutboundSignalingLoop(lkRoom: Room, channel: Channel<JsonObject>) {
+        outboundJob?.cancel()
+        outboundJob = scope.launch {
+            for (payload in channel) {
+                if (closedByUser.get() || lkRoom !== room) break
+                val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+                val publishAttempt = runCatching {
+                    lkRoom.localParticipant.publishData(
+                        data = bytes,
+                        reliability = DataPublishReliability.RELIABLE,
+                    )
+                }
+                val failure = publishAttempt.exceptionOrNull()
+                    ?: publishAttempt.getOrNull()?.exceptionOrNull()
+                if (failure != null) {
+                    if (failure is CancellationException) throw failure
+                    Log.w(TAG, "Failed to publish LiveKit signaling payload: ${failure.message}", failure)
+                    if (!closedByUser.get() && lkRoom === room) {
+                        eventCallback?.invoke(
+                            VoiceTransportEvent.Error(
+                                failure.message?.takeIf { it.isNotBlank() } ?: "发送语音信令失败",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun handleRoomEvent(lkRoom: Room, event: RoomEvent) {
         if (lkRoom !== room || closedByUser.get()) return
         when (event) {
             is RoomEvent.DataReceived -> {
                 val text = runCatching { event.data.toString(Charsets.UTF_8) }.getOrNull() ?: return
                 handleDataJson(text)
+            }
+            is RoomEvent.TrackSubscribed -> {
+                val audioTrack = event.track as? RemoteAudioTrack
+                if (audioTrack != null) {
+                    runCatching { audioTrack.setVolume(remoteAudioVolume.toDouble()) }
+                }
             }
             is RoomEvent.ActiveSpeakersChanged -> {
                 val localId = lkRoom.localParticipant.identity?.value
@@ -154,19 +314,49 @@ class LiveKitVoiceTransport(
                     eventCallback?.invoke(
                         VoiceTransportEvent.LocalAudioState(
                             speaking = true,
-                            amplitude = 0.65f,
+                            amplitude = maxOf(lastLocalAmplitude, 0.35f),
+                        ),
+                    )
+                }
+            }
+            is RoomEvent.Reconnecting -> {
+                eventCallback?.invoke(VoiceTransportEvent.Reconnecting)
+            }
+            is RoomEvent.Reconnected -> {
+                applyAudioRoute(lkRoom, desiredAudioRoute)
+                applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
+                eventCallback?.invoke(VoiceTransportEvent.Reconnected)
+            }
+            is RoomEvent.ConnectionQualityChanged -> {
+                val localId = lkRoom.localParticipant.identity?.value
+                val isLocal = event.participant === lkRoom.localParticipant ||
+                    (localId != null && event.participant.identity?.value == localId)
+                if (isLocal) {
+                    eventCallback?.invoke(
+                        VoiceTransportEvent.ConnectionQualityChanged(
+                            quality = mapConnectionQuality(event.quality),
                         ),
                     )
                 }
             }
             is RoomEvent.Disconnected -> {
                 if (!closedByUser.get()) {
-                    eventCallback?.invoke(VoiceTransportEvent.Error("LiveKit WebRTC 连接已断开"))
+                    val reason = event.error?.message?.takeIf { it.isNotBlank() }
+                        ?: "LiveKit WebRTC 连接已断开"
+                    eventCallback?.invoke(VoiceTransportEvent.Error(reason))
                     eventCallback?.invoke(VoiceTransportEvent.Done)
                 }
             }
             else -> Unit
         }
+    }
+
+    private fun mapConnectionQuality(quality: ConnectionQuality): String = when (quality) {
+        ConnectionQuality.EXCELLENT -> "excellent"
+        ConnectionQuality.GOOD -> "good"
+        ConnectionQuality.POOR -> "poor"
+        ConnectionQuality.LOST -> "lost"
+        ConnectionQuality.UNKNOWN -> "unknown"
     }
 
     private fun handleDataJson(text: String) {
@@ -182,7 +372,7 @@ class LiveKitVoiceTransport(
                 eventCallback?.invoke(
                     VoiceTransportEvent.LocalAudioState(
                         speaking = msg.speaking,
-                        amplitude = if (msg.speaking) 0.65f else 0.0f,
+                        amplitude = if (msg.speaking) maxOf(lastLocalAmplitude, 0.35f) else 0.0f,
                     ),
                 )
             }
@@ -232,15 +422,101 @@ class LiveKitVoiceTransport(
     }
 
     private fun publishJson(payload: JsonObject) {
-        val currentRoom = room ?: return
-        val bytes = payload.toString().toByteArray(Charsets.UTF_8)
-        scope.launch {
-            runCatching {
-                currentRoom.localParticipant.publishData(
-                    data = bytes,
-                    reliability = DataPublishReliability.RELIABLE,
-                )
+        val channel = outboundChannel ?: return
+        val sendResult = channel.trySend(payload)
+        if (sendResult.isFailure) {
+            Log.w(TAG, "Outbound signaling channel rejected payload: ${sendResult.exceptionOrNull()?.message}")
+        }
+    }
+
+    private fun preferredDevicesFor(route: AudioRoute): List<Class<out AudioDevice>> = when (route) {
+        AudioRoute.SPEAKER -> listOf(
+            AudioDevice.Speakerphone::class.java,
+            AudioDevice.WiredHeadset::class.java,
+            AudioDevice.BluetoothHeadset::class.java,
+            AudioDevice.Earpiece::class.java,
+        )
+        AudioRoute.EARPIECE -> listOf(
+            AudioDevice.Earpiece::class.java,
+            AudioDevice.WiredHeadset::class.java,
+            AudioDevice.BluetoothHeadset::class.java,
+            AudioDevice.Speakerphone::class.java,
+        )
+        AudioRoute.BLUETOOTH -> listOf(
+            AudioDevice.BluetoothHeadset::class.java,
+            AudioDevice.WiredHeadset::class.java,
+            AudioDevice.Speakerphone::class.java,
+            AudioDevice.Earpiece::class.java,
+        )
+    }
+
+    private fun applyAudioRoute(targetRoom: Room?, route: AudioRoute) {
+        val handler = targetRoom?.audioHandler as? AudioSwitchHandler ?: return
+        runCatching {
+            handler.preferredDeviceList = preferredDevicesFor(route)
+            val available = handler.availableAudioDevices
+            val targetDevice = when (route) {
+                AudioRoute.SPEAKER -> available.firstOrNull { it is AudioDevice.Speakerphone }
+                AudioRoute.EARPIECE -> available.firstOrNull { it is AudioDevice.Earpiece }
+                    ?: available.firstOrNull { it is AudioDevice.WiredHeadset }
+                AudioRoute.BLUETOOTH -> available.firstOrNull { it is AudioDevice.BluetoothHeadset }
             }
+            if (targetDevice != null) {
+                handler.selectDevice(targetDevice)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to apply LiveKit audio route $route: ${err.message}", err)
+        }
+    }
+
+    private fun applyRemoteAudioVolume(targetRoom: Room?, volume: Float) {
+        val currentRoom = targetRoom ?: return
+        val clamped = volume.coerceIn(0f, 1f).toDouble()
+        currentRoom.remoteParticipants.values.forEach { participant ->
+            participant.audioTrackPublications.forEach { (_, track) ->
+                val audioTrack = track as? RemoteAudioTrack
+                if (audioTrack != null) {
+                    runCatching { audioTrack.setVolume(clamped) }
+                }
+            }
+        }
+    }
+
+    private fun computeNormalizedRms(buffer: ByteBuffer, numFrames: Int): Float {
+        val dup = buffer.duplicate().order(ByteOrder.nativeOrder())
+        val remaining = dup.remaining()
+        if (remaining <= 0) return 0f
+
+        return when {
+            remaining >= numFrames * Float.SIZE_BYTES -> {
+                val floatBuf = dup.asFloatBuffer()
+                val count = minOf(numFrames, floatBuf.remaining())
+                if (count <= 0) return 0f
+                var sumSq = 0.0
+                var maxAbs = 0f
+                for (i in 0 until count) {
+                    val sample = floatBuf.get(i)
+                    val a = abs(sample)
+                    if (a > maxAbs) maxAbs = a
+                    sumSq += sample * sample
+                }
+                val rms = sqrt(sumSq / count).toFloat()
+                val divisor = if (maxAbs > 1.5f) SPEECH_RMS_NORM_INT16 else SPEECH_RMS_NORM_FLOAT
+                (rms / divisor).coerceIn(0f, 1f)
+            }
+            remaining >= numFrames * Short.SIZE_BYTES -> {
+                val shortBuf = dup.asShortBuffer()
+                val count = minOf(numFrames, shortBuf.remaining())
+                if (count <= 0) return 0f
+                var sumSq = 0.0
+                for (i in 0 until count) {
+                    val sample = shortBuf.get(i).toFloat()
+                    sumSq += sample * sample
+                }
+                val rms = sqrt(sumSq / count).toFloat()
+                (rms / SPEECH_RMS_NORM_INT16).coerceIn(0f, 1f)
+            }
+            else -> 0f
         }
     }
 
@@ -260,12 +536,24 @@ class LiveKitVoiceTransport(
         isMuted = muted
         if (muted) {
             localSpeaking = false
+            lastLocalAmplitude = 0f
             eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
         }
         val currentRoom = room ?: return
         scope.launch {
             runCatching { currentRoom.localParticipant.setMicrophoneEnabled(!muted) }
         }
+    }
+
+    override fun setAudioRoute(route: AudioRoute) {
+        desiredAudioRoute = route
+        applyAudioRoute(room, route)
+    }
+
+    override fun setRemoteAudioVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        remoteAudioVolume = clamped
+        applyRemoteAudioVolume(room, clamped)
     }
 
     override fun sendPcmFrame(pcmBytes: ByteArray) {
@@ -297,6 +585,10 @@ class LiveKitVoiceTransport(
 
     override fun close() {
         closedByUser.set(true)
+        outboundChannel?.close()
+        outboundChannel = null
+        outboundJob?.cancel()
+        outboundJob = null
         connectJob?.cancel()
         connectJob = null
         eventsJob?.cancel()
@@ -308,5 +600,6 @@ class LiveKitVoiceTransport(
         turnGate.reset()
         localSpeaking = false
         remoteSpeaking = false
+        lastLocalAmplitude = 0f
     }
 }

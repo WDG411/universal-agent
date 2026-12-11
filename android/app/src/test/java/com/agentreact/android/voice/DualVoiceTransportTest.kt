@@ -1,16 +1,24 @@
 package com.agentreact.android.voice
 
+import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.VoiceTransportMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DualVoiceTransportTest {
 
     private class StubTransport(
         private val shouldFailConnect: Boolean = false,
+        private val hangConnect: Boolean = false,
         private val label: String = "WebRTC",
         private val nativeAudio: Boolean = true,
     ) : VoiceTransport {
@@ -18,6 +26,9 @@ class DualVoiceTransportTest {
         var closeCount = 0
         var commitCount = 0
         var interruptCount = 0
+        var lastAudioRoute: AudioRoute? = null
+        var lastRemoteAudioVolume: Float? = null
+        var eventSink: ((VoiceTransportEvent) -> Unit)? = null
 
         override fun connect(
             threadId: String,
@@ -25,6 +36,8 @@ class DualVoiceTransportTest {
             onEvent: (VoiceTransportEvent) -> Unit,
         ) {
             connectCount += 1
+            eventSink = onEvent
+            if (hangConnect) return
             if (shouldFailConnect) {
                 onEvent(VoiceTransportEvent.Error("LiveKit unavailable"))
                 onEvent(VoiceTransportEvent.Done)
@@ -34,6 +47,14 @@ class DualVoiceTransportTest {
                 }
                 onEvent(VoiceTransportEvent.Connected)
             }
+        }
+
+        override fun setAudioRoute(route: AudioRoute) {
+            lastAudioRoute = route
+        }
+
+        override fun setRemoteAudioVolume(volume: Float) {
+            lastRemoteAudioVolume = volume
         }
 
         override fun sendPcmFrame(pcmBytes: ByteArray) = Unit
@@ -88,6 +109,79 @@ class DualVoiceTransportTest {
         assertFalse(events.any { it is VoiceTransportEvent.Error })
         assertTrue(events.any { it is VoiceTransportEvent.TransportModeChanged && it.label == "WS" && !it.managesNativeAudio })
         assertTrue(events.contains(VoiceTransportEvent.Connected))
+    }
+
+    @Test
+    fun autoModeFallsBackToWsWhenWebRtcTimesOutBeforeConnect() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val webRtc = StubTransport(hangConnect = true, label = "WebRTC", nativeAudio = true)
+        val ws = StubTransport(shouldFailConnect = false, label = "WS", nativeAudio = false)
+        val dual = DualVoiceTransport(
+            webRtcTransport = webRtc,
+            wsTransport = ws,
+            connectTimeoutMs = 5_000L,
+            dispatcher = dispatcher,
+        )
+        val events = mutableListOf<VoiceTransportEvent>()
+
+        dual.connect("t-timeout", AppPreferences(voiceTransportMode = VoiceTransportMode.AUTO)) { events += it }
+        advanceTimeBy(4_999L)
+        runCurrent()
+
+        assertEquals(1, webRtc.connectCount)
+        assertEquals(0, ws.connectCount)
+        assertFalse(events.contains(VoiceTransportEvent.Connected))
+
+        advanceTimeBy(1L)
+        runCurrent()
+
+        assertEquals(1, ws.connectCount)
+        assertTrue(webRtc.closeCount >= 2)
+        assertFalse(events.any { it is VoiceTransportEvent.Error })
+        assertTrue(events.any { it is VoiceTransportEvent.TransportModeChanged && it.label == "WS" && !it.managesNativeAudio })
+        assertTrue(events.contains(VoiceTransportEvent.Connected))
+    }
+
+    @Test
+    fun delegatesAudioRouteAndRemoteVolumeToActiveTransport() {
+        val webRtc = StubTransport(shouldFailConnect = false, label = "WebRTC", nativeAudio = true)
+        val ws = StubTransport(shouldFailConnect = false, label = "WS", nativeAudio = false)
+        val dual = DualVoiceTransport(webRtc, ws)
+
+        dual.connect("t-audio-1", AppPreferences(voiceTransportMode = VoiceTransportMode.AUTO)) {}
+        dual.setAudioRoute(AudioRoute.EARPIECE)
+        dual.setRemoteAudioVolume(0.25f)
+
+        assertEquals(AudioRoute.EARPIECE, webRtc.lastAudioRoute)
+        assertEquals(0.25f, webRtc.lastRemoteAudioVolume)
+        assertEquals(null, ws.lastAudioRoute)
+        assertEquals(null, ws.lastRemoteAudioVolume)
+
+        dual.connect("t-audio-2", AppPreferences(voiceTransportMode = VoiceTransportMode.WS)) {}
+        dual.setAudioRoute(AudioRoute.BLUETOOTH)
+        dual.setRemoteAudioVolume(0.8f)
+
+        assertEquals(AudioRoute.BLUETOOTH, ws.lastAudioRoute)
+        assertEquals(0.8f, ws.lastRemoteAudioVolume)
+    }
+
+    @Test
+    fun passesThroughReconnectingReconnectedAndConnectionQualityEvents() {
+        val webRtc = StubTransport(shouldFailConnect = false, label = "WebRTC", nativeAudio = true)
+        val ws = StubTransport(shouldFailConnect = false, label = "WS", nativeAudio = false)
+        val dual = DualVoiceTransport(webRtc, ws)
+        val events = mutableListOf<VoiceTransportEvent>()
+
+        dual.connect("t-events", AppPreferences(voiceTransportMode = VoiceTransportMode.AUTO)) { events += it }
+        webRtc.eventSink?.invoke(VoiceTransportEvent.Reconnecting)
+        webRtc.eventSink?.invoke(VoiceTransportEvent.ConnectionQualityChanged("poor"))
+        webRtc.eventSink?.invoke(VoiceTransportEvent.Reconnected)
+        webRtc.eventSink?.invoke(VoiceTransportEvent.ConnectionQualityChanged("excellent"))
+
+        assertTrue(events.contains(VoiceTransportEvent.Reconnecting))
+        assertTrue(events.contains(VoiceTransportEvent.Reconnected))
+        assertTrue(events.contains(VoiceTransportEvent.ConnectionQualityChanged("poor")))
+        assertTrue(events.contains(VoiceTransportEvent.ConnectionQualityChanged("excellent")))
     }
 
     @Test

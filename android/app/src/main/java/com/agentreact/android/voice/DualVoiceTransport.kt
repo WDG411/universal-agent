@@ -1,22 +1,42 @@
 package com.agentreact.android.voice
 
+import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.VoiceTransportMode
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 双协议语音传输层路由器（LiveKit WebRTC + WebSocket 自动回退）：
  * - [VoiceTransportMode.WS]：直接走既有 [wsTransport]（100% 向后兼容）；
  * - [VoiceTransportMode.WEBRTC]：强制走 [webRtcTransport]；
- * - [VoiceTransportMode.AUTO]：优先尝试 [webRtcTransport]，若建连前失败（如服务端未启用或弱网 ICE 不可达），
+ * - [VoiceTransportMode.AUTO]：优先尝试 [webRtcTransport]，若建连前失败或超过 [connectTimeoutMs] 仍未连通，
  *   自动静默回退至 [wsTransport] 且不中断通话流程。
  */
 class DualVoiceTransport(
     private val webRtcTransport: VoiceTransport,
     private val wsTransport: VoiceTransport,
+    private val connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : VoiceTransport {
+
+    companion object {
+        const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
     @Volatile
     private var activeDelegate: VoiceTransport = wsTransport
+
+    @Volatile
+    private var connectTimeoutJob: Job? = null
 
     private val closed = AtomicBoolean(true)
 
@@ -46,17 +66,35 @@ class DualVoiceTransport(
                 val connected = AtomicBoolean(false)
                 val fellBack = AtomicBoolean(false)
 
+                fun fallbackToWs() {
+                    if (closed.get() || connected.get()) return
+                    if (fellBack.compareAndSet(false, true)) {
+                        connectTimeoutJob?.cancel()
+                        connectTimeoutJob = null
+                        runCatching { webRtcTransport.close() }
+                        connectWs(threadId, prefs, onEvent)
+                    }
+                }
+
+                if (connectTimeoutMs > 0L) {
+                    connectTimeoutJob = scope.launch {
+                        delay(connectTimeoutMs)
+                        fallbackToWs()
+                    }
+                }
+
                 webRtcTransport.connect(threadId, prefs) { event ->
                     if (closed.get() || fellBack.get()) return@connect
                     when (event) {
                         is VoiceTransportEvent.Connected -> {
                             connected.set(true)
+                            connectTimeoutJob?.cancel()
+                            connectTimeoutJob = null
                             onEvent(event)
                         }
                         is VoiceTransportEvent.Error -> {
-                            if (!connected.get() && fellBack.compareAndSet(false, true)) {
-                                runCatching { webRtcTransport.close() }
-                                connectWs(threadId, prefs, onEvent)
+                            if (!connected.get()) {
+                                fallbackToWs()
                             } else {
                                 onEvent(event)
                             }
@@ -92,6 +130,14 @@ class DualVoiceTransport(
         activeDelegate.setMuted(muted)
     }
 
+    override fun setAudioRoute(route: AudioRoute) {
+        activeDelegate.setAudioRoute(route)
+    }
+
+    override fun setRemoteAudioVolume(volume: Float) {
+        activeDelegate.setRemoteAudioVolume(volume)
+    }
+
     override fun sendPcmFrame(pcmBytes: ByteArray) {
         activeDelegate.sendPcmFrame(pcmBytes)
     }
@@ -110,6 +156,8 @@ class DualVoiceTransport(
 
     override fun close() {
         closed.set(true)
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
         runCatching { webRtcTransport.close() }
         runCatching { wsTransport.close() }
     }
