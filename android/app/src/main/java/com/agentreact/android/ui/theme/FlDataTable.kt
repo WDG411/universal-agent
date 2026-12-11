@@ -3,6 +3,8 @@ package com.agentreact.android.ui.theme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +60,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -91,10 +96,86 @@ private enum class FlSortDirection {
 }
 
 private val FL_PAGE_SIZES = listOf(10, 20, 50)
+private val FL_MIN_COLUMN_WIDTH = 56.dp
+private val FL_MAX_COLUMN_WIDTH = 420.dp
+
+/**
+ * 底部抽屉选择器统一搜索栏组件：
+ * 用于模型选择、音色选择、表格多选筛选等 ModalBottomSheet 顶部快速过滤。
+ */
+@Composable
+fun FlSheetSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.size(24.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "清除搜索",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * 系统统一数据表格组件：
- * 内置顶部搜索、多选列筛选（BottomSheet）、列头点击三态排序、横向滚动粘性表头与底部分页栏。
+ * 内置顶部搜索、多选列筛选（带搜索 BottomSheet）、列头点击三态排序、
+ * 表头右侧拖拽调节列宽（双击重置单列）、横向滚动粘性表头与底部分页栏。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,6 +191,7 @@ fun <T> FlDataTable(
     action: (@Composable () -> Unit)? = null,
     defaultPageSize: Int = 10,
 ) {
+    val density = LocalDensity.current
     var query by remember { mutableStateOf("") }
     var selectedFilters by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
     var activeFilterSheet by remember { mutableStateOf<FlTableFilter<T>?>(null) }
@@ -118,6 +200,12 @@ fun <T> FlDataTable(
     var pageIndex by remember { mutableIntStateOf(0) }
     var pageSize by remember { mutableIntStateOf(defaultPageSize) }
     var pageSizeMenuOpen by remember { mutableStateOf(false) }
+
+    // 用户手动拖拽调节后的列宽覆盖表（按列 ID 持久化在当前表格生命周期内）
+    val customColumnWidths = remember { mutableStateMapOf<String, Dp>() }
+    var resizingColumnId by remember { mutableStateOf<String?>(null) }
+
+    fun widthOf(col: FlTableColumn<T>): Dp = customColumnWidths[col.id] ?: col.width
 
     val filteredAndSorted = remember(data, query, selectedFilters, sortColumnId, sortDirection, columns, filters) {
         val q = query.trim().lowercase()
@@ -167,9 +255,7 @@ fun <T> FlDataTable(
 
     val hasActiveFilters = selectedFilters.values.any { it.isNotEmpty() }
     val horizontalScrollState = rememberScrollState()
-    val totalTableWidth = remember(columns) {
-        columns.fold(0.dp) { acc, col -> acc + col.width } + 16.dp
-    }
+    val totalTableWidth = columns.fold(0.dp) { acc, col -> acc + widthOf(col) } + 16.dp
 
     Column(
         modifier = modifier.fillMaxSize(),
@@ -300,7 +386,7 @@ fun <T> FlDataTable(
             }
         }
 
-        // 3. 横向滚动 + 粘性表头数据区
+        // 3. 横向滚动 + 粘性表头（支持列宽拖拽调节）数据区
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -320,71 +406,121 @@ fun <T> FlDataTable(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         columns.forEach { col ->
+                            val colWidth = widthOf(col)
                             val isSorted = sortColumnId == col.id && sortDirection != FlSortDirection.NONE
+                            val isResizing = resizingColumnId == col.id
                             val sortable = col.sortKey != null
                             Box(
-                                modifier = Modifier
-                                    .width(col.width)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .then(
-                                        if (sortable) {
-                                            Modifier.clickable {
-                                                if (sortColumnId != col.id) {
-                                                    sortColumnId = col.id
-                                                    sortDirection = FlSortDirection.ASC
-                                                } else {
-                                                    sortDirection = when (sortDirection) {
-                                                        FlSortDirection.NONE -> FlSortDirection.ASC
-                                                        FlSortDirection.ASC -> FlSortDirection.DESC
-                                                        FlSortDirection.DESC -> FlSortDirection.NONE
-                                                    }
-                                                }
-                                                pageIndex = 0
-                                            }
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                contentAlignment = col.alignment,
+                                modifier = Modifier.width(colWidth),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 10.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .then(
+                                            if (sortable) {
+                                                Modifier.clickable {
+                                                    if (sortColumnId != col.id) {
+                                                        sortColumnId = col.id
+                                                        sortDirection = FlSortDirection.ASC
+                                                    } else {
+                                                        sortDirection = when (sortDirection) {
+                                                            FlSortDirection.NONE -> FlSortDirection.ASC
+                                                            FlSortDirection.ASC -> FlSortDirection.DESC
+                                                            FlSortDirection.DESC -> FlSortDirection.NONE
+                                                        }
+                                                    }
+                                                    pageIndex = 0
+                                                }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    contentAlignment = col.alignment,
                                 ) {
-                                    Text(
-                                        text = col.header,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isSorted) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (sortable) {
-                                        val sortIcon = when {
-                                            !isSorted -> Icons.Rounded.UnfoldMore
-                                            sortDirection == FlSortDirection.ASC -> Icons.Rounded.ArrowUpward
-                                            else -> Icons.Rounded.ArrowDownward
-                                        }
-                                        Icon(
-                                            imageVector = sortIcon,
-                                            contentDescription = "排序",
-                                            tint = if (isSorted) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = col.header,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSorted || isResizing) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                                MaterialTheme.colorScheme.onSurfaceVariant
                                             },
-                                            modifier = Modifier.size(14.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (sortable) {
+                                            val sortIcon = when {
+                                                !isSorted -> Icons.Rounded.UnfoldMore
+                                                sortDirection == FlSortDirection.ASC -> Icons.Rounded.ArrowUpward
+                                                else -> Icons.Rounded.ArrowDownward
+                                            }
+                                            Icon(
+                                                imageVector = sortIcon,
+                                                contentDescription = "排序",
+                                                tint = if (isSorted) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                                },
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
                                     }
+                                }
+
+                                // 列宽拖拽手柄（横向拖动调宽，双击恢复默认列宽）
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .width(14.dp)
+                                        .height(26.dp)
+                                        .pointerInput(col.id) {
+                                            detectTapGestures(
+                                                onDoubleTap = { customColumnWidths.remove(col.id) },
+                                            )
+                                        }
+                                        .pointerInput(col.id, col.width) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { resizingColumnId = col.id },
+                                                onDragEnd = { resizingColumnId = null },
+                                                onDragCancel = { resizingColumnId = null },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    val deltaDp = with(density) { dragAmount.toDp() }
+                                                    val current = customColumnWidths[col.id] ?: col.width
+                                                    val next = (current + deltaDp).coerceIn(FL_MIN_COLUMN_WIDTH, FL_MAX_COLUMN_WIDTH)
+                                                    customColumnWidths[col.id] = next
+                                                },
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(if (isResizing) 3.dp else 2.dp)
+                                            .height(if (isResizing) 20.dp else 14.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(
+                                                if (isResizing) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                                },
+                                            ),
+                                    )
                                 }
                             }
                         }
@@ -443,7 +579,7 @@ fun <T> FlDataTable(
                                     columns.forEach { col ->
                                         Box(
                                             modifier = Modifier
-                                                .width(col.width)
+                                                .width(widthOf(col))
                                                 .padding(horizontal = 6.dp),
                                             contentAlignment = col.alignment,
                                         ) {
@@ -521,6 +657,14 @@ fun <T> FlDataTable(
                         }
                     }
                 }
+                if (customColumnWidths.isNotEmpty()) {
+                    TextButton(
+                        onClick = { customColumnWidths.clear() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text("重置列宽", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
 
             Row(
@@ -559,9 +703,16 @@ fun <T> FlDataTable(
         }
     }
 
-    // 多选筛选弹窗
+    // 多选筛选抽屉（内置搜索框）
     activeFilterSheet?.let { filter ->
         val chosen = selectedFilters[filter.id].orEmpty()
+        var filterQuery by remember(filter.id) { mutableStateOf("") }
+        val visibleOptions = remember(filter.options, filterQuery) {
+            val q = filterQuery.trim().lowercase()
+            if (q.isEmpty()) filter.options else filter.options.filter { (v, lbl) ->
+                lbl.lowercase().contains(q) || v.lowercase().contains(q)
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { activeFilterSheet = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -594,46 +745,61 @@ fun <T> FlDataTable(
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    itemsIndexed(filter.options, key = { _, opt -> opt.first }) { _, (value, optionLabel) ->
-                        val checked = value in chosen
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    val next = if (checked) chosen - value else chosen + value
-                                    selectedFilters = if (next.isEmpty()) {
-                                        selectedFilters - filter.id
-                                    } else {
-                                        selectedFilters + (filter.id to next)
+                FlSheetSearchBar(
+                    query = filterQuery,
+                    onQueryChange = { filterQuery = it },
+                    placeholder = "搜索${filter.label}",
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                if (visibleOptions.isEmpty()) {
+                    Text(
+                        text = "未找到匹配项",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        itemsIndexed(visibleOptions, key = { _, opt -> opt.first }) { _, (value, optionLabel) ->
+                            val checked = value in chosen
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        val next = if (checked) chosen - value else chosen + value
+                                        selectedFilters = if (next.isEmpty()) {
+                                            selectedFilters - filter.id
+                                        } else {
+                                            selectedFilters + (filter.id to next)
+                                        }
+                                        pageIndex = 0
                                     }
-                                    pageIndex = 0
-                                }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = {
-                                    val next = if (checked) chosen - value else chosen + value
-                                    selectedFilters = if (next.isEmpty()) {
-                                        selectedFilters - filter.id
-                                    } else {
-                                        selectedFilters + (filter.id to next)
-                                    }
-                                    pageIndex = 0
-                                },
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = optionLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        val next = if (checked) chosen - value else chosen + value
+                                        selectedFilters = if (next.isEmpty()) {
+                                            selectedFilters - filter.id
+                                        } else {
+                                            selectedFilters + (filter.id to next)
+                                        }
+                                        pageIndex = 0
+                                    },
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = optionLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }

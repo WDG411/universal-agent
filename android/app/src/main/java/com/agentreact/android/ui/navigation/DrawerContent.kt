@@ -3,11 +3,14 @@ package com.agentreact.android.ui.navigation
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -50,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,10 +108,40 @@ fun DrawerContent(
     var renameDraft by remember { mutableStateOf("") }
     var deletingThread by remember { mutableStateOf<ChatThreadItem?>(null) }
 
+    // 历史会话批量操作状态
+    var batchMode by remember { mutableStateOf(false) }
+    var selectedThreadIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
+
     val (pinnedThreads, recentThreads) = remember(threads, searchQuery) {
         val q = searchQuery.trim().lowercase()
         val list = if (q.isEmpty()) threads else threads.filter { it.title.lowercase().contains(q) }
         list.partition { it.isPinned }
+    }
+    val visibleThreads = remember(pinnedThreads, recentThreads) { pinnedThreads + recentThreads }
+
+    LaunchedEffect(threads) {
+        val validIds = threads.mapTo(HashSet()) { it.threadId }
+        val pruned = selectedThreadIds.filterTo(HashSet()) { it in validIds }
+        if (pruned.size != selectedThreadIds.size) {
+            selectedThreadIds = pruned
+        }
+        if (threads.isEmpty() && batchMode) {
+            batchMode = false
+        }
+    }
+
+    fun exitBatchMode() {
+        batchMode = false
+        selectedThreadIds = emptySet()
+    }
+
+    fun toggleSelect(threadId: String) {
+        selectedThreadIds = if (threadId in selectedThreadIds) {
+            selectedThreadIds - threadId
+        } else {
+            selectedThreadIds + threadId
+        }
     }
 
     ModalDrawerSheet(
@@ -164,6 +200,7 @@ fun DrawerContent(
             Button(
                 onClick = {
                     dismissKeyboard()
+                    exitBatchMode()
                     onNewChat()
                 },
                 shape = FlPillShape,
@@ -195,6 +232,7 @@ fun DrawerContent(
                         icon = Icons.Rounded.ChatBubbleOutline,
                         onClick = {
                             dismissKeyboard()
+                            exitBatchMode()
                             onSelectPage(WorkspacePage.CHAT)
                         },
                         modifier = Modifier.weight(1f),
@@ -205,6 +243,7 @@ fun DrawerContent(
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         onClick = {
                             dismissKeyboard()
+                            exitBatchMode()
                             onSelectPage(WorkspacePage.KNOWLEDGE)
                         },
                         modifier = Modifier.weight(1f),
@@ -275,7 +314,79 @@ fun DrawerContent(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            // 历史会话批量操作控制条
+            if (visibleThreads.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                val allVisibleSelected = visibleThreads.all { it.threadId in selectedThreadIds }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (batchMode) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    selectedThreadIds = if (allVisibleSelected) {
+                                        selectedThreadIds - visibleThreads.map { it.threadId }.toSet()
+                                    } else {
+                                        selectedThreadIds + visibleThreads.map { it.threadId }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp),
+                            ) {
+                                Text(
+                                    text = if (allVisibleSelected) "取消全选" else "全选",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            Text(
+                                text = "已选 ${selectedThreadIds.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { exitBatchMode() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Text("完成", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Text(
+                            text = "历史会话 · ${visibleThreads.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                        TextButton(
+                            onClick = {
+                                dismissKeyboard()
+                                batchMode = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Checklist,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("批量操作", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -312,9 +423,24 @@ fun DrawerContent(
                             DrawerThreadRow(
                                 thread = thread,
                                 selected = activePage == WorkspacePage.CHAT && thread.threadId == activeThreadId,
+                                batchMode = batchMode,
+                                batchChecked = thread.threadId in selectedThreadIds,
                                 onSelect = {
                                     dismissKeyboard()
-                                    onSelectThread(thread.threadId)
+                                    if (batchMode) {
+                                        toggleSelect(thread.threadId)
+                                    } else {
+                                        onSelectThread(thread.threadId)
+                                    }
+                                },
+                                onLongPress = {
+                                    dismissKeyboard()
+                                    if (!batchMode) {
+                                        batchMode = true
+                                        selectedThreadIds = setOf(thread.threadId)
+                                    } else {
+                                        toggleSelect(thread.threadId)
+                                    }
                                 },
                                 onTogglePin = { onPinThread(thread.threadId, !thread.isPinned) },
                                 onRename = {
@@ -333,9 +459,24 @@ fun DrawerContent(
                             DrawerThreadRow(
                                 thread = thread,
                                 selected = activePage == WorkspacePage.CHAT && thread.threadId == activeThreadId,
+                                batchMode = batchMode,
+                                batchChecked = thread.threadId in selectedThreadIds,
                                 onSelect = {
                                     dismissKeyboard()
-                                    onSelectThread(thread.threadId)
+                                    if (batchMode) {
+                                        toggleSelect(thread.threadId)
+                                    } else {
+                                        onSelectThread(thread.threadId)
+                                    }
+                                },
+                                onLongPress = {
+                                    dismissKeyboard()
+                                    if (!batchMode) {
+                                        batchMode = true
+                                        selectedThreadIds = setOf(thread.threadId)
+                                    } else {
+                                        toggleSelect(thread.threadId)
+                                    }
                                 },
                                 onTogglePin = { onPinThread(thread.threadId, !thread.isPinned) },
                                 onRename = {
@@ -343,6 +484,77 @@ fun DrawerContent(
                                     renamingThread = thread
                                 },
                                 onDelete = { deletingThread = thread },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 批量操作底部动作条
+            if (batchMode) {
+                val selectedList = remember(threads, selectedThreadIds) {
+                    threads.filter { it.threadId in selectedThreadIds }
+                }
+                val allSelectedPinned = selectedList.isNotEmpty() && selectedList.all { it.isPinned }
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        TextButton(
+                            enabled = selectedList.isNotEmpty(),
+                            onClick = {
+                                val targetPin = !allSelectedPinned
+                                selectedList.forEach { t ->
+                                    if (t.isPinned != targetPin) {
+                                        onPinThread(t.threadId, targetPin)
+                                    }
+                                }
+                                exitBatchMode()
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (allSelectedPinned) "取消置顶" else "置顶",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        TextButton(
+                            enabled = selectedList.isNotEmpty(),
+                            onClick = { confirmBatchDelete = true },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = null,
+                                tint = if (selectedList.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                },
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "删除(${selectedList.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selectedList.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                },
                             )
                         }
                     }
@@ -366,6 +578,7 @@ fun DrawerContent(
                     .clip(RoundedCornerShape(14.dp))
                     .clickable {
                         dismissKeyboard()
+                        exitBatchMode()
                         onSelectPage(WorkspacePage.SETTINGS)
                     },
             ) {
@@ -460,6 +673,28 @@ fun DrawerContent(
             },
         )
     }
+
+    if (confirmBatchDelete) {
+        val count = selectedThreadIds.size
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("批量删除会话") },
+            text = { Text("确认删除已选中的 $count 个历史会话？此操作不可撤销") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = selectedThreadIds.toList()
+                        confirmBatchDelete = false
+                        exitBatchMode()
+                        toDelete.forEach { id -> onDeleteThread(id) }
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -473,21 +708,25 @@ private fun DrawerSectionLabel(text: String) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerThreadRow(
     thread: ChatThreadItem,
     selected: Boolean,
+    batchMode: Boolean,
+    batchChecked: Boolean,
     onSelect: () -> Unit,
+    onLongPress: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember(thread.threadId) { mutableStateOf(false) }
     val bgColor by animateColorAsState(
-        targetValue = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            Color.Transparent
+        targetValue = when {
+            batchMode && batchChecked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            selected -> MaterialTheme.colorScheme.secondaryContainer
+            else -> Color.Transparent
         },
         animationSpec = tween(durationMillis = 160),
         label = "thread_bg",
@@ -499,15 +738,25 @@ private fun DrawerThreadRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onSelect),
+            .combinedClickable(
+                onClick = onSelect,
+                onLongClick = onLongPress,
+            ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                .padding(start = if (batchMode) 4.dp else 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selected) {
+            if (batchMode) {
+                Checkbox(
+                    checked = batchChecked,
+                    onCheckedChange = { onSelect() },
+                    modifier = Modifier.size(30.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            } else if (selected) {
                 Box(
                     modifier = Modifier
                         .width(3.dp)
@@ -535,54 +784,56 @@ private fun DrawerThreadRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Box {
-                IconButton(
-                    onClick = { menuOpen = true },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "会话操作",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.width(156.dp),
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (thread.isPinned) "取消置顶" else "置顶") },
-                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onTogglePin()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("重命名") },
-                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onRename()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("删除", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                            )
-                        },
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
-                    )
+            if (!batchMode) {
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "会话操作",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.width(156.dp),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (thread.isPinned) "取消置顶" else "置顶") },
+                            leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onTogglePin()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("重命名") },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onRename()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                        )
+                    }
                 }
             }
         }
