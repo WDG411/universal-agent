@@ -2,6 +2,7 @@ package com.agentreact.android.voice
 
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.RefreshResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -237,16 +238,28 @@ class WsVoiceTransport(
     private fun handleAuthFailure(failedGen: Long) {
         if (retriedAuth.compareAndSet(false, true)) {
             scope.launch {
-                val refreshed = transport.refreshSessionBlocking()
+                val refreshResult = transport.refreshSessionBlocking()
                 if (closedByUser.get() || connectionGen.get() != failedGen) return@launch
                 val tid = lastThreadId
                 val p = lastPrefs
-                if (refreshed && tid != null && p != null) {
-                    openSocket(tid, p)
-                } else {
-                    transport.notifySessionExpired()
-                    eventCallback?.invoke(VoiceTransportEvent.Error("登录状态已过期，请重新登录"))
-                    eventCallback?.invoke(VoiceTransportEvent.Done)
+                when (refreshResult) {
+                    RefreshResult.Refreshed -> {
+                        if (tid != null && p != null) {
+                            openSocket(tid, p)
+                        } else {
+                            eventCallback?.invoke(VoiceTransportEvent.Error("会话状态异常，请重新发起通话"))
+                            eventCallback?.invoke(VoiceTransportEvent.Done)
+                        }
+                    }
+                    RefreshResult.Unauthorized -> {
+                        transport.notifySessionExpired()
+                        eventCallback?.invoke(VoiceTransportEvent.Error("登录状态已过期，请重新登录"))
+                        eventCallback?.invoke(VoiceTransportEvent.Done)
+                    }
+                    RefreshResult.NetworkError -> {
+                        eventCallback?.invoke(VoiceTransportEvent.Error("网络波动，暂时无法刷新登录状态"))
+                        eventCallback?.invoke(VoiceTransportEvent.Done)
+                    }
                 }
             }
             return

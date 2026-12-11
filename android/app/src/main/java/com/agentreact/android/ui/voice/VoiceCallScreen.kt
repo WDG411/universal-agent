@@ -1,5 +1,10 @@
 package com.agentreact.android.ui.voice
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -69,6 +74,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,10 +108,32 @@ fun VoiceCallScreen(
     onToggleKb: (kbId: String) -> Unit,
     onClearKbs: () -> Unit,
     onToggleMute: () -> Unit,
-    onCycleAudioRoute: () -> Unit,
+    onCycleAudioRoute: (allowBluetooth: Boolean) -> Unit,
     onManualInterrupt: () -> Unit,
     onHangUp: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onCycleAudioRoute(granted)
+    }
+    val handleAudioRouteClick: () -> Unit = {
+        val switchingToBluetooth = uiState.audioRoute == AudioRoute.EARPIECE
+        if (switchingToBluetooth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                onCycleAudioRoute(true)
+            } else {
+                bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        } else {
+            onCycleAudioRoute(true)
+        }
+    }
     var captionsExpanded by remember { mutableStateOf(false) }
     var showVoiceSheet by remember { mutableStateOf(false) }
     var showKbSheet by remember { mutableStateOf(false) }
@@ -204,7 +233,7 @@ fun VoiceCallScreen(
                     border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
                     modifier = Modifier
                         .clip(FlPillShape)
-                        .clickable(onClick = onCycleAudioRoute),
+                        .clickable(onClick = handleAudioRouteClick),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),

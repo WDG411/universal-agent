@@ -5,6 +5,7 @@ import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.voice.OnDeviceSentenceChunker
 import com.agentreact.android.core.voice.OnDeviceSpeechProcessor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -168,11 +169,12 @@ class VoiceCallController(
         sentenceChunker.reset()
 
         val prefs = prefsProvider()
-        val readiness = onDeviceProcessor?.resolveReadiness(prefs)
-        activeLocalAsrDir = readiness?.asrDir
-        activeLocalTtsDir = readiness?.ttsDir
-
         val prefersNativeAudio = voiceTransport.prefersNativeAudio(prefs)
+        val readiness = onDeviceProcessor?.resolveReadiness(prefs)
+        // WebRTC 原生音轨模式由服务端执行 ASR 并由 LiveKit AudioSwitchHandler 独占音频路由，
+        // 跳过 SenseVoiceSmall 预热并停用本地 AudioTrack 合成，避免内存浪费与路由冲突。
+        activeLocalAsrDir = if (prefersNativeAudio) null else readiness?.asrDir
+        activeLocalTtsDir = if (prefersNativeAudio) null else readiness?.ttsDir
         captureStarted = false
         transportManagesNativeAudio = prefersNativeAudio
         emitAmplitude(0f, force = true)
@@ -206,8 +208,14 @@ class VoiceCallController(
 
         wsConnectJob?.cancel()
         wsConnectJob = scope.launch {
-            val threadId = activeThreadId ?: runCatching { ensureThreadId() }.getOrElse { err ->
-                _state.update { it.copy(error = err.message ?: "无法创建会话") }
+            val threadId = activeThreadId ?: try {
+                ensureThreadId()
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                val errorMessage = err.message?.takeIf { it.isNotBlank() } ?: "无法创建会话"
+                hangUp()
+                _state.update { it.copy(error = errorMessage) }
                 return@launch
             }
             if (!fsm.value.active) return@launch
@@ -233,8 +241,8 @@ class VoiceCallController(
     fun onPreferencesChanged(prefs: AppPreferences) {
         if (!fsm.value.active) return
         val readiness = onDeviceProcessor?.resolveReadiness(prefs)
-        val newAsrDir = readiness?.asrDir
-        val newTtsDir = readiness?.ttsDir
+        val newAsrDir = if (transportManagesNativeAudio) null else readiness?.asrDir
+        val newTtsDir = if (transportManagesNativeAudio) null else readiness?.ttsDir
         val ttsChanged = newTtsDir?.absolutePath != activeLocalTtsDir?.absolutePath
         val asrChanged = newAsrDir?.absolutePath != activeLocalAsrDir?.absolutePath
         activeLocalAsrDir = newAsrDir
@@ -325,10 +333,10 @@ class VoiceCallController(
         _state.update { it.copy(muted = nextMuted) }
     }
 
-    fun cycleAudioRoute() {
+    fun cycleAudioRoute(allowBluetooth: Boolean = true) {
         val next = when (_state.value.audioRoute) {
             AudioRoute.SPEAKER -> AudioRoute.EARPIECE
-            AudioRoute.EARPIECE -> AudioRoute.BLUETOOTH
+            AudioRoute.EARPIECE -> if (allowBluetooth) AudioRoute.BLUETOOTH else AudioRoute.SPEAKER
             AudioRoute.BLUETOOTH -> AudioRoute.SPEAKER
         }
         if (transportManagesNativeAudio) {
@@ -590,12 +598,29 @@ class VoiceCallController(
                 transportManagesNativeAudio = event.managesNativeAudio
                 _state.update { it.copy(transportLabel = event.label) }
                 if (event.managesNativeAudio) {
+                    activeLocalAsrDir = null
+                    activeLocalTtsDir = null
+                    stopLocalTtsWorker()
                     if (captureStarted) {
                         captureStarted = false
                         audioPort.stopCapture()
                     }
                     voiceTransport.setAudioRoute(_state.value.audioRoute)
                 } else {
+                    val readiness = onDeviceProcessor?.resolveReadiness(prefsProvider())
+                    activeLocalAsrDir = readiness?.asrDir
+                    activeLocalTtsDir = readiness?.ttsDir
+                    if (activeLocalTtsDir != null && localTtsChannel == null) {
+                        startLocalTtsWorker()
+                    }
+                    if (onDeviceProcessor != null && (activeLocalAsrDir != null || activeLocalTtsDir != null)) {
+                        prewarmJob?.cancel()
+                        val asrDir = activeLocalAsrDir
+                        val ttsDir = activeLocalTtsDir
+                        prewarmJob = scope.launch {
+                            runCatching { onDeviceProcessor.prewarm(asrDir, ttsDir) }
+                        }
+                    }
                     audioPort.configureCommunicationAudio(_state.value.audioRoute)
                     startLocalAudioCaptureIfNeeded()
                 }

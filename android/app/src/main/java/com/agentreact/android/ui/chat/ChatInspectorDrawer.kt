@@ -775,6 +775,13 @@ private fun WebBrowserTabView(
                         webView.loadUrl(tab.url)
                     }
                 },
+                onRelease = { webView ->
+                    if (webViewRef === webView) {
+                        webViewRef = null
+                    }
+                    webView.stopLoading()
+                    webView.destroy()
+                },
             )
         }
     }

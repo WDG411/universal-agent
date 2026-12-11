@@ -1,5 +1,6 @@
 package com.agentreact.android.core.audio
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.agentreact.android.MainActivity
 import com.agentreact.android.voice.CallForegroundGuard
@@ -33,6 +35,7 @@ class AndroidCallForegroundGuard(private val context: Context) : CallForegroundG
 class VoiceCallForegroundService : Service() {
 
     companion object {
+        private const val TAG = "VoiceCallFgs"
         private const val CHANNEL_ID = "agent_voice_call"
         private const val NOTIFICATION_ID = 4101
 
@@ -49,14 +52,28 @@ class VoiceCallForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (err: SecurityException) {
+            Log.w(TAG, "Failed to start voice call foreground service (SecurityException): ${err.message}", err)
+            stopSelf()
+            return START_NOT_STICKY
+        } catch (err: IllegalStateException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && err is ForegroundServiceStartNotAllowedException) {
+                Log.w(TAG, "Foreground service start not allowed: ${err.message}", err)
+            } else {
+                Log.w(TAG, "Failed to start voice call foreground service: ${err.message}", err)
+            }
+            stopSelf()
+            return START_NOT_STICKY
         }
         return START_NOT_STICKY
     }

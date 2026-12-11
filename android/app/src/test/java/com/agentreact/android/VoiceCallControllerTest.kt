@@ -542,4 +542,57 @@ class VoiceCallControllerTest {
 
         controller.hangUp()
     }
+
+    @Test
+    fun `ensureThreadId failure runs full hangUp cleanup and preserves error message`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val audioPort = FakeVoiceAudioPort()
+        val guard = FakeForegroundGuard()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = guard,
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { throw IllegalStateException("创建线程超时") },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall(null)
+
+        assertTrue(guard.stopped)
+        assertTrue(transport.closed)
+        assertTrue(audioPort.released)
+        assertFalse(controller.state.value.active)
+        assertEquals(CallVisualState.OFF, controller.state.value.visualState)
+        assertEquals("创建线程超时", controller.state.value.error)
+    }
+
+    @Test
+    fun `cycleAudioRoute skips bluetooth when bluetooth permission is not granted`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val audioPort = FakeVoiceAudioPort()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "t-bt" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("t-bt")
+        controller.cycleAudioRoute(allowBluetooth = true)
+        assertEquals(AudioRoute.EARPIECE, controller.state.value.audioRoute)
+
+        controller.cycleAudioRoute(allowBluetooth = false)
+        assertEquals(AudioRoute.SPEAKER, controller.state.value.audioRoute)
+        assertEquals(AudioRoute.SPEAKER, audioPort.configuredRoute)
+
+        controller.hangUp()
+    }
+
 }

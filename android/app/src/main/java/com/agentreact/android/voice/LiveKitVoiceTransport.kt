@@ -28,10 +28,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -182,6 +184,7 @@ class LiveKitVoiceTransport(
         }
 
         connectJob = scope.launch {
+            var createdRoom: Room? = null
             try {
                 val request = VoiceWebRtcSessionRequest(
                     threadId = threadId,
@@ -230,6 +233,7 @@ class LiveKitVoiceTransport(
                     options = roomOptions,
                     overrides = overrides,
                 )
+                createdRoom = lkRoom
                 room = lkRoom
 
                 eventsJob = scope.launch {
@@ -257,12 +261,22 @@ class LiveKitVoiceTransport(
                 )
                 eventCallback?.invoke(VoiceTransportEvent.Connected)
             } catch (err: CancellationException) {
+                withContext(NonCancellable) {
+                    val target = createdRoom ?: room
+                    if (room === target) {
+                        room = null
+                    }
+                    cleanupRoom(target)
+                }
                 throw err
             } catch (err: Exception) {
+                val target = createdRoom ?: room
+                if (room === target) {
+                    room = null
+                }
+                cleanupRoom(target)
                 if (closedByUser.get()) return@launch
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: "连接 LiveKit WebRTC 失败"
-                cleanupRoom(room)
-                room = null
                 eventCallback?.invoke(VoiceTransportEvent.Error(msg))
                 eventCallback?.invoke(VoiceTransportEvent.Done)
             }

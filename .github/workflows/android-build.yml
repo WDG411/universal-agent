@@ -19,7 +19,7 @@ on:
 
 concurrency:
   group: android-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -50,9 +50,14 @@ jobs:
       - name: Decode fixed signing keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          APP_SECRET_KEY: ${{ secrets.APP_SECRET_KEY }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
             echo "::error::ANDROID_KEYSTORE_BASE64 secret is required for fixed Release APK signing."
+            exit 1
+          fi
+          if [ -z "$APP_SECRET_KEY" ]; then
+            echo "::error::APP_SECRET_KEY secret is required for fixed Release APK signing."
             exit 1
           fi
           printf '%s' "$KEYSTORE_B64" | base64 -d > dev-signing.jks
@@ -222,7 +227,6 @@ jobs:
           fi
 
       - name: Notify Android release webhooks
-        continue-on-error: true
         env:
           WEBHOOK_SECRET: ${{ secrets.DEPLOY_SECRET }}
         run: |
