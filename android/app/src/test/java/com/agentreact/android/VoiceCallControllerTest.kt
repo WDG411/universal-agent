@@ -502,4 +502,44 @@ class VoiceCallControllerTest {
 
         controller.hangUp()
     }
+
+    @Test
+    fun `webrtc restores remote volume when remote speaking ends or reconnecting happens while ducked`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport().apply { prefersNativeAudioResult = true }
+        val audioPort = FakeVoiceAudioPort()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "t-duck-restore" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("t-duck-restore")
+        transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.TransportModeChanged("WebRTC", managesNativeAudio = true))
+
+        // 远端说话期间被本地闪避至 0.2f，随后远端说话直接结束（无额外 Done）也应恢复 1.0f
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        transport.emit(VoiceTransportEvent.LocalAudioState(speaking = true, amplitude = 0.5f))
+        assertEquals(0.2f, transport.remoteVolumeHistory.last(), 0.0001f)
+
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(false))
+        assertEquals(1.0f, transport.remoteVolumeHistory.last(), 0.0001f)
+        assertEquals(CallVisualState.LISTENING_ACTIVE, controller.state.value.visualState)
+
+        // 闪避期间进入重连，也应立即恢复远端音量并清理远端说话态
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        transport.emit(VoiceTransportEvent.LocalAudioState(speaking = true, amplitude = 0.5f))
+        assertEquals(0.2f, transport.remoteVolumeHistory.last(), 0.0001f)
+
+        transport.emit(VoiceTransportEvent.Reconnecting)
+        assertEquals(1.0f, transport.remoteVolumeHistory.last(), 0.0001f)
+        assertEquals(CallVisualState.RECONNECTING, controller.state.value.visualState)
+
+        controller.hangUp()
+    }
 }

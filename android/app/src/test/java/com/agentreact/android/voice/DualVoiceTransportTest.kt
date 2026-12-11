@@ -212,4 +212,59 @@ class DualVoiceTransportTest {
         assertEquals(0, ws.connectCount)
         assertTrue(events.any { it is VoiceTransportEvent.Error })
     }
+
+    @Test
+    fun lateWebRtcConnectedAfterTimeoutFallbackIsIgnored() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val webRtc = StubTransport(hangConnect = true, label = "WebRTC", nativeAudio = true)
+        val ws = StubTransport(shouldFailConnect = false, label = "WS", nativeAudio = false)
+        val dual = DualVoiceTransport(
+            webRtcTransport = webRtc,
+            wsTransport = ws,
+            connectTimeoutMs = 1_000L,
+            dispatcher = dispatcher,
+        )
+        val events = mutableListOf<VoiceTransportEvent>()
+
+        dual.connect("t-race", AppPreferences(voiceTransportMode = VoiceTransportMode.AUTO)) { events += it }
+        advanceTimeBy(1_000L)
+        runCurrent()
+
+        assertEquals(1, ws.connectCount)
+        val connectedCountAfterFallback = events.count { it == VoiceTransportEvent.Connected }
+        assertEquals(1, connectedCountAfterFallback)
+
+        // 超时回退之后，旧 WebRTC 通道迟到的 Connected 不得再次触发或抢占
+        webRtc.eventSink?.invoke(VoiceTransportEvent.Connected)
+        assertEquals(1, events.count { it == VoiceTransportEvent.Connected })
+        dual.commitSpeech()
+        assertEquals(1, ws.commitCount)
+        assertEquals(0, webRtc.commitCount)
+    }
+
+    @Test
+    fun timeoutAfterWebRtcConnectedDoesNotFallbackToWs() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val webRtc = StubTransport(hangConnect = true, label = "WebRTC", nativeAudio = true)
+        val ws = StubTransport(shouldFailConnect = false, label = "WS", nativeAudio = false)
+        val dual = DualVoiceTransport(
+            webRtcTransport = webRtc,
+            wsTransport = ws,
+            connectTimeoutMs = 1_000L,
+            dispatcher = dispatcher,
+        )
+        val events = mutableListOf<VoiceTransportEvent>()
+
+        dual.connect("t-connected-first", AppPreferences(voiceTransportMode = VoiceTransportMode.AUTO)) { events += it }
+        advanceTimeBy(500L)
+        runCurrent()
+        webRtc.eventSink?.invoke(VoiceTransportEvent.Connected)
+
+        // 即使越过原超时时间，也不应回退到 WS
+        advanceTimeBy(2_000L)
+        runCurrent()
+
+        assertEquals(0, ws.connectCount)
+        assertEquals(1, events.count { it == VoiceTransportEvent.Connected })
+    }
 }

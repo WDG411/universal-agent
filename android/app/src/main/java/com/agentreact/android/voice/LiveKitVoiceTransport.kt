@@ -61,6 +61,7 @@ class LiveKitVoiceTransport(
         private const val LOCAL_SPEAKING_AMPLITUDE_THRESHOLD = 0.08f
         private const val SPEECH_RMS_NORM_INT16 = 6_000f
         private const val SPEECH_RMS_NORM_FLOAT = 0.2f
+        private const val VOLUME_EPSILON = 0.001f
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -101,6 +102,8 @@ class LiveKitVoiceTransport(
     private var eventsJob: Job? = null
     private var outboundJob: Job? = null
     private var outboundChannel: Channel<JsonObject>? = null
+    private var localAudioJob: Job? = null
+    private var localAudioChannel: Channel<VoiceTransportEvent.LocalAudioState>? = null
 
     private inner class LocalAmplitudeProcessor : AudioProcessorInterface {
         @Volatile
@@ -136,8 +139,8 @@ class LiveKitVoiceTransport(
             if (nowMs - lastEmitMs < AMPLITUDE_EMIT_INTERVAL_MS) return
             lastEmitMs = nowMs
 
-            val speakingNow = localSpeaking || cleanAmplitude >= LOCAL_SPEAKING_AMPLITUDE_THRESHOLD
-            eventCallback?.invoke(
+            val speakingNow = cleanAmplitude >= LOCAL_SPEAKING_AMPLITUDE_THRESHOLD
+            localAudioChannel?.trySend(
                 VoiceTransportEvent.LocalAudioState(
                     speaking = speakingNow,
                     amplitude = cleanAmplitude,
@@ -164,8 +167,19 @@ class LiveKitVoiceTransport(
         remoteSpeaking = false
         lastLocalAmplitude = 0f
 
+        remoteAudioVolume = 1.0f
+
         val signalingChannel = Channel<JsonObject>(Channel.BUFFERED)
         outboundChannel = signalingChannel
+
+        val audioStateChannel = Channel<VoiceTransportEvent.LocalAudioState>(Channel.CONFLATED)
+        localAudioChannel = audioStateChannel
+        localAudioJob = scope.launch {
+            for (audioState in audioStateChannel) {
+                if (closedByUser.get()) break
+                eventCallback?.invoke(audioState)
+            }
+        }
 
         connectJob = scope.launch {
             try {
@@ -552,6 +566,7 @@ class LiveKitVoiceTransport(
 
     override fun setRemoteAudioVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
+        if (abs(clamped - remoteAudioVolume) <= VOLUME_EPSILON) return
         remoteAudioVolume = clamped
         applyRemoteAudioVolume(room, clamped)
     }
@@ -585,6 +600,10 @@ class LiveKitVoiceTransport(
 
     override fun close() {
         closedByUser.set(true)
+        localAudioChannel?.close()
+        localAudioChannel = null
+        localAudioJob?.cancel()
+        localAudioJob = null
         outboundChannel?.close()
         outboundChannel = null
         outboundJob?.cancel()
@@ -601,5 +620,6 @@ class LiveKitVoiceTransport(
         localSpeaking = false
         remoteSpeaking = false
         lastLocalAmplitude = 0f
+        remoteAudioVolume = 1.0f
     }
 }
