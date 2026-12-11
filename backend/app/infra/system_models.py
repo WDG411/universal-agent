@@ -79,6 +79,6 @@ class SystemDailyMetric(Base):
     documents_uploaded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     mail_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     mail_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    api_requests: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    api_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

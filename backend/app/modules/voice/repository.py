@@ -22,7 +22,9 @@ class VoiceProfile(Base):
     name: Mapped[str] = mapped_column(String(80))
     upstream_voice_id: Mapped[str] = mapped_column(Text)
     status: Mapped[VoiceStatus] = mapped_column(String(16))
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class VoiceProfileRepository:
@@ -63,13 +65,21 @@ class VoiceProfileRepository:
         await self.session.flush()
         return profile
 
-    async def finish_enrollment(self, user_id: int, voice_id: UUID, status: VoiceStatus) -> None:
+    async def finish_enrollment(
+        self,
+        user_id: int,
+        voice_id: UUID,
+        status: VoiceStatus,
+        *,
+        error_message: str | None = None,
+    ) -> None:
+        trimmed_error = error_message[:500] if (status == "failed" and error_message) else None
         await self.session.execute(
             update(VoiceProfile)
             .where(
                 VoiceProfile.user_id == user_id, VoiceProfile.id == voice_id, VoiceProfile.status == "pending",
             )
-            .values(status=status)
+            .values(status=status, error_message=trimmed_error, updated_at=func.now())
         )
 
     async def delete(self, user_id: int, voice_id: UUID) -> bool:

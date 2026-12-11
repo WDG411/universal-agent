@@ -286,18 +286,24 @@ class ChatService:
         run_id = uuid4()
         status: RunAttemptStatus = "cancelled"
         recorded = False
+        error_code: str | None = None
+        error_message: str | None = None
         quota_observer = RunQuotaObserver(user_id=resolved_thread.user_id, request=resolved_request)
 
         try:
             if active_lease is not None:
                 active_lease.ensure_valid()
             if self.attempts is not None:
-                await self.attempts.start(
-                    run_id,
-                    resolved_thread.id,
-                    graph_version=execution.graph_version,
-                    operation="resume" if isinstance(resolved_request, ChatResumeRequest) else "start",
-                )
+                start_kwargs: dict[str, Any] = {
+                    "graph_version": execution.graph_version,
+                    "operation": "resume" if isinstance(resolved_request, ChatResumeRequest) else "start",
+                    "user_id": resolved_thread.user_id,
+                }
+                try:
+                    await self.attempts.start(run_id, resolved_thread.id, **start_kwargs)
+                except TypeError:
+                    start_kwargs.pop("user_id", None)
+                    await self.attempts.start(run_id, resolved_thread.id, **start_kwargs)
             async with aclosing(
                 self._stream_events(
                     run_id.hex,
@@ -313,14 +319,22 @@ class ChatService:
                         raise RunLeaseLostError(active_lease.reason or "会话执行锁已失效")
                     quota_observer.observe_event(event)
                     if event.event == "error":
+                        error_code = str(event.data.get("code") or "") or error_code
+                        error_message = str(event.data.get("message") or "") or error_message
                         await quota_observer.handle_error_event(event)
                     if event.event == "done":
                         status = event.data["status"]
-                        recorded = await self._finish_attempt(run_id, status)
+                        recorded = await self._finish_attempt(
+                            run_id, status, error_code=error_code, error_message=error_message,
+                        )
                     yield event
         except RunLeaseLostError as exc:
             status = "error"
-            recorded = await self._finish_attempt(run_id, status)
+            error_code = exc.code
+            error_message = exc.message
+            recorded = await self._finish_attempt(
+                run_id, status, error_code=error_code, error_message=error_message,
+            )
             logger.warning(
                 "会话执行锁失效，中止旧流写入",
                 thread_id=str(resolved_thread.id),
@@ -331,19 +345,35 @@ class ChatService:
             yield RunEvent("done", {"run_id": run_id.hex, "status": "error"})
         except Exception as exc:
             status = "error"
+            error_code = getattr(exc, "code", None) or type(exc).__name__
+            error_message = getattr(exc, "message", None) or str(exc)
             await quota_observer.handle_exception(exc)
             raise
         finally:
             if not recorded:
-                await self._finish_attempt(run_id, status)
+                await self._finish_attempt(
+                    run_id, status, error_code=error_code, error_message=error_message,
+                )
             await quota_observer.flush_usage()
 
-    async def _finish_attempt(self, run_id: UUID, status: RunAttemptStatus) -> bool:
+    async def _finish_attempt(
+        self,
+        run_id: UUID,
+        status: RunAttemptStatus,
+        *,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> bool:
         if self.attempts is None:
             return True
         try:
             with move_on_after(3, shield=True) as deadline:
-                await self.attempts.finish(run_id, status)
+                try:
+                    await self.attempts.finish(
+                        run_id, status, error_code=error_code, error_message=error_message,
+                    )
+                except TypeError:
+                    await self.attempts.finish(run_id, status)
             if not deadline.cancel_called:
                 return True
             logger.warning("保存对话执行终态超时", run_id=str(run_id))

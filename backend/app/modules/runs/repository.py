@@ -1,11 +1,11 @@
-# 保存请求级执行尝试。一次发送与一次恢复分别拥有独立的 run_id，并记录所用图版本和终态。
+# 保存请求级执行尝试。一次发送与一次恢复分别拥有独立的 run_id，并记录所用图版本、归属用户和终态。
 
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import DateTime, String, Text, Uuid, func, select, update
+from sqlalchemy import BigInteger, DateTime, String, Text, Uuid, func, select, update
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base
@@ -26,9 +26,12 @@ class RunAttempt(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     thread_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     graph_version: Mapped[str] = mapped_column(Text, nullable=False)
     operation: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[RunAttemptStatus] = mapped_column(String(16), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -42,11 +45,13 @@ class RunAttemptRepository:
         *,
         graph_version: str,
         operation: Literal["start", "resume"],
+        user_id: int | None = None,
     ) -> None:
         async with open_session() as session:
             session.add(RunAttempt(
                 id=run_id,
                 thread_id=thread_id,
+                user_id=user_id,
                 graph_version=graph_version,
                 operation=operation,
                 status="running",
@@ -55,12 +60,25 @@ class RunAttemptRepository:
         await record_metric("chat_runs")
 
     # 仅更新仍处于运行状态的记录，让重复收尾保持幂等并保留第一次写入的终态。
-    async def finish(self, run_id: UUID, status: RunAttemptStatus) -> None:
+    async def finish(
+        self,
+        run_id: UUID,
+        status: RunAttemptStatus,
+        *,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        values: dict[str, object] = {"status": status, "finished_at": func.now()}
+        if status == "error":
+            if error_code:
+                values["error_code"] = error_code[:64]
+            if error_message:
+                values["error_message"] = error_message[:1000]
         async with open_session() as session:
             result = await session.execute(
                 update(RunAttempt)
                 .where(RunAttempt.id == run_id, RunAttempt.status == "running")
-                .values(status=status, finished_at=func.now())
+                .values(**values)
                 .returning(RunAttempt.id)
             )
             updated = result.first() is not None
@@ -79,12 +97,18 @@ class RunAttemptRepository:
     ) -> int:
         """仅回收已失联（不再持有活跃执行锁）的超时 running 尝试，避免误伤长对话。"""
         cutoff = datetime.now(timezone.utc) - older_than
+        stale_values = {
+            "status": "error",
+            "error_code": "STALE_RUN_RECOVERED",
+            "error_message": "执行进程异常中断，已由后台巡检回收",
+            "finished_at": func.now(),
+        }
         if is_thread_active is None:
             async with open_session() as session:
                 result = await session.execute(
                     update(RunAttempt)
                     .where(RunAttempt.status == "running", RunAttempt.created_at <= cutoff)
-                    .values(status="error", finished_at=func.now())
+                    .values(**stale_values)
                     .returning(RunAttempt.id)
                 )
                 recovered = len(result.all())
@@ -113,7 +137,7 @@ class RunAttemptRepository:
                 result = await session.execute(
                     update(RunAttempt)
                     .where(RunAttempt.id.in_(stale_ids), RunAttempt.status == "running")
-                    .values(status="error", finished_at=func.now())
+                    .values(**stale_values)
                     .returning(RunAttempt.id)
                 )
                 recovered = len(result.all())

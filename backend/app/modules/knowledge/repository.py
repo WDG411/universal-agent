@@ -168,7 +168,11 @@ class KnowledgeRepository:
         return job
 
     async def get_parent_chunks_for_reindex(self, doc_id: UUID) -> list[ParentChunk]:
-        stmt = select(KnowledgeParentChunk).where(KnowledgeParentChunk.doc_id == doc_id)
+        stmt = (
+            select(KnowledgeParentChunk)
+            .where(KnowledgeParentChunk.doc_id == doc_id)
+            .order_by(KnowledgeParentChunk.chunk_index.asc(), KnowledgeParentChunk.id.asc())
+        )
         rows = await self.session.scalars(stmt)
         return [
             ParentChunk(id=row.id, doc_id=row.doc_id, section_path=row.section_path, content=row.content)
@@ -187,18 +191,26 @@ class KnowledgeRepository:
     ) -> KnowledgeDocument:
         if not job.reuse_parent_chunks:
             rows = [
-                KnowledgeParentChunk(id=chunk.id, doc_id=doc.id, section_path=chunk.section_path, content=chunk.content)
-                for chunk in parent_chunks
+                KnowledgeParentChunk(
+                    id=chunk.id,
+                    doc_id=doc.id,
+                    chunk_index=idx,
+                    section_path=chunk.section_path,
+                    content=chunk.content,
+                    char_count=len(chunk.content),
+                )
+                for idx, chunk in enumerate(parent_chunks)
             ]
             await self.parent_repo.replace_for_document(doc.id, rows)
         now = datetime.now(timezone.utc)
+        finished_at = max(now, job.started_at) if job.started_at is not None else now
         # 父块、计数及文档状态一起成功后才能被 PostgreSQL 检索回表使用。
         doc.status = "ready"
         # 同一次提交结束尝试，部分索引会自动移除该活跃任务。
         job.status = "succeeded"
         job.lease_token = None
         job.lease_until = None
-        job.finished_at = now
+        job.finished_at = finished_at
         doc.parent_chunks = len(parent_chunks)
         doc.child_chunks = child_count
         doc.updated_at = now
@@ -210,15 +222,17 @@ class KnowledgeRepository:
     # 保留这次尝试的失败详情，由文档记录提供当前可用性状态。
     async def mark_document_failed(self, doc: KnowledgeDocument, job: IngestionJob, error_message: str) -> None:
         now = datetime.now(timezone.utc)
+        if job.started_at is None:
+            job.started_at = max(now, job.queued_at) if job.queued_at is not None else now
+        finished_at = max(now, job.started_at)
         doc.status = "failed"
         doc.updated_at = now
         job.status = "failed"
         job.lease_token = None
         job.lease_until = None
-        job.started_at = job.started_at or now
         # 失败详情按列长截断，并保留在历史尝试行供定位问题。
         job.error_message = error_message[:1000]
-        job.finished_at = now
+        job.finished_at = finished_at
         await notify_ingestion_change(self.session, doc.user_id)
         await self.session.commit()
 
