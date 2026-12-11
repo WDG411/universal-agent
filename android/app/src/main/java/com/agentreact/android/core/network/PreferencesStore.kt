@@ -24,7 +24,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
-private const val DEFAULT_SERVER_URL = "https://agent.wdg.ccwu.cc"
+private const val DEFAULT_SERVER_URL = "https://temp.wdg.ccwu.cc"
 const val DEFAULT_ASR_MODEL_ID = "local:sensevoice-small"
 const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 

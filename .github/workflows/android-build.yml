@@ -221,7 +221,7 @@ jobs:
             gh release create "$TAG" "$APK_FILE" --prerelease --title "$TITLE" --notes "$NOTES"
           fi
 
-      - name: Notify backend Android release webhook
+      - name: Notify backend Android release webhook (agent)
         continue-on-error: true
         env:
           WEBHOOK_URL: ${{ secrets.ANDROID_RELEASE_WEBHOOK_URL }}
@@ -254,5 +254,44 @@ jobs:
           curl -fsS --max-time 15 -X POST "$WEBHOOK_URL" \
             -H "Content-Type: application/json" \
             -H "X-Webhook-Secret: $WEBHOOK_SECRET" \
+            -d "$PAYLOAD"
+          echo ""
+
+      - name: Notify debian-g15 Android release webhook (temp)
+        continue-on-error: true
+        env:
+          TEMP_WEBHOOK_URL: ${{ secrets.TEMP_ANDROID_RELEASE_WEBHOOK_URL }}
+          TEMP_WEBHOOK_SECRET: ${{ secrets.TEMP_ANDROID_RELEASE_WEBHOOK_SECRET }}
+          FALLBACK_WEBHOOK_SECRET: ${{ secrets.ANDROID_RELEASE_WEBHOOK_SECRET }}
+        run: |
+          TARGET_URL="${TEMP_WEBHOOK_URL:-https://push.wdg.ccwu.cc:8445/hooks/android-release-g15}"
+          TARGET_SECRET="${TEMP_WEBHOOK_SECRET:-$FALLBACK_WEBHOOK_SECRET}"
+          if [ -z "$TARGET_SECRET" ]; then
+            echo "TEMP_ANDROID_RELEASE_WEBHOOK_SECRET / ANDROID_RELEASE_WEBHOOK_SECRET not configured; skipping debian-g15 webhook."
+            exit 0
+          fi
+          APK_FILE="dist/universal-agent-android-dev.apk"
+          export APK_SHA256=$(cat dist/universal-agent-android-dev.apk.sha256)
+          export APK_BYTES=$(stat -c%s "$APK_FILE")
+          export SHORT_SHA="${GITHUB_SHA::7}"
+          export PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          export APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/android-dev/universal-agent-android-dev.apk"
+          PAYLOAD=$(python3 - <<'PY'
+          import json, os
+          print(json.dumps({
+              "build_number": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "version_name": f"0.1.{os.environ['GITHUB_RUN_NUMBER']}",
+              "title": f"Android Release Build #{os.environ['GITHUB_RUN_NUMBER']} ({os.environ['SHORT_SHA']})",
+              "notes": f"分支: {os.environ['GITHUB_REF_NAME']} | 提交: {os.environ['SHORT_SHA']} | sha256: {os.environ['APK_SHA256']}",
+              "apk_url": os.environ["APK_URL"],
+              "apk_size_bytes": int(os.environ["APK_BYTES"]),
+              "sha": os.environ["GITHUB_SHA"],
+              "published_at": os.environ["PUBLISHED_AT"],
+          }, ensure_ascii=False))
+          PY
+          )
+          curl -fsS --max-time 15 -X POST "$TARGET_URL" \
+            -H "Content-Type: application/json" \
+            -H "X-Webhook-Secret: $TARGET_SECRET" \
             -d "$PAYLOAD"
           echo ""
