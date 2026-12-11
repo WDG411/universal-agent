@@ -113,7 +113,7 @@ class AppContainer(
     private val liveKitVoiceTransport = LiveKitVoiceTransport(
         appContext = application.applicationContext,
         transport = httpTransport,
-        clientTtsEnabled = clientTtsPredicate,
+        clientTtsEnabled = { false },
     )
     private val voiceTransport = DualVoiceTransport(
         webRtcTransport = liveKitVoiceTransport,

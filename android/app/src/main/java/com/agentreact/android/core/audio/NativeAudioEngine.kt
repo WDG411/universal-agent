@@ -19,6 +19,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -45,6 +47,8 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val playbackLock = Any()
     private val captureLock = Any()
+    private val captureMutex = Mutex()
+    private val captureGen = AtomicLong(0L)
     private var playbackExecutor: ExecutorService? = null
     private val playbackGen = AtomicLong(0L)
     private var audioRecord: AudioRecord? = null
@@ -119,127 +123,144 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
         onError: ((String) -> Unit)?,
         onUtteranceCaptured: (wavBytes: ByteArray, durationSec: Float, rms: Float) -> Unit,
     ) {
-        stopCapture()
-        val rawMinBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (rawMinBuf <= 0) {
-            onError?.invoke("麦克风采集参数不受当前设备支持")
-            return
-        }
-        val minBuf = rawMinBuf.coerceAtLeast(SAMPLE_RATE / 5 * 2)
-
-        val record = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2,
-            )
-        }.getOrElse { err ->
-            onError?.invoke("麦克风初始化失败：${err.message ?: "请检查录音权限"}")
-            return
-        }
-
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { record.release() }
-            onError?.invoke("麦克风未就绪，可能正被其他应用占用")
-            return
-        }
-
-        val sessionId = record.audioSessionId
-        val localAec = if (AcousticEchoCanceler.isAvailable()) {
-            runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
-        } else {
-            null
-        }
-        val localNs = if (NoiseSuppressor.isAvailable()) {
-            runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
-        } else {
-            null
-        }
-        val localAgc = if (AutomaticGainControl.isAvailable()) {
-            runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
-        } else {
-            null
-        }
-
-        val started = runCatching { record.startRecording() }.isSuccess &&
-            record.recordingState == AudioRecord.RECORDSTATE_RECORDING
-        if (!started) {
-            releaseCaptureResources(record, localAec, localNs, localAgc)
-            onError?.invoke("无法启动麦克风采集，请重试")
-            return
-        }
-
+        val prevJob = stopCaptureInternal()
+        val myGen = captureGen.incrementAndGet()
         synchronized(captureLock) {
-            audioRecord = record
-            aec = localAec
-            ns = localNs
-            agc = localAgc
             captureStopping = false
         }
 
         val job = scope.launch(Dispatchers.IO) {
-            val frameShorts = ShortArray(SAMPLE_RATE / 50) // 20ms 帧
-            val segmenter = VadSegmenter(sampleRate = SAMPLE_RATE)
-            var consecutiveReadErrors = 0
+            prevJob?.join()
+            captureMutex.withLock {
+                if (!isActive || captureStopping || captureGen.get() != myGen) return@withLock
 
-            try {
-                while (isActive && !captureStopping) {
-                    val read = record.read(frameShorts, 0, frameShorts.size)
-                    if (!isActive || captureStopping) break
-                    if (read < 0) {
-                        consecutiveReadErrors += 1
-                        if (read == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
-                            onError?.invoke("麦克风采集异常中断（错误码 $read）")
-                            break
+                val rawMinBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                )
+                if (rawMinBuf <= 0) {
+                    onError?.invoke("麦克风采集参数不受当前设备支持")
+                    return@withLock
+                }
+                val minBuf = rawMinBuf.coerceAtLeast(SAMPLE_RATE / 5 * 2)
+
+                val record = runCatching {
+                    AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf * 2,
+                    )
+                }.getOrElse { err ->
+                    onError?.invoke("麦克风初始化失败：${err.message ?: "请检查录音权限"}")
+                    return@withLock
+                }
+
+                if (record.state != AudioRecord.STATE_INITIALIZED) {
+                    runCatching { record.release() }
+                    onError?.invoke("麦克风未就绪，可能正被其他应用占用")
+                    return@withLock
+                }
+
+                val sessionId = record.audioSessionId
+                val localAec = if (AcousticEchoCanceler.isAvailable()) {
+                    runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
+                } else {
+                    null
+                }
+                val localNs = if (NoiseSuppressor.isAvailable()) {
+                    runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
+                } else {
+                    null
+                }
+                val localAgc = if (AutomaticGainControl.isAvailable()) {
+                    runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
+                } else {
+                    null
+                }
+
+                val started = runCatching { record.startRecording() }.isSuccess &&
+                    record.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                if (!started) {
+                    releaseCaptureResources(record, localAec, localNs, localAgc)
+                    onError?.invoke("无法启动麦克风采集，请重试")
+                    return@withLock
+                }
+
+                synchronized(captureLock) {
+                    if (captureGen.get() != myGen || captureStopping) {
+                        releaseCaptureResources(record, localAec, localNs, localAgc)
+                        return@withLock
+                    }
+                    audioRecord = record
+                    aec = localAec
+                    ns = localNs
+                    agc = localAgc
+                }
+
+                val frameShorts = ShortArray(SAMPLE_RATE / 50) // 20ms 帧
+                val segmenter = VadSegmenter(sampleRate = SAMPLE_RATE)
+                var consecutiveReadErrors = 0
+
+                try {
+                    while (isActive && !captureStopping && captureGen.get() == myGen) {
+                        val read = record.read(frameShorts, 0, frameShorts.size)
+                        if (!isActive || captureStopping || captureGen.get() != myGen) break
+                        if (read < 0) {
+                            consecutiveReadErrors += 1
+                            if (read == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_READ_ERRORS) {
+                                onError?.invoke("麦克风采集异常中断（错误码 $read）")
+                                break
+                            }
+                            delay(20L)
+                            continue
                         }
-                        delay(20L)
-                        continue
-                    }
-                    if (read == 0) {
-                        delay(10L)
-                        continue
-                    }
-                    consecutiveReadErrors = 0
+                        if (read == 0) {
+                            delay(10L)
+                            continue
+                        }
+                        consecutiveReadErrors = 0
 
-                    if (muted) {
-                        if (segmenter.reset()) {
+                        if (muted) {
+                            if (segmenter.reset()) {
+                                onSpeakingChanged(false)
+                            }
+                            onAmplitude(0f)
+                            continue
+                        }
+
+                        val frameResult = segmenter.processFrame(
+                            samples = frameShorts,
+                            count = read,
+                            nowMs = System.currentTimeMillis(),
+                        )
+                        onAmplitude(frameResult.amplitude)
+                        if (frameResult.speakingChanged == true) {
+                            onSpeakingChanged(true)
+                        }
+                        frameResult.pcmFramesToEmit.forEach { pcm ->
+                            onPcmFrame?.invoke(pcm)
+                        }
+                        if (frameResult.speakingChanged == false) {
                             onSpeakingChanged(false)
                         }
-                        onAmplitude(0f)
-                        continue
+                        frameResult.capturedUtterance?.let { utterance ->
+                            onUtteranceCaptured(utterance.wavBytes, utterance.durationSec, utterance.avgRms)
+                        }
                     }
-
-                    val frameResult = segmenter.processFrame(
-                        samples = frameShorts,
-                        count = read,
-                        nowMs = System.currentTimeMillis(),
-                    )
-                    onAmplitude(frameResult.amplitude)
-                    if (frameResult.speakingChanged == true) {
-                        onSpeakingChanged(true)
-                    }
-                    frameResult.pcmFramesToEmit.forEach { pcm ->
-                        onPcmFrame?.invoke(pcm)
-                    }
-                    if (frameResult.speakingChanged == false) {
-                        onSpeakingChanged(false)
-                    }
-                    frameResult.capturedUtterance?.let { utterance ->
-                        onUtteranceCaptured(utterance.wavBytes, utterance.durationSec, utterance.avgRms)
-                    }
+                } finally {
+                    releaseCaptureResources(record, localAec, localNs, localAgc)
                 }
-            } finally {
-                releaseCaptureResources(record, localAec, localNs, localAgc)
             }
         }
         synchronized(captureLock) {
-            captureJob = job
+            if (captureGen.get() == myGen) {
+                captureJob = job
+            } else {
+                job.cancel()
+            }
         }
     }
 
@@ -458,7 +479,8 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
         releasePcmTrackLocked()
     }
 
-    override fun stopCapture() {
+    private fun stopCaptureInternal(): Job? {
+        captureGen.incrementAndGet()
         val job: Job?
         val recordToStop: AudioRecord?
         val leftoverAec: AcousticEchoCanceler?
@@ -480,6 +502,11 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
         } else {
             releaseCaptureResources(recordToStop, leftoverAec, leftoverNs, leftoverAgc)
         }
+        return job
+    }
+
+    override fun stopCapture() {
+        stopCaptureInternal()
     }
 
     override fun release() {

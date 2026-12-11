@@ -267,4 +267,25 @@ class DualVoiceTransportTest {
         assertEquals(0, ws.connectCount)
         assertEquals(1, events.count { it == VoiceTransportEvent.Connected })
     }
+
+    @Test
+    fun autoModeRoutesToWsWhenPreferLocalTtsIsEnabled() {
+        val webRtc = StubTransport(shouldFailConnect = false, label = "WebRTC", nativeAudio = true)
+        val ws = StubTransport(shouldFailConnect = false, label = "WS", nativeAudio = false)
+        val dual = DualVoiceTransport(webRtc, ws)
+        val prefs = AppPreferences(
+            voiceTransportMode = VoiceTransportMode.AUTO,
+            preferLocalTts = true,
+        )
+        val events = mutableListOf<VoiceTransportEvent>()
+
+        assertFalse(dual.prefersNativeAudio(prefs))
+        dual.connect("t-local-tts", prefs) { events += it }
+
+        assertEquals(0, webRtc.connectCount)
+        assertEquals(1, ws.connectCount)
+        assertTrue(events.any { it is VoiceTransportEvent.TransportModeChanged && it.label == "WS" && !it.managesNativeAudio })
+        assertTrue(events.contains(VoiceTransportEvent.Connected))
+    }
+
 }

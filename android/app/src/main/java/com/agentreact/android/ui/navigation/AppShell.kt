@@ -369,7 +369,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                     onToggleKb = viewModel::toggleKnowledgeBase,
                     onClearKbs = viewModel::clearMountedKnowledgeBases,
                     onToggleMute = viewModel.callController::toggleMute,
-                    onCycleAudioRoute = viewModel.callController::cycleAudioRoute,
+                    onCycleAudioRoute = { allowBluetooth -> viewModel.callController.cycleAudioRoute(allowBluetooth) },
                     onManualInterrupt = viewModel.callController::manualInterrupt,
                     onHangUp = viewModel::hangUpVoiceCall,
                 )

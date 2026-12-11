@@ -11,7 +11,12 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven(url = "https://jitpack.io")
+        // Required by transitive dependency com.github.davidliu:audioswitch from io.livekit:livekit-android
+        maven(url = "https://jitpack.io") {
+            content {
+                includeGroup("com.github.davidliu")
+            }
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package com.agentreact.android.core.voice
 
 import android.content.Context
 import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.RefreshResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -264,11 +265,16 @@ class LocalVoiceModelManager(
                 call.execute().use { resp ->
                     if (resp.code == 401 && !retried) {
                         retried = true
-                        if (transport.refreshSessionBlocking()) {
-                            return@use
+                        when (transport.refreshSessionBlocking()) {
+                            RefreshResult.Refreshed -> return@use
+                            RefreshResult.Unauthorized -> {
+                                transport.notifySessionExpired()
+                                throw IOException("登录已过期，请重新登录后再下载模型")
+                            }
+                            RefreshResult.NetworkError -> {
+                                throw IOException("网络异常，暂时无法刷新登录状态，请稍后重试")
+                            }
                         }
-                        transport.notifySessionExpired()
-                        throw IOException("登录已过期，请重新登录后再下载模型")
                     }
                     if (!resp.isSuccessful) {
                         val detail = resp.body?.string()?.take(200).orEmpty()

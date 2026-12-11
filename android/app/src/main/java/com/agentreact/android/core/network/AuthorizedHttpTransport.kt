@@ -31,11 +31,17 @@ object Ipv6PreferDns : Dns {
     }
 }
 
+enum class RefreshResult {
+    Refreshed,
+    Unauthorized,
+    NetworkError,
+}
+
 /**
  * 统一鉴权 HTTP 传输层：
  * - 持有可注入的 OkHttpClient（普通请求 + 长连接流）、Json 编解码器与 IPv6 优先 DNS；
  * - 内置单飞（single-flight）401 双令牌静默刷新锁与一次自动重试；
- * - 刷新失败时通过 [sessionExpiredEvents] 广播会话过期事件，消除外部回调槽竞态。
+ * - 仅在服务端明确返回 401/403 时通过 [sessionExpiredEvents] 广播会话过期事件，网络抖动不触发强制登出。
  */
 class AuthorizedHttpTransport(
     private val baseUrlProvider: () -> String,
@@ -45,6 +51,7 @@ class AuthorizedHttpTransport(
     val json: Json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
+        encodeDefaults = true
     },
     val httpClient: OkHttpClient = defaultHttpClient(),
     val streamClient: OkHttpClient = defaultStreamClient(httpClient),
@@ -134,32 +141,40 @@ class AuthorizedHttpTransport(
 
     /**
      * 使用持久化的 agent_refresh Cookie 静默轮换双令牌（并发 401 时合并为单次刷新）。
+     * 区分 401/403（[RefreshResult.Unauthorized]）与瞬时网络/5xx 故障（[RefreshResult.NetworkError]）。
      */
-    fun refreshSessionBlocking(failedAccessToken: String = tokenProvider()): Boolean {
+    fun refreshSessionBlocking(failedAccessToken: String = tokenProvider()): RefreshResult {
         synchronized(refreshLock) {
             val latestToken = tokenProvider()
             if (latestToken.isNotBlank() && latestToken != failedAccessToken) {
-                return true
+                return RefreshResult.Refreshed
             }
             val currentRefresh = refreshTokenProvider()
             if (currentRefresh.isBlank()) {
-                return false
+                return RefreshResult.Unauthorized
             }
             val req = Request.Builder()
                 .url(apiUrl("/auth/refresh"))
                 .header("Cookie", "agent_refresh=$currentRefresh")
                 .post("".toRequestBody(JSON_MEDIA))
                 .build()
-            return runCatching {
+            return try {
                 httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use false
+                    if (resp.code == 401 || resp.code == 403) {
+                        return@use RefreshResult.Unauthorized
+                    }
+                    if (!resp.isSuccessful) {
+                        return@use RefreshResult.NetworkError
+                    }
                     val raw = resp.body?.string().orEmpty()
                     val parsed = json.decodeFromString<LoginResponse>(raw)
                     val rotatedRefresh = extractRefreshCookie(resp.headers).ifBlank { currentRefresh }
                     onTokensRefreshed(parsed.accessToken, rotatedRefresh)
-                    true
+                    RefreshResult.Refreshed
                 }
-            }.getOrDefault(false)
+            } catch (_: Exception) {
+                RefreshResult.NetworkError
+            }
         }
     }
 
@@ -182,10 +197,15 @@ class AuthorizedHttpTransport(
         }
         firstResp.close()
 
-        val refreshed = refreshSessionBlocking(tokenBefore)
-        if (!refreshed) {
-            notifySessionExpired()
-            throw IOException("登录状态已过期，请重新登录")
+        when (refreshSessionBlocking(tokenBefore)) {
+            RefreshResult.Refreshed -> Unit
+            RefreshResult.Unauthorized -> {
+                notifySessionExpired()
+                throw IOException("登录状态已过期，请重新登录")
+            }
+            RefreshResult.NetworkError -> {
+                throw IOException("网络异常，暂时无法刷新登录状态，请稍后重试")
+            }
         }
 
         val retryCall = targetClient.newCall(buildRequest())

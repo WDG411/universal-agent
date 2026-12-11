@@ -17,8 +17,9 @@ import java.util.concurrent.atomic.AtomicReference
  * 双协议语音传输层路由器（LiveKit WebRTC + WebSocket 自动回退）：
  * - [VoiceTransportMode.WS]：直接走既有 [wsTransport]（100% 向后兼容）；
  * - [VoiceTransportMode.WEBRTC]：强制走 [webRtcTransport]；
- * - [VoiceTransportMode.AUTO]：优先尝试 [webRtcTransport]，若建连前失败或超过 [connectTimeoutMs] 仍未连通，
- *   自动静默回退至 [wsTransport] 且不中断通话流程。
+ * - [VoiceTransportMode.AUTO]：若用户显式开启端侧 TTS（`preferLocalTts`），自动路由至 [wsTransport]
+ *   以避免本地 AudioTrack 与 LiveKit AudioSwitchHandler 争抢音频路由；否则优先尝试 [webRtcTransport]，
+ *   若建连前失败或超过 [connectTimeoutMs] 仍未连通，自动静默回退至 [wsTransport] 且不中断通话流程。
  */
 class DualVoiceTransport(
     private val webRtcTransport: VoiceTransport,
@@ -43,10 +44,11 @@ class DualVoiceTransport(
 
     private val closed = AtomicBoolean(true)
 
-    override fun prefersNativeAudio(prefs: AppPreferences): Boolean = when (prefs.voiceTransportMode) {
-        VoiceTransportMode.WS -> false
-        VoiceTransportMode.WEBRTC, VoiceTransportMode.AUTO -> true
-    }
+    private fun shouldRouteToWs(prefs: AppPreferences): Boolean =
+        prefs.voiceTransportMode == VoiceTransportMode.WS ||
+            (prefs.voiceTransportMode == VoiceTransportMode.AUTO && prefs.preferLocalTts)
+
+    override fun prefersNativeAudio(prefs: AppPreferences): Boolean = !shouldRouteToWs(prefs)
 
     override fun connect(
         threadId: String,
@@ -56,15 +58,15 @@ class DualVoiceTransport(
         close()
         closed.set(false)
 
-        when (prefs.voiceTransportMode) {
-            VoiceTransportMode.WS -> {
+        when {
+            shouldRouteToWs(prefs) -> {
                 connectWs(threadId, prefs, onEvent)
             }
-            VoiceTransportMode.WEBRTC -> {
+            prefs.voiceTransportMode == VoiceTransportMode.WEBRTC -> {
                 activeDelegate = webRtcTransport
                 webRtcTransport.connect(threadId, prefs, onEvent)
             }
-            VoiceTransportMode.AUTO -> {
+            else -> {
                 activeDelegate = webRtcTransport
                 val connectState = AtomicReference(ConnectState.PENDING)
 
