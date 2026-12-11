@@ -151,3 +151,57 @@ def test_review_indexes_sql_declares_all_required_indexes():
     assert "checkpoints_thread_id_idx" not in checkpoint_sql
     assert "checkpoint_blobs_thread_id_idx" not in checkpoint_sql
     assert "checkpoint_writes_thread_id_idx" not in checkpoint_sql
+
+
+def test_field_hardening_migration_and_orm_alignment():
+    """校验 007 字段级加固迁移、01-schema.sql 基线与全部 ORM 模型字段、约束、触发器严格一致。"""
+    root = Path(__file__).resolve().parents[2]
+    sql = (root / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
+    migration_007 = (root / "deploy/postgres/migrations/007_schema_field_hardening.sql").read_text(encoding="utf-8")
+
+    # 1. ORM 新增字段对齐检查
+    assert "last_login_at" in User.__table__.c
+    for col in ("ip_address", "user_agent", "last_seen_at"):
+        assert col in LoginSession.__table__.c
+    for col in ("error_message", "updated_at"):
+        assert col in VoiceProfile.__table__.c
+    for col in ("user_id", "error_code", "error_message"):
+        assert col in RunAttempt.__table__.c
+    assert "created_at" in ModelPlatform.__table__.c
+    assert "created_at" in ModelEntry.__table__.c
+    assert "updated_at" in RoleBinding.__table__.c
+    assert "updated_at" in CatalogRevision.__table__.c
+    for col in ("mime_type", "content_sha256"):
+        assert col in KnowledgeDocument.__table__.c
+    for col in ("chunk_index", "char_count"):
+        assert col in KnowledgeParentChunk.__table__.c
+    assert SystemDailyMetric.__table__.c.api_requests.type.__class__.__name__ == "BigInteger"
+
+    # 2. 01-schema.sql 与 007 迁移均包含核心触发器、索引与 CHECK 约束
+    expected_tokens = (
+        "system.touch_updated_at()",
+        "ck_users_username_nonblank",
+        "ck_users_email_nonblank",
+        "ck_sessions_expires_after_created",
+        "ck_run_attempts_finished_after_created",
+        "ck_models_display_name_nonblank",
+        "ck_models_quota_unit",
+        "ck_models_quota_reset_policy",
+        "ck_role_bindings_role",
+        "ck_role_bindings_kind",
+        "ck_revision_version_nonneg",
+        "ck_bases_name_nonblank",
+        "ck_documents_content_sha256",
+        "ck_ingestion_jobs_lease_pair",
+        "ck_ingestion_jobs_lease_active_only",
+        "ck_ingestion_jobs_started_after_queued",
+        "ck_ingestion_jobs_finished_after_started",
+        "ck_parent_chunks_index_nonneg",
+        "ck_parent_chunks_char_count_nonneg",
+        "ux_parent_chunks_doc_index",
+        "ix_run_attempts_user_created",
+        "ix_documents_owner_sha256",
+    )
+    for token in expected_tokens:
+        assert token in sql, f"01-schema.sql 缺少字段加固项: {token}"
+        assert token in migration_007, f"007_schema_field_hardening.sql 缺少字段加固项: {token}"

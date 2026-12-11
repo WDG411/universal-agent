@@ -121,7 +121,13 @@ class AuthService:
         logger.info("新用户注册成功", user_id=user.id, username=user.username, email=user.email)
         return UserInfo.model_validate(user)
 
-    async def login(self, request: LoginRequest) -> IssuedSession:
+    async def login(
+        self,
+        request: LoginRequest,
+        *,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> IssuedSession:
         """验证账号（支持用户名或邮箱）和口令，历史不可逆哈希登录成功后自动升级为可逆密文，再创建可撤销会话"""
         username = request.username.strip()
         user = await self.repo.get_by_username(username)
@@ -143,6 +149,6 @@ class AuthService:
             upgraded = await to_thread.run_sync(hash_password, request.password, limiter=_password_limiter)
             await self.repo.update_password_hash(user, upgraded)
 
-        issued = await self.sessions.create(user)
+        issued = await self.sessions.create(user, ip_address=ip_address, user_agent=user_agent)
         logger.info("用户登录成功", user_id=user.id, username=user.username)
         return issued

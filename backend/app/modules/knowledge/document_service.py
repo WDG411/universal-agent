@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+import hashlib
 from pathlib import Path
 import shutil
 import tempfile
@@ -72,10 +73,11 @@ class KnowledgeDocumentService:
         suffix = Path(safe_name).suffix.lower()
         object_key = make_knowledge_object_key(user_id, kb_id, doc_id, suffix)
         max_bytes = settings.rag.max_upload_size_bytes
-        content_type = upload_file.content_type or "application/octet-stream"
+        content_type = (upload_file.content_type or "application/octet-stream")[:120]
 
-        def spool_upload(tmp_file: Path) -> int:
+        def spool_upload(tmp_file: Path) -> tuple[int, str]:
             written = 0
+            digest = hashlib.sha256()
             with tmp_file.open("wb") as output:
                 while chunk := upload_file.file.read(1024 * 1024):
                     written += len(chunk)
@@ -86,8 +88,9 @@ class KnowledgeDocumentService:
                             code="FILE_TOO_LARGE",
                             status_code=413,
                         )
+                    digest.update(chunk)
                     output.write(chunk)
-                return written
+                return written, digest.hexdigest()
 
         storage_uri: str | None = None
         try:
@@ -96,7 +99,7 @@ class KnowledgeDocumentService:
             upload_tmp_root.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="kb_upload_", dir=str(upload_tmp_root)) as tmp_dir:
                 tmp_path = Path(tmp_dir) / f"{doc_id}{suffix}"
-                size_bytes = await asyncio.to_thread(spool_upload, tmp_path)
+                size_bytes, content_sha256 = await asyncio.to_thread(spool_upload, tmp_path)
                 if not size_bytes:
                     raise DocumentParseError("上传文件为空")
                 storage_uri = await get_document_store().put_file(
@@ -110,7 +113,9 @@ class KnowledgeDocumentService:
                     user_id=user_id,
                     file_name=safe_name,
                     file_type=file_type,
+                    mime_type=content_type,
                     size_bytes=size_bytes,
+                    content_sha256=content_sha256,
                     storage_path=storage_uri,
                     enabled=True,
                     status="uploaded",

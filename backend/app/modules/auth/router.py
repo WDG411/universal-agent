@@ -43,6 +43,16 @@ def _check_origin(request: Request) -> None:
         raise ForbiddenError("认证请求来源不受信任")
 
 
+def _client_ip(request: Request) -> str | None:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip() or None
+    real_ip = request.headers.get("x-real-ip")
+    if real_ip:
+        return real_ip.strip() or None
+    return request.client.host if request.client else None
+
+
 def _secure_cookie() -> bool:
     config = settings.jwt.secure_cookie
     return not settings.app.debug if config is None else config
@@ -106,13 +116,24 @@ async def login(
     source = request.client.host if request.client else "unknown"
     await enforce_rate_limit("login-source", source, settings.redis.login_per_minute * 5)
     await enforce_rate_limit("login-account", payload.username.casefold(), settings.redis.login_per_minute)
-    return _set_refresh(response, await service.login(payload))
+    return _set_refresh(
+        response,
+        await service.login(
+            payload,
+            ip_address=_client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        ),
+    )
 
 
 @router.post("/refresh", response_model=LoginResponse, summary="轮换刷新令牌")
 async def refresh(request: Request, response: Response, service: AuthService = Depends(get_auth_service)) -> LoginResponse:
     _check_origin(request)
-    issued = await service.sessions.rotate(request.cookies.get(_REFRESH_COOKIE))
+    issued = await service.sessions.rotate(
+        request.cookies.get(_REFRESH_COOKIE),
+        ip_address=_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
     return _set_refresh(response, issued)
 
 

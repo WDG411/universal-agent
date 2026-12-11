@@ -3,6 +3,7 @@
 from dataclasses import dataclass  # 类型化鉴权和签发结果。
 from datetime import datetime, timedelta, timezone  # 记录会话及轮换时间。
 from hashlib import sha256  # 仅存储刷新令牌摘要。
+import ipaddress
 from secrets import token_urlsafe  # 生成随机刷新令牌。
 from uuid import UUID, uuid4  # 独立标识每个登录设备。
 
@@ -22,6 +23,25 @@ from .schemas import LoginResponse, UserInfo  # 只投影公开响应。
 
 REVOCATION_CHANNEL = "auth_session_revoked"  # 随撤销事务提交通知所有 API 进程。
 logger = get_logger(__name__)
+
+
+def _normalize_ip(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    candidate = raw.split(",", 1)[0].strip()
+    if not candidate:
+        return None
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def _normalize_user_agent(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    trimmed = raw.strip()
+    return trimmed[:512] if trimmed else None
 
 
 @dataclass(frozen=True, slots=True)  # SSE 无需持有账号 ORM 实例。
@@ -63,14 +83,35 @@ class AuthSessions:  # 管理独立认证命令的事务。
     def __init__(self, db: AsyncSession) -> None:  # 使用调用方提供的短会话。
         self.db = db  # 请求结束时由依赖释放。
 
-    async def create(self, user: User) -> IssuedSession:  # 口令验证通过后建立设备会话。
-        expires = datetime.now(timezone.utc) + timedelta(days=settings.jwt.refresh_days)  # 约束累积轮换期限。
-        state = LoginSession(id=uuid4(), user_id=user.id, expires_at=expires)  # 分配可独立撤销的 sid。
+    async def create(
+        self,
+        user: User,
+        *,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> IssuedSession:  # 口令验证通过后建立设备会话。
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(days=settings.jwt.refresh_days)  # 约束累积轮换期限。
+        user.last_login_at = now
+        state = LoginSession(
+            id=uuid4(),
+            user_id=user.id,
+            ip_address=_normalize_ip(ip_address),
+            user_agent=_normalize_user_agent(user_agent),
+            last_seen_at=now,
+            expires_at=expires,
+        )  # 分配可独立撤销的 sid。
         self.db.add(state)  # 同一次登录只生成一个家族。
         await self.db.flush()  # 先写父会话，再写关联的刷新记录。
         return await self._issue(user, state)  # 一次提交签发。
 
-    async def rotate(self, raw: str | None) -> IssuedSession:  # 原子消耗旧凭证并创建新凭证。
+    async def rotate(
+        self,
+        raw: str | None,
+        *,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> IssuedSession:  # 原子消耗旧凭证并创建新凭证。
         state, credential = await self._lock(raw)  # 按家族行锁顺序处理并发刷新。
         now = datetime.now(timezone.utc)  # 读取用于签发与撤销的时刻。
         if state.revoked_at is not None or state.expires_at <= now:  # 已失效会话禁止继续轮换。
@@ -82,6 +123,13 @@ class AuthSessions:  # 管理独立认证命令的事务。
         if user is None or user.status != "active":  # 禁用或删除后禁止刷新。
             raise UnauthorizedError("账号不可用")  # 映射为统一 401。
         credential.used_at = now  # 与新令牌在同一事务更新。
+        state.last_seen_at = now
+        normalized_ip = _normalize_ip(ip_address)
+        if normalized_ip is not None:
+            state.ip_address = normalized_ip
+        normalized_ua = _normalize_user_agent(user_agent)
+        if normalized_ua is not None:
+            state.user_agent = normalized_ua
         return await self._issue(user, state)  # 交给路由设置新 Cookie。
 
     async def logout(self, raw: str | None) -> None:  # 用刷新 Cookie 定位待撤销的登录会话。

@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import BigInteger, Boolean, Computed, DateTime, Identity, Integer, LargeBinary, String, Text, func
+from sqlalchemy import BigInteger, Boolean, CHAR, Computed, DateTime, Identity, Integer, LargeBinary, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -45,7 +45,9 @@ class KnowledgeDocument(TimestampMixin, Base):
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)  # 逻辑外键 -> identity.users.id
     file_name: Mapped[str] = mapped_column(String(255))
     file_type: Mapped[str] = mapped_column(String(30))
+    mime_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
     size_bytes: Mapped[int] = mapped_column(BigInteger)
+    content_sha256: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
     storage_path: Mapped[str] = mapped_column(Text)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     status: Mapped[str] = mapped_column(String(30), default="uploaded")

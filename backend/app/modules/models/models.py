@@ -23,6 +23,7 @@ class ModelPlatform(Base):
     provider: Mapped[str] = mapped_column(Text)
     base_url: Mapped[str | None] = mapped_column(Text)
     api_key_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
@@ -59,6 +60,7 @@ class ModelEntry(Base):
     quota_reset_policy: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     quota_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
     quota_exhausted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
@@ -72,6 +74,7 @@ class RoleBinding(Base):
     # 模态和模型 ID 由应用层校验一致性。
     kind: Mapped[str] = mapped_column(Text)
     model_id: Mapped[str] = mapped_column(Text)  # 逻辑外键 -> model_catalog.models.id
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class CatalogRevision(Base):
@@ -81,3 +84,4 @@ class CatalogRevision(Base):
     # 各用户的版本行独立锁定，序列化同一目录的读写。
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # 逻辑外键 -> identity.users.id
     version: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
