@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ChunkingConfig, KnowledgeDocumentItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Select, type SelectOption } from '@/shared/components/ui/Select';
@@ -111,7 +111,7 @@ export function DocumentIngestDialog({
             )}
             {advisor.isError && (
               <p role="status" className="text-xs leading-relaxed text-zinc-600">
-                {advisor.error instanceof ApiError ? advisor.error.message : '生成建议失败，可以继续使用默认配置'}
+                {getErrorMessage(advisor.error, '生成建议失败，可以继续使用默认配置')}
               </p>
             )}
           </fieldset>
@@ -130,7 +130,7 @@ export function DocumentIngestDialog({
 
           {ingest.isError && (
             <p role="alert" className="text-xs leading-relaxed text-red-600">
-              {ingest.error instanceof ApiError ? ingest.error.message : '提交入库失败，请重试'}
+              {getErrorMessage(ingest.error, '提交入库失败，请重试')}
             </p>
           )}
           <div className="flex justify-end gap-2">

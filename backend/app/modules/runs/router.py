@@ -56,8 +56,8 @@ async def prepare_stream_context(
     identity: AccessIdentity = Depends(get_stream_identity),
     service: ChatService = Depends(get_chat_service),
 ) -> AsyncGenerator[StreamContext, None]:
+    await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)
     async with service.prepare_run(identity.user_id, request) as prepared:
-        await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)
         yield StreamContext(service, identity, http.app.state.session_revocations, prepared)
 
 
@@ -67,8 +67,8 @@ async def prepare_resume_context(
     identity: AccessIdentity = Depends(get_stream_identity),
     service: ChatService = Depends(get_chat_service),
 ) -> AsyncGenerator[StreamContext, None]:
+    await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)
     async with service.prepare_run(identity.user_id, request) as prepared:
-        await enforce_rate_limit("chat", str(identity.user_id), settings.redis.runs_per_minute)
         yield StreamContext(service, identity, http.app.state.session_revocations, prepared)
 
 

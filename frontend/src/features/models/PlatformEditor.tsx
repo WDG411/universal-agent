@@ -7,6 +7,7 @@ import { Button } from '@/shared/components/ui/Button';
 import { DialogContent } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
 import { Select } from '@/shared/components/ui/Select';
+import { useClipboardCopy } from '@/shared/hooks/useClipboardCopy';
 import { decryptTransportSecret, isTransportSecret } from '@/shared/lib/secretTransport';
 
 interface PlatformEditorProps {
@@ -33,7 +34,7 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
   const [decrypting, setDecrypting] = useState(Boolean(rawApiKey && isTransportSecret(rawApiKey)));
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useClipboardCopy(1500);
   const [removeKey, setRemoveKey] = useState(false);
 
   useEffect(() => {
@@ -144,11 +145,7 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
               size="icon"
               aria-label="复制 API Key"
               disabled={!apiKey || removeKey || secretBlocked}
-              onClick={() => {
-                void navigator.clipboard?.writeText(apiKey);
-                setCopied(true);
-                window.setTimeout(() => setCopied(false), 1500);
-              }}
+              onClick={() => void copy(apiKey)}
             >
               {copied ? <Check aria-hidden="true" className="size-4 text-emerald-600" /> : <Copy aria-hidden="true" className="size-4" />}
             </Button>

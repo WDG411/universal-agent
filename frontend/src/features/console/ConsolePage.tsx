@@ -1,18 +1,33 @@
 // 控制台独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，按权限表驱动动态过滤与渲染。
 
-import type { ComponentType } from 'react';
+import { lazy, Suspense, type ComponentType } from 'react';
 import { ArrowLeft, BarChart3, FileText, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
 import { matchPath, Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import { cn } from '@/shared/lib/cn';
-import { AnalyticsDashboard } from './AnalyticsDashboard';
-import { AnnouncementManagement } from './AnnouncementManagement';
-import { ApiManagement } from './ApiManagement';
-import { MailManagement } from './MailManagement';
-import { PromptManagement } from './PromptManagement';
-import { RoleManagement } from './RoleManagement';
-import { UserManagement } from './UserManagement';
+
+const AnalyticsDashboard = lazy(() =>
+  import('./AnalyticsDashboard').then((m) => ({ default: m.AnalyticsDashboard })),
+);
+const AnnouncementManagement = lazy(() =>
+  import('./AnnouncementManagement').then((m) => ({ default: m.AnnouncementManagement })),
+);
+const ApiManagement = lazy(() =>
+  import('./ApiManagement').then((m) => ({ default: m.ApiManagement })),
+);
+const MailManagement = lazy(() =>
+  import('./MailManagement').then((m) => ({ default: m.MailManagement })),
+);
+const PromptManagement = lazy(() =>
+  import('./PromptManagement').then((m) => ({ default: m.PromptManagement })),
+);
+const RoleManagement = lazy(() =>
+  import('./RoleManagement').then((m) => ({ default: m.RoleManagement })),
+);
+const UserManagement = lazy(() =>
+  import('./UserManagement').then((m) => ({ default: m.UserManagement })),
+);
 
 type ConsolePermission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];
 
@@ -100,6 +115,14 @@ const SECTIONS: readonly ConsoleSection[] = [
   },
 ];
 
+function ConsoleTabFallback() {
+  return (
+    <div className="flex min-h-48 items-center justify-center text-xs text-[#64748B]">
+      正在加载模块…
+    </div>
+  );
+}
+
 export function ConsolePage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -173,13 +196,17 @@ export function ConsolePage() {
       ) : activeSection.layout === 'scroll' ? (
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
           <div className={cn('mx-auto', activeSection.maxWidthClass)}>
-            <ActiveComponent />
+            <Suspense fallback={<ConsoleTabFallback />}>
+              <ActiveComponent />
+            </Suspense>
           </div>
         </main>
       ) : (
         <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]">
           <div className={cn('mx-auto flex min-h-0 w-full flex-1 flex-col', activeSection.maxWidthClass)}>
-            <ActiveComponent />
+            <Suspense fallback={<ConsoleTabFallback />}>
+              <ActiveComponent />
+            </Suspense>
           </div>
         </main>
       )}

@@ -14,6 +14,8 @@ import httpx
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus, WebSocketException
 
+from app.core.outbound_guard import create_safe_async_client, validate_outbound_url
+
 from .audio_codec import (
     ASR_MAX_SECONDS,
     ENROLL_MAX_SECONDS,
@@ -91,6 +93,10 @@ class DashScopeSpeech:
     @asynccontextmanager
     async def _connection(self) -> AsyncIterator[ClientConnection]:
         try:
+            validate_outbound_url(self._http_root)
+        except ValueError:
+            raise SpeechProviderError("百炼平台的服务地址被安全策略拦截") from None
+        try:
             async with connect(
                 self._socket_url,
                 additional_headers=self._headers,
@@ -131,8 +137,10 @@ class DashScopeSpeech:
 
         try:
             async with asyncio.timeout(RESPONSE_TIMEOUT):
-                async with httpx.AsyncClient(timeout=httpx.Timeout(RESPONSE_TIMEOUT, connect=_CONNECT_TIMEOUT)) as client:
+                async with create_safe_async_client(timeout=httpx.Timeout(RESPONSE_TIMEOUT, connect=_CONNECT_TIMEOUT)) as client:
                     response = await client.post(url, headers=self._headers, json=body)
+        except ValueError:
+            raise SpeechProviderError("百炼平台的服务地址被安全策略拦截") from None
         except (httpx.RequestError, TimeoutError):
             raise SpeechProviderError("无法连接百炼识别服务或等待响应超时，请重试") from None
         result = json_object(response.content)
@@ -159,10 +167,12 @@ class DashScopeSpeech:
         io_timeout = _VOICE_CREATE_IO_TIMEOUT if creating else RESPONSE_TIMEOUT
         try:
             async with asyncio.timeout(_VOICE_CREATE_TOTAL_TIMEOUT if creating else None):
-                async with httpx.AsyncClient(timeout=httpx.Timeout(io_timeout, connect=_CONNECT_TIMEOUT)) as client:
+                async with create_safe_async_client(timeout=httpx.Timeout(io_timeout, connect=_CONNECT_TIMEOUT)) as client:
                     response = await client.post(self._voice_url, headers=self._headers, json={
                         "model": "voice-enrollment", "input": request,
                     })
+        except ValueError:
+            raise SpeechProviderError("百炼平台的服务地址被安全策略拦截") from None
         except (
             httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.WriteError,
             httpx.CloseError, httpx.RemoteProtocolError, TimeoutError,

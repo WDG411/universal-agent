@@ -21,6 +21,7 @@ CREATE TABLE identity.users (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX ix_users_created_at ON identity.users (created_at);
 
 CREATE TABLE identity.roles (
     code varchar(40) PRIMARY KEY,
@@ -95,6 +96,8 @@ CREATE TABLE identity.sessions (
 );
 CREATE INDEX ix_sessions_owner ON identity.sessions (user_id);
 CREATE INDEX ix_sessions_expires_at ON identity.sessions (expires_at);
+CREATE INDEX ix_sessions_owner_active_expires ON identity.sessions (user_id, expires_at DESC) WHERE revoked_at IS NULL;
+CREATE INDEX ix_sessions_revoked_at ON identity.sessions (revoked_at) WHERE revoked_at IS NOT NULL;
 
 CREATE TABLE identity.refresh_tokens (
     token_hash bytea PRIMARY KEY,
@@ -103,6 +106,7 @@ CREATE TABLE identity.refresh_tokens (
     used_at timestamptz
 );
 CREATE INDEX ix_refresh_tokens_session ON identity.refresh_tokens (session_id);
+CREATE INDEX ix_refresh_tokens_used_at ON identity.refresh_tokens (used_at) WHERE used_at IS NOT NULL;
 
 -- =============================================================================
 -- 2. 会话与执行尝试（conversation）
@@ -117,7 +121,6 @@ CREATE TABLE conversation.threads (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX ix_threads_owner_activity ON conversation.threads (user_id, updated_at DESC);
 CREATE INDEX ix_threads_owner_pin_activity ON conversation.threads (user_id, pinned_at DESC NULLS LAST, updated_at DESC);
 
 CREATE TABLE conversation.run_attempts (
@@ -131,6 +134,9 @@ CREATE TABLE conversation.run_attempts (
     CHECK ((status = 'running') = (finished_at IS NULL))
 );
 CREATE INDEX ix_run_attempts_thread_time ON conversation.run_attempts (thread_id, created_at);
+CREATE INDEX ix_run_attempts_running_created ON conversation.run_attempts (created_at) WHERE status = 'running';
+CREATE INDEX ix_run_attempts_finished_at ON conversation.run_attempts (finished_at) WHERE finished_at IS NOT NULL;
+CREATE INDEX ix_run_attempts_created_status ON conversation.run_attempts (created_at, status);
 
 -- =============================================================================
 -- 3. 模型目录与默认职责（model_catalog）
@@ -143,8 +149,7 @@ CREATE TABLE model_catalog.platforms (
     provider text NOT NULL CHECK (provider IN ('ollama', 'dashscope', 'openai', 'deepseek')),
     base_url text,
     api_key_ciphertext bytea,
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (user_id, id)
+    updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE model_catalog.models (
@@ -167,14 +172,13 @@ CREATE TABLE model_catalog.models (
     quota_expires_at timestamptz,
     quota_exhausted boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (user_id, id),
-    UNIQUE (user_id, id, kind),
-    CONSTRAINT models_owner_platform_upstream_key UNIQUE (user_id, platform_id, upstream_name),
     CHECK ((kind = 'embedding') = (dimensions IS NOT NULL)),
     CHECK (kind = 'chat' OR (temperature IS NULL AND max_tokens IS NULL AND NOT disable_thinking))
 );
 CREATE INDEX ix_models_platform ON model_catalog.models (platform_id);
 CREATE UNIQUE INDEX ux_models_owner_platform_upstream_lower ON model_catalog.models (user_id, platform_id, lower(upstream_name));
+CREATE INDEX ix_models_owner_kind_id ON model_catalog.models (user_id, kind, id);
+CREATE INDEX ix_models_owner_upstream_lower ON model_catalog.models (user_id, lower(upstream_name));
 
 CREATE TABLE model_catalog.role_bindings (
     user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id
@@ -237,8 +241,7 @@ CREATE TABLE knowledge.bases (
     config jsonb NOT NULL CHECK (jsonb_typeof(config) = 'object'),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    rerank_model text GENERATED ALWAYS AS (NULLIF(config->>'rerank_model', '')) STORED, -- 逻辑外键 -> model_catalog.models.id
-    UNIQUE (id, user_id)
+    rerank_model text GENERATED ALWAYS AS (NULLIF(config->>'rerank_model', '')) STORED -- 逻辑外键 -> model_catalog.models.id
 );
 CREATE INDEX ix_bases_owner_activity ON knowledge.bases (user_id, updated_at DESC);
 CREATE INDEX ix_bases_embedding_model ON knowledge.bases (embedding_model);
@@ -259,7 +262,6 @@ CREATE TABLE knowledge.documents (
     child_chunks integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (id, user_id),
     CHECK (
         (status = 'ready' AND parent_chunks > 0 AND child_chunks > 0)
         OR (status <> 'ready' AND parent_chunks = 0 AND child_chunks = 0)
@@ -267,6 +269,7 @@ CREATE TABLE knowledge.documents (
 );
 CREATE INDEX ix_documents_base_time ON knowledge.documents (kb_id, created_at DESC);
 CREATE INDEX ix_documents_owner_time ON knowledge.documents (user_id, created_at DESC);
+CREATE INDEX ix_documents_owner_kb_ready ON knowledge.documents (user_id, kb_id) WHERE status = 'ready' AND enabled = true;
 
 CREATE TABLE knowledge.ingestion_jobs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -297,6 +300,8 @@ CREATE INDEX ix_ingestion_jobs_lease ON knowledge.ingestion_jobs (lease_until, q
     WHERE status IN ('queued', 'parsing', 'indexing');
 CREATE INDEX ix_ingestion_jobs_embedding_model ON knowledge.ingestion_jobs (embedding_model);
 CREATE INDEX ix_ingestion_jobs_owner_embedding_history ON knowledge.ingestion_jobs (user_id, embedding_model, id DESC);
+CREATE INDEX ix_ingestion_jobs_doc_succeeded ON knowledge.ingestion_jobs (doc_id, id DESC) WHERE status = 'succeeded';
+CREATE INDEX ix_ingestion_jobs_finished_at ON knowledge.ingestion_jobs (finished_at) WHERE finished_at IS NOT NULL;
 
 CREATE TABLE knowledge.parent_chunks (
     id uuid PRIMARY KEY,

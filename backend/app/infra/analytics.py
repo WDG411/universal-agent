@@ -80,7 +80,6 @@ async def record_user_activity(user_id: int) -> None:
         pipe.pfadd(dau_hll_key(day), str(user_id))
         pipe.expire(dau_hll_key(day), DAILY_REDIS_TTL_SECONDS)
         pipe.zadd(online_zset_key(), {str(user_id): now_ts})
-        pipe.zremrangebyscore(online_zset_key(), "-inf", now_ts - ONLINE_WINDOW_SECONDS)
         pipe.expire(online_zset_key(), ONLINE_WINDOW_SECONDS * 2)
         pipe.hincrby(daily_hash_key(day), "api_requests", 1)
         pipe.expire(daily_hash_key(day), DAILY_REDIS_TTL_SECONDS)
@@ -122,6 +121,7 @@ async def read_realtime_snapshot(day: date | None = None) -> RealtimeSnapshot:
     now_ts = int(time.time())
     try:
         client = get_redis()
+        await client.zremrangebyscore(online_zset_key(), "-inf", now_ts - ONLINE_WINDOW_SECONDS)
         online = int(await client.zcount(online_zset_key(), now_ts - ONLINE_WINDOW_SECONDS, "+inf"))
         dau = int(await client.pfcount(dau_hll_key(target_day)))
         raw_hash = await client.hgetall(daily_hash_key(target_day))

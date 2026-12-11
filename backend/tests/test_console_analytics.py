@@ -33,6 +33,14 @@ class _AnalyticsFakeRedis:
         self._guard()
         return len(self.hlls.get(key, set()))
 
+    async def zremrangebyscore(self, key: str, min_score: str | float, max_score: float) -> int:
+        self._guard()
+        z = self.zsets.setdefault(key, {})
+        stale = [m for m, s in z.items() if s <= float(max_score)]
+        for m in stale:
+            del z[m]
+        return len(stale)
+
     async def zcount(self, key: str, min_score: float, max_score: str | float) -> int:
         self._guard()
         z = self.zsets.get(key, {})

@@ -417,7 +417,7 @@ class ModelCatalogService:
         for model in models:
             model.catalog_id = uuid4()
             await self.session.flush()
-            count += await self.repo.queue_reindex(model.id, model.catalog_id)
+            count += await self.repo.queue_reindex(model.id, model.catalog_id, user_id=model.user_id)
         return count
 
     async def _check_unused(self, model_ids: Collection[str], user_id: int) -> None:

@@ -2,14 +2,9 @@
 // 通过自托管 LiveKit SFU 建立全双工 Opus 音频通道与可靠 DataChannel 信令，
 // 复用浏览器原生 WebRTC AEC/NS/AGC，支持随时打断与无缝回退至经典通道。
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  Room,
-  RoomEvent,
-  Track,
-  type RemoteTrack,
-} from 'livekit-client';
+import type { RemoteTrack, Room } from 'livekit-client';
 import type { ModelSelections } from '@/protocol/api';
 import { asString, isRecord } from '@/protocol/events';
 import { threadQueryKeys } from '../api';
@@ -53,6 +48,7 @@ export function useLiveKitVoiceCall() {
   const assistantCaptionRef = useRef('');
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
   const vadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const vadSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   const sendDataJson = useCallback((payload: Record<string, unknown>) => {
@@ -70,6 +66,14 @@ export function useLiveKitVoiceCall() {
     if (vadTimerRef.current !== null) {
       clearInterval(vadTimerRef.current);
       vadTimerRef.current = null;
+    }
+    if (vadSourceRef.current) {
+      try {
+        vadSourceRef.current.disconnect();
+      } catch {
+        // 忽略音频节点已断开时的异常
+      }
+      vadSourceRef.current = null;
     }
     if (audioCtxRef.current) {
       void audioCtxRef.current.close().catch(() => {});
@@ -137,8 +141,10 @@ export function useLiveKitVoiceCall() {
 
     const ctx = new AudioContextCtor();
     audioCtxRef.current = ctx;
+    void ctx.resume().catch(() => {});
     const stream = new MediaStream([mediaStreamTrack]);
     const source = ctx.createMediaStreamSource(stream);
+    vadSourceRef.current = source;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     source.connect(analyser);
@@ -230,7 +236,22 @@ export function useLiveKitVoiceCall() {
       return { ok: false, message: '通话已取消' };
     }
 
-    const room = new Room({
+    let livekit: typeof import('livekit-client');
+    try {
+      livekit = await import('livekit-client');
+    } catch (err) {
+      setPhase('off');
+      const message = err instanceof Error ? err.message : '加载 LiveKit SDK 失败';
+      return { ok: false, message };
+    }
+
+    if (signal?.aborted) {
+      setPhase('off');
+      return { ok: false, message: '通话已取消' };
+    }
+
+    const { Room: LiveKitRoom, RoomEvent, Track } = livekit;
+    const room = new LiveKitRoom({
       adaptiveStream: false,
       dynacast: false,
     });
@@ -341,6 +362,10 @@ export function useLiveKitVoiceCall() {
         noiseSuppression: true,
         autoGainControl: true,
       });
+      if (signal?.aborted) {
+        stop();
+        return { ok: false, message: '通话已取消' };
+      }
 
       const localMediaTrack = publication?.track?.mediaStreamTrack;
       if (localMediaTrack) {
@@ -356,7 +381,7 @@ export function useLiveKitVoiceCall() {
     }
   }, [detachRemoteAudio, queryClient, resetCaptions, startVadMonitor, stop]);
 
-  return {
+  return useMemo(() => ({
     phase,
     speaking,
     isStreaming,
@@ -370,5 +395,18 @@ export function useLiveKitVoiceCall() {
     setMuted,
     interrupt,
     resetCaptions,
-  };
+  }), [
+    assistantCaption,
+    error,
+    interrupt,
+    isPlaying,
+    isStreaming,
+    lastTranscript,
+    phase,
+    resetCaptions,
+    setMuted,
+    speaking,
+    start,
+    stop,
+  ]);
 }

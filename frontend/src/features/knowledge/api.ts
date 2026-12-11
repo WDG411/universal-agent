@@ -51,7 +51,11 @@ export function useKnowledgeIngestionEvents() {
     async function connect() {
       try {
         await getSseStream('/knowledge/events', signal, (event) => {
-          if (event === KNOWLEDGE_INGESTION_EVENTS.ready || event === KNOWLEDGE_INGESTION_EVENTS.changed) {
+          if (event === KNOWLEDGE_INGESTION_EVENTS.ready) {
+            retry = 1000;
+            return;
+          }
+          if (event === KNOWLEDGE_INGESTION_EVENTS.changed) {
             retry = 1000;
             const query = { queryKey: knowledgeQueryKeys.list };
             void queryClient.cancelQueries(query).then(() => {

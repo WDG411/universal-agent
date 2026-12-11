@@ -1,4 +1,4 @@
-# 前后端通信协议规范（API & SSE & WS & HITL）
+# 前后端通信协议规范（API & SSE & WS & WebRTC & HITL）
 
 > 本文档为 `agent-react` 前后端通信契约。
 > 任何接口或事件变更必须按 **本文档 → 后端 `schemas` → 前端 `src/protocol/` → 具体实现** 的顺序同步更新。
@@ -8,7 +8,7 @@
 ## 1. 基础约定
 
 - **接口前缀**：统一 `/api/<模块>/<动作>`，**不使用 `/v1` 版本前缀**（健康探针 `GET /health` 与 `GET /health/ready` 挂载在根路径）。
-- **HTTP 方法**：采用 **RPC 风格，全站 HTTP 接口仅使用 `GET`（查询 / SSE 订阅）和 `POST`（变更 / 流式执行）**，不使用 `PUT`、`PATCH`、`DELETE`；实时全双工语音另提供 `WS /api/voice/ws` 二进制 WebSocket 通道。
+- **HTTP 方法**：采用 **RPC 风格，全站 HTTP 接口仅使用 `GET`（查询 / SSE 订阅）和 `POST`（变更 / 流式执行）**，不使用 `PUT`、`PATCH`、`DELETE`；实时全双工语音另提供 LiveKit WebRTC 双通道与 `WS /api/voice/ws` 二进制 WebSocket 通道。
 - **本地地址与代理**：
   - 后端：`http://127.0.0.1:8000`
   - 前端：`http://127.0.0.1:5173`，Vite 将 `/api/*` 反向代理至后端 `http://127.0.0.1:8000`（后端同时保留本地 CORS 配置便于独立调试）。
@@ -148,7 +148,7 @@
 
 确认和重试返回 `status: "processing"`，表示任务已提交给独立 Worker。Worker 使用 PostgreSQL 通知唤醒和租约回收。在途文档遇到向量代际切换时回到 `queued`，继续复用原解析检查点。文档可带 `ingest_stage`（`queued`、`parsing` 或 `indexing`）与 PDF 页数进度 `pages_done`、`pages_total`。成功后状态为 `ready`，失败后为 `failed` 并附错误原因。重试保留文档 ID、确认入库时的设置和已完成批次。状态为 `uploaded` 的文档可以删除，排队或执行中的文档及其知识库删除请求返回 409。
 
-知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`，并在空闲期间每 25 秒发送 `: keepalive\n\n` SSE 注释心跳帧防止代理超 600 秒强断。收到任一事件后读取 `GET /api/knowledge/list` 获取最新快照。断线重连使用相同流程补齐离线期间的状态变化。通知可合并，知识库事件不携带对话 `run_id`。
+知识库事件流在订阅建立时发送 `knowledge_ready`，变化时发送 `knowledge_changed`，两者的 `data` 都是 `{}`，并在空闲期间每 25 秒发送 `: keepalive\n\n` SSE 注释心跳帧防止代理超 600 秒强断。收到 `knowledge_ready` 时前端仅重置重连退避延迟，收到 `knowledge_changed` 时再触发 `GET /api/knowledge/list` 刷新快照。通知可合并，知识库事件不携带对话 `run_id`。
 
 ### 2.5 模型目录与设置
 
@@ -201,7 +201,11 @@
 | `POST /api/voice/preview` | `{ voice_id, speed?, text? }` 或 `{ system_model_id, speed?, text? }` | 流式 `audio/mpeg` / `audio/wav`（带 `X-Voice-Speed-Applied: server`） | 使用就绪音色试听默认文案或朗读自定义 `text`（可选 `speed` 调节语速） |
 | `POST /api/voice/barge-in` | `multipart/form-data`：`audio`、`asr_model_id`、`speaking_context?`、`models?` | `{ action: "interrupt" \| "ignore", text, reason }` | 两层语义打断判定：快速转写候选插话并结合当前播报上下文识别是否为有效新指令（区分“嗯/好的”等附和语） |
 | `POST /api/voice/chat/stream` | `multipart/form-data`：`thread_id`、`asr_model_id`、`audio?`、`text?`、`voice_id?`、`system_model_id?`、`speed?`、`kb_ids?`、`models?` | `text/event-stream` | 单连接流式语音对话（ASR 转写或复用已转写 `text` + `voice_graph` 流式生成 + 句级并发合成直推 `transcript` / `audio_chunk` / `audio_abort` / `audio_error` 及对话 SSE 帧，受 `guarded_stream` 保护） |
-| `WS /api/voice/ws` | Header `Authorization: Bearer <token>` 或 Query `?token=<token>` | 双向 JSON 控制帧 + 二进制音频帧 | 全双工二进制实时语音 WebSocket 通道（支持 `stream_pcm: true` 24kHz PCM16 极速增量推流与即时 `interrupt` 打断） |
+| `GET /api/voice/asr-model/info` | Header JWT | `{ id: "local:sensevoice-small", ready, size_bytes, files }` | 查询端侧 SenseVoiceSmall 离线模型文件就绪状态、总字节数与文件清单（供 Android 端侧离线识别检查） |
+| `GET /api/voice/asr-model/download` | Header JWT | `application/zip`（`sensevoice-small.zip`，`ZIP_STORED`） | 打包下载端侧 SenseVoiceSmall 离线模型包（未就绪时返回 `503 ASR_MODEL_NOT_READY`） |
+| `GET /api/voice/webrtc/status` | Header JWT | `{ enabled, url?, reason? }` | 查询 LiveKit WebRTC 实时语音通道是否已启用与信令地址 |
+| `POST /api/voice/webrtc/session` | `{ thread_id?, asr_model_id?, voice_id?, system_model_id?, speed?, kb_ids?, models?, client_tts? }` | `{ url, room, token, identity }` | 创建 LiveKit WebRTC 语音房间并签发客户端接入令牌（`speed` 范围 `0.5..2.0`，默认 `1.0`；`client_tts` 默认 `false`） |
+| `WS /api/voice/ws` | Header `Authorization: Bearer <token>` 或 Query `?token=<token>` | 双向 JSON 控制帧 + 二进制音频帧 | 全双工二进制实时语音 WebSocket 通道（支持 `stream_pcm: true` 24kHz PCM16 极速增量推流、`client_tts: true` 端侧合成与即时 `interrupt` 打断） |
 
 #### 全双工二进制语音 WebSocket 协议（`WS /api/voice/ws`）
 
@@ -209,7 +213,7 @@
 - **客户端上行帧**：
   - JSON 控制帧：
     - `{"type": "ping"}`：心跳探测，服务端回复 `{"type": "pong"}`；
-    - `{"type": "session_start", "thread_id", "asr_model_id?", "voice_id?", "system_model_id?", "speed?", "kb_ids?", "models?", "stream_pcm?": boolean}`：配置会话参数并清空音频缓冲，服务端回复 `{"type": "ready"}`；
+    - `{"type": "session_start", "thread_id", "asr_model_id?", "voice_id?", "system_model_id?", "speed?", "kb_ids?", "models?", "stream_pcm?": boolean, "client_tts?": boolean}`：配置会话参数并清空音频缓冲（开启 `client_tts: true` 时服务端跳过 TTS 仅下发字幕，由客户端本地合成播报），服务端回复 `{"type": "ready"}`；
     - `{"type": "speech_end"}`：结束本轮 16kHz PCM16 上行录音，封装为 WAV 并触发 `VoiceTurnPipeline` 执行；
     - `{"type": "text_turn", "text"}`：跳过 ASR，直接用已转写文本触发语音回复轮次；
     - `{"type": "interrupt"}`：立即取消当前在途生成与 TTS，清空缓冲并下发 `audio_abort`。
@@ -222,6 +226,26 @@
   - `{"type": "audio_abort", "turn_id"}`：打断或合规违规时通知客户端立即清空音频播放缓冲；
   - `{"type": "error", "code", "message"}`：业务或合成错误；
   - `{"type": "done", "turn_id", "status"}`：本轮结束（`completed` / `error`）。
+
+#### LiveKit WebRTC 双通道实时语音协议
+
+客户端先调用 `POST /api/voice/webrtc/session` 获取 `{ url, room, token, identity }`，再使用 LiveKit SDK 加入房间，与后端机器人参与者建立全双工音轨与可靠 DataChannel 控制通道：
+
+- **双通道媒体规格**：
+  - **上行音轨**：客户端启用浏览器/移动端原生 WebRTC `echoCancellation` / `noiseSuppression` / `autoGainControl` 推送 Opus 麦克风轨；服务端接收后统一重采样为 **16kHz 单声道 PCM16**，并运行 **420ms 实时服务端 VAD + 200ms 预滚缓冲**（捕获起音前导，消除约 2.5~3.5s 端到端尾静音延迟），静音满 420ms 即自动截断并触发 `VoiceTurnPipeline`；
+  - **下行音轨**：服务端将 TTS 增量解码为 **24kHz 单声道 PCM16** 写入 LiveKit `AudioSource` 音轨实时推送给客户端播放（若建连时开启 `client_tts: true`，服务端跳过 TTS 仅经 DataChannel 下发字幕）。
+- **DataChannel 控制事件（UTF-8 JSON，`reliable: true`）**：
+  - **客户端上行**：`ping`、`session_config`（动态更新配置）、`speech_start`、`speech_end`、`text_turn`、`interrupt`。
+  - **服务端下行**：
+    - `{"type": "session_ready", "thread_id"}`：房间媒体与会话就绪；
+    - `{"type": "turn_start", "turn_id"}`：新回复轮次开始；
+    - `{"type": "vad_state", "speaking": boolean}`：服务端实时 VAD 语音活动状态同步；
+    - `{"type": "transcript", "turn_id", "text"}`：本轮 ASR 转写结果；
+    - `{"type": "token", "turn_id", "content"}`：实时助手字幕增量；
+    - `{"type": "audio_abort", "turn_id"}`：打断或违规时中止当前下行音频播放；
+    - `{"type": "done", "turn_id", "status"}`：本轮完成或异常结束（`completed` / `error`）；
+    - `{"type": "error", "code", "message"}`：业务、ASR 或 TTS 错误；
+    - `{"type": "pong"}`：心跳响应。
 
 模型列表项 `VoiceModelOption` 包含 `{ id, label, is_free?, quota_total?, quota_used?, quota_remaining?, quota_reset_policy?, quota_expires_at?, quota_exhausted? }`。`tts_models` 列出可用于音色复刻的模型，`system_voices` 列出微软免费 Edge TTS 系统音色与百炼 Sambert 系统音色。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
 

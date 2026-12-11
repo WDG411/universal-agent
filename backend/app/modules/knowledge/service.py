@@ -229,7 +229,7 @@ class KnowledgeService:
         """加密保存或清除当前账号的 MinerU Token。"""
         cleaned = request.mineru_token.strip()
         ciphertext = encrypt_key(cleaned) if cleaned else None
-        record = await self.repo.upsert_user_settings(user_id, ciphertext)
+        record = await self.repo.save_mineru_token(user_id, ciphertext)
         logger.info("更新用户 MinerU Token 配置", user_id=user_id, configured=bool(cleaned))
         return KnowledgeSettingsResponse(
             has_mineru_token=bool(cleaned),

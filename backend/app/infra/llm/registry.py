@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from hashlib import sha256
 from typing import Any, Generic, TypeVar
 
+import httpx
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable
@@ -30,6 +32,43 @@ class ModelNotFoundError(NotFoundError):
     message = "指定的模型不存在或尚未配置对应厂商密钥"
 
 
+def _collect_httpx_clients(obj: Any) -> tuple[list[httpx.Client], list[httpx.AsyncClient]]:
+    """递归提取 LangChain Chat / Embedding / Reranker 内部持有的同步与异步 httpx 客户端。"""
+    sync_clients: dict[int, httpx.Client] = {}
+    async_clients: dict[int, httpx.AsyncClient] = {}
+    visited: set[int] = set()
+
+    def _walk(node: Any, depth: int) -> None:
+        if node is None or depth > 3:
+            return
+        node_id = id(node)
+        if node_id in visited:
+            return
+        visited.add(node_id)
+        if isinstance(node, httpx.AsyncClient):
+            async_clients[node_id] = node
+            return
+        if isinstance(node, httpx.Client):
+            sync_clients[node_id] = node
+            return
+        for attr in (
+            "http_client",
+            "http_async_client",
+            "root_client",
+            "root_async_client",
+            "client",
+            "async_client",
+            "_client",
+            "_async_client",
+        ):
+            child = getattr(node, attr, None)
+            if child is not None:
+                _walk(child, depth + 1)
+
+    _walk(obj, 0)
+    return list(sync_clients.values()), list(async_clients.values())
+
+
 class _ModalStore(Generic[TSpec, TClient]):
     """泛型单模态规格与客户端懒加载缓存池，收敛 Chat / Embedding / Reranker 重复样板代码。"""
 
@@ -38,9 +77,11 @@ class _ModalStore(Generic[TSpec, TClient]):
         *,
         label: str,
         builder: Callable[[TSpec, ProviderSpec], TClient],
+        on_client_added: Callable[[TClient], None] | None = None,
     ) -> None:
         self._label = label
         self._builder = builder
+        self._on_client_added = on_client_added
         self.specs: dict[str, TSpec] = {}
         self.clients: dict[str, TClient] = {}
 
@@ -54,6 +95,8 @@ class _ModalStore(Generic[TSpec, TClient]):
 
     def register_client(self, name: str, client: TClient) -> None:
         self.clients[name] = client
+        if self._on_client_added is not None:
+            self._on_client_added(client)
 
     def contains(self, name: str) -> bool:
         return name in self.clients or name in self.specs
@@ -85,6 +128,8 @@ class _ModalStore(Generic[TSpec, TClient]):
             raise ModelNotFoundError(f"{self._label} '{name}' 对应的厂商 '{provider_name}' 未定义")
         client = self._builder(spec, provider_spec)
         self.clients[name] = client
+        if self._on_client_added is not None:
+            self._on_client_added(client)
         return client
 
 
@@ -100,20 +145,32 @@ class ModelRegistry:
         self._factory = factory or ModelFactory()
         self._env: Mapping[str, str] = env if env is not None else load_merged_env()
         self._providers: dict[str, ProviderSpec] = {}
+        self._tracked_sync_clients: dict[int, httpx.Client] = {}
+        self._tracked_async_clients: dict[int, httpx.AsyncClient] = {}
         self._chat: _ModalStore[ModelSpec, BaseChatModel] = _ModalStore(
             label="模型",
             builder=lambda spec, provider: self._factory.create(spec, provider, self._env),
+            on_client_added=self._track_http_clients,
         )
         self._embedding: _ModalStore[EmbeddingSpec, Embeddings] = _ModalStore(
             label="向量模型",
             builder=lambda spec, provider: self._factory.create_embedding(spec, provider, self._env),
+            on_client_added=self._track_http_clients,
         )
         self._rerank: _ModalStore[RerankSpec, Reranker] = _ModalStore(
             label="重排模型",
             builder=lambda spec, provider: self._factory.create_reranker(spec, provider, self._env),
+            on_client_added=self._track_http_clients,
         )
         self._roles: dict[str, str] = {}
         self._initialized: bool = False
+
+    def _track_http_clients(self, client_obj: Any) -> None:
+        sync_list, async_list = _collect_httpx_clients(client_obj)
+        for sync_client in sync_list:
+            self._tracked_sync_clients[id(sync_client)] = sync_client
+        for async_client in async_list:
+            self._tracked_async_clients[id(async_client)] = async_client
 
     @property
     def is_initialized(self) -> bool:
@@ -413,9 +470,29 @@ class ModelRegistry:
         return self.get_reranker(self.resolve_role(role))
 
     async def aclose(self) -> None:
-        """应用关闭时释放重排客户端的 HTTP 长连接池。"""
+        """热替换或应用关闭时统一释放 Chat / Embedding / Reranker 持有的全部 HTTP 连接池。"""
         for reranker in self._rerank.clients.values():
-            await reranker.aclose()
+            self._track_http_clients(reranker)
+            with suppress(Exception):
+                await reranker.aclose()
+        for chat_client in self._chat.clients.values():
+            self._track_http_clients(chat_client)
+        for emb_client in self._embedding.clients.values():
+            self._track_http_clients(emb_client)
+
+        async_clients = list(self._tracked_async_clients.values())
+        sync_clients = list(self._tracked_sync_clients.values())
+        self._tracked_async_clients.clear()
+        self._tracked_sync_clients.clear()
+
+        for async_client in async_clients:
+            if not async_client.is_closed:
+                with suppress(Exception):
+                    await async_client.aclose()
+        for sync_client in sync_clients:
+            if not sync_client.is_closed:
+                with suppress(Exception):
+                    sync_client.close()
 
 
 __all__ = ["ModelNotFoundError", "ModelRegistry", "Reranker"]

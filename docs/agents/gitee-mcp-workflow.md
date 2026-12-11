@@ -1,6 +1,6 @@
 # Gitee MCP 全流程协作规范
 
-通过仓库内置脚本 `scripts/gitee_mcp.py` 对接 Gitee 官方远程 MCP（`https://api.gitee.com/mcp`），实现跨账号、零依赖的分支切换、暂存提交、Issue、Pull Request、自动复核、合并与分支清理。
+通过仓库内置脚本 `scripts/gitee_mcp.py` 对接 Gitee 官方远程 MCP（`https://api.gitee.com/mcp`），实现跨账号、零依赖的分支切换、暂存提交、Issue、Pull Request、自动复核、合并、分支清理与可选 GitHub 镜像同步。
 
 ## 1. 令牌与连接约定
 
@@ -29,9 +29,12 @@
   "deploy": "auto",
   "issue": null,
   "push": true,
-  "sync_base": true
+  "sync_base": true,
+  "mirror_github": false
 }
 ```
+
+- `mirror_github`（可选布尔值，默认 `false`）：合并至 `main` 且同步本地主干后，是否自动将最新 `main` 镜像推送至已配置的 GitHub CI 仓库（也可单独执行 `python3 scripts/gitee_mcp.py mirror-github` 手动触发镜像）。
 
 然后只跑一句干净命令完成全流程：
 
@@ -47,11 +50,14 @@ python3 scripts/gitee_mcp.py work-start --branch feat/xxx --from main --sync
 # 2. 创建 Issue（正文先写入 /tmp/issue_body.md）
 python3 scripts/gitee_mcp.py issue-create --title "fix: 修复 XXX" --body-file /tmp/issue_body.md
 
-# 3. 暂存 + 提交 + 推送 + 建 PR + 复核 + 合并到 main + 删远端源分支 + 同步本地 main
-python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(console): ..." --body-file /tmp/pr_body.md --deploy auto --push --sync-base
+# 3. 暂存 + 提交 + 推送 + 建 PR + 复核 + 合并到 main + 删远端源分支 + 同步本地 main（可附加 --mirror-github）
+python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(console): ..." --body-file /tmp/pr_body.md --deploy auto --push --sync-base --mirror-github
 
 # 4. 仅预览不写入
 python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json --dry-run
+
+# 5. 单独同步本地 main 至 GitHub 镜像仓库
+python3 scripts/gitee_mcp.py mirror-github
 ```
 
 ## 4. `main` 合并与 Webhook 部署指令协议（v1）

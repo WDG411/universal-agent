@@ -19,7 +19,7 @@
 | `pip` | 同步 Python 依赖（`backend/requirements.txt`）；有变更时随 `backend` 切换生效 | 可多选组合 |
 | `migrate` | 备份数据库后执行编号增量迁移（`python3 scripts/db_migrate.py up`） | 可多选组合 |
 | `frontend` | 使用 Node.js 22.13+（22.x）构建前端静态产物并原子切换 | 可多选组合 |
-| `backend` | 切换后端版本并重启 API 服务 | 可多选组合 |
+| `backend` | 切换后端版本并同时重启 API 与 Worker 服务 | 可多选组合 |
 | `all` | 等价于 `pip, migrate, frontend, backend`（不包含 `seed`） | 可与 `seed` 组合 |
 | `seed` | 显式执行私有系统基线种子（`scripts/db_seed.py`，先 `--dry-run` 再备份执行）；`auto` 与 `all` 均不包含它 | 显式指定 |
 
@@ -78,7 +78,7 @@ timeout_graceful_shutdown=5
 ```
 
 - 收到停机信号后，最多等待 5 秒收尾活跃连接，随后强制结束空闲/长连接，防止重启阶段阻塞超时。
-- 前端对话流（基于 `Last-Event-ID` 断线续传）与知识库事件流（重连收到 `ready` 后刷新列表）均已具备自动恢复能力。
+- 前端对话流（基于 `Last-Event-ID` 断线续传）与知识库事件流（重连收到 `ready` 重置退避、收到 `changed` 增量刷新列表）均已具备自动恢复能力。
 
 ---
 

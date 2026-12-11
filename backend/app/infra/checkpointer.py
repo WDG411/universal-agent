@@ -23,7 +23,7 @@ async def init_checkpointer() -> AsyncPostgresSaver:  # 为已经存在的检查
     _checkpoint_pool = AsyncConnectionPool(  # 创建 AsyncConnectionPool 实例，结果存入_checkpoint_pool。
         conninfo=settings.db.checkpoint_url,  # 为调用传入 conninfo。
         min_size=1,  # 为调用传入 min_size。
-        max_size=5,  # 为调用传入 max_size。
+        max_size=settings.db.checkpoint_pool_max_size,  # 为调用传入 max_size。
         kwargs={  # 提供具名参数。
             "autocommit": True,  # 将autocommit加入当前映射。
             "prepare_threshold": 0,  # 将prepare_threshold加入当前映射。
@@ -63,7 +63,11 @@ async def cleanup_orphan_checkpoints(*, batch_size: int = 200) -> int:
             ) AS all_threads
             WHERE NOT EXISTS (
                 SELECT 1 FROM conversation.threads AS t
-                WHERE t.id::text = all_threads.thread_id
+                WHERE t.id = CASE
+                    WHEN all_threads.thread_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    THEN all_threads.thread_id::uuid
+                    ELSE NULL
+                END
             )
             LIMIT :batch_size
         """), {"batch_size": batch_size}))

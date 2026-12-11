@@ -1,6 +1,6 @@
 // 登录后的工作台外壳：桌面端常驻侧栏，移动端切换为顶部导航条与带过渡动效的滑出抽屉。
 
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Menu, PanelRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -21,11 +21,14 @@ import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/c
 import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/attachments';
 import { useDiagnostics } from '@/features/diagnostics/controller';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
-import { KnowledgeWorkspace } from '@/features/knowledge/components/KnowledgeWorkspace';
 import { useAutoSelectDefaultRoles } from '@/features/models/useAutoSelectDefaultRoles';
 import { logoutAuthSession } from '@/shared/api/token';
 import { cn } from '@/shared/lib/cn';
 import { clearWorkspaceSession } from './session';
+
+const KnowledgeWorkspace = lazy(() =>
+  import('@/features/knowledge/components/KnowledgeWorkspace').then((m) => ({ default: m.KnowledgeWorkspace })),
+);
 
 const DRAWER_EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -43,7 +46,7 @@ export function AppLayout() {
   const { data: knowledgeBases = [] } = useKnowledgeBaseList();
   useKnowledgeIngestionEvents();
   const threadListQuery = useThreadList();
-  const createThreadMutation = useCreateThread();
+  const { mutateAsync: createThreadAsync } = useCreateThread();
   const renameThreadMutation = useRenameThread();
   const pinThreadMutation = usePinThread();
   const deleteThreadMutation = useDeleteThread();
@@ -68,11 +71,15 @@ export function AppLayout() {
   }
 
   // 仅当用户真正发出首条消息时才落库创建会话并切到对应路由。
-  async function handleEnsureThread(): Promise<string> {
-    const created = await createThreadMutation.mutateAsync({});
+  const handleEnsureThread = useCallback(async (): Promise<string> => {
+    const created = await createThreadAsync({});
     navigate(`/threads/${created.thread_id}`, { replace: true });
     return created.thread_id;
-  }
+  }, [createThreadAsync, navigate]);
+
+  const handleOpenKnowledgeWorkspace = useCallback(() => {
+    navigate('/knowledge');
+  }, [navigate]);
 
   async function handleRenameThread(targetId: string, title: string) {
     await renameThreadMutation.mutateAsync({ thread_id: targetId, title });
@@ -225,7 +232,15 @@ export function AppLayout() {
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {activeSection === 'knowledge' ? (
-            <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />
+            <Suspense
+              fallback={(
+                <div className="flex flex-1 items-center justify-center text-xs text-[#64748B]">
+                  正在加载知识库工作区…
+                </div>
+              )}
+            >
+              <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />
+            </Suspense>
           ) : (
             <ConversationWorkspace
               accountId={user?.id}
@@ -233,7 +248,7 @@ export function AppLayout() {
               threadTitle={activeThread?.title}
               knowledgeBases={knowledgeBases}
               onEnsureThread={handleEnsureThread}
-              onOpenKnowledgeWorkspace={() => navigate('/knowledge')}
+              onOpenKnowledgeWorkspace={handleOpenKnowledgeWorkspace}
             />
           )}
         </div>

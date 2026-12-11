@@ -10,10 +10,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from pathlib import Path
 import threading
 import time
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -29,6 +31,7 @@ _UNHEALTHY_COOLDOWN_SECONDS = 30.0
 _state_lock = threading.Lock()
 _unhealthy_until: dict[str, float] = {}
 _loaded_weights_by_endpoint: dict[str, tuple[str, str]] = {}
+_endpoint_locks_by_loop: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = WeakKeyDictionary()
 
 
 def reset_gptsovits_endpoint_state() -> None:
@@ -36,6 +39,22 @@ def reset_gptsovits_endpoint_state() -> None:
     with _state_lock:
         _unhealthy_until.clear()
         _loaded_weights_by_endpoint.clear()
+        _endpoint_locks_by_loop.clear()
+
+
+def _get_endpoint_lock(base_url: str) -> asyncio.Lock:
+    """按事件循环与 base_url 获取互斥锁，串行保护权重切换与 /tts 合成临界区。"""
+    loop = asyncio.get_running_loop()
+    with _state_lock:
+        locks = _endpoint_locks_by_loop.get(loop)
+        if locks is None:
+            locks = {}
+            _endpoint_locks_by_loop[loop] = locks
+        lock = locks.get(base_url)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[base_url] = lock
+        return lock
 
 
 def _is_endpoint_cooling_down(base_url: str) -> bool:
@@ -132,21 +151,22 @@ class GptSovitsTtsAdapter:
             payload["ref_audio_path"] = str(assets.ref_audio)
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                await self._ensure_weights_loaded(client, assets)
-                async with client.stream(
-                    "POST",
-                    f"{self._base_url}/tts",
-                    json=payload,
-                    headers=self._headers(),
-                ) as resp:
-                    if resp.status_code >= 400:
-                        body = (await resp.aread()).decode("utf-8", errors="ignore")[:200]
-                        raise SpeechProviderError(f"GPT-SoVITS 合成失败 ({resp.status_code}): {body}")
-                    _mark_endpoint_healthy(self._base_url)
-                    async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
-                        if chunk:
-                            yield chunk
+            async with _get_endpoint_lock(self._base_url):
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    await self._ensure_weights_loaded(client, assets)
+                    async with client.stream(
+                        "POST",
+                        f"{self._base_url}/tts",
+                        json=payload,
+                        headers=self._headers(),
+                    ) as resp:
+                        if resp.status_code >= 400:
+                            body = (await resp.aread()).decode("utf-8", errors="ignore")[:200]
+                            raise SpeechProviderError(f"GPT-SoVITS 合成失败 ({resp.status_code}): {body}")
+                        _mark_endpoint_healthy(self._base_url)
+                        async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
+                            if chunk:
+                                yield chunk
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             _mark_endpoint_unhealthy(self._base_url)
             logger.warning("GPT-SoVITS 推理端点不可达，触发短时熔断", endpoint=self._base_url, reason=str(exc))

@@ -32,74 +32,21 @@ interface InspectorDrawerProps {
   onRefreshState?: () => void;
 }
 
-export function InspectorDrawer({
+function InspectorPanelContent({
   threadId,
   serverState,
-}: InspectorDrawerProps) {
-  const [resizing, setResizing] = useState(false);
-  const [dragWidth, setDragWidth] = useState<number | null>(null);
-  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
-
-  const isOpen = useInspectorStore((s) => s.isOpen);
-  const panelWidth = useInspectorStore((s) => s.panelWidth);
+}: {
+  threadId?: string;
+  serverState?: ThreadStateResponse;
+}) {
   const activeTabId = useInspectorStore((s) => s.activeTabId);
   const tabs = useInspectorStore((s) => s.tabs);
   const toggleOpen = useInspectorStore((s) => s.toggleOpen);
-  const setPanelWidth = useInspectorStore((s) => s.setPanelWidth);
   const setActiveTab = useInspectorStore((s) => s.setActiveTab);
   const closeTab = useInspectorStore((s) => s.closeTab);
-  const turns = useInspectorStore((state) => (threadId ? state.turnsByThread[threadId] : undefined));
-  const liveState = useInspectorStore((state) => (threadId ? state.liveStateByThread[threadId] : undefined));
-  const isDesktop = useSyncExternalStore(subscribeDesktopMedia, getDesktopMediaSnapshot, () => true);
-
-  useEffect(() => {
-    if (!isOpen || isDesktop) return;
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        toggleOpen();
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isDesktop, toggleOpen]);
-
-  function handleResizePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!isDesktop) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragStateRef.current = { startX: event.clientX, startWidth: panelWidth };
-    setResizing(true);
-    setDragWidth(panelWidth);
-  }
-
-  function handleResizePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
-    const drag = dragStateRef.current;
-    if (!drag) return;
-    const maxAllowed = Math.min(MAX_PANEL_WIDTH, Math.round(window.innerWidth * 0.62));
-    const nextWidth = Math.min(
-      maxAllowed,
-      Math.max(MIN_PANEL_WIDTH, Math.round(drag.startWidth + (drag.startX - event.clientX))),
-    );
-    setDragWidth(nextWidth);
-  }
-
-  function handleResizePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!dragStateRef.current) return;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    const finalWidth = dragWidth ?? panelWidth;
-    dragStateRef.current = null;
-    setResizing(false);
-    setDragWidth(null);
-    setPanelWidth(finalWidth);
-  }
-
-  const effectiveWidth = dragWidth ?? panelWidth;
-  const displayState = serverState ?? liveState;
   const activeSourceTab = tabs.find((tab) => tab.id === activeTabId);
 
-  const panelContent = (
+  return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-[#F8FAFC]">
       {/* 类内置浏览器顶部标签栏：首位固定 SSE 调试（不可关闭），后续为可关闭动态标签页 */}
       <div className="flex h-11 shrink-0 items-center border-b border-[#E2E8F0] bg-[#F1F5F9]/80 px-1.5 md:h-12">
@@ -181,12 +128,72 @@ export function InspectorDrawer({
       ) : (
         <SseInspectorView
           threadId={threadId}
-          turns={turns}
-          displayState={displayState}
+          serverState={serverState}
         />
       )}
     </div>
   );
+}
+
+export function InspectorDrawer({
+  threadId,
+  serverState,
+}: InspectorDrawerProps) {
+  const [resizing, setResizing] = useState(false);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const isOpen = useInspectorStore((s) => s.isOpen);
+  const panelWidth = useInspectorStore((s) => s.panelWidth);
+  const toggleOpen = useInspectorStore((s) => s.toggleOpen);
+  const setPanelWidth = useInspectorStore((s) => s.setPanelWidth);
+  const isDesktop = useSyncExternalStore(subscribeDesktopMedia, getDesktopMediaSnapshot, () => true);
+
+  useEffect(() => {
+    if (!isOpen || isDesktop) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        toggleOpen();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isDesktop, toggleOpen]);
+
+  // 桌面端关闭态直接返回 null，避免构建面板内容或挂载任何调试流订阅。
+  if (isDesktop && !isOpen) return null;
+
+  function handleResizePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!isDesktop) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragStateRef.current = { startX: event.clientX, startWidth: panelWidth };
+    setResizing(true);
+    setDragWidth(panelWidth);
+  }
+
+  function handleResizePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = dragStateRef.current;
+    if (!drag) return;
+    const maxAllowed = Math.min(MAX_PANEL_WIDTH, Math.round(window.innerWidth * 0.62));
+    const nextWidth = Math.min(
+      maxAllowed,
+      Math.max(MIN_PANEL_WIDTH, Math.round(drag.startWidth + (drag.startX - event.clientX))),
+    );
+    setDragWidth(nextWidth);
+  }
+
+  function handleResizePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!dragStateRef.current) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const finalWidth = dragWidth ?? panelWidth;
+    dragStateRef.current = null;
+    setResizing(false);
+    setDragWidth(null);
+    setPanelWidth(finalWidth);
+  }
 
   // 移动端保持右侧滑出抽屉，不共用聊天容器。
   if (!isDesktop) {
@@ -213,7 +220,7 @@ export function InspectorDrawer({
               transition={{ duration: 0.28, ease: DRAWER_EASE }}
               className="relative z-10 flex h-full w-[90vw] max-w-[380px] flex-col border-l border-[#E2E8F0] bg-[#F8FAFC] shadow-2xl will-change-transform"
             >
-              {panelContent}
+              <InspectorPanelContent threadId={threadId} serverState={serverState} />
             </motion.aside>
           </div>
         )}
@@ -221,8 +228,7 @@ export function InspectorDrawer({
     );
   }
 
-  // 桌面端与聊天区共用容器，支持左侧手柄自由拖拽调节宽度。
-  if (!isOpen) return null;
+  const effectiveWidth = dragWidth ?? panelWidth;
 
   return (
     <aside
@@ -253,7 +259,7 @@ export function InspectorDrawer({
           )}
         />
       </div>
-      {panelContent}
+      <InspectorPanelContent threadId={threadId} serverState={serverState} />
     </aside>
   );
 }

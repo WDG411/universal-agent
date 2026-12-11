@@ -141,6 +141,7 @@ class MilvusChildStore:  # 定义 MilvusChildStore 的数据结构与行为。
 
 
 _stores: dict[tuple[str, bytes], MilvusChildStore] = {}  # 设置_stores并声明其类型。
+_delete_clients: dict[str, MilvusClient] = {}  # 按 uri 复用的删除用 MilvusClient 连接池。
 _stores_lock = Lock()  # 创建 Lock 实例，结果存入_stores_lock。
 
 
@@ -173,24 +174,38 @@ async def get_embedding_store(model_name: str, *, catalog: ModelRegistry) -> Mil
 
 
 # 释放各嵌入模型的 Milvus 连接并清理进程内缓存。
+def _get_delete_client(uri: str) -> MilvusClient:
+    """按 uri 复用模块级 MilvusClient，避免每次删向量重建 gRPC 连接。"""
+    with _stores_lock:
+        client = _delete_clients.get(uri)
+        if client is None:
+            client = MilvusClient(uri=uri)
+            _delete_clients[uri] = client
+        return client
+
+
 def close_milvus_store() -> None:  # 释放各嵌入模型的 Milvus 连接并清理进程内缓存。
     """应用关闭时释放 Milvus 客户端连接"""
     with _stores_lock:  # 在受控上下文中_stores_lock，退出时自动清理。
         stores = list(_stores.values())  # 展开为列表，结果存入stores。
         _stores.clear()  # 执行 clear 步骤。
+        delete_clients = list(_delete_clients.values())
+        _delete_clients.clear()
     for store in stores:  # 逐项处理stores中的 store。
         store.close()  # 执行 close 步骤。
+    for client in delete_clients:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _delete_collection_vectors_sync(collection_name: str, expr: str) -> None:
     """按集合名直接清理向量，不依赖已变更或已停用的模型连接配置。"""
-    client = MilvusClient(uri=settings.rag.milvus_uri)
-    try:
-        if not client.has_collection(collection_name):
-            return
-        client.delete(collection_name=collection_name, filter=expr)
-    finally:
-        client.close()
+    client = _get_delete_client(settings.rag.milvus_uri)
+    if not client.has_collection(collection_name):
+        return
+    client.delete(collection_name=collection_name, filter=expr)
 
 
 async def delete_vectors_for_collection(collection_name: str, expr: str) -> None:

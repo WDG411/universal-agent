@@ -48,6 +48,35 @@ class _FakeStreamRedis:
         self._guard()
         return True
 
+    def pipeline(self, transaction: bool = False):
+        redis_ref = self
+
+        class _Pipe:
+            def __init__(self) -> None:
+                self._ops: list[tuple] = []
+
+            def xadd(
+                self, key: str, fields: dict[str, str], *, maxlen: int | None = None, approximate: bool = True,
+            ):
+                self._ops.append(("xadd", key, fields, maxlen, approximate))
+                return self
+
+            def expire(self, key: str, seconds: int):
+                self._ops.append(("expire", key, seconds))
+                return self
+
+            async def execute(self) -> list[object]:
+                redis_ref._guard()
+                results: list[object] = []
+                for op in self._ops:
+                    if op[0] == "xadd":
+                        results.append(await redis_ref.xadd(op[1], op[2], maxlen=op[3], approximate=op[4]))
+                    elif op[0] == "expire":
+                        results.append(await redis_ref.expire(op[1], op[2]))
+                return results
+
+        return _Pipe()
+
     async def xread(
         self, streams: dict[str, str], *, count: int = 100, block: int | None = None,
     ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:

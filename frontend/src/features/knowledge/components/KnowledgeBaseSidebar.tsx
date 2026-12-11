@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { BookOpen, Pencil, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { KnowledgeBaseItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot, DialogTrigger } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
@@ -55,7 +55,7 @@ export function KnowledgeBaseSidebar({
       setCreateOpen(false);
       toast.success(`知识库「${created.name}」已创建`);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '创建知识库失败');
+      toast.error(getErrorMessage(err, '创建知识库失败'));
     }
   }
 
@@ -76,7 +76,7 @@ export function KnowledgeBaseSidebar({
       setEditingKb(null);
       toast.success(`知识库已更新为「${updated.name}」`);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '更新知识库失败');
+      toast.error(getErrorMessage(err, '更新知识库失败'));
     }
   }
 
@@ -86,7 +86,7 @@ export function KnowledgeBaseSidebar({
       onKnowledgeBaseDeleted(kb.kb_id);
       toast.info(`已删除知识库「${kb.name}」`);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除知识库失败');
+      toast.error(getErrorMessage(err, '删除知识库失败'));
     }
   }
 

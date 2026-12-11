@@ -31,6 +31,8 @@ interface VoiceControlsProps {
 
 type ActiveTransport = 'webrtc' | 'ws';
 
+const EMPTY_IDS: string[] = [];
+const EMPTY_MODELS: ModelSelections = {};
 const voiceSettingsChanged = '语音设置已变化，请检查模型和音色，再开启语音通话';
 
 function createLinkedAbortController(...signals: Array<AbortSignal | undefined>) {
@@ -57,12 +59,13 @@ function createLinkedAbortController(...signals: Array<AbortSignal | undefined>)
 export function VoiceControls({
   accountId,
   threadId,
-  kbIds = [],
-  models = {},
+  kbIds = EMPTY_IDS,
+  models = EMPTY_MODELS,
   busy,
   onEnsureThread,
 }: VoiceControlsProps) {
   const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
   const [settingsError, setSettingsError] = useState<string>();
   const [activeTransport, setActiveTransport] = useState<ActiveTransport>('ws');
   const activeSelection = useRef<VoiceSelection | null>(null);
@@ -97,7 +100,20 @@ export function VoiceControls({
     interrupt,
   } = voiceChatStream;
 
-  const liveKitCall = useLiveKitVoiceCall();
+  const {
+    phase: liveKitPhase,
+    speaking: liveKitSpeaking,
+    isStreaming: liveKitIsStreaming,
+    isPlaying: liveKitIsPlaying,
+    lastTranscript: liveKitLastTranscript,
+    assistantCaption: liveKitAssistantCaption,
+    error: liveKitError,
+    start: startLiveKitCall,
+    stop: stopLiveKitCall,
+    setMuted: setLiveKitMuted,
+    interrupt: interruptLiveKitCall,
+    resetCaptions: resetLiveKitCaptions,
+  } = useLiveKitVoiceCall();
 
   useEffect(() => {
     if (threadId) callThreadIdRef.current = threadId;
@@ -199,31 +215,31 @@ export function VoiceControls({
     activeSelection.current = null;
     callSessionAbortRef.current?.abort();
     callSessionAbortRef.current = null;
+    mutedRef.current = false;
     setMuted(false);
     stopWsSession();
     interrupt();
-    liveKitCall.stop();
+    stopLiveKitCall();
     setSettingsError(message);
-  }, [interrupt, liveKitCall, stopWsSession]);
+  }, [interrupt, stopLiveKitCall, stopWsSession]);
 
-  // 静音状态同步至 WebRTC 通道
+  // 静音状态同步至 WebRTC 通道（避免在 state updater 中触发外部副作用）
   const toggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      if (activeTransport === 'webrtc') {
-        liveKitCall.setMuted(next);
-      }
-      return next;
-    });
-  }, [activeTransport, liveKitCall]);
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    if (activeTransport === 'webrtc') {
+      setLiveKitMuted(next);
+    }
+  }, [activeTransport, setLiveKitMuted]);
 
   const handleManualInterrupt = useCallback(() => {
     if (activeTransport === 'webrtc') {
-      liveKitCall.interrupt();
+      interruptLiveKitCall();
     } else {
       interrupt();
     }
-  }, [activeTransport, interrupt, liveKitCall]);
+  }, [activeTransport, interrupt, interruptLiveKitCall]);
 
   // 从一个已有会话切换到另一个会话时自动挂断通话；草稿态首次发声建会话时保持连续通话
   useEffect(() => {
@@ -239,7 +255,7 @@ export function VoiceControls({
     return undefined;
   }, [hangUp, threadId]);
 
-  const effectivePhase = activeTransport === 'webrtc' ? liveKitCall.phase : wsPhase;
+  const effectivePhase = activeTransport === 'webrtc' ? liveKitPhase : wsPhase;
 
   useEffect(() => {
     const expected = activeSelection.current;
@@ -280,10 +296,11 @@ export function VoiceControls({
     callSessionAbortRef.current = callAbort;
     activeSelection.current = selection;
     callThreadIdRef.current = threadId;
+    mutedRef.current = false;
     setMuted(false);
     setSettingsError(undefined);
     resetCaptions();
-    liveKitCall.resetCaptions();
+    resetLiveKitCaptions();
 
     const isCurrent = () => activeSelection.current === selection && selectionIsCurrent(selection);
 
@@ -292,7 +309,7 @@ export function VoiceControls({
         const activeThreadId = await resolveThreadId();
         if (callAbort.signal.aborted || !isCurrent()) return;
         setActiveTransport('webrtc');
-        const result = await liveKitCall.start({
+        const result = await startLiveKitCall({
           threadId: activeThreadId,
           asrModelId: asrId,
           voiceId: target.voice_id,
@@ -325,7 +342,7 @@ export function VoiceControls({
   }
 
   const isWebRtc = activeTransport === 'webrtc';
-  const combinedError = settingsError ?? (isWebRtc ? liveKitCall.error : (sessionError ?? streamError));
+  const combinedError = settingsError ?? (isWebRtc ? liveKitError : (sessionError ?? streamError));
 
   return (
     <>
@@ -362,13 +379,13 @@ export function VoiceControls({
             speed={speed}
             kbCount={kbIds.length}
             muted={muted}
-            userSpeaking={isWebRtc ? (muted ? false : liveKitCall.speaking) : wsSpeaking}
-            aiStreaming={isWebRtc ? liveKitCall.isStreaming : isStreaming}
-            aiPlaying={isWebRtc ? liveKitCall.isPlaying : isPlaying}
+            userSpeaking={isWebRtc ? (muted ? false : liveKitSpeaking) : wsSpeaking}
+            aiStreaming={isWebRtc ? liveKitIsStreaming : isStreaming}
+            aiPlaying={isWebRtc ? liveKitIsPlaying : isPlaying}
             checkingBargeIn={isWebRtc ? false : checkingBargeIn}
             bargeInHint={isWebRtc ? undefined : bargeInHint}
-            lastTranscript={isWebRtc ? liveKitCall.lastTranscript : lastTranscript}
-            assistantCaption={isWebRtc ? liveKitCall.assistantCaption : assistantCaption}
+            lastTranscript={isWebRtc ? liveKitLastTranscript : lastTranscript}
+            assistantCaption={isWebRtc ? liveKitAssistantCaption : assistantCaption}
             error={combinedError}
             onToggleMute={toggleMute}
             onManualInterrupt={handleManualInterrupt}

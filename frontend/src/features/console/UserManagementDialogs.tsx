@@ -5,6 +5,7 @@ import { Eye, EyeOff, Lock } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ConsoleUserItem, ConsoleUserStatus } from '@/protocol/api';
 import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
@@ -196,7 +197,7 @@ export function UserManagementDialogs({
           );
         },
         onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '强制下线失败');
+          toast.error(getErrorMessage(err, '强制下线失败'));
         },
       },
     );
@@ -213,7 +214,7 @@ export function UserManagementDialogs({
           toast.success(`已永久删除用户 ${user.username}`);
         },
         onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '删除用户失败');
+          toast.error(getErrorMessage(err, '删除用户失败'));
         },
       },
     );
