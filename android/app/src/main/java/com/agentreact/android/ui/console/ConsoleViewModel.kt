@@ -2,13 +2,19 @@ package com.agentreact.android.ui.console
 
 import com.agentreact.android.core.network.AnalyticsOverviewResponse
 import com.agentreact.android.core.network.AnnouncementItem
+import com.agentreact.android.core.network.ConsolePermissionItem
 import com.agentreact.android.core.network.ConsoleRoleItem
 import com.agentreact.android.core.network.ConsoleUserItem
 import com.agentreact.android.core.network.CreateAnnouncementRequest
+import com.agentreact.android.core.network.CreateMailAccountRequest
+import com.agentreact.android.core.network.CreateRoleRequest
 import com.agentreact.android.core.network.MailAccountItem
 import com.agentreact.android.core.network.ManagedApiItem
 import com.agentreact.android.core.network.SystemPromptItem
 import com.agentreact.android.core.network.UpdateAnnouncementRequest
+import com.agentreact.android.core.network.UpdateMailAccountRequest
+import com.agentreact.android.core.network.UpdateRoleRequest
+import com.agentreact.android.core.network.UpdateUserRequest
 import com.agentreact.android.data.repository.AdminConsoleRepository
 import com.agentreact.android.ui.theme.AsyncActionState
 import kotlinx.coroutines.CoroutineScope
@@ -38,8 +44,13 @@ enum class AnalyticsSubTab(val label: String) {
 
 sealed interface ConsoleDialogState {
     data object None : ConsoleDialogState
+    data class EditUser(val user: ConsoleUserItem) : ConsoleDialogState
     data class DeleteUser(val user: ConsoleUserItem) : ConsoleDialogState
+    data object CreateRole : ConsoleDialogState
+    data class EditRole(val role: ConsoleRoleItem) : ConsoleDialogState
     data class DeleteRole(val role: ConsoleRoleItem) : ConsoleDialogState
+    data object CreateMail : ConsoleDialogState
+    data class EditMail(val account: MailAccountItem) : ConsoleDialogState
     data class TestMail(val account: MailAccountItem) : ConsoleDialogState
     data class DeleteMail(val account: MailAccountItem) : ConsoleDialogState
     data object CreateAnnouncement : ConsoleDialogState
@@ -56,6 +67,7 @@ data class ConsoleUiState(
     val analytics: AnalyticsOverviewResponse? = null,
     val users: List<ConsoleUserItem> = emptyList(),
     val roles: List<ConsoleRoleItem> = emptyList(),
+    val permissions: List<ConsolePermissionItem> = emptyList(),
     val apis: List<ManagedApiItem> = emptyList(),
     val prompts: List<SystemPromptItem> = emptyList(),
     val promptDrafts: Map<String, String> = emptyMap(),
@@ -76,6 +88,11 @@ class ConsoleViewModel(
 
     fun openDialog(dialog: ConsoleDialogState) {
         _state.update { it.copy(dialog = dialog) }
+        when (dialog) {
+            is ConsoleDialogState.EditUser -> ensureRolesLoaded()
+            ConsoleDialogState.CreateRole, is ConsoleDialogState.EditRole -> ensurePermissionsLoaded()
+            else -> Unit
+        }
     }
 
     fun dismissDialog() {
@@ -130,7 +147,8 @@ class ConsoleViewModel(
                     }
                     ConsoleTab.ROLES -> {
                         val list = repository.fetchRoles()
-                        _state.update { it.copy(roles = list) }
+                        val perms = runCatching { repository.fetchPermissions() }.getOrDefault(_state.value.permissions)
+                        _state.update { it.copy(roles = list, permissions = perms) }
                     }
                     ConsoleTab.APIS -> {
                         val list = repository.fetchApis()
@@ -163,6 +181,59 @@ class ConsoleViewModel(
         }
     }
 
+    private fun ensureRolesLoaded() {
+        if (_state.value.roles.isNotEmpty()) return
+        scope.launch {
+            runCatching { repository.fetchRoles() }.onSuccess { list ->
+                _state.update { it.copy(roles = list) }
+            }
+        }
+    }
+
+    private fun ensurePermissionsLoaded() {
+        if (_state.value.permissions.isNotEmpty()) return
+        scope.launch {
+            runCatching { repository.fetchPermissions() }.onSuccess { list ->
+                _state.update { it.copy(permissions = list) }
+            }
+        }
+    }
+
+    fun updateUser(
+        userId: Int,
+        username: String,
+        email: String,
+        roleCode: String,
+        status: String,
+        password: String?,
+    ) {
+        val u = username.trim()
+        val e = email.trim()
+        val r = roleCode.trim()
+        val pwd = password?.trim()?.takeIf { it.isNotEmpty() }
+        if (u.length < 2 || e.length < 5 || r.length < 2) return
+        if (pwd != null && pwd.length < 6) return
+        dismissDialog()
+        runAction("更新用户信息失败") {
+            val updated = repository.updateUser(
+                UpdateUserRequest(
+                    userId = userId,
+                    username = u,
+                    email = e,
+                    roleCode = r,
+                    status = status,
+                    password = pwd,
+                ),
+            )
+            _state.update { cur ->
+                cur.copy(
+                    users = cur.users.map { if (it.id == updated.id) updated else it },
+                    action = cur.action.copy(transientNotice = "已保存用户 ${updated.username}"),
+                )
+            }
+        }
+    }
+
     fun setUserStatus(userId: Int, active: Boolean) {
         runAction("更新用户状态失败") {
             val updated = repository.setUserStatus(userId, if (active) "active" else "disabled")
@@ -189,6 +260,43 @@ class ConsoleViewModel(
         runAction("删除用户失败") {
             repository.deleteUser(target.id)
             _state.update { cur -> cur.copy(users = cur.users.filterNot { it.id == target.id }) }
+        }
+    }
+
+    fun saveRole(
+        editing: ConsoleRoleItem?,
+        code: String,
+        name: String,
+        description: String,
+        permissions: List<String>,
+    ) {
+        val c = (editing?.code ?: code).trim()
+        val n = name.trim()
+        val d = description.trim()
+        if (c.length < 2 || n.isEmpty()) return
+        dismissDialog()
+        runAction("保存角色失败") {
+            val saved = if (editing == null) {
+                repository.createRole(
+                    CreateRoleRequest(code = c, name = n, description = d, permissions = permissions),
+                )
+            } else {
+                repository.updateRole(
+                    UpdateRoleRequest(code = c, name = n, description = d, permissions = permissions),
+                )
+            }
+            _state.update { cur ->
+                cur.copy(
+                    roles = if (editing == null) {
+                        cur.roles + saved
+                    } else {
+                        cur.roles.map { if (it.code == saved.code) saved else it }
+                    },
+                    action = cur.action.copy(
+                        transientNotice = if (editing == null) "已创建角色 ${saved.name}" else "已更新角色 ${saved.name}",
+                    ),
+                )
+            }
         }
     }
 
@@ -226,6 +334,77 @@ class ConsoleViewModel(
                 cur.copy(
                     prompts = cur.prompts.map { if (it.key == updated.key) updated else it },
                     promptDrafts = cur.promptDrafts + (updated.key to updated.content),
+                )
+            }
+        }
+    }
+
+    fun saveMailAccount(
+        editing: MailAccountItem?,
+        name: String,
+        smtpHost: String,
+        smtpPort: Int,
+        useTls: Boolean,
+        username: String,
+        password: String?,
+        fromEmail: String,
+        fromName: String,
+        enabled: Boolean,
+        priority: Int,
+    ) {
+        val n = name.trim()
+        val host = smtpHost.trim()
+        val user = username.trim()
+        val email = fromEmail.trim()
+        val sender = fromName.trim().ifEmpty { "Universal Agent" }
+        val pwd = password?.trim()?.takeIf { it.isNotEmpty() }
+        if (n.isEmpty() || host.isEmpty() || user.isEmpty() || email.length < 5) return
+        if (smtpPort !in 1..65535 || priority !in 0..10000) return
+        if (editing == null && pwd == null) return
+        dismissDialog()
+        runAction("保存发信邮箱失败") {
+            val saved = if (editing == null) {
+                repository.createMailAccount(
+                    CreateMailAccountRequest(
+                        name = n,
+                        smtpHost = host,
+                        smtpPort = smtpPort,
+                        useTls = useTls,
+                        username = user,
+                        password = pwd!!,
+                        fromEmail = email,
+                        fromName = sender,
+                        enabled = enabled,
+                        priority = priority,
+                    ),
+                )
+            } else {
+                repository.updateMailAccount(
+                    UpdateMailAccountRequest(
+                        id = editing.id,
+                        name = n,
+                        smtpHost = host,
+                        smtpPort = smtpPort,
+                        useTls = useTls,
+                        username = user,
+                        password = pwd,
+                        fromEmail = email,
+                        fromName = sender,
+                        enabled = enabled,
+                        priority = priority,
+                    ),
+                )
+            }
+            _state.update { cur ->
+                cur.copy(
+                    mailAccounts = if (editing == null) {
+                        listOf(saved) + cur.mailAccounts
+                    } else {
+                        cur.mailAccounts.map { if (it.id == saved.id) saved else it }
+                    },
+                    action = cur.action.copy(
+                        transientNotice = if (editing == null) "已新增发信邮箱 ${saved.name}" else "已更新发信邮箱 ${saved.name}",
+                    ),
                 )
             }
         }

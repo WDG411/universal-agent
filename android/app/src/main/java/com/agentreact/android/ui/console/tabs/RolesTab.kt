@@ -2,11 +2,17 @@ package com.agentreact.android.ui.console.tabs
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +36,8 @@ fun RolesTab(
     canWrite: Boolean,
     loading: Boolean,
     busy: Boolean,
+    onCreateRole: () -> Unit,
+    onEditRole: (ConsoleRoleItem) -> Unit,
     onDeleteRole: (ConsoleRoleItem) -> Unit,
 ) {
     if (loading && roles.isEmpty()) {
@@ -97,14 +105,31 @@ fun RolesTab(
             )
             if (canWrite) {
                 add(
-                    FlTableColumn("actions", "操作", 68.dp) { r ->
-                        IconButton(enabled = !busy && !r.isSystem, onClick = { onDeleteRole(r) }) {
-                            Icon(
-                                Icons.Rounded.Delete,
-                                contentDescription = "删除角色",
-                                tint = if (!r.isSystem) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.size(18.dp),
-                            )
+                    FlTableColumn("actions", "操作", 104.dp) { r ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                enabled = !busy,
+                                modifier = Modifier.size(36.dp),
+                                onClick = { onEditRole(r) },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = "编辑角色与权限",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                enabled = !busy && !r.isSystem,
+                                modifier = Modifier.size(36.dp),
+                                onClick = { onDeleteRole(r) },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "删除角色",
+                                    tint = if (!r.isSystem) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     },
                 )
@@ -119,6 +144,15 @@ fun RolesTab(
         filters = roleFilters,
         getRowId = { it.code },
         searchText = { "${it.name} ${it.code} ${it.description}" },
+        action = if (canWrite) {
+            {
+                FilledTonalButton(enabled = !busy, onClick = onCreateRole) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("新建角色")
+                }
+            }
+        } else null,
         modifier = Modifier.fillMaxSize(),
     )
 }

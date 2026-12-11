@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +36,7 @@ fun UsersTab(
     loading: Boolean,
     busy: Boolean,
     onToggleStatus: (Int, Boolean) -> Unit,
+    onEditUser: (ConsoleUserItem) -> Unit,
     onRevokeSessions: (ConsoleUserItem) -> Unit,
     onDeleteUser: (ConsoleUserItem) -> Unit,
 ) {
@@ -110,10 +112,22 @@ fun UsersTab(
             )
             if (canWrite) {
                 add(
-                    FlTableColumn("actions", "操作", 104.dp) { u ->
+                    FlTableColumn("actions", "操作", 132.dp) { u ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
+                                enabled = !busy,
+                                modifier = Modifier.size(36.dp),
+                                onClick = { onEditUser(u) },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = "编辑用户",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
                                 enabled = !busy && u.activeSessions > 0,
+                                modifier = Modifier.size(36.dp),
                                 onClick = { onRevokeSessions(u) },
                             ) {
                                 Icon(
@@ -124,6 +138,7 @@ fun UsersTab(
                             }
                             IconButton(
                                 enabled = !busy && u.id != currentUserId,
+                                modifier = Modifier.size(36.dp),
                                 onClick = { onDeleteUser(u) },
                             ) {
                                 Icon(

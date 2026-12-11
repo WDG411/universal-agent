@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.AnnouncementItem
+import com.agentreact.android.core.network.ConsolePermissionItem
 import com.agentreact.android.core.network.ConsoleRoleItem
 import com.agentreact.android.core.network.ConsoleUserItem
 import com.agentreact.android.core.network.MailAccountItem
@@ -191,6 +192,7 @@ fun ConsoleScreen(
                         loading = uiState.loading,
                         busy = uiState.action.busy,
                         onToggleStatus = viewModel::setUserStatus,
+                        onEditUser = { viewModel.openDialog(ConsoleDialogState.EditUser(it)) },
                         onRevokeSessions = viewModel::revokeUserSessions,
                         onDeleteUser = { viewModel.openDialog(ConsoleDialogState.DeleteUser(it)) },
                     )
@@ -200,6 +202,8 @@ fun ConsoleScreen(
                         canWrite = "console:roles:write" in permissions,
                         loading = uiState.loading,
                         busy = uiState.action.busy,
+                        onCreateRole = { viewModel.openDialog(ConsoleDialogState.CreateRole) },
+                        onEditRole = { viewModel.openDialog(ConsoleDialogState.EditRole(it)) },
                         onDeleteRole = { viewModel.openDialog(ConsoleDialogState.DeleteRole(it)) },
                     )
 
@@ -227,6 +231,8 @@ fun ConsoleScreen(
                         loading = uiState.loading,
                         busy = uiState.action.busy,
                         onToggleMail = viewModel::toggleMailAccount,
+                        onCreateMail = { viewModel.openDialog(ConsoleDialogState.CreateMail) },
+                        onEditMail = { viewModel.openDialog(ConsoleDialogState.EditMail(it)) },
                         onTestMail = { viewModel.openDialog(ConsoleDialogState.TestMail(it)) },
                         onDeleteMail = { viewModel.openDialog(ConsoleDialogState.DeleteMail(it)) },
                     )
@@ -248,9 +254,15 @@ fun ConsoleScreen(
 
     ConsoleDialogHost(
         dialog = uiState.dialog,
+        currentUserId = currentUserId,
+        availableRoles = uiState.roles,
+        availablePermissions = uiState.permissions,
         onDismiss = viewModel::dismissDialog,
+        onUpdateUser = viewModel::updateUser,
         onDeleteUser = viewModel::deleteUser,
+        onSaveRole = viewModel::saveRole,
         onDeleteRole = viewModel::deleteRole,
+        onSaveMail = viewModel::saveMailAccount,
         onTestMail = viewModel::testMailAccount,
         onDeleteMail = viewModel::deleteMailAccount,
         onSaveAnnouncement = viewModel::saveAnnouncement,
@@ -262,9 +274,15 @@ fun ConsoleScreen(
 @Composable
 private fun ConsoleDialogHost(
     dialog: ConsoleDialogState,
+    currentUserId: Int?,
+    availableRoles: List<ConsoleRoleItem>,
+    availablePermissions: List<ConsolePermissionItem>,
     onDismiss: () -> Unit,
+    onUpdateUser: (Int, String, String, String, String, String?) -> Unit,
     onDeleteUser: (ConsoleUserItem) -> Unit,
+    onSaveRole: (ConsoleRoleItem?, String, String, String, List<String>) -> Unit,
     onDeleteRole: (ConsoleRoleItem) -> Unit,
+    onSaveMail: (MailAccountItem?, String, String, Int, Boolean, String, String?, String, String, Boolean, Int) -> Unit,
     onTestMail: (MailAccountItem, String) -> Unit,
     onDeleteMail: (MailAccountItem) -> Unit,
     onSaveAnnouncement: (AnnouncementItem?, String, String, String, Boolean) -> Unit,
@@ -272,6 +290,14 @@ private fun ConsoleDialogHost(
 ) {
     when (dialog) {
         ConsoleDialogState.None -> Unit
+
+        is ConsoleDialogState.EditUser -> EditUserDialog(
+            user = dialog.user,
+            currentUserId = currentUserId,
+            availableRoles = availableRoles,
+            onDismiss = onDismiss,
+            onSave = onUpdateUser,
+        )
 
         is ConsoleDialogState.DeleteUser -> AlertDialog(
             onDismissRequest = onDismiss,
@@ -285,6 +311,15 @@ private fun ConsoleDialogHost(
             dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
         )
 
+        ConsoleDialogState.CreateRole,
+        is ConsoleDialogState.EditRole,
+        -> RoleEditorDialog(
+            editing = (dialog as? ConsoleDialogState.EditRole)?.role,
+            availablePermissions = availablePermissions,
+            onDismiss = onDismiss,
+            onSave = onSaveRole,
+        )
+
         is ConsoleDialogState.DeleteRole -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text("删除角色") },
@@ -295,6 +330,14 @@ private fun ConsoleDialogHost(
                 }
             },
             dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        )
+
+        ConsoleDialogState.CreateMail,
+        is ConsoleDialogState.EditMail,
+        -> MailAccountEditorDialog(
+            editing = (dialog as? ConsoleDialogState.EditMail)?.account,
+            onDismiss = onDismiss,
+            onSave = onSaveMail,
         )
 
         is ConsoleDialogState.TestMail -> {
@@ -362,7 +405,7 @@ private fun ConsoleDialogHost(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            val levels = listOf("info" to "通知", "warning" to "提醒", "critical" to "紧急")
+                            val levels = listOf("info" to "通知", "warning" to "提醒", "important" to "重要")
                             levels.forEachIndexed { idx, (code, lbl) ->
                                 SegmentedButton(
                                     selected = levelDraft == code,

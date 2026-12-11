@@ -3,12 +3,17 @@ package com.agentreact.android.ui.console.tabs
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +39,8 @@ fun MailTab(
     loading: Boolean,
     busy: Boolean,
     onToggleMail: (String, Boolean) -> Unit,
+    onCreateMail: () -> Unit,
+    onEditMail: (MailAccountItem) -> Unit,
     onTestMail: (MailAccountItem) -> Unit,
     onDeleteMail: (MailAccountItem) -> Unit,
 ) {
@@ -106,16 +113,35 @@ fun MailTab(
             )
             if (canWrite) {
                 add(
-                    FlTableColumn("actions", "操作", 104.dp) { m ->
+                    FlTableColumn("actions", "操作", 132.dp) { m ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(enabled = !busy, onClick = { onTestMail(m) }) {
+                            IconButton(
+                                enabled = !busy,
+                                modifier = Modifier.size(36.dp),
+                                onClick = { onEditMail(m) },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = "编辑邮箱配置",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                enabled = !busy,
+                                modifier = Modifier.size(36.dp),
+                                onClick = { onTestMail(m) },
+                            ) {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.Send,
                                     contentDescription = "发送测试邮件",
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
-                            IconButton(enabled = !busy, onClick = { onDeleteMail(m) }) {
+                            IconButton(
+                                enabled = !busy,
+                                modifier = Modifier.size(36.dp),
+                                onClick = { onDeleteMail(m) },
+                            ) {
                                 Icon(
                                     Icons.Rounded.Delete,
                                     contentDescription = "删除邮箱",
@@ -137,6 +163,15 @@ fun MailTab(
         filters = mailFilters,
         getRowId = { it.id },
         searchText = { "${it.name} ${it.fromEmail} ${it.smtpHost}" },
+        action = if (canWrite) {
+            {
+                FilledTonalButton(enabled = !busy, onClick = onCreateMail) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("新增邮箱")
+                }
+            }
+        } else null,
         modifier = Modifier.fillMaxSize(),
     )
 }
