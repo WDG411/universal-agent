@@ -71,17 +71,23 @@ class ObjectStorage:
             if self._client is None:
                 try:
                     from minio import Minio
+                    import urllib3
                 except ImportError as exc:  # pragma: no cover
                     raise ApplicationError(
                         "后端缺少 minio 客户端依赖，请安装 minio>=7.2.0",
                         status_code=503,
                         code="OBJECT_STORAGE_UNAVAILABLE",
                     ) from exc
+                http_client = urllib3.PoolManager(
+                    timeout=urllib3.Timeout(connect=5.0, read=30.0),
+                    maxsize=16,
+                )
                 self._client = Minio(
                     settings.minio.endpoint,
                     access_key=settings.minio.access_key,
                     secret_key=settings.minio.secret_key,
                     secure=settings.minio.secure,
+                    http_client=http_client,
                 )
         return self._client
 
@@ -299,14 +305,36 @@ class ObjectStorage:
                 keys.append(str(object_name))
         return sorted(keys)
 
+    def remove_objects_batch_sync(self, bucket: str, keys: list[str]) -> int:
+        if not keys:
+            return 0
+        client = self._get_client()
+        if hasattr(client, "remove_objects"):
+            try:
+                from minio.deleteobjects import DeleteObject
+            except ImportError:
+                DeleteObject = None  # type: ignore[assignment]
+            if DeleteObject is not None:
+                errors = list(client.remove_objects(bucket, [DeleteObject(k) for k in keys]))
+                if errors:
+                    logger.warning("批量删除 MinIO 对象存在部分失败", bucket=bucket, failed=len(errors))
+                return max(0, len(keys) - len(errors))
+        removed = 0
+        for key in keys:
+            client.remove_object(bucket, key)
+            removed += 1
+        return removed
+
     def _delete_prefix_sync(self, bucket: str, prefix: str) -> None:
         client = self._get_client()
         if not client.bucket_exists(bucket):
             return
-        for obj in client.list_objects(bucket, prefix=prefix, recursive=True):
-            object_name = getattr(obj, "object_name", None)
-            if object_name:
-                client.remove_object(bucket, object_name)
+        keys = [
+            str(obj.object_name)
+            for obj in client.list_objects(bucket, prefix=prefix, recursive=True)
+            if getattr(obj, "object_name", None)
+        ]
+        self.remove_objects_batch_sync(bucket, keys)
 
     async def delete_prefix(self, prefix: str, *, bucket: str | None = None) -> None:
         target_bucket = bucket or settings.minio.knowledge_bucket

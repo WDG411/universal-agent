@@ -61,8 +61,8 @@ def test_logical_foreign_key_standard_enforced_across_sql_and_orm():
     assert re.search(r"\bREFERENCES\b", sql_without_comments, re.IGNORECASE) is None
     assert re.search(r"\bFOREIGN\s+KEY\b", sql_without_comments, re.IGNORECASE) is None
 
-    migration = root / "deploy/postgres/migrations/001_drop_physical_foreign_keys.sql"
-    assert migration.is_file()
+    migration_v2 = root / "deploy/postgres/migrations/001_v2_schema_cleanup.sql"
+    assert migration_v2.is_file()
 
 
 @pytest.mark.asyncio
@@ -103,11 +103,12 @@ async def test_repository_queries_use_generated_rerank_column_and_explicit_user_
     assert "identity.voice_profiles.user_id =" in captured[-1]
 
 
-def test_review_indexes_sql_declares_all_required_indexes():
+def test_v2_baseline_and_migration_indexes():
+    """校验 v2 基线索引完整声明，且所有被裁剪的冗余索引已从基线移除。"""
     root = Path(__file__).resolve().parents[2]
     sql = (root / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
     checkpoint_sql = (root / "deploy/postgres/init/02-checkpoint.sql").read_text(encoding="utf-8")
-    migration_006 = (root / "deploy/postgres/migrations/006_perf_indexes.sql").read_text(encoding="utf-8")
+    migration_v2 = (root / "deploy/postgres/migrations/001_v2_schema_cleanup.sql").read_text(encoding="utf-8")
 
     for expected in (
         "ON model_catalog.role_bindings (user_id, model_id)",
@@ -121,87 +122,120 @@ def test_review_indexes_sql_declares_all_required_indexes():
         "ix_run_attempts_running_created",
         "ix_run_attempts_finished_at",
         "ix_run_attempts_created_status",
+        "ix_run_attempts_user_created",
         "ix_documents_owner_kb_ready",
+        "ix_documents_created_at",
         "ix_ingestion_jobs_doc_succeeded",
         "ix_ingestion_jobs_finished_at",
         "ix_models_owner_kind_id",
         "ix_models_owner_upstream_lower",
+        "ix_platforms_owner_name",
+        "ix_voice_profiles_owner_model",
         "ix_users_created_at",
+        "ux_mail_accounts_endpoint",
+        "ux_parent_chunks_doc_index",
     ):
         assert expected in sql, f"01-schema.sql 缺少索引: {expected}"
 
-    for expected_idx in (
-        "ix_sessions_owner_active_expires",
-        "ix_sessions_revoked_at",
-        "ix_refresh_tokens_used_at",
-        "ix_run_attempts_running_created",
-        "ix_run_attempts_finished_at",
-        "ix_run_attempts_created_status",
-        "ix_documents_owner_kb_ready",
-        "ix_ingestion_jobs_doc_succeeded",
-        "ix_ingestion_jobs_finished_at",
-        "ix_models_owner_kind_id",
-        "ix_models_owner_upstream_lower",
-        "ix_users_created_at",
+    for expected_v2_idx in (
+        "ix_platforms_owner_name",
+        "ix_documents_created_at",
+        "ix_voice_profiles_owner_model",
+        "ix_run_attempts_user_created",
+        "ux_mail_accounts_endpoint",
     ):
-        assert expected_idx in migration_006, f"006_perf_indexes.sql 缺少索引: {expected_idx}"
+        assert expected_v2_idx in migration_v2, f"001_v2_schema_cleanup.sql 缺少 v2 索引: {expected_v2_idx}"
 
     # 冗余索引已从基线移除
-    assert "ix_threads_owner_activity" not in sql
+    for removed in (
+        "ix_threads_owner_activity",
+        "ix_documents_owner_sha256",
+        "ix_parent_chunks_doc",
+        "ix_bases_embedding_model",
+        "ix_ingestion_jobs_embedding_model",
+        "ix_voice_profiles_model",
+    ):
+        assert removed not in sql, f"01-schema.sql 仍残留冗余索引: {removed}"
+
     assert "checkpoints_thread_id_idx" not in checkpoint_sql
     assert "checkpoint_blobs_thread_id_idx" not in checkpoint_sql
     assert "checkpoint_writes_thread_id_idx" not in checkpoint_sql
 
 
-def test_field_hardening_migration_and_orm_alignment():
-    """校验 007 字段级加固迁移、01-schema.sql 基线与全部 ORM 模型字段、约束、触发器严格一致。"""
+def test_v2_schema_orm_alignment_and_triggers():
+    """校验 v2 基线、001_v2_schema_cleanup.sql 迁移与全部 ORM 模型字段、约束、触发器严格一致。"""
     root = Path(__file__).resolve().parents[2]
     sql = (root / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
-    migration_007 = (root / "deploy/postgres/migrations/007_schema_field_hardening.sql").read_text(encoding="utf-8")
+    migration_v2 = (root / "deploy/postgres/migrations/001_v2_schema_cleanup.sql").read_text(encoding="utf-8")
 
-    # 1. ORM 新增字段对齐检查
+    # 1. ORM 保留列与新增属性检查
     assert "last_login_at" in User.__table__.c
     for col in ("ip_address", "user_agent", "last_seen_at"):
         assert col in LoginSession.__table__.c
-    for col in ("error_message", "updated_at"):
-        assert col in VoiceProfile.__table__.c
+    assert "updated_at" in VoiceProfile.__table__.c
     for col in ("user_id", "error_code", "error_message"):
         assert col in RunAttempt.__table__.c
+    assert RunAttempt.__table__.c.user_id.nullable is False
+    assert ChatThread.__table__.c.updated_at.onupdate is None
     assert "created_at" in ModelPlatform.__table__.c
     assert "created_at" in ModelEntry.__table__.c
+    assert ModelEntry.__table__.c.catalog_id.unique is True
     assert "updated_at" in RoleBinding.__table__.c
     assert "updated_at" in CatalogRevision.__table__.c
-    for col in ("mime_type", "content_sha256"):
-        assert col in KnowledgeDocument.__table__.c
-    for col in ("chunk_index", "char_count"):
-        assert col in KnowledgeParentChunk.__table__.c
+    assert KnowledgeDocument.__table__.c.storage_path.unique is True
+    assert "chunk_index" in KnowledgeParentChunk.__table__.c
     assert SystemDailyMetric.__table__.c.api_requests.type.__class__.__name__ == "BigInteger"
 
-    # 2. 01-schema.sql 与 007 迁移均包含核心触发器、索引与 CHECK 约束
-    expected_tokens = (
+    # 2. v2 已裁剪的死列必须从 ORM 中彻底移除
+    assert "extra" not in SystemDailyMetric.__table__.c
+    assert "kind" not in RoleBinding.__table__.c
+    assert "mime_type" not in KnowledgeDocument.__table__.c
+    assert "content_sha256" not in KnowledgeDocument.__table__.c
+    assert "char_count" not in KnowledgeParentChunk.__table__.c
+    assert "error_message" not in VoiceProfile.__table__.c
+
+    # 3. 01-schema.sql 核心约束与触发器校验
+    expected_sql_tokens = (
         "system.touch_updated_at()",
         "ck_users_username_nonblank",
         "ck_users_email_nonblank",
+        "ck_users_email_lowercase",
+        "ck_mail_accounts_from_email_lowercase",
         "ck_sessions_expires_after_created",
         "ck_run_attempts_finished_after_created",
         "ck_models_display_name_nonblank",
         "ck_models_quota_unit",
         "ck_models_quota_reset_policy",
         "ck_role_bindings_role",
-        "ck_role_bindings_kind",
         "ck_revision_version_nonneg",
         "ck_bases_name_nonblank",
-        "ck_documents_content_sha256",
         "ck_ingestion_jobs_lease_pair",
         "ck_ingestion_jobs_lease_active_only",
         "ck_ingestion_jobs_started_after_queued",
         "ck_ingestion_jobs_finished_after_started",
         "ck_parent_chunks_index_nonneg",
-        "ck_parent_chunks_char_count_nonneg",
-        "ux_parent_chunks_doc_index",
-        "ix_run_attempts_user_created",
-        "ix_documents_owner_sha256",
+        "trg_threads_touch_updated_at",
+        "trg_users_touch_updated_at",
+        "trg_models_touch_updated_at",
     )
-    for token in expected_tokens:
-        assert token in sql, f"01-schema.sql 缺少字段加固项: {token}"
-        assert token in migration_007, f"007_schema_field_hardening.sql 缺少字段加固项: {token}"
+    for token in expected_sql_tokens:
+        assert token in sql, f"01-schema.sql 缺少 v2 约束/触发器: {token}"
+
+    # 已删除的死约束不应出现在基线
+    for removed_ck in (
+        "ck_role_bindings_kind",
+        "ck_documents_content_sha256",
+        "ck_parent_chunks_char_count_nonneg",
+    ):
+        assert removed_ck not in sql, f"01-schema.sql 仍残留已删除约束: {removed_ck}"
+
+    # 4. 001_v2_schema_cleanup.sql 覆盖全部 v2 增量变更
+    for token in (
+        "ck_users_email_lowercase",
+        "ck_mail_accounts_from_email_lowercase",
+        "trg_threads_touch_updated_at",
+        "trg_users_touch_updated_at",
+        "trg_models_touch_updated_at",
+        "SET NOT NULL",
+    ):
+        assert token in migration_v2, f"001_v2_schema_cleanup.sql 缺少 v2 变更: {token}"

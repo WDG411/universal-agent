@@ -2,10 +2,11 @@
 
 import os
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote_plus
 
 from dotenv import dotenv_values
-from pydantic import Field, PostgresDsn, computed_field
+from pydantic import Field, PostgresDsn, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_ROOT = Path(__file__).resolve().parents[2]
@@ -99,7 +100,7 @@ class JWTSettings(EnvSettings):
     """统一应用密钥与令牌有效期配置"""
 
     secret_key: str = Field(alias="APP_SECRET_KEY")
-    algorithm: str = Field(alias="JWT_ALGORITHM", default="HS256")
+    algorithm: Literal["HS256", "HS384", "HS512"] = Field(alias="JWT_ALGORITHM", default="HS256")
     expire_minutes: int = Field(alias="JWT_ACCESS_EXPIRE_MINUTES", default=15, ge=1, le=60)
     refresh_days: int = Field(alias="AUTH_REFRESH_DAYS", default=30, ge=1, le=90)
     secure_cookie: bool | None = Field(alias="AUTH_COOKIE_SECURE", default=None)
@@ -163,18 +164,12 @@ class RAGSettings(EnvSettings):
     milvus_port: int = Field(alias="MILVUS_PORT", default=19530)
     milvus_collection: str = Field(alias="MILVUS_COLLECTION", default="agent_react_chunks")
     ingestion_concurrency: int = Field(alias="INGESTION_CONCURRENCY", default=2, ge=1, le=16)
-    storage_dir: str = Field(alias="KNOWLEDGE_STORAGE_DIR", default="data/knowledge")
     max_upload_size_bytes: int = Field(alias="MAX_UPLOAD_SIZE_BYTES", default=100 * 1024 * 1024, ge=1024)
 
     @computed_field
     @property
     def milvus_uri(self) -> str:
         return f"http://{self.milvus_host}:{self.milvus_port}"
-
-    @property
-    def storage_path(self) -> Path:
-        path = Path(self.storage_dir)
-        return path if path.is_absolute() else (APP_ROOT / path)
 
 
 def _default_xdg_cache_dir(subdir: str) -> Path:
@@ -259,6 +254,18 @@ class Settings(BaseSettings):
     minio: MinioSettings = Field(default_factory=MinioSettings)
     rag: RAGSettings = Field(default_factory=RAGSettings)
     voice: VoiceSettings = Field(default_factory=VoiceSettings)
+
+    @model_validator(mode="after")
+    def _validate_production_secrets(self) -> "Settings":
+        if not self.app.debug:
+            secret = self.app_secret
+            if len(secret) < 32:
+                raise ValueError("生产环境 APP_SECRET_KEY 长度不得少于 32 字符")
+            lowered = secret.lower()
+            for placeholder in ("dev-only", "change-me", "replace-me", "placeholder", "example"):
+                if placeholder in lowered:
+                    raise ValueError(f"生产环境禁止使用占位符密钥 APP_SECRET_KEY（命中 {placeholder}）")
+        return self
 
     @property
     def app_secret(self) -> str:

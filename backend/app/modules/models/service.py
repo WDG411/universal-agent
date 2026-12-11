@@ -559,6 +559,6 @@ class ModelCatalogService:
             binding = await self.session.get(RoleBinding, {"role": payload.role, "user_id": user.id})
             model = await self._require_role_model(user.id, payload.role, payload.model_id)
             if binding is None:
-                self.session.add(RoleBinding(user_id=user.id, role=payload.role, kind=model.kind, model_id=model.id))
+                self.session.add(RoleBinding(user_id=user.id, role=payload.role, model_id=model.id))
             else:
                 binding.model_id = model.id

@@ -75,14 +75,8 @@ av>=10.0.0
 # LiveKit WebRTC 服务端实时音视频房间接入（与 /api/voice/ws 双协议共存）。
 livekit>=1.0.0
 
-# Notebook & Test
-# 运行本仓库的 Jupyter 学习实验。
-ipykernel>=6.29.0
-# 测试包含纯函数校验、模拟模型工作流与真实存储集成。
-pytest>=8.3.0
-# 让 pytest 执行异步测试和异步 fixture。
-pytest-asyncio>=0.25.0
-# 支持上游 HTTP 请求和 FastAPI 的 HTTP 测试客户端。
+# HTTP & WebSocket Clients
+# 支持上游 HTTP 请求和 FastAPI 的 HTTP 客户端。
 httpx>=0.28.0
 # 使用异步 WebSocket 直连百炼语音识别与合成接口。
 websockets>=15,<18

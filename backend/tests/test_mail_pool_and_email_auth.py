@@ -99,7 +99,7 @@ async def test_send_register_email_code_and_register_flow():
 
     with (
         patch("app.modules.auth.service.is_registration_enabled", AsyncMock(return_value=True)),
-        patch("app.modules.auth.service.ensure_email_code_not_in_cooldown", AsyncMock()),
+        patch("app.modules.auth.service.acquire_email_code_cooldown", AsyncMock()),
         patch("app.modules.auth.service.dispatch_mail_from_pool", AsyncMock(return_value="primary")) as mock_dispatch,
         patch("app.modules.auth.service.store_email_code", AsyncMock()) as mock_store,
     ):

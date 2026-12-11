@@ -23,7 +23,7 @@ router = APIRouter()
 
 
 def _seal_user_password(item: ConsoleUserItem, client_pubkey: str | None) -> ConsoleUserItem:
-    if not client_pubkey or item.password is None:
+    if item.password is None:
         return item
     return item.model_copy(update={"password": seal_secret_for_client(item.password, client_pubkey)})
 

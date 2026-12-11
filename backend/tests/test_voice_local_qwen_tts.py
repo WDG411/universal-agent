@@ -49,6 +49,7 @@ async def test_local_qwen_tts_adapter_streams_wav_with_bearer_token() -> None:
         "voice": "vivian",
         "language": "Chinese",
         "format": "wav",
+        "speed": 1.0,
         "instruct": "自然温和",
     }
 

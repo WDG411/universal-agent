@@ -21,6 +21,7 @@ interface ChatStoreState {  // 定义 ChatStoreState 所使用的字段或可选
   markCancelled: (threadId: string) => void;  // 提供 markCancelled 的值或类型约束。
   setController: (threadId: string, controller?: AbortController) => void;  // 提供 setController 的值或类型约束。
   abortThread: (threadId: string) => void;  // 提供 abortThread 的值或类型约束。
+  removeThread: (threadId: string) => void;
   resetAll: () => void;  // 提供 resetAll 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -106,6 +107,17 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({  // 补全�
   abortThread: (threadId) => {  // 提供 abortThread 的值或类型约束。
     get().controllers[threadId]?.abort();  // 执行 get，更新或消费当前数据。
   },  // 结束或衔接当前声明、表达式或组件参数。
+
+  removeThread: (threadId) => {
+    get().controllers[threadId]?.abort();
+    set((state) => {
+      const nextByThread = { ...state.byThread };
+      delete nextByThread[threadId];
+      const nextControllers = { ...state.controllers };
+      delete nextControllers[threadId];
+      return { byThread: nextByThread, controllers: nextControllers };
+    });
+  },
 
   // 退出时先中止全部请求，再清空模型草稿和每个会话的运行视图。
   resetAll: () => {  // 提供 resetAll 的值或类型约束。

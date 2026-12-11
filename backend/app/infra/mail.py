@@ -61,17 +61,34 @@ def generate_email_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-async def ensure_email_code_not_in_cooldown(email: str, *, purpose: str = "register") -> None:
+async def acquire_email_code_cooldown(email: str, *, purpose: str = "register") -> None:
+    """使用原子 SET NX EX 抢占发信冷却锁，杜绝并发请求绕过冷却重复触发 SMTP。"""
+    key = _cooldown_key(purpose, email)
     try:
-        ttl = await get_redis().ttl(_cooldown_key(purpose, email))
+        client = get_redis()
+        acquired = await client.set(key, "1", nx=True, ex=EMAIL_CODE_COOLDOWN_SECONDS)
+        if not acquired:
+            ttl = await client.ttl(key)
+            wait_seconds = ttl if (ttl and ttl > 0) else EMAIL_CODE_COOLDOWN_SECONDS
+            raise ApplicationError(
+                f"发送过于频繁，请在 {wait_seconds} 秒后重试",
+                code="EMAIL_CODE_COOLDOWN",
+                status_code=429,
+            )
     except RedisError as exc:
         raise ApplicationError("验证码服务暂不可用", code="EMAIL_CODE_UNAVAILABLE", status_code=503) from exc
-    if ttl and ttl > 0:
-        raise ApplicationError(
-            f"发送过于频繁，请在 {ttl} 秒后重试",
-            code="EMAIL_CODE_COOLDOWN",
-            status_code=429,
-        )
+
+
+async def release_email_code_cooldown(email: str, *, purpose: str = "register") -> None:
+    """SMTP 发送失败时回滚冷却锁，避免因上游瞬时故障锁死用户重试。"""
+    try:
+        await get_redis().delete(_cooldown_key(purpose, email))
+    except RedisError:
+        pass
+
+
+async def ensure_email_code_not_in_cooldown(email: str, *, purpose: str = "register") -> None:
+    await acquire_email_code_cooldown(email, purpose=purpose)
 
 
 async def store_email_code(email: str, code: str, *, purpose: str = "register") -> None:

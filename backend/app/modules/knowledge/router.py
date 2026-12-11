@@ -52,7 +52,7 @@ def _seal_knowledge_settings(
     response: KnowledgeSettingsResponse,
     client_pubkey: str | None,
 ) -> KnowledgeSettingsResponse:
-    if not client_pubkey or response.mineru_token is None:
+    if response.mineru_token is None:
         return response
     return response.model_copy(
         update={"mineru_token": seal_secret_for_client(response.mineru_token, client_pubkey)},

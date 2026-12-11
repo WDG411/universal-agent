@@ -167,8 +167,17 @@ export async function authorizedRequest<T>({
 
   if (!auth || getStatus(response) !== 401) return response;
 
-  const replacement = await refreshAccessToken(sent);
-  signal?.throwIfAborted();
+  let replacement: string | null;
+  try {
+    replacement = await refreshAccessToken(sent);
+  } catch (error) {
+    await discard?.(response);
+    throw error;
+  }
+  if (signal?.aborted) {
+    await discard?.(response);
+    signal.throwIfAborted();
+  }
 
   if (startedSessionKey !== null && boundSessionKey !== startedSessionKey) {
     await discard?.(response);

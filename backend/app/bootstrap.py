@@ -125,9 +125,7 @@ async def lifespan(app: FastAPI):
             await execution.wait_background_reviews(timeout=5.0)
             for task in background_tasks:
                 task.cancel()
-            for task in background_tasks:
-                with suppress(asyncio.CancelledError):
-                    await task
+            await asyncio.gather(*background_tasks, return_exceptions=True)
     finally:
         logger.info("应用关闭中，开始释放基础设施连接")
         await model_registry.aclose()

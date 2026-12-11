@@ -1,6 +1,6 @@
 BEGIN;
 
--- PostgreSQL 数据卷首次初始化时执行，直接建立当前最新业务表、触发器与索引。
+-- PostgreSQL 数据卷首次初始化时执行（v2 冻结基线），直接建立最新业务表、触发器与索引。
 -- 架构规范：全库统一采用「逻辑外键」，不建立物理 FOREIGN KEY 约束，所有关联一致性与级联清理均由后端应用层事务显式维护。
 CREATE SCHEMA identity;       -- 账户、登录会话、刷新令牌与私有复刻音色
 CREATE SCHEMA conversation;   -- 会话元数据与执行尝试记录
@@ -23,7 +23,9 @@ $$;
 CREATE TABLE identity.users (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     username varchar(80) NOT NULL UNIQUE CONSTRAINT ck_users_username_nonblank CHECK (length(btrim(username)) > 0),
-    email varchar(255) NOT NULL UNIQUE CONSTRAINT ck_users_email_nonblank CHECK (length(btrim(email)) > 0),
+    email varchar(255) NOT NULL UNIQUE
+        CONSTRAINT ck_users_email_nonblank CHECK (length(btrim(email)) > 0)
+        CONSTRAINT ck_users_email_lowercase CHECK (email = lower(email)),
     password_hash varchar(255) NOT NULL,
     status varchar(30) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
     last_login_at timestamptz,
@@ -31,7 +33,16 @@ CREATE TABLE identity.users (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_users_created_at ON identity.users (created_at);
-CREATE TRIGGER trg_users_touch_updated_at BEFORE UPDATE ON identity.users FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+CREATE TRIGGER trg_users_touch_updated_at
+BEFORE UPDATE ON identity.users
+FOR EACH ROW
+WHEN (
+    OLD.username IS DISTINCT FROM NEW.username
+    OR OLD.email IS DISTINCT FROM NEW.email
+    OR OLD.password_hash IS DISTINCT FROM NEW.password_hash
+    OR OLD.status IS DISTINCT FROM NEW.status
+)
+EXECUTE FUNCTION system.touch_updated_at();
 
 CREATE TABLE identity.roles (
     code varchar(40) PRIMARY KEY CONSTRAINT ck_roles_code_nonblank CHECK (length(btrim(code)) > 0),
@@ -136,12 +147,19 @@ CREATE TABLE conversation.threads (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_threads_owner_pin_activity ON conversation.threads (user_id, pinned_at DESC NULLS LAST, updated_at DESC);
-CREATE TRIGGER trg_threads_touch_updated_at BEFORE UPDATE ON conversation.threads FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+CREATE TRIGGER trg_threads_touch_updated_at
+BEFORE UPDATE ON conversation.threads
+FOR EACH ROW
+WHEN (
+    OLD.title IS DISTINCT FROM NEW.title
+    OR OLD.title_source IS DISTINCT FROM NEW.title_source
+)
+EXECUTE FUNCTION system.touch_updated_at();
 
 CREATE TABLE conversation.run_attempts (
     id uuid PRIMARY KEY,
     thread_id uuid NOT NULL,               -- 逻辑外键 -> conversation.threads.id
-    user_id bigint,                        -- 逻辑外键 -> identity.users.id
+    user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id
     graph_version text NOT NULL,
     operation varchar(16) NOT NULL CHECK (operation IN ('start', 'resume')),
     status varchar(16) NOT NULL CHECK (status IN ('running', 'completed', 'interrupted', 'cancelled', 'error')),
@@ -153,7 +171,7 @@ CREATE TABLE conversation.run_attempts (
     CONSTRAINT ck_run_attempts_finished_after_created CHECK (finished_at IS NULL OR finished_at >= created_at)
 );
 CREATE INDEX ix_run_attempts_thread_time ON conversation.run_attempts (thread_id, created_at);
-CREATE INDEX ix_run_attempts_user_created ON conversation.run_attempts (user_id, created_at DESC) WHERE user_id IS NOT NULL;
+CREATE INDEX ix_run_attempts_user_created ON conversation.run_attempts (user_id, created_at DESC);
 CREATE INDEX ix_run_attempts_running_created ON conversation.run_attempts (created_at) WHERE status = 'running';
 CREATE INDEX ix_run_attempts_finished_at ON conversation.run_attempts (finished_at) WHERE finished_at IS NOT NULL;
 CREATE INDEX ix_run_attempts_created_status ON conversation.run_attempts (created_at, status);
@@ -172,6 +190,7 @@ CREATE TABLE model_catalog.platforms (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX ix_platforms_owner_name ON model_catalog.platforms (user_id, name, id);
 CREATE TRIGGER trg_platforms_touch_updated_at BEFORE UPDATE ON model_catalog.platforms FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
 
 CREATE TABLE model_catalog.models (
@@ -202,12 +221,32 @@ CREATE INDEX ix_models_platform ON model_catalog.models (platform_id);
 CREATE UNIQUE INDEX ux_models_owner_platform_upstream_lower ON model_catalog.models (user_id, platform_id, lower(upstream_name));
 CREATE INDEX ix_models_owner_kind_id ON model_catalog.models (user_id, kind, id);
 CREATE INDEX ix_models_owner_upstream_lower ON model_catalog.models (user_id, lower(upstream_name));
-CREATE TRIGGER trg_models_touch_updated_at BEFORE UPDATE ON model_catalog.models FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+CREATE TRIGGER trg_models_touch_updated_at
+BEFORE UPDATE ON model_catalog.models
+FOR EACH ROW
+WHEN (
+    OLD.user_id IS DISTINCT FROM NEW.user_id
+    OR OLD.catalog_id IS DISTINCT FROM NEW.catalog_id
+    OR OLD.display_name IS DISTINCT FROM NEW.display_name
+    OR OLD.upstream_name IS DISTINCT FROM NEW.upstream_name
+    OR OLD.platform_id IS DISTINCT FROM NEW.platform_id
+    OR OLD.kind IS DISTINCT FROM NEW.kind
+    OR OLD.enabled IS DISTINCT FROM NEW.enabled
+    OR OLD.temperature IS DISTINCT FROM NEW.temperature
+    OR OLD.max_tokens IS DISTINCT FROM NEW.max_tokens
+    OR OLD.disable_thinking IS DISTINCT FROM NEW.disable_thinking
+    OR OLD.dimensions IS DISTINCT FROM NEW.dimensions
+    OR OLD.quota_total IS DISTINCT FROM NEW.quota_total
+    OR OLD.quota_unit IS DISTINCT FROM NEW.quota_unit
+    OR OLD.quota_reset_policy IS DISTINCT FROM NEW.quota_reset_policy
+    OR OLD.quota_expires_at IS DISTINCT FROM NEW.quota_expires_at
+    OR OLD.quota_exhausted IS DISTINCT FROM NEW.quota_exhausted
+)
+EXECUTE FUNCTION system.touch_updated_at();
 
 CREATE TABLE model_catalog.role_bindings (
     user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id
     role text NOT NULL CONSTRAINT ck_role_bindings_role CHECK (role IN ('router', 'chitchat', 'normal', 'reviewer', 'query_expansion', 'embedding', 'rerank', 'document_repair', 'chunking_advisor')),
-    kind text NOT NULL CONSTRAINT ck_role_bindings_kind CHECK (kind IN ('chat', 'embedding', 'rerank')),
     model_id text NOT NULL,                -- 逻辑外键 -> model_catalog.models.id
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (user_id, role)
@@ -244,12 +283,11 @@ CREATE TABLE identity.voice_profiles (
     name varchar(80) NOT NULL CHECK (length(btrim(name)) > 0),
     upstream_voice_id text NOT NULL CHECK (length(btrim(upstream_voice_id)) > 0),
     status varchar(16) NOT NULL CHECK (status IN ('pending', 'ready', 'failed')),
-    error_message varchar(500),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_voice_profiles_owner ON identity.voice_profiles (user_id, created_at DESC);
-CREATE INDEX ix_voice_profiles_model ON identity.voice_profiles (model_id);
+CREATE INDEX ix_voice_profiles_owner_model ON identity.voice_profiles (user_id, model_id);
 CREATE TRIGGER trg_voice_profiles_touch_updated_at BEFORE UPDATE ON identity.voice_profiles FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
 
 -- =============================================================================
@@ -276,7 +314,6 @@ CREATE TABLE knowledge.bases (
     rerank_model text GENERATED ALWAYS AS (NULLIF(config->>'rerank_model', '')) STORED -- 逻辑外键 -> model_catalog.models.id
 );
 CREATE INDEX ix_bases_owner_activity ON knowledge.bases (user_id, updated_at DESC);
-CREATE INDEX ix_bases_embedding_model ON knowledge.bases (embedding_model);
 CREATE INDEX ix_bases_owner_embedding_model ON knowledge.bases (user_id, embedding_model);
 CREATE INDEX ix_bases_owner_rerank_model ON knowledge.bases (user_id, rerank_model);
 CREATE TRIGGER trg_bases_touch_updated_at BEFORE UPDATE ON knowledge.bases FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
@@ -287,9 +324,7 @@ CREATE TABLE knowledge.documents (
     user_id bigint NOT NULL,               -- 逻辑外键 -> identity.users.id
     file_name varchar(255) NOT NULL CONSTRAINT ck_documents_file_name_nonblank CHECK (length(btrim(file_name)) > 0),
     file_type varchar(30) NOT NULL CONSTRAINT ck_documents_file_type_nonblank CHECK (length(btrim(file_type)) > 0),
-    mime_type varchar(120),
     size_bytes bigint NOT NULL CHECK (size_bytes > 0),
-    content_sha256 char(64) CONSTRAINT ck_documents_content_sha256 CHECK (content_sha256 IS NULL OR content_sha256 ~ '^[0-9a-f]{64}$'),
     storage_path text NOT NULL UNIQUE,
     enabled boolean NOT NULL DEFAULT true,
     status varchar(30) NOT NULL DEFAULT 'uploaded' CHECK (status IN ('uploaded', 'processing', 'ready', 'failed')),
@@ -304,8 +339,8 @@ CREATE TABLE knowledge.documents (
 );
 CREATE INDEX ix_documents_base_time ON knowledge.documents (kb_id, created_at DESC);
 CREATE INDEX ix_documents_owner_time ON knowledge.documents (user_id, created_at DESC);
+CREATE INDEX ix_documents_created_at ON knowledge.documents (created_at);
 CREATE INDEX ix_documents_owner_kb_ready ON knowledge.documents (user_id, kb_id) WHERE status = 'ready' AND enabled = true;
-CREATE INDEX ix_documents_owner_sha256 ON knowledge.documents (user_id, content_sha256) WHERE content_sha256 IS NOT NULL;
 CREATE TRIGGER trg_documents_touch_updated_at BEFORE UPDATE ON knowledge.documents FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
 
 CREATE TABLE knowledge.ingestion_jobs (
@@ -339,7 +374,6 @@ CREATE INDEX ix_ingestion_jobs_fifo ON knowledge.ingestion_jobs (queued_at, id)
     WHERE status IN ('queued', 'parsing', 'indexing');
 CREATE INDEX ix_ingestion_jobs_lease ON knowledge.ingestion_jobs (lease_until, queued_at, id)
     WHERE status IN ('queued', 'parsing', 'indexing');
-CREATE INDEX ix_ingestion_jobs_embedding_model ON knowledge.ingestion_jobs (embedding_model);
 CREATE INDEX ix_ingestion_jobs_owner_embedding_history ON knowledge.ingestion_jobs (user_id, embedding_model, id DESC);
 CREATE INDEX ix_ingestion_jobs_doc_succeeded ON knowledge.ingestion_jobs (doc_id, id DESC) WHERE status = 'succeeded';
 CREATE INDEX ix_ingestion_jobs_finished_at ON knowledge.ingestion_jobs (finished_at) WHERE finished_at IS NOT NULL;
@@ -350,10 +384,8 @@ CREATE TABLE knowledge.parent_chunks (
     chunk_index integer NOT NULL DEFAULT 0 CONSTRAINT ck_parent_chunks_index_nonneg CHECK (chunk_index >= 0),
     section_path text[] NOT NULL DEFAULT '{}',
     content text NOT NULL,
-    char_count integer NOT NULL DEFAULT 0 CONSTRAINT ck_parent_chunks_char_count_nonneg CHECK (char_count >= 0),
     created_at timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX ix_parent_chunks_doc ON knowledge.parent_chunks (doc_id);
 CREATE UNIQUE INDEX ux_parent_chunks_doc_index ON knowledge.parent_chunks (doc_id, chunk_index);
 
 
@@ -395,7 +427,9 @@ CREATE TABLE system.mail_accounts (
     use_tls boolean NOT NULL DEFAULT true,
     username varchar(255) NOT NULL CHECK (length(btrim(username)) > 0),
     password_ciphertext bytea NOT NULL,
-    from_email varchar(255) NOT NULL CHECK (length(btrim(from_email)) > 0),
+    from_email varchar(255) NOT NULL
+        CHECK (length(btrim(from_email)) > 0)
+        CONSTRAINT ck_mail_accounts_from_email_lowercase CHECK (from_email = lower(from_email)),
     from_name varchar(120) NOT NULL DEFAULT 'Universal Agent',
     enabled boolean NOT NULL DEFAULT true,
     priority integer NOT NULL DEFAULT 100 CHECK (priority BETWEEN 0 AND 10000),
@@ -405,6 +439,7 @@ CREATE TABLE system.mail_accounts (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_mail_accounts_dispatch ON system.mail_accounts (enabled, priority ASC, last_used_at ASC NULLS FIRST);
+CREATE UNIQUE INDEX ux_mail_accounts_endpoint ON system.mail_accounts (smtp_host, username, lower(from_email));
 CREATE TRIGGER trg_mail_accounts_touch_updated_at BEFORE UPDATE ON system.mail_accounts FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
 
 
@@ -419,7 +454,6 @@ CREATE TABLE system.daily_metrics (
     mail_sent integer NOT NULL DEFAULT 0 CHECK (mail_sent >= 0),
     mail_failed integer NOT NULL DEFAULT 0 CHECK (mail_failed >= 0),
     api_requests bigint NOT NULL DEFAULT 0 CHECK (api_requests >= 0),
-    extra jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(extra) = 'object'),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TRIGGER trg_daily_metrics_touch_updated_at BEFORE UPDATE ON system.daily_metrics FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();

@@ -15,9 +15,11 @@ from uuid import UUID
 
 from fastapi import WebSocket, WebSocketDisconnect
 
-from app.core.exceptions import UnauthorizedError
+from app.core.config import settings
+from app.core.exceptions import ApplicationError, UnauthorizedError
 from app.core.security import decode_access_token
 from app.infra.database import open_session
+from app.infra.redis import enforce_rate_limit
 from app.infra.speech import (
     MAX_ASR_WAV_BYTES,
     PCM_STREAM_MEDIA_TYPE,
@@ -93,6 +95,21 @@ class _WsVoiceTransportAdapter:
         await self._send_json({"type": "done", "turn_id": self._turn_id, "status": status})
 
 
+_MAX_WS_CONNECTIONS_PER_USER = 4
+_ACTIVE_WS_BY_USER: dict[int, int] = {}
+
+
+def _check_ws_origin(websocket: WebSocket) -> None:
+    """仅当客户端发送 Origin 头（浏览器环境）时校验白名单，放行原生移动端无 Origin 连接。"""
+    origin = websocket.headers.get("origin")
+    if not origin:
+        return
+    http_scheme = "https" if websocket.url.scheme == "wss" else "http"
+    same_origin = f"{http_scheme}://{websocket.url.netloc}"
+    if origin != same_origin and origin not in settings.app.cors_origins:
+        raise ApplicationError("WebSocket 来源不受信任", code="WS_ORIGIN_FORBIDDEN", status_code=403)
+
+
 async def _authenticate_ws(websocket: WebSocket) -> AccessIdentity:
     auth_header = websocket.headers.get("authorization", "")
     token = ""
@@ -123,11 +140,24 @@ async def handle_voice_websocket(
 ) -> None:
     """管理单条全双工语音 WebSocket 连接生命周期。"""
     try:
+        _check_ws_origin(websocket)
+    except ApplicationError as exc:
+        await websocket.close(code=4403, reason=exc.message[:100])
+        return
+
+    try:
         identity = await _authenticate_ws(websocket)
     except UnauthorizedError as exc:
         await websocket.accept()
         await websocket.close(code=4401, reason=exc.message[:100])
         return
+
+    current_conns = _ACTIVE_WS_BY_USER.get(identity.user_id, 0)
+    if current_conns >= _MAX_WS_CONNECTIONS_PER_USER:
+        await websocket.accept()
+        await websocket.close(code=4429, reason="并发语音连接数超限")
+        return
+    _ACTIVE_WS_BY_USER[identity.user_id] = current_conns + 1
 
     await websocket.accept()
     send_lock = asyncio.Lock()
@@ -301,6 +331,11 @@ async def handle_voice_websocket(
                     pcm_buffer.clear()
                     if not pcm_snapshot:
                         continue
+                    try:
+                        await enforce_rate_limit("voice-ws-turn", str(identity.user_id), settings.redis.runs_per_minute)
+                    except ApplicationError as exc:
+                        await send_json_safe({"type": "error", "code": exc.code, "message": exc.message})
+                        continue
                     await cancel_active_turn(notify_abort=False)
                     turn_counter += 1
                     active_turn_task = asyncio.create_task(
@@ -311,12 +346,22 @@ async def handle_voice_websocket(
                     pcm_buffer.clear()
                     if not text:
                         continue
+                    try:
+                        await enforce_rate_limit("voice-ws-turn", str(identity.user_id), settings.redis.runs_per_minute)
+                    except ApplicationError as exc:
+                        await send_json_safe({"type": "error", "code": exc.code, "message": exc.message})
+                        continue
                     await cancel_active_turn(notify_abort=False)
                     turn_counter += 1
                     active_turn_task = asyncio.create_task(run_turn(turn_counter, None, text))
         except WebSocketDisconnect:
             pass
         finally:
+            remaining = _ACTIVE_WS_BY_USER.get(identity.user_id, 1) - 1
+            if remaining <= 0:
+                _ACTIVE_WS_BY_USER.pop(identity.user_id, None)
+            else:
+                _ACTIVE_WS_BY_USER[identity.user_id] = remaining
             if revoke_watcher is not None and not revoke_watcher.done():
                 revoke_watcher.cancel()
                 with suppress(asyncio.CancelledError, Exception):

@@ -23,7 +23,7 @@ router = APIRouter()
 
 
 def _seal_mail_password(item: MailAccountItem, client_pubkey: str | None) -> MailAccountItem:
-    if not client_pubkey or item.password is None:
+    if item.password is None:
         return item
     return item.model_copy(update={"password": seal_secret_for_client(item.password, client_pubkey)})
 

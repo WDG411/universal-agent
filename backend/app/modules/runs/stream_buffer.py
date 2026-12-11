@@ -12,7 +12,6 @@ from sqlalchemy import select
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.redis import cache_key, get_blocking_redis, get_redis
-from app.modules.conversations.models import ChatThread
 
 from .repository import RunAttempt
 
@@ -66,14 +65,12 @@ async def verify_run_owner(run_id: str, user_id: int) -> str | None:
     except (RedisError, ValueError, TypeError):
         pass
 
-    # 2. 回源 PostgreSQL 校验 RunAttempt -> ChatThread 归属
+    # 2. 回源 PostgreSQL 直接校验 RunAttempt.user_id 归属（v2 非空列，免 JOIN conversation.threads）
     try:
         run_uuid = UUID(run_id_hex)
         async with open_session() as session:
             owner_id = await session.scalar(
-                select(ChatThread.user_id)
-                .join(RunAttempt, RunAttempt.thread_id == ChatThread.id)
-                .where(RunAttempt.id == run_uuid)
+                select(RunAttempt.user_id).where(RunAttempt.id == run_uuid)
             )
         if owner_id == user_id:
             return run_id_hex

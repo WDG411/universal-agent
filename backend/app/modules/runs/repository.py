@@ -26,7 +26,7 @@ class RunAttempt(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     thread_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
-    user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     graph_version: Mapped[str] = mapped_column(Text, nullable=False)
     operation: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[RunAttemptStatus] = mapped_column(String(16), nullable=False)
@@ -45,7 +45,7 @@ class RunAttemptRepository:
         *,
         graph_version: str,
         operation: Literal["start", "resume"],
-        user_id: int | None = None,
+        user_id: int,
     ) -> None:
         async with open_session() as session:
             session.add(RunAttempt(

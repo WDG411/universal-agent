@@ -23,6 +23,7 @@ from anyio import to_thread
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
+from app.infra.garbage_collector import enforce_voice_cache_limit
 from app.infra.object_storage import get_object_storage, is_minio_uri, make_voice_object_key
 from app.infra.speech import (
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
@@ -55,52 +56,6 @@ def ensure_voice_tmp_dir() -> Path:
     tmp_dir = settings.voice.tmp_path
     tmp_dir.mkdir(parents=True, exist_ok=True)
     return tmp_dir
-
-
-def _dir_size_bytes(root: Path) -> int:
-    total = 0
-    if not root.exists():
-        return 0
-    for item in root.rglob("*"):
-        if item.is_file():
-            try:
-                total += item.stat().st_size
-            except OSError:
-                continue
-    return total
-
-
-def enforce_voice_cache_limit(cache_root: Path, max_bytes: int, *, keep_dir: Path | None = None) -> None:
-    """按最近访问时间（mtime）淘汰超出容量上限的音色缓存目录，避免磁盘无限增长。"""
-    if not cache_root.is_dir() or max_bytes <= 0:
-        return
-    keep_resolved = keep_dir.resolve() if keep_dir is not None else None
-    entries: list[tuple[float, int, Path]] = []
-    total = 0
-    for user_dir in cache_root.iterdir():
-        if not user_dir.is_dir():
-            continue
-        for voice_dir in user_dir.iterdir():
-            if not voice_dir.is_dir() or voice_dir.name.startswith("."):
-                continue
-            size = _dir_size_bytes(voice_dir)
-            total += size
-            try:
-                mtime = voice_dir.stat().st_mtime
-            except OSError:
-                mtime = 0.0
-            entries.append((mtime, size, voice_dir))
-    if total <= max_bytes:
-        return
-    entries.sort(key=lambda item: item[0])
-    for _, size, voice_dir in entries:
-        if total <= max_bytes:
-            break
-        if keep_resolved is not None and voice_dir.resolve() == keep_resolved:
-            continue
-        remove_onnx_voice_dir(voice_dir)
-        total -= size
-        logger.info("已按 LRU 淘汰过期音色缓存", voice_dir=str(voice_dir), freed_bytes=size)
 
 
 def _extract_and_swap_atomic(

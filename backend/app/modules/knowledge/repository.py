@@ -197,7 +197,6 @@ class KnowledgeRepository:
                     chunk_index=idx,
                     section_path=chunk.section_path,
                     content=chunk.content,
-                    char_count=len(chunk.content),
                 )
                 for idx, chunk in enumerate(parent_chunks)
             ]

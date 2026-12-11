@@ -54,8 +54,6 @@ async def console(
     if not include_secrets:
         stripped = [platform.model_copy(update={"api_key": None}) for platform in response.platforms]
         return response.model_copy(update={"platforms": stripped})
-    if not client_pubkey:
-        return response
     sealed_platforms = [
         platform.model_copy(update={"api_key": seal_secret_for_client(platform.api_key, client_pubkey)})
         for platform in response.platforms

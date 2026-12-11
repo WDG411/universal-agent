@@ -6,12 +6,17 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import get_logger
 from app.core.security import decrypt_password
+from app.infra.milvus import collection_name_for_model, delete_vectors_for_collection
+from app.infra.object_storage import get_object_storage, is_minio_uri, make_checkpoint_prefix
 from app.infra.redis import cache_delete, cache_sessions_revoked, rbac_user_roles_key
 from app.modules.auth.models import LoginSession, User, UserRole
 from app.modules.auth.sessions import REVOCATION_CHANNEL
 
 from .schemas import ConsoleUserItem, UserStatus
+
+logger = get_logger(__name__)
 
 
 def pick_primary_role(role_codes: list[str]) -> str:
@@ -185,16 +190,63 @@ class ConsoleUsersRepository:
         return len(revoked_ids)
 
     async def delete_user(self, user: User) -> int:
-        """遵循逻辑外键规范：在同一事务内显式撤销会话、清理全部关联子表并置空审计引用后删除用户。"""
+        """遵循逻辑外键规范：在同一事务内显式撤销会话、清理全部关联子表与 LangGraph 检查点，提交后异步清理 MinIO/Milvus 外部资产。"""
         user_id = user.id
-        revoked_ids = await self._revoke_active_sessions_in_tx(user_id)
         params = {"uid": user_id}
+
+        # 事务提交前先快照待清理的外部资产标识（线程检查点、文档与音色 MinIO 对象、Milvus 向量代际）
+        thread_ids = [
+            str(row[0])
+            for row in (
+                await self.session.execute(
+                    text("SELECT id::text FROM conversation.threads WHERE user_id = :uid"), params,
+                )
+            ).all()
+        ]
+        doc_rows = (
+            await self.session.execute(
+                text("SELECT id, storage_path FROM knowledge.documents WHERE user_id = :uid"), params,
+            )
+        ).all()
+        kb_ids = [
+            str(row[0])
+            for row in (
+                await self.session.execute(
+                    text("SELECT id::text FROM knowledge.bases WHERE user_id = :uid"), params,
+                )
+            ).all()
+        ]
+        voice_uris = [
+            str(row[0])
+            for row in (
+                await self.session.execute(
+                    text("SELECT upstream_voice_id FROM identity.voice_profiles WHERE user_id = :uid"), params,
+                )
+            ).all()
+            if isinstance(row[0], str) and is_minio_uri(row[0])
+        ]
+        vector_generations = [
+            (str(row[0]), str(row[1]))
+            for row in (
+                await self.session.execute(
+                    text(
+                        "SELECT DISTINCT embedding_model, catalog_id::text "
+                        "FROM knowledge.ingestion_jobs "
+                        "WHERE user_id = :uid AND catalog_id IS NOT NULL"
+                    ),
+                    params,
+                )
+            ).all()
+            if row[0] and row[1]
+        ]
+
+        revoked_ids = await self._revoke_active_sessions_in_tx(user_id)
         cleanup_statements = (
             "DELETE FROM identity.refresh_tokens WHERE session_id IN (SELECT id FROM identity.sessions WHERE user_id = :uid)",
             "DELETE FROM identity.sessions WHERE user_id = :uid",
             "DELETE FROM identity.user_roles WHERE user_id = :uid",
             "DELETE FROM identity.voice_profiles WHERE user_id = :uid",
-            "DELETE FROM conversation.run_attempts WHERE thread_id IN (SELECT id FROM conversation.threads WHERE user_id = :uid)",
+            "DELETE FROM conversation.run_attempts WHERE user_id = :uid",
             "DELETE FROM conversation.threads WHERE user_id = :uid",
             "DELETE FROM knowledge.parent_chunks WHERE doc_id IN (SELECT id FROM knowledge.documents WHERE user_id = :uid)",
             "DELETE FROM knowledge.ingestion_jobs WHERE user_id = :uid",
@@ -210,8 +262,58 @@ class ConsoleUsersRepository:
         )
         for sql in cleanup_statements:
             await self.session.execute(text(sql), params)
+        if thread_ids:
+            for cp_table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+                await self.session.execute(
+                    text(f"DELETE FROM {cp_table} WHERE thread_id = ANY(:tids)"),
+                    {"tids": thread_ids},
+                )
         await self.session.delete(user)
         await self.session.commit()
         await cache_delete(rbac_user_roles_key(user_id))
         await cache_sessions_revoked(revoked_ids)
+
+        # 事务提交后尽力清理外部 MinIO 对象与 Milvus 向量，失败仅记录告警并由定时 GC 兜底
+        await self._cleanup_external_user_assets(
+            user_id=user_id,
+            doc_rows=doc_rows,
+            voice_uris=voice_uris,
+            kb_ids=kb_ids,
+            vector_generations=vector_generations,
+        )
         return len(revoked_ids)
+
+    @staticmethod
+    async def _cleanup_external_user_assets(
+        *,
+        user_id: int,
+        doc_rows: list[tuple[object, object]],
+        voice_uris: list[str],
+        kb_ids: list[str],
+        vector_generations: list[tuple[str, str]],
+    ) -> None:
+        storage = get_object_storage()
+        for doc_id, storage_path in doc_rows:
+            try:
+                if isinstance(storage_path, str) and is_minio_uri(storage_path):
+                    await storage.delete_object(storage_path)
+                await storage.delete_prefix(make_checkpoint_prefix(doc_id))  # type: ignore[arg-type]
+            except Exception:  # noqa: BLE001
+                logger.warning("删号后清理文档 MinIO 资产失败（交由 GC 兜底）", user_id=user_id, doc_id=str(doc_id))
+        for uri in voice_uris:
+            try:
+                await storage.delete_object(uri)
+            except Exception:  # noqa: BLE001
+                logger.warning("删号后清理音色 MinIO 资产失败（交由 GC 兜底）", user_id=user_id)
+        if kb_ids and vector_generations:
+            expr = "kb_id in [" + ", ".join(f'"{kid}"' for kid in kb_ids) + "]"
+            seen_cols: set[str] = set()
+            for model_name, catalog_id in vector_generations:
+                col = collection_name_for_model(model_name, catalog_id)
+                if col in seen_cols:
+                    continue
+                seen_cols.add(col)
+                try:
+                    await delete_vectors_for_collection(col, expr)
+                except Exception:  # noqa: BLE001
+                    logger.warning("删号后清理 Milvus 向量失败", user_id=user_id, collection=col)

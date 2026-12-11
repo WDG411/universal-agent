@@ -51,7 +51,7 @@ services:  # 声明应用依赖的服务进程。
 
   minio:  # 保存 Milvus 产生的向量对象文件。
     # Milvus 用 MinIO 保存向量系统的对象数据，业务文档与语音模型包也统一持久化在此。
-    image: minio/minio:RELEASE.2022-10-24T18-35-07Z  # 锁定容器运行使用的镜像标签。
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z  # 锁定容器运行使用的镜像标签（已修复 CVE-2023-28432）。
     container_name: learn-agent-minio  # 维持本机排查时可识别的容器名。
     environment:  # 将下面的环境参数传给容器进程。
       # Milvus 使用相同的 Compose 环境变量获取对象存储凭证。
@@ -107,7 +107,8 @@ services:  # 声明应用依赖的服务进程。
       - learn-agent-net  # 所有服务共用的内部网络。
 
   # 用于浏览向量库的管理界面。启动时等待 Milvus 健康，并通过内部网络连接。
-  attu:  # 通过浏览器查看 Milvus 索引。
+  attu:  # 通过浏览器查看 Milvus 索引（仅调试环境显式启用 --profile debug）。
+    profiles: ["debug"]
     image: zilliz/attu:v3.0.0-beta.6  # 锁定容器运行使用的镜像标签。
     container_name: learn-agent-attu  # 维持本机排查时可识别的容器名。
     ports:  # 配置从宿主机到容器的端口映射。

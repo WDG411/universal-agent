@@ -103,6 +103,14 @@ def _make_real_mp3_bytes(duration_sec: float = 0.6, rate: int = 24_000) -> bytes
     return buf.getvalue()
 
 
+@pytest.fixture(autouse=True)
+def _bypass_ws_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _noop_rate_limit(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ws_stream, "enforce_rate_limit", _noop_rate_limit)
+
+
 @pytest.mark.asyncio
 async def test_ws_voice_text_turn_emits_transcript_tokens_audio_and_done(monkeypatch: pytest.MonkeyPatch) -> None:
     identity = AccessIdentity(user_id=42, sid=uuid4())

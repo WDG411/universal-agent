@@ -19,6 +19,7 @@ import {
 } from '@/features/conversations/api';
 import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/components/ThreadSidebar';
 import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/attachments';
+import { useChatStore } from '@/features/conversations/runtime/store';
 import { useDiagnostics } from '@/features/diagnostics/controller';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
 import { useAutoSelectDefaultRoles } from '@/features/models/useAutoSelectDefaultRoles';
@@ -82,7 +83,11 @@ export function AppLayout() {
   }, [navigate]);
 
   async function handleRenameThread(targetId: string, title: string) {
-    await renameThreadMutation.mutateAsync({ thread_id: targetId, title });
+    try {
+      await renameThreadMutation.mutateAsync({ thread_id: targetId, title });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '重命名会话失败');
+    }
   }
 
   async function handlePinThread(targetId: string, pinned: boolean) {
@@ -94,8 +99,9 @@ export function AppLayout() {
     }
   }
 
-  // 乐观删除：先立即切离已删会话并从缓存移除，后台异步执行删除。
+  // 乐观删除：先中止在途流并切离已删会话，再异步清理缓存与后端数据。
   function handleDeleteThread(targetId: string) {
+    useChatStore.getState().abortThread(targetId);
     if (targetId === threadId) {
       navigate('/');
     }

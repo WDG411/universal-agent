@@ -65,6 +65,7 @@ interface InspectorState {
   appendEvent: (threadId: string, event: AgentSseEvent, prompt?: string, resumedInterruptId?: string) => void;
   finishStream: (threadId: string, runId: string) => void;
   clearThreadEvents: (threadId: string) => void;
+  removeThread: (threadId: string) => void;
   resetAll: () => void;
 }
 
@@ -161,6 +162,18 @@ export const useInspectorStore = create<InspectorState>((set) => ({
 
   clearThreadEvents: (threadId) =>
     set((state) => ({ turnsByThread: { ...state.turnsByThread, [threadId]: [] } })),
+
+  removeThread: (threadId) =>
+    set((state) => {
+      if (!(threadId in state.turnsByThread) && !(threadId in state.liveStateByThread)) {
+        return state;
+      }
+      const turnsByThread = { ...state.turnsByThread };
+      delete turnsByThread[threadId];
+      const liveStateByThread = { ...state.liveStateByThread };
+      delete liveStateByThread[threadId];
+      return { turnsByThread, liveStateByThread };
+    }),
 
   resetAll: () => set({ activeTabId: SSE_TAB_ID, tabs: [], turnsByThread: {}, liveStateByThread: {} }),
 }));
