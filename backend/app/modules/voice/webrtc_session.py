@@ -161,13 +161,15 @@ class _ServerVadResult:
     speech_ended: bool = False
     barge_in: bool = False
     utterance_wav: bytes | None = None
+    amplitude: float = 0.0
 
 
 class _ServerVadSegmenter:
-    """服务端低延迟能量 VAD 分段器（与 Android/Web 本地 420ms 尾静音切分对齐）。
+    """服务端低延迟自适应底噪 VAD 分段器（与 Android/Web 本地 420ms 尾静音切分对齐）。
 
-    直接消费 LiveKit 解码后的 16kHz 单声道 PCM16 帧，消除 LiveKit SFU
-    ActiveSpeakersChanged 的 ~2s 静默保持滞后以及多余尾静音对 ASR 的拖慢。
+    直接消费 LiveKit 解码后的 16kHz 单声道 PCM16 帧，结合非语音帧 EMA 底噪追踪、
+    动态 SNR 门限以及过零率（ZCR）语音合理性守卫，消除 LiveKit SFU
+    ActiveSpeakersChanged 的 ~2s 静默保持滞后，同时抑制稳态背景噪声与高频嘶声误触发。
     """
 
     def __init__(
@@ -181,6 +183,15 @@ class _ServerVadSegmenter:
         min_speech_ms: float = 260.0,
         pre_roll_ms: float = 200.0,
         max_utterance_ms: float = 30_000.0,
+        speech_snr_ratio: float = 2.4,
+        barge_in_snr_ratio: float = 3.2,
+        initial_noise_floor_rms: float = 0.008,
+        noise_floor_min: float = 0.003,
+        noise_floor_max: float = 0.08,
+        noise_alpha_up: float = 0.04,
+        noise_alpha_down: float = 0.15,
+        zcr_min: float = 0.008,
+        zcr_max: float = 0.42,
     ) -> None:
         self._sample_rate = sample_rate
         self._speech_rms = speech_rms_threshold
@@ -188,6 +199,18 @@ class _ServerVadSegmenter:
         self._barge_in_min_ms = barge_in_min_ms
         self._silence_end_ms = silence_end_ms
         self._min_speech_ms = min_speech_ms
+        self._speech_snr_ratio = speech_snr_ratio
+        self._barge_in_snr_ratio = barge_in_snr_ratio
+        self._noise_floor_min = noise_floor_min
+        self._noise_floor_max = noise_floor_max
+        self._noise_alpha_up = noise_alpha_up
+        self._noise_alpha_down = noise_alpha_down
+        self._zcr_min = zcr_min
+        self._zcr_max = zcr_max
+        self._noise_floor_rms = min(
+            noise_floor_max,
+            max(noise_floor_min, initial_noise_floor_rms),
+        )
         self._pre_roll_max_bytes = int(sample_rate * 2 * pre_roll_ms / 1000.0)
         self._max_utterance_bytes = min(
             MAX_ASR_WAV_BYTES,
@@ -205,6 +228,18 @@ class _ServerVadSegmenter:
     def in_speech(self) -> bool:
         return self._in_speech
 
+    @property
+    def noise_floor_rms(self) -> float:
+        return self._noise_floor_rms
+
+    @property
+    def effective_speech_rms(self) -> float:
+        return max(self._speech_rms, self._noise_floor_rms * self._speech_snr_ratio)
+
+    @property
+    def effective_barge_in_rms(self) -> float:
+        return max(self._barge_in_rms, self._noise_floor_rms * self._barge_in_snr_ratio)
+
     def reset(self) -> None:
         self._pre_roll.clear()
         self._pre_roll_bytes = 0
@@ -221,6 +256,14 @@ class _ServerVadSegmenter:
             removed = self._pre_roll.popleft()
             self._pre_roll_bytes -= len(removed)
 
+    def _update_noise_floor(self, rms: float) -> None:
+        alpha = self._noise_alpha_down if rms < self._noise_floor_rms else self._noise_alpha_up
+        updated = (1.0 - alpha) * self._noise_floor_rms + alpha * rms
+        self._noise_floor_rms = min(self._noise_floor_max, max(self._noise_floor_min, updated))
+
+    def _is_speech_plausible(self, zcr: float) -> bool:
+        return self._zcr_min <= zcr <= self._zcr_max
+
     @staticmethod
     def _compute_rms(raw: bytes) -> float:
         sample_count = len(raw) // 2
@@ -229,18 +272,35 @@ class _ServerVadSegmenter:
         arr = np.frombuffer(raw[: sample_count * 2], dtype="<i2").astype(np.float32)
         return float(np.sqrt(np.mean(arr * arr))) / 32768.0
 
+    @staticmethod
+    def _analyze_frame(raw: bytes) -> tuple[float, float, float]:
+        sample_count = len(raw) // 2
+        if sample_count <= 0:
+            return 0.0, 0.0, 0.0
+        arr = np.frombuffer(raw[: sample_count * 2], dtype="<i2").astype(np.float32)
+        rms = float(np.sqrt(np.mean(arr * arr))) / 32768.0
+        if sample_count < 2:
+            zcr = 0.0
+        else:
+            signs = arr >= 0.0
+            zcr = float(np.count_nonzero(signs[1:] != signs[:-1])) / float(sample_count - 1)
+        amplitude = float(min(1.0, max(0.0, rms * 4.0)))
+        return rms, zcr, amplitude
+
     def feed(self, raw: bytes, *, ai_active: bool = False) -> _ServerVadResult:
         sample_count = len(raw) // 2
         if sample_count <= 0:
             return _ServerVadResult()
 
         frame_ms = (sample_count * 1000.0) / self._sample_rate
-        rms = self._compute_rms(raw)
+        rms, zcr, amplitude = self._analyze_frame(raw)
 
         if not self._in_speech:
             self._push_pre_roll(raw)
+            speech_plausible = self._is_speech_plausible(zcr)
             if ai_active:
-                if rms >= self._barge_in_rms:
+                barge_in_thr = self.effective_barge_in_rms
+                if rms >= barge_in_thr and speech_plausible:
                     self._barge_in_accum_ms += frame_ms
                     if self._barge_in_accum_ms >= self._barge_in_min_ms:
                         self._in_speech = True
@@ -252,13 +312,19 @@ class _ServerVadSegmenter:
                         self._speech_ms = self._barge_in_accum_ms
                         self._silence_ms = 0.0
                         self._barge_in_accum_ms = 0.0
-                        return _ServerVadResult(speech_started=True, barge_in=True)
+                        return _ServerVadResult(
+                            speech_started=True,
+                            barge_in=True,
+                            amplitude=amplitude,
+                        )
                 else:
                     self._barge_in_accum_ms = 0.0
-                return _ServerVadResult()
+                    self._update_noise_floor(rms)
+                return _ServerVadResult(amplitude=amplitude)
 
             self._barge_in_accum_ms = 0.0
-            if rms >= self._speech_rms:
+            speech_thr = self.effective_speech_rms
+            if rms >= speech_thr and speech_plausible:
                 self._in_speech = True
                 self._speech_buf.clear()
                 for chunk in self._pre_roll:
@@ -267,15 +333,18 @@ class _ServerVadSegmenter:
                 self._pre_roll_bytes = 0
                 self._speech_ms = frame_ms
                 self._silence_ms = 0.0
-                return _ServerVadResult(speech_started=True)
-            return _ServerVadResult()
+                return _ServerVadResult(speech_started=True, amplitude=amplitude)
+            self._update_noise_floor(rms)
+            return _ServerVadResult(amplitude=amplitude)
 
         self._speech_buf.extend(raw)
-        if rms >= self._speech_rms:
+        speech_thr = self.effective_speech_rms
+        if rms >= speech_thr:
             self._speech_ms += frame_ms
             self._silence_ms = 0.0
         else:
             self._silence_ms += frame_ms
+            self._update_noise_floor(rms)
 
         if self._silence_ms >= self._silence_end_ms or len(self._speech_buf) >= self._max_utterance_bytes:
             wav: bytes | None = None
@@ -285,9 +354,9 @@ class _ServerVadSegmenter:
             self._in_speech = False
             self._speech_ms = 0.0
             self._silence_ms = 0.0
-            return _ServerVadResult(speech_ended=True, utterance_wav=wav)
+            return _ServerVadResult(speech_ended=True, utterance_wav=wav, amplitude=amplitude)
 
-        return _ServerVadResult()
+        return _ServerVadResult(amplitude=amplitude)
 
     def force_flush(self) -> bytes | None:
         """客户端显式提交 speech_end 时，若服务端 VAD 仍在收音则立即切分；若已自动提交则幂等跳过。"""
@@ -302,6 +371,123 @@ class _ServerVadSegmenter:
         return wav
 
 
+@dataclass(slots=True)
+class _TurnTelemetry:
+    """单轮 WebRTC 语音交互延迟与 QoS 遥测记录（基于单调时钟）。"""
+
+    turn_id: int
+    trigger: str
+    started_at: float
+    asr_done_at: float | None = None
+    llm_first_token_at: float | None = None
+    first_audio_at: float | None = None
+    completed_at: float | None = None
+    status: str = "running"
+    audio_frames_published: int = 0
+
+    def mark_asr_done(self, now: float | None = None) -> None:
+        if self.trigger == "text_turn":
+            return
+        if self.asr_done_at is None:
+            self.asr_done_at = time.monotonic() if now is None else now
+
+    def mark_llm_first_token(self, now: float | None = None) -> None:
+        if self.llm_first_token_at is None:
+            self.llm_first_token_at = time.monotonic() if now is None else now
+
+    def mark_audio_published(self, now: float | None = None) -> None:
+        self.audio_frames_published += 1
+        if self.first_audio_at is None:
+            self.first_audio_at = time.monotonic() if now is None else now
+
+    def mark_done(self, status: str, now: float | None = None) -> None:
+        self.status = status
+        if self.completed_at is None:
+            self.completed_at = time.monotonic() if now is None else now
+
+    @property
+    def asr_ms(self) -> float | None:
+        if self.asr_done_at is None:
+            return None
+        return round(max(0.0, (self.asr_done_at - self.started_at) * 1000.0), 1)
+
+    @property
+    def llm_first_token_ms(self) -> float | None:
+        if self.llm_first_token_at is None:
+            return None
+        anchor = self.asr_done_at if self.asr_done_at is not None else self.started_at
+        return round(max(0.0, (self.llm_first_token_at - anchor) * 1000.0), 1)
+
+    @property
+    def ttfa_ms(self) -> float | None:
+        if self.first_audio_at is None:
+            return None
+        return round(max(0.0, (self.first_audio_at - self.started_at) * 1000.0), 1)
+
+    @property
+    def total_ms(self) -> float | None:
+        if self.completed_at is None:
+            return None
+        return round(max(0.0, (self.completed_at - self.started_at) * 1000.0), 1)
+
+    def to_log_fields(self) -> dict[str, Any]:
+        return {
+            "turn_id": self.turn_id,
+            "trigger": self.trigger,
+            "status": self.status,
+            "asr_ms": self.asr_ms,
+            "llm_first_token_ms": self.llm_first_token_ms,
+            "ttfa_ms": self.ttfa_ms,
+            "total_ms": self.total_ms,
+            "audio_frames_published": self.audio_frames_published,
+        }
+
+
+@dataclass(slots=True)
+class _SessionTelemetry:
+    """单房间 WebRTC 会话级 QoS 计数器与持续时长统计。"""
+
+    room_name: str
+    user_id: int
+    started_at: float
+    turns_started: int = 0
+    turns_completed: int = 0
+    turns_cancelled: int = 0
+    turns_failed: int = 0
+    barge_in_count: int = 0
+
+    def record_turn_start(self) -> None:
+        self.turns_started += 1
+
+    def record_turn_completed(self) -> None:
+        self.turns_completed += 1
+
+    def record_turn_cancelled(self) -> None:
+        self.turns_cancelled += 1
+
+    def record_turn_failed(self) -> None:
+        self.turns_failed += 1
+
+    def record_barge_in(self) -> None:
+        self.barge_in_count += 1
+
+    def duration_s(self, now: float | None = None) -> float:
+        end = time.monotonic() if now is None else now
+        return round(max(0.0, end - self.started_at), 2)
+
+    def to_log_fields(self, now: float | None = None) -> dict[str, Any]:
+        return {
+            "room": self.room_name,
+            "user_id": self.user_id,
+            "turns_started": self.turns_started,
+            "turns_completed": self.turns_completed,
+            "turns_cancelled": self.turns_cancelled,
+            "turns_failed": self.turns_failed,
+            "barge_in_count": self.barge_in_count,
+            "duration_s": self.duration_s(now),
+        }
+
+
 class _LiveKitVoiceTransportAdapter:
     """将 VoiceTurnPipeline 回调映射为 LiveKit AudioSource 音频流与可靠 DataChannel JSON 事件。"""
 
@@ -312,20 +498,26 @@ class _LiveKitVoiceTransportAdapter:
         send_json: Callable[[dict[str, Any]], Awaitable[None]],
         capture_pcm24k: Callable[[bytes], Awaitable[None]],
         clear_audio: Callable[[], None],
+        telemetry: _TurnTelemetry | None = None,
     ) -> None:
         self._turn_id = turn_id
         self._send_json = send_json
         self._capture_pcm24k = capture_pcm24k
         self._clear_audio = clear_audio
+        self._telemetry = telemetry
         self._pcm_remainder = bytearray()
 
     async def on_transcript(self, text: str) -> None:
+        if self._telemetry is not None:
+            self._telemetry.mark_asr_done()
         await self._send_json({"type": "transcript", "turn_id": self._turn_id, "text": text})
 
     async def on_chat_event(self, event: str, data: dict[str, Any]) -> None:
         if event == "token":
             content = data.get("content")
             if isinstance(content, str) and content:
+                if self._telemetry is not None:
+                    self._telemetry.mark_llm_first_token()
                 await self._send_json({"type": "token", "turn_id": self._turn_id, "content": content})
         elif event == "error":
             await self._send_json({
@@ -343,6 +535,8 @@ class _LiveKitVoiceTransportAdapter:
             chunk = bytes(self._pcm_remainder[:_LIVEKIT_FRAME_BYTES])
             del self._pcm_remainder[:_LIVEKIT_FRAME_BYTES]
             await self._capture_pcm24k(chunk)
+            if self._telemetry is not None:
+                self._telemetry.mark_audio_published()
 
     async def flush_audio(self) -> None:
         if self._pcm_remainder:
@@ -351,6 +545,8 @@ class _LiveKitVoiceTransportAdapter:
             chunk = bytes(self._pcm_remainder)
             self._pcm_remainder.clear()
             await self._capture_pcm24k(chunk)
+            if self._telemetry is not None:
+                self._telemetry.mark_audio_published()
 
     async def on_audio_error(self, seq: int, message: str) -> None:
         del seq
@@ -377,6 +573,8 @@ class _LiveKitVoiceTransportAdapter:
     async def on_done(self, status: str, payload: dict[str, Any] | None = None) -> None:
         del payload
         await self.flush_audio()
+        if self._telemetry is not None:
+            self._telemetry.mark_done(status)
         await self._send_json({"type": "done", "turn_id": self._turn_id, "status": status})
 
 
@@ -637,7 +835,13 @@ class LiveKitVoiceSessionManager:
         turn_counter = 0
         stop_event = asyncio.Event()
         audio_stream_tasks: set[asyncio.Task[None]] = set()
-        last_activity = [time.monotonic()]
+        room_started_at = time.monotonic()
+        last_activity = [room_started_at]
+        session_telemetry = _SessionTelemetry(
+            room_name=room_name,
+            user_id=user_id,
+            started_at=room_started_at,
+        )
 
         async def send_json(payload: dict[str, Any]) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -666,11 +870,24 @@ class LiveKitVoiceSessionManager:
             active_turn_task = None
             clear_audio()
 
-        async def run_turn(wav_bytes: bytes | None, text_override: str | None) -> None:
+        async def run_turn(
+            wav_bytes: bytes | None,
+            text_override: str | None,
+            *,
+            trigger: str = "vad_speech_end",
+            triggered_at: float | None = None,
+        ) -> None:
             nonlocal turn_counter
             turn_counter += 1
             current_turn_id = turn_counter
-            last_activity[0] = time.monotonic()
+            now = time.monotonic()
+            last_activity[0] = now
+            session_telemetry.record_turn_start()
+            turn_telemetry = _TurnTelemetry(
+                turn_id=current_turn_id,
+                trigger=trigger,
+                started_at=now if triggered_at is None else triggered_at,
+            )
 
             turn_input, err = _build_webrtc_turn_input(
                 user_id=user_id,
@@ -679,6 +896,8 @@ class LiveKitVoiceSessionManager:
                 text_override=text_override,
             )
             if err is not None or turn_input is None:
+                turn_telemetry.mark_done("error")
+                session_telemetry.record_turn_failed()
                 code, message = err or ("INVALID_PARAM", "语音会话参数无效")
                 await send_json({"type": "error", "code": code, "message": message})
                 await send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
@@ -690,16 +909,37 @@ class LiveKitVoiceSessionManager:
                 send_json=send_json,
                 capture_pcm24k=capture_pcm24k,
                 clear_audio=clear_audio,
+                telemetry=turn_telemetry,
             )
             try:
                 await pipeline.execute(turn_input, adapter)
+                if turn_telemetry.completed_at is None:
+                    turn_telemetry.mark_done("completed")
+                session_telemetry.record_turn_completed()
+                logger.info(
+                    "LiveKit 语音轮次 QoS 统计",
+                    room=room_name,
+                    user_id=user_id,
+                    **turn_telemetry.to_log_fields(),
+                )
             except asyncio.CancelledError:
+                turn_telemetry.mark_done("cancelled")
+                session_telemetry.record_turn_cancelled()
+                logger.info(
+                    "LiveKit 语音轮次已取消",
+                    room=room_name,
+                    user_id=user_id,
+                    **turn_telemetry.to_log_fields(),
+                )
                 raise
             except Exception as exc:  # noqa: BLE001
+                turn_telemetry.mark_done("error")
+                session_telemetry.record_turn_failed()
                 logger.exception(
                     "LiveKit 语音轮次执行失败",
                     room=room_name,
-                    turn_id=current_turn_id,
+                    user_id=user_id,
+                    **turn_telemetry.to_log_fields(),
                 )
                 await send_json({
                     "type": "error",
@@ -722,14 +962,31 @@ class LiveKitVoiceSessionManager:
                     vad_res = server_vad.feed(raw, ai_active=ai_active)
                     if vad_res.speech_started:
                         if vad_res.barge_in:
+                            session_telemetry.record_barge_in()
                             await cancel_active_turn()
                             await send_json({"type": "audio_abort", "turn_id": turn_counter})
-                        await send_json({"type": "vad_state", "speaking": True})
+                        await send_json({
+                            "type": "vad_state",
+                            "speaking": True,
+                            "amplitude": round(vad_res.amplitude, 3),
+                        })
                     if vad_res.speech_ended:
-                        await send_json({"type": "vad_state", "speaking": False})
+                        await send_json({
+                            "type": "vad_state",
+                            "speaking": False,
+                            "amplitude": round(vad_res.amplitude, 3),
+                        })
                     if vad_res.utterance_wav:
+                        triggered_at = time.monotonic()
                         await cancel_active_turn()
-                        active_turn_task = asyncio.create_task(run_turn(vad_res.utterance_wav, None))
+                        active_turn_task = asyncio.create_task(
+                            run_turn(
+                                vad_res.utterance_wav,
+                                None,
+                                trigger="vad_speech_end",
+                                triggered_at=triggered_at,
+                            )
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -791,16 +1048,32 @@ class LiveKitVoiceSessionManager:
                 wav_bytes = server_vad.force_flush()
                 if not wav_bytes:
                     return
-                await send_json({"type": "vad_state", "speaking": False})
+                triggered_at = time.monotonic()
+                await send_json({"type": "vad_state", "speaking": False, "amplitude": 0.0})
                 await cancel_active_turn()
-                active_turn_task = asyncio.create_task(run_turn(wav_bytes, None))
+                active_turn_task = asyncio.create_task(
+                    run_turn(
+                        wav_bytes,
+                        None,
+                        trigger="client_speech_end",
+                        triggered_at=triggered_at,
+                    )
+                )
             elif cmd == "text_turn":
                 text = str(data.get("text") or "").strip()
                 if not text:
                     return
+                triggered_at = time.monotonic()
                 server_vad.reset()
                 await cancel_active_turn()
-                active_turn_task = asyncio.create_task(run_turn(None, text))
+                active_turn_task = asyncio.create_task(
+                    run_turn(
+                        None,
+                        text,
+                        trigger="text_turn",
+                        triggered_at=triggered_at,
+                    )
+                )
 
         cmd_queue = _RoomCommandQueue(room_name=room_name, handler=_dispatch_cmd)
 
@@ -875,7 +1148,7 @@ class LiveKitVoiceSessionManager:
                     await t
             with suppress(Exception):
                 await room.disconnect()
-            logger.info("LiveKit 语音房间 Agent 已断开清理", room=room_name)
+            logger.info("LiveKit 语音房间 Agent 已断开清理", **session_telemetry.to_log_fields())
 
 
 _session_manager = LiveKitVoiceSessionManager()
