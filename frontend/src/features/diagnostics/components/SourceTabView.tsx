@@ -1,27 +1,20 @@
 // 侧边栏来源溯源标签页内容视图：在内置多标签侧边栏中呈现引用证据全文、章节路径与一键复制。
 
-import { Fragment, useState } from 'react';
+import { Fragment } from 'react';
 import { Check, ChevronRight, Copy, FileText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
+import { useClipboardCopy } from '@/shared/hooks/useClipboardCopy';
 import { cn } from '@/shared/lib/cn';
 import type { SourceTabPayload } from '../store';
 
+const REMARK_PLUGINS = [remarkGfm];
+const REHYPE_PLUGINS = [rehypeHighlight];
+
 export function SourceTabView({ payload }: { payload: SourceTabPayload }) {
   const { source, number, kbName, cited } = payload;
-  const [copied, setCopied] = useState(false);
-
-  async function handleCopy() {
-    if (!source.content) return;
-    try {
-      await navigator.clipboard.writeText(source.content);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // 非安全上下文或权限受限时静默降级
-    }
-  }
+  const { copied, copy } = useClipboardCopy(1600);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
@@ -70,7 +63,7 @@ export function SourceTabView({ payload }: { payload: SourceTabPayload }) {
 
           <button
             type="button"
-            onClick={() => void handleCopy()}
+            onClick={() => void copy(source.content)}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
           >
             {copied ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
@@ -81,7 +74,7 @@ export function SourceTabView({ payload }: { payload: SourceTabPayload }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="markdown-citation break-words">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
+          <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}>
             {source.content}
           </ReactMarkdown>
         </div>

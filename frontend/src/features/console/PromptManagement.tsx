@@ -4,7 +4,7 @@ import { FileText, Loader2, RotateCcw, Save } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import type { SystemPromptItem, SystemPromptRole } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
 import { useConsolePrompts, useResetConsolePrompt, useUpdateConsolePrompt } from './api';
@@ -52,7 +52,7 @@ export function PromptManagement() {
       });
       toast.success(`已保存${updated.name}`);
     } catch (error) {
-      toast.error(error instanceof ApiError ? error.message : '保存提示词失败');
+      toast.error(getErrorMessage(error, '保存提示词失败'));
     }
   }
 
@@ -67,7 +67,7 @@ export function PromptManagement() {
       });
       toast.success(`已重置${updated.name}为默认`);
     } catch (error) {
-      toast.error(error instanceof ApiError ? error.message : '重置默认提示词失败');
+      toast.error(getErrorMessage(error, '重置默认提示词失败'));
     }
   }
 

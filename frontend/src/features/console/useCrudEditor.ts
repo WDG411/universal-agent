@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 
 export type CrudEditorState<TItem> =
   | { kind: 'create' }
@@ -15,9 +15,7 @@ export interface UseCrudEditorOptions<TItem, TForm> {
   toForm: (item: TItem) => TForm;
 }
 
-export function formatApiError(err: unknown, fallback: string): string {
-  return err instanceof ApiError ? err.message : fallback;
-}
+export const formatApiError = getErrorMessage;
 
 export interface MutationToastOptions<TData> {
   successMessage?: string | ((data: TData) => string);
@@ -32,7 +30,7 @@ export function useActionToast() {
   }, []);
 
   const notifyError = useCallback((err: unknown, fallback: string) => {
-    toast.error(formatApiError(err, fallback));
+    toast.error(getErrorMessage(err, fallback));
   }, []);
 
   const mutationCallbacks = useCallback(
@@ -49,7 +47,7 @@ export function useActionToast() {
       },
       onError: (err: unknown) => {
         options.onError?.(err);
-        toast.error(formatApiError(err, options.errorFallback));
+        toast.error(getErrorMessage(err, options.errorFallback));
       },
     }),
     [],

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Loader2, Search } from 'lucide-react';
 import { toast } from 'sonner';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Badge } from '@/shared/components/ui/Badge';
 import { Button } from '@/shared/components/ui/Button';
 import { Input } from '@/shared/components/ui/Input';
@@ -28,7 +28,7 @@ export function KnowledgeRetrievePanel({ kbId, topK }: KnowledgeRetrievePanelPro
         top_k: topK,
       });
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '召回测试失败');
+      toast.error(getErrorMessage(err, '召回测试失败'));
     }
   }
 

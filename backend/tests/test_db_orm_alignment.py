@@ -104,12 +104,50 @@ async def test_repository_queries_use_generated_rerank_column_and_explicit_user_
 
 
 def test_review_indexes_sql_declares_all_required_indexes():
-    sql = (Path(__file__).resolve().parents[2] / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[2]
+    sql = (root / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
+    checkpoint_sql = (root / "deploy/postgres/init/02-checkpoint.sql").read_text(encoding="utf-8")
+    migration_006 = (root / "deploy/postgres/migrations/006_perf_indexes.sql").read_text(encoding="utf-8")
+
     for expected in (
         "ON model_catalog.role_bindings (user_id, model_id)",
         "ON knowledge.bases (user_id, embedding_model)",
         "ON knowledge.bases (user_id, rerank_model)",
         "ON knowledge.ingestion_jobs (user_id, embedding_model, id DESC)",
         "ON identity.sessions (expires_at)",
+        "ix_sessions_owner_active_expires",
+        "ix_sessions_revoked_at",
+        "ix_refresh_tokens_used_at",
+        "ix_run_attempts_running_created",
+        "ix_run_attempts_finished_at",
+        "ix_run_attempts_created_status",
+        "ix_documents_owner_kb_ready",
+        "ix_ingestion_jobs_doc_succeeded",
+        "ix_ingestion_jobs_finished_at",
+        "ix_models_owner_kind_id",
+        "ix_models_owner_upstream_lower",
+        "ix_users_created_at",
     ):
-        assert expected in sql
+        assert expected in sql, f"01-schema.sql 缺少索引: {expected}"
+
+    for expected_idx in (
+        "ix_sessions_owner_active_expires",
+        "ix_sessions_revoked_at",
+        "ix_refresh_tokens_used_at",
+        "ix_run_attempts_running_created",
+        "ix_run_attempts_finished_at",
+        "ix_run_attempts_created_status",
+        "ix_documents_owner_kb_ready",
+        "ix_ingestion_jobs_doc_succeeded",
+        "ix_ingestion_jobs_finished_at",
+        "ix_models_owner_kind_id",
+        "ix_models_owner_upstream_lower",
+        "ix_users_created_at",
+    ):
+        assert expected_idx in migration_006, f"006_perf_indexes.sql 缺少索引: {expected_idx}"
+
+    # 冗余索引已从基线移除
+    assert "ix_threads_owner_activity" not in sql
+    assert "checkpoints_thread_id_idx" not in checkpoint_sql
+    assert "checkpoint_blobs_thread_id_idx" not in checkpoint_sql
+    assert "checkpoint_writes_thread_id_idx" not in checkpoint_sql

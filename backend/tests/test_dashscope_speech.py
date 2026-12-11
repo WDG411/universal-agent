@@ -126,7 +126,7 @@ async def test_http_asr_transcribes_the_recording_in_one_request(monkeypatch, mo
         return httpx.Response(200, json=response)
 
     client_class = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(**{**kwargs, 'transport': httpx.MockTransport(handler)}))
     adapter = DashScopeSpeech(base_url="https://bailian.test/proxy/compatible-mode/v1", api_key="test-key")
     assert await adapter.transcribe(model, audio) == "最终转写"
 
@@ -187,7 +187,8 @@ async def test_enrollment_binds_target_model_and_deletion_is_retryable(monkeypat
     client_class = httpx.AsyncClient
 
     def make_client(**kwargs):
-        return client_class(transport=httpx.MockTransport(handler), **kwargs)
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return client_class(**kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", make_client)
     adapter = DashScopeSpeech(base_url="https://example.test/compatible-mode/v1", api_key="test-key")
@@ -226,7 +227,7 @@ async def test_enrollment_recovers_exact_voice_after_lost_create_response(monkey
         return httpx.Response(200, json={"output": {"target_model": model, "status": "DEPLOYING"}})
 
     client_class = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(**{**kwargs, 'transport': httpx.MockTransport(handler)}))
     monkeypatch.setattr(dashscope, "_VOICE_RECOVERY_DELAYS", (0, 0))
     adapter = DashScopeSpeech(base_url="https://example.test", api_key="test-key")
     assert await adapter.enroll(model, _wav(b"\x00\x00" * 160_000)) == f"{model}-{prefix}-right"
@@ -251,7 +252,7 @@ async def test_enrollment_with_multiple_exact_matches_does_not_guess_or_recreate
         ]}})
 
     client_class = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(**{**kwargs, 'transport': httpx.MockTransport(handler)}))
     adapter = DashScopeSpeech(base_url="https://example.test", api_key="test-key")
     with pytest.raises(SpeechProviderError, match="暂未确认"):
         await adapter.enroll(model, _wav(b"\x00\x00" * 160_000))
@@ -266,7 +267,7 @@ async def test_enrollment_quota_rejection_does_not_recover_or_recreate(monkeypat
         return httpx.Response(403, json={"code": "AllocationQuota.FreeTierOnly"})
 
     client_class = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(**{**kwargs, 'transport': httpx.MockTransport(handler)}))
     adapter = DashScopeSpeech(base_url="https://example.test", api_key="test-key")
     with pytest.raises(SpeechProviderError, match="免费额度"):
         await adapter.enroll("cosyvoice-v3.5-flash", _wav(b"\x00\x00" * 160_000))
@@ -338,6 +339,6 @@ async def test_qwen_audio_tts_synthesizes_and_enrolls_via_registry_strategy(monk
         return httpx.Response(200, json={"output": {"voice_id": f"{model}-voice"}})
 
     client_class = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(**{**kwargs, 'transport': httpx.MockTransport(handler)}))
     adapter = DashScopeSpeech(base_url="https://example.test", api_key="test-key")
     assert await adapter.enroll(model, _wav(b"\x01\x00" * (16_000 * 10))) == f"{model}-voice"

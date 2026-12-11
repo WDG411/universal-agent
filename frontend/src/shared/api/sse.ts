@@ -85,11 +85,15 @@ async function readSseStream(
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+  let streamDone = false;
 
   try {
     while (!request.signal?.aborted) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        streamDone = true;
+        break;
+      }
       // 保留流式解码器跨块状态，避免网络分片截断多字节 UTF-8 字符。
       buffer += decoder.decode(value, { stream: true });
       const blocks = buffer.split(/\r?\n\r?\n/);
@@ -110,6 +114,9 @@ async function readSseStream(
       }
     }
   } finally {
+    if (!streamDone) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }

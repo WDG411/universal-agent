@@ -14,7 +14,7 @@ import {
 import { toast } from 'sonner';
 import { useModelCatalog } from '@/features/models/api';
 import type { KnowledgeBaseItem, KnowledgeDocumentItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { cn } from '@/shared/lib/cn';
@@ -86,7 +86,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
       });
       setChunkDraft(undefined);
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '保存入库设置失败');
+      toast.error(getErrorMessage(err, '保存入库设置失败'));
     }
   }
 
@@ -102,7 +102,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
           });
           toast.success(`「${doc.name}」已上传，待确认入库`);
         } catch (err) {
-          const msg = err instanceof ApiError ? err.message : `「${file.name}」上传失败`;
+          const msg = getErrorMessage(err, `「${file.name}」上传失败`);
           toast.error(msg);
         }
       }
@@ -310,7 +310,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
                   {
                     onSuccess: () => toast.info(`已删除文档「${target.name}」`),
                     onError: (err) =>
-                      toast.error(err instanceof ApiError ? err.message : '删除文档失败'),
+                      toast.error(getErrorMessage(err, '删除文档失败')),
                   },
                 );
               }}

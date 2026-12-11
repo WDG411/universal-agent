@@ -362,15 +362,17 @@ async def get_webrtc_status(_user_id: UserId) -> WebRtcStatusResponse:
 async def create_webrtc_session(
     request: Request,
     service: Service,
-    user_id: UserId,
+    identity: Identity,
     payload: WebRtcSessionRequest,
 ) -> WebRtcSessionResponse:
-    await _limit("synthesize", user_id)
+    await _limit("synthesize", identity.user_id)
     chat_service = get_chat_service(request)
     session = await get_livekit_session_manager().create_session(
-        user_id=user_id,
+        user_id=identity.user_id,
         initial_cfg=payload.model_dump(),
         voice_service=service,
         chat_service=chat_service,
+        session_id=identity.sid,
+        revocations=getattr(request.app.state, "session_revocations", None),
     )
     return WebRtcSessionResponse(**session)

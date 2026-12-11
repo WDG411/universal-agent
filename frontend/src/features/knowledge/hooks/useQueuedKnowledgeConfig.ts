@@ -3,7 +3,7 @@
 import { useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import type { KnowledgeBaseItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 
 type UpdateConfigFn = (payload: {
   kb_id: string;
@@ -41,7 +41,7 @@ export function useQueuedKnowledgeConfig(
           if (latestConfigDraftRef.current[kbId] === mergedConfig) {
             delete latestConfigDraftRef.current[kbId];
           }
-          toast.error(err instanceof ApiError ? err.message : '更新检索配置失败');
+          toast.error(getErrorMessage(err, '更新检索配置失败'));
         })
         .finally(() => {
           if (configQueueRef.current[kbId] === next) {

@@ -287,20 +287,25 @@ class KnowledgeRepository:
         )
         return [(model, cid) for model, cid in (await self.session.execute(stmt)).all() if cid is not None]
 
-    async def queue_reindex_for_model(self, model_id: str, catalog_id: UUID) -> int:
-        """将使用指定向量模型的已就绪文档切回处理中并入队重建任务（与调用方共享同一事务）。"""
+    async def queue_reindex_for_model(self, model_id: str, catalog_id: UUID, *, user_id: int | None = None) -> int:
+        """将最新成功入库任务使用指定向量模型的已就绪文档切回处理中并入队重建任务（与调用方共享同一事务）。"""
+        user_filter = "AND d.user_id = :user_id" if user_id is not None else ""
+        params: dict[str, object] = {"model_id": model_id, "catalog_id": catalog_id}
+        if user_id is not None:
+            params["user_id"] = user_id
         result = await self.session.execute(text(
-            """
+            f"""
             WITH ready AS (
                 SELECT d.id, d.user_id, prior.chunking
                 FROM knowledge.documents AS d
-                JOIN knowledge.bases AS kb ON kb.id = d.kb_id
                 JOIN LATERAL (
-                    SELECT chunking FROM knowledge.ingestion_jobs
+                    SELECT chunking, embedding_model FROM knowledge.ingestion_jobs
                     WHERE doc_id = d.id AND status = 'succeeded'
                     ORDER BY id DESC LIMIT 1
                 ) AS prior ON true
-                WHERE kb.embedding_model = :model_id AND d.status = 'ready'
+                WHERE prior.embedding_model = :model_id
+                  AND d.status = 'ready'
+                  {user_filter}
                 FOR UPDATE OF d
             ), reset AS (
                 UPDATE knowledge.documents AS d
@@ -313,7 +318,7 @@ class KnowledgeRepository:
             )
             SELECT ready.user_id FROM jobs JOIN ready ON ready.id = jobs.doc_id
             """
-        ), {"model_id": model_id, "catalog_id": catalog_id})
+        ), params)
         user_ids = list(result.scalars())
         if user_ids:
             await notify_ingestion_queued(self.session)

@@ -102,12 +102,17 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         return [(file_name, base_name, status) for file_name, base_name, status in await self.session.execute(stmt)]
 
     async def clear_model_references(self, model_ids: Collection[str], user_id: int) -> None:
-        """强制删除模型前解除默认职责绑定、清理知识库重排引用并终止进行中的入库任务。"""
+        """强制删除模型前解除默认职责绑定、清理知识库向量/重排引用并终止进行中的入库任务。"""
         ids = tuple(model_ids)
         if not ids:
             return
         await self.session.execute(
             delete(RoleBinding).where(RoleBinding.user_id == user_id, RoleBinding.model_id.in_(ids))
+        )
+        await self.session.execute(
+            update(KnowledgeBase)
+            .where(KnowledgeBase.user_id == user_id, KnowledgeBase.embedding_model.in_(ids))
+            .values(embedding_model="", updated_at=func.now())
         )
         bases = list(await self.session.scalars(
             select(KnowledgeBase).where(KnowledgeBase.user_id == user_id, KnowledgeBase.rerank_model.in_(ids))
@@ -117,7 +122,7 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
             config["rerank_model"] = ""
             config["rerank_enabled"] = False
             base.config = config
-        await self.session.execute(
+        failed_jobs = await self.session.execute(
             update(IngestionJob)
             .where(
                 IngestionJob.user_id == user_id,
@@ -127,15 +132,33 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
             .values(
                 status="failed",
                 error_message="关联向量模型已删除",
+                started_at=func.coalesce(IngestionJob.started_at, func.now()),
                 finished_at=func.now(),
                 lease_token=None,
                 lease_until=None,
             )
+            .returning(IngestionJob.doc_id)
         )
+        affected_doc_ids = set(failed_jobs.scalars())
+        if affected_doc_ids:
+            await self.session.execute(
+                update(KnowledgeDocument)
+                .where(
+                    KnowledgeDocument.user_id == user_id,
+                    KnowledgeDocument.id.in_(affected_doc_ids),
+                    KnowledgeDocument.status == "processing",
+                )
+                .values(
+                    status="failed",
+                    parent_chunks=0,
+                    child_chunks=0,
+                    updated_at=func.now(),
+                )
+            )
 
-    async def queue_reindex(self, model_id: str, catalog_id: UUID) -> int:
+    async def queue_reindex(self, model_id: str, catalog_id: UUID, *, user_id: int | None = None) -> int:
         # 复用知识库仓储在同一数据库事务内完成文档状态切换、重建入队与通知。
-        return await KnowledgeRepository(self.session).queue_reindex_for_model(model_id, catalog_id)
+        return await KnowledgeRepository(self.session).queue_reindex_for_model(model_id, catalog_id, user_id=user_id)
 
     async def notify_change(self, revision: CatalogRevision) -> int:  # 声明异步 notify_change 入口，具体输入和返回值由签名约束。
         # PostgreSQL 在事务成功提交后才向其他进程送出通知。

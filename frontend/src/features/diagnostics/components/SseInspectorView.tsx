@@ -6,11 +6,11 @@ import { ChevronRight } from 'lucide-react';
 import type { ThreadStateResponse } from '@/protocol/api';
 import { cn } from '@/shared/lib/cn';
 import type { DiagnosticTurn, RecordedSseEvent } from '../eventLog';
+import { useInspectorStore } from '../store';
 
 interface SseInspectorViewProps {
   threadId?: string;
-  turns?: DiagnosticTurn[];
-  displayState?: Pick<ThreadStateResponse, 'next_nodes' | 'values'>;
+  serverState?: ThreadStateResponse;
 }
 
 function eventPillClass(eventName: RecordedSseEvent['event']['event']) {
@@ -163,10 +163,12 @@ function TurnEventGroup({ turn, defaultExpanded }: { turn: DiagnosticTurn; defau
 
 export function SseInspectorView({
   threadId,
-  turns,
-  displayState,
+  serverState,
 }: SseInspectorViewProps) {
   const [sseSubTab, setSseSubTab] = useState<'events' | 'state'>('events');
+  const turns = useInspectorStore((state) => (threadId ? state.turnsByThread[threadId] : undefined));
+  const liveState = useInspectorStore((state) => (threadId ? state.liveStateByThread[threadId] : undefined));
+  const displayState = serverState ?? liveState;
 
   return (
     <Tabs.Root

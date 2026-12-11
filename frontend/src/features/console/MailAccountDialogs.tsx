@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { toast } from 'sonner';
 import type { MailAccountItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
 import { Input } from '@/shared/components/ui/Input';
@@ -134,7 +134,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
             toast.success(`已添加发信邮箱「${name.trim()}」`);
           },
           onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '添加发信邮箱失败');
+            toast.error(getErrorMessage(err, '添加发信邮箱失败'));
           },
         },
       );
@@ -163,7 +163,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
             toast.success(`已保存发信邮箱「${name.trim()}」`);
           },
           onError: (err) => {
-            toast.error(err instanceof ApiError ? err.message : '更新发信邮箱失败');
+            toast.error(getErrorMessage(err, '更新发信邮箱失败'));
           },
         },
       );
@@ -181,7 +181,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
           toast.success(`测试邮件已发送至 ${testRecipient.trim()}`);
         },
         onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '测试邮件发送失败');
+          toast.error(getErrorMessage(err, '测试邮件发送失败'));
         },
       },
     );
@@ -197,7 +197,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
           toast.success(`已删除发信邮箱「${editor.item.name}」`);
         },
         onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '删除发信邮箱失败');
+          toast.error(getErrorMessage(err, '删除发信邮箱失败'));
         },
       },
     );

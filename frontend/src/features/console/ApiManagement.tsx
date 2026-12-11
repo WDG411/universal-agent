@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { ManagedApiItem } from '@/protocol/api';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { Switch } from '@/shared/components/ui/Switch';
 import { cn } from '@/shared/lib/cn';
@@ -223,7 +223,7 @@ export function ApiManagement() {
           toast.success(updated.enabled ? `已开放${updated.name}` : `已关闭${updated.name}`);
         },
         onError: (err) => {
-          toast.error(err instanceof ApiError ? err.message : '切换接口状态失败');
+          toast.error(getErrorMessage(err, '切换接口状态失败'));
         },
       },
     );
@@ -239,7 +239,7 @@ export function ApiManagement() {
         </div>
       ) : apisQuery.isError ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-          <span>{apisQuery.error instanceof ApiError ? apisQuery.error.message : '加载接口配置失败'}</span>
+          <span>{getErrorMessage(apisQuery.error, '加载接口配置失败')}</span>
           <Button size="sm" variant="outline" onClick={() => void apisQuery.refetch()}>重试</Button>
         </div>
       ) : (

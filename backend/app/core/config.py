@@ -61,6 +61,7 @@ class DatabaseSettings(EnvSettings):
     max_overflow: int = Field(alias="DB_MAX_OVERFLOW", default=10)
     pool_timeout: int = Field(alias="DB_POOL_TIMEOUT", default=30)
     pool_recycle: int = Field(alias="DB_POOL_RECYCLE", default=1800)
+    checkpoint_pool_max_size: int = Field(alias="DB_CHECKPOINT_POOL_MAX_SIZE", default=10, ge=1)
 
     def build_url(self, scheme: str) -> str:
         return PostgresDsn.build(

@@ -309,10 +309,10 @@ class VoiceTurnPipeline:
                             async for part in stream:
                                 if tts_cancelled:
                                     return
-                                for pcm_chunk in decoder.feed(part):
+                                for pcm_chunk in await asyncio.to_thread(decoder.feed, part):
                                     await out_q.put((PCM_STREAM_MEDIA_TYPE, pcm_chunk))
                         if not tts_cancelled:
-                            for pcm_chunk in decoder.flush():
+                            for pcm_chunk in await asyncio.to_thread(decoder.flush):
                                 await out_q.put((PCM_STREAM_MEDIA_TYPE, pcm_chunk))
                     else:
                         chunks: list[bytes] = []

@@ -9,7 +9,8 @@ import {
   FileText,
   Trash2,
 } from 'lucide-react';
-import { ApiError } from '@/shared/api/http';
+import { getErrorMessage } from '@/shared/api/error';
+import { useClipboardCopy } from '@/shared/hooks/useClipboardCopy';
 import { decryptTransportSecret, isTransportSecret } from '@/shared/lib/secretTransport';
 import { useKnowledgeSettings, useUpdateKnowledgeSettings } from './api';
 
@@ -28,7 +29,7 @@ export function KnowledgeSettings() {
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [reveal, setReveal] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useClipboardCopy(1800);
   const [notice, setNotice] = useState<string | null>(null);
 
   if (rawToken !== prevRawToken) {
@@ -96,27 +97,17 @@ export function KnowledgeSettings() {
     );
   }
 
-  async function handleCopy() {
+  function handleCopy() {
     if (!trimmed || secretBlocked) return;
-    try {
-      await navigator.clipboard.writeText(trimmed);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // 忽略剪贴板权限受限。
-    }
+    void copy(trimmed);
   }
 
   const errorMessage = decryptError
-    ?? (update.error instanceof ApiError
-      ? update.error.message
-      : query.error instanceof ApiError
-        ? query.error.message
-        : update.isError
-          ? '保存 MinerU Token 失败，请稍后重试'
-          : query.isError
-            ? '加载知识库设置失败'
-            : null);
+    ?? (update.isError
+      ? getErrorMessage(update.error, '保存 MinerU Token 失败，请稍后重试')
+      : query.isError
+        ? getErrorMessage(query.error, '加载知识库设置失败')
+        : null);
 
   return (
     <div className="flex flex-col gap-4">
@@ -165,7 +156,7 @@ export function KnowledgeSettings() {
               </button>
               <button
                 type="button"
-                onClick={() => void handleCopy()}
+                onClick={handleCopy}
                 disabled={!trimmed || secretBlocked}
                 aria-label="复制 Token"
                 title="复制 Token"

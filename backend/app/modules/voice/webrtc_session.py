@@ -27,6 +27,8 @@ from app.infra.speech import (
     PCM_STREAM_SAMPLE_RATE,
     pcm16_to_wav,
 )
+from app.modules.auth.sessions import AccessIdentity
+from app.modules.auth.streams import _wait_for_revocation
 from app.modules.runs.service import ChatService
 
 from .pipeline import FastSentenceSplitter, VoiceTurnInput, VoiceTurnPipeline
@@ -40,6 +42,76 @@ _LIVEKIT_OUT_CHANNELS = 1
 _LIVEKIT_FRAME_SAMPLES = _LIVEKIT_OUT_SAMPLE_RATE // 50  # 20ms
 _LIVEKIT_FRAME_BYTES = _LIVEKIT_FRAME_SAMPLES * 2
 _ROOM_IDLE_TIMEOUT_SECONDS = 600.0
+_DATA_CMD_QUEUE_MAXSIZE = 64
+_MAX_ROOMS_PER_USER = 3
+
+
+class _RoomCommandQueue:
+    """单房间有界命令队列（Actor/Queue 模式），串行消费 DataChannel 指令并消除任务泄漏与竞态。"""
+
+    def __init__(
+        self,
+        *,
+        room_name: str,
+        handler: Callable[[dict[str, Any]], Awaitable[None]],
+        maxsize: int = _DATA_CMD_QUEUE_MAXSIZE,
+    ) -> None:
+        self._room_name = room_name
+        self._handler = handler
+        self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=maxsize)
+        self._consumer_task: asyncio.Task[None] | None = None
+        self._closed = False
+
+    def start(self) -> asyncio.Task[None]:
+        if self._consumer_task is None:
+            self._consumer_task = asyncio.create_task(
+                self._consume_loop(),
+                name=f"livekit-cmd-{self._room_name}",
+            )
+        return self._consumer_task
+
+    def enqueue(self, payload: dict[str, Any]) -> bool:
+        if self._closed:
+            return False
+        try:
+            self._queue.put_nowait(payload)
+            return True
+        except asyncio.QueueFull:
+            logger.warning(
+                "LiveKit DataChannel 命令队列已满，丢弃指令",
+                room=self._room_name,
+                cmd=payload.get("type"),
+            )
+            return False
+
+    async def _consume_loop(self) -> None:
+        while True:
+            item = await self._queue.get()
+            try:
+                if item is None:
+                    return
+                await self._handler(item)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "LiveKit DataChannel 命令处理异常",
+                    room=self._room_name,
+                    cmd=item.get("type") if isinstance(item, dict) else None,
+                )
+            finally:
+                self._queue.task_done()
+
+    async def close(self) -> None:
+        self._closed = True
+        task = self._consumer_task
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
+        self._consumer_task = None
 
 
 def _try_import_livekit_rtc() -> Any | None:
@@ -369,8 +441,10 @@ def _build_webrtc_turn_input(
 class LiveKitVoiceSessionManager:
     """管理当前进程内活跃的 LiveKit 语音房间 Agent 参与者任务。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_rooms_per_user: int = _MAX_ROOMS_PER_USER) -> None:
+        self._max_rooms_per_user = max(1, max_rooms_per_user)
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._user_rooms: dict[int, list[str]] = {}
 
     def get_status(self) -> dict[str, Any]:
         voice_cfg = settings.voice
@@ -386,6 +460,37 @@ class LiveKitVoiceSessionManager:
             "reason": None,
         }
 
+    def _detach_room(self, user_id: int, room_name: str) -> None:
+        self._tasks.pop(room_name, None)
+        rooms = self._user_rooms.get(user_id)
+        if rooms is not None:
+            with suppress(ValueError):
+                rooms.remove(room_name)
+            if not rooms:
+                self._user_rooms.pop(user_id, None)
+
+    async def _evict_excess_user_rooms(self, user_id: int) -> None:
+        rooms = self._user_rooms.get(user_id)
+        if not rooms:
+            return
+        # 先剔除已结束任务
+        rooms[:] = [rn for rn in rooms if (t := self._tasks.get(rn)) is not None and not t.done()]
+        while len(rooms) >= self._max_rooms_per_user:
+            oldest_room = rooms.pop(0)
+            old_task = self._tasks.pop(oldest_room, None)
+            if old_task is not None and not old_task.done():
+                logger.info(
+                    "单用户 LiveKit 语音房间数达上限，清理最旧房间",
+                    user_id=user_id,
+                    evicted_room=oldest_room,
+                    limit=self._max_rooms_per_user,
+                )
+                old_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await old_task
+        if not rooms:
+            self._user_rooms.pop(user_id, None)
+
     async def create_session(
         self,
         *,
@@ -393,6 +498,8 @@ class LiveKitVoiceSessionManager:
         initial_cfg: dict[str, Any],
         voice_service: VoiceService,
         chat_service: ChatService,
+        session_id: UUID | None = None,
+        revocations: Any = None,
     ) -> dict[str, Any]:
         status = self.get_status()
         if not status["enabled"]:
@@ -401,6 +508,8 @@ class LiveKitVoiceSessionManager:
                 status_code=503,
                 code=str(status["reason"] or "LIVEKIT_UNAVAILABLE"),
             )
+
+        await self._evict_excess_user_rooms(user_id)
 
         voice_cfg = settings.voice
         room_name = f"voice-{user_id}-{uuid4().hex[:12]}"
@@ -436,11 +545,14 @@ class LiveKitVoiceSessionManager:
                 chat_service=chat_service,
                 ready_event=ready_event,
                 startup_error=startup_error,
+                session_id=session_id,
+                revocations=revocations,
             ),
             name=f"livekit-voice-{room_name}",
         )
         self._tasks[room_name] = task
-        task.add_done_callback(lambda _t, rn=room_name: self._tasks.pop(rn, None))
+        self._user_rooms.setdefault(user_id, []).append(room_name)
+        task.add_done_callback(lambda _t, uid=user_id, rn=room_name: self._detach_room(uid, rn))
 
         try:
             await asyncio.wait_for(ready_event.wait(), timeout=6.0)
@@ -474,6 +586,7 @@ class LiveKitVoiceSessionManager:
             with suppress(asyncio.CancelledError, Exception):
                 await task
         self._tasks.clear()
+        self._user_rooms.clear()
 
     async def _run_agent_room(
         self,
@@ -487,6 +600,8 @@ class LiveKitVoiceSessionManager:
         chat_service: ChatService,
         ready_event: asyncio.Event,
         startup_error: list[str],
+        session_id: UUID | None = None,
+        revocations: Any = None,
     ) -> None:
         rtc = _try_import_livekit_rtc()
         if rtc is None:
@@ -642,9 +757,55 @@ class LiveKitVoiceSessionManager:
         def _on_disconnected() -> None:
             stop_event.set()
 
+        async def _dispatch_cmd(data: dict[str, Any]) -> None:
+            nonlocal active_turn_task
+            cmd = data.get("type")
+            if cmd == "ping":
+                await send_json({"type": "pong"})
+            elif cmd == "session_start":
+                for key in (
+                    "thread_id",
+                    "asr_model_id",
+                    "voice_id",
+                    "system_model_id",
+                    "speed",
+                    "kb_ids",
+                    "models",
+                    "client_tts",
+                ):
+                    if key in data:
+                        session_cfg[key] = data[key]
+                if data.get("voice_id") and "system_model_id" not in data:
+                    session_cfg["system_model_id"] = None
+                elif data.get("system_model_id") and "voice_id" not in data:
+                    session_cfg["voice_id"] = None
+                await send_json({"type": "session_ready", "thread_id": session_cfg.get("thread_id")})
+            elif cmd == "speech_start":
+                # 服务端实时 VAD 已持续维护 200ms 预滚缓冲，此处仅保活不清空正在录制的语音
+                pass
+            elif cmd == "interrupt":
+                server_vad.reset()
+                await cancel_active_turn()
+                await send_json({"type": "audio_abort", "turn_id": turn_counter})
+            elif cmd == "speech_end":
+                wav_bytes = server_vad.force_flush()
+                if not wav_bytes:
+                    return
+                await send_json({"type": "vad_state", "speaking": False})
+                await cancel_active_turn()
+                active_turn_task = asyncio.create_task(run_turn(wav_bytes, None))
+            elif cmd == "text_turn":
+                text = str(data.get("text") or "").strip()
+                if not text:
+                    return
+                server_vad.reset()
+                await cancel_active_turn()
+                active_turn_task = asyncio.create_task(run_turn(None, text))
+
+        cmd_queue = _RoomCommandQueue(room_name=room_name, handler=_dispatch_cmd)
+
         @room.on("data_received")
         def _on_data_received(packet: Any) -> None:
-            nonlocal active_turn_task
             raw = getattr(packet, "data", b"")
             if not raw:
                 return
@@ -654,72 +815,34 @@ class LiveKitVoiceSessionManager:
                 return
             if not isinstance(data, dict):
                 return
-
             last_activity[0] = time.monotonic()
-            cmd = data.get("type")
+            cmd_queue.enqueue(data)
 
-            async def _handle_cmd() -> None:
-                nonlocal active_turn_task
-                try:
-                    await _dispatch_cmd()
-                except asyncio.CancelledError:
-                    raise
-                except Exception:  # noqa: BLE001
-                    logger.exception(
-                        "LiveKit DataChannel 命令处理异常",
-                        room=room_name,
-                        cmd=cmd,
-                    )
+        revocation_task: asyncio.Task[None] | None = None
 
-            async def _dispatch_cmd() -> None:
-                nonlocal active_turn_task
-                if cmd == "ping":
-                    await send_json({"type": "pong"})
-                elif cmd == "session_start":
-                    for key in (
-                        "thread_id",
-                        "asr_model_id",
-                        "voice_id",
-                        "system_model_id",
-                        "speed",
-                        "kb_ids",
-                        "models",
-                        "client_tts",
-                    ):
-                        if key in data:
-                            session_cfg[key] = data[key]
-                    if data.get("voice_id") and "system_model_id" not in data:
-                        session_cfg["system_model_id"] = None
-                    elif data.get("system_model_id") and "voice_id" not in data:
-                        session_cfg["voice_id"] = None
-                    await send_json({"type": "session_ready", "thread_id": session_cfg.get("thread_id")})
-                elif cmd == "speech_start":
-                    # 服务端实时 VAD 已持续维护 200ms 预滚缓冲，此处仅保活不清空正在录制的语音
-                    pass
-                elif cmd == "interrupt":
-                    server_vad.reset()
-                    await cancel_active_turn()
-                    await send_json({"type": "audio_abort", "turn_id": turn_counter})
-                elif cmd == "speech_end":
-                    wav_bytes = server_vad.force_flush()
-                    if not wav_bytes:
-                        return
-                    await send_json({"type": "vad_state", "speaking": False})
-                    await cancel_active_turn()
-                    active_turn_task = asyncio.create_task(run_turn(wav_bytes, None))
-                elif cmd == "text_turn":
-                    text = str(data.get("text") or "").strip()
-                    if not text:
-                        return
-                    server_vad.reset()
-                    await cancel_active_turn()
-                    active_turn_task = asyncio.create_task(run_turn(None, text))
-
-            asyncio.create_task(_handle_cmd())
+        async def _watch_revocation() -> None:
+            if session_id is None or revocations is None:
+                return
+            identity = AccessIdentity(user_id=user_id, sid=session_id)
+            with revocations.subscribe(session_id) as revoked:
+                await _wait_for_revocation(identity, revoked)
+            logger.info("检测到登录会话吊销，断开 LiveKit 语音房间", room=room_name, user_id=user_id)
+            await send_json({
+                "type": "error",
+                "code": "SESSION_REVOKED",
+                "message": "登录会话已失效，请重新登录",
+            })
+            stop_event.set()
 
         try:
+            cmd_queue.start()
             await room.connect(settings.voice.livekit_url, agent_token)
             await room.local_participant.publish_track(local_track)
+            if session_id is not None and revocations is not None:
+                revocation_task = asyncio.create_task(
+                    _watch_revocation(),
+                    name=f"livekit-revoke-{room_name}",
+                )
             logger.info("LiveKit 语音房间 Agent 已就绪", room=room_name, user_id=user_id)
             ready_event.set()
 
@@ -739,6 +862,11 @@ class LiveKitVoiceSessionManager:
                 startup_error.append(str(exc))
                 ready_event.set()
         finally:
+            if revocation_task is not None and not revocation_task.done():
+                revocation_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await revocation_task
+            await cmd_queue.close()
             await cancel_active_turn()
             for t in list(audio_stream_tasks):
                 t.cancel()

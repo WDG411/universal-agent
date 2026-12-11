@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 from typing import Any
+from weakref import WeakValueDictionary
 
 from psycopg import AsyncConnection
 
@@ -20,6 +21,27 @@ from .repository import CHANGE_CHANNEL, ModelCatalogRepository
 
 logger = get_logger(__name__)
 _KIND_SECTION = {"chat": "models", "embedding": "embeddings", "rerank": "rerankers"}
+_refresh_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+_listener_healthy: bool = False
+
+
+def set_catalog_listener_healthy(healthy: bool) -> None:
+    """更新 PostgreSQL LISTEN/NOTIFY 监听器健康标记。"""
+    global _listener_healthy
+    _listener_healthy = healthy
+
+
+def is_catalog_listener_healthy() -> bool:
+    """返回 PostgreSQL LISTEN/NOTIFY 监听器当前是否健康在线。"""
+    return _listener_healthy
+
+
+def _get_refresh_lock(user_id: int) -> asyncio.Lock:
+    lock = _refresh_locks.get(user_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _refresh_locks[user_id] = lock
+    return lock
 
 
 def default_base_url(provider: str, env: Mapping[str, str]) -> str:
@@ -81,27 +103,39 @@ def build_registry(
     return ModelRegistry(env=env).load_config(raw, eager=eager)
 
 
-async def refresh_model_catalog(user_id: int | None = None, *, eager: bool = False) -> None:
-    """按数据库版本刷新单个或全部已缓存账号的进程内模型目录。"""
+async def refresh_model_catalog(
+    user_id: int | None = None,
+    *,
+    eager: bool = False,
+    force: bool = False,
+) -> None:
+    """按数据库版本刷新单个或全部已缓存账号的进程内模型目录（支持单飞锁与 LISTEN 热缓存复用）。"""
     if user_id is None:
         for owner in model_registry.cached_user_ids():
-            await refresh_model_catalog(owner, eager=eager)
+            await refresh_model_catalog(owner, eager=eager, force=force)
         await model_registry.drain_retired()
         return
 
-    async with open_session() as session:
-        repo = ModelCatalogRepository(session)
-        version = (await repo.revision(user_id)).version
-        if version <= model_registry.version(user_id):
+    if not force and _listener_healthy and model_registry.is_cached(user_id):
+        return
+
+    lock = _get_refresh_lock(user_id)
+    async with lock:
+        if not force and _listener_healthy and model_registry.is_cached(user_id):
             return
-        replacement = build_registry(
-            await repo.models(user_id),
-            await repo.roles(user_id),
-            await repo.platforms(user_id),
-            eager=eager,
-        )
-    model_registry.install(user_id, version, replacement)
-    await model_registry.drain_retired()
+        async with open_session() as session:
+            repo = ModelCatalogRepository(session)
+            version = (await repo.revision(user_id)).version
+            if version <= model_registry.version(user_id):
+                return
+            replacement = build_registry(
+                await repo.models(user_id),
+                await repo.roles(user_id),
+                await repo.platforms(user_id),
+                eager=eager,
+            )
+        model_registry.install(user_id, version, replacement)
+        await model_registry.drain_retired()
 
 
 async def get_user_catalog(user_id: int) -> ModelRegistry:
@@ -118,12 +152,15 @@ async def listen_for_model_changes() -> None:
                 settings.db.checkpoint_url, autocommit=True, connect_timeout=5,
             ) as connection:
                 await connection.execute(f"LISTEN {CHANGE_CHANNEL}")
-                await refresh_model_catalog()
+                await refresh_model_catalog(force=True)
+                set_catalog_listener_healthy(True)
                 async for notification in connection.notifies():
                     if notification.payload.isdecimal():
                         owner = int(notification.payload)
                         if model_registry.is_cached(owner):
-                            await refresh_model_catalog(owner)
+                            await refresh_model_catalog(owner, force=True)
         except Exception:
             logger.exception("模型目录监听中断")
+        finally:
+            set_catalog_listener_healthy(False)
         await asyncio.sleep(2)

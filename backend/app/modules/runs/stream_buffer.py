@@ -86,15 +86,17 @@ async def append_run_event(run_id_hex: str, event: str, raw_data: str) -> str | 
     """向 Redis Stream 追加单条 SSE 事件并返回 Stream Entry ID；Redis 异常时静默降级返回 None。"""
     key = run_stream_key(run_id_hex)
     try:
-        client = get_redis()
-        entry_id = await client.xadd(
+        pipe = get_redis().pipeline(transaction=False)
+        pipe.xadd(
             key,
             {"event": event, "data": raw_data},
             maxlen=RUN_STREAM_MAXLEN,
             approximate=True,
         )
-        await client.expire(key, RUN_STREAM_TTL_SECONDS)
-        return str(entry_id)
+        pipe.expire(key, RUN_STREAM_TTL_SECONDS)
+        results = await pipe.execute()
+        entry_id = results[0] if results else None
+        return str(entry_id) if entry_id is not None else None
     except RedisError:
         logger.debug("Redis Stream 追加对话事件降级", run_id=run_id_hex, event_name=event)
         return None
