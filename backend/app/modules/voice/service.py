@@ -19,6 +19,7 @@ from app.infra.object_storage import get_object_storage
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     BUILTIN_KOKORO_VOICES,
+    BUILTIN_LOCAL_TTS_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
@@ -27,6 +28,7 @@ from app.infra.speech import (
     EdgeTtsAdapter,
     GptSovitsTtsAdapter,
     KokoroSystemTtsAdapter,
+    LocalQwenTtsAdapter,
     SherpaOnnxTtsAdapter,
     SpeechEmptyAudioError,
     SpeechInputError,
@@ -36,6 +38,7 @@ from app.infra.speech import (
     TtsRequest,
     get_builtin_edge_voice,
     get_builtin_kokoro_voice,
+    get_builtin_local_tts_voice,
     get_tts_spec,
     is_self_owned_voice,
     synthesize_edge_tts,
@@ -119,7 +122,13 @@ class VoiceService:
 
         await self._refresh_pending(user_id, profiles)
         enrollment_models: list[VoiceModelOption] = []
+        local_gpu_voices = (
+            [VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_LOCAL_TTS_VOICES]
+            if settings.voice.normalized_local_tts_url
+            else []
+        )
         system_voices: list[VoiceModelOption] = [
+            *local_gpu_voices,
             *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_KOKORO_VOICES),
             *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_EDGE_VOICES),
         ]
@@ -348,6 +357,28 @@ class VoiceService:
     ) -> tuple[list[TtsAdapter], str]:
         """解析目标音色对应的 TtsAdapter 策略列表与实际播报文本，不做跨音色静默降级。"""
         if target.system_model_id is not None:
+            builtin_local_gpu = get_builtin_local_tts_voice(target.system_model_id)
+            if builtin_local_gpu is not None:
+                base_url = settings.voice.normalized_local_tts_url
+                if not base_url:
+                    raise ApplicationError(
+                        "当前节点未配置本地 GPU TTS 服务地址（LOCAL_TTS_URL）",
+                        status_code=503,
+                        code="VOICE_ENDPOINT_UNCONFIGURED",
+                    )
+                spoken = text if text is not None else builtin_local_gpu.preview_text
+                return [
+                    LocalQwenTtsAdapter(
+                        base_url=base_url,
+                        speaker=builtin_local_gpu.speaker,
+                        language=builtin_local_gpu.language,
+                        instruct=builtin_local_gpu.instruct,
+                        api_token=settings.voice.local_tts_api_token,
+                        connect_timeout=settings.voice.local_tts_connect_timeout,
+                        read_timeout=settings.voice.local_tts_read_timeout,
+                    )
+                ], spoken
+
             builtin_kokoro = get_builtin_kokoro_voice(target.system_model_id)
             if builtin_kokoro is not None:
                 spoken = text if text is not None else builtin_kokoro.preview_text
