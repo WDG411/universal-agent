@@ -140,41 +140,68 @@ class ConsoleAnalyticsService:
         providers = [CategoryCountItem(key=str(p), count=int(c)) for p, c in provider_rows]
         return kinds, sum(i.count for i in kinds), providers, sum(i.count for i in providers)
 
-    async def _load_user_rankings(self) -> tuple[int, int, int, int, list[TopUserUsageItem]]:
-        users_basic = (
-            await self.session.execute(select(User.id, User.username, User.status).order_by(User.id.asc()))
-        ).all()
-        thread_counts = {
-            int(uid): int(cnt)
-            for uid, cnt in (
-                await self.session.execute(
-                    select(ChatThread.user_id, func.count(ChatThread.id)).group_by(ChatThread.user_id)
+    async def _load_user_rankings(self, *, limit: int = 5) -> tuple[int, int, int, int, list[TopUserUsageItem]]:
+        """使用 SQL 聚合与 TOP-N 排序替代全表拉取到内存，并直接按 RunAttempt.user_id 聚合。"""
+        user_totals_row = (
+            await self.session.execute(
+                select(
+                    func.count(User.id),
+                    func.count(User.id).filter(User.status == "active"),
                 )
-            ).all()
-        }
-        run_counts = {
-            int(uid): int(cnt)
-            for uid, cnt in (
-                await self.session.execute(
-                    select(ChatThread.user_id, func.count(RunAttempt.id))
-                    .join(RunAttempt, RunAttempt.thread_id == ChatThread.id)
-                    .group_by(ChatThread.user_id)
-                )
-            ).all()
-        }
-        kb_counts = {
-            int(uid): int(cnt)
-            for uid, cnt in (
-                await self.session.execute(
-                    select(KnowledgeBase.user_id, func.count(KnowledgeBase.id)).group_by(KnowledgeBase.user_id)
-                )
-            ).all()
-        }
-        top_users = build_top_active_users(
-            users_basic, run_counts=run_counts, thread_counts=thread_counts, kb_counts=kb_counts,
+            )
+        ).one()
+        total_users = int(user_totals_row[0] or 0)
+        active_users_count = int(user_totals_row[1] or 0)
+        total_threads = int(await self.session.scalar(select(func.count(ChatThread.id))) or 0)
+        total_kbs = int(await self.session.scalar(select(func.count(KnowledgeBase.id))) or 0)
+
+        run_subq = (
+            select(RunAttempt.user_id.label("uid"), func.count(RunAttempt.id).label("cnt"))
+            .group_by(RunAttempt.user_id)
+            .subquery()
         )
-        active_users_count = sum(1 for _, _, st in users_basic if st == "active")
-        return len(users_basic), active_users_count, sum(thread_counts.values()), sum(kb_counts.values()), top_users
+        thread_subq = (
+            select(ChatThread.user_id.label("uid"), func.count(ChatThread.id).label("cnt"))
+            .group_by(ChatThread.user_id)
+            .subquery()
+        )
+        kb_subq = (
+            select(KnowledgeBase.user_id.label("uid"), func.count(KnowledgeBase.id).label("cnt"))
+            .group_by(KnowledgeBase.user_id)
+            .subquery()
+        )
+
+        run_cnt = func.coalesce(run_subq.c.cnt, 0)
+        thread_cnt = func.coalesce(thread_subq.c.cnt, 0)
+        kb_cnt = func.coalesce(kb_subq.c.cnt, 0)
+
+        top_rows = (
+            await self.session.execute(
+                select(
+                    User.id,
+                    User.username,
+                    run_cnt.label("run_count"),
+                    thread_cnt.label("thread_count"),
+                    kb_cnt.label("kb_count"),
+                )
+                .outerjoin(run_subq, run_subq.c.uid == User.id)
+                .outerjoin(thread_subq, thread_subq.c.uid == User.id)
+                .outerjoin(kb_subq, kb_subq.c.uid == User.id)
+                .order_by(run_cnt.desc(), thread_cnt.desc(), kb_cnt.desc(), User.id.asc())
+                .limit(limit)
+            )
+        ).all()
+        top_users = [
+            TopUserUsageItem(
+                user_id=int(uid),
+                username=str(uname),
+                run_count=int(rc),
+                thread_count=int(tc),
+                kb_count=int(kc),
+            )
+            for uid, uname, rc, tc, kc in top_rows
+        ]
+        return total_users, active_users_count, total_threads, total_kbs, top_users
 
     async def _load_daily_series(
         self,

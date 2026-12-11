@@ -10,6 +10,7 @@ interface KnowledgeAttachmentStoreState {  // 定义 KnowledgeAttachmentStoreSta
   toggleThreadAttachment: (threadId: string, kbId: string) => void;  // 提供 toggleThreadAttachment 的值或类型约束。
   migrateThreadAttachments: (fromThreadId: string, toThreadId: string) => void;
   removeDeletedKbFromThreads: (kbId: string) => void;  // 提供 removeDeletedKbFromThreads 的值或类型约束。
+  removeThread: (threadId: string) => void;
   resetAll: () => void;  // 提供 resetAll 的值或类型约束。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -59,6 +60,15 @@ export const useKnowledgeStore = create<KnowledgeAttachmentStoreState>()(  // �
           });  // 结束或衔接当前声明、表达式或组件参数。
           return { attachedByThread: next };  // 返回这一分支计算出的对象。
         }),  // 结束或衔接当前声明、表达式或组件参数。
+
+      removeThread: (threadId) =>
+        set((state) => {
+          const map = state.attachedByThread ?? {};
+          if (!(threadId in map)) return state;
+          const next = { ...map };
+          delete next[threadId];
+          return { attachedByThread: next };
+        }),
 
       resetAll: () => set({ attachedByThread: {} }),  // 提供 resetAll 的值或类型约束。
     }),  // 结束或衔接当前声明、表达式或组件参数。

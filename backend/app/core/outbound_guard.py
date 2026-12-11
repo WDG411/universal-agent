@@ -23,12 +23,18 @@ def _normalize_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
 
 
 def validate_public_ip(raw: str, *, allow_private_in_debug: bool = True) -> None:
-    """校验单个 IP 地址为合法公网可路由地址（调试模式下按需放行回环与内网）。"""
+    """校验单个 IP 地址为合法公网可路由地址（调试模式下按需放行回环与私有内网，始终阻断 CGNAT/保留地址）。"""
     ip = _normalize_ip(raw)
-    if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
-        raise ValueError(f"目标地址指向保留或链路本地 IP（{ip}）")
-    if (not allow_private_in_debug or not settings.app.debug) and (ip.is_private or ip.is_loopback):
-        raise ValueError(f"生产环境不允许出站访问回环或内网 IP（{ip}）")
+    if ip.is_global:
+        return
+    if (
+        allow_private_in_debug
+        and settings.app.debug
+        and (ip.is_loopback or ip.is_private)
+        and not (ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved)
+    ):
+        return
+    raise ValueError(f"不允许出站访问非公网 IP（{ip}）")
 
 
 def validate_outbound_url(url: str, *, allow_private_in_debug: bool = True) -> tuple[str, str, int]:

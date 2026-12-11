@@ -21,5 +21,4 @@ class KnowledgeParentChunk(Base):
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     section_path: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     content: Mapped[str] = mapped_column(Text)
-    char_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

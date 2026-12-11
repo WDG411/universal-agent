@@ -3,7 +3,7 @@
 from datetime import datetime
 import uuid
 
-from sqlalchemy import BigInteger, DateTime, String
+from sqlalchemy import BigInteger, DateTime, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -30,3 +30,5 @@ class ChatThread(TimestampMixin, Base):
     title_source: Mapped[str] = mapped_column(String(20), nullable=False, default="default")
     # 置顶时间（NULL 表示未置顶；非空时按置顶时间倒序排在侧栏顶部）
     pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    # 覆写 TimestampMixin.updated_at，移除 ORM onupdate=func.now()，避免置顶/取消置顶篡改最后活跃时间
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

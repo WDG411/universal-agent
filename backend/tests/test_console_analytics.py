@@ -137,7 +137,7 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
     today = datetime.now(timezone.utc).date()
     session = AsyncMock()
     # 3 次 scalar 查询：active_sessions, enabled_mail, published_ann
-    session.scalar.side_effect = [3, 2, 1]
+    session.scalar.side_effect = [3, 2, 1, 15, 4]
 
     stored_row = SimpleNamespace(
         metric_date=today,
@@ -155,26 +155,26 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
     scalars_mock.all.return_value = [stored_row]
     session.scalars.return_value = scalars_mock
 
-    def _exec(rows):
+    def _exec(rows, *, one_row=None):
         m = MagicMock()
         m.all.return_value = rows
+        if one_row is not None:
+            m.one.return_value = one_row
         return m
 
-    # 11 次 execute：
+    # 9 次 execute（PERF-02 SQL 聚合后较原先减少 2 次全表扫描）：
     # 1. run metrics (status, count, avg_sec)
     # 2. doc metrics (status, count, parent_chunks, child_chunks, size_bytes)
     # 3. model kinds, 4. providers
-    # 5. users_basic (id, username, status), 6. thread counts, 7. run counts, 8. kb counts
-    # 9. user_day, 10. run_day, 11. doc_day
+    # 5. user_totals (total, active), 6. top_active_users (id, username, run_cnt, thread_cnt, kb_cnt)
+    # 7. user_day, 8. run_day, 9. doc_day
     session.execute.side_effect = [
         _exec([("completed", 20, 2.35), ("error", 2, None), ("interrupted", 1, None)]),
         _exec([("ready", 15, 100, 700, 8000000), ("processing", 2, 15, 120, 2000000), ("failed", 1, 5, 40, 485760)]),
         _exec([("chat", 5), ("embedding", 2), ("rerank", 1)]),
         _exec([("dashscope", 2), ("openai", 1)]),
-        _exec([(1, "admin", "active"), (2, "alice", "active")]),
-        _exec([(1, 10), (2, 5)]),
-        _exec([(1, 18), (2, 4)]),
-        _exec([(1, 3), (2, 1)]),
+        _exec([], one_row=(2, 2)),
+        _exec([(1, "admin", 18, 10, 3), (2, "alice", 4, 5, 1)]),
         _exec([]),
         _exec([]),
         _exec([]),
@@ -203,7 +203,7 @@ async def test_analytics_overview_merges_pg_and_redis_and_caches(monkeypatch: py
     # 二次查询应直接命中 30s 概览缓存，不再查库
     cached_overview = await service.get_overview(days=7)
     assert cached_overview.totals.total_users == 2
-    assert session.scalar.await_count == 3
+    assert session.scalar.await_count == 5
 
 
 @pytest.mark.asyncio

@@ -142,11 +142,12 @@ class LocalQwenTtsAdapter:
         if self._api_token:
             headers["Authorization"] = f"Bearer {self._api_token}"
 
-        payload: dict[str, str] = {
+        payload: dict[str, object] = {
             "text": text,
             "voice": self._speaker,
             "language": self._language,
             "format": "wav",
+            "speed": round(float(request.speed), 2),
         }
         if self._instruct:
             payload["instruct"] = self._instruct

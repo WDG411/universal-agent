@@ -45,9 +45,9 @@ backend/app/
   - `modules -> (core, common, infra)`，禁止 `core`/`common`/`infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；
   - `modules/runs/engine/` 禁止依赖 `fastapi` 或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止依赖 `fastapi`；
   - `system` schema ORM 模型与 `is_registration_enabled` / `get_system_prompt_overrides` 查询下沉在 `app/infra/system_models.py` 与 `app/infra/system_settings.py`。
-- **统一主密钥与端到端密文传输**：
-  - 应用主密钥统一配置为 `APP_SECRET_KEY`（兼容旧 `JWT_SECRET_KEY`），JWT 签名、用户密码（`AES-256-GCM`）与敏感凭据存库（`Fernet`）均从同一主密钥按用途派生，并平滑兼容历史独立密钥密文解密；
-  - 模型 API Key、MinerU Token、控制台用户密码与 SMTP 密码在 HTTP 响应中通过 `core/crypto.py` 的 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:...`）信封加密，前端 `shared/lib/secretTransport.ts` 本地解密展示明文。
+- **统一主密钥、可逆口令存储架构决策（SEC-01）与 Fail-Closed 端到端密文传输（SEC-02）**：
+  - 应用主密钥统一配置为 `APP_SECRET_KEY`（生产环境强制要求长度 ≥ 32 字符且拒绝占位符），JWT 签名算法限定为 `HS256 / HS384 / HS512`，JWT 签名、用户密码（`AES-256-GCM`）与敏感凭据存库（`Fernet`）均从同一主密钥按用途派生；
+  - **显式架构决策（SEC-01）**：本项目明确保留 `identity.users.password_hash` 的**可逆 `AES-256-GCM` 密文存储**（而非单向哈希），以满足管理员控制台查看与协助重置用户密码的产品需求。为降低传输面泄露风险，所有返回敏感凭据的 HTTP 接口（控制台用户密码、SMTP 密码、模型平台 API Key、个人 MinerU Token）统一采用 **Fail-Closed `X-Client-Pubkey` 混合信封加密**（`RSA-OAEP-2048/SHA-256 + AES-256-GCM`，格式 `enc:v1:...`）：客户端携带合法公钥时返回信封密文并由前端 `shared/lib/secretTransport.ts` 本地解密；未携带 `X-Client-Pubkey` 时一律返回 `null`（绝不回退明文，同时兼容无需查看明文凭据的客户端）；携带格式错误或不足 2048 位的公钥时直接返回 `400 INVALID_CLIENT_PUBKEY`。
 - **就绪探针与代理边界**：`GET /health` 保留轻量存活返回，`GET /health/ready` 并发实测 PostgreSQL、Redis、MinIO 与 Milvus，任一故障返回 `503` 并逐项标明异常；`uvicorn.run` 显式配置 `proxy_headers=True` 与 `forwarded_allow_ips="127.0.0.1"` 以安全还原代理客户端 IP。
 - **回复直出完结 + 后台异步合规审核回写**：`modules/runs/engine` 适配 LangGraph，未启用知识库（`kb_ids` 为空）时动态裁剪检索工具；主图单向无环链路 `START → route_node → [chitchat | normal] → END`，流式回复不再被合规节点阻塞，逐 Token 直出直至 `done` 完结；随后由 `PostReplyComplianceCoordinator` 派发后台异步审核任务（构建多轮上下文 + 工具输出交由 `StreamingComplianceMonitor.review_completed_turn` 复核），完成后争抢 `RunGate` 检查点写锁（`make_run_gate_write_lock`）将审核结果回写至 LangGraph Checkpoint；若命中违规，通过用户级 `ThreadEventBus`（`GET /api/chat/events`）实时推送 `compliance_violation` 替换事件至前端，将对应消息无缝替换为合规告警卡片。
 - PostgreSQL 包含 6 个 Schema，全库统一遵循逻辑外键规范并由 `test_db_orm_alignment.py` 门禁守护；Redis 客户端绑定当前事件循环防止跨 loop 复用失效连接，故障时静默降级回源 PostgreSQL。

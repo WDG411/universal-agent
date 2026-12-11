@@ -4,7 +4,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Float, Integer, LargeBinary, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, Integer, LargeBinary, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.models import Base
@@ -33,9 +33,9 @@ class ModelEntry(Base):
 
     user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)  # 逻辑外键 -> identity.users.id
     # 内部稳定键，用 UUID 生成，供知识库和角色绑定引用。
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    id: Mapped[str] = mapped_column(Text, primary_key=True, server_default=text("gen_random_uuid()::text"))
     # 删除后重新创建同名模型时，用这一独立身份隔离以前的向量空间。
-    catalog_id: Mapped[UUID] = mapped_column(server_default=func.gen_random_uuid())
+    catalog_id: Mapped[UUID] = mapped_column(unique=True, server_default=func.gen_random_uuid())
     # 控制台名称可改动，选择器依然使用稳定的 ID。
     display_name: Mapped[str] = mapped_column(Text)
     # 上游请求里的 model 字段，可独立于展示名修改。
@@ -71,8 +71,6 @@ class RoleBinding(Base):
     # 每个用户每项职责最多绑定一个默认模型。
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # 逻辑外键 -> identity.users.id
     role: Mapped[str] = mapped_column(Text, primary_key=True)
-    # 模态和模型 ID 由应用层校验一致性。
-    kind: Mapped[str] = mapped_column(Text)
     model_id: Mapped[str] = mapped_column(Text)  # 逻辑外键 -> model_catalog.models.id
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -83,5 +81,5 @@ class CatalogRevision(Base):
 
     # 各用户的版本行独立锁定，序列化同一目录的读写。
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # 逻辑外键 -> identity.users.id
-    version: Mapped[int] = mapped_column(BigInteger)
+    version: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

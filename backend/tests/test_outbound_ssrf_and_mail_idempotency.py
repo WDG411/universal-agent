@@ -165,8 +165,8 @@ async def test_create_mail_account_idempotency_never_stores_plaintext_password(m
     )
 
     assert svc.calls == 1
-    assert first.password == secret_pwd
-    assert second.password == secret_pwd
+    assert first.password is None
+    assert second.password is None
     # 关键断言：Redis 幂等缓存中绝不能出现明文 SMTP 密码
     assert stored_redis_values
     assert all(secret_pwd not in raw for raw in stored_redis_values.values())

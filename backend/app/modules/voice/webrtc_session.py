@@ -22,6 +22,7 @@ import numpy as np
 from app.core.config import settings
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
+from app.infra.redis import enforce_rate_limit
 from app.infra.speech import (
     MAX_ASR_WAV_BYTES,
     PCM_STREAM_SAMPLE_RATE,
@@ -763,6 +764,8 @@ class LiveKitVoiceSessionManager:
             await asyncio.wait_for(ready_event.wait(), timeout=6.0)
         except TimeoutError as exc:
             task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
             raise ApplicationError(
                 "连接 LiveKit 媒体服务器超时，请回退至 WebSocket 通道",
                 status_code=503,
@@ -839,6 +842,7 @@ class LiveKitVoiceSessionManager:
 
         server_vad = _ServerVadSegmenter()
         active_turn_task: asyncio.Task[None] | None = None
+        turn_lock = asyncio.Lock()
         turn_counter = 0
         stop_event = asyncio.Event()
         audio_stream_tasks: set[asyncio.Task[None]] = set()
@@ -870,12 +874,44 @@ class LiveKitVoiceSessionManager:
 
         async def cancel_active_turn() -> None:
             nonlocal active_turn_task
-            if active_turn_task is not None and not active_turn_task.done():
-                active_turn_task.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await active_turn_task
-            active_turn_task = None
-            clear_audio()
+            async with turn_lock:
+                task_to_cancel = active_turn_task
+                active_turn_task = None
+                if task_to_cancel is not None and not task_to_cancel.done():
+                    task_to_cancel.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await task_to_cancel
+                clear_audio()
+
+        async def start_new_turn(
+            wav_bytes: bytes | None,
+            text_override: str | None,
+            *,
+            trigger: str,
+            triggered_at: float,
+        ) -> None:
+            nonlocal active_turn_task
+            try:
+                await enforce_rate_limit("voice-webrtc-turn", str(user_id), settings.redis.runs_per_minute)
+            except ApplicationError as exc:
+                await send_json({"type": "error", "code": exc.code, "message": exc.message})
+                return
+            async with turn_lock:
+                task_to_cancel = active_turn_task
+                active_turn_task = None
+                if task_to_cancel is not None and not task_to_cancel.done():
+                    task_to_cancel.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await task_to_cancel
+                clear_audio()
+                active_turn_task = asyncio.create_task(
+                    run_turn(
+                        wav_bytes,
+                        text_override,
+                        trigger=trigger,
+                        triggered_at=triggered_at,
+                    )
+                )
 
         async def run_turn(
             wav_bytes: bytes | None,
@@ -951,7 +987,7 @@ class LiveKitVoiceSessionManager:
                 await send_json({
                     "type": "error",
                     "code": "VOICE_WEBRTC_ERROR",
-                    "message": f"语音处理异常：{exc}",
+                    "message": "语音处理暂时异常，请稍后重试",
                 })
                 await send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
 
@@ -984,15 +1020,11 @@ class LiveKitVoiceSessionManager:
                             "amplitude": round(vad_res.amplitude, 3),
                         })
                     if vad_res.utterance_wav:
-                        triggered_at = time.monotonic()
-                        await cancel_active_turn()
-                        active_turn_task = asyncio.create_task(
-                            run_turn(
-                                vad_res.utterance_wav,
-                                None,
-                                trigger="vad_speech_end",
-                                triggered_at=triggered_at,
-                            )
+                        await start_new_turn(
+                            vad_res.utterance_wav,
+                            None,
+                            trigger="vad_speech_end",
+                            triggered_at=time.monotonic(),
                         )
             except asyncio.CancelledError:
                 raise
@@ -1057,14 +1089,11 @@ class LiveKitVoiceSessionManager:
                     return
                 triggered_at = time.monotonic()
                 await send_json({"type": "vad_state", "speaking": False, "amplitude": 0.0})
-                await cancel_active_turn()
-                active_turn_task = asyncio.create_task(
-                    run_turn(
-                        wav_bytes,
-                        None,
-                        trigger="client_speech_end",
-                        triggered_at=triggered_at,
-                    )
+                await start_new_turn(
+                    wav_bytes,
+                    None,
+                    trigger="client_speech_end",
+                    triggered_at=triggered_at,
                 )
             elif cmd == "text_turn":
                 text = str(data.get("text") or "").strip()
@@ -1072,14 +1101,11 @@ class LiveKitVoiceSessionManager:
                     return
                 triggered_at = time.monotonic()
                 server_vad.reset()
-                await cancel_active_turn()
-                active_turn_task = asyncio.create_task(
-                    run_turn(
-                        None,
-                        text,
-                        trigger="text_turn",
-                        triggered_at=triggered_at,
-                    )
+                await start_new_turn(
+                    None,
+                    text,
+                    trigger="text_turn",
+                    triggered_at=triggered_at,
                 )
 
         cmd_queue = _RoomCommandQueue(room_name=room_name, handler=_dispatch_cmd)

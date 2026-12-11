@@ -294,16 +294,13 @@ class ChatService:
             if active_lease is not None:
                 active_lease.ensure_valid()
             if self.attempts is not None:
-                start_kwargs: dict[str, Any] = {
-                    "graph_version": execution.graph_version,
-                    "operation": "resume" if isinstance(resolved_request, ChatResumeRequest) else "start",
-                    "user_id": resolved_thread.user_id,
-                }
-                try:
-                    await self.attempts.start(run_id, resolved_thread.id, **start_kwargs)
-                except TypeError:
-                    start_kwargs.pop("user_id", None)
-                    await self.attempts.start(run_id, resolved_thread.id, **start_kwargs)
+                await self.attempts.start(
+                    run_id,
+                    resolved_thread.id,
+                    graph_version=execution.graph_version,
+                    operation="resume" if isinstance(resolved_request, ChatResumeRequest) else "start",
+                    user_id=resolved_thread.user_id,
+                )
             async with aclosing(
                 self._stream_events(
                     run_id.hex,

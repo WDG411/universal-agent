@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import os
 import tempfile
+import threading
 import zipfile
 from typing import Annotated
 from urllib.parse import quote
@@ -298,9 +299,10 @@ def _collect_sensevoice_assets(model_dir: Path) -> list[Path]:
     return assets
 
 
-@router.get("/asr-model/info", summary="获取端侧 SenseVoiceSmall 离线模型元信息")
-async def get_asr_model_info(_user_id: UserId) -> dict[str, object]:
-    model_dir = Path(settings.voice.sensevoice_path)
+_SENSEVOICE_ZIP_LOCK = threading.Lock()
+
+
+def _inspect_sensevoice_assets(model_dir: Path) -> dict[str, object]:
     assets = _collect_sensevoice_assets(model_dir)
     size_bytes = sum(p.stat().st_size for p in assets) if assets else 0
     return {
@@ -311,28 +313,56 @@ async def get_asr_model_info(_user_id: UserId) -> dict[str, object]:
     }
 
 
-def _pack_sensevoice_zip(assets: list[Path]) -> Path:
-    fd, tmp_name = tempfile.mkstemp(prefix="sensevoice_mobile_", suffix=".zip")
-    os.close(fd)
-    archive = Path(tmp_name)
-    # ONNX 权重本身已高度压缩，使用 ZIP_STORED 避免 Debian CPU 重复压缩开销
-    with zipfile.ZipFile(archive, mode="w", compression=zipfile.ZIP_STORED) as zf:
-        for asset in assets:
-            zf.write(asset, arcname=asset.name)
-    return archive
+@router.get("/asr-model/info", summary="获取端侧 SenseVoiceSmall 离线模型元信息")
+async def get_asr_model_info(_user_id: UserId) -> dict[str, object]:
+    model_dir = Path(settings.voice.sensevoice_path)
+    return await to_thread.run_sync(_inspect_sensevoice_assets, model_dir)
+
+
+def _get_or_build_sensevoice_zip(assets: list[Path]) -> Path:
+    """在磁盘缓存目录预构建并复用 SenseVoiceSmall ZIP，避免重复打包撑爆 /tmp tmpfs。"""
+    cache_dir = Path(settings.voice.tmp_path)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached_zip = cache_dir / "sensevoice-small.zip"
+    latest_asset_mtime = max((p.stat().st_mtime for p in assets), default=0.0)
+
+    with _SENSEVOICE_ZIP_LOCK:
+        if cached_zip.is_file():
+            try:
+                if cached_zip.stat().st_mtime >= latest_asset_mtime and cached_zip.stat().st_size > 0:
+                    return cached_zip
+            except OSError:
+                pass
+        fd, tmp_name = tempfile.mkstemp(prefix="sensevoice_mobile_", suffix=".zip", dir=cache_dir)
+        os.close(fd)
+        tmp_archive = Path(tmp_name)
+        try:
+            # ONNX 权重本身已高度压缩，使用 ZIP_STORED 避免 CPU 重复压缩开销
+            with zipfile.ZipFile(tmp_archive, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                for asset in assets:
+                    zf.write(asset, arcname=asset.name)
+            os.replace(tmp_archive, cached_zip)
+        except Exception:
+            tmp_archive.unlink(missing_ok=True)
+            raise
+        return cached_zip
+
+
+_pack_sensevoice_zip = _get_or_build_sensevoice_zip
 
 
 @router.get("/asr-model/download", response_class=FileResponse, summary="下载端侧 SenseVoiceSmall 离线模型包")
-async def download_asr_model(_user_id: UserId) -> FileResponse:
+async def download_asr_model(user_id: UserId) -> FileResponse:
+    await enforce_rate_limit("voice-asr-download", str(user_id), 6)
     model_dir = Path(settings.voice.sensevoice_path)
-    assets = _collect_sensevoice_assets(model_dir)
+    assets = await to_thread.run_sync(_collect_sensevoice_assets, model_dir)
     if len(assets) < 2:
         raise ApplicationError(
             "服务端尚未就绪 SenseVoiceSmall 模型文件，请稍后重试",
             status_code=503,
             code="ASR_MODEL_NOT_READY",
         )
-    archive = await to_thread.run_sync(_pack_sensevoice_zip, assets)
+    archive = await to_thread.run_sync(_get_or_build_sensevoice_zip, assets)
     return FileResponse(
         archive,
         media_type="application/zip",
@@ -340,7 +370,6 @@ async def download_asr_model(_user_id: UserId) -> FileResponse:
             "Content-Disposition": 'attachment; filename="sensevoice-small.zip"',
             "Cache-Control": "no-store",
         },
-        background=BackgroundTask(lambda: archive.unlink(missing_ok=True)),
     )
 
 

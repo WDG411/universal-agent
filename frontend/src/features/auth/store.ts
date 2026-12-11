@@ -16,6 +16,7 @@ interface AuthState {
   token: string | null;
   user: UserInfo | null;
   initialized: boolean;
+  bootstrapError: string | null;
   setSession: (token: string, user: UserInfo) => void;
   logout: () => void;
   clearLocalSession: () => void;
@@ -28,25 +29,26 @@ export const useAuthStore = create<AuthState>((set) => ({
   token: getAccessToken(),
   user: null,
   initialized: false,
+  bootstrapError: null,
 
   setSession: (token, user) => {
     bootstrapSeq += 1;
     setAccessToken(token);
     bindPageSession(token);
-    set({ token, user, initialized: true });
+    set({ token, user, initialized: true, bootstrapError: null });
   },
 
   logout: () => {
     bootstrapSeq += 1;
     clearAccessToken();
-    set({ token: null, user: null, initialized: true });
+    set({ token: null, user: null, initialized: true, bootstrapError: null });
   },
 
   // 仅清理当前标签页内存状态，不改写已被其他标签页更新的共享存储。
   clearLocalSession: () => {
     bootstrapSeq += 1;
     bindPageSession(null);
-    set({ token: null, user: null, initialized: true });
+    set({ token: null, user: null, initialized: true, bootstrapError: null });
   },
 
   bootstrap: async () => {
@@ -54,20 +56,21 @@ export const useAuthStore = create<AuthState>((set) => ({
     const snapshot = getAccessToken();
     bindPageSession(snapshot);
     if (!snapshot) {
-      set({ token: null, user: null, initialized: true });
+      set({ token: null, user: null, initialized: true, bootstrapError: null });
       return;
     }
+    set({ initialized: false, bootstrapError: null });
     try {
       const user = await fetchCurrentUser();
       if (seq !== bootstrapSeq) return;
       const latest = getAccessToken();
       if (!latest) {
         bindPageSession(null);
-        set({ token: null, user: null, initialized: true });
+        set({ token: null, user: null, initialized: true, bootstrapError: null });
         return;
       }
       bindPageSession(latest);
-      set({ token: latest, user, initialized: true });
+      set({ token: latest, user, initialized: true, bootstrapError: null });
     } catch (error) {
       if (seq !== bootstrapSeq) return;
       const isAuthRejected =
@@ -80,10 +83,14 @@ export const useAuthStore = create<AuthState>((set) => ({
         } else {
           bindPageSession(null);
         }
-        set({ token: null, user: null, initialized: true });
+        set({ token: null, user: null, initialized: true, bootstrapError: null });
       } else {
         // 网络抖动或网关 5xx 时保留令牌，避免把有效登录用户误踢出。
-        set({ token: getAccessToken(), user: null, initialized: true });
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : '无法连接服务器，请检查网络后重试';
+        set({ token: getAccessToken(), user: null, initialized: true, bootstrapError: message });
       }
     }
   },

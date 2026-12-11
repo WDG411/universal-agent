@@ -58,7 +58,8 @@ def test_seal_secret_for_client_roundtrip_arbitrary_length(secret: str):
 def test_seal_secret_for_client_handles_none_and_rejects_invalid_pubkey():
     _, pubkey_b64 = _generate_rsa_pair()
     assert seal_secret_for_client(None, pubkey_b64) is None
-    assert seal_secret_for_client("sk-raw", None) == "sk-raw"
+    assert seal_secret_for_client("sk-raw", None) is None
+    assert seal_secret_for_client("sk-raw", "   ") is None
 
     with pytest.raises(ApplicationError) as exc_info:
         seal_secret_for_client("sk-secret", "not-valid-base64!!!")

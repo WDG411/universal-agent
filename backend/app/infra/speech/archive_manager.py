@@ -15,6 +15,7 @@ import threading
 import urllib.parse
 import urllib.request
 
+from app.core.config import settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -93,7 +94,9 @@ class _ModelArchiveManager:
             if self.ready_check(model_dir):
                 return True
             model_dir.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="voice_model_") as tmp:
+            tmp_root = Path(settings.voice.tmp_path)
+            tmp_root.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="voice_model_", dir=tmp_root) as tmp:
                 tmp_path = Path(tmp)
                 staged_dir: Path | None = None
                 downloaded_archive: Path | None = None

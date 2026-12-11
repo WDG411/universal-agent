@@ -12,7 +12,10 @@ import type {  // 导入下方列出的共享依赖。
   ThreadMessagesResponse,  // 补全当前数据结构或表达式的这一项。
   ThreadStateResponse,  // 补全当前数据结构或表达式的这一项。
 } from '@/protocol/api';  // 使用这段固定文本、标签或类名。
+import { useInspectorStore } from '@/features/diagnostics/store';
 import { httpGet, httpPost } from '@/shared/api/http';  // 引入 @/shared/api/http 提供的能力。
+import { useKnowledgeStore } from './runtime/attachments';
+import { useChatStore } from './runtime/store';
 
 // 会话列表、消息和图快照分别缓存，精确失效可减少无关业务请求。
 export const threadQueryKeys = {  // 补全当前数据结构或表达式的这一项。
@@ -61,13 +64,17 @@ export function usePinThread() {
   });
 }
 
-// 乐观删除：点击立即从列表缓存移除，请求失败时回滚并提示错误。
+// 乐观删除：点击立即中止在途流、清理前端会话状态并从列表缓存移除，请求失败时回滚并提示错误。
 export function useDeleteThread() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (payload: DeleteThreadRequest) =>
       httpPost<DeleteThreadRequest, OkResponse>('/chat-thread/delete', payload),
     onMutate: async (payload) => {
+      useChatStore.getState().abortThread(payload.thread_id);
+      useChatStore.getState().removeThread(payload.thread_id);
+      useInspectorStore.getState().removeThread(payload.thread_id);
+      useKnowledgeStore.getState().removeThread(payload.thread_id);
       await queryClient.cancelQueries({ queryKey: threadQueryKeys.list });
       const previous = queryClient.getQueryData<ChatThreadItem[]>(threadQueryKeys.list);
       queryClient.setQueryData<ChatThreadItem[]>(

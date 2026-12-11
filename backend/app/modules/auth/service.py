@@ -9,10 +9,11 @@ from app.core.security import hash_password, verify_password
 from app.infra.mail import (
     EMAIL_CODE_COOLDOWN_SECONDS,
     EMAIL_CODE_TTL_SECONDS,
+    acquire_email_code_cooldown,
     dispatch_mail_from_pool,
-    ensure_email_code_not_in_cooldown,
     generate_email_code,
     normalize_email,
+    release_email_code_cooldown,
     store_email_code,
     verify_and_consume_email_code,
 )
@@ -82,7 +83,7 @@ class AuthService:
         if await self.repo.get_by_email(email) is not None:
             raise ConflictError("该邮箱已被注册", code="EMAIL_ALREADY_EXISTS")
 
-        await ensure_email_code_not_in_cooldown(email, purpose="register")
+        await acquire_email_code_cooldown(email, purpose="register")
         code = generate_email_code()
         ttl_minutes = EMAIL_CODE_TTL_SECONDS // 60
         subject = "Universal Agent 注册验证码"
@@ -92,8 +93,12 @@ class AuthService:
             f"验证码在 {ttl_minutes} 分钟内有效，请勿向他人泄露。\n\n"
             f"如非本人操作，请忽略此邮件。"
         )
-        await dispatch_mail_from_pool(self.repo.session, to_email=email, subject=subject, body_text=body_text)
-        await store_email_code(email, code, purpose="register")
+        try:
+            await dispatch_mail_from_pool(self.repo.session, to_email=email, subject=subject, body_text=body_text)
+            await store_email_code(email, code, purpose="register")
+        except Exception:
+            await release_email_code_cooldown(email, purpose="register")
+            raise
         return SendEmailCodeResponse(cooldown_seconds=EMAIL_CODE_COOLDOWN_SECONDS)
 
     async def register(self, request: RegisterRequest) -> UserInfo:

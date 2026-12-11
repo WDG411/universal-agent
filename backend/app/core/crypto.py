@@ -77,7 +77,7 @@ def seal_secret_for_client(plaintext: str | None, client_pubkey_b64: str | None)
     if plaintext is None:
         return None
     if not client_pubkey_b64 or not client_pubkey_b64.strip():
-        return plaintext
+        return None
 
     pub = _load_client_rsa_pubkey(client_pubkey_b64)
     aes_key = os.urandom(32)

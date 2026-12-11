@@ -43,12 +43,51 @@ export default defineConfig({
         rename: { stripBase: true },
       },
       {
-        src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded*.{mjs,wasm}',
+        // @ricky0123/vad-web 在 numThreads = 1 CPU WASM 模式下仅加载标准版 ort-wasm-simd-threaded.{mjs,wasm}，
+        // 排除 21MB 的 WebGPU/JSEP 变体以显著减小 dist/voice 体积。
+        src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm}',
         dest: 'voice',
         rename: { stripBase: true },
       },
     ] }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (
+            id.includes('/react/') ||
+            id.includes('/react-dom/') ||
+            id.includes('/react-router') ||
+            id.includes('/scheduler/')
+          ) {
+            return 'react-vendor';
+          }
+          if (
+            id.includes('/react-markdown/') ||
+            id.includes('/rehype-highlight/') ||
+            id.includes('/remark-gfm/') ||
+            id.includes('/highlight.js/') ||
+            id.includes('/lowlight/') ||
+            id.includes('/micromark') ||
+            id.includes('/mdast') ||
+            id.includes('/hast') ||
+            id.includes('/unified/')
+          ) {
+            return 'markdown-highlight';
+          }
+          if (id.includes('/motion/') || id.includes('/framer-motion/')) {
+            return 'motion';
+          }
+          if (id.includes('/@radix-ui/')) {
+            return 'radix-ui';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, 'src'),

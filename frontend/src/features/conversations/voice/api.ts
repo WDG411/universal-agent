@@ -7,10 +7,8 @@ import type {
   VoiceDeleteResponse,
   VoiceProfile,
   VoicePlaybackRequest,
-  VoiceTranscript,
   VoiceWebRtcSessionRequest,
   VoiceWebRtcSessionResponse,
-  VoiceWebRtcStatus,
 } from '@/protocol/voice';
 import { voiceConfigKey } from '@/protocol/voice';
 import {
@@ -89,13 +87,6 @@ export function deleteVoice(request: VoiceDeleteRequest) {
   return httpPost<VoiceDeleteRequest, VoiceDeleteResponse>('/voice/delete', request);
 }
 
-export async function transcribeSpeech(modelId: string, audio: Blob, signal: AbortSignal) {
-  const form = new FormData();
-  form.set('model_id', modelId);
-  form.set('audio', audio, 'speech.wav');
-  return (await httpPostForm<VoiceTranscript>('/voice/transcribe', form, signal)).text;
-}
-
 export function evaluateVoiceBargeIn(
   asrModelId: string,
   audio: Blob,
@@ -113,10 +104,6 @@ export function evaluateVoiceBargeIn(
 
 export function previewVoice(target: VoicePlaybackRequest, signal: AbortSignal) {
   return httpPostResponse<VoicePlaybackRequest>('/voice/preview', target, signal);
-}
-
-export function getVoiceWebRtcStatus(signal?: AbortSignal) {
-  return httpGet<VoiceWebRtcStatus>('/voice/webrtc/status', undefined, signal);
 }
 
 export function createVoiceWebRtcSession(request: VoiceWebRtcSessionRequest, signal?: AbortSignal) {

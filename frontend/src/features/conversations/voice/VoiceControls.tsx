@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence } from 'motion/react';
 import { PhoneCall, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import type { ModelSelections } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import { evaluateVoiceBargeIn, isVoiceSelectionError, useVoiceConfiguration, voiceConfigurationKey } from './api';
@@ -323,13 +324,16 @@ export function VoiceControls({
         }
         if (transportMode === 'webrtc') {
           setSettingsError(result.message);
+          toast.error(result.message);
           return;
         }
         // auto 模式下 WebRTC 不可用，无缝回退至经典语音通道
       } catch (err) {
         if (callAbort.signal.aborted) return;
         if (transportMode === 'webrtc') {
-          setSettingsError(err instanceof Error ? err.message : '连接 LiveKit WebRTC 失败');
+          const message = err instanceof Error ? err.message : '连接 LiveKit WebRTC 失败';
+          setSettingsError(message);
+          toast.error(message);
           return;
         }
       }

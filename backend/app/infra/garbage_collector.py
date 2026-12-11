@@ -26,6 +26,7 @@ from app.infra.object_storage import (
     is_minio_uri,
     parse_minio_uri,
 )
+from app.infra.speech import remove_onnx_voice_dir
 
 logger = get_logger(__name__)
 
@@ -59,22 +60,33 @@ def _cleanup_stale_tmp_sync(tmp_root: Path, max_age_seconds: float) -> int:
     return removed
 
 
-def _enforce_cache_lru_sync(cache_root: Path, max_bytes: int) -> int:
+def _dir_size_bytes(root: Path) -> int:
+    total = 0
+    if not root.exists():
+        return 0
+    for item in root.rglob("*"):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def enforce_voice_cache_limit(cache_root: Path, max_bytes: int, *, keep_dir: Path | None = None) -> int:
+    """按最近访问时间（mtime）淘汰超出容量上限的音色缓存目录，避免磁盘无限增长；返回淘汰目录数。"""
     if not cache_root.is_dir() or max_bytes <= 0:
         return 0
+    keep_resolved = keep_dir.resolve() if keep_dir is not None else None
     entries: list[tuple[float, int, Path]] = []
     total = 0
     for user_dir in cache_root.iterdir():
         if not user_dir.is_dir():
             continue
         for voice_dir in user_dir.iterdir():
-            if not voice_dir.is_dir():
+            if not voice_dir.is_dir() or voice_dir.name.startswith("."):
                 continue
-            size = sum(
-                f.stat().st_size
-                for f in voice_dir.rglob("*")
-                if f.is_file()
-            )
+            size = _dir_size_bytes(voice_dir)
             total += size
             try:
                 mtime = voice_dir.stat().st_mtime
@@ -88,10 +100,17 @@ def _enforce_cache_lru_sync(cache_root: Path, max_bytes: int) -> int:
     for _, size, voice_dir in entries:
         if total <= max_bytes:
             break
-        shutil.rmtree(voice_dir, ignore_errors=True)
+        if keep_resolved is not None and voice_dir.resolve() == keep_resolved:
+            continue
+        remove_onnx_voice_dir(voice_dir)
         total -= size
         evicted += 1
+        logger.info("已按 LRU 淘汰过期音色缓存", voice_dir=str(voice_dir), freed_bytes=size)
     return evicted
+
+
+def _enforce_cache_lru_sync(cache_root: Path, max_bytes: int) -> int:
+    return enforce_voice_cache_limit(cache_root, max_bytes)
 
 
 async def cleanup_stale_voice_files(
@@ -172,6 +191,8 @@ async def cleanup_orphan_minio_objects(
     removed_checkpoints = 0
     removed_voices = 0
 
+    kb_checkpoint_keys: list[str] = []
+    kb_orphan_keys: list[str] = []
     kb_objects = await asyncio.to_thread(_list_bucket_objects_sync, store, kb_bucket)
     for key, last_modified in kb_objects:
         if not _is_older_than_cutoff(last_modified, cutoff):
@@ -179,12 +200,16 @@ async def cleanup_orphan_minio_objects(
         if key.startswith(_CHECKPOINT_PREFIX):
             doc_part = key[len(_CHECKPOINT_PREFIX):].split("/", 1)[0]
             if doc_part not in active_checkpoint_doc_ids:
-                await asyncio.to_thread(store._get_client().remove_object, kb_bucket, key)
-                removed_checkpoints += 1
+                kb_checkpoint_keys.append(key)
         elif key not in referenced_kb_keys:
-            await asyncio.to_thread(store._get_client().remove_object, kb_bucket, key)
-            removed_kb += 1
+            kb_orphan_keys.append(key)
 
+    if kb_checkpoint_keys:
+        removed_checkpoints = await asyncio.to_thread(store.remove_objects_batch_sync, kb_bucket, kb_checkpoint_keys)
+    if kb_orphan_keys:
+        removed_kb = await asyncio.to_thread(store.remove_objects_batch_sync, kb_bucket, kb_orphan_keys)
+
+    voice_orphan_keys: list[str] = []
     voice_objects = await asyncio.to_thread(_list_bucket_objects_sync, store, voice_bucket)
     for key, last_modified in voice_objects:
         if key.startswith(_SYSTEM_VOICE_PREFIX):
@@ -192,8 +217,10 @@ async def cleanup_orphan_minio_objects(
         if not _is_older_than_cutoff(last_modified, cutoff):
             continue
         if key not in referenced_voice_keys:
-            await asyncio.to_thread(store._get_client().remove_object, voice_bucket, key)
-            removed_voices += 1
+            voice_orphan_keys.append(key)
+
+    if voice_orphan_keys:
+        removed_voices = await asyncio.to_thread(store.remove_objects_batch_sync, voice_bucket, voice_orphan_keys)
 
     if removed_kb or removed_checkpoints or removed_voices:
         logger.info(

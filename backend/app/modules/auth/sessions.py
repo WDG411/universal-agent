@@ -74,8 +74,6 @@ async def authorized_user(db: AsyncSession, identity: AccessIdentity) -> User | 
     )  # PostgreSQL 始终裁决有效身份。
     if user is not None:
         await load_user_access(db, user)
-        if cached is None:
-            await cache_session(identity.sid, revoked=False)
     return user
 
 
