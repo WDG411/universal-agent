@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from app.common.prompts import DEFAULT_REVIEWER_INLINE_RULES, DEFAULT_REVIEWER_SYSTEM_PROMPT
+from app.core.config import settings
 
 DEFAULT_POLICY_DIR = Path(__file__).resolve().parent / "policies"
 _SUPPORTED_EXTENSIONS = {".md", ".txt"}
@@ -17,12 +17,12 @@ _policy_cache: dict[Path, tuple[tuple[tuple[str, int, int], ...], list[tuple[str
 
 
 def _resolve_policy_dir(policy_dir: Path | None = None) -> Path:
-    """解析合规规则目录：显式入参 > 环境变量 REVIEW_POLICY_DIR > 默认 policies/ 目录。"""
+    """解析合规规则目录：显式入参 > settings.review.policy_path > 默认 policies/ 目录。"""
     if policy_dir is not None:
         return policy_dir
-    env_dir = os.getenv("REVIEW_POLICY_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir)
+    configured = settings.review.policy_path
+    if configured is not None:
+        return configured
     return DEFAULT_POLICY_DIR
 
 

@@ -7,10 +7,17 @@ import httpx
 import pytest
 from websockets.asyncio.server import ServerConnection, serve
 
+from app.core.config import settings
 from app.infra.speech import DashScopeSpeech, SpeechInputError, SpeechProviderError
 from app.infra.speech import dashscope
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _allow_local_ws(monkeypatch):
+    # 本地 mock WebSocket 服务端监听 127.0.0.1，需放行调试模式下的回环地址校验。
+    monkeypatch.setattr(settings.app, "debug", True)
 
 
 def _wav(pcm: bytes, *, sample_rate: int = 16_000) -> bytes:

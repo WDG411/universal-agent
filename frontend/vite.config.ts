@@ -10,8 +10,8 @@ function injectDeployVersionPlugin(): Plugin {
   return {
     name: 'inject-deploy-version',
     transformIndexHtml() {
-      const gitSha = (process.env.APP_GIT_SHA || process.env.VITE_APP_GIT_SHA || 'dev').trim() || 'dev';
-      const deployedAt = (process.env.APP_DEPLOYED_AT || process.env.VITE_APP_DEPLOYED_AT || '').trim();
+      const gitSha = (process.env.APP_GIT_SHA || 'dev').trim() || 'dev';
+      const deployedAt = (process.env.APP_DEPLOYED_AT || '').trim();
       const tags: HtmlTagDescriptor[] = [
         {
           tag: 'meta',

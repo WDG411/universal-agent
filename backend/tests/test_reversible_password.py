@@ -1,8 +1,6 @@
-"""Unit tests for reversible AES-256-GCM password encryption and legacy hash compatibility."""
+"""Unit tests for reversible AES-256-GCM password encryption using unified APP_SECRET_KEY."""
 
 from __future__ import annotations
-
-from pwdlib import PasswordHash
 
 from app.core.security import (
     decrypt_password,
@@ -41,9 +39,8 @@ def test_tampered_ciphertext_fails_decrypt_and_verify() -> None:
     assert verify_password("hello-world-123", tampered) is False
 
 
-def test_legacy_argon2_hash_still_verifies_and_returns_none_on_decrypt() -> None:
-    legacy_hash = PasswordHash.recommended().hash("legacy-secret-99")
+def test_non_aesgcm_hash_is_rejected_without_legacy_fallback() -> None:
+    legacy_hash = "$argon2id$v=19$m=65536,t=3,p=4$dGVzdHNhbHQ$dGVzdGhhc2g"
     assert is_reversible_password(legacy_hash) is False
     assert decrypt_password(legacy_hash) is None
-    assert verify_password("legacy-secret-99", legacy_hash) is True
-    assert verify_password("bad-guess", legacy_hash) is False
+    assert verify_password("legacy-secret-99", legacy_hash) is False

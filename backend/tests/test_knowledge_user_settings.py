@@ -10,12 +10,11 @@ from app.modules.knowledge.ingestion.parsers import parse_document_to_markdown, 
 from app.modules.knowledge.models import KnowledgeUserSettings
 from app.modules.knowledge.schemas import UpdateKnowledgeSettingsRequest
 from app.modules.knowledge.service import KnowledgeService
-from app.modules.models.credentials import encrypt_key
 
 
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch):
-    monkeypatch.setattr(settings.model_credentials, "secret", "test-independent-encryption-secret")
+    monkeypatch.setattr(settings.jwt, "secret_key", "test-unified-app-secret-32bytes-len")
 
 
 @pytest.mark.asyncio

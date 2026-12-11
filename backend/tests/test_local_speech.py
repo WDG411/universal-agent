@@ -14,6 +14,7 @@ from app.core.exceptions import ApplicationError
 from app.infra.object_storage import ObjectStorage, is_minio_uri
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
+    BUILTIN_KOKORO_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ONNX_TTS_MODEL_ID,
     SpeechInputError,
@@ -210,6 +211,7 @@ async def test_voice_config_exposes_builtin_free_asr_edge_and_offline_tts_withou
     cfg = await service.VoiceService().config(user_id=7)
     assert cfg.asr_models[0].id == LOCAL_ASR_SENSEVOICE_ID
     assert [v.id for v in cfg.system_voices] == [
+        *(v.id for v in BUILTIN_KOKORO_VOICES),
         *(v.id for v in BUILTIN_EDGE_VOICES),
     ]
 
@@ -280,7 +282,7 @@ async def test_import_download_synthesize_and_delete_onnx_voice_in_minio(monkeyp
     # 推理时按需拉取至本地可重建缓存目录
     synthesized_dirs: list[Path] = []
 
-    async def fake_synth(voice_dir, _text, *, num_threads=2, speed=1.0):
+    async def fake_synth(voice_dir, _text, *, num_threads=2, speed=1.0, sid=0):
         synthesized_dirs.append(voice_dir)
         yield b"RIFFcached"
 

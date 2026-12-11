@@ -84,9 +84,9 @@ async def test_voice_service_plan_gates_local_gpu_tts_without_fallback(monkeypat
     assert exc_info.value.code == "VOICE_ENDPOINT_UNCONFIGURED"
     assert exc_info.value.status_code == 503
 
-    # debian-g15 配置 LOCAL_TTS_URL 后仅返回单个 LocalQwenTtsAdapter（无降级备选）
+    # debian-g15 配置 LOCAL_TTS_URL 后仅返回单个 LocalQwenTtsAdapter（无降级备选），令牌复用 APP_SECRET_KEY
     monkeypatch.setattr(settings.voice, "local_tts_url", "http://127.0.0.1:19880")
-    monkeypatch.setattr(settings.voice, "local_tts_api_token", "tok-123")
+    monkeypatch.setattr(settings.jwt, "secret_key", "tok-123")
     adapters, spoken = await service._resolve_tts_plan(1, target, None)
     assert len(adapters) == 1
     assert isinstance(adapters[0], LocalQwenTtsAdapter)

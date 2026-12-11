@@ -24,6 +24,29 @@ from app.modules.knowledge.retrieval.retriever import HybridParentRetriever  # �
 from app.modules.knowledge.retrieval.repository import KnowledgeIndexConfig  # 引入 KnowledgeIndexConfig，供下文使用。
 
 
+class _MemoryCheckpointStorage:
+    """内存对象存储桩，用于纯单测验证 MinIO 检查点解析逻辑。"""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, str] = {}
+
+    def default_knowledge_bucket(self) -> str:
+        return "knowledge-documents"
+
+    def put_text_sync(self, key: str, content: str) -> None:
+        self.objects[key] = content
+
+    def get_text_sync(self, key: str) -> str | None:
+        return self.objects.get(key)
+
+    def list_keys_sync(self, prefix: str) -> list[str]:
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    def _delete_prefix_sync(self, bucket: str, prefix: str) -> None:
+        for k in [key for key in self.objects if key.startswith(prefix)]:
+            self.objects.pop(k, None)
+
+
 # 防止空白用户名、会话标题与库名称通过 HTTP 校验。
 def test_whitespace_only_inputs_rejected_by_schemas():  # 防止空白用户名、会话标题与库名称通过 HTTP 校验。
     with pytest.raises(ValidationError):  # 在受控上下文中raises 的结果，退出时自动清理。
@@ -46,19 +69,18 @@ def test_chunk_overlap_must_be_less_than_chunk_size():  # 非法重叠窗口在�
 
 
 # 异常的检查点文件名与页数元数据不应被当成有效解析结果。
-def test_parse_checkpoint_ignores_malformed_filenames_and_pages_txt(tmp_path: Path):  # 异常的检查点文件名与页数元数据不应被当成有效解析结果。
-    source = tmp_path / "sample.pdf"  # 设置source。
-    source.write_bytes(b"%PDF-1.4")  # 调用 write_bytes 处理当前值。
-    cp = ParseCheckpoint(source)  # 创建 ParseCheckpoint 实例，结果存入cp。
-    cp.path.mkdir(parents=True, exist_ok=True)  # 确保所需目录存在。
-    (cp.path / "not-a-number.md").write_text("garbage", encoding="utf-8")  # 写入文本文件。
-    (cp.path / "0000000000-0000000010.md").write_text("ok", encoding="utf-8")  # 写入文本文件。
-    (cp.path / "pages.txt").write_text("corrupted", encoding="utf-8")  # 写入文本文件。
+def test_parse_checkpoint_ignores_malformed_filenames_and_pages_txt():  # 异常的检查点文件名与页数元数据不应被当成有效解析结果。
+    storage = _MemoryCheckpointStorage()
+    prefix = "_checkpoints/sample-doc/"
+    cp = ParseCheckpoint(prefix, storage=storage)  # type: ignore[arg-type]
+    storage.put_text_sync(f"{prefix}not-a-number.md", "garbage")
+    storage.put_text_sync(f"{prefix}0000000000-0000000010.md", "ok")
+    storage.put_text_sync(f"{prefix}pages.txt", "corrupted")
 
     assert len(cp.batches()) == 1  # 验证统计元素数量等于1。
     assert cp.progress() == (None, None)  # 验证progress 的结果等于有序元组。
 
-    (cp.path / "pages.txt").write_text("25", encoding="utf-8")  # 写入文本文件。
+    storage.put_text_sync(f"{prefix}pages.txt", "25")
     assert cp.progress() == (10, 25)  # 验证progress 的结果等于有序元组。
 
 
@@ -123,7 +145,6 @@ def test_validation_error_returns_unified_protocol_body():  # FastAPI 校验错�
 @pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
 async def test_upload_exceeding_max_size_returns_413(monkeypatch, tmp_path: Path):  # 验证 upload exceeding max size returns 413 场景。
     monkeypatch.setattr(settings.rag, "max_upload_size_bytes", 1024)  # 调用 setattr 处理当前值。
-    monkeypatch.setattr(settings.rag, "storage_dir", str(tmp_path))  # 调用 setattr 处理当前值。
 
     kb_id = uuid4()  # 生成独立的随机标识，结果存入知识库 ID。
     fake_kb = MagicMock(  # 创建 MagicMock 实例，结果存入fake_kb。
@@ -142,6 +163,7 @@ async def test_upload_exceeding_max_size_returns_413(monkeypatch, tmp_path: Path
     service = KnowledgeService(MagicMock())  # 创建 KnowledgeService 实例，结果存入service。
     service.repo = MagicMock()  # 创建 MagicMock 实例，结果存入service.repo。
     service.repo.get_owned_kb = AsyncMock(return_value=fake_kb)  # 创建 AsyncMock 实例，结果存入service.repo.get_owned_kb。
+    service.documents.repo = service.repo
 
     upload = UploadFile(file=io.BytesIO(b"a" * 2048), filename="big.txt")  # 创建 UploadFile 实例，结果存入upload。
     with pytest.raises(ApplicationError) as exc_info:  # 在受控上下文中raises 的结果，退出时自动清理。

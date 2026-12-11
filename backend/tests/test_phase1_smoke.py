@@ -304,7 +304,11 @@ async def test_thread_reserved_before_snapshot_and_released_on_cancellation(monk
 # 模拟并行人工输入，分次提交卡片且恢复原轮次挂载与模型设置。
 @pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
 async def test_parallel_questions_resume_one_card_at_a_time(monkeypatch):
-    monkeypatch.setattr("app.modules.runs.service.get_user_catalog", AsyncMock())  # 验证 parallel questions resume one card at a time 场景。
+    catalog = SimpleNamespace(
+        list_models=lambda: ["routing-model", "response-model"],
+        resolve_role=lambda role: "routing-model" if role == "router" else "response-model",
+    )
+    monkeypatch.setattr("app.modules.runs.service.get_user_catalog", AsyncMock(return_value=catalog))
     models = {"router": "routing-model", "normal": "response-model"}  # 设置models。
 
     def ask_budget(state, runtime: Runtime[AgentRuntimeContext]):  # 声明 ask_budget 入口，具体输入和返回值由签名约束。

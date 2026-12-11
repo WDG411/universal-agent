@@ -8,8 +8,8 @@ services:  # 声明应用依赖的服务进程。
     environment:  # 将下面的环境参数传给容器进程。
       # 默认值应与后端环境模板对应。其余环境变量用于新数据库初始化。
       POSTGRES_DB: ${DB_NAME:-learn_agent}  # 首次初始化时创建的数据库名。
-      POSTGRES_USER: ${DB_USER:-learn_agent}  # 初始化时创建的登录角色。
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-learn_agent_123}  # 初始化数据库角色的密码。
+      POSTGRES_USER: ${INFRA_USER:-agent}  # 初始化时创建的登录角色。
+      POSTGRES_PASSWORD: ${INFRA_PASSWORD:-agent_dev_pass}  # 初始化数据库角色的密码。
     ports:  # 配置从宿主机到容器的端口映射。
       # 仅在宿主本机发布数据库端口，供本地 API 和测试访问。
       - "127.0.0.1:${DB_PORT:-5432}:5432"  # 仅通过本机回环地址对宿主机提供此端口。
@@ -50,13 +50,13 @@ services:  # 声明应用依赖的服务进程。
       - learn-agent-net  # 所有服务共用的内部网络。
 
   minio:  # 保存 Milvus 产生的向量对象文件。
-    # Milvus 用 MinIO 保存向量系统的对象数据。本地上传的原文件目录由 Python 应用另行配置。
+    # Milvus 用 MinIO 保存向量系统的对象数据，业务文档与语音模型包也统一持久化在此。
     image: minio/minio:RELEASE.2022-10-24T18-35-07Z  # 锁定容器运行使用的镜像标签。
     container_name: learn-agent-minio  # 维持本机排查时可识别的容器名。
     environment:  # 将下面的环境参数传给容器进程。
       # Milvus 使用相同的 Compose 环境变量获取对象存储凭证。
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}  # 对象存储管理账户，须与 Milvus 的访问凭证一致。
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin2026}  # 对象存储管理密钥，须与 Milvus 的访问凭证一致。
+      MINIO_ROOT_USER: ${INFRA_USER:-agent}  # 对象存储管理账户，须与 Milvus 的访问凭证一致。
+      MINIO_ROOT_PASSWORD: ${INFRA_PASSWORD:-agent_dev_pass}  # 对象存储管理密钥，须与 Milvus 的访问凭证一致。
     # 对象数据写入挂载目录，管理控制台使用独立于对象 API 的端口。
     command: minio server /minio_data --console-address ":9001"  # 指定镜像内服务进程的实际启动命令。
     ports:  # 配置从宿主机到容器的端口映射。
@@ -87,8 +87,8 @@ services:  # 声明应用依赖的服务进程。
       # 依赖地址采用内部服务名，端口改映射只影响宿主机访问。
       ETCD_ENDPOINTS: etcd:2379  # 从容器网络连接 etcd 的地址。
       MINIO_ADDRESS: minio:9000  # 从容器网络连接对象存储的地址。
-      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}  # 向 MinIO 认证使用的访问账户。
-      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin2026}  # 向 MinIO 认证使用的密钥。
+      MINIO_ACCESS_KEY_ID: ${INFRA_USER:-agent}  # 向 MinIO 认证使用的访问账户。
+      MINIO_SECRET_ACCESS_KEY: ${INFRA_PASSWORD:-agent_dev_pass}  # 向 MinIO 认证使用的密钥。
     # 在单实例中启用 standalone 部署模式。
     command: milvus run standalone  # 指定镜像内服务进程的实际启动命令。
     ports:  # 配置从宿主机到容器的端口映射。
@@ -127,11 +127,14 @@ services:  # 声明应用依赖的服务进程。
   redis:  # 缓存会话状态并维护共享限流计数。
     image: redis:7-alpine  # 使用本地部署所需的轻量 Redis 镜像。
     container_name: learn-agent-redis  # 管理员可以按固定名称查看状态。
+    environment:  # 注入统一基础设施密码供服务端启动与健康检查共用。
+      INFRA_PASSWORD: ${INFRA_PASSWORD:-agent_dev_pass}
+      REDISCLI_AUTH: ${INFRA_PASSWORD:-agent_dev_pass}
     ports:  # 仅向宿主机开发服务暴露 Redis。
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"  # 禁止从宿主机外部直接访问。
-    command: ["redis-server", "--save", "", "--appendonly", "no"]  # 数据库保存权威会话，Redis 可重建。
+    command: ["sh", "-c", "exec redis-server --save '' --appendonly no --requirepass \"$INFRA_PASSWORD\""]  # 数据库保存权威会话，Redis 可重建。
     healthcheck:  # 检查命令接口可用性。
-      test: ["CMD", "redis-cli", "ping"]  # 使用容器内客户端。
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]  # 使用容器内客户端。
       interval: 5s  # 定期检测 Redis。
       timeout: 3s  # 限制单次探测等待。
       retries: 5  # 短暂启动波动自动重试。

@@ -12,6 +12,7 @@ from app.infra.analytics import (
     upsert_daily_metric_row,
 )
 from app.infra.redis import cache_get_json, cache_set_json
+from app.infra.system_models import SystemAnnouncement, SystemDailyMetric, SystemMailAccount
 from app.modules.auth.models import LoginSession, User
 from app.modules.conversations.models import ChatThread
 from app.modules.knowledge.models import KnowledgeBase, KnowledgeDocument
@@ -38,7 +39,6 @@ from .analytics_schemas import (
     RunStatusBreakdown,
     TopUserUsageItem,
 )
-from .models import SystemAnnouncement, SystemDailyMetric, SystemMailAccount
 
 __all__ = [
     "AnalyticsOverviewResponse",

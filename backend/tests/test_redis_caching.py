@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from redis.exceptions import RedisError
 
+from app.core.crypto import encrypt_key
 from app.infra import redis as redis_infra
 from app.modules.auth.models import User
 from app.modules.auth.repository import load_user_access
@@ -19,7 +20,6 @@ from app.modules.console.repository import (
 )
 from app.modules.console.service import ConsoleService
 from app.modules.models.bailian_client import BailianModelLimit
-from app.modules.models.credentials import encrypt_key
 from app.modules.models.schemas import PlatformQuotaQuery
 from app.modules.models.service import ModelCatalogService
 

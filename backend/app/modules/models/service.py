@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import load_merged_env
+from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
 from app.infra.llm import ModelNotFoundError, model_registry
@@ -29,7 +30,6 @@ from .catalog_sync import (
     listen_for_model_changes,
     refresh_model_catalog,
 )
-from .credentials import decrypt_key, encrypt_key
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
 from .repository import ModelCatalogRepository
 from .schemas import (

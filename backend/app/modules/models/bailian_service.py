@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import load_merged_env
+from app.core.crypto import decrypt_key
 from app.core.exceptions import ApplicationError
 from app.infra.redis import (
     BAILIAN_QUOTAS_CACHE_TTL_SECONDS,
@@ -23,7 +24,6 @@ from app.modules.auth.models import User
 from .bailian_catalog import BAILIAN_FREE_QUOTA_BY_NAME, BAILIAN_MODEL_PRESETS, SPEECH_PRESETS, BailianModelPreset
 from .bailian_client import BailianCatalogClient
 from .catalog_sync import default_base_url
-from .credentials import decrypt_key
 from .models import CatalogRevision, ModelEntry, ModelPlatform
 from .repository import ModelCatalogRepository
 from .schemas import (

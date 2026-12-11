@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 from uuid import UUID
 
 from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import OkResponse
-from app.core.config import settings
 from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
-from app.infra.object_storage import get_document_store, is_minio_uri, make_checkpoint_prefix
+from app.infra.object_storage import get_object_storage, make_checkpoint_prefix
 from app.modules.knowledge.ingestion.chunking import ChunkingRecommendation
 from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
 from app.modules.models.service import get_user_catalog
@@ -172,7 +170,7 @@ class KnowledgeService:
 
         kb_id = kb.id
         model_name = kb.embedding_model
-        doc_refs = [(doc.id, doc.storage_path) for doc in docs]
+        doc_ids = [doc.id for doc in docs]
         generations = await self.repo.list_vector_generations_for_kb(kb_id)
         if generations or any(doc.status == "ready" for doc in docs):
             await delete_vectors_before_pg(
@@ -185,18 +183,10 @@ class KnowledgeService:
             )
         await self.repo.delete_kb(kb)
 
-        store = get_document_store()
+        store = get_object_storage()
         await store.delete_prefix(f"{user_id}/{kb_id}/")
-        for doc_id, storage_path in doc_refs:
-            if is_minio_uri(storage_path):
-                await store.delete_prefix(make_checkpoint_prefix(doc_id))
-            else:
-                cp_dir = ParseCheckpoint.for_document(doc_id, storage_path).path
-                if cp_dir is not None:
-                    await asyncio.to_thread(shutil.rmtree, cp_dir, ignore_errors=True)
-        kb_dir = settings.rag.storage_path / str(user_id) / str(kb_id)
-        if kb_dir.exists():
-            await asyncio.to_thread(shutil.rmtree, kb_dir, ignore_errors=True)
+        for doc_id in doc_ids:
+            await store.delete_prefix(make_checkpoint_prefix(doc_id))
 
         logger.info("删除知识库完成", user_id=user_id, kb_id=str(kb_id))
         return OkResponse()

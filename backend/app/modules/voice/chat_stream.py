@@ -23,9 +23,6 @@ from .pipeline import (
 )
 from .service import VoiceService
 
-# 向后兼容别名：保留对外导出的标准断句缓冲区类名
-BackendSentenceBuffer = StandardSentenceSplitter
-
 
 def _encode_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"

@@ -6,7 +6,7 @@ from base64 import b64decode, b64encode, urlsafe_b64encode
 from hashlib import sha256
 import os
 
-from cryptography.fernet import Fernet, InvalidToken, MultiFernet
+from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -23,26 +23,15 @@ def _derive_fernet(secret: str) -> Fernet:
     return Fernet(urlsafe_b64encode(key))
 
 
-def _secret_candidates() -> list[str]:
-    """返回主密钥及可选的历史遗留密文密钥（用于平滑解密存量密文，新写入统一使用应用主密钥）。"""
-    primary = settings.app_secret
-    legacy = (settings.model_credentials.secret or "").strip()
-    candidates: list[str] = []
-    if primary:
-        candidates.append(primary)
-    if legacy and legacy not in candidates:
-        candidates.append(legacy)
-    if not candidates:
+def _cipher() -> Fernet:
+    secret = settings.app_secret
+    if not secret:
         raise ApplicationError(
             "服务端未配置统一密钥 APP_SECRET_KEY，无法加解密敏感凭据",
             status_code=500,
             code="APP_SECRET_UNCONFIGURED",
         )
-    return candidates
-
-
-def _cipher() -> MultiFernet:
-    return MultiFernet([_derive_fernet(secret) for secret in _secret_candidates()])
+    return _derive_fernet(secret)
 
 
 def encrypt_key(value: str) -> bytes:
@@ -51,7 +40,7 @@ def encrypt_key(value: str) -> bytes:
 
 
 def decrypt_key(value: bytes) -> str:
-    """解密敏感凭据密文（优先使用统一主密钥，并兼容解密历史独立密钥密文）。"""
+    """使用统一应用密钥解密敏感凭据密文。"""
     try:
         return _cipher().decrypt(value).decode("utf-8")
     except InvalidToken as exc:

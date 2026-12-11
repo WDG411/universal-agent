@@ -32,11 +32,8 @@ from app.modules.runs.service import ChatService
 from .pipeline import FastSentenceSplitter, VoiceTurnInput, VoiceTurnPipeline
 from .service import VoiceService
 
-# 向后兼容别名
-FastSentenceBuffer = FastSentenceSplitter
-
 __all__ = [
-    "FastSentenceBuffer",
+    "FastSentenceSplitter",
     "PCM_STREAM_MEDIA_TYPE",
     "PCM_STREAM_SAMPLE_RATE",
     "StreamingPcmDecoder",

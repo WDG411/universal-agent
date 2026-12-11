@@ -1,4 +1,3 @@
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -6,26 +5,27 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import settings
+from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError
 from app.infra.llm import ModelNotFoundError
-from app.modules.knowledge import service as kb_service
-from app.modules.models.credentials import decrypt_key, encrypt_key
+from app.modules.knowledge import document_service, service as kb_service, vector_cleanup
 
 
-def test_credentials_require_independent_secret_and_survive_jwt_rotation(monkeypatch):
-    monkeypatch.setattr(settings.model_credentials, "secret", "")
+def test_credentials_require_app_secret_and_use_single_key(monkeypatch):
+    monkeypatch.setattr(settings.jwt, "secret_key", "")
     with pytest.raises(ApplicationError) as exc:
         encrypt_key("sk-test-secret")
     assert exc.value.status_code == 500
-    assert exc.value.code == "MODEL_KEY_SECRET_UNCONFIGURED"
+    assert exc.value.code == "APP_SECRET_UNCONFIGURED"
 
-    monkeypatch.setattr(settings.model_credentials, "secret", "independent-encryption-key-v1")
-    monkeypatch.setattr(settings.jwt, "secret_key", "jwt-key-before-rotation")
+    monkeypatch.setattr(settings.jwt, "secret_key", "unified-app-secret-key-v1-32bytes")
     ciphertext = encrypt_key("sk-live-bailian-key")
-
-    # Rotating JWT_SECRET_KEY must not break decryption of saved model API keys.
-    monkeypatch.setattr(settings.jwt, "secret_key", "jwt-key-after-rotation")
     assert decrypt_key(ciphertext) == "sk-live-bailian-key"
+
+    monkeypatch.setattr(settings.jwt, "secret_key", "another-app-secret-key-v2-32bytes")
+    with pytest.raises(ApplicationError) as dec_exc:
+        decrypt_key(ciphertext)
+    assert dec_exc.value.code == "MODEL_KEY_DECRYPTION_FAILED"
 
 
 @pytest.mark.asyncio
@@ -42,6 +42,9 @@ async def test_delete_knowledge_base_deletes_milvus_before_pg_and_aborts_on_milv
         async def list_docs_by_kb(self, target_kb_id):
             return [ready_doc]
 
+        async def list_vector_generations_for_kb(self, target_kb_id):
+            return []
+
         async def delete_kb(self, target):
             order.append("pg_delete_kb")
 
@@ -50,8 +53,14 @@ async def test_delete_knowledge_base_deletes_milvus_before_pg_and_aborts_on_milv
             assert expr == f'kb_id == "{kb_id}"'
             order.append("milvus_delete_kb")
 
-    monkeypatch.setattr(kb_service, "get_user_catalog", AsyncMock(return_value=object()))
-    monkeypatch.setattr(kb_service, "get_embedding_store", AsyncMock(return_value=FakeStore()))
+    fake_catalog = SimpleNamespace(embedding_index_key=lambda model_name: "idx-1")
+    fake_obj_storage = SimpleNamespace(
+        delete_prefix=AsyncMock(),
+        delete_object=AsyncMock(),
+    )
+    monkeypatch.setattr(vector_cleanup, "get_user_catalog", AsyncMock(return_value=fake_catalog))
+    monkeypatch.setattr(vector_cleanup, "get_embedding_store", AsyncMock(return_value=FakeStore()))
+    monkeypatch.setattr(kb_service, "get_object_storage", lambda: fake_obj_storage)
 
     svc = kb_service.KnowledgeService.__new__(kb_service.KnowledgeService)
     svc.repo = FakeRepo()  # type: ignore[assignment]
@@ -61,7 +70,7 @@ async def test_delete_knowledge_base_deletes_milvus_before_pg_and_aborts_on_milv
     # If Milvus fails, PG delete MUST NOT run.
     order.clear()
     failing_store = SimpleNamespace(delete_by_expr=AsyncMock(side_effect=RuntimeError("milvus offline")))
-    monkeypatch.setattr(kb_service, "get_embedding_store", AsyncMock(return_value=failing_store))
+    monkeypatch.setattr(vector_cleanup, "get_embedding_store", AsyncMock(return_value=failing_store))
     with pytest.raises(ApplicationError) as exc:
         await svc.delete_knowledge_base(1, SimpleNamespace(kb_id=kb_id))
     assert exc.value.status_code == 503
@@ -70,11 +79,10 @@ async def test_delete_knowledge_base_deletes_milvus_before_pg_and_aborts_on_milv
 
 
 @pytest.mark.asyncio
-async def test_delete_document_deletes_milvus_before_pg_and_allows_missing_model(monkeypatch, tmp_path: Path):
+async def test_delete_document_deletes_milvus_before_pg_and_allows_missing_model(monkeypatch):
     doc_id = uuid4()
-    file_path = tmp_path / "sample.txt"
-    file_path.write_text("hello", encoding="utf-8")
-    doc = SimpleNamespace(id=doc_id, status="ready", storage_path=str(file_path))
+    storage_uri = f"minio://knowledge-documents/1/kb/{doc_id}.txt"
+    doc = SimpleNamespace(id=doc_id, status="ready", storage_path=storage_uri)
     job = SimpleNamespace(embedding_model="emb-1")
     order: list[str] = []
 
@@ -85,24 +93,37 @@ async def test_delete_document_deletes_milvus_before_pg_and_allows_missing_model
         async def latest_job(self, target_doc_id):
             return job
 
+        async def list_vector_generations_for_doc(self, target_doc_id):
+            return []
+
         async def delete_document(self, target):
             order.append("pg_delete_doc")
 
+    fake_catalog = SimpleNamespace(embedding_index_key=lambda model_name: "idx-1")
+    fake_obj_storage = SimpleNamespace(
+        delete_object=AsyncMock(),
+        delete_prefix=AsyncMock(),
+    )
+
     # Milvus outage aborts before PG delete.
     failing_store = SimpleNamespace(delete_by_expr=AsyncMock(side_effect=RuntimeError("milvus down")))
-    monkeypatch.setattr(kb_service, "get_user_catalog", AsyncMock(return_value=object()))
-    monkeypatch.setattr(kb_service, "get_embedding_store", AsyncMock(return_value=failing_store))
+    monkeypatch.setattr(vector_cleanup, "get_user_catalog", AsyncMock(return_value=fake_catalog))
+    monkeypatch.setattr(vector_cleanup, "get_embedding_store", AsyncMock(return_value=failing_store))
+    monkeypatch.setattr(document_service, "get_object_storage", lambda: fake_obj_storage)
 
     svc = kb_service.KnowledgeService.__new__(kb_service.KnowledgeService)
     svc.repo = FakeRepo()  # type: ignore[assignment]
+    svc.documents = document_service.KnowledgeDocumentService(
+        svc.repo, resolve_mineru_token=AsyncMock(return_value=""),
+    )
     with pytest.raises(ApplicationError) as exc:
         await svc.delete_document(1, SimpleNamespace(doc_id=doc_id))
     assert exc.value.code == "VECTOR_STORE_UNAVAILABLE"
     assert order == []
-    assert file_path.exists()
+    fake_obj_storage.delete_object.assert_not_awaited()
 
-    # If embedding model is no longer in catalog, allow PG + file cleanup.
-    monkeypatch.setattr(kb_service, "get_embedding_store", AsyncMock(side_effect=ModelNotFoundError("gone")))
+    # If embedding model is no longer in catalog, allow PG + MinIO cleanup.
+    monkeypatch.setattr(vector_cleanup, "get_embedding_store", AsyncMock(side_effect=ModelNotFoundError("gone")))
     await svc.delete_document(1, SimpleNamespace(doc_id=doc_id))
     assert order == ["pg_delete_doc"]
-    assert not file_path.exists()
+    fake_obj_storage.delete_object.assert_awaited_once_with(storage_uri)

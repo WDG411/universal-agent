@@ -55,6 +55,29 @@ class _ToolFakeLLM(FakeMessagesListChatModel):  # 定义 _ToolFakeLLM 的数据�
         return self  # 返回当前实例。
 
 
+class _MemoryCheckpointStorage:
+    """内存对象存储桩，用于纯单测验证 MinIO 检查点续跑。"""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, str] = {}
+
+    def default_knowledge_bucket(self) -> str:
+        return "knowledge-documents"
+
+    def put_text_sync(self, key: str, content: str) -> None:
+        self.objects[key] = content
+
+    def get_text_sync(self, key: str) -> str | None:
+        return self.objects.get(key)
+
+    def list_keys_sync(self, prefix: str) -> list[str]:
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    def _delete_prefix_sync(self, bucket: str, prefix: str) -> None:
+        for k in [key for key in self.objects if key.startswith(prefix)]:
+            self.objects.pop(k, None)
+
+
 # 校验 PostgreSQL 通知提交后只唤醒归属用户的 SSE 订阅。
 @pytest.mark.asyncio  # 由 pytest 应用用例的 fixture 或异步执行标记。
 async def test_knowledge_sse_updates_only_the_owner_after_commit():  # 验证 knowledge sse updates only the owner after commit 场景。
@@ -125,10 +148,10 @@ async def test_mineru_page_limit_and_long_document(tmp_path):  # 验证 mineru p
         result.state = "failed"  # 设置result.state。
         result.error = "number of pages exceeds limit (200 pages), please split the file and try again"  # 设置result.error。
         with pytest.raises(DocumentParseError, match="200 pages"):  # 在受控上下文中raises 的结果，退出时自动清理。
-            await parse_document_to_markdown(source)
+            await parse_document_to_markdown(source, mineru_token="test-token")
         result.state = "done"  # 设置result.state。
         result.markdown = "正文" * 20000  # 设置result.markdown。
-        raw = await parse_document_to_markdown(source)
+        raw = await parse_document_to_markdown(source, mineru_token="test-token")
         assert raw == result.markdown
         assert await normalize_document_headings(source, raw, 1) == raw
         optimize.assert_not_called()  # 核对该依赖没有执行。
@@ -177,7 +200,7 @@ async def test_long_pdf_uses_bookmark_boundary_before_semantic_chunking(tmp_path
         patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
     ):  # 上下文全部进入后执行下面的步骤。
         mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
-        markdown = await parse_document_to_markdown(path)  # 等待parse_document_to_markdown 的结果，结果存入markdown。
+        markdown = await parse_document_to_markdown(path, mineru_token="test-token")  # 等待parse_document_to_markdown 的结果，结果存入markdown。
     assert batches == [4, 3]  # 验证batches等于有序列表。
     assert markdown.index("# 第1章") < markdown.index("# 第2章")  # 验证index 的结果小于index 的结果。
     assert path.is_file()  # 验证is_file 的结果满足本用例的预期。
@@ -206,7 +229,7 @@ async def test_pdf_retries_only_page_limit_with_smaller_batches(tmp_path):  # �
         patch("app.modules.knowledge.ingestion.parsers.MinerU") as mineru,  # 使用patch作为当前表达式的输入。
     ):  # 上下文全部进入后执行下面的步骤。
         mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
-        markdown = await parse_document_to_markdown(path)  # 等待parse_document_to_markdown 的结果，结果存入markdown。
+        markdown = await parse_document_to_markdown(path, mineru_token="test-token")  # 等待parse_document_to_markdown 的结果，结果存入markdown。
 
     assert list(map(len, attempts)) == [7, 3, 3, 1]  # 验证展开为列表等于有序列表。
     assert markdown == "101, 102, 103\n\n104, 105, 106\n\n107"  # 验证markdown等于「101, 102, 103 104, 105, …」。
@@ -253,7 +276,9 @@ async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):  # 验�
         writer.write(source)  # 调用 write 处理当前值。
 
     stop = Event()  # 创建 Event 实例，结果存入stop。
-    checkpoint = ParseCheckpoint(source, stop)  # 创建 ParseCheckpoint 实例，结果存入checkpoint。
+    storage = _MemoryCheckpointStorage()
+    prefix = "_checkpoints/book/"
+    checkpoint = ParseCheckpoint(prefix, stop, storage=storage)  # type: ignore[arg-type]
     attempts = []  # 设置attempts。
 
     def extract(part, **kwargs):  # 声明 extract 入口，具体输入和返回值由签名约束。
@@ -272,12 +297,16 @@ async def test_pdf_checkpoint_resumes_after_pause_and_failure(tmp_path):  # 验�
     ):  # 上下文全部进入后执行下面的步骤。
         mineru.return_value.extract.side_effect = extract  # 设置mineru.return_value.extract.side_effect。
         with pytest.raises(ParsePaused):  # 在受控上下文中raises 的结果，退出时自动清理。
-            await parse_document_to_markdown(source, checkpoint=checkpoint)  # 等待parse_document_to_markdown 的结果完成。
+            await parse_document_to_markdown(source, checkpoint=checkpoint, mineru_token="test-token")  # 等待parse_document_to_markdown 的结果完成。
         assert checkpoint.progress() == (2, 5)  # 验证progress 的结果等于有序元组。
         with pytest.raises(DocumentParseError, match="第 3–4 页"):  # 在受控上下文中raises 的结果，退出时自动清理。
-            await parse_document_to_markdown(source, checkpoint=ParseCheckpoint(source))  # 等待parse_document_to_markdown 的结果完成。
+            await parse_document_to_markdown(
+                source, checkpoint=ParseCheckpoint(prefix, storage=storage), mineru_token="test-token",  # type: ignore[arg-type]
+            )
         # 等待parse_document_to_markdown 的结果，结果存入markdown。
-        markdown = await parse_document_to_markdown(source, checkpoint=ParseCheckpoint(source))
+        markdown = await parse_document_to_markdown(
+            source, checkpoint=ParseCheckpoint(prefix, storage=storage), mineru_token="test-token",  # type: ignore[arg-type]
+        )
 
     assert attempts == [[101, 102], [103, 104], [103, 104], [105]]  # 验证attempts等于有序列表。
     assert markdown == "101, 102\n\n103, 104\n\n105"  # 验证markdown等于「101, 102 103, 104 105」。
@@ -675,7 +704,7 @@ def test_uploaded_document_can_adopt_recommendation_and_latest_embedding(configu
     with (  # 在受控上下文中patch 的结果，退出时自动清理。
         patch("app.modules.knowledge.ingestion.chunking.get_role_model", return_value=advisor) as get_advisor,  # 为调用传入 return_value。
         # 为调用传入 return_value。
-        patch("app.modules.knowledge.service.get_embedding_store", new=AsyncMock(return_value=store)) as delete_store,  # 为调用传入 return_value。
+        patch("app.modules.knowledge.vector_cleanup.get_embedding_store", new=AsyncMock(return_value=store)) as delete_store,  # 为调用传入 return_value。
         # 为调用传入 return_value。
         patch("app.modules.knowledge.retrieval.retriever.get_embedding_store", new=AsyncMock(return_value=store)) as search_store,
         TestClient(app) as client,  # 使用FastAPI 应用作为当前表达式的输入。

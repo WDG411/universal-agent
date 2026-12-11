@@ -6,6 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.core.crypto import encrypt_key
 from app.infra.llm.registry import ModelRegistry
 from app.modules.auth.models import User
 from app.modules.models import service
@@ -14,14 +15,13 @@ from app.modules.models.bailian_client import (
     BailianRemoteModel,
     discover_bailian_presets,
 )
-from app.modules.models.credentials import encrypt_key
 from app.modules.models.models import ModelPlatform
 from app.modules.models.schemas import PlatformKey
 
 
 @pytest.fixture(autouse=True)
 def _secret(monkeypatch):
-    monkeypatch.setattr(settings.model_credentials, "secret", "test-independent-encryption-secret")
+    monkeypatch.setattr(settings.jwt, "secret_key", "test-unified-app-secret-32bytes-len")
 
 
 def _remote(
@@ -136,7 +136,11 @@ async def test_bailian_catalog_client_fetches_models_permissions_compatible_and_
         return httpx.Response(404)
 
     real_client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(handler)}),
+    )
 
     client = BailianCatalogClient(
         base_url="https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",

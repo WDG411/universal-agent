@@ -9,12 +9,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.core.exceptions import ForbiddenError, NotFoundError
+from app.infra.system_models import SystemSetting
 from app.modules.auth.models import User
 from app.modules.auth.schemas import RegisterRequest
 from app.modules.auth.service import AuthService
 from app.modules.console import repository as console_repo
 from app.modules.console import service as console_service
-from app.modules.console.models import SystemSetting
 from app.modules.console.schemas import ToggleManagedApiRequest
 from app.modules.console.service import ConsoleService
 

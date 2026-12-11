@@ -6,8 +6,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from app.infra.system_models import SystemAnnouncement, SystemDailyMetric, SystemMailAccount, SystemSetting
 from app.modules.auth.models import LoginSession, Permission, RefreshCredential, Role, RolePermission, User, UserRole
-from app.modules.console.models import SystemAnnouncement, SystemDailyMetric, SystemMailAccount, SystemSetting
 from app.modules.conversations.models import ChatThread
 from app.modules.knowledge.chunk_models import KnowledgeParentChunk
 from app.modules.knowledge.models import IngestionJob, KnowledgeBase, KnowledgeDocument, KnowledgeUserSettings

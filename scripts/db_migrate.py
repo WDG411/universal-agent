@@ -101,8 +101,8 @@ def resolve_dsn(explicit_dsn: str | None = None, env_file: Path = DEFAULT_ENV_FI
     host = merged.get("DB_HOST", "127.0.0.1")
     port = merged.get("DB_PORT", "5432")
     name = merged.get("DB_NAME", "learn_agent")
-    user = merged.get("DB_USER", "learn_agent")
-    password = merged.get("DB_PASSWORD", "")
+    user = merged.get("INFRA_USER", "agent")
+    password = merged.get("INFRA_PASSWORD", "agent_dev_pass")
     user_enc = quote_plus(user)
     pass_enc = quote_plus(password)
     auth = f"{user_enc}:{pass_enc}" if password else user_enc

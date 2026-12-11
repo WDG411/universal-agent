@@ -373,7 +373,7 @@ class VoiceService:
                         speaker=builtin_local_gpu.speaker,
                         language=builtin_local_gpu.language,
                         instruct=builtin_local_gpu.instruct,
-                        api_token=settings.voice.local_tts_api_token,
+                        api_token=settings.app_secret,
                         connect_timeout=settings.voice.local_tts_connect_timeout,
                         read_timeout=settings.voice.local_tts_read_timeout,
                     )
@@ -418,7 +418,7 @@ class VoiceService:
                         GptSovitsTtsAdapter(
                             base_url=endpoint,
                             voice_dir=runtime_dir,
-                            api_token=settings.voice.gptsovits_api_token,
+                            api_token=settings.app_secret,
                             connect_timeout=settings.voice.gptsovits_connect_timeout,
                             read_timeout=settings.voice.gptsovits_read_timeout,
                         )

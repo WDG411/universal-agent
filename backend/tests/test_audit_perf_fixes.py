@@ -414,7 +414,7 @@ async def test_webrtc_manager_evicts_oldest_room_and_disconnects_on_revocation(
     monkeypatch.setattr(webrtc_session, "_try_import_livekit_rtc", lambda: _FakeRtc)
     monkeypatch.setattr(settings.voice, "livekit_enabled", True)
     monkeypatch.setattr(settings.voice, "livekit_api_key", "devkey")
-    monkeypatch.setattr(settings.voice, "livekit_api_secret", "devsecret_longer_than_32_bytes_key!!")
+    monkeypatch.setattr(settings.jwt, "secret_key", "devsecret_longer_than_32_bytes_key!!")
     monkeypatch.setattr(settings.voice, "livekit_public_url", "wss://livekit.example.test")
     monkeypatch.setattr(settings.voice, "livekit_url", "ws://127.0.0.1:7880")
 

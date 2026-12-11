@@ -10,10 +10,10 @@ import pytest
 
 from app.core.exceptions import ApplicationError, ConflictError
 from app.infra.mail import dispatch_mail_from_pool, normalize_email
+from app.infra.system_models import SystemMailAccount
 from app.modules.auth.models import User
 from app.modules.auth.schemas import RegisterRequest, SendEmailCodeRequest
 from app.modules.auth.service import AuthService
-from app.modules.console.models import SystemMailAccount
 
 
 def _mail_account(name: str, priority: int) -> SystemMailAccount:

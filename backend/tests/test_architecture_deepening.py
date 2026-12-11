@@ -39,7 +39,7 @@ from app.infra.speech.providers.dashscope_tts import DashScopeTtsAdapter
 from app.modules.knowledge.retrieval.repository import RetrievedParent
 from app.modules.knowledge.retrieval.retriever import HybridParentRetriever
 from app.modules.models.service import ModelCatalogService
-from app.modules.runs.engine.stream import GraphEventTranslator, GraphStreamTranslator, RunExecutionSummary
+from app.modules.runs.engine.stream import GraphEventTranslator, RunExecutionSummary
 from app.modules.runs.events import RunEvent
 from app.modules.runs.schemas import ChatStreamRequest
 from app.modules.runs.service import PreparedRun, RunQuotaObserver
@@ -298,8 +298,6 @@ async def test_dashscope_tts_adapter_and_fallback_chain():
 @pytest.mark.asyncio
 async def test_pure_graph_event_translator_produces_summary_without_side_effects(monkeypatch):
     """纯化后的 GraphEventTranslator 不应创建后台任务或执行写库，且准确产出 RunExecutionSummary。"""
-    assert GraphStreamTranslator is GraphEventTranslator
-
     created_tasks: list[Any] = []
     orig_create_task = asyncio.create_task
 

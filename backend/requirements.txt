@@ -14,13 +14,11 @@ structlog>=25.1.0
 # 解析知识库上传使用的 multipart/form-data。
 python-multipart>=0.0.20
 
-# Auth (JWT + Argon2)
+# Auth (JWT + Cryptography)
 # 签发并校验基于 JWT 的访问令牌。
 pyjwt>=2.10.0
-# 对数据库中的自定义模型 API Key 进行认证加密。
+# 对用户密码与数据库中的自定义模型/SMTP 凭据进行认证加密。
 cryptography>=44
-# 对用户密码使用 Argon2 哈希并验证登录密码。
-pwdlib[argon2]>=0.2.1
 
 # Database & Checkpointer (PostgreSQL)
 # 业务表使用 SQLAlchemy 和 asyncpg，与 LangGraph 的 psycopg 检查点连接分开。
