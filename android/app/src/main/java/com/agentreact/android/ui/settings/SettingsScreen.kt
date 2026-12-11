@@ -858,8 +858,8 @@ fun SettingsScreen(
                                     title = "通话传输通道",
                                     subtitle = when (prefs.voiceTransportMode) {
                                         VoiceTransportMode.AUTO -> "自动优先 LiveKit WebRTC（不可用自动回退 WS）"
-                                        VoiceTransportMode.WEBRTC -> "仅使用 LiveKit WebRTC（原生 AEC3/降噪）"
-                                        VoiceTransportMode.WS -> "仅使用经典 WebSocket 通道"
+                                        VoiceTransportMode.WEBRTC -> "强制使用 LiveKit WebRTC（不回退 WS，原生 AEC3/降噪）"
+                                        VoiceTransportMode.WS -> "强制使用经典 WebSocket 通道"
                                     },
                                 )
                                 Row(

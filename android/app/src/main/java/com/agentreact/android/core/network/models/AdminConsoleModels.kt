@@ -69,9 +69,20 @@ data class ConsoleUserItem(
     val username: String,
     val email: String = "",
     val status: String = "active",
+    val role: String = "",
     val roles: List<String> = emptyList(),
     @SerialName("active_sessions") val activeSessions: Int = 0,
     @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class UpdateUserRequest(
+    @SerialName("user_id") val userId: Int,
+    val username: String,
+    val email: String,
+    @SerialName("role_code") val roleCode: String,
+    val status: String,
+    val password: String? = null,
 )
 
 @Serializable
@@ -97,6 +108,13 @@ data class DeleteUserRequest(
 )
 
 @Serializable
+data class ConsolePermissionItem(
+    val code: String,
+    val group: String = "",
+    val description: String = "",
+)
+
+@Serializable
 data class ConsoleRoleItem(
     val code: String,
     val name: String,
@@ -105,6 +123,22 @@ data class ConsoleRoleItem(
     val permissions: List<String> = emptyList(),
     @SerialName("user_count") val userCount: Int = 0,
     @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class CreateRoleRequest(
+    val code: String,
+    val name: String,
+    val description: String = "",
+    val permissions: List<String> = emptyList(),
+)
+
+@Serializable
+data class UpdateRoleRequest(
+    val code: String,
+    val name: String,
+    val description: String = "",
+    val permissions: List<String> = emptyList(),
 )
 
 @Serializable
@@ -164,6 +198,35 @@ data class MailAccountItem(
     val enabled: Boolean = true,
     val priority: Int = 0,
     @SerialName("last_error") val lastError: String? = null,
+)
+
+@Serializable
+data class CreateMailAccountRequest(
+    val name: String,
+    @SerialName("smtp_host") val smtpHost: String,
+    @SerialName("smtp_port") val smtpPort: Int = 465,
+    @SerialName("use_tls") val useTls: Boolean = true,
+    val username: String,
+    val password: String,
+    @SerialName("from_email") val fromEmail: String,
+    @SerialName("from_name") val fromName: String = "Universal Agent",
+    val enabled: Boolean = true,
+    val priority: Int = 100,
+)
+
+@Serializable
+data class UpdateMailAccountRequest(
+    val id: String,
+    val name: String,
+    @SerialName("smtp_host") val smtpHost: String,
+    @SerialName("smtp_port") val smtpPort: Int = 465,
+    @SerialName("use_tls") val useTls: Boolean = true,
+    val username: String,
+    val password: String? = null,
+    @SerialName("from_email") val fromEmail: String,
+    @SerialName("from_name") val fromName: String = "Universal Agent",
+    val enabled: Boolean = true,
+    val priority: Int = 100,
 )
 
 @Serializable

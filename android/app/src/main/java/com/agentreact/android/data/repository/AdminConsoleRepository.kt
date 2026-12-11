@@ -3,9 +3,12 @@ package com.agentreact.android.data.repository
 import com.agentreact.android.core.network.AnalyticsOverviewResponse
 import com.agentreact.android.core.network.AnnouncementItem
 import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.ConsolePermissionItem
 import com.agentreact.android.core.network.ConsoleRoleItem
 import com.agentreact.android.core.network.ConsoleUserItem
 import com.agentreact.android.core.network.CreateAnnouncementRequest
+import com.agentreact.android.core.network.CreateMailAccountRequest
+import com.agentreact.android.core.network.CreateRoleRequest
 import com.agentreact.android.core.network.DeleteAnnouncementRequest
 import com.agentreact.android.core.network.DeleteMailAccountRequest
 import com.agentreact.android.core.network.DeleteRoleRequest
@@ -23,7 +26,10 @@ import com.agentreact.android.core.network.ToggleAnnouncementRequest
 import com.agentreact.android.core.network.ToggleMailAccountRequest
 import com.agentreact.android.core.network.ToggleManagedApiRequest
 import com.agentreact.android.core.network.UpdateAnnouncementRequest
+import com.agentreact.android.core.network.UpdateMailAccountRequest
+import com.agentreact.android.core.network.UpdateRoleRequest
 import com.agentreact.android.core.network.UpdateSystemPromptRequest
+import com.agentreact.android.core.network.UpdateUserRequest
 
 /**
  * 系统管理控制台领域仓储：
@@ -40,6 +46,9 @@ class AdminConsoleRepository(
     suspend fun fetchUsers(): List<ConsoleUserItem> =
         transport.getJson("/console/users")
 
+    suspend fun updateUser(request: UpdateUserRequest): ConsoleUserItem =
+        transport.postJson("/console/users/update", request)
+
     suspend fun setUserStatus(userId: Int, status: String): ConsoleUserItem =
         transport.postJson("/console/users/set-status", SetUserStatusRequest(userId = userId, status = status))
 
@@ -49,8 +58,17 @@ class AdminConsoleRepository(
     suspend fun deleteUser(userId: Int): OkResponse =
         transport.postJson("/console/users/delete", DeleteUserRequest(userId = userId))
 
+    suspend fun fetchPermissions(): List<ConsolePermissionItem> =
+        transport.getJson("/console/permissions")
+
     suspend fun fetchRoles(): List<ConsoleRoleItem> =
         transport.getJson("/console/roles")
+
+    suspend fun createRole(request: CreateRoleRequest): ConsoleRoleItem =
+        transport.postJson("/console/roles/create", request)
+
+    suspend fun updateRole(request: UpdateRoleRequest): ConsoleRoleItem =
+        transport.postJson("/console/roles/update", request)
 
     suspend fun deleteRole(code: String): OkResponse =
         transport.postJson("/console/roles/delete", DeleteRoleRequest(code = code))
@@ -72,6 +90,12 @@ class AdminConsoleRepository(
 
     suspend fun fetchMailAccounts(): List<MailAccountItem> =
         transport.getJson("/console/mail-accounts")
+
+    suspend fun createMailAccount(request: CreateMailAccountRequest): MailAccountItem =
+        transport.postJson("/console/mail-accounts/create", request)
+
+    suspend fun updateMailAccount(request: UpdateMailAccountRequest): MailAccountItem =
+        transport.postJson("/console/mail-accounts/update", request)
 
     suspend fun toggleMailAccount(id: String, enabled: Boolean): MailAccountItem =
         transport.postJson("/console/mail-accounts/toggle", ToggleMailAccountRequest(id = id, enabled = enabled))
