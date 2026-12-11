@@ -20,6 +20,8 @@ from app.modules.voice.webrtc_session import (
     _build_webrtc_turn_input,
     _LiveKitVoiceTransportAdapter,
     _ServerVadSegmenter,
+    _SessionTelemetry,
+    _TurnTelemetry,
     build_livekit_token,
 )
 
@@ -260,3 +262,160 @@ def test_server_vad_barge_in_requires_higher_energy_when_ai_active() -> None:
             triggered = True
             break
     assert triggered is True
+def _make_tone_frame(freq_hz: float, amplitude: float, ms: int = 20, sample_rate: int = 16_000) -> bytes:
+    samples = int(sample_rate * ms / 1000)
+    t = np.arange(samples, dtype=np.float32) / sample_rate
+    wave = (np.sin(2.0 * np.pi * freq_hz * t) * amplitude * 32767.0).astype("<i2")
+    return wave.tobytes()
+
+
+def _make_dc_frame(level: float, ms: int = 20, sample_rate: int = 16_000) -> bytes:
+    samples = int(sample_rate * ms / 1000)
+    val = int(max(-32768, min(32767, round(level * 32767.0))))
+    return np.full(samples, val, dtype="<i2").tobytes()
+
+
+def test_server_vad_adaptive_noise_floor_rejects_steady_noise_and_triggers_above_snr() -> None:
+    vad = _ServerVadSegmenter()
+    # 稳态高频背景噪声（如风扇/白噪嘶声，RMS ~0.042，ZCR 远高于人声范围）
+    hiss_noise = _make_tone_frame(6500.0, 0.06, ms=20)
+    # 适配底噪期间：稳态背景噪声不应误触发语音或打断，同时拉高自适应底噪与动态门限
+    for _ in range(60):
+        res = vad.feed(hiss_noise, ai_active=False)
+        assert not res.speech_started
+        assert not res.barge_in
+
+    assert 0.03 <= vad.noise_floor_rms <= 0.08
+    assert vad.effective_speech_rms > 0.07
+    assert vad.effective_barge_in_rms > 0.09
+
+    # 适配完成后，低于动态 SNR 门限的弱人声/环境串音（RMS ~0.042）不应误触发语音或打断
+    weak_voice = _make_tone_frame(440.0, 0.06, ms=20)
+    for _ in range(15):
+        res = vad.feed(weak_voice, ai_active=False)
+        assert not res.speech_started
+        assert not res.barge_in
+    for _ in range(15):
+        res = vad.feed(weak_voice, ai_active=True)
+        assert not res.speech_started
+        assert not res.barge_in
+
+    # 高于动态 SNR 门限的清晰人声（RMS ~0.212）应正常触发语音开始与打断
+    strong_voice = _make_tone_frame(440.0, 0.30, ms=20)
+    barge_in_triggered = False
+    for _ in range(12):
+        res = vad.feed(strong_voice, ai_active=True)
+        if res.speech_started and res.barge_in:
+            barge_in_triggered = True
+            break
+    assert barge_in_triggered is True
+
+    # 重置后在非 ai_active 状态下同样可正常触发语音
+    vad.reset()
+    onset = vad.feed(strong_voice, ai_active=False)
+    assert onset.speech_started is True
+    assert onset.barge_in is False
+
+    # 环境恢复安静后，底噪应快速向下收敛并保持在安全下限 0.003 以上
+    vad.reset()
+    high_floor = vad.noise_floor_rms
+    silence = _make_pcm_frame(0.0, ms=20)
+    for _ in range(30):
+        vad.feed(silence, ai_active=False)
+    assert vad.noise_floor_rms < high_floor * 0.35
+    assert vad.noise_floor_rms >= 0.003
+
+
+def test_server_vad_zcr_guard_rejects_hiss_and_dc_clicks() -> None:
+    vad = _ServerVadSegmenter()
+    dc_offset = _make_dc_frame(0.25, ms=20)
+    high_hiss = _make_tone_frame(7000.0, 0.25, ms=20)
+
+    for _ in range(12):
+        res_dc = vad.feed(dc_offset, ai_active=False)
+        assert not res_dc.speech_started
+        res_hiss = vad.feed(high_hiss, ai_active=True)
+        assert not res_hiss.speech_started
+        assert not res_hiss.barge_in
+
+
+def test_server_vad_result_amplitude_bounds() -> None:
+    vad = _ServerVadSegmenter()
+    empty_res = vad.feed(b"", ai_active=False)
+    silence_res = vad.feed(_make_pcm_frame(0.0, ms=20), ai_active=False)
+    speech_res = vad.feed(_make_pcm_frame(0.15, ms=20), ai_active=False)
+    clipped_res = vad.feed(_make_dc_frame(-1.0, ms=20), ai_active=False)
+
+    for res in (empty_res, silence_res, speech_res, clipped_res):
+        assert 0.0 <= res.amplitude <= 1.0
+
+    assert empty_res.amplitude == 0.0
+    assert silence_res.amplitude == 0.0
+    assert speech_res.amplitude > 0.0
+    assert clipped_res.amplitude == 1.0
+
+
+@pytest.mark.asyncio
+async def test_webrtc_turn_and_session_telemetry_metrics() -> None:
+    turn_tel = _TurnTelemetry(turn_id=1, trigger="vad_speech_end", started_at=100.0)
+    turn_tel.mark_asr_done(now=100.22)
+    turn_tel.mark_llm_first_token(now=100.57)
+    turn_tel.mark_audio_published(now=100.82)
+    turn_tel.mark_audio_published(now=100.84)
+    turn_tel.mark_done("completed", now=101.50)
+
+    assert turn_tel.asr_ms == 220.0
+    assert turn_tel.llm_first_token_ms == 350.0
+    assert turn_tel.ttfa_ms == 820.0
+    assert turn_tel.total_ms == 1500.0
+    assert turn_tel.audio_frames_published == 2
+    fields = turn_tel.to_log_fields()
+    assert fields["asr_ms"] == 220.0
+    assert fields["llm_first_token_ms"] == 350.0
+    assert fields["ttfa_ms"] == 820.0
+
+    # text_turn 跳过 ASR，asr_ms 应为 None，llm_first_token_ms 从 started_at 起算
+    text_tel = _TurnTelemetry(turn_id=2, trigger="text_turn", started_at=200.0)
+    text_tel.mark_asr_done(now=200.05)
+    text_tel.mark_llm_first_token(now=200.30)
+    assert text_tel.asr_ms is None
+    assert text_tel.llm_first_token_ms == 300.0
+
+    # Adapter 集成验证：回调应自动填充遥测字段
+    live_tel = _TurnTelemetry(turn_id=3, trigger="vad_speech_end", started_at=0.0)
+    events: list[dict[str, object]] = []
+    frames: list[bytes] = []
+
+    async def send_json(payload: dict[str, object]) -> None:
+        events.append(payload)
+
+    async def capture_pcm(chunk: bytes) -> None:
+        frames.append(chunk)
+
+    adapter = _LiveKitVoiceTransportAdapter(
+        turn_id=3,
+        send_json=send_json,
+        capture_pcm24k=capture_pcm,
+        clear_audio=lambda: None,
+        telemetry=live_tel,
+    )
+    await adapter.on_transcript("你好")
+    await adapter.on_chat_event("token", {"content": "你好！"})
+    await adapter.on_audio_frame(0, "audio/pcm;rate=24000;channels=1;bits=16", b"\x01\x00" * (_LIVEKIT_FRAME_BYTES // 2))
+    await adapter.on_done("completed")
+    assert live_tel.asr_ms is not None
+    assert live_tel.llm_first_token_ms is not None
+    assert live_tel.ttfa_ms is not None
+    assert live_tel.audio_frames_published == 1
+    assert live_tel.status == "completed"
+
+    # 会话级统计验证
+    sess_tel = _SessionTelemetry(room_name="voice-1-test", user_id=1, started_at=10.0)
+    sess_tel.record_turn_start()
+    sess_tel.record_turn_completed()
+    sess_tel.record_barge_in()
+    sess_fields = sess_tel.to_log_fields(now=25.5)
+    assert sess_fields["turns_started"] == 1
+    assert sess_fields["turns_completed"] == 1
+    assert sess_fields["barge_in_count"] == 1
+    assert sess_fields["duration_s"] == 15.5
