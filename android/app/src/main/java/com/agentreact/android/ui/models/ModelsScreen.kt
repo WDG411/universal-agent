@@ -75,6 +75,7 @@ import com.agentreact.android.core.network.ProviderViewItem
 import com.agentreact.android.core.network.RoleViewItem
 import com.agentreact.android.ui.theme.FeedbackBanners
 import com.agentreact.android.ui.theme.FlDataTable
+import com.agentreact.android.ui.theme.FlSheetSearchBar
 import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlTableColumn
 import com.agentreact.android.ui.theme.FlTableFilter
@@ -666,6 +667,20 @@ private fun ModelsDialogHost(
         is ModelsDialogState.EditRole -> {
             val targetRole = dialog.role
             val candidates = console?.models.orEmpty().filter { it.enabled && it.kind == targetRole.kind }
+            var sheetQuery by remember(targetRole.role) { mutableStateOf("") }
+            val filteredCandidates = remember(candidates, sheetQuery, platformMap) {
+                val q = sheetQuery.trim().lowercase()
+                if (q.isEmpty()) {
+                    candidates
+                } else {
+                    candidates.filter { m ->
+                        val platformName = platformMap[m.platformId]?.name.orEmpty()
+                        m.displayName.lowercase().contains(q) ||
+                            m.upstreamName.lowercase().contains(q) ||
+                            platformName.lowercase().contains(q)
+                    }
+                }
+            }
             ModalBottomSheet(onDismissRequest = onDismiss) {
                 Column(
                     modifier = Modifier
@@ -678,7 +693,7 @@ private fun ModelsDialogHost(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     if (candidates.isEmpty()) {
                         Text(
                             text = "暂无可用的${modelKindLabel(targetRole.kind)}模型，请先在模型列表中启用",
@@ -687,11 +702,25 @@ private fun ModelsDialogHost(
                             modifier = Modifier.padding(vertical = 16.dp),
                         )
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 380.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            items(candidates, key = { it.id }) { m ->
+                        FlSheetSearchBar(
+                            query = sheetQuery,
+                            onQueryChange = { sheetQuery = it },
+                            placeholder = "搜索模型名称、标识或平台",
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        if (filteredCandidates.isEmpty()) {
+                            Text(
+                                text = "未找到匹配的模型",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 380.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(filteredCandidates, key = { it.id }) { m ->
                                 val selected = m.id == targetRole.modelId
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
@@ -726,6 +755,7 @@ private fun ModelsDialogHost(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                     Spacer(modifier = Modifier.height(16.dp))

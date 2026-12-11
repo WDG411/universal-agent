@@ -108,6 +108,7 @@ import com.agentreact.android.ui.models.ModelsViewModel
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
 import com.agentreact.android.ui.theme.FlPickerField
 import com.agentreact.android.ui.theme.FlSettingRow
+import com.agentreact.android.ui.theme.FlSheetSearchBar
 import com.agentreact.android.ui.theme.FlTonalCard
 import java.io.File
 
@@ -1125,22 +1126,39 @@ fun SettingsScreen(
                     VoicePickerSheet.CUSTOM_VOICE -> "选择我的专属音色"
                     VoicePickerSheet.NONE -> ""
                 }
+                var sheetQuery by remember(activeSheet) { mutableStateOf("") }
+                val q = sheetQuery.trim().lowercase()
+                val filteredAsr = remember(asrModels, q) {
+                    if (q.isEmpty()) asrModels else asrModels.filter { it.label.lowercase().contains(q) || it.id.lowercase().contains(q) }
+                }
+                val filteredSystemVoices = remember(systemVoices, q) {
+                    if (q.isEmpty()) systemVoices else systemVoices.filter { it.label.lowercase().contains(q) || it.id.lowercase().contains(q) }
+                }
+                val filteredCustomVoices = remember(allCustomVoices, q) {
+                    if (q.isEmpty()) allCustomVoices else allCustomVoices.filter { it.name.lowercase().contains(q) || it.id.lowercase().contains(q) }
+                }
                 Text(
                     text = sheetTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(bottom = 12.dp),
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+                FlSheetSearchBar(
+                    query = sheetQuery,
+                    onQueryChange = { sheetQuery = it },
+                    placeholder = "搜索选项名称",
+                    modifier = Modifier.padding(bottom = 10.dp),
                 )
 
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp),
+                        .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     when (activeSheet) {
                         VoicePickerSheet.ASR -> {
-                            items(asrModels, key = { it.id }) { asr ->
+                            items(filteredAsr, key = { it.id }) { asr ->
                                 PickerOptionCard(
                                     title = asr.label,
                                     subtitle = if (asr.isFree) "免费额度可用" else null,
@@ -1154,7 +1172,7 @@ fun SettingsScreen(
                         }
 
                         VoicePickerSheet.SYSTEM_VOICE -> {
-                            items(systemVoices, key = { it.id }) { voice ->
+                            items(filteredSystemVoices, key = { it.id }) { voice ->
                                 val isLoading = preview.loadingVoiceId == voice.id
                                 val isPlaying = preview.playingVoiceId == voice.id
                                 PickerOptionCard(
@@ -1179,7 +1197,7 @@ fun SettingsScreen(
                         }
 
                         VoicePickerSheet.CUSTOM_VOICE -> {
-                            items(allCustomVoices, key = { it.id }) { voice ->
+                            items(filteredCustomVoices, key = { it.id }) { voice ->
                                 val ready = voice.status == "ready"
                                 val isLoading = preview.loadingVoiceId == voice.id
                                 val isPlaying = preview.playingVoiceId == voice.id
