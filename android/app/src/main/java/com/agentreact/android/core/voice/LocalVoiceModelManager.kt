@@ -2,9 +2,12 @@ package com.agentreact.android.core.voice
 
 import android.content.Context
 import com.agentreact.android.core.network.AuthorizedHttpTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,7 +39,7 @@ data class LocalVoiceStorageState(
 /**
  * 端侧离线语音模型与私有 ONNX 音色包管理器：
  * - 统一管理 `filesDir/voice_models/asr/sensevoice-small` 与 `filesDir/voice_models/tts/<voiceId>`；
- * - 支持带鉴权与 401 静默续期的流式下载、实时进度上报、防 Zip Slip 原子解压与缓存清理。
+ * - 支持带鉴权与 401 静默续期的流式下载、100ms 节流进度上报、可即时取消网络流、防 Zip Slip 原子解压与缓存清理。
  */
 class LocalVoiceModelManager(
     context: Context,
@@ -45,6 +48,8 @@ class LocalVoiceModelManager(
 ) {
     companion object {
         const val ASR_DOWNLOAD_KEY = "asr:sensevoice-small"
+        private const val PROGRESS_THROTTLE_MS = 100L
+        private val UNSAFE_ID_REGEX = Regex("[^a-zA-Z0-9._-]")
 
         fun formatByteSize(bytes: Long): String = when {
             bytes < 1024L -> "$bytes B"
@@ -202,7 +207,7 @@ class LocalVoiceModelManager(
                     }
                 }
             }
-            if (!isActive) return@withContext
+            ensureActive()
 
             _state.update {
                 it.copy(downloadLabel = "正在解压 $label…", downloadProgress = null)
@@ -222,8 +227,14 @@ class LocalVoiceModelManager(
 
             val snapshot = scanStorage()
             _state.value = snapshot
+        } catch (err: CancellationException) {
+            stageDir.deleteRecursively()
+            throw err
         } catch (err: Throwable) {
             stageDir.deleteRecursively()
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("模型下载已取消", err)
+            }
             val snapshot = scanStorage()
             _state.value = snapshot.copy(
                 error = err.message?.takeIf { it.isNotBlank() } ?: "下载 $label 失败",
@@ -234,50 +245,68 @@ class LocalVoiceModelManager(
         }
     }
 
-    private fun downloadZipWithAuthRetry(
+    private suspend fun downloadZipWithAuthRetry(
         apiPath: String,
         destFile: File,
         onProgress: (Float?) -> Unit,
     ) {
         var retried = false
         while (true) {
+            currentCoroutineContext().ensureActive()
             val req = transport.buildAuthorizedGetRequest(apiPath, accept = "application/zip")
-            transport.streamClient.newCall(req).execute().use { resp ->
-                if (resp.code == 401 && !retried) {
-                    retried = true
-                    if (transport.refreshSessionBlocking()) {
-                        return@use
+            val call = transport.streamClient.newCall(req)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    call.cancel()
+                }
+            }
+            try {
+                call.execute().use { resp ->
+                    if (resp.code == 401 && !retried) {
+                        retried = true
+                        if (transport.refreshSessionBlocking()) {
+                            return@use
+                        }
+                        transport.notifySessionExpired()
+                        throw IOException("登录已过期，请重新登录后再下载模型")
                     }
-                    transport.notifySessionExpired()
-                    throw IOException("登录已过期，请重新登录后再下载模型")
-                }
-                if (!resp.isSuccessful) {
-                    val detail = resp.body?.string()?.take(200).orEmpty()
-                    throw IOException(
-                        if (resp.code == 503) "服务端模型尚未就绪，请稍后再试"
-                        else "下载失败（HTTP ${resp.code}）${if (detail.isNotBlank()) "：$detail" else ""}",
-                    )
-                }
-                val body = resp.body ?: throw IOException("服务端返回空响应体")
-                val totalBytes = body.contentLength()
-                var downloaded = 0L
-                val buf = ByteArray(32 * 1024)
-                body.byteStream().use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            if (totalBytes > 0L) {
-                                onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
-                            } else {
-                                onProgress(null)
+                    if (!resp.isSuccessful) {
+                        val detail = resp.body?.string()?.take(200).orEmpty()
+                        throw IOException(
+                            if (resp.code == 503) "服务端模型尚未就绪，请稍后再试"
+                            else "下载失败（HTTP ${resp.code}）${if (detail.isNotBlank()) "：$detail" else ""}",
+                        )
+                    }
+                    val body = resp.body ?: throw IOException("服务端返回空响应体")
+                    val totalBytes = body.contentLength()
+                    var downloaded = 0L
+                    var lastProgressMs = 0L
+                    val buf = ByteArray(32 * 1024)
+                    body.byteStream().use { input ->
+                        FileOutputStream(destFile).use { output ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                val completed = totalBytes > 0L && downloaded >= totalBytes
+                                if (now - lastProgressMs >= PROGRESS_THROTTLE_MS || completed) {
+                                    lastProgressMs = now
+                                    if (totalBytes > 0L) {
+                                        onProgress((downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                                    } else {
+                                        onProgress(null)
+                                    }
+                                }
                             }
                         }
                     }
+                    return
                 }
-                return
+            } finally {
+                cancelHandle?.dispose()
             }
         }
     }
@@ -350,5 +379,5 @@ class LocalVoiceModelManager(
     }
 
     private fun sanitizeId(raw: String): String =
-        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        UNSAFE_ID_REGEX.replace(raw, "_")
 }

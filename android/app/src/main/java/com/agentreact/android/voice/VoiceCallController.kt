@@ -16,10 +16,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 enum class CallVisualState {
     OFF,
@@ -40,6 +43,7 @@ enum class CaptionRole {
 data class CaptionEntry(
     val role: CaptionRole,
     val text: String,
+    val id: Long = 0L,
 )
 
 data class VoiceCallUiState(
@@ -47,7 +51,6 @@ data class VoiceCallUiState(
     val visualState: CallVisualState = CallVisualState.OFF,
     val muted: Boolean = false,
     val audioRoute: AudioRoute = AudioRoute.SPEAKER,
-    val amplitude: Float = 0f,
     val bargeInHint: String? = null,
     val error: String? = null,
     val captions: List<CaptionEntry> = emptyList(),
@@ -95,6 +98,7 @@ internal data class CallSessionFsm(
  * 实时语音通话控制器（基于显式 FSM 与可测试端口注入）：
  * - 通过构造参数注入 [VoiceTransport]、[VoiceAudioPort]、[CallForegroundGuard]、[BargeInEvaluator]
  *   与可选的端侧离线语音处理器 [OnDeviceSpeechProcessor]；
+ * - 将高频声波振幅拆分至独立 [amplitude] 流（50ms / 0.02 变化阈值节流），避免每秒 50 次重建 [VoiceCallUiState]；
  * - 通话建立时并发预热端侧 ASR / TTS 模型，消除首轮冷启动延迟；
  * - 开启端侧 ASR 时跳过 PCM 上行，本地转写后即时上屏字幕并发送 `text_turn`；
  * - 开启端侧 TTS 时协商 `client_tts=true`，在收到 `AssistantToken` 后本地断句流式合成并写入 PCM 播放通道；
@@ -109,15 +113,27 @@ class VoiceCallController(
     private val ensureThreadId: suspend () -> String,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val onDeviceProcessor: OnDeviceSpeechProcessor? = null,
+    private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
 ) {
+    companion object {
+        internal const val AMPLITUDE_THROTTLE_MS = 50L
+        internal const val AMPLITUDE_CHANGE_THRESHOLD = 0.02f
+        private val PCM_RATE_REGEX = Regex("rate=(\\d+)", RegexOption.IGNORE_CASE)
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val playbackQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
     private val sentenceChunker = OnDeviceSentenceChunker()
     private val ttsGeneration = AtomicInteger(0)
+    private val captionIdSeq = AtomicLong(0L)
+    private val lastAmplitudeEmitMs = AtomicLong(0L)
 
     private val fsm = MutableStateFlow(CallSessionFsm())
     private val _state = MutableStateFlow(VoiceCallUiState())
     val state: StateFlow<VoiceCallUiState> = _state.asStateFlow()
+
+    private val _amplitude = MutableStateFlow(0f)
+    val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
 
     private var activeThreadId: String? = null
     private var wsConnectJob: Job? = null
@@ -154,6 +170,7 @@ class VoiceCallController(
 
         captureStarted = false
         transportManagesNativeAudio = false
+        emitAmplitude(0f, force = true)
         fsm.value = CallSessionFsm(active = true)
         _state.value = VoiceCallUiState(
             active = true,
@@ -237,16 +254,38 @@ class VoiceCallController(
         voiceTransport.updateSessionConfig(prefs)
     }
 
+    private fun emitAmplitude(raw: Float, force: Boolean = false) {
+        val clamped = raw.coerceIn(0f, 1f)
+        if (force) {
+            lastAmplitudeEmitMs.set(if (clamped == 0f) 0L else nowMsProvider())
+            _amplitude.value = clamped
+            return
+        }
+        val now = nowMsProvider()
+        val lastMs = lastAmplitudeEmitMs.get()
+        if (lastMs != 0L && now - lastMs < AMPLITUDE_THROTTLE_MS) return
+        val prev = _amplitude.value
+        val changedEnough = abs(clamped - prev) >= AMPLITUDE_CHANGE_THRESHOLD ||
+            (clamped == 0f && prev != 0f)
+        if (!changedEnough) return
+        if (lastAmplitudeEmitMs.compareAndSet(lastMs, now)) {
+            _amplitude.value = clamped
+        }
+    }
+
     private fun startLocalAudioCaptureIfNeeded() {
         if (captureStarted || transportManagesNativeAudio || !fsm.value.active) return
         captureStarted = true
         audioPort.startCapture(
             scope = scope,
-            onAmplitude = { amp -> _state.update { it.copy(amplitude = amp) } },
+            onAmplitude = { amp -> emitAmplitude(amp) },
             onSpeakingChanged = { speaking ->
-                val snapshot = updateFsm { it.copy(userSpeaking = speaking) }
-                if (snapshot.isAiActive && !snapshot.muted) {
-                    audioPort.setPlaybackVolume(if (speaking) 0.35f else 1.0f)
+                scope.launch {
+                    if (!fsm.value.active) return@launch
+                    val snapshot = updateFsm { it.copy(userSpeaking = speaking) }
+                    if (snapshot.isAiActive && !snapshot.muted) {
+                        audioPort.setPlaybackVolume(if (speaking) 0.35f else 1.0f)
+                    }
                 }
             },
             onPcmFrame = { pcm ->
@@ -268,7 +307,10 @@ class VoiceCallController(
         val nextMuted = !fsm.value.muted
         audioPort.setMuted(nextMuted)
         voiceTransport.setMuted(nextMuted)
-        if (nextMuted) audioPort.setPlaybackVolume(1.0f)
+        if (nextMuted) {
+            audioPort.setPlaybackVolume(1.0f)
+            emitAmplitude(0f, force = true)
+        }
         updateFsm { it.copy(muted = nextMuted, userSpeaking = false) }
         _state.update { it.copy(muted = nextMuted) }
     }
@@ -307,6 +349,7 @@ class VoiceCallController(
         voiceTransport.close()
         audioPort.release()
         foregroundGuard.stop()
+        emitAmplitude(0f, force = true)
         fsm.value = CallSessionFsm(active = false)
         _state.value = VoiceCallUiState(active = false, visualState = CallVisualState.OFF)
     }
@@ -438,7 +481,7 @@ class VoiceCallController(
     }
 
     private fun parsePcmSampleRate(mediaType: String): Int {
-        val match = Regex("rate=(\\d+)", RegexOption.IGNORE_CASE).find(mediaType)
+        val match = PCM_RATE_REGEX.find(mediaType)
         return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(8_000, 48_000)
             ?: NativeAudioEngine.DEFAULT_PCM_PLAYBACK_RATE
     }
@@ -526,7 +569,7 @@ class VoiceCallController(
                 }
             }
             is VoiceTransportEvent.LocalAudioState -> {
-                _state.update { it.copy(amplitude = event.amplitude) }
+                emitAmplitude(event.amplitude, force = true)
                 updateFsm { it.copy(userSpeaking = event.speaking) }
             }
             is VoiceTransportEvent.RemoteSpeakingChanged -> {
@@ -579,7 +622,8 @@ class VoiceCallController(
             if (last != null && last.role == role && last.text == trimmed) {
                 state
             } else {
-                state.copy(captions = (state.captions + CaptionEntry(role, trimmed)).takeLast(24))
+                val entry = CaptionEntry(role = role, text = trimmed, id = captionIdSeq.incrementAndGet())
+                state.copy(captions = (state.captions + entry).takeLast(24))
             }
         }
     }
@@ -588,19 +632,23 @@ class VoiceCallController(
         _state.update { state ->
             val list = state.captions.toMutableList()
             if (list.isNotEmpty() && list.last().role == CaptionRole.ASSISTANT) {
-                list[list.lastIndex] = CaptionEntry(CaptionRole.ASSISTANT, fullText)
+                val existing = list.last()
+                list[list.lastIndex] = existing.copy(text = fullText)
             } else {
-                list.add(CaptionEntry(CaptionRole.ASSISTANT, fullText))
+                list.add(
+                    CaptionEntry(
+                        role = CaptionRole.ASSISTANT,
+                        text = fullText,
+                        id = captionIdSeq.incrementAndGet(),
+                    ),
+                )
             }
             state.copy(captions = list.takeLast(24))
         }
     }
 
     private fun updateFsm(transform: (CallSessionFsm) -> CallSessionFsm): CallSessionFsm {
-        var latest = fsm.value
-        fsm.update { current ->
-            transform(current).also { latest = it }
-        }
+        val latest = fsm.updateAndGet(transform)
         if (latest.active) {
             _state.update { it.copy(visualState = latest.deriveVisualState()) }
         }

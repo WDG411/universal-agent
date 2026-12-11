@@ -135,8 +135,9 @@ fun AppShell(viewModel: AppShellViewModel) {
         }
     }
 
-    LaunchedEffect(prefs.accessToken, prefs.serverUrl) {
-        if (prefs.accessToken.isNotBlank()) {
+    val isLoggedIn = prefs.accessToken.isNotBlank()
+    LaunchedEffect(isLoggedIn, prefs.serverUrl, prefs.username) {
+        if (isLoggedIn) {
             viewModel.onAuthContextActive()
             if (
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -180,7 +181,7 @@ fun AppShell(viewModel: AppShellViewModel) {
         amoledPureBlack = prefs.amoledPureBlack,
         accentKey = prefs.accentKey,
     ) {
-        if (prefs.accessToken.isBlank()) {
+        if (!isLoggedIn) {
             LoginScreen(
                 initialServerUrl = prefs.serverUrl,
                 initialUsername = prefs.username,
@@ -354,6 +355,7 @@ fun AppShell(viewModel: AppShellViewModel) {
             ) {
                 VoiceCallScreen(
                     uiState = callState,
+                    amplitudeFlow = viewModel.callController.amplitude,
                     voiceLabel = activeVoiceLabel,
                     voiceConfig = sessionState.voiceConfig,
                     selectedVoiceId = prefs.selectedVoiceId,

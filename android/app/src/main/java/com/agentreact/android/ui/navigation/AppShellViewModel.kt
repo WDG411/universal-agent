@@ -149,11 +149,24 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateRoleModel(role: String, modelId: String?) {
-        scope.launch { container.prefsStore.updateRoleModel(role, modelId) }
+        scope.launch {
+            container.prefsStore.updateRoleModel(role, modelId)
+            val current = container.livePrefs.get()
+            val nextModels = current.selectedModels.toMutableMap()
+            if (modelId.isNullOrBlank()) {
+                nextModels.remove(role)
+            } else {
+                nextModels[role] = modelId
+            }
+            callController.onPreferencesChanged(current.copy(selectedModels = nextModels))
+        }
     }
 
     fun clearSelectedModels() {
-        scope.launch { container.prefsStore.clearSelectedModels() }
+        scope.launch {
+            container.prefsStore.clearSelectedModels()
+            callController.onPreferencesChanged(container.livePrefs.get().copy(selectedModels = emptyMap()))
+        }
     }
 
     fun dismissAnnouncement(key: String) {
@@ -231,6 +244,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         updateCoordinator.cancelAll()
         chatViewModel.clearAll()
         callController.hangUp()
+        container.sherpaSpeechProcessor.release()
         scope.cancel()
         super.onCleared()
     }

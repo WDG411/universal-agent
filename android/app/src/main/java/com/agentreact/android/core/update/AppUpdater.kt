@@ -17,7 +17,10 @@ import androidx.core.content.FileProvider
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.SseStreamClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
@@ -96,6 +99,12 @@ sealed interface UpdateState {
 
 class AppUpdater(private val context: Context) {
 
+    companion object {
+        private val SHA256_REGEX = Regex("""sha256\*{0,2}[:：\s`]+([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE)
+        private val BUILD_NUMBER_REGEX = Regex("""#(\d+)""")
+        private val VERSION_CODE_REGEX = Regex("""versionCode[:：\s]+(\d+)""", RegexOption.IGNORE_CASE)
+    }
+
     private val json = Json { ignoreUnknownKeys = true }
     private val apiCheckClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -110,6 +119,15 @@ class AppUpdater(private val context: Context) {
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
+
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
 
     private fun isTrustedInitialApkUrl(url: String): Boolean {
         val parsed = url.trim().toHttpUrlOrNull() ?: return false
@@ -155,10 +173,8 @@ class AppUpdater(private val context: Context) {
         error("APK 下载重定向次数超限")
     }
 
-    private fun parseExpectedSha256(notes: String): String? {
-        val regex = Regex("""sha256\*{0,2}[:：\s`]+([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE)
-        return regex.find(notes)?.groupValues?.getOrNull(1)?.lowercase()
-    }
+    private fun parseExpectedSha256(notes: String): String? =
+        SHA256_REGEX.find(notes)?.groupValues?.getOrNull(1)?.lowercase()
 
     @Suppress("DEPRECATION")
     private fun extractSigningDigests(pkgInfo: PackageInfo): Set<String> {
@@ -228,7 +244,7 @@ class AppUpdater(private val context: Context) {
     suspend fun checkForUpdate(transport: AuthorizedHttpTransport? = null): Result<UpdateInfo?> =
         withContext(Dispatchers.IO) {
             if (transport != null) {
-                val fromBackend = runCatching {
+                val fromBackend = runCatchingCancellable {
                     transport.executeAuthorized {
                         transport.buildAuthorizedGetRequest("/app/android-release/latest")
                     }.use { resp ->
@@ -246,7 +262,7 @@ class AppUpdater(private val context: Context) {
         }
 
     private suspend fun checkGitHubRelease(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val request = Request.Builder()
                 .url(RELEASE_API_URL)
                 .header("Accept", "application/vnd.github+json")
@@ -267,7 +283,7 @@ class AppUpdater(private val context: Context) {
 
                 val remoteBuild = parseBuildNumber(release.name, release.body)
                 if (remoteBuild <= BuildConfig.VERSION_CODE) {
-                    return@runCatching null
+                    return@runCatchingCancellable null
                 }
 
                 UpdateInfo(
@@ -301,7 +317,7 @@ class AppUpdater(private val context: Context) {
         },
     ).mapNotNull { frame ->
         if (frame.event != "release" || frame.data.isBlank()) return@mapNotNull null
-        runCatching {
+        runCatchingCancellable {
             json.decodeFromString(BackendAndroidRelease.serializer(), frame.data).toUpdateInfoOrNull()
         }.getOrNull()
     }
@@ -310,7 +326,7 @@ class AppUpdater(private val context: Context) {
         info: UpdateInfo,
         onProgress: (progress: Float, downloadedBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val tempFile = File(updatesDir, "universal-agent-android-dev.apk.part")
             val targetFile = File(updatesDir, "universal-agent-android-dev.apk")
@@ -331,6 +347,7 @@ class AppUpdater(private val context: Context) {
                             var downloaded = 0L
                             var lastReport = 0L
                             while (true) {
+                                currentCoroutineContext().ensureActive()
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 output.write(buffer, 0, read)
@@ -458,10 +475,8 @@ class AppUpdater(private val context: Context) {
     }
 
     private fun parseBuildNumber(name: String, body: String): Int {
-        val buildRegex = Regex("""#(\d+)""")
-        buildRegex.find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
-        val codeRegex = Regex("""versionCode[:：\s]+(\d+)""", RegexOption.IGNORE_CASE)
-        codeRegex.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        BUILD_NUMBER_REGEX.find(name)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        VERSION_CODE_REGEX.find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
         return 0
     }
 }

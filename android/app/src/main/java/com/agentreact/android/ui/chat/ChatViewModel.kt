@@ -50,6 +50,7 @@ class ChatViewModel(
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
+    @Volatile
     private var activeChatCall: Call? = null
     private var streamJob: Job? = null
     private var complianceSubscriptionJob: Job? = null
@@ -108,7 +109,7 @@ class ChatViewModel(
     private fun refreshThreads() {
         if (prefsProvider().accessToken.isBlank()) return
         scope.launch {
-            runCatching { chatRepository.listThreads() }
+            runCatchingCancellable { chatRepository.listThreads() }
                 .onSuccess { list -> _state.update { it.copy(threads = list) } }
         }
     }
@@ -141,7 +142,7 @@ class ChatViewModel(
     private fun loadThreadHistory(threadId: String) {
         scope.launch {
             _state.update { it.copy(isLoadingMessages = true, streamError = null) }
-            runCatching { chatRepository.fetchThreadMessages(threadId) }
+            runCatchingCancellable { chatRepository.fetchThreadMessages(threadId) }
                 .onSuccess { resp ->
                     _state.update { cur ->
                         if (cur.activeThreadId == threadId) {
@@ -173,7 +174,7 @@ class ChatViewModel(
     private fun loadThreadState(threadId: String) {
         scope.launch {
             _state.update { it.copy(isLoadingThreadState = true) }
-            runCatching { chatRepository.fetchThreadStateJson(threadId) }
+            runCatchingCancellable { chatRepository.fetchThreadStateJson(threadId) }
                 .onSuccess { stateJson ->
                     _state.update { cur ->
                         cur.copy(
@@ -225,7 +226,7 @@ class ChatViewModel(
 
     private fun renameThread(threadId: String, title: String) {
         scope.launch {
-            runCatching { chatRepository.renameThread(threadId, title) }.onSuccess { updated ->
+            runCatchingCancellable { chatRepository.renameThread(threadId, title) }.onSuccess { updated ->
                 _state.update { cur ->
                     cur.copy(threads = cur.threads.map { if (it.threadId == threadId) updated else it })
                 }
@@ -235,7 +236,7 @@ class ChatViewModel(
 
     private fun pinThread(threadId: String, pinned: Boolean) {
         scope.launch {
-            runCatching { chatRepository.pinThread(threadId, pinned) }.onSuccess { updated ->
+            runCatchingCancellable { chatRepository.pinThread(threadId, pinned) }.onSuccess { updated ->
                 _state.update { cur ->
                     cur.copy(threads = cur.threads.map { if (it.threadId == threadId) updated else it })
                 }
@@ -262,7 +263,7 @@ class ChatViewModel(
                     liveStateJsonByThread = cur.liveStateJsonByThread - threadId,
                 )
             }
-            runCatching { chatRepository.deleteThread(threadId) }
+            runCatchingCancellable { chatRepository.deleteThread(threadId) }
         }
     }
 
@@ -274,7 +275,7 @@ class ChatViewModel(
                 it.copy(isStreaming = true, streamError = null, pendingInterrupt = null)
             }
 
-            val targetThreadId = _state.value.activeThreadId ?: runCatching {
+            val targetThreadId = _state.value.activeThreadId ?: runCatchingCancellable {
                 val created = chatRepository.createThread()
                 _state.update { cur ->
                     cur.copy(
@@ -318,27 +319,29 @@ class ChatViewModel(
                 models = validModels,
             )
 
-            runCatching {
-                chatRepository.streamChat(
-                    request = req,
-                    onCallCreated = { call -> activeChatCall = call },
-                    onRawFrame = { frame ->
-                        recordDiagnosticFrame(threadId = targetThreadId, frame = frame, prompt = text)
-                    },
-                ).collect { ev ->
-                    _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
+            try {
+                runCatchingCancellable {
+                    chatRepository.streamChat(
+                        request = req,
+                        onCallCreated = { call -> activeChatCall = call },
+                        onRawFrame = { frame ->
+                            recordDiagnosticFrame(threadId = targetThreadId, frame = frame, prompt = text)
+                        },
+                    ).collect { ev ->
+                        _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
+                    }
+                }.onFailure { err ->
+                    if (activeChatCall?.isCanceled() != true) {
+                        _state.update { it.copy(streamError = "发送失败：${err.message}") }
+                    }
                 }
-            }.onFailure { err ->
-                if (err !is CancellationException && activeChatCall?.isCanceled() != true) {
-                    _state.update { it.copy(streamError = "发送失败：${err.message}") }
-                }
+                finishDiagnosticStream(targetThreadId)
+                refreshThreads()
+                syncThreadMessagesIfActive(targetThreadId)
+            } finally {
+                activeChatCall = null
+                _state.update { it.copy(isStreaming = false) }
             }
-
-            finishDiagnosticStream(targetThreadId)
-            activeChatCall = null
-            _state.update { it.copy(isStreaming = false) }
-            refreshThreads()
-            syncThreadMessagesIfActive(targetThreadId)
         }
     }
 
@@ -364,40 +367,42 @@ class ChatViewModel(
                 reason = if (action == "reject") "用户在移动端拒绝执行" else null,
             )
 
-            runCatching {
-                chatRepository.resumeChat(
-                    request = ChatResumeRequest(
-                        threadId = currentThreadId,
-                        interruptId = interrupt.interruptId,
-                        decision = decision,
-                    ),
-                    onCallCreated = { call -> activeChatCall = call },
-                    onRawFrame = { frame ->
-                        recordDiagnosticFrame(
+            try {
+                runCatchingCancellable {
+                    chatRepository.resumeChat(
+                        request = ChatResumeRequest(
                             threadId = currentThreadId,
-                            frame = frame,
-                            resumedInterruptId = interrupt.interruptId,
-                        )
-                    },
-                ).collect { ev ->
-                    _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
+                            interruptId = interrupt.interruptId,
+                            decision = decision,
+                        ),
+                        onCallCreated = { call -> activeChatCall = call },
+                        onRawFrame = { frame ->
+                            recordDiagnosticFrame(
+                                threadId = currentThreadId,
+                                frame = frame,
+                                resumedInterruptId = interrupt.interruptId,
+                            )
+                        },
+                    ).collect { ev ->
+                        _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
+                    }
+                }.onFailure { err ->
+                    if (activeChatCall?.isCanceled() != true) {
+                        _state.update { it.copy(streamError = "恢复执行失败：${err.message}") }
+                    }
                 }
-            }.onFailure { err ->
-                if (err !is CancellationException && activeChatCall?.isCanceled() != true) {
-                    _state.update { it.copy(streamError = "恢复执行失败：${err.message}") }
-                }
+                finishDiagnosticStream(currentThreadId)
+                syncThreadMessagesIfActive(currentThreadId)
+            } finally {
+                activeChatCall = null
+                _state.update { it.copy(isStreaming = false) }
             }
-
-            finishDiagnosticStream(currentThreadId)
-            activeChatCall = null
-            _state.update { it.copy(isStreaming = false) }
-            syncThreadMessagesIfActive(currentThreadId)
         }
     }
 
     private suspend fun syncThreadMessagesIfActive(threadId: String) {
         if (_state.value.activeThreadId != threadId) return
-        runCatching { chatRepository.fetchThreadMessages(threadId) }.onSuccess { resp ->
+        runCatchingCancellable { chatRepository.fetchThreadMessages(threadId) }.onSuccess { resp ->
             _state.update { cur ->
                 if (cur.activeThreadId == threadId) {
                     cur.copy(messages = resp.messages, pendingInterrupt = resp.pendingInterrupt)
@@ -415,4 +420,13 @@ class ChatViewModel(
         streamJob = null
         _state.update { it.copy(isStreaming = false) }
     }
+
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
 }

@@ -57,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,9 +66,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,11 +83,13 @@ import com.agentreact.android.voice.CallVisualState
 import com.agentreact.android.voice.CaptionRole
 import com.agentreact.android.voice.VoiceCallUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceCallScreen(
     uiState: VoiceCallUiState,
+    amplitudeFlow: StateFlow<Float>,
     voiceLabel: String,
     voiceConfig: VoiceConfiguration?,
     selectedVoiceId: String,
@@ -105,20 +108,10 @@ fun VoiceCallScreen(
     var captionsExpanded by remember { mutableStateOf(false) }
     var showVoiceSheet by remember { mutableStateOf(false) }
     var showKbSheet by remember { mutableStateOf(false) }
-    var elapsedSeconds by remember(uiState.active) { mutableIntStateOf(0) }
     val captionListState = rememberLazyListState()
     val effectiveMountedKbIds = remember(knowledgeBases, mountedKbIds) {
         val validIds = knowledgeBases.mapTo(HashSet()) { it.kbId }
         mountedKbIds.filterTo(LinkedHashSet()) { it in validIds }
-    }
-
-    LaunchedEffect(uiState.active) {
-        if (!uiState.active) return@LaunchedEffect
-        elapsedSeconds = 0
-        while (true) {
-            delay(1000)
-            elapsedSeconds += 1
-        }
     }
 
     LaunchedEffect(uiState.captions.size, uiState.captions.lastOrNull()?.text?.length, captionsExpanded) {
@@ -127,21 +120,14 @@ fun VoiceCallScreen(
         }
     }
 
-    val durationText = remember(elapsedSeconds) {
-        "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
-    }
-
-    val (statusTitle, statusSub) = when (uiState.visualState) {
-        CallVisualState.CONNECTING -> "正在连接…" to "启用全双工音频与回声消除"
-        CallVisualState.MUTED -> "已静音" to "轻点下方麦克风恢复对话"
-        CallVisualState.CHECKING_BARGE_IN -> "识别插话中…" to "随口附和不会中断播报"
-        CallVisualState.SPEAKING -> "正在回答" to "直接开口即可打断"
-        CallVisualState.THINKING -> "思考中…" to "正在生成语音回复"
-        CallVisualState.LISTENING_ACTIVE -> "正在聆听…" to "说完停顿自动发送"
-        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> {
-            val transportSuffix = uiState.transportLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-            "请说话" to "${transportSuffix}通话中 · $durationText"
-        }
+    val statusTitle = when (uiState.visualState) {
+        CallVisualState.CONNECTING -> "正在连接…"
+        CallVisualState.MUTED -> "已静音"
+        CallVisualState.CHECKING_BARGE_IN -> "识别插话中…"
+        CallVisualState.SPEAKING -> "正在回答"
+        CallVisualState.THINKING -> "思考中…"
+        CallVisualState.LISTENING_ACTIVE -> "正在聆听…"
+        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> "请说话"
     }
 
     val routeLabel = when (uiState.audioRoute) {
@@ -154,31 +140,6 @@ fun VoiceCallScreen(
         AudioRoute.EARPIECE -> Icons.Rounded.Hearing
         AudioRoute.BLUETOOTH -> Icons.Rounded.BluetoothAudio
     }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "orb_breathe")
-    val breatheScale by infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.07f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "breathe",
-    )
-    val outerWaveScale by infiniteTransition.animateFloat(
-        initialValue = 0.98f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "outer_wave",
-    )
-    val ampBoost by animateFloatAsState(
-        targetValue = if (uiState.muted) 0f else (uiState.amplitude * 0.24f),
-        animationSpec = tween(durationMillis = 120),
-        label = "amp_boost",
-    )
 
     val targetOrbColor = when (uiState.visualState) {
         CallVisualState.MUTED -> MaterialTheme.colorScheme.outline
@@ -268,48 +229,12 @@ fun VoiceCallScreen(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // 三层声波响应光球
-            Box(
-                modifier = Modifier.size(236.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(220.dp)
-                        .scale(outerWaveScale + ampBoost * 0.9f)
-                        .clip(CircleShape)
-                        .background(orbPrimary.copy(alpha = 0.09f)),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(182.dp)
-                        .scale(breatheScale + ampBoost)
-                        .clip(CircleShape)
-                        .background(orbPrimary.copy(alpha = 0.18f)),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(138.dp)
-                        .scale(1f + ampBoost * 0.72f)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    orbPrimary,
-                                    orbPrimary.copy(alpha = 0.68f),
-                                ),
-                            ),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (uiState.muted) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(44.dp),
-                    )
-                }
-            }
+            // 独立子 Composable：仅局部收集高频振幅并驱动 graphicsLayer 动画，杜绝整屏 60fps 重组
+            VoiceCallOrb(
+                orbPrimary = orbPrimary,
+                muted = uiState.muted,
+                amplitudeFlow = amplitudeFlow,
+            )
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -320,11 +245,11 @@ fun VoiceCallScreen(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = statusSub,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
+            // 独立计时器子 Composable：隔离每秒刷新范围，不触发外层通话页面重组
+            CallStatusSubtitle(
+                active = uiState.active,
+                visualState = uiState.visualState,
+                transportLabel = uiState.transportLabel,
             )
 
             if (!uiState.bargeInHint.isNullOrBlank()) {
@@ -387,7 +312,10 @@ fun VoiceCallScreen(
                                 modifier = Modifier.heightIn(max = 200.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                items(uiState.captions) { item ->
+                                items(
+                                    items = uiState.captions,
+                                    key = { it.id },
+                                ) { item ->
                                     val isUser = item.role == CaptionRole.USER
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -578,6 +506,133 @@ fun VoiceCallScreen(
             )
         }
     }
+}
+
+@Composable
+private fun VoiceCallOrb(
+    orbPrimary: Color,
+    muted: Boolean,
+    amplitudeFlow: StateFlow<Float>,
+) {
+    val amplitude by amplitudeFlow.collectAsState()
+    val infiniteTransition = rememberInfiniteTransition(label = "orb_breathe")
+    val breatheScale = infiniteTransition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 1.07f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "breathe",
+    )
+    val outerWaveScale = infiniteTransition.animateFloat(
+        initialValue = 0.98f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "outer_wave",
+    )
+    val ampBoost = animateFloatAsState(
+        targetValue = if (muted) 0f else (amplitude * 0.24f),
+        animationSpec = tween(durationMillis = 120),
+        label = "amp_boost",
+    )
+
+    // 三层声波响应光球（在绘制阶段通过 graphicsLayer 读取动画值，避免触发测量/布局重组）
+    Box(
+        modifier = Modifier.size(236.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(220.dp)
+                .graphicsLayer {
+                    val s = outerWaveScale.value + ampBoost.value * 0.9f
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape)
+                .background(orbPrimary.copy(alpha = 0.09f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(182.dp)
+                .graphicsLayer {
+                    val s = breatheScale.value + ampBoost.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape)
+                .background(orbPrimary.copy(alpha = 0.18f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(138.dp)
+                .graphicsLayer {
+                    val s = 1f + ampBoost.value * 0.72f
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            orbPrimary,
+                            orbPrimary.copy(alpha = 0.68f),
+                        ),
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (muted) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(44.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallStatusSubtitle(
+    active: Boolean,
+    visualState: CallVisualState,
+    transportLabel: String,
+) {
+    var elapsedSeconds by remember(active) { mutableIntStateOf(0) }
+
+    LaunchedEffect(active) {
+        if (!active) return@LaunchedEffect
+        elapsedSeconds = 0
+        while (true) {
+            delay(1000)
+            elapsedSeconds += 1
+        }
+    }
+
+    val statusSub = when (visualState) {
+        CallVisualState.CONNECTING -> "启用全双工音频与回声消除"
+        CallVisualState.MUTED -> "轻点下方麦克风恢复对话"
+        CallVisualState.CHECKING_BARGE_IN -> "随口附和不会中断播报"
+        CallVisualState.SPEAKING -> "直接开口即可打断"
+        CallVisualState.THINKING -> "正在生成语音回复"
+        CallVisualState.LISTENING_ACTIVE -> "说完停顿自动发送"
+        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> {
+            val durationText = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
+            val transportSuffix = transportLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+            "${transportSuffix}通话中 · $durationText"
+        }
+    }
+
+    Text(
+        text = statusSub,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+    )
 }
 
 @Composable
