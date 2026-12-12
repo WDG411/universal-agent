@@ -219,6 +219,7 @@ class VoiceSettings(EnvSettings):
     storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
     streaming_asr_model_dir: str = Field(alias="VOICE_STREAMING_ASR_MODEL_DIR", default="")
+    vad_model_dir: str = Field(alias="VOICE_VAD_MODEL_DIR", default="")
     max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=1024 * 1024 * 1024, ge=1024)
     cache_max_bytes: int = Field(alias="VOICE_CACHE_MAX_BYTES", default=2 * 1024 * 1024 * 1024, ge=64 * 1024 * 1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
@@ -281,6 +282,14 @@ class VoiceSettings(EnvSettings):
             path = Path(raw)
             return path if path.is_absolute() else (APP_ROOT / path)
         return self.storage_path / "models" / "streaming-zipformer-zh-en"
+
+    @property
+    def silero_vad_path(self) -> Path:
+        raw = self.vad_model_dir.strip()
+        if raw:
+            path = Path(raw)
+            return path if path.is_absolute() else (APP_ROOT / path)
+        return self.storage_path / "models" / "silero-vad"
 
 
 class Settings(BaseSettings):

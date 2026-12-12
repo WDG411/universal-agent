@@ -13,7 +13,10 @@ from .archive_manager import (
     inspect_sensevoice_assets,
     is_offline_tts_ready,
     is_sensevoice_ready,
+    ensure_silero_vad_downloaded,
+    is_silero_vad_ready,
     warmup_sensevoice_model,
+    warmup_silero_vad_model,
 )
 from .onnx_package import (
     MAX_ONNX_ARCHIVE_FILES,
@@ -73,5 +76,8 @@ __all__ = [
     "synthesize_local_onnx_wav",
     "transcribe_local_sensevoice",
     "validate_onnx_voice_zip",
+    "ensure_silero_vad_downloaded",
+    "is_silero_vad_ready",
     "warmup_sensevoice_model",
+    "warmup_silero_vad_model",
 ]

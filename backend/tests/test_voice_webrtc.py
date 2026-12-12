@@ -662,7 +662,7 @@ async def test_webrtc_client_asr_skips_server_vad_and_handles_text_turn() -> Non
         startup_error=[],
     )
     assert session._is_client_asr() is True
-    assert session._should_use_streaming_asr() is False
+    assert session._should_use_two_pass_preview() is False
 
     start_mock = AsyncMock()
     session._start_new_turn = start_mock  # type: ignore[method-assign]
@@ -702,36 +702,144 @@ def test_streaming_zipformer_zip_builder(tmp_path: Path) -> None:
         ]
 
 
-def test_webrtc_sensevoice_does_not_hijack_to_streaming_zipformer() -> None:
+@pytest.mark.asyncio
+async def test_webrtc_two_pass_preview_never_feeds_zipformer_to_llm() -> None:
     import asyncio
-    from unittest.mock import MagicMock
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
     from app.infra.speech import LOCAL_ASR_SENSEVOICE_ID, LOCAL_ASR_STREAMING_ZIPFORMER_ID
     from app.modules.voice.webrtc_session import LiveKitRoomSession
 
+    # 即使旧客户端传入 local:sherpa-streaming-zipformer，Two-Pass 也必须将 Pass-2 归一化为 SenseVoiceSmall
     session = LiveKitRoomSession(
-        room_name="voice-sensevoice-check",
+        room_name="voice-two-pass",
         agent_token="tok",
         user_id=1,
         user_identity="user-1",
-        initial_cfg={"thread_id": "00000000-0000-0000-0000-000000000001"},
+        initial_cfg={
+            "thread_id": "00000000-0000-0000-0000-000000000001",
+            "asr_model_id": LOCAL_ASR_STREAMING_ZIPFORMER_ID,
+        },
         voice_service=MagicMock(),
         chat_service=MagicMock(),
         ready_event=asyncio.Event(),
         startup_error=[],
     )
-    session._streaming_asr = MagicMock()
-
-    # 默认 local:sensevoice-small 不得被劫持为流式 Zipformer
     assert session._session_cfg["asr_model_id"] == LOCAL_ASR_SENSEVOICE_ID
-    assert session._should_use_streaming_asr() is False
 
-    # 显式为空时也不走流式 Zipformer
-    session._session_cfg["asr_model_id"] = ""
-    assert session._should_use_streaming_asr() is False
+    fake_zipformer = MagicMock()
+    partial_iter = iter(["你好", "你好世界"])
+    fake_zipformer.feed_pcm16.side_effect = lambda _chunk: next(partial_iter, "你好世界")
+    session._streaming_asr = fake_zipformer
+    assert session._should_use_two_pass_preview() is True
 
-    # 仅显式选择 local:sherpa-streaming-zipformer 时启用
-    session._session_cfg["asr_model_id"] = LOCAL_ASR_STREAMING_ZIPFORMER_ID
-    assert session._should_use_streaming_asr() is True
+    sent_events: list[dict[str, object]] = []
+
+    async def capture_send(payload: dict[str, object]) -> None:
+        sent_events.append(payload)
+
+    start_mock = AsyncMock()
+    session._send_json = capture_send  # type: ignore[method-assign]
+    session._start_new_turn = start_mock  # type: ignore[method-assign]
+
+    speech_frame = _make_tone_frame(440.0, 0.25, ms=40)
+    silence_frame = _make_pcm_frame(0.0, ms=40)
+
+    # 构造假 AudioStream：10 帧人声 (400ms) + 12 帧静音 (480ms > 420ms)
+    class _FakeAudioStream:
+        def __init__(self, track: object, sample_rate: int, num_channels: int) -> None:
+            del track, sample_rate, num_channels
+            self._frames = [speech_frame] * 10 + [silence_frame] * 12
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._frames:
+                raise StopAsyncIteration
+            return SimpleNamespace(frame=SimpleNamespace(data=self._frames.pop(0)))
+
+        async def aclose(self) -> None:
+            return None
+
+    session._rtc = SimpleNamespace(AudioStream=_FakeAudioStream)
+    await session._consume_remote_audio(object())
+
+    # Pass-1 必须实时推送 transcript_partial 给前端预览
+    partials = [e["text"] for e in sent_events if e.get("type") == "transcript_partial"]
+    assert partials == ["你好", "你好世界"]
+
+    # Pass-2 必须把完整 utterance_wav 交给 SenseVoiceSmall，严禁调用 Zipformer.finish() 或把残缺文本喂给 LLM
+    fake_zipformer.finish.assert_not_called()
+    assert fake_zipformer.reset.call_count >= 2
+    start_mock.assert_awaited_once()
+    args, kwargs = start_mock.await_args
+    assert isinstance(args[0], bytes) and len(args[0]) > 44
+    assert args[1] is None
+    assert kwargs["trigger"] == "vad_speech_end"
+
+
+def test_server_vad_silero_engine_barge_in_and_segment_end() -> None:
+    class _FakeSileroVad:
+        def __init__(self) -> None:
+            self.detected = False
+            self.segments: list[object] = []
+            self.windows_fed = 0
+            self.reset_calls = 0
+
+        def accept_waveform(self, samples: np.ndarray) -> None:
+            assert len(samples) == 512
+            self.windows_fed += 1
+
+        def is_speech_detected(self) -> bool:
+            return self.detected
+
+        def empty(self) -> bool:
+            return len(self.segments) == 0
+
+        def pop(self) -> None:
+            self.segments.pop(0)
+
+        def reset(self) -> None:
+            self.detected = False
+            self.segments.clear()
+            self.reset_calls += 1
+
+    fake_silero = _FakeSileroVad()
+    vad = _ServerVadSegmenter(silero_vad=fake_silero)
+    assert vad.engine == "silero"
+
+    # 32ms @ 16kHz = 512 samples
+    voice_32ms = _make_tone_frame(440.0, 0.15, ms=32)
+
+    # AI 播报期间：需连续 >= 120ms (4 帧 * 32ms = 128ms) 才触发打断
+    fake_silero.detected = True
+    for i in range(3):
+        res = vad.feed(voice_32ms, ai_active=True)
+        assert not res.speech_started
+        assert not res.barge_in
+    barge_res = vad.feed(voice_32ms, ai_active=True)
+    assert barge_res.speech_started is True
+    assert barge_res.barge_in is True
+    assert barge_res.pre_roll_pcm is not None
+    assert vad.in_speech is True
+
+    # 句尾 Silero 输出已完成片段 -> 返回 utterance_wav
+    fake_silero.detected = False
+    fake_silero.segments.append(object())
+    end_res = vad.feed(voice_32ms, ai_active=False)
+    assert end_res.speech_ended is True
+    assert isinstance(end_res.utterance_wav, bytes) and len(end_res.utterance_wav) > 44
+    assert vad.in_speech is False
+
+    # 短暂杂音（未产出完整片段即掉回 False）-> 静默丢弃不提交 WAV
+    fake_silero.detected = True
+    start2 = vad.feed(voice_32ms, ai_active=False)
+    assert start2.speech_started is True
+    fake_silero.detected = False
+    drop_res = vad.feed(voice_32ms, ai_active=False)
+    assert drop_res.speech_ended is True
+    assert drop_res.utterance_wav is None
 
 
 def test_server_vad_rejects_brief_echo_barge_in() -> None:

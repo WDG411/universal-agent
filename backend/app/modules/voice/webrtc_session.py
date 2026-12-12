@@ -26,6 +26,7 @@ from app.modules.auth.streams import _wait_for_revocation
 from app.modules.runs.service import ChatService
 
 from app.infra.speech import (
+    LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_STREAMING_ZIPFORMER_ID,
     StreamingZipformerSession,
     open_streaming_zipformer_session,
@@ -172,6 +173,7 @@ class LiveKitRoomSession:
         self._user_id = user_id
         self._user_identity = user_identity
         self._session_cfg = build_initial_session_config(initial_cfg, stream_pcm=True)
+        self._normalize_two_pass_asr_cfg()
         self._voice_service = voice_service
         self._pipeline = _build_webrtc_pipeline(
             voice_service=voice_service,
@@ -343,14 +345,18 @@ class LiveKitRoomSession:
             })
             await self._send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
 
+    def _normalize_two_pass_asr_cfg(self) -> None:
+        """Two-Pass 强约束：句尾 Pass-2 严禁把低准度流式 Zipformer 文本喂给 LLM，统一收口到 SenseVoiceSmall。"""
+        asr_id = str(self._session_cfg.get("asr_model_id") or "").strip()
+        if not asr_id or asr_id == LOCAL_ASR_STREAMING_ZIPFORMER_ID:
+            self._session_cfg["asr_model_id"] = LOCAL_ASR_SENSEVOICE_ID
+
     def _is_client_asr(self) -> bool:
         return bool(self._session_cfg.get("client_asr"))
 
-    def _should_use_streaming_asr(self) -> bool:
-        if self._is_client_asr() or self._streaming_asr is None:
-            return False
-        asr_id = str(self._session_cfg.get("asr_model_id") or "").strip()
-        return asr_id == LOCAL_ASR_STREAMING_ZIPFORMER_ID
+    def _should_use_two_pass_preview(self) -> bool:
+        """Pass-1 实时预览字幕开关：只要非端侧 ASR 且流式 Zipformer 已就绪即启用，仅用于推送 transcript_partial。"""
+        return not self._is_client_asr() and self._streaming_asr is not None
 
     def _reset_streaming_asr(self) -> None:
         self._streaming_asr_batch.clear()
@@ -368,16 +374,6 @@ class LiveKitRoomSession:
             self._streaming_asr_last_partial = partial
             await self._send_json({"type": "transcript_partial", "text": partial})
 
-    async def _finish_streaming_asr(self) -> str:
-        if self._streaming_asr is None:
-            return ""
-        if self._streaming_asr_batch:
-            chunk = bytes(self._streaming_asr_batch)
-            self._streaming_asr_batch.clear()
-            await asyncio.to_thread(self._streaming_asr.feed_pcm16, chunk)
-        self._streaming_asr_last_partial = ""
-        return await asyncio.to_thread(self._streaming_asr.finish)
-
     async def _consume_remote_audio(self, track: Any) -> None:
         stream = self._rtc.AudioStream(track, sample_rate=16_000, num_channels=1)
         # 60ms @ 16kHz s16le mono = 1920 bytes，兼顾实时增量解码与线程切换开销
@@ -393,14 +389,14 @@ class LiveKitRoomSession:
                     continue
                 ai_active = self._active_turn_task is not None and not self._active_turn_task.done()
                 vad_res = self._server_vad.feed(raw, ai_active=ai_active)
-                use_streaming_asr = self._should_use_streaming_asr()
+                use_preview = self._should_use_two_pass_preview()
 
                 if vad_res.speech_started:
                     if vad_res.barge_in:
                         self._session_telemetry.record_barge_in()
                         await self._cancel_active_turn()
                         await self._send_json({"type": "audio_abort", "turn_id": self._turn_counter})
-                    if use_streaming_asr:
+                    if use_preview:
                         self._reset_streaming_asr()
                         if vad_res.pre_roll_pcm:
                             self._streaming_asr_batch.extend(vad_res.pre_roll_pcm)
@@ -410,7 +406,7 @@ class LiveKitRoomSession:
                         "speaking": True,
                         "amplitude": round(vad_res.amplitude, 3),
                     })
-                elif self._server_vad.in_speech and use_streaming_asr:
+                elif self._server_vad.in_speech and use_preview:
                     self._streaming_asr_batch.extend(raw)
                     if len(self._streaming_asr_batch) >= asr_batch_bytes:
                         await self._flush_streaming_asr_batch()
@@ -421,20 +417,9 @@ class LiveKitRoomSession:
                         "speaking": False,
                         "amplitude": round(vad_res.amplitude, 3),
                     })
-                    if use_streaming_asr:
-                        if vad_res.utterance_wav:
-                            triggered_at = time.monotonic()
-                            final_text = await self._finish_streaming_asr()
-                            if final_text:
-                                await self._start_new_turn(
-                                    None,
-                                    final_text,
-                                    trigger="streaming_asr",
-                                    triggered_at=triggered_at,
-                                )
-                        else:
-                            self._reset_streaming_asr()
-                    elif vad_res.utterance_wav:
+                    # Two-Pass: 丢弃 Pass-1 流式预览状态，句尾始终以完整音频交由 Pass-2 高精度 ASR（SenseVoiceSmall）送 LLM
+                    self._reset_streaming_asr()
+                    if vad_res.utterance_wav:
                         await self._start_new_turn(
                             vad_res.utterance_wav,
                             None,
@@ -456,6 +441,7 @@ class LiveKitRoomSession:
             await self._send_json({"type": "pong"})
         elif cmd == "session_start":
             apply_session_start_payload(self._session_cfg, data, allow_stream_pcm=False)
+            self._normalize_two_pass_asr_cfg()
             await self._send_json({"type": "session_ready", "thread_id": self._session_cfg.get("thread_id")})
         elif cmd == "speech_start":
             # 服务端实时 VAD 已持续维护 200ms 预滚缓冲，此处仅保活不清空正在录制的语音
@@ -469,21 +455,11 @@ class LiveKitRoomSession:
             if self._is_client_asr():
                 return
             wav_bytes = self._server_vad.force_flush()
+            self._reset_streaming_asr()
             if not wav_bytes:
-                self._reset_streaming_asr()
                 return
             triggered_at = time.monotonic()
             await self._send_json({"type": "vad_state", "speaking": False, "amplitude": 0.0})
-            if self._should_use_streaming_asr():
-                final_text = await self._finish_streaming_asr()
-                if final_text:
-                    await self._start_new_turn(
-                        None,
-                        final_text,
-                        trigger="streaming_asr",
-                        triggered_at=triggered_at,
-                    )
-                return
             await self._start_new_turn(
                 wav_bytes,
                 None,
@@ -599,10 +575,7 @@ class LiveKitRoomSession:
         local_track = rtc.LocalAudioTrack.create_audio_track("agent-voice", self._audio_source)
         self._bind_room_events()
 
-        if (
-            not self._is_client_asr()
-            and str(self._session_cfg.get("asr_model_id") or "").strip() == LOCAL_ASR_STREAMING_ZIPFORMER_ID
-        ):
+        if not self._is_client_asr():
             try:
                 self._streaming_asr = await asyncio.to_thread(
                     open_streaming_zipformer_session,
@@ -610,7 +583,7 @@ class LiveKitRoomSession:
                     num_threads=settings.voice.num_threads,
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("初始化 CPU 流式 Zipformer 会话失败，将回退到配置 ASR", error=str(exc))
+                logger.warning("初始化 Pass-1 实时预览 Zipformer 失败，将仅使用 Pass-2 高精度 ASR", error=str(exc))
                 self._streaming_asr = None
 
         try:
@@ -622,7 +595,7 @@ class LiveKitRoomSession:
                     self._watch_revocation(),
                     name=f"livekit-revoke-{self._room_name}",
                 )
-            logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id, client_asr=self._is_client_asr(), streaming_asr=self._streaming_asr is not None)
+            logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id, client_asr=self._is_client_asr(), vad_engine=self._server_vad.engine, two_pass_preview=self._streaming_asr is not None)
             self._ready_event.set()
             asyncio.create_task(self._prewarm_session_models(), name=f"livekit-prewarm-{self._room_name}")
 
