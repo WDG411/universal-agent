@@ -442,7 +442,7 @@ async def test_mq_handlers_resource_cleanup_ingest_and_compliance(monkeypatch):
 
 def test_outbox_sql_migration_and_init_schema_parity():
     repo_root = Path(__file__).resolve().parents[2]
-    migration_sql = (repo_root / "backend/migrations/002_outbox_and_mq.sql").read_text(encoding="utf-8")
+    migration_sql = (repo_root / "deploy/postgres/migrations/002_outbox_and_mq.sql").read_text(encoding="utf-8")
     init_sql = (repo_root / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
 
     for sql in (migration_sql, init_sql):
