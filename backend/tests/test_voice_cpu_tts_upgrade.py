@@ -1,4 +1,4 @@
-"""Debian 纯 CPU 语音音色与低延迟流式合成升级回归测试。"""
+"""系统播报音色目录、ONNX 架构识别与低延迟流式合成回归测试。"""
 
 from __future__ import annotations
 
@@ -11,17 +11,12 @@ import wave
 import numpy as np
 import pytest
 
-from app.core.config import settings
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
-    BUILTIN_KOKORO_VOICES,
     EdgeTtsAdapter,
-    KokoroSystemTtsAdapter,
     PCM_MIN_EMIT_BYTES,
     StreamingPcmDecoder,
     get_builtin_edge_voice,
-    get_builtin_kokoro_voice,
-    is_kokoro_ready,
     pcm16_to_wav,
 )
 from app.infra.speech.providers.sherpa_onnx import (
@@ -36,42 +31,11 @@ from app.modules.voice.service import VoiceService
 
 def _fake_sherpa_module() -> SimpleNamespace:
     return SimpleNamespace(
-        OfflineTtsKokoroModelConfig=lambda **kwargs: ("kokoro_cfg", kwargs),
         OfflineTtsMatchaModelConfig=lambda **kwargs: ("matcha_cfg", kwargs),
         OfflineTtsVitsModelConfig=lambda **kwargs: ("vits_cfg", kwargs),
         OfflineTtsModelConfig=lambda **kwargs: ("model_cfg", kwargs),
         OfflineTtsConfig=lambda **kwargs: ("tts_cfg", kwargs),
     )
-
-
-def test_build_sherpa_tts_config_auto_detects_kokoro_and_prefers_fp32(tmp_path: Path) -> None:
-    (tmp_path / "model.onnx").write_bytes(b"fp32")
-    (tmp_path / "model.int8.onnx").write_bytes(b"int8")
-    (tmp_path / "voices.bin").write_bytes(b"voices")
-    (tmp_path / "tokens.txt").write_text("a 0\n", encoding="utf-8")
-    (tmp_path / "lexicon-us-en.txt").write_text("hi h aɪ\n", encoding="utf-8")
-    (tmp_path / "lexicon-zh.txt").write_text("你好 n i3 h ao3\n", encoding="utf-8")
-    (tmp_path / "date-zh.fst").write_bytes(b"fst")
-    (tmp_path / "number-zh.fst").write_bytes(b"fst")
-    (tmp_path / "espeak-ng-data").mkdir()
-    (tmp_path / "dict").mkdir()
-
-    assert is_kokoro_ready(tmp_path) is True
-    tts_cfg, engine_kind, primary_onnx = _build_sherpa_tts_config(_fake_sherpa_module(), tmp_path, num_threads=4)
-    assert engine_kind == "kokoro"
-    assert primary_onnx.name == "model.onnx"
-
-    _, cfg_kwargs = tts_cfg
-    assert "date-zh.fst" in cfg_kwargs["rule_fsts"]
-    assert "number-zh.fst" in cfg_kwargs["rule_fsts"]
-    _, model_kwargs = cfg_kwargs["model"]
-    assert model_kwargs["num_threads"] == 4
-    _, kokoro_kwargs = model_kwargs["kokoro"]
-    assert kokoro_kwargs["model"].endswith("model.onnx")
-    assert kokoro_kwargs["voices"].endswith("voices.bin")
-    assert "lexicon-us-en.txt" in kokoro_kwargs["lexicon"]
-    assert "lexicon-zh.txt" in kokoro_kwargs["lexicon"]
-    assert kokoro_kwargs["dict_dir"].endswith("dict")
 
 
 def test_build_sherpa_tts_config_auto_detects_matcha_and_vits(tmp_path: Path) -> None:
@@ -136,25 +100,16 @@ def test_clean_spoken_fragment_strips_urls_tables_and_emojis() -> None:
 
 
 @pytest.mark.asyncio
-async def test_voice_service_routes_kokoro_and_edge_independently_without_cross_fallback(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    assert len(BUILTIN_KOKORO_VOICES) >= 5
-    assert get_builtin_kokoro_voice("local:kokoro:zf_001") is not None
-    assert get_builtin_edge_voice("local:edge-tts:zh-TW-HsiaoChenNeural") is not None
-    assert len(BUILTIN_EDGE_VOICES) >= 9
+async def test_voice_service_routes_edge_independently_without_cross_fallback() -> None:
+    assert [v.id for v in BUILTIN_EDGE_VOICES] == [
+        "local:edge-tts:zh-CN-XiaoxiaoNeural",
+        "local:edge-tts:zh-CN-YunxiNeural",
+        "local:edge-tts:zh-HK-HiuMaanNeural",
+    ]
+    assert get_builtin_edge_voice("local:edge-tts:zh-CN-XiaoyiNeural") is None
+    assert get_builtin_edge_voice("local:edge-tts:zh-TW-HsiaoChenNeural") is None
 
     svc = VoiceService()
-    kokoro_dir = tmp_path / "kokoro"
-    kokoro_dir.mkdir()
-    (kokoro_dir / "model.onnx").write_bytes(b"fp32")
-    (kokoro_dir / "voices.bin").write_bytes(b"voices")
-    (kokoro_dir / "tokens.txt").write_text("a 0\n", encoding="utf-8")
-    monkeypatch.setattr(settings.voice, "kokoro_model_dir", str(kokoro_dir))
-    assert is_kokoro_ready(kokoro_dir) is True
-
-    # 即使本地 Kokoro 已就绪，选择 Edge 音色也仅返回单一 EdgeTtsAdapter，不做跨音色静默降级
     edge_adapters, _ = await svc._resolve_tts_plan(
         1,
         PlaybackRequest(system_model_id="local:edge-tts:zh-CN-XiaoxiaoNeural", text="你好"),
@@ -162,11 +117,3 @@ async def test_voice_service_routes_kokoro_and_edge_independently_without_cross_
     )
     assert len(edge_adapters) == 1
     assert isinstance(edge_adapters[0], EdgeTtsAdapter)
-
-    kokoro_adapters, _ = await svc._resolve_tts_plan(
-        1,
-        PlaybackRequest(system_model_id="local:kokoro:zf_001", text="你好"),
-        "你好",
-    )
-    assert len(kokoro_adapters) == 1
-    assert isinstance(kokoro_adapters[0], KokoroSystemTtsAdapter)

@@ -33,7 +33,7 @@ async def test_local_qwen_tts_adapter_streams_wav_with_bearer_token() -> None:
 
     adapter = LocalQwenTtsAdapter(
         base_url="http://127.0.0.1:19880/",
-        speaker="vivian",
+        speaker="serena",
         language="Chinese",
         instruct="自然温和",
         api_token="secret-token",
@@ -46,7 +46,7 @@ async def test_local_qwen_tts_adapter_streams_wav_with_bearer_token() -> None:
     assert captured["auth"] == "Bearer secret-token"
     assert captured["body"] == {
         "text": "你好，测试本地音色",
-        "voice": "vivian",
+        "voice": "serena",
         "language": "Chinese",
         "format": "wav",
         "speed": 1.0,
@@ -58,7 +58,7 @@ async def test_local_qwen_tts_adapter_streams_wav_with_bearer_token() -> None:
 async def test_local_qwen_tts_adapter_raises_on_http_error_and_empty_body() -> None:
     error_adapter = LocalQwenTtsAdapter(
         base_url="http://127.0.0.1:19880",
-        speaker="vivian",
+        speaker="serena",
         transport=httpx.MockTransport(lambda _req: httpx.Response(503, text="CUDA OOM")),
     )
     with pytest.raises(SpeechProviderError, match="HTTP 503"):
@@ -66,7 +66,7 @@ async def test_local_qwen_tts_adapter_raises_on_http_error_and_empty_body() -> N
 
     empty_adapter = LocalQwenTtsAdapter(
         base_url="http://127.0.0.1:19880",
-        speaker="vivian",
+        speaker="serena",
         transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=b"")),
     )
     with pytest.raises(SpeechEmptyAudioError):
@@ -76,9 +76,9 @@ async def test_local_qwen_tts_adapter_raises_on_http_error_and_empty_body() -> N
 @pytest.mark.asyncio
 async def test_voice_service_plan_gates_local_gpu_tts_without_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     service = VoiceService()
-    target = PlaybackRequest(system_model_id="local:qwen3-tts:vivian")
+    target = PlaybackRequest(system_model_id="local:qwen3-tts:serena")
 
-    # 老节点未配置 LOCAL_TTS_URL 时直接报错，绝不静默降级到 Kokoro / Edge-TTS
+    # 节点未配置 LOCAL_TTS_URL 时直接报错，绝不静默降级到 Edge-TTS
     monkeypatch.setattr(settings.voice, "local_tts_url", "")
     with pytest.raises(ApplicationError) as exc_info:
         await service._resolve_tts_plan(1, target, "测试文本")
@@ -91,6 +91,15 @@ async def test_voice_service_plan_gates_local_gpu_tts_without_fallback(monkeypat
     adapters, spoken = await service._resolve_tts_plan(1, target, None)
     assert len(adapters) == 1
     assert isinstance(adapters[0], LocalQwenTtsAdapter)
-    assert adapters[0].name == "qwen3-tts:vivian"
-    assert spoken == get_builtin_local_tts_voice("local:qwen3-tts:vivian").preview_text
-    assert len(BUILTIN_LOCAL_TTS_VOICES) == 9
+    assert adapters[0].name == "qwen3-tts:serena"
+    serena = get_builtin_local_tts_voice("local:qwen3-tts:serena")
+    assert serena is not None
+    assert spoken == serena.preview_text
+    assert [v.id for v in BUILTIN_LOCAL_TTS_VOICES] == [
+        "local:qwen3-tts:serena",
+        "local:qwen3-tts:aiden",
+        "local:qwen3-tts:ono_anna",
+        "local:qwen3-tts:sohee",
+    ]
+    for removed in ("vivian", "uncle_fu", "dylan", "eric", "ryan"):
+        assert get_builtin_local_tts_voice(f"local:qwen3-tts:{removed}") is None

@@ -18,7 +18,6 @@ from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota
 from app.infra.object_storage import get_object_storage
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
-    BUILTIN_KOKORO_VOICES,
     BUILTIN_LOCAL_TTS_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
@@ -27,7 +26,6 @@ from app.infra.speech import (
     DashScopeTtsAdapter,
     EdgeTtsAdapter,
     GptSovitsTtsAdapter,
-    KokoroSystemTtsAdapter,
     LocalQwenTtsAdapter,
     SherpaOnnxTtsAdapter,
     SpeechEmptyAudioError,
@@ -37,7 +35,6 @@ from app.infra.speech import (
     TtsFallbackChain,
     TtsRequest,
     get_builtin_edge_voice,
-    get_builtin_kokoro_voice,
     get_builtin_local_tts_voice,
     get_tts_spec,
     is_self_owned_voice,
@@ -129,7 +126,6 @@ class VoiceService:
         )
         system_voices: list[VoiceModelOption] = [
             *local_gpu_voices,
-            *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_KOKORO_VOICES),
             *(VoiceModelOption(id=v.id, label=v.label, is_free=True) for v in BUILTIN_EDGE_VOICES),
         ]
         for model in tts_models:
@@ -376,19 +372,6 @@ class VoiceService:
                         api_token=settings.app_secret,
                         connect_timeout=settings.voice.local_tts_connect_timeout,
                         read_timeout=settings.voice.local_tts_read_timeout,
-                    )
-                ], spoken
-
-            builtin_kokoro = get_builtin_kokoro_voice(target.system_model_id)
-            if builtin_kokoro is not None:
-                spoken = text if text is not None else builtin_kokoro.preview_text
-                return [
-                    KokoroSystemTtsAdapter(
-                        settings.voice.kokoro_path,
-                        sid=builtin_kokoro.sid,
-                        speaker_code=builtin_kokoro.speaker_code,
-                        num_threads=settings.voice.num_threads,
-                        synthesizer=synthesize_local_onnx_wav,
                     )
                 ], spoken
 

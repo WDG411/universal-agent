@@ -29,14 +29,6 @@ _SENSEVOICE_DOWNLOAD_URLS = (
     f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSEVOICE_ARCHIVE}",
 )
 
-# 采用 FP32 非量化版 kokoro-multi-lang-v1_1（24kHz 原生采样率、103 说话人含 100 个中英双语人声），
-# 规避 int8 量化版在 Linux x64 短文本 STFT 卷积中偶发 NaN 爆音的问题。
-_KOKORO_ARCHIVE = "kokoro-multi-lang-v1_1.tar.bz2"
-_KOKORO_DOWNLOAD_URLS = (
-    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{_KOKORO_ARCHIVE}",
-)
-
-
 @dataclass(slots=True)
 class _ModelArchiveManager:
     """统一管理本地语音模型的单飞下载、原子落盘与按需后台重试。"""
@@ -335,18 +327,8 @@ def is_sensevoice_ready(model_dir: Path) -> bool:
     return has_onnx and (model_dir / "tokens.txt").is_file()
 
 
-def is_kokoro_ready(model_dir: Path) -> bool:
-    """检查本地 Kokoro 多语种 ONNX 模型是否已完整就绪（model.onnx + voices.bin + tokens.txt）。"""
-    if not model_dir.is_dir():
-        return False
-    has_onnx = any(p.is_file() for p in model_dir.rglob("*.onnx"))
-    has_voices = any(p.is_file() for p in model_dir.rglob("voices.bin"))
-    has_tokens = any(p.is_file() for p in model_dir.rglob("tokens.txt"))
-    return has_onnx and has_voices and has_tokens
-
-
 def is_offline_tts_ready(model_dir: Path) -> bool:
-    """检查自有 ONNX 音色目录是否包含 .onnx 与 tokens.txt（兼容 Piper VITS / Kokoro / Matcha）。"""
+    """检查自有 ONNX 音色目录是否包含 .onnx 与 tokens.txt（兼容 Piper VITS / Matcha）。"""
     if not model_dir.is_dir():
         return False
     return any(p.is_file() for p in model_dir.rglob("*.onnx")) and any(
@@ -365,17 +347,6 @@ _sensevoice_manager = _ModelArchiveManager(
     minio_prefix="system/sensevoice-small",
 )
 
-_kokoro_manager = _ModelArchiveManager(
-    display_name="Kokoro-v1.1-zh",
-    archive_name=_KOKORO_ARCHIVE,
-    default_urls=_KOKORO_DOWNLOAD_URLS,
-    ready_check=is_kokoro_ready,
-    copy_files=None,
-    minio_prefix="system/kokoro-multi-lang-v1_1",
-    minio_archive_name=_KOKORO_ARCHIVE,
-)
-
-
 def ensure_sensevoice_model_downloaded(
     model_dir: Path,
     *,
@@ -390,17 +361,3 @@ async def warmup_sensevoice_model(model_dir: Path) -> None:
         return
     await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
 
-
-def ensure_kokoro_model_downloaded(
-    model_dir: Path,
-    *,
-    urls: tuple[str, ...] | None = None,
-) -> bool:
-    return _kokoro_manager.ensure_downloaded(model_dir, urls=urls)
-
-
-async def warmup_kokoro_model(model_dir: Path) -> None:
-    """应用启动后台非阻塞预热：缺失时自动拉取 Kokoro-v1.1-zh 并归档 MinIO，绝不阻塞启动。"""
-    if is_kokoro_ready(model_dir):
-        return
-    await asyncio.to_thread(ensure_kokoro_model_downloaded, model_dir)
