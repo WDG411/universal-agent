@@ -1,6 +1,6 @@
 // LiveKit WebRTC 实时语音通话 Hook：
 // 通过自托管 LiveKit SFU 建立全双工 Opus 音频通道与可靠 DataChannel 信令，
-// 复用浏览器原生 WebRTC AEC/NS/AGC 与共享 RMS VAD 监控器，支持随时打断与无缝回退至经典通道。
+// 复用浏览器原生 WebRTC AEC/NS/AGC，由服务端 Silero VAD + Two-Pass ASR 统一驱动实时预览字幕与句尾高精度精修。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -12,7 +12,6 @@ import { threadQueryKeys } from '../api';
 import { useChatStore } from '../runtime/store';
 import { createVoiceWebRtcSession } from './api';
 import type { VoiceCallPhase } from './useVoiceSession';
-import { startRmsVadMonitor, type RmsVadMonitorHandle } from './vad/rmsVadMonitor';
 
 export interface LiveKitVoiceStartParams {
   threadId: string;
@@ -24,11 +23,6 @@ export interface LiveKitVoiceStartParams {
   models: ModelSelections;
 }
 
-const VAD_POLL_MS = 60;
-const VAD_SPEECH_RMS = 0.022;
-const VAD_BARGE_IN_RMS = 0.038;
-const VAD_SILENCE_MS = 300;
-const VAD_MIN_SPEECH_MS = 220;
 const PLAYOUT_TAIL_MS = 350;
 
 const MIC_CAPTURE_OPTIONS = {
@@ -57,7 +51,6 @@ export function useLiveKitVoiceCall() {
   const aiActiveRef = useRef(false);
   const assistantCaptionRef = useRef('');
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
-  const vadMonitorRef = useRef<RmsVadMonitorHandle | null>(null);
   const playoutTailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -80,11 +73,6 @@ export function useLiveKitVoiceCall() {
     }
   }, []);
 
-  const stopVadLoop = useCallback(() => {
-    vadMonitorRef.current?.stop();
-    vadMonitorRef.current = null;
-  }, []);
-
   const detachRemoteAudio = useCallback(() => {
     if (remoteAudioElRef.current) {
       remoteAudioElRef.current.pause();
@@ -105,7 +93,6 @@ export function useLiveKitVoiceCall() {
     mutedRef.current = false;
     activeTurnIdRef.current = undefined;
     clearPlayoutTailTimer();
-    stopVadLoop();
     detachRemoteAudio();
     const room = roomRef.current;
     roomRef.current = null;
@@ -120,7 +107,7 @@ export function useLiveKitVoiceCall() {
       setIsStreaming(false);
       setIsPlaying(false);
     }
-  }, [clearPlayoutTailTimer, detachRemoteAudio, resetThreadStreaming, stopVadLoop]);
+  }, [clearPlayoutTailTimer, detachRemoteAudio, resetThreadStreaming]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -130,51 +117,16 @@ export function useLiveKitVoiceCall() {
     };
   }, [stop]);
 
-  const startVadMonitor = useCallback((mediaStreamTrack: MediaStreamTrack) => {
-    stopVadLoop();
-    if (!mountedRef.current) return;
-    vadMonitorRef.current = startRmsVadMonitor(mediaStreamTrack, {
-      pollMs: VAD_POLL_MS,
-      speechRms: VAD_SPEECH_RMS,
-      bargeInRms: VAD_BARGE_IN_RMS,
-      silenceMs: VAD_SILENCE_MS,
-      minSpeechMs: VAD_MIN_SPEECH_MS,
-      isMuted: () => mutedRef.current,
-      isAiActive: () => aiActiveRef.current,
-      isActive: () => Boolean(roomRef.current && mountedRef.current),
-      onSpeakingChange: (nextSpeaking) => {
-        if (mountedRef.current) {
-          setSpeaking(nextSpeaking);
-        }
-      },
-      onSpeechStart: () => {
-        // 不发送 interrupt（服务端 interrupt 会 reset server_vad 并丢弃 200ms 预滚缓冲），
-        // 由服务端实时 VAD 保留预滚音频并自动触发打断（回推 audio_abort）。
-        setLastTranscript('');
-        sendDataJson({ type: 'speech_start' });
-      },
-      onSpeechEnd: () => {
-        sendDataJson({ type: 'speech_end' });
-      },
-    });
-  }, [sendDataJson, stopVadLoop]);
-
   const setMuted = useCallback((muted: boolean) => {
     mutedRef.current = muted;
     if (muted) {
-      stopVadLoop();
       setSpeaking(false);
     }
     const room = roomRef.current;
     if (room) {
-      void room.localParticipant.setMicrophoneEnabled(!muted, MIC_CAPTURE_OPTIONS).then((publication) => {
-        const localMediaTrack = publication?.track?.mediaStreamTrack;
-        if (!muted && !mutedRef.current && mountedRef.current && localMediaTrack && roomRef.current === room) {
-          startVadMonitor(localMediaTrack);
-        }
-      }).catch(() => {});
+      void room.localParticipant.setMicrophoneEnabled(!muted, MIC_CAPTURE_OPTIONS).catch(() => {});
     }
-  }, [startVadMonitor, stopVadLoop]);
+  }, []);
 
   const interrupt = useCallback(() => {
     clearPlayoutTailTimer();
@@ -332,8 +284,11 @@ export function useLiveKitVoiceCall() {
           break;
         }
         case 'vad_state': {
-          if (typeof parsed.speaking === 'boolean' && !mutedRef.current && !vadMonitorRef.current) {
+          if (typeof parsed.speaking === 'boolean' && !mutedRef.current) {
             setSpeaking(parsed.speaking);
+            if (parsed.speaking) {
+              setLastTranscript('');
+            }
           }
           break;
         }
@@ -453,18 +408,13 @@ export function useLiveKitVoiceCall() {
         return { ok: false, message: '通话已取消' };
       }
 
-      const publication = await room.localParticipant.setMicrophoneEnabled(
+      await room.localParticipant.setMicrophoneEnabled(
         !mutedRef.current,
         MIC_CAPTURE_OPTIONS,
       );
       if (isStale()) {
         cleanupStaleRoom();
         return { ok: false, message: '通话已取消' };
-      }
-
-      const localMediaTrack = publication?.track?.mediaStreamTrack;
-      if (localMediaTrack) {
-        startVadMonitor(localMediaTrack);
       }
 
       setPhase('active');
@@ -477,7 +427,7 @@ export function useLiveKitVoiceCall() {
       const message = err instanceof Error ? err.message : '连接 LiveKit 语音房间失败';
       return { ok: false, message };
     }
-  }, [clearPlayoutTailTimer, detachRemoteAudio, queryClient, resetCaptions, resetThreadStreaming, startVadMonitor, stop]);
+  }, [clearPlayoutTailTimer, detachRemoteAudio, queryClient, resetCaptions, resetThreadStreaming, stop]);
 
   return useMemo(() => ({
     phase,

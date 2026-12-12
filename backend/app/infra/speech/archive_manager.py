@@ -32,6 +32,12 @@ _SENSEVOICE_DOWNLOAD_URLS = (
 )
 _SENSEVOICE_ZIP_LOCK = threading.Lock()
 
+_SILERO_VAD_HF_REPO = "csukuangfj/vad"
+_SILERO_VAD_FILENAME = "silero_vad.onnx"
+_SILERO_VAD_DOWNLOAD_URLS = (
+    f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SILERO_VAD_FILENAME}",
+)
+
 
 @dataclass(slots=True)
 class _ModelArchiveManager:
@@ -121,9 +127,15 @@ class _ModelArchiveManager:
                         logger.warning("本地语音模型自动下载失败", model=self.display_name)
                         return False
                     downloaded_archive = archive_path
-                    staged_dir = self._extract_tar_bz2(archive_path, tmp_path / "extract")
-                    if staged_dir is None:
-                        return False
+                    if self.archive_name.endswith(".tar.bz2"):
+                        staged_dir = self._extract_tar_bz2(archive_path, tmp_path / "extract")
+                        if staged_dir is None:
+                            return False
+                    else:
+                        raw_stage = tmp_path / "raw_stage"
+                        raw_stage.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(archive_path, raw_stage / self.archive_name)
+                        staged_dir = raw_stage
 
                 self._commit_files(staged_dir, model_dir)
 
@@ -474,3 +486,35 @@ def get_or_build_streaming_zipformer_zip(assets: list[Path], *, cache_dir: Path 
             tmp_archive.unlink(missing_ok=True)
             raise
         return cached_zip
+
+
+def is_silero_vad_ready(model_dir: Path) -> bool:
+    """检查 Silero VAD 神经网络模型 silero_vad.onnx 是否已就绪。"""
+    return (model_dir / _SILERO_VAD_FILENAME).is_file()
+
+
+_silero_vad_manager = _ModelArchiveManager(
+    display_name="SileroVAD",
+    archive_name=_SILERO_VAD_FILENAME,
+    default_urls=_SILERO_VAD_DOWNLOAD_URLS,
+    ready_check=is_silero_vad_ready,
+    copy_files=(_SILERO_VAD_FILENAME,),
+    hf_repo=_SILERO_VAD_HF_REPO,
+    hf_files=(_SILERO_VAD_FILENAME,),
+    minio_prefix="system/silero-vad",
+)
+
+
+def ensure_silero_vad_downloaded(
+    model_dir: Path,
+    *,
+    urls: tuple[str, ...] | None = None,
+) -> bool:
+    return _silero_vad_manager.ensure_downloaded(model_dir, urls=urls)
+
+
+async def warmup_silero_vad_model(model_dir: Path) -> None:
+    """应用启动后台非阻塞预热：缺失时自动下载 Silero VAD 模型（~2MB）。"""
+    if is_silero_vad_ready(model_dir):
+        return
+    await asyncio.to_thread(ensure_silero_vad_downloaded, model_dir)

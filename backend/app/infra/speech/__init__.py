@@ -37,7 +37,10 @@ from .local import (
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
     validate_onnx_voice_zip,
+    ensure_silero_vad_downloaded,
+    is_silero_vad_ready,
     warmup_sensevoice_model,
+    warmup_silero_vad_model,
 )
 from .onnx_package import extract_voice_zip, write_onnx_voice_zip
 from .package_registry import (
@@ -192,6 +195,9 @@ __all__ = [
     "is_streaming_zipformer_ready",
     "open_streaming_zipformer_session",
     "transcribe_streaming_zipformer_wav",
+    "ensure_silero_vad_downloaded",
+    "is_silero_vad_ready",
     "warmup_sensevoice_model",
+    "warmup_silero_vad_model",
     "warmup_streaming_asr_model",
 ]
