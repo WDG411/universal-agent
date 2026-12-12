@@ -180,7 +180,7 @@ def _default_xdg_cache_dir(subdir: str) -> Path:
 
 
 class VoiceSettings(EnvSettings):
-    """本地语音模型、自有音色包可重建缓存及独立 GPU TTS / GPT-SoVITS 推理端点配置（权威资产均持久化存 MinIO）。"""
+    """本地语音模型、自有音色包可重建缓存及独立 GPU ASR / TTS / GPT-SoVITS 推理端点配置（权威资产均持久化存 MinIO）。"""
 
     storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
@@ -188,6 +188,10 @@ class VoiceSettings(EnvSettings):
     cache_max_bytes: int = Field(alias="VOICE_CACHE_MAX_BYTES", default=2 * 1024 * 1024 * 1024, ge=64 * 1024 * 1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
     auto_download_sensevoice: bool = Field(alias="VOICE_AUTO_DOWNLOAD_SENSEVOICE", default=True)
+    # 独立本地 GPU Qwen3-ASR 服务地址（未配置时节点自动隐藏 GPU ASR 选项，不产生额外依赖或开销）
+    local_asr_url: str = Field(alias="LOCAL_ASR_URL", default="")
+    local_asr_connect_timeout: float = Field(alias="LOCAL_ASR_CONNECT_TIMEOUT", default=3.0, gt=0)
+    local_asr_read_timeout: float = Field(alias="LOCAL_ASR_READ_TIMEOUT", default=30.0, gt=0)
     # 独立本地 GPU Qwen3-TTS 服务地址（未配置时节点自动隐藏 GPU 音色，不产生额外依赖或开销）
     local_tts_url: str = Field(alias="LOCAL_TTS_URL", default="")
     local_tts_connect_timeout: float = Field(alias="LOCAL_TTS_CONNECT_TIMEOUT", default=3.0, gt=0)
@@ -200,6 +204,10 @@ class VoiceSettings(EnvSettings):
     livekit_url: str = Field(alias="LIVEKIT_URL", default="http://127.0.0.1:7880")
     livekit_public_url: str = Field(alias="LIVEKIT_PUBLIC_URL", default="")
     livekit_api_key: str = Field(alias="LIVEKIT_API_KEY", default="agent-react")
+
+    @property
+    def normalized_local_asr_url(self) -> str:
+        return self.local_asr_url.strip().rstrip("/")
 
     @property
     def normalized_local_tts_url(self) -> str:

@@ -19,6 +19,8 @@ from app.infra.object_storage import get_object_storage
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     BUILTIN_LOCAL_TTS_VOICES,
+    LOCAL_ASR_QWEN3_ID,
+    LOCAL_ASR_QWEN3_LABEL,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
@@ -40,6 +42,7 @@ from app.infra.speech import (
     is_self_owned_voice,
     synthesize_edge_tts,
     synthesize_local_onnx_wav,
+    transcribe_local_qwen_asr,
     transcribe_local_sensevoice,
 )
 from app.modules.models.schemas import SpeechModelKind
@@ -134,13 +137,18 @@ class VoiceService:
                 continue
             enrollment_models.append(_voice_model_option(model))
 
+        local_gpu_asr = (
+            [VoiceModelOption(id=LOCAL_ASR_QWEN3_ID, label=LOCAL_ASR_QWEN3_LABEL, is_free=True)]
+            if settings.voice.normalized_local_asr_url
+            else []
+        )
         builtin_asr = VoiceModelOption(
             id=LOCAL_ASR_SENSEVOICE_ID,
             label=LOCAL_ASR_SENSEVOICE_LABEL,
             is_free=True,
         )
         return VoiceConfig(
-            asr_models=[builtin_asr, *(_voice_model_option(model) for model in asr_models)],
+            asr_models=[*local_gpu_asr, builtin_asr, *(_voice_model_option(model) for model in asr_models)],
             tts_models=enrollment_models,
             voices=[_voice_item(profile) for profile in profiles],
             system_voices=system_voices,
@@ -169,6 +177,26 @@ class VoiceService:
                 profiles[:] = await repo.list_owned(user_id)
 
     async def transcribe(self, user_id: int, model_id: str, audio: bytes) -> Transcription:
+        if model_id == LOCAL_ASR_QWEN3_ID:
+            base_url = settings.voice.normalized_local_asr_url
+            if not base_url:
+                raise ApplicationError(
+                    "当前节点未配置本地 GPU ASR 服务地址（LOCAL_ASR_URL）",
+                    status_code=503,
+                    code="VOICE_ENDPOINT_UNCONFIGURED",
+                )
+            try:
+                text = await transcribe_local_qwen_asr(
+                    base_url,
+                    audio,
+                    api_token=settings.app_secret,
+                    connect_timeout=settings.voice.local_asr_connect_timeout,
+                    read_timeout=settings.voice.local_asr_read_timeout,
+                )
+            except SpeechProviderError as exc:
+                raise speech_error(exc) from exc
+            return Transcription(text=text)
+
         if model_id == LOCAL_ASR_SENSEVOICE_ID:
             try:
                 text = await transcribe_local_sensevoice(

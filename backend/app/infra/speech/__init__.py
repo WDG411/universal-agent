@@ -56,9 +56,12 @@ from .pcm_decoder import (
 )
 from .providers import (
     BUILTIN_LOCAL_TTS_VOICES,
+    LOCAL_ASR_QWEN3_ID,
+    LOCAL_ASR_QWEN3_LABEL,
     BuiltinLocalTtsVoice,
     DashScopeTtsAdapter,
     GptSovitsTtsAdapter,
+    LocalQwenAsrAdapter,
     LocalQwenTtsAdapter,
     SpeechEmptyAudioError,
     TtsAdapter,
@@ -67,6 +70,7 @@ from .providers import (
     TtsStreamResult,
     get_builtin_local_tts_voice,
     reset_gptsovits_endpoint_state,
+    transcribe_local_qwen_asr,
 )
 from .registry import (
     ASR_MODEL_SPECS,
@@ -95,10 +99,13 @@ __all__ = [
     "GptSovitsPackageHandler",
     "GptSovitsTtsAdapter",
     "GptSovitsVoiceAssets",
+    "LOCAL_ASR_QWEN3_ID",
+    "LOCAL_ASR_QWEN3_LABEL",
     "LOCAL_ASR_SENSEVOICE_ID",
     "LOCAL_ASR_SENSEVOICE_LABEL",
     "LOCAL_GPTSOVITS_TTS_MODEL_ID",
     "LOCAL_ONNX_TTS_MODEL_ID",
+    "LocalQwenAsrAdapter",
     "LocalQwenTtsAdapter",
     "MAX_ASR_WAV_BYTES",
     "MAX_ENROLL_WAV_BYTES",
@@ -148,6 +155,7 @@ __all__ = [
     "reset_gptsovits_endpoint_state",
     "synthesize_edge_tts",
     "synthesize_local_onnx_wav",
+    "transcribe_local_qwen_asr",
     "transcribe_local_sensevoice",
     "validate_onnx_voice_zip",
     "warmup_sensevoice_model",
