@@ -436,8 +436,8 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | `system.mail_accounts` | `id (uuid PK)`、`name`、`smtp_host`、`smtp_port (CHECK 1..65535)`、`use_tls`、`username`、`password_ciphertext (bytea)`、`from_email (CHECK 全小写)`、`from_name`、`enabled`、`priority`、`last_used_at`、`last_error`；唯一索引 `ux_mail_accounts_endpoint` | Fernet 可逆加密存储 SMTP 发信邮箱池，按优先级与最近使用时间调度并自动故障转移。 |
 | `system.daily_metrics` | `metric_date (date PK)`、`active_users`、`new_users`、`chat_runs`、`chat_runs_completed`、`chat_runs_failed`、`documents_uploaded`、`mail_sent`、`mail_failed`、`api_requests (bigint)`、`updated_at` | 控制台「数据大屏」日维度长期持久化表，由后台维护任务定时幂等刷盘（v2 已移除未使用的 `extra` 列）。 |
 | `system.schema_migrations` | `version (varchar(120) PK)`、`checksum (varchar(64))`、`applied_at` | 记录 `deploy/postgres/migrations/` 已执行迁移版本与 SHA-256 防篡改校验和。 |
-| `infra.outbox_events` | `id (uuid PK)`、`event_key (text UNIQUE)`、`routing_key (text)`、`payload (jsonb)`、`status (pending / published / failed)`、`attempts (int)`、`last_error`、`available_at`、`published_at`、`created_at`；部分索引 `idx_outbox_pending (available_at) WHERE status = 'pending'` | Transactional Outbox 事务性发件箱：与业务事务原子提交后由 Relay 发布至 RabbitMQ `agent.events`。 |
-| `infra.consumed_events` | `event_key (text PK)`、`consumer (text)`、`processed_at (timestamptz)` | `IdempotentEventDispatcher` 消费幂等去重表，保证 `resource.cleanup.requested` / `knowledge.ingest.requested` / `chat.compliance.check` 至少一次投递下的精准幂等执行。 |
+| `infra.outbox_events` | `id (uuid PK)`、`event_key (text UNIQUE)`、`routing_key (text)`、`payload (jsonb)`、`status (pending / published / failed)`、`attempts (int)`、`last_error`、`available_at`、`locked_until (timestamptz)`、`published_at`、`created_at`；部分索引 `idx_outbox_pending (available_at) WHERE status = 'pending'` 与历史终态清理索引（按 `published_at` / `created_at` 回收已发布与失败记录） | Transactional Outbox 事务性发件箱：与业务事务原子提交后由 Relay 基于 `locked_until` 租约防重拉取并发布至 RabbitMQ `agent.events`。 |
+| `infra.consumed_events` | 复合主键 `(consumer, event_key)`、`status (processing / processed)`、`lease_until (timestamptz)`、`processed_at (timestamptz)`；新增按 `processed_at` 清理历史幂等记录与按 `lease_until` 回收超时占位索引 | `IdempotentEventDispatcher` 多消费者隔离幂等去重表，支持租约占位、崩溃接管与 `resource.cleanup.requested` / `knowledge.ingest.requested` / `chat.compliance.check` 至少一次投递下的精准幂等执行。 |
 
 ### 7.2 Redis 键空间总览（均带 `{REDIS_KEY_PREFIX}:` 前缀，故障自动降级）
 
@@ -453,7 +453,8 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | `run:stream:{run_id}`、`run:meta:{run_id}` | Stream + String / 600s | 对话 SSE 断线续传缓冲（`GET /api/chat/runs/{run_id}/events` 按 `Last-Event-ID` 补拉）。 |
 | `analytics:dau:{date}`、`analytics:online`、`analytics:daily:{date}` | HLL / ZSET / HASH | 实时日活、5 分钟在线人数与当日业务指标计数，定时刷盘至 `system.daily_metrics`。 |
 | `analytics:overview:{days}` | JSON String / 30s | 数据大屏聚合视图短时缓存。 |
-| `app:android_release:latest` | JSON String / 30d | 最新 Android 客户端发版元数据持久化兜底，支持服务重启后继续响应查询与 SSE 建连推送。 |
+| `app:android_release:latest` | JSON String / 30d | 最新 Android 客户端发版元数据持久化兜底，支持服务重启与多实例回源查询。 |
+| `app:android_release:updated` | Pub/Sub 通道 | 跨实例广播 Android 新版本发布通知，各 API 副本收到后刷新本地快照并唤醒本进程 SSE 订阅者。 |
 
 ### 7.3 数据库演进机制与迁移记录
 
@@ -464,12 +465,13 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | :--- | :--- |
 | `001_v2_schema_cleanup.sql` | **v2 冻结基线幂等升级脚本**（历史 `001..007` 已折叠进 `01-schema.sql`）：裁剪死列（`daily_metrics.extra`、`role_bindings.kind`、`documents.{content_sha256,mime_type}`、`parent_chunks.char_count`、`voice_profiles.error_message`）与冗余索引；收紧 `run_attempts.user_id NOT NULL`；修复 `trg_threads_touch_updated_at` / `trg_users_touch_updated_at` / `trg_models_touch_updated_at` 触发器守卫；新增 `ix_platforms_owner_name`、`ix_documents_created_at`、`ix_voice_profiles_owner_model`、`ux_mail_accounts_endpoint` 及邮箱全小写 CHECK 约束。在新库上执行为安全 no-op。 |
 | `backend/migrations/002_outbox_and_mq.sql` | **RabbitMQ 事务性发件箱与幂等去重表**（幂等建表，遵循零物理外键规范）：创建 `infra` Schema、`infra.outbox_events`（含部分索引 `idx_outbox_pending`）与 `infra.consumed_events`，支撑 `backend/app/infra/mq/` 异步解耦管线。 |
+| `backend/migrations/003_outbox_and_mq_hardening.sql` | **Outbox 租约锁与多消费者幂等表生产加固**（幂等升级，零物理外键）：为 `infra.outbox_events` 新增 `locked_until` 租约列与终态历史清理索引；将 `infra.consumed_events` 升级为复合主键 `(consumer, event_key)` 并新增 `status`、`lease_until` 及超时/历史清理索引。 |
 
 ### 7.4 全库逻辑外键规范（已落地）
 
 - **零物理外键红线**：自 v2 基线（`01-schema.sql`）起，全库业务 Schema（`identity`、`conversation`、`model_catalog`、`knowledge`、`system`）与全部 23 个 SQLAlchemy ORM 模型均**不声明物理 `FOREIGN KEY` / `REFERENCES` 约束**，上文 ER 图与字段字典中的关联关系均表示**逻辑外键**，并由 `backend/tests/test_db_orm_alignment.py` 自动化门禁守护。
 - **应用层事务级联清理**：
-  - 删除用户（`ConsoleUsersRepository.delete_user`）：在同一事务内显式撤销会话、清理全部 15 张个人关联子表与关联会话的 LangGraph 检查点表（`checkpoints` / `checkpoint_blobs` / `checkpoint_writes`），并置空 `system.settings.updated_by` 与 `system.announcements.created_by`；事务提交后自动清理对应 MinIO 文档/音色对象与 Milvus 向量。
+  - 删除用户（`ConsoleUsersRepository.delete_user`）：在同一事务内显式撤销会话、清理全部 15 张个人关联子表与关联会话的 LangGraph 检查点表（`checkpoints` / `checkpoint_blobs` / `checkpoint_writes`），并置空 `system.settings.updated_by` 与 `system.announcements.created_by`；开启 RabbitMQ 时同事务写入 `resource.cleanup.requested` Outbox 事件异步清理对应 MinIO 文档/音色对象与 Milvus 向量（关闭时保留提交后同步回退清理）。
   - 删除角色（`ConsoleRepository.delete_role`）：显式清理 `identity.role_permissions` 与 `identity.user_roles`。
   - 过期会话回收（`cleanup_expired_sessions`）：显式清理关联 `identity.refresh_tokens`。
   - 删除会话（`ChatThreadRepository.delete`）：显式清理关联 `conversation.run_attempts`。

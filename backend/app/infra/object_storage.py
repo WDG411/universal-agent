@@ -253,19 +253,33 @@ class ObjectStorage:
                 ) from exc
             yield dest_path
 
+    @staticmethod
+    def _is_not_found_error(exc: Exception) -> bool:
+        if getattr(exc, "code", None) in _NOT_FOUND_CODES:
+            return True
+        status = getattr(exc, "status", None)
+        if status == 404:
+            return True
+        response = getattr(exc, "response", None)
+        if response is not None and getattr(response, "status", None) == 404:
+            return True
+        return False
+
     def _delete_object_sync(self, storage_path: str) -> None:
         bucket, key = parse_minio_uri(storage_path)
         try:
             self._get_client().remove_object(bucket, key)
         except Exception as exc:  # noqa: BLE001
-            if getattr(exc, "code", None) in _NOT_FOUND_CODES:
+            if self._is_not_found_error(exc):
                 return
             raise
 
-    async def delete_object(self, storage_path: str) -> None:
+    async def delete_object(self, storage_path: str, *, raise_on_error: bool = False) -> None:
         try:
             await asyncio.to_thread(self._delete_object_sync, storage_path)
         except Exception:  # noqa: BLE001
+            if raise_on_error:
+                raise
             logger.warning("清理对象失败（已记录待后续巡检）", storage_path=storage_path, exc_info=True)
 
     def default_knowledge_bucket(self) -> str:
@@ -305,7 +319,7 @@ class ObjectStorage:
                 keys.append(str(object_name))
         return sorted(keys)
 
-    def remove_objects_batch_sync(self, bucket: str, keys: list[str]) -> int:
+    def remove_objects_batch_sync(self, bucket: str, keys: list[str], *, raise_on_error: bool = False) -> int:
         if not keys:
             return 0
         client = self._get_client()
@@ -315,32 +329,64 @@ class ObjectStorage:
             except ImportError:
                 DeleteObject = None  # type: ignore[assignment]
             if DeleteObject is not None:
-                errors = list(client.remove_objects(bucket, [DeleteObject(k) for k in keys]))
-                if errors:
-                    logger.warning("批量删除 MinIO 对象存在部分失败", bucket=bucket, failed=len(errors))
-                return max(0, len(keys) - len(errors))
+                raw_errors = list(client.remove_objects(bucket, [DeleteObject(k) for k in keys]))
+                real_errors = [
+                    err for err in raw_errors
+                    if getattr(err, "code", None) not in _NOT_FOUND_CODES
+                ]
+                if real_errors:
+                    logger.warning("批量删除 MinIO 对象存在部分失败", bucket=bucket, failed=len(real_errors))
+                    if raise_on_error:
+                        first = real_errors[0]
+                        raise RuntimeError(
+                            f"批量删除 MinIO 对象失败 ({len(real_errors)} 个): "
+                            f"{getattr(first, 'code', None) or first}"
+                        )
+                return max(0, len(keys) - len(real_errors))
         removed = 0
         for key in keys:
-            client.remove_object(bucket, key)
-            removed += 1
+            try:
+                client.remove_object(bucket, key)
+                removed += 1
+            except Exception as exc:  # noqa: BLE001
+                if self._is_not_found_error(exc):
+                    continue
+                if raise_on_error:
+                    raise
+                logger.warning("删除 MinIO 对象失败", bucket=bucket, object_key=key, exc_info=True)
         return removed
 
-    def _delete_prefix_sync(self, bucket: str, prefix: str) -> None:
+    def _delete_prefix_sync(self, bucket: str, prefix: str, *, raise_on_error: bool = False) -> None:
         client = self._get_client()
-        if not client.bucket_exists(bucket):
-            return
+        try:
+            if not client.bucket_exists(bucket):
+                return
+        except Exception as exc:  # noqa: BLE001
+            if self._is_not_found_error(exc):
+                return
+            raise
         keys = [
             str(obj.object_name)
             for obj in client.list_objects(bucket, prefix=prefix, recursive=True)
             if getattr(obj, "object_name", None)
         ]
-        self.remove_objects_batch_sync(bucket, keys)
+        self.remove_objects_batch_sync(bucket, keys, raise_on_error=raise_on_error)
 
-    async def delete_prefix(self, prefix: str, *, bucket: str | None = None) -> None:
+    async def delete_prefix(
+        self,
+        prefix: str,
+        *,
+        bucket: str | None = None,
+        raise_on_error: bool = False,
+    ) -> None:
         target_bucket = bucket or settings.minio.knowledge_bucket
         try:
-            await asyncio.to_thread(self._delete_prefix_sync, target_bucket, prefix)
-        except Exception:  # noqa: BLE001
+            await asyncio.to_thread(self._delete_prefix_sync, target_bucket, prefix, raise_on_error=raise_on_error)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_not_found_error(exc):
+                return
+            if raise_on_error:
+                raise
             logger.warning("按前缀清理 MinIO 对象失败", bucket=target_bucket, prefix=prefix, exc_info=True)
 
 

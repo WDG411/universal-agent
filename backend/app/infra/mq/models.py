@@ -19,8 +19,13 @@ class OutboxEvent(Base):
 
     __tablename__ = "outbox_events"
     __table_args__ = (
-        CheckConstraint("status IN ('pending', 'published', 'failed')", name="ck_outbox_events_status"),
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'published', 'failed')",
+            name="ck_outbox_events_status",
+        ),
         Index("idx_outbox_pending", "available_at", postgresql_where=text("status = 'pending'")),
+        Index("idx_outbox_published_at", "published_at", postgresql_where=text("status = 'published'")),
+        Index("idx_outbox_processing_lease", "locked_until", postgresql_where=text("status = 'processing'")),
         {"schema": "infra"},
     )
 
@@ -32,16 +37,23 @@ class OutboxEvent(Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class ConsumedEvent(Base):
-    """事件消费幂等去重表（infra.consumed_events）：按 event_key 保证重复投递只产生一次业务副作用。"""
+    """事件消费幂等去重表（infra.consumed_events）：按 (consumer, event_key) 复合主键与租约保障至少一次投递下的精确一次副作用。"""
 
     __tablename__ = "consumed_events"
-    __table_args__ = {"schema": "infra"}
+    __table_args__ = (
+        CheckConstraint("status IN ('processing', 'completed')", name="ck_consumed_events_status"),
+        Index("idx_consumed_processed_at", "processed_at"),
+        {"schema": "infra"},
+    )
 
+    consumer: Mapped[str] = mapped_column(Text, primary_key=True)
     event_key: Mapped[str] = mapped_column(Text, primary_key=True)
-    consumer: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="completed", server_default="completed")
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

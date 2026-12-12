@@ -1,4 +1,4 @@
-# RabbitMQ 拓扑常量、阶梯重试延迟队列与路由决策纯函数。
+# RabbitMQ 拓扑常量、阶梯重试延迟队列、Alternate Exchange 与路由决策纯函数。
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from dataclasses import dataclass
 EVENTS_EXCHANGE = "agent.events"
 RETRY_EXCHANGE = "agent.retry"
 DLX_EXCHANGE = "agent.dlx"
+AE_EXCHANGE = "agent.ae"
 
 # 死信队列与路由键
 DLQ_QUEUE = "agent.dlq"
@@ -28,6 +29,12 @@ ROUTING_RESOURCE_CLEANUP_REQUESTED = "resource.cleanup.requested"
 ROUTING_KNOWLEDGE_INGEST_REQUESTED = "knowledge.ingest.requested"
 ROUTING_CHAT_COMPLIANCE_CHECK = "chat.compliance.check"
 
+QUEUE_DEFAULT_ROUTING_KEYS: dict[str, str] = {
+    QUEUE_RESOURCE_CLEANUP: ROUTING_RESOURCE_CLEANUP_REQUESTED,
+    QUEUE_KNOWLEDGE_INGEST: ROUTING_KNOWLEDGE_INGEST_REQUESTED,
+    QUEUE_CHAT_COMPLIANCE: ROUTING_CHAT_COMPLIANCE_CHECK,
+}
+
 
 @dataclass(frozen=True, slots=True)
 class RetryLevel:
@@ -40,10 +47,11 @@ class RetryLevel:
 
 @dataclass(frozen=True, slots=True)
 class BusinessQueueBinding:
-    """业务队列与主 Topic 交换机的绑定关系。"""
+    """业务队列与主 Topic 交换机的绑定关系及独立预取并发上限。"""
 
     queue_name: str
     routing_pattern: str
+    prefetch_count: int = 4
 
 
 # 三级阶梯延迟重试：10s -> 60s -> 300s
@@ -54,10 +62,31 @@ RETRY_LEVELS: tuple[RetryLevel, ...] = (
 )
 
 BUSINESS_QUEUES: tuple[BusinessQueueBinding, ...] = (
-    BusinessQueueBinding(queue_name=QUEUE_RESOURCE_CLEANUP, routing_pattern=ROUTING_RESOURCE_CLEANUP_PATTERN),
-    BusinessQueueBinding(queue_name=QUEUE_KNOWLEDGE_INGEST, routing_pattern=ROUTING_KNOWLEDGE_INGEST_PATTERN),
-    BusinessQueueBinding(queue_name=QUEUE_CHAT_COMPLIANCE, routing_pattern=ROUTING_CHAT_COMPLIANCE_PATTERN),
+    BusinessQueueBinding(
+        queue_name=QUEUE_RESOURCE_CLEANUP,
+        routing_pattern=ROUTING_RESOURCE_CLEANUP_PATTERN,
+        prefetch_count=4,
+    ),
+    BusinessQueueBinding(
+        queue_name=QUEUE_KNOWLEDGE_INGEST,
+        routing_pattern=ROUTING_KNOWLEDGE_INGEST_PATTERN,
+        prefetch_count=1,
+    ),
+    BusinessQueueBinding(
+        queue_name=QUEUE_CHAT_COMPLIANCE,
+        routing_pattern=ROUTING_CHAT_COMPLIANCE_PATTERN,
+        prefetch_count=4,
+    ),
 )
+
+_QUEUE_PREFETCH_MAP: dict[str, int] = {
+    binding.queue_name: binding.prefetch_count for binding in BUSINESS_QUEUES
+}
+
+
+def get_queue_prefetch_count(queue_name: str, *, default: int = 4) -> int:
+    """返回指定业务队列的独立 prefetch_count（未登记队列回退到 default）。"""
+    return _QUEUE_PREFETCH_MAP.get(queue_name, default)
 
 
 def select_retry_routing_key(retry_count: int, max_retries: int = 3) -> tuple[str, str]:

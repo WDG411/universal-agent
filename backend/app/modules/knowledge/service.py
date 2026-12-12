@@ -211,7 +211,7 @@ class KnowledgeService:
             logger.info("删除知识库已提交并入队异步清理", user_id=user_id, kb_id=str(kb_id))
             return OkResponse()
 
-        # 未开启 RabbitMQ 时：无锁清理 Milvus → 短事务加锁删库 → 锁释放后清理 MinIO。
+        # 未开启 RabbitMQ 时：无锁清理 Milvus → 短事务加锁并复检活跃入库 → 删库提交 → 锁释放后清理 MinIO。
         if needs_vector_cleanup:
             await delete_vectors_before_pg(
                 user_id,
@@ -224,6 +224,10 @@ class KnowledgeService:
         locked_kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=True)
         if locked_kb is None:
             raise KnowledgeBaseNotFoundError()
+        locked_docs = await self.repo.list_docs_by_kb(locked_kb.id)
+        if any(doc.status == "processing" for doc in locked_docs):
+            raise ConflictError("知识库仍有待入库的文档", code="DOCUMENT_INGESTION_ACTIVE")
+        doc_ids = [doc.id for doc in locked_docs]
         await self.repo.delete_kb(locked_kb)
 
         store = get_object_storage()
