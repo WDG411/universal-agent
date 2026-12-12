@@ -6,9 +6,9 @@
 
 线上演示站点已部署并持续跟随 `main` 分支自动构建与验收上线：
 
-- **访问地址**：<https://temp.wdg.ccwu.cc>（IPv6 直连）
-- **存活探针与在线版本**：`GET https://temp.wdg.ccwu.cc/health`
-- **全量依赖就绪探针**：`GET https://temp.wdg.ccwu.cc/health/ready`（实测 PostgreSQL、Redis、MinIO、Milvus）
+- **访问地址**：<https://agent.wdg.ccwu.cc>（IPv6 直连）
+- **存活探针与在线版本**：`GET https://agent.wdg.ccwu.cc/health`
+- **全量依赖就绪探针**：`GET https://agent.wdg.ccwu.cc/health/ready`（实测 PostgreSQL、Redis、MinIO、Milvus）
 
 ### 线上已开放能力
 
