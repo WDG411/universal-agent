@@ -886,7 +886,7 @@ fun SettingsScreen(
                                     icon = Icons.Rounded.GraphicEq,
                                     title = "ASR 识别引擎（下次通话生效）",
                                     subtitle = when (prefs.voiceAsrMode) {
-                                        VoiceAsrMode.SERVER_STREAMING -> "服务端 SenseVoiceSmall：零手机算力，高精度识别"
+                                        VoiceAsrMode.SERVER_STREAMING -> "服务端双通道：Silero VAD + 流式实时字幕 + SenseVoice 句尾精修"
                                         VoiceAsrMode.ON_DEVICE_ZIPFORMER -> "端侧流式 Zipformer：0ms 本地实时出字，省上行带宽"
                                         VoiceAsrMode.ON_DEVICE_SENSEVOICE -> "端侧高精度 SenseVoiceSmall：中文标点与专有名词更准"
                                     },
@@ -898,7 +898,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     listOf(
-                                        VoiceAsrMode.SERVER_STREAMING to "服务端识别",
+                                        VoiceAsrMode.SERVER_STREAMING to "服务端双通道",
                                         VoiceAsrMode.ON_DEVICE_ZIPFORMER to "端侧流式",
                                         VoiceAsrMode.ON_DEVICE_SENSEVOICE to "端侧高精度",
                                     ).forEach { (mode, label) ->
