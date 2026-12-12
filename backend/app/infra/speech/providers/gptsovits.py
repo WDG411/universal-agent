@@ -1,11 +1,10 @@
-"""GPT-SoVITS HTTP 推理适配器（遵循 TtsAdapter 协议）：
+"""GPT-SoVITS HTTP 真流式推理适配器（遵循 TtsAdapter 协议）：
 
-同时兼容：
-- 本机 Windows RTX 3060 GPU 推理服务（实时高速）
-- Debian 本地 CPU 推理服务（慢但可用）
-
-按标准 GPT-SoVITS `api_v2.py` 协议调用 `/set_gpt_weights`、`/set_sovits_weights` 与 `/tts`，
-并通过共享 `LocalSpeechHttpClient` 与 `EndpointCircuitBreaker` 实现端点短时熔断，避免远端本机关机时每次合成都干等连接超时。
+按 GPT-SoVITS `api_v2.py` 流式协议调用 `/set_gpt_weights`、`/set_sovits_weights` 与 `/tts`：
+- 启用 `streaming_mode=2`（流式分块）+ `media_type="wav"`（`api_v2.py` 首包带 44 字节 WAV 采样率头，
+  后续所有分片自动切换为 `raw` 原始 PCM 字节流，兼顾真流式直出与自动采样率识别）；
+- 使用 `chunk_size=4096`（约 64ms @ 32kHz）避免 64KB HTTP 分块攒包延迟；
+- 按端点复用常驻 HTTP 连接池并通过 `EndpointCircuitBreaker` 短时熔断。
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ from ..package_registry import GptSovitsVoiceAssets, find_gptsovits_voice_assets
 from .base import TtsRequest
 
 _UNHEALTHY_COOLDOWN_SECONDS = 30.0
+_STREAM_CHUNK_BYTES = 4096  # ~64ms @ 32kHz mono s16le，避免大块 HTTP 缓冲抬高 TTFA
 _state_lock = threading.Lock()
 _gptsovits_circuit_breaker = EndpointCircuitBreaker(
     failure_threshold=1,
@@ -57,7 +57,7 @@ def _get_endpoint_lock(base_url: str) -> asyncio.Lock:
 
 
 class GptSovitsTtsAdapter:
-    """对接单个 GPT-SoVITS `api_v2.py` 端点的 TtsAdapter 实现。"""
+    """对接单个 GPT-SoVITS `api_v2.py` 端点的流式 TtsAdapter 实现。"""
 
     media_type = "audio/wav"
 
@@ -69,11 +69,13 @@ class GptSovitsTtsAdapter:
         api_token: str = "",
         connect_timeout: float = 3.0,
         read_timeout: float = 180.0,
+        streaming_mode: int = 2,
         transport: httpx.AsyncBaseTransport | None = None,
         circuit_breaker: EndpointCircuitBreaker | None = None,
     ) -> None:
         self._base_url = base_url.strip().rstrip("/")
         self._voice_dir = voice_dir
+        self._streaming_mode = max(0, min(3, int(streaming_mode)))
         self._http = LocalSpeechHttpClient(
             base_url=self._base_url,
             service_name="GPT-SoVITS",
@@ -122,7 +124,11 @@ class GptSovitsTtsAdapter:
             "prompt_text": assets.ref_text,
             "speed_factor": request.speed,
             "media_type": "wav",
-            "streaming_mode": False,
+            "streaming_mode": self._streaming_mode,
+            "batch_size": 1,
+            "parallel_infer": True,
+            "text_split_method": "cut5",
+            "fragment_interval": 0.15,
         }
         if assets.ref_audio is not None:
             payload["ref_audio_path"] = str(assets.ref_audio)
@@ -134,7 +140,7 @@ class GptSovitsTtsAdapter:
                     async for chunk in self._http.stream_post(
                         "/tts",
                         json=payload,
-                        chunk_size=64 * 1024,
+                        chunk_size=_STREAM_CHUNK_BYTES,
                         client=client,
                         error_prefix="GPT-SoVITS 合成失败",
                         empty_audio_message="GPT-SoVITS 未返回任何音频数据",

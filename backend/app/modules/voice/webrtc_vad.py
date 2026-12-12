@@ -18,6 +18,7 @@ class ServerVadResult:
     speech_ended: bool = False
     barge_in: bool = False
     utterance_wav: bytes | None = None
+    pre_roll_pcm: bytes | None = None
     amplitude: float = 0.0
 
 
@@ -36,7 +37,7 @@ class ServerVadSegmenter:
         speech_rms_threshold: float = 0.022,
         barge_in_rms_threshold: float = 0.045,
         barge_in_min_ms: float = 180.0,
-        silence_end_ms: float = 420.0,
+        silence_end_ms: float = 300.0,
         min_speech_ms: float = 260.0,
         pre_roll_ms: float = 200.0,
         max_utterance_ms: float = 30_000.0,
@@ -156,6 +157,7 @@ class ServerVadSegmenter:
                         self._speech_buf.clear()
                         for chunk in self._pre_roll:
                             self._speech_buf.extend(chunk)
+                        pre_roll_bytes = bytes(self._speech_buf)
                         self._pre_roll.clear()
                         self._pre_roll_bytes = 0
                         self._speech_ms = self._barge_in_accum_ms
@@ -164,6 +166,7 @@ class ServerVadSegmenter:
                         return ServerVadResult(
                             speech_started=True,
                             barge_in=True,
+                            pre_roll_pcm=pre_roll_bytes,
                             amplitude=amplitude,
                         )
                 else:
@@ -179,11 +182,12 @@ class ServerVadSegmenter:
                 self._speech_buf.clear()
                 for chunk in self._pre_roll:
                     self._speech_buf.extend(chunk)
+                pre_roll_bytes = bytes(self._speech_buf)
                 self._pre_roll.clear()
                 self._pre_roll_bytes = 0
                 self._speech_ms = frame_ms
                 self._silence_ms = 0.0
-                return ServerVadResult(speech_started=True, amplitude=amplitude)
+                return ServerVadResult(speech_started=True, pre_roll_pcm=pre_roll_bytes, amplitude=amplitude)
             self._update_noise_floor(rms)
             return ServerVadResult(amplitude=amplitude)
 

@@ -35,6 +35,16 @@ from .sherpa_onnx import (
     synthesize_local_onnx_wav,
     transcribe_local_sensevoice,
 )
+from .sherpa_streaming_asr import (
+    LOCAL_ASR_STREAMING_ZIPFORMER_ID,
+    LOCAL_ASR_STREAMING_ZIPFORMER_LABEL,
+    StreamingZipformerSession,
+    find_streaming_zipformer_files,
+    is_streaming_zipformer_ready,
+    open_streaming_zipformer_session,
+    transcribe_streaming_zipformer_wav,
+    warmup_streaming_asr_model,
+)
 
 __all__ = [
     "AsrAdapter",
@@ -68,5 +78,13 @@ __all__ = [
     "synthesize_edge_tts",
     "synthesize_local_onnx_wav",
     "transcribe_local_qwen_asr",
+    "LOCAL_ASR_STREAMING_ZIPFORMER_ID",
+    "LOCAL_ASR_STREAMING_ZIPFORMER_LABEL",
+    "StreamingZipformerSession",
+    "find_streaming_zipformer_files",
+    "is_streaming_zipformer_ready",
+    "open_streaming_zipformer_session",
     "transcribe_local_sensevoice",
+    "transcribe_streaming_zipformer_wav",
+    "warmup_streaming_asr_model",
 ]

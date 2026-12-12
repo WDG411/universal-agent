@@ -218,6 +218,7 @@ class VoiceSettings(EnvSettings):
 
     storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
+    streaming_asr_model_dir: str = Field(alias="VOICE_STREAMING_ASR_MODEL_DIR", default="")
     max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=1024 * 1024 * 1024, ge=1024)
     cache_max_bytes: int = Field(alias="VOICE_CACHE_MAX_BYTES", default=2 * 1024 * 1024 * 1024, ge=64 * 1024 * 1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
@@ -234,6 +235,7 @@ class VoiceSettings(EnvSettings):
     gptsovits_endpoints_raw: str = Field(alias="VOICE_GPTSOVITS_ENDPOINTS", default="http://127.0.0.1:9880")
     gptsovits_connect_timeout: float = Field(alias="VOICE_GPTSOVITS_CONNECT_TIMEOUT", default=3.0, gt=0)
     gptsovits_read_timeout: float = Field(alias="VOICE_GPTSOVITS_READ_TIMEOUT", default=180.0, gt=0)
+    gptsovits_streaming_mode: int = Field(alias="VOICE_GPTSOVITS_STREAMING_MODE", default=2, ge=0, le=3)
     livekit_enabled: bool = Field(alias="LIVEKIT_ENABLED", default=False)
     livekit_url: str = Field(alias="LIVEKIT_URL", default="http://127.0.0.1:7880")
     livekit_public_url: str = Field(alias="LIVEKIT_PUBLIC_URL", default="")
@@ -271,6 +273,14 @@ class VoiceSettings(EnvSettings):
             path = Path(raw)
             return path if path.is_absolute() else (APP_ROOT / path)
         return self.storage_path / "models" / "sensevoice-small"
+
+    @property
+    def streaming_asr_path(self) -> Path:
+        raw = self.streaming_asr_model_dir.strip()
+        if raw:
+            path = Path(raw)
+            return path if path.is_absolute() else (APP_ROOT / path)
+        return self.storage_path / "models" / "streaming-zipformer-zh-en"
 
 
 class Settings(BaseSettings):
