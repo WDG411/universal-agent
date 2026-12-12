@@ -23,6 +23,20 @@ class BuiltinLocalTtsVoice:
 
 BUILTIN_LOCAL_TTS_VOICES: tuple[BuiltinLocalTtsVoice, ...] = (
     BuiltinLocalTtsVoice(
+        id="local:cosyvoice2:my_voice",
+        speaker="my_voice",
+        label="专属音色 · 自然对话（CosyVoice2 GPU）",
+        language="Chinese",
+        preview_text="你好，我是你的专属语音助手，现在已经切换到 CosyVoice2 实时流式合成。",
+    ),
+    BuiltinLocalTtsVoice(
+        id="local:cosyvoice2:my_voice_calm",
+        speaker="my_voice_calm",
+        label="专属音色 · 舒缓讲述（CosyVoice2 GPU）",
+        language="Chinese",
+        preview_text="你好，这是一段舒缓自然的音色试听，希望能带来更轻松的对话体验。",
+    ),
+    BuiltinLocalTtsVoice(
         id="local:qwen3-tts:serena",
         speaker="serena",
         label="Serena（GPU 温柔女声）",
@@ -117,7 +131,7 @@ class LocalQwenTtsAdapter:
             "/v1/tts",
             json=payload,
             headers={"Content-Type": "application/json"},
-            chunk_size=16_384,
+            chunk_size=4_096,
             error_prefix="本地 GPU TTS 合成失败",
             empty_audio_message="本地 GPU TTS 未返回任何音频数据",
         ):
