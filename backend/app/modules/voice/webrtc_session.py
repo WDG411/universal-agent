@@ -591,7 +591,7 @@ class LiveKitRoomSession:
                     self._watch_revocation(),
                     name=f"livekit-revoke-{self._room_name}",
                 )
-            logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id)
+            logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id, streaming_asr=self._streaming_asr is not None)
             self._ready_event.set()
 
             while not self._stop_event.is_set():
