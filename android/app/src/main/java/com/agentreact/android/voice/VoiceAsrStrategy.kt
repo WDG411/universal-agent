@@ -7,6 +7,7 @@ import com.agentreact.android.core.voice.OnDeviceStreamingAsrSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import java.io.File
@@ -23,7 +24,7 @@ sealed interface VoiceAsrEvent {
 
 /**
  * 语音识别策略接口（Strategy Pattern，建连时按设置静态实例化一次，不做通话中热切换）：
- * - [ServerStreamingAsrStrategy]：服务端流式 Zipformer（LiveKit 上行音轨 → 服务端解码）
+ * - [ServerStreamingAsrStrategy]：服务端双通道 ASR（LiveKit 上行音轨 → 服务端实时字幕 + SenseVoiceSmall）
  * - [OnDeviceZipformerAsrStrategy]：端侧流式 Zipformer（3A 净化 PCM → 本地实时字幕 → `text_turn`）
  * - [OnDeviceSenseVoiceAsrStrategy]：端侧高精度 SenseVoiceSmall（3A 净化 PCM → 本地识别 → `text_turn`）
  */
@@ -85,7 +86,8 @@ class ServerStreamingAsrStrategy(
 }
 
 /**
- * 供端侧 ASR 策略共用的轻量能量 VAD（200ms 预滚、300ms 静默判停、AI 播报期抬高打断阈值）。
+ * 供端侧 ASR 策略共用的轻量能量 VAD（200ms 预滚、420ms 静默判停、AI 播报期抬高打断阈值）。
+ * 当 [retainUtteranceSamples] 为 `false`（如流式 Zipformer）时，不再缓存整句 PCM 分片，避免句尾拼接数 MB 数组。
  */
 internal class LocalEnergyVad(
     private val speechThreshold: Float = 0.09f,
@@ -95,12 +97,14 @@ internal class LocalEnergyVad(
     private val silenceEndMs: Float = 420f,
     private val preRollMs: Float = 200f,
     private val maxUtteranceMs: Float = 15_000f,
+    private val retainUtteranceSamples: Boolean = true,
 ) {
     data class StepResult(
         val speechStarted: Boolean = false,
         val bargeIn: Boolean = false,
         val preRollSamples: FloatArray? = null,
         val speechEnded: Boolean = false,
+        val hasValidUtterance: Boolean = false,
         val utteranceSamples: FloatArray? = null,
         val inSpeech: Boolean = false,
     )
@@ -157,7 +161,9 @@ internal class LocalEnergyVad(
             preRollQueue.clear()
             preRollDurationMs = 0f
             speechChunks.clear()
-            speechChunks.add(preRollMerged)
+            if (retainUtteranceSamples) {
+                speechChunks.add(preRollMerged)
+            }
             speechDurationMs = preRollMerged.size * 1000f / sampleRate
             return StepResult(
                 speechStarted = true,
@@ -168,7 +174,9 @@ internal class LocalEnergyVad(
         }
         val isSpeechFrame = rmsAmplitude >= speechThreshold
 
-        speechChunks.add(samples)
+        if (retainUtteranceSamples) {
+            speechChunks.add(samples)
+        }
         speechDurationMs += frameMs
         if (isSpeechFrame) {
             silenceDurationMs = 0f
@@ -181,7 +189,8 @@ internal class LocalEnergyVad(
             return StepResult(inSpeech = true)
         }
 
-        val validUtterance = if (speechDurationMs - silenceDurationMs >= minSpeechMs) {
+        val isValid = (speechDurationMs - silenceDurationMs) >= minSpeechMs
+        val validUtterance = if (isValid && retainUtteranceSamples) {
             concatChunks(speechChunks)
         } else {
             null
@@ -192,6 +201,7 @@ internal class LocalEnergyVad(
         speaking = false
         return StepResult(
             speechEnded = true,
+            hasValidUtterance = isValid,
             utteranceSamples = validUtterance,
             inSpeech = false,
         )
@@ -209,166 +219,208 @@ internal class LocalEnergyVad(
     }
 }
 
-private data class CapturedAudioFrame(
-    val samples: FloatArray,
-    val sampleRate: Int,
-    val rmsAmplitude: Float,
-    val aiActive: Boolean,
-)
+internal sealed interface AsrWorkerCommand {
+    data class AudioFrame(
+        val samples: FloatArray,
+        val sampleRate: Int,
+        val rmsAmplitude: Float,
+        val aiActive: Boolean,
+    ) : AsrWorkerCommand
+
+    data object Interrupt : AsrWorkerCommand
+}
 
 /**
- * 端侧流式 Zipformer 策略：
- * 直接接收 LiveKit `capturePostProcessor` 的 3A 净化 PCM，后台单消费者实时送入 `OnlineRecognizer` 边说边出字，
- * 静默 300ms 后立刻提交最终文本。
+ * 端侧 ASR 策略抽象基类（Template Method）：
+ * - 通过单一后台消费者 `workerJob` 串行处理全部音频帧与 `Interrupt` 控制事件，彻底消除 `vad.reset()` 与 JNI `session.reset()` 的并发竞态及主线程阻塞；
+ * - 子类只需实现 [prepareWorker]、[onVadStep]、[onWorkerInterrupt] 与 [onWorkerCleanup]。
  */
-class OnDeviceZipformerAsrStrategy(
-    private val processor: OnDeviceSpeechProcessor,
-    private val modelDir: File,
+abstract class BaseOnDeviceAsrStrategy internal constructor(
+    retainUtteranceSamples: Boolean,
 ) : VoiceAsrStrategy {
-    override val usesClientAsr: Boolean = true
-    override val modeLabel: String = "WebRTC · 端侧流式"
+    final override val usesClientAsr: Boolean = true
 
-    private val vad = LocalEnergyVad()
-    private var frameChannel: Channel<CapturedAudioFrame>? = null
+    private val vad = LocalEnergyVad(retainUtteranceSamples = retainUtteranceSamples)
+    private var commandChannel: Channel<AsrWorkerCommand>? = null
     private var workerJob: Job? = null
-    @Volatile
-    private var session: OnDeviceStreamingAsrSession? = null
-    @Volatile
-    private var lastPartial: String = ""
 
-    override fun start(scope: CoroutineScope, onEvent: (VoiceAsrEvent) -> Unit) {
+    final override fun start(scope: CoroutineScope, onEvent: (VoiceAsrEvent) -> Unit) {
         stop()
-        val channel = Channel<CapturedAudioFrame>(capacity = 256)
-        frameChannel = channel
+        val channel = Channel<AsrWorkerCommand>(
+            capacity = 256,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        commandChannel = channel
         workerJob = scope.launch(Dispatchers.Default) {
-            val activeSession = processor.openZipformerSession(modelDir)
-            session = activeSession
-            if (activeSession == null) return@launch
+            vad.reset()
+            if (!prepareWorker()) return@launch
             try {
-                for (frame in channel) {
-                    val step = vad.feed(frame.samples, frame.sampleRate, frame.rmsAmplitude, frame.aiActive)
-                    if (step.speechStarted) {
-                        if (step.bargeIn) {
-                            onEvent(VoiceAsrEvent.BargeIn)
+                for (command in channel) {
+                    when (command) {
+                        AsrWorkerCommand.Interrupt -> {
+                            vad.reset()
+                            onWorkerInterrupt()
                         }
-                        onEvent(VoiceAsrEvent.SpeakingChanged(true, frame.rmsAmplitude))
-                        activeSession.reset()
-                        lastPartial = ""
-                        val pre = step.preRollSamples
-                        if (pre != null && pre.isNotEmpty()) {
-                            val partial = activeSession.acceptPcm(pre, frame.sampleRate)
-                            if (partial.isNotBlank() && partial != lastPartial) {
-                                lastPartial = partial
-                                onEvent(VoiceAsrEvent.PartialTranscript(partial))
-                            }
-                        }
-                    } else if (step.inSpeech) {
-                        val partial = activeSession.acceptPcm(frame.samples, frame.sampleRate)
-                        if (partial.isNotBlank() && partial != lastPartial) {
-                            lastPartial = partial
-                            onEvent(VoiceAsrEvent.PartialTranscript(partial))
-                        }
-                    }
-
-                    if (step.speechEnded) {
-                        onEvent(VoiceAsrEvent.SpeakingChanged(false, 0f))
-                        if (step.utteranceSamples != null) {
-                            val finalText = activeSession.finish().ifBlank { lastPartial }.trim()
-                            lastPartial = ""
-                            if (finalText.isNotBlank()) {
-                                onEvent(VoiceAsrEvent.FinalTranscript(finalText))
-                            }
-                        } else {
-                            activeSession.reset()
-                            lastPartial = ""
+                        is AsrWorkerCommand.AudioFrame -> {
+                            val step = vad.feed(
+                                samples = command.samples,
+                                sampleRate = command.sampleRate,
+                                rmsAmplitude = command.rmsAmplitude,
+                                aiActive = command.aiActive,
+                            )
+                            onVadStep(command, step, onEvent)
                         }
                     }
                 }
             } finally {
-                activeSession.release()
-                session = null
+                onWorkerCleanup()
+                vad.reset()
             }
         }
     }
 
-    override fun onCapturedAudio(samples: FloatArray, sampleRate: Int, rmsAmplitude: Float, aiActive: Boolean) {
-        frameChannel?.trySend(CapturedAudioFrame(samples, sampleRate, rmsAmplitude, aiActive))
+    final override fun onCapturedAudio(samples: FloatArray, sampleRate: Int, rmsAmplitude: Float, aiActive: Boolean) {
+        commandChannel?.trySend(AsrWorkerCommand.AudioFrame(samples, sampleRate, rmsAmplitude, aiActive))
     }
 
-    override fun onInterrupt() {
-        vad.reset()
+    final override fun onInterrupt() {
+        commandChannel?.trySend(AsrWorkerCommand.Interrupt)
+    }
+
+    final override fun stop() {
+        commandChannel?.close()
+        commandChannel = null
+        workerJob?.cancel()
+        workerJob = null
+    }
+
+    protected open suspend fun prepareWorker(): Boolean = true
+
+    internal abstract suspend fun onVadStep(
+        frame: AsrWorkerCommand.AudioFrame,
+        step: LocalEnergyVad.StepResult,
+        onEvent: (VoiceAsrEvent) -> Unit,
+    )
+
+    protected open suspend fun onWorkerInterrupt() {}
+
+    protected open suspend fun onWorkerCleanup() {}
+}
+
+/**
+ * 端侧流式 Zipformer 策略：
+ * 直接接收 LiveKit `LocalAudioTrack.addSink` 的 3A 净化 PCM，后台单消费者实时送入 `OnlineRecognizer` 边说边出字，
+ * 静默 420ms 后立刻提交最终文本。
+ */
+class OnDeviceZipformerAsrStrategy(
+    private val processor: OnDeviceSpeechProcessor,
+    private val modelDir: File,
+) : BaseOnDeviceAsrStrategy(retainUtteranceSamples = false) {
+    override val modeLabel: String = "WebRTC · 端侧流式"
+
+    private var session: OnDeviceStreamingAsrSession? = null
+    private var lastPartial: String = ""
+
+    override suspend fun prepareWorker(): Boolean {
+        lastPartial = ""
+        val activeSession = processor.openZipformerSession(modelDir) ?: return false
+        session = activeSession
+        return true
+    }
+
+    override suspend fun onVadStep(
+        frame: AsrWorkerCommand.AudioFrame,
+        step: LocalEnergyVad.StepResult,
+        onEvent: (VoiceAsrEvent) -> Unit,
+    ) {
+        val activeSession = session ?: return
+        if (step.speechStarted) {
+            if (step.bargeIn) {
+                onEvent(VoiceAsrEvent.BargeIn)
+            }
+            onEvent(VoiceAsrEvent.SpeakingChanged(true, frame.rmsAmplitude))
+            activeSession.reset()
+            lastPartial = ""
+            val pre = step.preRollSamples
+            if (pre != null && pre.isNotEmpty()) {
+                val partial = activeSession.acceptPcm(pre, frame.sampleRate)
+                if (partial.isNotBlank() && partial != lastPartial) {
+                    lastPartial = partial
+                    onEvent(VoiceAsrEvent.PartialTranscript(partial))
+                }
+            }
+        } else if (step.inSpeech) {
+            val partial = activeSession.acceptPcm(frame.samples, frame.sampleRate)
+            if (partial.isNotBlank() && partial != lastPartial) {
+                lastPartial = partial
+                onEvent(VoiceAsrEvent.PartialTranscript(partial))
+            }
+        }
+
+        if (step.speechEnded) {
+            onEvent(VoiceAsrEvent.SpeakingChanged(false, 0f))
+            if (step.hasValidUtterance) {
+                val finalText = activeSession.finish().ifBlank { lastPartial }.trim()
+                lastPartial = ""
+                if (finalText.isNotBlank()) {
+                    onEvent(VoiceAsrEvent.FinalTranscript(finalText))
+                }
+            } else {
+                activeSession.reset()
+                lastPartial = ""
+            }
+        }
+    }
+
+    override suspend fun onWorkerInterrupt() {
         lastPartial = ""
         session?.reset()
     }
 
-    override fun stop() {
-        frameChannel?.close()
-        frameChannel = null
-        workerJob?.cancel()
-        workerJob = null
-        vad.reset()
+    override suspend fun onWorkerCleanup() {
         lastPartial = ""
+        session?.release()
+        session = null
     }
 }
 
 /**
  * 端侧高精度 SenseVoiceSmall 策略：
- * 接收 LiveKit `capturePostProcessor` 的 3A 净化 PCM，端侧 VAD 切句后调用本地 `OfflineRecognizer` 识别并发送 `text_turn`。
+ * 接收 LiveKit `LocalAudioTrack.addSink` 的 3A 净化 PCM，端侧 VAD 切句后调用本地 `OfflineRecognizer` 识别并发送 `text_turn`。
  */
 class OnDeviceSenseVoiceAsrStrategy(
     private val processor: OnDeviceSpeechProcessor,
     private val modelDir: File,
-) : VoiceAsrStrategy {
-    override val usesClientAsr: Boolean = true
+) : BaseOnDeviceAsrStrategy(retainUtteranceSamples = true) {
     override val modeLabel: String = "WebRTC · 端侧高精度"
 
-    private val vad = LocalEnergyVad()
-    private var frameChannel: Channel<CapturedAudioFrame>? = null
-    private var workerJob: Job? = null
+    override suspend fun prepareWorker(): Boolean {
+        runCatching { processor.prewarmSenseVoice(modelDir) }
+        return true
+    }
 
-    override fun start(scope: CoroutineScope, onEvent: (VoiceAsrEvent) -> Unit) {
-        stop()
-        val channel = Channel<CapturedAudioFrame>(capacity = 256)
-        frameChannel = channel
-        workerJob = scope.launch(Dispatchers.Default) {
-            runCatching { processor.prewarmSenseVoice(modelDir) }
-            for (frame in channel) {
-                val step = vad.feed(frame.samples, frame.sampleRate, frame.rmsAmplitude, frame.aiActive)
-                if (step.speechStarted) {
-                    if (step.bargeIn) {
-                        onEvent(VoiceAsrEvent.BargeIn)
-                    }
-                    onEvent(VoiceAsrEvent.SpeakingChanged(true, frame.rmsAmplitude))
-                }
-                if (step.speechEnded) {
-                    onEvent(VoiceAsrEvent.SpeakingChanged(false, 0f))
-                    val utterance = step.utteranceSamples
-                    if (utterance != null && utterance.isNotEmpty()) {
-                        val text = runCatching {
-                            processor.transcribeSenseVoicePcm(modelDir, utterance, frame.sampleRate)
-                        }.getOrNull()?.trim()
-                        if (!text.isNullOrBlank()) {
-                            onEvent(VoiceAsrEvent.FinalTranscript(text))
-                        }
-                    }
+    override suspend fun onVadStep(
+        frame: AsrWorkerCommand.AudioFrame,
+        step: LocalEnergyVad.StepResult,
+        onEvent: (VoiceAsrEvent) -> Unit,
+    ) {
+        if (step.speechStarted) {
+            if (step.bargeIn) {
+                onEvent(VoiceAsrEvent.BargeIn)
+            }
+            onEvent(VoiceAsrEvent.SpeakingChanged(true, frame.rmsAmplitude))
+        }
+        if (step.speechEnded) {
+            onEvent(VoiceAsrEvent.SpeakingChanged(false, 0f))
+            val utterance = step.utteranceSamples
+            if (utterance != null && utterance.isNotEmpty()) {
+                val text = runCatching {
+                    processor.transcribeSenseVoicePcm(modelDir, utterance, frame.sampleRate)
+                }.getOrNull()?.trim()
+                if (!text.isNullOrBlank()) {
+                    onEvent(VoiceAsrEvent.FinalTranscript(text))
                 }
             }
         }
-    }
-
-    override fun onCapturedAudio(samples: FloatArray, sampleRate: Int, rmsAmplitude: Float, aiActive: Boolean) {
-        frameChannel?.trySend(CapturedAudioFrame(samples, sampleRate, rmsAmplitude, aiActive))
-    }
-
-    override fun onInterrupt() {
-        vad.reset()
-    }
-
-    override fun stop() {
-        frameChannel?.close()
-        frameChannel = null
-        workerJob?.cancel()
-        workerJob = null
-        vad.reset()
     }
 }

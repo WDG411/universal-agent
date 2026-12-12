@@ -100,7 +100,7 @@ class SseStreamClient(
                 activeCall?.cancel()
                 shouldDelay = false
                 throw ce
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 if (!currentCoroutineContext().isActive) {
                     shouldDelay = false
                 }
@@ -159,6 +159,9 @@ class SseStreamClient(
                     dataLines.setLength(0)
                 }
             }
+        }
+        if (currentCoroutineContext().isActive && dataLines.isNotEmpty()) {
+            onFrame(SseFrame(event = eventType.ifBlank { "message" }, data = dataLines.toString()))
         }
     }
 }

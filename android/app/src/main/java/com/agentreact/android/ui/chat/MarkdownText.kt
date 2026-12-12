@@ -65,6 +65,111 @@ private val MD_LINK_RE = Regex("""\[([^\]]+)]\((https?://[^)]+)\)""")
 private val SOURCE_LINK_RE = Regex("""\[([^\]]+)]\(#source-([a-zA-Z0-9_-]+)\)""")
 private val TABLE_SEP_RE = Regex("""^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$""")
 
+/**
+ * 增量 Markdown 块解析缓存：
+ * 流式输出期间文本按尾部单调追加，已闭合的顶层段落/代码块/表格（位于代码围栏外的最后一个空行边界之前）直接复用，
+ * 仅增量解析尾部未闭合分段，将流式解析复杂度从 O(N²) 降为 O(1)/token。
+ */
+private class IncrementalMarkdownBlockCache {
+    private var lastNormalized: String = ""
+    private var stablePrefixLen: Int = 0
+    private var stableBlocks: List<MdBlock> = emptyList()
+    private var lastResult: List<MdBlock> = emptyList()
+
+    fun parse(markdown: String): List<MdBlock> {
+        val normalized = if (markdown.indexOf('\r') >= 0) markdown.replace("\r\n", "\n") else markdown
+        if (normalized == lastNormalized) return lastResult
+
+        val canReuseStable = stablePrefixLen > 0 &&
+            normalized.length >= stablePrefixLen &&
+            normalized.regionMatches(0, lastNormalized, 0, stablePrefixLen)
+
+        val baseOffset = if (canReuseStable) stablePrefixLen else 0
+        val baseBlocks = if (canReuseStable) stableBlocks else emptyList()
+
+        val tailSplitOffset = findLastClosedBoundaryOffset(normalized, baseOffset)
+        val combined = if (tailSplitOffset > baseOffset) {
+            val newlyClosed = parseBlocks(normalized.substring(baseOffset, tailSplitOffset))
+            val nextStableBlocks = if (baseBlocks.isEmpty()) newlyClosed else baseBlocks + newlyClosed
+            stablePrefixLen = tailSplitOffset
+            stableBlocks = nextStableBlocks
+            val tail = normalized.substring(tailSplitOffset)
+            if (tail.isEmpty()) nextStableBlocks else nextStableBlocks + parseBlocks(tail)
+        } else {
+            val tail = normalized.substring(baseOffset)
+            if (baseBlocks.isEmpty()) {
+                parseBlocks(tail)
+            } else if (tail.isEmpty()) {
+                baseBlocks
+            } else {
+                baseBlocks + parseBlocks(tail)
+            }
+        }
+
+        if (!canReuseStable && tailSplitOffset <= 0) {
+            stablePrefixLen = 0
+            stableBlocks = emptyList()
+        }
+        lastNormalized = normalized
+        lastResult = combined
+        return combined
+    }
+
+    /**
+     * 查找从 [startOffset] 开始、位于非代码围栏区的最后一个空行结束位置（即下一个独立顶层块的起始偏移）。
+     */
+    private fun findLastClosedBoundaryOffset(text: String, startOffset: Int): Int {
+        var inCode = false
+        var lineStart = startOffset
+        var lastBoundary = startOffset
+        val n = text.length
+        while (lineStart < n) {
+            val nl = text.indexOf('\n', lineStart)
+            val lineEnd = if (nl >= 0) nl else n
+            val nextLineStart = if (nl >= 0) nl + 1 else n
+
+            var trimStart = lineStart
+            while (trimStart < lineEnd && (text[trimStart] == ' ' || text[trimStart] == '\t')) {
+                trimStart++
+            }
+            val isFence = lineEnd - trimStart >= 3 &&
+                text[trimStart] == '`' &&
+                text[trimStart + 1] == '`' &&
+                text[trimStart + 2] == '`'
+
+            if (isFence) {
+                inCode = !inCode
+            } else if (!inCode && trimStart == lineEnd && nl >= 0) {
+                // 非围栏区的完整空行（带换行符），其之前的所有块已闭合，不受后续追加影响
+                lastBoundary = nextLineStart
+            }
+            lineStart = nextLineStart
+        }
+        return lastBoundary
+    }
+}
+
+private class InlineMarkdownCache(
+    private val inlineCodeBg: Color,
+    private val primaryColor: Color,
+    private val citationBg: Color,
+    private val citationFg: Color,
+    private val sourceNumbers: Map<String, Int>,
+    private val maxEntries: Int = 256,
+) {
+    private val cache = object : LinkedHashMap<String, AnnotatedString>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnnotatedString>?): Boolean =
+            size > maxEntries
+    }
+
+    fun render(text: String): AnnotatedString {
+        if (text.isEmpty()) return AnnotatedString("")
+        return cache.getOrPut(text) {
+            renderInline(text, inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers)
+        }
+    }
+}
+
 @Composable
 fun MarkdownText(
     markdown: String,
@@ -72,13 +177,23 @@ fun MarkdownText(
     textColor: Color = MaterialTheme.colorScheme.onSurface,
     sourceNumbers: Map<String, Int> = emptyMap(),
 ) {
-    val blocks = remember(markdown) { parseBlocks(markdown) }
+    val blockCache = remember { IncrementalMarkdownBlockCache() }
+    val blocks = remember(markdown) { blockCache.parse(markdown) }
     val clipboard = LocalClipboardManager.current
     val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHighest
     val primaryColor = MaterialTheme.colorScheme.primary
     val citationBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
     val citationFg = MaterialTheme.colorScheme.onPrimaryContainer
+    val inlineCache = remember(inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers) {
+        InlineMarkdownCache(
+            inlineCodeBg = inlineCodeBg,
+            primaryColor = primaryColor,
+            citationBg = citationBg,
+            citationFg = citationFg,
+            sourceNumbers = sourceNumbers,
+        )
+    }
 
     SelectionContainer(modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -146,11 +261,7 @@ fun MarkdownText(
                         MarkdownTableBlock(
                             table = block,
                             textColor = textColor,
-                            inlineCodeBg = inlineCodeBg,
-                            primaryColor = primaryColor,
-                            citationBg = citationBg,
-                            citationFg = citationFg,
-                            sourceNumbers = sourceNumbers,
+                            inlineCache = inlineCache,
                         )
                     }
 
@@ -166,19 +277,19 @@ fun MarkdownText(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                                     )
                                     line.startsWith("### ") -> Text(
-                                        text = renderInline(line.removePrefix("### "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                        text = inlineCache.render(line.removePrefix("### ")),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = textColor,
                                     )
                                     line.startsWith("## ") -> Text(
-                                        text = renderInline(line.removePrefix("## "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                        text = inlineCache.render(line.removePrefix("## ")),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = textColor,
                                     )
                                     line.startsWith("# ") -> Text(
-                                        text = renderInline(line.removePrefix("# "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                        text = inlineCache.render(line.removePrefix("# ")),
                                         style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = textColor,
@@ -198,7 +309,7 @@ fun MarkdownText(
                                             )
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Text(
-                                                text = renderInline(line.removePrefix("> "), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                                text = inlineCache.render(line.removePrefix("> ")),
                                                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.weight(1f),
@@ -214,7 +325,7 @@ fun MarkdownText(
                                                 color = primaryColor,
                                             )
                                             Text(
-                                                text = renderInline(orderedMatch.groupValues[2], inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                                text = inlineCache.render(orderedMatch.groupValues[2]),
                                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                                 color = textColor,
                                                 modifier = Modifier.weight(1f),
@@ -229,7 +340,7 @@ fun MarkdownText(
                                                 color = primaryColor,
                                             )
                                             Text(
-                                                text = renderInline(line.drop(2), inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                                text = inlineCache.render(line.drop(2)),
                                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                                 color = textColor,
                                                 modifier = Modifier.weight(1f),
@@ -237,7 +348,7 @@ fun MarkdownText(
                                         }
                                     }
                                     else -> Text(
-                                        text = renderInline(line, inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                        text = inlineCache.render(line),
                                         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                         color = textColor,
                                     )
@@ -255,11 +366,7 @@ fun MarkdownText(
 private fun MarkdownTableBlock(
     table: MdBlock.Table,
     textColor: Color,
-    inlineCodeBg: Color,
-    primaryColor: Color,
-    citationBg: Color,
-    citationFg: Color,
-    sourceNumbers: Map<String, Int>,
+    inlineCache: InlineMarkdownCache,
 ) {
     val colCount = table.headers.size.coerceAtLeast(1)
     val colWidth = when {
@@ -286,7 +393,7 @@ private fun MarkdownTableBlock(
                 ) {
                     table.headers.forEachIndexed { idx, header ->
                         Text(
-                            text = renderInline(header, inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                            text = inlineCache.render(header),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = textColor,
@@ -313,7 +420,7 @@ private fun MarkdownTableBlock(
                         for (colIdx in 0 until colCount) {
                             val cellText = cells.getOrElse(colIdx) { "" }
                             Text(
-                                text = renderInline(cellText, inlineCodeBg, primaryColor, citationBg, citationFg, sourceNumbers),
+                                text = inlineCache.render(cellText),
                                 style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
                                 color = textColor,
                                 textAlign = table.alignments.getOrElse(colIdx) { TextAlign.Start },

@@ -145,14 +145,38 @@ class LocalVoiceModelManager(
     }
 
     fun deleteSenseVoiceModel() {
+        val jobToCancel = if (_state.value.activeDownloadKey == SENSEVOICE_DOWNLOAD_KEY) {
+            downloadJob.also { downloadJob = null }
+        } else {
+            null
+        }
         scope.launch(Dispatchers.IO) {
+            if (jobToCancel != null) {
+                jobToCancel.cancelAndJoin()
+                downloadActive.set(false)
+                _state.update {
+                    it.copy(activeDownloadKey = null, downloadLabel = null, downloadProgress = null)
+                }
+            }
             senseVoiceDir.deleteRecursively()
             publishStorageRefresh()
         }
     }
 
     fun deleteZipformerModel() {
+        val jobToCancel = if (_state.value.activeDownloadKey == ZIPFORMER_DOWNLOAD_KEY) {
+            downloadJob.also { downloadJob = null }
+        } else {
+            null
+        }
         scope.launch(Dispatchers.IO) {
+            if (jobToCancel != null) {
+                jobToCancel.cancelAndJoin()
+                downloadActive.set(false)
+                _state.update {
+                    it.copy(activeDownloadKey = null, downloadLabel = null, downloadProgress = null)
+                }
+            }
             zipformerDir.deleteRecursively()
             publishStorageRefresh()
         }
@@ -321,11 +345,13 @@ class LocalVoiceModelManager(
         }
     }
 
-    private fun unzipSafely(zipFile: File, destDir: File) {
+    private suspend fun unzipSafely(zipFile: File, destDir: File) {
         val canonicalDest = destDir.canonicalPath + File.separator
+        val buffer = ByteArray(32 * 1024)
         ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                currentCoroutineContext().ensureActive()
                 val outFile = File(destDir, entry.name)
                 val canonicalOut = outFile.canonicalPath
                 if (!canonicalOut.startsWith(canonicalDest)) {
@@ -336,7 +362,12 @@ class LocalVoiceModelManager(
                 } else {
                     outFile.parentFile?.mkdirs()
                     FileOutputStream(outFile).use { fos ->
-                        zis.copyTo(fos)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = zis.read(buffer)
+                            if (read <= 0) break
+                            fos.write(buffer, 0, read)
+                        }
                     }
                 }
                 zis.closeEntry()

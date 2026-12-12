@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -28,7 +30,6 @@ enum class CallVisualState {
     LISTENING_ACTIVE,
     THINKING,
     SPEAKING,
-    CHECKING_BARGE_IN,
 }
 
 enum class CaptionRole {
@@ -87,7 +88,7 @@ internal data class CallSessionFsm(
 /**
  * 实时语音通话控制器（纯 LiveKit WebRTC + 静态可插拔 ASR 策略）：
  * - 下行 TTS 固定走服务端 GPU（GPT-SoVITS 流式 → LiveKit 远端音轨）；
- * - 上行 ASR 在每次 `startCall()` 时由 [VoiceAsrStrategyFactory] 静态选择一次，不做通话中热切换；
+ * - 上行 ASR 在每次 `startCall()` 时由 [VoiceAsrStrategyFactory] 在 IO 线程静态选择一次，不做通话中热切换；
  * - 实时渲染服务端与端侧的流式字幕（`PartialTranscript` → `Transcript`）。
  */
 class VoiceCallController(
@@ -99,6 +100,7 @@ class VoiceCallController(
     onDeviceProcessor: OnDeviceSpeechProcessor? = null,
     private val asrStrategyFactory: VoiceAsrStrategyFactory = VoiceAsrStrategyFactory(onDeviceProcessor),
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     companion object {
         internal const val AMPLITUDE_THROTTLE_MS = 50L
@@ -131,27 +133,34 @@ class VoiceCallController(
         liveUserCaptionId = null
 
         val prefs = prefsProvider()
-        val strategy = asrStrategyFactory.create(prefs)
-        activeAsrStrategy = strategy
 
         emitAmplitude(0f, force = true)
         fsm.value = CallSessionFsm(active = true)
         _state.value = VoiceCallUiState(
             active = true,
             visualState = CallVisualState.CONNECTING,
-            transportLabel = strategy.modeLabel,
-            bargeInHint = strategy.fallbackNotice,
         )
 
         foregroundGuard.start()
         voiceTransport.setAudioRoute(AudioRoute.SPEAKER)
 
-        strategy.start(scope) { asrEvent ->
-            scope.launch { handleAsrEvent(asrEvent) }
-        }
-
         connectJob?.cancel()
         connectJob = scope.launch {
+            val strategy = withContext(ioDispatcher) {
+                asrStrategyFactory.create(prefs)
+            }
+            if (!fsm.value.active) return@launch
+            activeAsrStrategy = strategy
+            _state.update {
+                it.copy(
+                    transportLabel = strategy.modeLabel,
+                    bargeInHint = strategy.fallbackNotice,
+                )
+            }
+            strategy.start(scope) { asrEvent ->
+                scope.launch { handleAsrEvent(asrEvent) }
+            }
+
             val threadId = activeThreadId ?: try {
                 ensureThreadId()
             } catch (err: CancellationException) {
@@ -238,6 +247,12 @@ class VoiceCallController(
         emitAmplitude(0f, force = true)
         fsm.value = CallSessionFsm(active = false)
         _state.value = VoiceCallUiState(active = false, visualState = CallVisualState.OFF)
+    }
+
+    fun release() {
+        hangUp()
+        voiceTransport.release()
+        scope.cancel()
     }
 
     private fun handleAsrEvent(event: VoiceAsrEvent) {
@@ -332,7 +347,6 @@ class VoiceCallController(
                     voiceTransport.setRemoteAudioVolume(1.0f)
                 }
             }
-            is VoiceTransportEvent.AudioChunk -> Unit
         }
     }
 

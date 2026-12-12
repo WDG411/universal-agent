@@ -12,7 +12,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 音色试听专用播放器（走正常媒体通道 USAGE_MEDIA，文件写入与 prepare 均在 IO 线程执行）。
+ * 音色试听专用播放器（走正常媒体通道 USAGE_MEDIA，文件写入、prepare 与释放均在 IO 线程执行）。
  */
 class VoicePreviewPlayer(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,14 +58,16 @@ class VoicePreviewPlayer(private val context: Context) {
                     )
                     setDataSource(tempFile.absolutePath)
                     setOnCompletionListener {
-                        // 先判断代际再 stop()，否则 stop() 自增 playGen 会导致回调永远不触发。
+                        // 先判断代际再递增 playGen 并切回 IO 线程释放，避免主线程阻塞与代际误判。
                         val isCurrent = playGen.get() == gen
-                        stop()
+                        playGen.incrementAndGet()
+                        scope.launch { synchronized(lock) { releaseLocked() } }
                         if (isCurrent) onFinished()
                     }
                     setOnErrorListener { _, what, extra ->
                         val isCurrent = playGen.get() == gen
-                        stop()
+                        playGen.incrementAndGet()
+                        scope.launch { synchronized(lock) { releaseLocked() } }
                         if (isCurrent) onError("试听播放失败（$what/$extra）")
                         true
                     }
@@ -91,7 +93,8 @@ class VoicePreviewPlayer(private val context: Context) {
                 runCatching { createdPlayer?.release() }
                 val isCurrent = playGen.get() == gen
                 tempFile.delete()
-                stop()
+                playGen.incrementAndGet()
+                synchronized(lock) { releaseLocked() }
                 if (isCurrent) onError("试听启动失败：${err.message}")
             }
         }
@@ -99,12 +102,15 @@ class VoicePreviewPlayer(private val context: Context) {
 
     fun stop() {
         playGen.incrementAndGet()
-        synchronized(lock) { releaseLocked() }
+        scope.launch { synchronized(lock) { releaseLocked() } }
     }
 
     fun release() {
-        stop()
+        playGen.incrementAndGet()
         scope.cancel()
+        CoroutineScope(Dispatchers.IO).launch {
+            synchronized(lock) { releaseLocked() }
+        }
     }
 
     private fun releaseLocked() {

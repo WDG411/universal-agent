@@ -94,6 +94,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -135,6 +137,10 @@ import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlTonalCard
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 private data class BentoPromptCard(
@@ -176,12 +182,39 @@ data class ChatWorkspaceContext(
     val voiceLabel: String,
 )
 
+@Stable
+private class ChatComposerStateHolder {
+    var inputText by mutableStateOf("")
+    var pendingAttachments by mutableStateOf<List<ComposerAttachment>>(emptyList())
+    var showAttachmentSheet by mutableStateOf(false)
+
+    fun removeAttachment(attId: String) {
+        pendingAttachments = pendingAttachments.filterNot { it.id == attId }
+    }
+
+    fun toggleAttachment(att: ComposerAttachment) {
+        pendingAttachments = if (pendingAttachments.any { it.uri == att.uri }) {
+            pendingAttachments.filterNot { it.uri == att.uri }
+        } else if (pendingAttachments.size < 9) {
+            pendingAttachments + att
+        } else {
+            pendingAttachments
+        }
+    }
+
+    fun addAttachments(added: List<ComposerAttachment>) {
+        pendingAttachments = (pendingAttachments + added).distinctBy { it.uri }.take(9)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatWorkspaceScreen(
     chatState: ChatUiState,
     workspace: ChatWorkspaceContext,
     mediaRepository: DeviceMediaRepository,
+    diagnosticTurnsFlow: StateFlow<Map<String, List<DiagnosticTurn>>> = MutableStateFlow(emptyMap()),
+    liveStateJsonFlow: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap()),
     isInspectorOpen: Boolean = false,
     onInspectorOpenChange: (Boolean) -> Unit = {},
     onChatIntent: (ChatIntent) -> Unit,
@@ -213,9 +246,7 @@ fun ChatWorkspaceScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var inputText by remember { mutableStateOf("") }
-    var pendingAttachments by remember { mutableStateOf<List<ComposerAttachment>>(emptyList()) }
-    var showAttachmentSheet by remember { mutableStateOf(false) }
+    val composerState = remember { ChatComposerStateHolder() }
     var showKbSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var openInspectorTabs by remember { mutableStateOf<List<InspectorBrowserTab>>(emptyList()) }
@@ -226,7 +257,7 @@ fun ChatWorkspaceScreen(
     val dismissInputOverlays: () -> Unit = {
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
-        showAttachmentSheet = false
+        composerState.showAttachmentSheet = false
     }
 
     BackHandler(enabled = isInspectorOpen) {
@@ -265,7 +296,7 @@ fun ChatWorkspaceScreen(
     }
 
     val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeInsets = WindowInsets.ime
     val isNearBottom by remember {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
@@ -277,13 +308,16 @@ fun ChatWorkspaceScreen(
         }
     }
 
-    // 列表开始滚动时立即收起软键盘并关闭底部扩展托盘
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            showAttachmentSheet = false
-        }
+    // 列表开始滚动时立即收起软键盘并关闭底部扩展托盘（通过 snapshotFlow 避免滚动期触发重组）
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+                composerState.showAttachmentSheet = false
+            }
     }
 
     // 参考 ChatGPT / Gemini / Claude：当软键盘弹起导致消息视口高度缩小时，
@@ -301,15 +335,18 @@ fun ChatWorkspaceScreen(
     }
 
     // 键盘打开时自动收起底部扩展托盘，并在用户处于底部附近时贴底展示最新回复
-    LaunchedEffect(imeBottomPx > 0) {
-        if (imeBottomPx > 0) {
-            if (showAttachmentSheet) {
-                showAttachmentSheet = false
+    LaunchedEffect(imeInsets, density) {
+        snapshotFlow { imeInsets.getBottom(density) > 0 }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (composerState.showAttachmentSheet) {
+                    composerState.showAttachmentSheet = false
+                }
+                if (isNearBottom && listState.layoutInfo.totalItemsCount > 0) {
+                    listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
+                }
             }
-            if (isNearBottom && listState.layoutInfo.totalItemsCount > 0) {
-                listState.scrollToItem(listState.layoutInfo.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
-            }
-        }
     }
 
     // 新消息 / 流式输出增量时：仅当用户在底部附近（或刚发出新消息）自动跟随滚到底部
@@ -409,61 +446,27 @@ fun ChatWorkspaceScreen(
             bottomBar = {
                 ChatComposerBar(
                     mediaRepository = mediaRepository,
-                    text = inputText,
-                    onTextChange = { inputText = it },
+                    composerState = composerState,
                     isStreaming = isStreaming,
-                    attachmentPanelOpen = showAttachmentSheet,
                     mountedKbs = mountedKbs,
-                    pendingAttachments = pendingAttachments,
                     customModelCount = selectedModels.size,
                     hasModelCatalog = modelCatalog?.roleOptions?.any { it.models.isNotEmpty() } == true,
                     onRemoveKb = onToggleKb,
-                    onRemoveAttachment = { attId ->
-                        pendingAttachments = pendingAttachments.filterNot { it.id == attId }
+                    onHideKeyboard = {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
                     },
-                    onToggleAttachment = { att ->
-                        pendingAttachments = if (pendingAttachments.any { it.uri == att.uri }) {
-                            pendingAttachments.filterNot { it.uri == att.uri }
-                        } else if (pendingAttachments.size < 9) {
-                            pendingAttachments + att
-                        } else {
-                            pendingAttachments
-                        }
-                    },
-                    onAddAttachments = { added ->
-                        pendingAttachments = (pendingAttachments + added).distinctBy { it.uri }.take(9)
-                    },
-                    onOpenAttachmentPanel = {
-                        val nextOpen = !showAttachmentSheet
-                        if (nextOpen) {
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                        }
-                        showAttachmentSheet = nextOpen
-                    },
-                    onCloseAttachmentPanel = { showAttachmentSheet = false },
                     onOpenKnowledgeBase = { showKbSheet = true },
                     onOpenModelPicker = { showModelSheet = true },
-                    onSend = {
-                        val trimmed = inputText.trim()
-                        val attachmentsSnapshot = pendingAttachments
-                        if ((trimmed.isNotEmpty() || attachmentsSnapshot.isNotEmpty()) && !isStreaming) {
-                            showAttachmentSheet = false
-                            inputText = ""
-                            pendingAttachments = emptyList()
-                            if (attachmentsSnapshot.isEmpty()) {
-                                onSendMessage(trimmed)
-                            } else {
-                                scope.launch {
-                                    val combined = mediaRepository.buildOutgoingMessageWithAttachments(
-                                        userText = trimmed,
-                                        attachments = attachmentsSnapshot,
-                                    )
-                                    if (combined.isNotBlank()) {
-                                        onSendMessage(combined)
-                                    }
-                                }
-                            }
+                    onSend = { text, attachments ->
+                        if ((text.isNotEmpty() || attachments.isNotEmpty()) && !isStreaming) {
+                            onChatIntent(
+                                ChatIntent.SendMessage(
+                                    text = text,
+                                    knowledgeBases = knowledgeBases,
+                                    attachments = attachments,
+                                ),
+                            )
                         }
                     },
                     onStop = onStopStreaming,
@@ -532,7 +535,7 @@ fun ChatWorkspaceScreen(
                                         UserMessageBubble(
                                             message = msg,
                                             onEditMessage = { content ->
-                                                inputText = content
+                                                composerState.inputText = content
                                             },
                                         )
                                     } else {
@@ -596,11 +599,11 @@ fun ChatWorkspaceScreen(
             }
         }
 
-        ChatInspectorDrawer(
+        ChatInspectorHost(
             visible = isInspectorOpen,
             threadId = chatState.activeThreadId,
-            diagnosticTurns = chatState.activeDiagnosticTurns,
-            threadStateJson = chatState.activeThreadStateJson,
+            diagnosticTurnsFlow = diagnosticTurnsFlow,
+            liveStateJsonFlow = liveStateJsonFlow,
             isLoadingThreadState = chatState.isLoadingThreadState,
             openTabs = openInspectorTabs,
             activeTabId = activeInspectorTabId,
@@ -746,6 +749,51 @@ fun ChatWorkspaceScreen(
 }
 
 @Composable
+private fun ChatInspectorHost(
+    visible: Boolean,
+    threadId: String?,
+    diagnosticTurnsFlow: StateFlow<Map<String, List<DiagnosticTurn>>>,
+    liveStateJsonFlow: StateFlow<Map<String, String>>,
+    isLoadingThreadState: Boolean,
+    openTabs: List<InspectorBrowserTab>,
+    activeTabId: String,
+    onSelectTab: (String) -> Unit,
+    onNewWebTab: () -> Unit,
+    onUpdateWebTab: (tabId: String, url: String, title: String?) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onRefreshState: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // 仅在 Inspector 打开时订阅诊断与状态流，避免常规流式输出期间触发额外重组
+    val diagnosticTurns: List<DiagnosticTurn>
+    val threadStateJson: String?
+    if (visible) {
+        val turnsByThread by diagnosticTurnsFlow.collectAsState()
+        val stateJsonByThread by liveStateJsonFlow.collectAsState()
+        diagnosticTurns = threadId?.let { turnsByThread[it] }.orEmpty()
+        threadStateJson = threadId?.let { stateJsonByThread[it] }
+    } else {
+        diagnosticTurns = emptyList()
+        threadStateJson = null
+    }
+    ChatInspectorDrawer(
+        visible = visible,
+        threadId = threadId,
+        diagnosticTurns = diagnosticTurns,
+        threadStateJson = threadStateJson,
+        isLoadingThreadState = isLoadingThreadState,
+        openTabs = openTabs,
+        activeTabId = activeTabId,
+        onSelectTab = onSelectTab,
+        onNewWebTab = onNewWebTab,
+        onUpdateWebTab = onUpdateWebTab,
+        onCloseTab = onCloseTab,
+        onRefreshState = onRefreshState,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
 private fun ErrorBannerCard(message: String) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -784,10 +832,11 @@ private fun ChatWelcomeStage(
 ) {
     val promptRows = remember { BENTO_QUICK_PROMPTS.chunked(2) }
     val welcomeListState = rememberLazyListState()
-    LaunchedEffect(welcomeListState.isScrollInProgress) {
-        if (welcomeListState.isScrollInProgress) {
-            onScrollDismissInput()
-        }
+    LaunchedEffect(welcomeListState) {
+        snapshotFlow { welcomeListState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { onScrollDismissInput() }
     }
     LazyColumn(
         state = welcomeListState,
@@ -1449,27 +1498,33 @@ private fun HitlInterruptCard(
 @Composable
 private fun ChatComposerBar(
     mediaRepository: DeviceMediaRepository,
-    text: String,
-    onTextChange: (String) -> Unit,
+    composerState: ChatComposerStateHolder,
     isStreaming: Boolean,
-    attachmentPanelOpen: Boolean,
     mountedKbs: List<KnowledgeBaseItem>,
-    pendingAttachments: List<ComposerAttachment>,
     customModelCount: Int,
     hasModelCatalog: Boolean,
     onRemoveKb: (String) -> Unit,
-    onRemoveAttachment: (String) -> Unit,
-    onToggleAttachment: (ComposerAttachment) -> Unit,
-    onAddAttachments: (List<ComposerAttachment>) -> Unit,
-    onOpenAttachmentPanel: () -> Unit,
-    onCloseAttachmentPanel: () -> Unit,
+    onHideKeyboard: () -> Unit,
     onOpenKnowledgeBase: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    onSend: () -> Unit,
+    onSend: (text: String, attachments: List<ComposerAttachment>) -> Unit,
     onStop: () -> Unit,
     onStartVoiceCall: () -> Unit,
 ) {
+    val text = composerState.inputText
+    val pendingAttachments = composerState.pendingAttachments
+    val attachmentPanelOpen = composerState.showAttachmentSheet
     val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
+    val submitCurrentInput: () -> Unit = {
+        val trimmed = composerState.inputText.trim()
+        val attachmentsSnapshot = composerState.pendingAttachments
+        if ((trimmed.isNotEmpty() || attachmentsSnapshot.isNotEmpty()) && !isStreaming) {
+            composerState.showAttachmentSheet = false
+            composerState.inputText = ""
+            composerState.pendingAttachments = emptyList()
+            onSend(trimmed, attachmentsSnapshot)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1495,7 +1550,7 @@ private fun ChatComposerBar(
                         PendingAttachmentChip(
                             mediaRepository = mediaRepository,
                             attachment = att,
-                            onRemove = { onRemoveAttachment(att.id) },
+                            onRemove = { composerState.removeAttachment(att.id) },
                         )
                     }
                 }
@@ -1552,13 +1607,13 @@ private fun ChatComposerBar(
                         }
                         BasicTextField(
                             value = text,
-                            onValueChange = onTextChange,
+                            onValueChange = { composerState.inputText = it },
                             minLines = 1,
                             maxLines = 5,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = {
-                                    if (canSend && !isStreaming) onSend()
+                                    if (canSend && !isStreaming) submitCurrentInput()
                                 },
                             ),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -1568,8 +1623,8 @@ private fun ChatComposerBar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onFocusChanged { focusState ->
-                                    if (focusState.isFocused && attachmentPanelOpen) {
-                                        onCloseAttachmentPanel()
+                                    if (focusState.isFocused && composerState.showAttachmentSheet) {
+                                        composerState.showAttachmentSheet = false
                                     }
                                 },
                         )
@@ -1583,7 +1638,13 @@ private fun ChatComposerBar(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         FilledTonalIconButton(
-                            onClick = onOpenAttachmentPanel,
+                            onClick = {
+                                val nextOpen = !composerState.showAttachmentSheet
+                                if (nextOpen) {
+                                    onHideKeyboard()
+                                }
+                                composerState.showAttachmentSheet = nextOpen
+                            },
                             modifier = Modifier.size(34.dp),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (attachmentPanelOpen || pendingAttachments.isNotEmpty()) {
@@ -1635,7 +1696,7 @@ private fun ChatComposerBar(
                             }
                             canSend -> {
                                 FilledIconButton(
-                                    onClick = onSend,
+                                    onClick = submitCurrentInput,
                                     modifier = Modifier.size(36.dp),
                                 ) {
                                     Icon(
@@ -1672,11 +1733,11 @@ private fun ChatComposerBar(
                 mediaRepository = mediaRepository,
                 mountedKbCount = mountedKbs.size,
                 pendingAttachments = pendingAttachments,
-                onClose = onCloseAttachmentPanel,
+                onClose = { composerState.showAttachmentSheet = false },
                 onOpenKnowledgeBase = onOpenKnowledgeBase,
                 onStartVoiceCall = onStartVoiceCall,
-                onToggleAttachment = onToggleAttachment,
-                onAddAttachments = onAddAttachments,
+                onToggleAttachment = { composerState.toggleAttachment(it) },
+                onAddAttachments = { composerState.addAttachments(it) },
             )
         }
     }

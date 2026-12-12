@@ -9,7 +9,9 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -44,6 +46,11 @@ interface OnDeviceSpeechProcessor {
 class SherpaOnnxSpeechProcessor(
     private val modelManager: LocalVoiceModelManager,
 ) : OnDeviceSpeechProcessor {
+
+    companion object {
+        // 300ms 16kHz 静音尾帧，复用于冲刷 Zipformer 延迟上下文（只读全零数组）
+        private val TAIL_SILENCE_16K_300MS = FloatArray(4800)
+    }
 
     private val nativeInitLock = Any()
     private val senseVoiceLock = Any()
@@ -93,10 +100,26 @@ class SherpaOnnxSpeechProcessor(
 
     override suspend fun openZipformerSession(asrDir: File): OnDeviceStreamingAsrSession? =
         withContext(Dispatchers.Default) {
-            synchronized(zipformerLock) {
-                val recognizer = getOrCreateZipformerLocked(asrDir) ?: return@withContext null
-                val stream = recognizer.createStream()
-                SherpaZipformerSession(recognizer, stream, zipformerLock)
+            var createdStream: OnlineStream? = null
+            try {
+                synchronized(zipformerLock) {
+                    ensureActive()
+                    val recognizer = getOrCreateZipformerLocked(asrDir) ?: return@withContext null
+                    ensureActive()
+                    val stream = recognizer.createStream()
+                    createdStream = stream
+                    ensureActive()
+                    SherpaZipformerSession(recognizer, stream, zipformerLock).also {
+                        createdStream = null
+                    }
+                }
+            } catch (ce: CancellationException) {
+                createdStream?.let { stream ->
+                    synchronized(zipformerLock) {
+                        runCatching { stream.release() }
+                    }
+                }
+                throw ce
             }
         }
 
@@ -235,8 +258,7 @@ class SherpaOnnxSpeechProcessor(
         override fun finish(): String = synchronized(lock) {
             if (released) return ""
             // 补 300ms 静音尾帧冲刷 Zipformer 延迟上下文
-            val tailSilence = FloatArray(4800)
-            stream.acceptWaveform(tailSilence, 16_000)
+            stream.acceptWaveform(TAIL_SILENCE_16K_300MS, 16_000)
             stream.inputFinished()
             while (recognizer.isReady(stream)) {
                 recognizer.decode(stream)

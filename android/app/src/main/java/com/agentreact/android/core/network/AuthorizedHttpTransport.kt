@@ -1,6 +1,8 @@
 package com.agentreact.android.core.network
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -21,6 +23,7 @@ import java.io.IOException
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 object Ipv6PreferDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
@@ -116,19 +119,6 @@ class AuthorizedHttpTransport(
         return builder.build()
     }
 
-    fun buildVoiceWebSocketRequest(): Request {
-        val base = baseUrlProvider().trimEnd('/')
-        val wsBase = when {
-            base.startsWith("https://") -> "wss://" + base.removePrefix("https://")
-            base.startsWith("http://") -> "ws://" + base.removePrefix("http://")
-            else -> "wss://$base"
-        }
-        return Request.Builder()
-            .url("$wsBase/api/voice/ws")
-            .withAuth()
-            .build()
-    }
-
     fun extractRefreshCookie(headers: Headers): String {
         for (raw in headers.values("Set-Cookie")) {
             val firstPair = raw.substringBefore(';').trim()
@@ -219,42 +209,66 @@ class AuthorizedHttpTransport(
         return retryResp
     }
 
-    suspend inline fun <reified Resp> getJson(path: String): Resp = withContext(Dispatchers.IO) {
-        executeAuthorized {
-            buildAuthorizedGetRequest(path)
-        }.use { resp ->
+    @PublishedApi
+    internal suspend fun <T> executeAuthorizedCancellable(
+        buildRequest: () -> Request,
+        handleResponse: (Response) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        val activeCall = AtomicReference<Call?>(null)
+        val job = currentCoroutineContext()[Job]
+        val cancelHandle = job?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                activeCall.get()?.cancel()
+            }
+        }
+        try {
+            executeAuthorized(
+                onCallCreated = { call ->
+                    activeCall.set(call)
+                    if (job?.isCancelled == true) {
+                        call.cancel()
+                    }
+                },
+                buildRequest = buildRequest,
+            ).use(handleResponse)
+        } finally {
+            cancelHandle?.dispose()
+            activeCall.set(null)
+        }
+    }
+
+    suspend inline fun <reified Resp> getJson(path: String): Resp =
+        executeAuthorizedCancellable(
+            buildRequest = { buildAuthorizedGetRequest(path) },
+        ) { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
             }
             json.decodeFromString(raw)
         }
+
+    suspend inline fun <reified Req, reified Resp> postJson(path: String, body: Req): Resp {
+        val payload = json.encodeToString(body)
+        return postRawJson(path, payload)
     }
 
-    suspend inline fun <reified Req, reified Resp> postJson(path: String, body: Req): Resp =
-        withContext(Dispatchers.IO) {
-            val payload = json.encodeToString(body)
-            postRawJson(path, payload)
-        }
-
     suspend inline fun <reified Resp> postRawJson(path: String, rawJson: String): Resp =
-        withContext(Dispatchers.IO) {
-            executeAuthorized {
-                buildAuthorizedPostRequest(path, rawJson)
-            }.use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
-                }
-                json.decodeFromString(raw)
+        executeAuthorizedCancellable(
+            buildRequest = { buildAuthorizedPostRequest(path, rawJson) },
+        ) { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
             }
+            json.decodeFromString(raw)
         }
 
-    suspend inline fun <reified Req> postNoContent(path: String, body: Req) = withContext(Dispatchers.IO) {
+    suspend inline fun <reified Req> postNoContent(path: String, body: Req) {
         val payload = json.encodeToString(body)
-        executeAuthorized {
-            buildAuthorizedPostRequest(path, payload)
-        }.use { resp ->
+        executeAuthorizedCancellable(
+            buildRequest = { buildAuthorizedPostRequest(path, payload) },
+        ) { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(200)}")
             }
@@ -264,20 +278,20 @@ class AuthorizedHttpTransport(
     suspend inline fun <reified Resp> postMultipartJson(
         path: String,
         noinline buildBody: () -> MultipartBody,
-    ): Resp = withContext(Dispatchers.IO) {
-        executeAuthorized {
+    ): Resp = executeAuthorizedCancellable(
+        buildRequest = {
             Request.Builder()
                 .url(apiUrl(path))
                 .withAuth()
                 .post(buildBody())
                 .build()
-        }.use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
-            }
-            json.decodeFromString(raw)
+        },
+    ) { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+            throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
         }
+        json.decodeFromString(raw)
     }
 
     suspend fun <Req> postForBytes(
@@ -285,11 +299,11 @@ class AuthorizedHttpTransport(
         body: Req,
         serializer: KSerializer<Req>,
         defaultMediaType: String = "application/octet-stream",
-    ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
+    ): Pair<ByteArray, String> {
         val payload = json.encodeToString(serializer, body)
-        executeAuthorized {
-            buildAuthorizedPostRequest(path, payload)
-        }.use { resp ->
+        return executeAuthorizedCancellable(
+            buildRequest = { buildAuthorizedPostRequest(path, payload) },
+        ) { resp ->
             if (!resp.isSuccessful) {
                 val raw = resp.body?.string().orEmpty().take(200)
                 throw IOException("HTTP ${resp.code}: $raw")

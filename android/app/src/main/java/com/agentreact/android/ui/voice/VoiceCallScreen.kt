@@ -75,11 +75,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.VoiceConfiguration
@@ -101,7 +101,6 @@ fun VoiceCallScreen(
     voiceConfig: VoiceConfiguration?,
     selectedVoiceId: String,
     selectedVoiceIsSystem: Boolean,
-    downloadedVoiceIds: Set<String>,
     knowledgeBases: List<KnowledgeBaseItem>,
     mountedKbIds: Set<String>,
     onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
@@ -153,7 +152,6 @@ fun VoiceCallScreen(
         CallVisualState.CONNECTING -> "正在连接…"
         CallVisualState.RECONNECTING -> "网络重连中…"
         CallVisualState.MUTED -> "已静音"
-        CallVisualState.CHECKING_BARGE_IN -> "识别插话中…"
         CallVisualState.SPEAKING -> "正在回答"
         CallVisualState.THINKING -> "思考中…"
         CallVisualState.LISTENING_ACTIVE -> "正在聆听…"
@@ -174,7 +172,6 @@ fun VoiceCallScreen(
     val targetOrbColor = when (uiState.visualState) {
         CallVisualState.MUTED -> MaterialTheme.colorScheme.outline
         CallVisualState.RECONNECTING -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.78f)
-        CallVisualState.CHECKING_BARGE_IN -> MaterialTheme.colorScheme.tertiary
         CallVisualState.LISTENING_ACTIVE -> MaterialTheme.colorScheme.secondary
         CallVisualState.SPEAKING -> MaterialTheme.colorScheme.primary
         CallVisualState.THINKING -> MaterialTheme.colorScheme.tertiary
@@ -515,7 +512,6 @@ fun VoiceCallScreen(
                 voiceConfig = voiceConfig,
                 selectedVoiceId = selectedVoiceId,
                 selectedVoiceIsSystem = selectedVoiceIsSystem,
-                downloadedVoiceIds = downloadedVoiceIds,
                 onSelect = { id, isSystem ->
                     onSelectVoice(id, isSystem)
                     showVoiceSheet = false
@@ -650,7 +646,6 @@ private fun CallStatusSubtitle(
         CallVisualState.CONNECTING -> "启用全双工音频与回声消除"
         CallVisualState.RECONNECTING -> "正在尝试恢复语音通道，请稍候"
         CallVisualState.MUTED -> "轻点下方麦克风恢复对话"
-        CallVisualState.CHECKING_BARGE_IN -> "随口附和不会中断播报"
         CallVisualState.SPEAKING -> "直接开口即可打断"
         CallVisualState.THINKING -> "正在生成语音回复"
         CallVisualState.LISTENING_ACTIVE -> "说完停顿自动发送"
@@ -744,7 +739,6 @@ private fun VoicePickerSheetContent(
     voiceConfig: VoiceConfiguration?,
     selectedVoiceId: String,
     selectedVoiceIsSystem: Boolean,
-    downloadedVoiceIds: Set<String>,
     onSelect: (voiceId: String, isSystem: Boolean) -> Unit,
 ) {
     val customVoices = voiceConfig?.voices.orEmpty()
@@ -792,11 +786,10 @@ private fun VoicePickerSheetContent(
                     }
                     items(customVoices, key = { "custom_${it.id}" }) { voice ->
                         val selected = !selectedVoiceIsSystem && selectedVoiceId == voice.id
-                        val isLocalReady = voice.id in downloadedVoiceIds
                         VoiceOptionRow(
                             title = voice.name,
-                            badge = if (isLocalReady) "端侧已就绪" else if (voice.isLocal) "自定义 ONNX" else "云端音色",
-                            badgeAccent = isLocalReady,
+                            badge = if (voice.isLocal) "自定义 ONNX" else "云端音色",
+                            badgeAccent = false,
                             selected = selected,
                             onClick = { onSelect(voice.id, false) },
                         )

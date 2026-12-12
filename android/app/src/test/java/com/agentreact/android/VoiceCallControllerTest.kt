@@ -51,8 +51,6 @@ class VoiceCallControllerTest {
             lastRemoteVolume = volume
         }
 
-        override fun sendPcmFrame(pcmBytes: ByteArray) {}
-        override fun commitSpeech() {}
         override fun sendTextTurn(text: String) {
             sentTextTurns += text
         }
@@ -88,6 +86,7 @@ class VoiceCallControllerTest {
             prefsProvider = { AppPreferences() },
             ensureThreadId = { "thread-1" },
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
         )
 
         controller.startCall("thread-1")

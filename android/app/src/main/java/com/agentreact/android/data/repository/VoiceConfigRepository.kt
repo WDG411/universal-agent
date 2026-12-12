@@ -3,12 +3,8 @@ package com.agentreact.android.data.repository
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.PreferencesStore
-import com.agentreact.android.core.network.VoiceBargeInResponse
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.network.VoicePreviewRequest
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
-import okhttp3.RequestBody.Companion.toRequestBody
 
 data class VoiceSelectionValidation(
     val reconciledAsrId: String? = null,
@@ -21,9 +17,9 @@ data class VoiceConfigReconcileResult(
 )
 
 /**
- * 语音配置与语义打断领域仓储：
+ * 语音配置领域仓储：
  * - 拉取语音配置并执行只读音色可用性校验（严禁静默跨音色/跨引擎回退与改写）；
- * - 负责音色试听音频拉取与实时通话两层语义打断评估（/voice/barge-in）。
+ * - 负责音色试听音频拉取。
  */
 class VoiceConfigRepository(
     private val transport: AuthorizedHttpTransport,
@@ -31,8 +27,6 @@ class VoiceConfigRepository(
     private val currentPrefsProvider: () -> AppPreferences,
     private val onLivePrefsUpdated: ((AppPreferences) -> AppPreferences) -> Unit,
 ) {
-    private val wavMedia = "audio/wav".toMediaType()
-
     suspend fun fetchVoiceConfig(): VoiceConfiguration =
         transport.getJson("/voice/config")
 
@@ -65,20 +59,6 @@ class VoiceConfigRepository(
         serializer = VoicePreviewRequest.serializer(),
         defaultMediaType = "audio/mpeg",
     )
-
-    suspend fun evaluateBargeIn(
-        asrModelId: String,
-        wavBytes: ByteArray,
-        speakingContext: String,
-    ): VoiceBargeInResponse = transport.postMultipartJson("/voice/barge-in") {
-        MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("asr_model_id", asrModelId)
-            .addFormDataPart("speaking_context", speakingContext)
-            .addFormDataPart("models", "{}")
-            .addFormDataPart("audio", "barge-in.wav", wavBytes.toRequestBody(wavMedia))
-            .build()
-    }
 
     companion object {
         /**
