@@ -22,8 +22,11 @@ import io.livekit.android.room.participant.AudioPresets
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.track.DataPublishReliability
+import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
+import io.livekit.android.room.track.Track
+import livekit.org.webrtc.AudioTrackSink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +76,7 @@ class LiveKitVoiceTransport(
 
     private val lifecycleLock = Any()
     private val roomRef = AtomicReference<Room?>(null)
+    private val attachedLocalAudioTrackRef = AtomicReference<LocalAudioTrack?>(null)
     private val pendingCleanupJob = AtomicReference<Job?>(null)
 
     @Volatile
@@ -115,10 +119,36 @@ class LiveKitVoiceTransport(
     private var localAudioJob: Job? = null
     private var localAudioChannel: Channel<VoiceTransportEvent.LocalAudioState>? = null
 
-    private inner class LocalAmplitudeProcessor : AudioProcessorInterface {
-        @Volatile
-        private var captureSampleRateHz: Int = 48_000
+    private val localAudioCaptureSink = AudioTrackSink { audioData, bitsPerSample, sampleRate, numberOfChannels, numberOfFrames, _ ->
+        if (closedByUser.get() || isMuted || !clientAsrActive) return@AudioTrackSink
+        val audioConsumer = capturedAudioCallback ?: return@AudioTrackSink
+        if (bitsPerSample != 16 || sampleRate <= 0 || numberOfFrames <= 0 || numberOfChannels <= 0) return@AudioTrackSink
+        val (samples, amp) = extractPcm16MonoAndRms(audioData, numberOfFrames, numberOfChannels)
+        if (samples.isNotEmpty()) {
+            audioConsumer.invoke(samples, sampleRate, amp)
+        }
+    }
 
+    private fun attachLocalAudioSink(targetRoom: Room?) {
+        if (!clientAsrActive || targetRoom == null) return
+        val localTrack = targetRoom.localParticipant
+            .getTrackPublication(Track.Source.MICROPHONE)
+            ?.track as? LocalAudioTrack ?: return
+        val prev = attachedLocalAudioTrackRef.getAndSet(localTrack)
+        if (prev === localTrack) return
+        if (prev != null) {
+            runCatching { prev.removeSink(localAudioCaptureSink) }
+        }
+        runCatching { localTrack.addSink(localAudioCaptureSink) }
+            .onFailure { err -> Log.w(TAG, "Failed to attach LocalAudioTrack sink: ${err.message}", err) }
+    }
+
+    private fun detachLocalAudioSink() {
+        val prev = attachedLocalAudioTrackRef.getAndSet(null) ?: return
+        runCatching { prev.removeSink(localAudioCaptureSink) }
+    }
+
+    private inner class LocalAmplitudeProcessor : AudioProcessorInterface {
         @Volatile
         private var smoothedAmplitude: Float = 0f
 
@@ -130,29 +160,18 @@ class LiveKitVoiceTransport(
         override fun getName(): String = "agentreact-local-amplitude"
 
         override fun initializeAudioProcessing(sampleRateHz: Int, numChannels: Int) {
-            if (sampleRateHz > 0) captureSampleRateHz = sampleRateHz
             smoothedAmplitude = 0f
             lastEmitMs = 0L
         }
 
         override fun resetAudioProcessing(newRate: Int) {
-            if (newRate > 0) captureSampleRateHz = newRate
             smoothedAmplitude = 0f
             lastEmitMs = 0L
         }
 
         override fun processAudio(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
             if (closedByUser.get() || isMuted || numFrames <= 0) return
-            val audioConsumer = if (clientAsrActive) capturedAudioCallback else null
-            val rawAmplitude = if (audioConsumer != null) {
-                val (samples, amp) = extractSamplesAndRms(buffer, numBands, numFrames)
-                if (samples.isNotEmpty()) {
-                    audioConsumer.invoke(samples, captureSampleRateHz, amp)
-                }
-                amp
-            } else {
-                computeNormalizedRms(buffer, numBands, numFrames)
-            }
+            val rawAmplitude = computeNormalizedRms(buffer, numFrames)
             val nextSmoothed = smoothedAmplitude * (1f - AMPLITUDE_SMOOTHING_ALPHA) +
                 rawAmplitude * AMPLITUDE_SMOOTHING_ALPHA
             val cleanAmplitude = if (nextSmoothed < AMPLITUDE_NOISE_FLOOR) 0f else nextSmoothed.coerceIn(0f, 1f)
@@ -289,6 +308,7 @@ class LiveKitVoiceTransport(
                 }
 
                 lkRoom.localParticipant.setMicrophoneEnabled(!isMuted)
+                attachLocalAudioSink(lkRoom)
                 applyAudioRoute(lkRoom, desiredAudioRoute)
                 applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
                 startOutboundSignalingLoop(lkRoom, signalingChannel)
@@ -382,7 +402,13 @@ class LiveKitVoiceTransport(
             is RoomEvent.Reconnecting -> {
                 eventCallback?.invoke(VoiceTransportEvent.Reconnecting)
             }
+            is RoomEvent.TrackPublished -> {
+                if (event.participant === lkRoom.localParticipant) {
+                    attachLocalAudioSink(lkRoom)
+                }
+            }
             is RoomEvent.Reconnected -> {
+                attachLocalAudioSink(lkRoom)
                 applyAudioRoute(lkRoom, desiredAudioRoute)
                 applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
                 eventCallback?.invoke(VoiceTransportEvent.Reconnected)
@@ -553,60 +579,48 @@ class LiveKitVoiceTransport(
         }
     }
 
-    private fun extractSamplesAndRms(buffer: ByteBuffer, numBands: Int, numFrames: Int): Pair<FloatArray, Float> {
+    private fun extractPcm16MonoAndRms(
+        buffer: ByteBuffer,
+        numberOfFrames: Int,
+        numberOfChannels: Int,
+    ): Pair<FloatArray, Float> {
         val dup = buffer.duplicate().order(ByteOrder.nativeOrder())
-        val remaining = dup.remaining()
-        if (remaining <= 0) return FloatArray(0) to 0f
+        val shortBuf = dup.asShortBuffer()
+        val availableFrames = shortBuf.remaining() / numberOfChannels
+        val count = minOf(numberOfFrames, availableFrames)
+        if (count <= 0) return FloatArray(0) to 0f
 
-        return when {
-            numBands <= 1 && remaining == numFrames * Float.SIZE_BYTES -> {
-                val floatBuf = dup.asFloatBuffer()
-                val count = minOf(numFrames, floatBuf.remaining())
-                if (count <= 0) return FloatArray(0) to 0f
-                val out = FloatArray(count)
-                var sumSq = 0.0
-                var maxAbs = 0f
-                for (i in 0 until count) {
-                    val sample = floatBuf.get(i)
-                    out[i] = sample
-                    val a = abs(sample)
-                    if (a > maxAbs) maxAbs = a
-                    sumSq += sample * sample
-                }
-                if (maxAbs > 1.5f) {
-                    for (i in 0 until count) {
-                        out[i] = (out[i] / 32768f).coerceIn(-1f, 1f)
-                    }
-                }
-                val rms = sqrt(sumSq / count).toFloat()
-                val divisor = if (maxAbs > 1.5f) SPEECH_RMS_NORM_INT16 else SPEECH_RMS_NORM_FLOAT
-                out to (rms / divisor).coerceIn(0f, 1f)
+        val out = FloatArray(count)
+        var sumSq = 0.0
+        if (numberOfChannels == 1) {
+            for (i in 0 until count) {
+                val sample = shortBuf.get(i).toFloat()
+                out[i] = (sample / 32768f).coerceIn(-1f, 1f)
+                sumSq += sample * sample
             }
-            remaining >= numFrames * Short.SIZE_BYTES -> {
-                val shortBuf = dup.asShortBuffer()
-                val count = minOf(numFrames, shortBuf.remaining())
-                if (count <= 0) return FloatArray(0) to 0f
-                val out = FloatArray(count)
-                var sumSq = 0.0
-                for (i in 0 until count) {
-                    val sample = shortBuf.get(i).toFloat()
-                    out[i] = (sample / 32768f).coerceIn(-1f, 1f)
-                    sumSq += sample * sample
+        } else {
+            for (i in 0 until count) {
+                var acc = 0f
+                val base = i * numberOfChannels
+                for (ch in 0 until numberOfChannels) {
+                    acc += shortBuf.get(base + ch).toFloat()
                 }
-                val rms = sqrt(sumSq / count).toFloat()
-                out to (rms / SPEECH_RMS_NORM_INT16).coerceIn(0f, 1f)
+                val avg = acc / numberOfChannels
+                out[i] = (avg / 32768f).coerceIn(-1f, 1f)
+                sumSq += avg * avg
             }
-            else -> FloatArray(0) to 0f
         }
+        val rms = sqrt(sumSq / count).toFloat()
+        return out to (rms / SPEECH_RMS_NORM_INT16).coerceIn(0f, 1f)
     }
 
-    private fun computeNormalizedRms(buffer: ByteBuffer, numBands: Int, numFrames: Int): Float {
+    private fun computeNormalizedRms(buffer: ByteBuffer, numFrames: Int): Float {
         val dup = buffer.duplicate().order(ByteOrder.nativeOrder())
         val remaining = dup.remaining()
         if (remaining <= 0) return 0f
 
         return when {
-            numBands <= 1 && remaining == numFrames * Float.SIZE_BYTES -> {
+            remaining >= numFrames * Float.SIZE_BYTES -> {
                 val floatBuf = dup.asFloatBuffer()
                 val count = minOf(numFrames, floatBuf.remaining())
                 if (count <= 0) return 0f
@@ -709,6 +723,7 @@ class LiveKitVoiceTransport(
     }
 
     private fun cleanupRoom(target: Room? = null) {
+        detachLocalAudioSink()
         val toRelease = if (target != null) {
             if (roomRef.compareAndSet(target, null)) target else null
         } else {
