@@ -353,7 +353,6 @@ fun ChatWorkspaceScreen(
                             )
                             val subtitleParts = buildList {
                                 if (mountedKbs.isNotEmpty()) add("知识库 ${mountedKbs.size}")
-                                if (selectedModels.isNotEmpty()) add("模型 ${selectedModels.size}")
                             }
                             if (subtitleParts.isNotEmpty()) {
                                 Surface(
@@ -1609,7 +1608,7 @@ private fun ChatComposerBar(
                         if (hasModelCatalog) {
                             ComposerToolPill(
                                 icon = Icons.Rounded.Tune,
-                                label = if (customModelCount > 0) "模型 $customModelCount" else "模型",
+                                label = "模型",
                                 active = customModelCount > 0,
                                 onClick = onOpenModelPicker,
                             )

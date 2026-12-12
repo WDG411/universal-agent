@@ -238,7 +238,7 @@ class OnDeviceZipformerAsrStrategy(
 
     override fun start(scope: CoroutineScope, onEvent: (VoiceAsrEvent) -> Unit) {
         stop()
-        val channel = Channel<CapturedAudioFrame>(capacity = 64)
+        val channel = Channel<CapturedAudioFrame>(capacity = 256)
         frameChannel = channel
         workerJob = scope.launch(Dispatchers.Default) {
             val activeSession = processor.openZipformerSession(modelDir)
@@ -328,7 +328,7 @@ class OnDeviceSenseVoiceAsrStrategy(
 
     override fun start(scope: CoroutineScope, onEvent: (VoiceAsrEvent) -> Unit) {
         stop()
-        val channel = Channel<CapturedAudioFrame>(capacity = 64)
+        val channel = Channel<CapturedAudioFrame>(capacity = 256)
         frameChannel = channel
         workerJob = scope.launch(Dispatchers.Default) {
             runCatching { processor.prewarmSenseVoice(modelDir) }
