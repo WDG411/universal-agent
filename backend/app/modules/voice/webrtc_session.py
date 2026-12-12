@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 import json
+import math
 import time
 from typing import Any
 from uuid import UUID, uuid4
@@ -619,11 +620,33 @@ def _build_webrtc_turn_input(
         return None, ("INVALID_THREAD", "会话 ID 格式无效")
 
     raw_voice_id = session_cfg.get("voice_id")
+    raw_kb_ids = session_cfg.get("kb_ids")
+    raw_speed = session_cfg.get("speed")
+    raw_models = session_cfg.get("models")
     try:
         voice_uuid = UUID(str(raw_voice_id)) if raw_voice_id else None
-        kb_ids = [UUID(str(x)) for x in (session_cfg.get("kb_ids") or [])]
-    except ValueError:
-        return None, ("INVALID_PARAM", "音色或知识库 ID 格式无效")
+        if raw_kb_ids is None:
+            kb_ids: list[UUID] = []
+        elif isinstance(raw_kb_ids, list):
+            kb_ids = [UUID(str(x)) for x in raw_kb_ids]
+        else:
+            raise TypeError("kb_ids 必须为数组")
+
+        speed_val = 1.0 if raw_speed is None else float(raw_speed)
+        if not math.isfinite(speed_val):
+            raise ValueError("speed 必须为有限数值")
+        speed = max(0.8, min(1.4, speed_val))
+
+        if raw_models is None:
+            models_map: dict[str, str] = {}
+        elif isinstance(raw_models, dict) and all(
+            isinstance(k, str) and isinstance(v, str) for k, v in raw_models.items()
+        ):
+            models_map = dict(raw_models)
+        else:
+            raise TypeError("models 必须为字符串键值映射")
+    except (ValueError, TypeError):
+        return None, ("INVALID_SESSION_CONFIG", "会话参数格式无效")
 
     raw_system_model = session_cfg.get("system_model_id")
     turn_input = VoiceTurnInput(
@@ -632,9 +655,9 @@ def _build_webrtc_turn_input(
         asr_model_id=str(session_cfg.get("asr_model_id") or "local:sensevoice-small"),
         voice_id=voice_uuid,
         system_model_id=str(raw_system_model) if raw_system_model else None,
-        speed=max(0.8, min(1.4, float(session_cfg.get("speed") or 1.0))),
+        speed=speed,
         kb_ids=kb_ids,
-        models=dict(session_cfg.get("models") or {}),
+        models=models_map,
         audio_bytes=wav_bytes,
         text=text_override,
         stream_pcm=True,

@@ -22,28 +22,31 @@ export function getAccessToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
 
-export function getSessionKey(token: string | null): string | null {
+function decodeJwtPayload(token: string | null): Record<string, unknown> | null {
   try {
-    const body = token?.split('.')[1]?.replace(/-/g, '+').replace(/_/g, '/');
-    if (!body) return null;
-    const payload = JSON.parse(atob(body)) as { sub?: unknown; sid?: unknown };
-    const sub = typeof payload.sub === 'string' || typeof payload.sub === 'number' ? String(payload.sub) : '';
-    const sid = typeof payload.sid === 'string' ? payload.sid : '';
-    if (!sub && !sid) return null;
-    return `${sub}:${sid}`;
+    const raw = token?.split('.')[1];
+    if (!raw) return null;
+    const normalized = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), '=');
+    const parsed: unknown = JSON.parse(atob(padded));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 }
 
+export function getSessionKey(token: string | null): string | null {
+  const payload = decodeJwtPayload(token);
+  if (!payload) return null;
+  const sub = typeof payload.sub === 'string' || typeof payload.sub === 'number' ? String(payload.sub) : '';
+  const sid = typeof payload.sid === 'string' ? payload.sid : '';
+  if (!sub && !sid) return null;
+  return `${sub}:${sid}`;
+}
+
 function sessionId(token: string | null): string | null {
-  try {
-    const body = token?.split('.')[1]?.replace(/-/g, '+').replace(/_/g, '/');
-    const payload = body ? JSON.parse(atob(body)) as { sid?: unknown } : null;
-    return typeof payload?.sid === 'string' ? payload.sid : null;
-  } catch {
-    return null;
-  }
+  const payload = decodeJwtPayload(token);
+  return typeof payload?.sid === 'string' ? payload.sid : null;
 }
 
 /** 绑定当前标签页 UI 与查询缓存所属的会话身份。 */

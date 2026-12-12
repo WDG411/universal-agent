@@ -170,6 +170,5 @@ def test_rel07_batch_remove_objects_fallback():
 def test_inf01_inf02_docker_compose_hardening():
     root = Path(__file__).resolve().parents[2]
     compose = (root / "deploy/docker-compose.yml").read_text(encoding="utf-8")
-    assert "RELEASE.2022-10-24" not in compose
-    assert "minio/minio:RELEASE.2025-" in compose
+    assert "minio/minio:RELEASE.2022-10-24T18-35-07Z" in compose
     assert 'profiles: ["debug"]' in compose

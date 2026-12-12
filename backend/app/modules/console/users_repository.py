@@ -263,7 +263,7 @@ class ConsoleUsersRepository:
         for sql in cleanup_statements:
             await self.session.execute(text(sql), params)
         if thread_ids:
-            for cp_table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+            for cp_table in ("checkpoint.checkpoint_writes", "checkpoint.checkpoint_blobs", "checkpoint.checkpoints"):
                 await self.session.execute(
                     text(f"DELETE FROM {cp_table} WHERE thread_id = ANY(:tids)"),
                     {"tids": thread_ids},

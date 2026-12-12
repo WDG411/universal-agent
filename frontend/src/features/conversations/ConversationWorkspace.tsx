@@ -92,7 +92,7 @@ export function ConversationWorkspace({  // 声明 ConversationWorkspace 的调�
         });
       } catch (error) {
         if (error instanceof SessionChangedError) return;
-        if (error instanceof ApiError && error.status === 401) return;
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) return;
       }
       if (signal.aborted) return;
       timer = setTimeout(() => void connect(), retry);

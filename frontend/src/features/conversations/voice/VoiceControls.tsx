@@ -302,6 +302,9 @@ export function VoiceControls({
     setSettingsError(undefined);
     resetCaptions();
     resetLiveKitCaptions();
+    if (transportMode !== 'webrtc') {
+      unlock();
+    }
 
     const isCurrent = () => activeSelection.current === selection && selectionIsCurrent(selection);
 

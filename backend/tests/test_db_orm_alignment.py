@@ -177,6 +177,8 @@ def test_v2_schema_orm_alignment_and_triggers():
         assert col in RunAttempt.__table__.c
     assert RunAttempt.__table__.c.user_id.nullable is False
     assert ChatThread.__table__.c.updated_at.onupdate is None
+    assert User.__table__.c.updated_at.onupdate is None
+    assert ModelEntry.__table__.c.updated_at.onupdate is None
     assert "created_at" in ModelPlatform.__table__.c
     assert "created_at" in ModelEntry.__table__.c
     assert ModelEntry.__table__.c.catalog_id.unique is True

@@ -11,6 +11,7 @@ import hmac
 import re
 import secrets
 import smtplib
+import ssl
 
 from anyio import to_thread
 from redis.exceptions import RedisError
@@ -21,6 +22,7 @@ from app.core.config import settings
 from app.core.crypto import decrypt_key
 from app.core.exceptions import ApplicationError
 from app.core.logging import get_logger
+from app.core.outbound_guard import validate_outbound_host, validate_outbound_host_async
 from app.infra.analytics import record_metric
 from app.infra.redis import cache_delete, console_mail_accounts_key, get_redis
 from app.infra.system_models import SystemMailAccount
@@ -123,6 +125,18 @@ async def verify_and_consume_email_code(email: str, code: str, *, purpose: str =
         raise ApplicationError("验证码服务暂不可用", code="EMAIL_CODE_UNAVAILABLE", status_code=503) from exc
 
 
+async def validate_smtp_host(host: str, port: int) -> None:
+    """校验 SMTP 主机名及其 DNS 解析结果均为合法公网目标，阻断内网/元数据 SSRF。"""
+    try:
+        await validate_outbound_host_async(host, port)
+    except (ValueError, OSError) as exc:
+        raise ApplicationError(
+            f"SMTP 主机地址不合法或被安全策略拦截：{exc}",
+            code="INVALID_SMTP_HOST",
+            status_code=422,
+        ) from exc
+
+
 def _send_smtp_sync(
     *,
     host: str,
@@ -136,13 +150,17 @@ def _send_smtp_sync(
     subject: str,
     body_text: str,
 ) -> None:
+    # 连接前再次执行 DNS + IP 安全校验，配合默认 TLS 上下文校验服务器证书链与主机名。
+    validate_outbound_host(host, port)
+    tls_context = ssl.create_default_context()
+
     msg = MIMEText(body_text, "plain", "utf-8")
     msg["Subject"] = str(Header(subject, "utf-8"))
     msg["From"] = formataddr((str(Header(from_name, "utf-8")), from_email))
     msg["To"] = to_email
 
     if port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT_SECONDS) as smtp:
+        with smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT_SECONDS, context=tls_context) as smtp:
             smtp.login(username, password)
             smtp.sendmail(from_email, [to_email], msg.as_string())
         return
@@ -150,7 +168,7 @@ def _send_smtp_sync(
     with smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT_SECONDS) as smtp:
         smtp.ehlo()
         if use_tls:
-            smtp.starttls()
+            smtp.starttls(context=tls_context)
             smtp.ehlo()
         smtp.login(username, password)
         smtp.sendmail(from_email, [to_email], msg.as_string())

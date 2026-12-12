@@ -59,8 +59,8 @@
 
 ### 2.2 前端构建期注入
 - **注入方式**：执行前端构建（`npm run build`）时通过构建环境变量传入：
-  - `APP_GIT_SHA`（或 `VITE_APP_GIT_SHA`，未传时默认 `dev`）；
-  - `APP_DEPLOYED_AT`（或 `VITE_APP_DEPLOYED_AT`，可选）。
+  - `APP_GIT_SHA`（或 `APP_GIT_SHA`，未传时默认 `dev`）；
+  - `APP_DEPLOYED_AT`（或 `APP_DEPLOYED_AT`，可选）。
 - **产物输出**：`frontend/vite.config.ts` 中的 `injectDeployVersionPlugin` 会在构建期向 `dist/index.html` 的 `<head>` 注入以下元标签，随首页文件原子切换：
   ```html
   <meta name="app-git-sha" content="<APP_GIT_SHA>" />

@@ -51,6 +51,7 @@ export function useLiveKitVoiceCall() {
 
   const roomRef = useRef<Room | null>(null);
   const threadIdRef = useRef<string | undefined>(undefined);
+  const activeTurnIdRef = useRef<string | undefined>(undefined);
   const mutedRef = useRef(false);
   const aiActiveRef = useRef(false);
   const assistantCaptionRef = useRef('');
@@ -108,8 +109,16 @@ export function useLiveKitVoiceCall() {
     }
   }, []);
 
+  const resetThreadStreaming = useCallback((targetThreadId?: string) => {
+    if (targetThreadId) {
+      useChatStore.getState().markCancelled(targetThreadId);
+    }
+  }, []);
+
   const stop = useCallback(() => {
     startSeqRef.current += 1;
+    mutedRef.current = false;
+    activeTurnIdRef.current = undefined;
     clearPlayoutTailTimer();
     stopVadLoop();
     detachRemoteAudio();
@@ -119,13 +128,14 @@ export function useLiveKitVoiceCall() {
       void room.disconnect().catch(() => {});
     }
     aiActiveRef.current = false;
+    resetThreadStreaming(threadIdRef.current);
     if (mountedRef.current) {
       setPhase('off');
       setSpeaking(false);
       setIsStreaming(false);
       setIsPlaying(false);
     }
-  }, [clearPlayoutTailTimer, detachRemoteAudio, stopVadLoop]);
+  }, [clearPlayoutTailTimer, detachRemoteAudio, resetThreadStreaming, stopVadLoop]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -197,19 +207,20 @@ export function useLiveKitVoiceCall() {
 
   const setMuted = useCallback((muted: boolean) => {
     mutedRef.current = muted;
+    if (muted) {
+      stopVadLoop();
+      setSpeaking(false);
+    }
     const room = roomRef.current;
     if (room) {
       void room.localParticipant.setMicrophoneEnabled(!muted, MIC_CAPTURE_OPTIONS).then((publication) => {
         const localMediaTrack = publication?.track?.mediaStreamTrack;
-        if (!muted && mountedRef.current && localMediaTrack && roomRef.current === room && !vadTimerRef.current) {
+        if (!muted && !mutedRef.current && mountedRef.current && localMediaTrack && roomRef.current === room) {
           startVadMonitor(localMediaTrack);
         }
       }).catch(() => {});
     }
-    if (muted) {
-      setSpeaking(false);
-    }
-  }, [startVadMonitor]);
+  }, [startVadMonitor, stopVadLoop]);
 
   const interrupt = useCallback(() => {
     clearPlayoutTailTimer();
@@ -231,6 +242,8 @@ export function useLiveKitVoiceCall() {
     signal?: AbortSignal,
   ): Promise<{ ok: true } | { ok: false; message: string }> => {
     stop();
+    mutedRef.current = false;
+    activeTurnIdRef.current = undefined;
     const seq = ++startSeqRef.current;
     const isStale = () => !mountedRef.current || seq !== startSeqRef.current || Boolean(signal?.aborted);
 
@@ -343,10 +356,13 @@ export function useLiveKitVoiceCall() {
       }
       if (!isRecord(parsed)) return;
       const type = asString(parsed.type);
+      const turnId = asString(parsed.turn_id) ?? undefined;
       const activeThreadId = threadIdRef.current;
+      const isStaleTurn = Boolean(turnId && activeTurnIdRef.current && turnId !== activeTurnIdRef.current);
 
       switch (type) {
         case 'turn_start':
+          activeTurnIdRef.current = turnId;
           clearPlayoutTailTimer();
           assistantCaptionRef.current = '';
           setAssistantCaption('');
@@ -354,12 +370,13 @@ export function useLiveKitVoiceCall() {
           aiActiveRef.current = true;
           break;
         case 'vad_state': {
-          if (typeof parsed.speaking === 'boolean' && !mutedRef.current) {
+          if (typeof parsed.speaking === 'boolean' && !mutedRef.current && !vadTimerRef.current) {
             setSpeaking(parsed.speaking);
           }
           break;
         }
         case 'transcript': {
+          if (isStaleTurn) break;
           const text = asString(parsed.text)?.trim();
           if (text) {
             setLastTranscript(text);
@@ -370,6 +387,7 @@ export function useLiveKitVoiceCall() {
           break;
         }
         case 'token': {
+          if (isStaleTurn) break;
           const content = asString(parsed.content);
           if (content) {
             clearPlayoutTailTimer();
@@ -381,12 +399,17 @@ export function useLiveKitVoiceCall() {
           break;
         }
         case 'audio_abort':
+          if (isStaleTurn) break;
+          activeTurnIdRef.current = undefined;
           clearPlayoutTailTimer();
           aiActiveRef.current = false;
           setIsStreaming(false);
           setIsPlaying(false);
+          resetThreadStreaming(activeThreadId);
           break;
         case 'done':
+          if (isStaleTurn) break;
+          activeTurnIdRef.current = undefined;
           setIsStreaming(false);
           clearPlayoutTailTimer();
           // 服务端发送 done 时音频帧刚推入 LiveKit 队列，延迟释放 isPlaying 以覆盖客户端缓冲播完尾音。
@@ -400,6 +423,7 @@ export function useLiveKitVoiceCall() {
           } else {
             setIsPlaying(false);
           }
+          resetThreadStreaming(activeThreadId);
           void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
           if (activeThreadId) {
             void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(activeThreadId) });
@@ -409,10 +433,12 @@ export function useLiveKitVoiceCall() {
           const code = asString(parsed.code);
           const msg = asString(parsed.message);
           if (msg) setError(msg);
+          activeTurnIdRef.current = undefined;
           clearPlayoutTailTimer();
           aiActiveRef.current = false;
           setIsStreaming(false);
           setIsPlaying(false);
+          resetThreadStreaming(activeThreadId);
           if (code === 'SESSION_REVOKED') {
             stop();
             notifyUnauthorized();
@@ -461,7 +487,7 @@ export function useLiveKitVoiceCall() {
       const message = err instanceof Error ? err.message : '连接 LiveKit 语音房间失败';
       return { ok: false, message };
     }
-  }, [clearPlayoutTailTimer, detachRemoteAudio, queryClient, resetCaptions, startVadMonitor, stop]);
+  }, [clearPlayoutTailTimer, detachRemoteAudio, queryClient, resetCaptions, resetThreadStreaming, startVadMonitor, stop]);
 
   return useMemo(() => ({
     phase,

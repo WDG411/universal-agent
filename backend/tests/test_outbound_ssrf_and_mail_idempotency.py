@@ -202,3 +202,158 @@ async def test_models_list_strips_api_key_when_include_secrets_false() -> None:
     )
     assert resp.platforms[0].has_api_key is True
     assert resp.platforms[0].api_key is None
+
+
+def test_validate_public_ip_always_blocks_cgnat_even_in_debug(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(outbound_guard.settings.app, "debug", True)
+    # 调试模式下私有内网允许，但 CGNAT 100.64.0.0/10 始终阻断
+    outbound_guard.validate_public_ip("127.0.0.1")
+    for cgnat_ip in ("100.64.0.1", "100.100.100.100", "100.127.255.254"):
+        with pytest.raises(ValueError, match="CGNAT"):
+            outbound_guard.validate_public_ip(cgnat_ip)
+
+
+def test_send_smtp_sync_validates_host_and_passes_tls_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ssl
+    from app.infra import mail as mail_mod
+
+    monkeypatch.setattr(outbound_guard.settings.app, "debug", False)
+    with pytest.raises(ValueError, match="非公网"):
+        mail_mod._send_smtp_sync(
+            host="127.0.0.1",
+            port=465,
+            use_tls=True,
+            username="u",
+            password="p",
+            from_email="a@example.com",
+            from_name="Bot",
+            to_email="b@example.com",
+            subject="s",
+            body_text="b",
+        )
+
+    captured: dict[str, object] = {}
+
+    class _FakeSmtpSsl:
+        def __init__(self, host, port, *, timeout=None, context=None):
+            captured["ssl_context"] = context
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, u, p):
+            pass
+
+        def sendmail(self, f, t, m):
+            pass
+
+    monkeypatch.setattr(mail_mod, "validate_outbound_host", lambda host, port: "93.184.216.34")
+    monkeypatch.setattr(mail_mod.smtplib, "SMTP_SSL", _FakeSmtpSsl)
+    mail_mod._send_smtp_sync(
+        host="smtp.example.com",
+        port=465,
+        use_tls=True,
+        username="u",
+        password="p",
+        from_email="a@example.com",
+        from_name="Bot",
+        to_email="b@example.com",
+        subject="s",
+        body_text="b",
+    )
+    assert isinstance(captured["ssl_context"], ssl.SSLContext)
+
+    captured_starttls: dict[str, object] = {}
+
+    class _FakeSmtpPlain:
+        def __init__(self, host, port, *, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def ehlo(self):
+            pass
+
+        def starttls(self, *, context=None):
+            captured_starttls["starttls_context"] = context
+
+        def login(self, u, p):
+            pass
+
+        def sendmail(self, f, t, m):
+            pass
+
+    monkeypatch.setattr(mail_mod.smtplib, "SMTP", _FakeSmtpPlain)
+    mail_mod._send_smtp_sync(
+        host="smtp.example.com",
+        port=587,
+        use_tls=True,
+        username="u",
+        password="p",
+        from_email="a@example.com",
+        from_name="Bot",
+        to_email="b@example.com",
+        subject="s",
+        body_text="b",
+    )
+    assert isinstance(captured_starttls["starttls_context"], ssl.SSLContext)
+
+
+@pytest.mark.asyncio
+async def test_console_mail_service_blocks_private_smtp_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+    from app.core.exceptions import ApplicationError
+    from app.modules.console.mail_service import ConsoleMailService
+    from app.modules.console.schemas import TestMailAccountRequest, UpdateMailAccountRequest
+
+    monkeypatch.setattr(outbound_guard.settings.app, "debug", False)
+    repo = MagicMock()
+    svc = ConsoleMailService(repo)
+    actor = SimpleNamespace(id=1)
+
+    with pytest.raises(ApplicationError) as exc_create:
+        await svc.create_mail_account(
+            actor,
+            CreateMailAccountRequest(
+                name="bad",
+                smtp_host="127.0.0.1",
+                smtp_port=465,
+                use_tls=True,
+                username="u",
+                password="p",
+                from_email="a@example.com",
+            ),
+        )
+    assert exc_create.value.code == "INVALID_SMTP_HOST"
+    assert exc_create.value.status_code == 422
+
+    fake_record = SimpleNamespace(id=uuid4(), smtp_host="169.254.169.254", smtp_port=25, name="meta")
+    repo.get_mail_account = AsyncMock(return_value=fake_record)
+    with pytest.raises(ApplicationError) as exc_update:
+        await svc.update_mail_account(
+            actor,
+            UpdateMailAccountRequest(
+                id=fake_record.id,
+                name="bad2",
+                smtp_host="10.0.0.1",
+                smtp_port=587,
+                use_tls=True,
+                username="u",
+                from_email="a@example.com",
+            ),
+        )
+    assert exc_update.value.code == "INVALID_SMTP_HOST"
+
+    with pytest.raises(ApplicationError) as exc_test:
+        await svc.test_mail_account(
+            actor,
+            TestMailAccountRequest(id=fake_record.id, to_email="dest@example.com"),
+        )
+    assert exc_test.value.code == "INVALID_SMTP_HOST"

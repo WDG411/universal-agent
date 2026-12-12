@@ -64,7 +64,7 @@ export function useKnowledgeIngestionEvents() {
           }
         });
       } catch (error) {
-        if (error instanceof SessionChangedError || (error instanceof ApiError && error.status === 401)) return;
+        if (error instanceof SessionChangedError || (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)) return;
       }
       if (signal.aborted) return;
       timer = setTimeout(() => void connect(), retry);

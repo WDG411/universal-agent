@@ -131,7 +131,9 @@ async def test_ws_voice_text_turn_emits_transcript_tokens_audio_and_done(monkeyp
     await asyncio.wait_for(ws_stream.handle_voice_websocket(ws, voice_service, chat_service), timeout=3.0)
 
     msg_types = [m["type"] for m in ws.sent_json]
+    assert "turn_start" in msg_types
     assert "transcript" in msg_types
+    assert msg_types.index("turn_start") < msg_types.index("transcript")
     assert "token" in msg_types
     assert "audio_meta" in msg_types
     assert any(m["type"] == "done" and m.get("status") == "completed" for m in ws.sent_json)
@@ -271,3 +273,75 @@ def test_pack_sensevoice_assets_creates_valid_zip(tmp_path: Any) -> None:
             assert set(zf.namelist()) == {"model.int8.onnx", "tokens.txt"}
     finally:
         archive.unlink(missing_ok=True)
+
+
+@pytest.mark.asyncio
+async def test_ws_voice_releases_connection_counter_on_accept_or_ready_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    user_id = 98765
+    ws_stream._ACTIVE_WS_BY_USER.pop(user_id, None)
+    identity = AccessIdentity(user_id=user_id, sid=uuid4())
+
+    async def _fake_auth(_ws: Any) -> AccessIdentity:
+        return identity
+
+    monkeypatch.setattr(ws_stream, "_authenticate_ws", _fake_auth)
+
+    class _FailAcceptWS(_FakeWebSocket):
+        async def accept(self) -> None:
+            raise RuntimeError("handshake failed")
+
+    with pytest.raises(RuntimeError, match="handshake failed"):
+        await ws_stream.handle_voice_websocket(_FailAcceptWS([]), _FakeVoiceService(), _FakeChatService())
+    assert user_id not in ws_stream._ACTIVE_WS_BY_USER
+
+    class _FailReadyWS(_FakeWebSocket):
+        async def send_text(self, text: str) -> None:
+            raise ws_stream.WebSocketDisconnect(code=1006)
+
+    await ws_stream.handle_voice_websocket(_FailReadyWS([]), _FakeVoiceService(), _FakeChatService())
+    assert user_id not in ws_stream._ACTIVE_WS_BY_USER
+
+
+@pytest.mark.asyncio
+async def test_ws_voice_rejects_malformed_session_start_params_gracefully(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity = AccessIdentity(user_id=43, sid=uuid4())
+
+    async def _fake_auth(_ws: Any) -> AccessIdentity:
+        return identity
+
+    monkeypatch.setattr(ws_stream, "_authenticate_ws", _fake_auth)
+
+    thread_id = str(uuid4())
+    ws = _FakeWebSocket([
+        {
+            "type": "websocket.receive",
+            "text": json.dumps({
+                "type": "session_start",
+                "thread_id": thread_id,
+                "speed": "not-a-number",
+                "models": ["bad"],
+            }),
+        },
+        {"type": "websocket.receive", "text": json.dumps({"type": "text_turn", "text": "测试异常参数"})},
+    ])
+    await asyncio.wait_for(ws_stream.handle_voice_websocket(ws, _FakeVoiceService(), _FakeChatService()), timeout=3.0)
+    assert any(m.get("type") == "error" and m.get("code") == "INVALID_SESSION_CONFIG" for m in ws.sent_json)
+    assert any(m.get("type") == "done" and m.get("status") == "error" for m in ws.sent_json)
+
+
+def test_webrtc_build_turn_input_rejects_malformed_speed_models_and_kb_ids() -> None:
+    from app.modules.voice.webrtc_session import _build_webrtc_turn_input
+
+    tid = str(uuid4())
+    for bad_cfg in (
+        {"thread_id": tid, "speed": "fast"},
+        {"thread_id": tid, "speed": float("nan")},
+        {"thread_id": tid, "models": ["not-a-dict"]},
+        {"thread_id": tid, "models": {"chat": 123}},
+        {"thread_id": tid, "kb_ids": "not-a-list"},
+    ):
+        turn_input, err = _build_webrtc_turn_input(
+            user_id=1, session_cfg=bad_cfg, wav_bytes=None, text_override="hi",
+        )
+        assert turn_input is None
+        assert err is not None and err[0] == "INVALID_SESSION_CONFIG"

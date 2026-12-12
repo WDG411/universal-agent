@@ -21,6 +21,3 @@ export function hasPermission(user: UserInfo | null | undefined, permission: str
   return Boolean(user?.permissions?.includes(permission));
 }
 
-export function hasRole(user: UserInfo | null | undefined, role: string): boolean {
-  return Boolean(user?.roles?.includes(role));
-}

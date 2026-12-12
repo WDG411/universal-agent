@@ -23,6 +23,8 @@ class User(TimestampMixin, Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 覆写 TimestampMixin，交由 PostgreSQL trg_users_touch_updated_at 守卫触发器维护（仅更新 last_login_at 时不刷新）。
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     # 运行时由鉴权层从 identity.user_roles / role_permissions 实时填充，不写入数据库列。
     @property

@@ -13,10 +13,6 @@ export function formatDateTime(iso?: string | null): string {
   });
 }
 
-export function formatShortDate(iso: string): string {
-  const parts = iso.split('-');
-  return parts.length === 3 ? `${parts[1]}/${parts[2]}` : iso;
-}
 
 export function formatTime(iso?: string | null): string {
   if (!iso) return '--';

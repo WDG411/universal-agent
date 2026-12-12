@@ -34,7 +34,7 @@ agent-react/
 - **RBAC、统一主密钥、凭证加密与数据库迁移**：
   - `identity` 下维护标准 RBAC 四表（`roles`、`permissions`、`role_permissions`、`user_roles`），每名用户单一主角色，后端接口统一通过 `Depends(require_permission("..."))` 鉴权。
   - `identity.users.email` 为必填唯一字段，注册提供实时查重（`GET /api/auth/check-availability`）并强制校验 6 位 Redis 邮箱验证码；用户密码采用 `AES-256-GCM`（`aesgcm$`）可逆加密存库（兼容历史 Argon2 并在登录时自动升级）。
-  - **统一主密钥与端到端密文传输**：应用主密钥统一收口为 `APP_SECRET_KEY`（兼容旧 `JWT_SECRET_KEY`），JWT 签名、用户密码与 Fernet 凭据存库均按用途派生；所有敏感凭据（模型 API Key、MinerU Token、用户密码、SMTP 密码）响应体经 `app/core/crypto.py` 采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:`）信封加密传输，前端 `shared/lib/secretTransport.ts` 本地解密展示。
+  - **统一主密钥与端到端密文传输**：应用主密钥统一收口为 `APP_SECRET_KEY`，JWT 签名、用户密码与 Fernet 凭据存库均按用途派生；所有敏感凭据（模型 API Key、MinerU Token、用户密码、SMTP 密码）响应体经 `app/core/crypto.py` 采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:`）信封加密传输，前端 `shared/lib/secretTransport.ts` 本地解密展示。
   - 系统级治理表统一放在独立 `system` schema 下（`settings`、`announcements`、`mail_accounts`、`daily_metrics`、`schema_migrations`）；跨模块共享的 Fernet 凭据加解密原语统一位于 `app/core/crypto.py`。
   - **基线 + 增量迁移**：`deploy/postgres/init/01-schema.sql` 作为 v1.0 空库初始化基线；后续表结构演进统一向 `deploy/postgres/migrations/NNN_desc.sql` 追加只增不改的编号 SQL，通过 `python3 scripts/db_migrate.py up` 事务执行。
 - **分层与设计模式铁律**（由 `backend/tests/test_internal_imports.py` 自动化 AST 门禁强制校验）：
