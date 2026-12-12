@@ -85,8 +85,12 @@ export class AudioFrameQueuePlayer {
 
   dispose(): void {
     this.stop();
-    this.audio?.pause();
-    this.audio = null;
+    if (this.audio) {
+      this.audio.pause();
+      this.audio.removeAttribute('src');
+      this.audio.load();
+      this.audio = null;
+    }
   }
 
   private async drain(): Promise<void> {

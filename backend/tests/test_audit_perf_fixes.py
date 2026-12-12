@@ -229,12 +229,12 @@ async def test_gptsovits_per_endpoint_lock_serializes_weight_switch_and_tts(
     assert res_a == b"voice_a"
     assert res_b == b"voice_b"
 
-    # 严格串行：一个音色的 weight + tts_start + tts_end 必须全部完成后，另一个音色才能切换权重
-    first_end = events.index("tts_end:voice_a") if events[0].endswith("voice_a") else events.index("tts_end:voice_b")
-    first_label = "voice_a" if events[0].endswith("voice_a") else "voice_b"
-    second_label = "voice_b" if first_label == "voice_a" else "voice_a"
-    assert all(ev.endswith(first_label) for ev in events[: first_end + 1])
-    assert all(ev.endswith(second_label) for ev in events[first_end + 1 :])
+    # 端点锁仅串行保护权重切换临界区（gpt + sovits 成对完成，绝不交错），流式 /tts 期间释放锁
+    weight_events = [ev for ev in events if ev.startswith("weight:")]
+    assert len(weight_events) == 4
+    assert weight_events[0] == weight_events[1]
+    assert weight_events[2] == weight_events[3]
+    assert weight_events[0] != weight_events[2]
     gptsovits.reset_gptsovits_endpoint_state()
 
 

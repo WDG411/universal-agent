@@ -184,6 +184,14 @@ class RunGate:
                     return
                 logger.warning("会话分布式锁续期暂遇异常，将在原租约到期前重试", thread_id=str(lease.thread_id), exc_info=True)
                 continue
+            except Exception as exc:  # noqa: BLE001
+                lease.mark_lost(f"会话执行锁续期异常：{type(exc).__name__}")
+                logger.warning(
+                    "会话分布式锁续期发生未预期异常，标记租约失效并停止续期",
+                    thread_id=str(lease.thread_id),
+                    exc_info=True,
+                )
+                return
             if still_owned:
                 lease.extend(self._ttl_seconds)
             else:
@@ -204,5 +212,8 @@ class RunGate:
             renew_task.cancel()
             with suppress(asyncio.CancelledError):
                 await renew_task
-            with move_on_after(3, shield=True):
-                await self._backend.release(thread_id, token)
+            try:
+                with move_on_after(3, shield=True):
+                    await self._backend.release(thread_id, token)
+            except Exception:  # noqa: BLE001
+                logger.warning("释放会话执行锁发生异常，等待 TTL 自动过期", thread_id=str(thread_id), exc_info=True)

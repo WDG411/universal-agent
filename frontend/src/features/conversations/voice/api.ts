@@ -37,11 +37,18 @@ export function voiceConfigurationKey(accountId: number) {
   return [...voiceConfigKey, accountId] as const;
 }
 
-export function useVoiceConfiguration(accountId: number) {
+export interface UseVoiceConfigurationOptions {
+  pollPending?: boolean;
+}
+
+export function useVoiceConfiguration(accountId: number, options?: UseVoiceConfigurationOptions) {
+  const pollPending = options?.pollPending ?? false;
   return useQuery({
     queryKey: voiceConfigurationKey(accountId),
     queryFn: ({ signal }) => httpGet<VoiceConfiguration>('/voice/config', undefined, signal),
-    refetchInterval: (query) => query.state.data?.voices.some((voice) => voice.status === 'pending') ? 3000 : false,
+    refetchInterval: pollPending
+      ? (query) => (query.state.data?.voices.some((voice) => voice.status === 'pending') ? 3000 : false)
+      : false,
   });
 }
 

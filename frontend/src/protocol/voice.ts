@@ -1,4 +1,4 @@
-// 语音能力 HTTP DTO 与流式语音对话 SSE 事件协议（复用了 events.ts 的校验原语）。
+// 语音能力 HTTP DTO、流式语音对话 SSE 事件协议与 LiveKit DataChannel 协议解码（复用 events.ts 的校验原语）。
 
 import { asOptionalNumber, asOptionalString, asString, isRecord } from './events';
 
@@ -47,7 +47,6 @@ export interface VoiceDeleteResponse {
 export type VoicePlaybackRequest =
   | { voice_id: string; system_model_id?: never; speed?: number; text?: string }
   | { system_model_id: string; voice_id?: never; speed?: number; text?: string };
-
 
 export interface VoiceBargeInResponse {
   action: 'interrupt' | 'ignore';
@@ -136,8 +135,96 @@ export function decodeVoiceSseEvent(event: string, rawData: string): VoiceSseEve
   return { event, data } as VoiceSseEvent;
 }
 
-export type VoiceTransportMode = 'auto' | 'webrtc' | 'ws';
+export type VoiceDataChannelEvent =
+  | { type: 'session_ready'; thread_id?: string }
+  | { type: 'turn_start'; turn_id?: string }
+  | { type: 'vad_state'; speaking: boolean; amplitude?: number }
+  | { type: 'transcript_partial'; turn_id?: string; text: string }
+  | { type: 'transcript'; turn_id?: string; text: string }
+  | { type: 'token'; turn_id?: string; message_id?: string; content: string }
+  | { type: 'audio_abort'; turn_id?: string; reason?: string }
+  | { type: 'done'; turn_id?: string; status?: string }
+  | { type: 'error'; code?: string; message?: string }
+  | { type: 'pong' };
 
+const dataChannelTextDecoder = new TextDecoder();
+
+/** 解码并校验 LiveKit DataChannel 下行 JSON 帧；未知类型或畸形载荷返回 null。 */
+export function decodeVoiceDataChannelEvent(
+  payload: Uint8Array | string,
+): VoiceDataChannelEvent | null {
+  let parsed: unknown;
+  try {
+    const rawText = typeof payload === 'string' ? payload : dataChannelTextDecoder.decode(payload);
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+
+  const type = asString(parsed.type);
+  if (!type) return null;
+  const turn_id = asOptionalString(parsed.turn_id);
+
+  switch (type) {
+    case 'session_ready':
+      return { type: 'session_ready', thread_id: asOptionalString(parsed.thread_id) };
+    case 'turn_start':
+      return { type: 'turn_start', turn_id };
+    case 'vad_state': {
+      if (typeof parsed.speaking !== 'boolean') return null;
+      return {
+        type: 'vad_state',
+        speaking: parsed.speaking,
+        amplitude: asOptionalNumber(parsed.amplitude),
+      };
+    }
+    case 'transcript_partial': {
+      const text = asString(parsed.text)?.trim();
+      if (!text) return null;
+      return { type: 'transcript_partial', turn_id, text };
+    }
+    case 'transcript': {
+      const text = asString(parsed.text)?.trim();
+      if (!text) return null;
+      return { type: 'transcript', turn_id, text };
+    }
+    case 'token': {
+      const content = asString(parsed.content);
+      if (!content) return null;
+      return {
+        type: 'token',
+        turn_id,
+        message_id: asOptionalString(parsed.message_id),
+        content,
+      };
+    }
+    case 'audio_abort':
+      return {
+        type: 'audio_abort',
+        turn_id,
+        reason: asOptionalString(parsed.reason),
+      };
+    case 'done':
+      return {
+        type: 'done',
+        turn_id,
+        status: asOptionalString(parsed.status),
+      };
+    case 'error':
+      return {
+        type: 'error',
+        code: asOptionalString(parsed.code),
+        message: asOptionalString(parsed.message),
+      };
+    case 'pong':
+      return { type: 'pong' };
+    default:
+      return null;
+  }
+}
+
+export type VoiceTransportMode = 'auto' | 'webrtc' | 'ws';
 
 export interface VoiceWebRtcSessionRequest {
   thread_id?: string | null;
@@ -148,6 +235,7 @@ export interface VoiceWebRtcSessionRequest {
   kb_ids?: string[];
   models?: Record<string, string>;
   client_tts?: boolean;
+  client_asr?: boolean;
 }
 
 export interface VoiceWebRtcSessionResponse {

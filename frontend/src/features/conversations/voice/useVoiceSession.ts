@@ -4,13 +4,13 @@
 //   再把候选插话送往后端做第二层语义打断判定，期间 AI 仅柔和压低音量不粗暴断流，
 //   只有确认有效打断时才终止旧回复并直接用已转写文本开启新轮次。
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { encodeVoiceWav, microphoneError, SPEECH_SAMPLE_RATE } from './audio';
+import { useCallback, useEffect, useRef, type Dispatch } from 'react';
+import { computeRms, encodeVoiceWav, microphoneError, SPEECH_SAMPLE_RATE } from './audio';
 import { startVoiceMicrophone, type VoiceMicrophone } from './microphone';
-import { computeRms } from './vad/rmsVadMonitor';
 import type { VoiceBargeInResponse } from '@/protocol/voice';
+import type { VoiceCallAction, VoiceCallConnectionPhase } from './voiceCallReducer';
 
-export type VoiceCallPhase = 'off' | 'connecting' | 'active';
+export type VoiceCallPhase = VoiceCallConnectionPhase;
 
 // 第一层声学门控阈值：AI 播报期间滤掉 < 0.45 秒或低能量杂音/咳嗽/回声残余。
 const BARGE_IN_MIN_SECONDS = 0.45;
@@ -18,8 +18,10 @@ const BARGE_IN_MIN_RMS = 0.015;
 const DUCKED_VOLUME = 0.35;
 
 interface UseVoiceSessionOptions {
+  connectionPhase: VoiceCallConnectionPhase;
   muted: boolean;
   aiActive: boolean;
+  dispatch: Dispatch<VoiceCallAction>;
   onNormalUtterance: (wav: Blob, signal: AbortSignal) => Promise<void>;
   onBargeInCheck: (wav: Blob, signal: AbortSignal) => Promise<VoiceBargeInResponse>;
   onBargeInConfirmed: (text: string) => void;
@@ -27,19 +29,15 @@ interface UseVoiceSessionOptions {
 }
 
 export function useVoiceSession({
+  connectionPhase,
   muted,
   aiActive,
+  dispatch,
   onNormalUtterance,
   onBargeInCheck,
   onBargeInConfirmed,
   onVolumeChange,
 }: UseVoiceSessionOptions) {
-  const [phase, setPhase] = useState<VoiceCallPhase>('off');
-  const [speaking, setSpeaking] = useState(false);
-  const [checkingBargeIn, setCheckingBargeIn] = useState(false);
-  const [bargeInHint, setBargeInHint] = useState<string>();
-  const [error, setError] = useState<string>();
-
   const sessionRef = useRef<AbortController | null>(null);
   const bargeInControllerRef = useRef<AbortController | null>(null);
   const microphoneRef = useRef<VoiceMicrophone | null>(null);
@@ -69,20 +67,20 @@ export function useVoiceSession({
 
   const flashHint = useCallback((text: string) => {
     clearHintTimer();
-    setBargeInHint(text);
+    dispatch({ type: 'SET_BARGE_IN_HINT', hint: text });
     hintTimerRef.current = setTimeout(() => {
-      setBargeInHint(undefined);
+      dispatch({ type: 'SET_BARGE_IN_HINT', hint: undefined });
       hintTimerRef.current = null;
     }, 2200);
-  }, [clearHintTimer]);
+  }, [clearHintTimer, dispatch]);
 
   // 通话激活且未静音时始终保持麦克风与 VAD 开启（支持播报期间随时语义插话）
   useEffect(() => {
-    microphoneRef.current?.setEnabled(phase === 'active' && !muted);
+    microphoneRef.current?.setEnabled(connectionPhase === 'active' && !muted);
     if (muted) {
       volumeCbRef.current(1);
     }
-  }, [muted, phase]);
+  }, [connectionPhase, muted]);
 
   // AI 播报结束时取消任何遗留的插话判定并恢复正常音量
   useEffect(() => {
@@ -90,14 +88,9 @@ export function useVoiceSession({
       bargeInControllerRef.current?.abort();
       bargeInControllerRef.current = null;
       volumeCbRef.current(1);
-      let cancelled = false;
-      queueMicrotask(() => {
-        if (!cancelled) setCheckingBargeIn(false);
-      });
-      return () => { cancelled = true; };
+      dispatch({ type: 'SET_CHECKING_BARGE_IN', checking: false });
     }
-    return undefined;
-  }, [aiActive]);
+  }, [aiActive, dispatch]);
 
   const stop = useCallback(() => {
     clearHintTimer();
@@ -108,10 +101,6 @@ export function useVoiceSession({
     microphoneRef.current = null;
     normalInFlightRef.current = false;
     volumeCbRef.current(1);
-    setPhase('off');
-    setSpeaking(false);
-    setCheckingBargeIn(false);
-    setBargeInHint(undefined);
   }, [clearHintTimer]);
 
   useEffect(() => () => {
@@ -125,9 +114,8 @@ export function useVoiceSession({
     if (sessionRef.current) return;
     const controller = new AbortController();
     sessionRef.current = controller;
-    setPhase('connecting');
-    setError(undefined);
-    setBargeInHint(undefined);
+    dispatch({ type: 'SET_ERROR', error: undefined });
+    dispatch({ type: 'SET_BARGE_IN_HINT', hint: undefined });
 
     async function handleBargeInCandidate(samples: Float32Array) {
       const durationSec = samples.length / SPEECH_SAMPLE_RATE;
@@ -142,7 +130,7 @@ export function useVoiceSession({
       }
       const checkController = new AbortController();
       bargeInControllerRef.current = checkController;
-      setCheckingBargeIn(true);
+      dispatch({ type: 'SET_CHECKING_BARGE_IN', checking: true });
       try {
         const wav = encodeVoiceWav(samples);
         const result = await bargeInCheckRef.current(wav, checkController.signal);
@@ -161,7 +149,7 @@ export function useVoiceSession({
       } finally {
         if (bargeInControllerRef.current === checkController) {
           bargeInControllerRef.current = null;
-          setCheckingBargeIn(false);
+          dispatch({ type: 'SET_CHECKING_BARGE_IN', checking: false });
         }
       }
     }
@@ -174,13 +162,13 @@ export function useVoiceSession({
       }
       if (normalInFlightRef.current) return;
       normalInFlightRef.current = true;
-      setError(undefined);
+      dispatch({ type: 'SET_ERROR', error: undefined });
       try {
         const wav = encodeVoiceWav(samples);
         await normalCbRef.current(wav, controller.signal);
       } catch (err) {
         if (!controller.signal.aborted) {
-          setError(err instanceof Error ? err.message : '语音请求失败');
+          dispatch({ type: 'SET_ERROR', error: err instanceof Error ? err.message : '语音请求失败' });
         }
       } finally {
         normalInFlightRef.current = false;
@@ -190,13 +178,13 @@ export function useVoiceSession({
     function onFailure(err: unknown) {
       if (controller.signal.aborted) return;
       stop();
-      setError(microphoneError(err));
+      dispatch({ type: 'HANG_UP', error: microphoneError(err) });
     }
 
     try {
       const input = await startVoiceMicrophone({
         onSpeaking: (active) => {
-          setSpeaking(active);
+          dispatch({ type: 'SET_USER_SPEAKING', speaking: active });
           if (aiActiveRef.current && !mutedRef.current) {
             // 播报期间检测到人声：柔和闪避音量但不停播，等待两层判定结果
             volumeCbRef.current(active ? DUCKED_VOLUME : 1);
@@ -207,19 +195,11 @@ export function useVoiceSession({
       }, controller.signal);
       if (controller.signal.aborted) return;
       microphoneRef.current = input;
-      setPhase('active');
+      dispatch({ type: 'SET_CONNECTION_PHASE', connectionPhase: 'active' });
     } catch (err) {
       onFailure(err);
     }
-  }, [flashHint, stop]);
+  }, [dispatch, flashHint, stop]);
 
-  return {
-    phase,
-    speaking: muted ? false : speaking,
-    checkingBargeIn: aiActive ? checkingBargeIn : false,
-    bargeInHint,
-    error,
-    start,
-    stop,
-  };
+  return { start, stop };
 }

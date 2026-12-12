@@ -5,27 +5,41 @@ const TURN_SELECTOR = '[data-conversation-turn]';
 const TURN_TOP_GAP = 20;
 const BOTTOM_GAP = 32;
 
-export function useConversationScroll(threadId: string | undefined, runtime: ThreadChatRuntime) {
+export function useConversationScroll(
+  threadId: string | undefined,
+  runtime: Pick<ThreadChatRuntime, 'messages' | 'pendingInterrupt'>,
+) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const followingLatest = useRef(true);
   const jumpPosition = useRef<number | null>(null);
+  const followRafRef = useRef<number | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string>();
   const { messages, pendingInterrupt } = runtime;
+
+  const cancelFollowFrame = useCallback(() => {
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+  }, []);
 
   useLayoutEffect(() => {
     followingLatest.current = true;
     jumpPosition.current = null;
-  }, [threadId]);
+    cancelFollowFrame();
+    return cancelFollowFrame;
+  }, [cancelFollowFrame, threadId]);
 
   useLayoutEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || !followingLatest.current) return;
+    if (!followingLatest.current || followRafRef.current !== null) return;
 
-    viewport.scrollTop = viewport.scrollHeight;
-    const frame = requestAnimationFrame(() => {
-      if (followingLatest.current) setActiveTurnId(undefined);
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = null;
+      const viewport = viewportRef.current;
+      if (!viewport || !followingLatest.current) return;
+      viewport.scrollTop = viewport.scrollHeight;
+      setActiveTurnId(undefined);
     });
-    return () => cancelAnimationFrame(frame);
   }, [messages, pendingInterrupt, threadId]);
 
   // 监听对话滚动容器高度变化（软键盘弹起、多行输入增高、HITL 卡片展开等）：
@@ -52,7 +66,7 @@ export function useConversationScroll(threadId: string | undefined, runtime: Thr
     return () => observer.disconnect();
   }, [threadId]);
 
-  function onHistoryScroll() {
+  const onHistoryScroll = useCallback(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
 
@@ -73,28 +87,33 @@ export function useConversationScroll(threadId: string | undefined, runtime: Thr
       activeAnchor = anchor;
     }
     setActiveTurnId(activeAnchor?.dataset.conversationTurn);
-  }
+  }, []);
 
-  function navigateToTurn(id: string) {
+  const navigateToTurn = useCallback((id: string) => {
     const viewport = viewportRef.current;
     const anchor = viewport && Array.from(viewport.querySelectorAll<HTMLElement>(TURN_SELECTOR))
       .find((element) => element.dataset.conversationTurn === id);
     if (!viewport || !anchor) return;
 
+    cancelFollowFrame();
     followingLatest.current = false;
     viewport.scrollTop += anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top - TURN_TOP_GAP;
     jumpPosition.current = viewport.scrollTop;
     setActiveTurnId(id);
-  }
+  }, [cancelFollowFrame]);
 
   const followLatestReply = useCallback(() => {
     jumpPosition.current = null;
     followingLatest.current = true;
     setActiveTurnId(undefined);
-    const viewport = viewportRef.current;
-    if (viewport) {
-      viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-    }
+    if (followRafRef.current !== null) return;
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = null;
+      const viewport = viewportRef.current;
+      if (viewport && followingLatest.current) {
+        viewport.scrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      }
+    });
   }, []);
 
   return { viewportRef, activeTurnId, onHistoryScroll, navigateToTurn, followLatestReply };

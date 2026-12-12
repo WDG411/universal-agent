@@ -49,6 +49,7 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         upstream_names: frozenset[str],
         *,
         model_id: str | None = None,
+        model_ids: Collection[str] | None = None,
         require_enabled: bool = True,
     ) -> list[tuple[ModelEntry, ModelPlatform]]:
         statement = (
@@ -65,6 +66,11 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         )
         if model_id is not None:
             statement = statement.where(ModelEntry.id == model_id)
+        if model_ids is not None:
+            ids = tuple(model_ids)
+            if not ids:
+                return []
+            statement = statement.where(ModelEntry.id.in_(ids))
         if require_enabled:
             statement = statement.where(ModelEntry.enabled.is_(True))
         return [(model, platform) for model, platform in await self.session.execute(statement)]

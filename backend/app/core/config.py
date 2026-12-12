@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import threading
 from typing import Literal
 from urllib.parse import quote_plus
 
@@ -12,12 +13,45 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 APP_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE_PATH = APP_ROOT / ".env"
 
+_ENV_CACHE_LOCK = threading.Lock()
+_ENV_FILE_CACHE: tuple[Path, int, int, dict[str, str]] | None = None
+
+
+def clear_merged_env_cache() -> None:
+    """清空 .env 解析缓存（供测试或热更新钩子调用）。"""
+    global _ENV_FILE_CACHE
+    with _ENV_CACHE_LOCK:
+        _ENV_FILE_CACHE = None
+
+
+def _load_dotenv_cached(env_path: Path) -> dict[str, str]:
+    global _ENV_FILE_CACHE
+    try:
+        st = env_path.stat()
+    except OSError:
+        return {}
+    mtime_ns = st.st_mtime_ns
+    size = st.st_size
+    with _ENV_CACHE_LOCK:
+        if (
+            _ENV_FILE_CACHE is not None
+            and _ENV_FILE_CACHE[0] == env_path
+            and _ENV_FILE_CACHE[1] == mtime_ns
+            and _ENV_FILE_CACHE[2] == size
+        ):
+            return dict(_ENV_FILE_CACHE[3])
+
+    file_values = dotenv_values(env_path)
+    parsed = {k: v for k, v in file_values.items() if v is not None}
+    with _ENV_CACHE_LOCK:
+        _ENV_FILE_CACHE = (env_path, mtime_ns, size, parsed)
+    return dict(parsed)
+
 
 # 以模块所在目录定位 .env，避免从 IDE 或其他目录启动时读取错误配置；同名进程环境变量拥有优先级。
 def load_merged_env() -> dict[str, str]:
-    """加载 .env 与系统环境变量的合并字典（系统环境变量优先级高于 .env）"""
-    file_values = dotenv_values(ENV_FILE_PATH) if ENV_FILE_PATH.exists() else {}
-    merged: dict[str, str] = {k: v for k, v in file_values.items() if v is not None}
+    """加载 .env 与系统环境变量的合并字典（基于 mtime_ns 缓存 .env 文件，进程环境变量始终优先）"""
+    merged = _load_dotenv_cached(ENV_FILE_PATH)
     merged.update(os.environ)
     return merged
 
@@ -167,9 +201,11 @@ class LoggingSettings(EnvSettings):
 
 
 class ReviewSettings(EnvSettings):
-    """输出合规审核规则目录配置（留空时默认读取引擎内置 policies/ 目录）"""
+    """输出合规审核规则目录与调度策略配置（留空时默认读取引擎内置 policies/ 目录）"""
 
     policy_dir: str = Field(alias="REVIEW_POLICY_DIR", default="")
+    voice_enabled: bool = Field(alias="REVIEW_VOICE_ENABLED", default=False)
+    skip_when_no_rules: bool = Field(alias="REVIEW_SKIP_WHEN_NO_RULES", default=True)
 
     @property
     def policy_path(self) -> Path | None:

@@ -4,7 +4,8 @@
 - 启用 `streaming_mode=2`（流式分块）+ `media_type="wav"`（`api_v2.py` 首包带 44 字节 WAV 采样率头，
   后续所有分片自动切换为 `raw` 原始 PCM 字节流，兼顾真流式直出与自动采样率识别）；
 - 使用 `chunk_size=4096`（约 64ms @ 32kHz）避免 64KB HTTP 分块攒包延迟；
-- 按端点复用常驻 HTTP 连接池并通过 `EndpointCircuitBreaker` 短时熔断。
+- 按端点复用常驻 HTTP 连接池并通过 `EndpointCircuitBreaker` 短时熔断；
+- 端点锁仅覆盖权重切换临界区（`/set_gpt_weights` + `/set_sovits_weights`），流式 `/tts` 期间释放以支持多句并发。
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ def reset_gptsovits_endpoint_state() -> None:
 
 
 def _get_endpoint_lock(base_url: str) -> asyncio.Lock:
-    """按事件循环与 base_url 获取互斥锁，串行保护权重切换与 /tts 合成临界区。"""
+    """按事件循环与 base_url 获取互斥锁，仅用于串行保护权重切换临界区。"""
     loop = asyncio.get_running_loop()
     with _state_lock:
         locks = _endpoint_locks_by_loop.get(loop)
@@ -101,26 +102,30 @@ class GptSovitsTtsAdapter:
             if _loaded_weights_by_endpoint.get(self._base_url) == desired:
                 return
 
-        for endpoint, param_key, weight_path in (
-            ("/set_gpt_weights", "weights_path", desired[0]),
-            ("/set_sovits_weights", "weights_path", desired[1]),
-        ):
-            await self._http.get(
-                endpoint,
-                params={param_key: weight_path},
-                client=client,
-                error_prefix="GPT-SoVITS 切换权重失败",
-            )
+        async with _get_endpoint_lock(self._base_url):
+            with _state_lock:
+                if _loaded_weights_by_endpoint.get(self._base_url) == desired:
+                    return
 
-        with _state_lock:
-            _loaded_weights_by_endpoint[self._base_url] = desired
+            for endpoint, param_key, weight_path in (
+                ("/set_gpt_weights", "weights_path", desired[0]),
+                ("/set_sovits_weights", "weights_path", desired[1]),
+            ):
+                await self._http.get(
+                    endpoint,
+                    params={param_key: weight_path},
+                    client=client,
+                    error_prefix="GPT-SoVITS 切换权重失败",
+                )
+
+            with _state_lock:
+                _loaded_weights_by_endpoint[self._base_url] = desired
 
     async def prewarm(self) -> None:
         """预加载当前音色对应的 GPT/SoVITS 权重至推理服务，避免首轮合成冷启动阻塞。"""
         assets = find_gptsovits_voice_assets(self._voice_dir)
-        async with _get_endpoint_lock(self._base_url):
-            async with self._http.open_client() as client:
-                await self._ensure_weights_loaded(client, assets)
+        async with self._http.open_client() as client:
+            await self._ensure_weights_loaded(client, assets)
 
     async def synthesize(self, request: TtsRequest) -> AsyncGenerator[bytes, None]:
         assets = find_gptsovits_voice_assets(self._voice_dir)
@@ -141,18 +146,17 @@ class GptSovitsTtsAdapter:
             payload["ref_audio_path"] = str(assets.ref_audio)
 
         try:
-            async with _get_endpoint_lock(self._base_url):
-                async with self._http.open_client() as client:
-                    await self._ensure_weights_loaded(client, assets)
-                    async for chunk in self._http.stream_post(
-                        "/tts",
-                        json=payload,
-                        chunk_size=_STREAM_CHUNK_BYTES,
-                        client=client,
-                        error_prefix="GPT-SoVITS 合成失败",
-                        empty_audio_message="GPT-SoVITS 未返回任何音频数据",
-                    ):
-                        yield chunk
+            async with self._http.open_client() as client:
+                await self._ensure_weights_loaded(client, assets)
+                async for chunk in self._http.stream_post(
+                    "/tts",
+                    json=payload,
+                    chunk_size=_STREAM_CHUNK_BYTES,
+                    client=client,
+                    error_prefix="GPT-SoVITS 合成失败",
+                    empty_audio_message="GPT-SoVITS 未返回任何音频数据",
+                ):
+                    yield chunk
         except SpeechProviderError:
             if self._http.circuit_breaker.is_open(self._base_url):
                 with _state_lock:

@@ -1,7 +1,7 @@
 """本地独立语音推理 HTTP 客户端与端点熔断器。
 
 统一封装本地 GPU TTS（Qwen3-TTS）、本地 GPU ASR（Qwen3-ASR）与 GPT-SoVITS 适配器的：
-- `httpx.AsyncClient(trust_env=False)` 懒加载与作用域复用生命周期（支持测试 `transport` 注入）；
+- 按事件循环与 `base_url` 共享的进程级 `httpx.AsyncClient(trust_env=False)` 连接池（支持测试 `transport` 注入与关闭/重置钩子）；
 - 可选 Bearer Token 鉴权头与统一 connect/read/write/pool 超时配置；
 - 统一网络/HTTP 错误映射（`SpeechProviderError` / `SpeechEmptyAudioError`）；
 - 线程安全的 `EndpointCircuitBreaker`（连续 N 次传输/5xx 失败后熔断、冷却期自动半开、成功即复位）。
@@ -9,11 +9,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 import threading
 import time
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 
@@ -22,6 +24,58 @@ from app.core.logging import get_logger
 from .audio_codec import SpeechEmptyAudioError, SpeechProviderError
 
 logger = get_logger(__name__)
+
+_ORIGINAL_ASYNC_CLIENT = httpx.AsyncClient
+_SHARED_POOL_LIMITS = httpx.Limits(max_connections=32, max_keepalive_connections=16)
+_shared_pool_lock = threading.Lock()
+_shared_clients_by_loop: WeakKeyDictionary[
+    asyncio.AbstractEventLoop,
+    dict[tuple[str, float | None, float | None, float | None, float | None], httpx.AsyncClient],
+] = WeakKeyDictionary()
+
+
+def _get_shared_async_client(base_url: str, timeout: httpx.Timeout) -> httpx.AsyncClient:
+    """按当前事件循环、base_url 与超时档位获取或创建进程级共享 httpx.AsyncClient 连接池。"""
+    loop = asyncio.get_running_loop()
+    pool_key = (base_url, timeout.connect, timeout.read, timeout.write, timeout.pool)
+    with _shared_pool_lock:
+        clients = _shared_clients_by_loop.get(loop)
+        if clients is None:
+            clients = {}
+            _shared_clients_by_loop[loop] = clients
+        client = clients.get(pool_key)
+        if client is None or getattr(client, "is_closed", False):
+            client = httpx.AsyncClient(
+                timeout=timeout,
+                trust_env=False,
+                limits=_SHARED_POOL_LIMITS,
+            )
+            clients[pool_key] = client
+        return client
+
+
+async def close_shared_speech_http_clients() -> None:
+    """关闭当前事件循环内所有共享的本地语音 HTTP 连接池（应用停机或测试收尾调用）。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    with _shared_pool_lock:
+        clients = _shared_clients_by_loop.pop(loop, None)
+    if not clients:
+        return
+    for client in clients.values():
+        if not getattr(client, "is_closed", False):
+            try:
+                await client.aclose()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("关闭共享语音 HTTP 客户端失败", error=str(exc))
+
+
+def reset_shared_speech_http_clients() -> None:
+    """清空共享连接池索引（用于单元测试隔离）。"""
+    with _shared_pool_lock:
+        _shared_clients_by_loop.clear()
 
 
 class EndpointCircuitBreaker:
@@ -169,9 +223,12 @@ class LocalSpeechHttpClient:
 
     @asynccontextmanager
     async def open_client(self) -> AsyncGenerator[httpx.AsyncClient, None]:
-        """复用已打开的共享客户端；单次调用场景自动创建并在退出时关闭。"""
+        """优先复用显式打开的客户端或按 base_url 共享的进程级连接池；注入自定义 transport 或测试替身时使用临时客户端。"""
         if self._client is not None and not getattr(self._client, "is_closed", False):
             yield self._client
+            return
+        if self._transport is None and self._base_url and httpx.AsyncClient is _ORIGINAL_ASYNC_CLIENT:
+            yield _get_shared_async_client(self._base_url, self._timeout)
             return
         async with self._create_async_client() as client:
             yield client
@@ -315,7 +372,9 @@ class LocalSpeechHttpClient:
 
         async def _iter_with(active_client: httpx.AsyncClient) -> AsyncGenerator[bytes, None]:
             nonlocal emitted
-            async with active_client.stream("POST", url, json=json, headers=merged_headers) as response:
+            async with active_client.stream(
+                "POST", url, json=json, headers=merged_headers,
+            ) as response:
                 if response.status_code >= 400:
                     raw_err = await response.aread()
                     detail = raw_err.decode("utf-8", errors="replace")

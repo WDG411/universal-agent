@@ -7,7 +7,12 @@ from .dashscope import (
     SpeechProviderError,
     VoiceStatus,
 )
-from .http_client import EndpointCircuitBreaker, LocalSpeechHttpClient
+from .http_client import (
+    EndpointCircuitBreaker,
+    LocalSpeechHttpClient,
+    close_shared_speech_http_clients,
+    reset_shared_speech_http_clients,
+)
 from .local import (
     BUILTIN_EDGE_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
@@ -52,6 +57,7 @@ from .package_registry import (
     SherpaOnnxPackageHandler,
     VoicePackageHandler,
     VoicePackageRegistry,
+    clear_gptsovits_asset_cache,
     find_gptsovits_voice_assets,
     is_gptsovits_dir_ready,
     is_self_owned_voice,
@@ -159,6 +165,8 @@ __all__ = [
     "VoicePackageHandler",
     "VoicePackageRegistry",
     "VoiceStatus",
+    "clear_gptsovits_asset_cache",
+    "close_shared_speech_http_clients",
     "collect_sensevoice_assets",
     "ensure_sensevoice_model_downloaded",
     "extract_onnx_voice_zip",
@@ -183,6 +191,7 @@ __all__ = [
     "write_onnx_voice_zip",
     "remove_onnx_voice_dir",
     "reset_gptsovits_endpoint_state",
+    "reset_shared_speech_http_clients",
     "synthesize_edge_tts",
     "synthesize_local_onnx_wav",
     "transcribe_local_qwen_asr",

@@ -34,7 +34,7 @@ def test_translator_node_lifecycle_and_nostream_filtering():
     )
     assert silent == []
     # 某些 Provider 的结构化输出不会带上 nostream 标签，由节点来源兜底拦截。
-    for node_name in ("route_node", "review_node"):
+    for node_name in ("route_node",):
         chunks = translator.handle_chunk(
             (), "messages",
             (AIMessageChunk(content='{"branch":"normal"}'), {"langgraph_node": node_name}),

@@ -18,7 +18,7 @@ export interface ComposerOptions {
   onSelectModel: (role: ModelRole, model: string) => void;
   onToggleKnowledgeBase: (kbId: string) => void;
   onOpenKnowledgeWorkspace: () => void;
-  onSendMessage: (content: string, options?: { voiceMode?: boolean }) => void;
+  onSendMessage: (content: string) => void;
   onStopStreaming: () => void;
 }
 

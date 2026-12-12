@@ -13,10 +13,9 @@ from app.infra.database import open_session
 from app.infra.llm import ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS
 from app.infra.llm.roles import ROLE_SPECS
-from app.infra.pg_listener import PgListenLoop
 
 from .models import ModelEntry, ModelPlatform, RoleBinding
-from .repository import CHANGE_CHANNEL, ModelCatalogRepository
+from .repository import ModelCatalogRepository
 
 logger = get_logger(__name__)
 _KIND_SECTION = {"chat": "models", "embedding": "embeddings", "rerank": "rerankers"}
@@ -141,26 +140,3 @@ async def get_user_catalog(user_id: int) -> ModelRegistry:
     """确保指定账号的模型目录已同步到最新版本并返回其 ModelRegistry。"""
     await refresh_model_catalog(user_id)
     return model_registry.for_user(user_id)
-
-
-async def listen_for_model_changes() -> None:
-    """通过 PostgreSQL LISTEN/NOTIFY 订阅模型目录变更并增量刷新已缓存账号。"""
-
-    async def _on_connect() -> None:
-        await refresh_model_catalog(force=True)
-        set_catalog_listener_healthy(True)
-
-    async def _on_notify(_channel: str, payload: str) -> None:
-        if payload.isdecimal():
-            owner = int(payload)
-            if model_registry.is_cached(owner):
-                await refresh_model_catalog(owner, force=True)
-
-    loop = PgListenLoop(
-        CHANGE_CHANNEL,
-        _on_notify,
-        on_connect=_on_connect,
-        on_disconnect=lambda: set_catalog_listener_healthy(False),
-        label="model_catalog",
-    )
-    await loop.run_forever()

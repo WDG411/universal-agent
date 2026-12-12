@@ -1,13 +1,14 @@
 """统一语音对话流水线（VoiceTurnPipeline）：
 
-将「输入解析（文本 / ASR）→ ChatService 流消费 → 可插拔断句策略 → 并发有序 TTS（Semaphore + 有序 Drainer）→ 合规拦截级联取消」
-收敛为传输协议无关的深模块，由 WebSocket 与 SSE 薄适配器各自实现 VoiceTransportAdapter 协议。
+将「输入解析（文本 / ASR）→ ChatService 流消费 → 可插拔断句策略（ClauseSplitter）→
+并发有序 TTS（Semaphore + AudioDecodePolicy + 有序 Drainer）→ 合规拦截级联取消」
+收敛为传输协议无关的深模块，由 WebSocket、SSE 与 LiveKit WebRTC 共享。
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 import re
@@ -44,6 +45,9 @@ _SENTENCE_END_RE = re.compile(r"[。！？!?；;\n]|\.(?=\s)")
 _FIRST_CLAUSE_RE = re.compile(r"[，,、：:。！？!?；;\n]|\.(?=\s)")
 _COMMA_RE = re.compile(r"[，,、：:]")
 
+# 20ms @ 24kHz s16le mono = 480 samples * 2 bytes = 960 bytes（与 LiveKit 音频帧粒度对齐）
+_WEBRTC_PCM_MIN_EMIT_BYTES = 960
+
 
 def has_spoken_chars(text: str) -> bool:
     return any(ch.isalnum() for ch in text)
@@ -75,70 +79,45 @@ class SentenceSplitter(Protocol):
     def flush(self) -> list[str]: ...
 
 
-class StandardSentenceSplitter:
-    """标准流式断句策略：按句末标点切分完整短句，兼顾韵律自然度与吞吐。"""
+@dataclass(frozen=True, slots=True)
+class ClauseSplitterConfig:
+    """参数化流式切句器配置：统一覆盖标准、低延迟与 WebRTC 极速三种切分档位。"""
 
-    _MIN_SENTENCE_CHARS = 10
-    _MAX_CHUNK_CHARS = 140
-
-    def __init__(self) -> None:
-        self._full = ""
-        self._cursor = 0
-
-    def feed(self, chunk: str) -> list[str]:
-        if not chunk:
-            return []
-        self._full += chunk
-        return self._extract(flush=False)
-
-    def flush(self) -> list[str]:
-        return self._extract(flush=True)
-
-    def _extract(self, *, flush: bool) -> list[str]:
-        if not flush and self._full.count("```") % 2 == 1:
-            return []
-        if "```" in self._full[self._cursor:]:
-            tail = CODE_BLOCK_RE.sub(" 代码见文字回复。", self._full[self._cursor:])
-            self._full = self._full[:self._cursor] + tail
-        remaining = self._full[self._cursor:]
-        if not remaining:
-            return []
-
-        sentences: list[str] = []
-        consumed = 0
-        for match in _SENTENCE_END_RE.finditer(remaining):
-            end_idx = match.end()
-            cleaned = clean_spoken_fragment(remaining[consumed:end_idx])
-            if len(cleaned) >= self._MIN_SENTENCE_CHARS or (flush and cleaned):
-                sentences.append(cleaned)
-                consumed = end_idx
-
-        if not flush and len(remaining) - consumed >= self._MAX_CHUNK_CHARS:
-            cleaned = clean_spoken_fragment(remaining[consumed:consumed + self._MAX_CHUNK_CHARS])
-            if cleaned:
-                sentences.append(cleaned)
-            consumed += self._MAX_CHUNK_CHARS
-
-        if flush and consumed < len(remaining):
-            tail = clean_spoken_fragment(remaining[consumed:])
-            if tail and has_spoken_chars(tail):
-                sentences.append(tail)
-            consumed = len(remaining)
-
-        self._cursor += consumed
-        return sentences
+    sentence_min_chars: int = 10
+    max_chunk_chars: int = 140
+    first_clause_min_chars: int | None = None
+    first_clause_hard_chars: int | None = None
+    first_clause_punct_slack: int = 0
+    long_comma_split_chars: int | None = None
 
 
-class FastSentenceSplitter:
-    """低延迟流式断句策略：首句遇标点满 4 字或无标点满 16 字即刻触发 TTS，显著降低首字发声延迟（TTFA）。"""
+STANDARD_SPLITTER_CONFIG = ClauseSplitterConfig(
+    sentence_min_chars=10,
+    max_chunk_chars=140,
+)
+FAST_SPLITTER_CONFIG = ClauseSplitterConfig(
+    first_clause_min_chars=4,
+    first_clause_hard_chars=16,
+    first_clause_punct_slack=4,
+    sentence_min_chars=8,
+    long_comma_split_chars=24,
+    max_chunk_chars=80,
+)
+WEBRTC_SPLITTER_CONFIG = ClauseSplitterConfig(
+    first_clause_min_chars=4,
+    first_clause_hard_chars=12,
+    first_clause_punct_slack=3,
+    sentence_min_chars=6,
+    long_comma_split_chars=18,
+    max_chunk_chars=64,
+)
 
-    _FIRST_CLAUSE_MIN_CHARS = 4
-    _FIRST_CLAUSE_HARD_CHARS = 16
-    _NEXT_SENTENCE_MIN_CHARS = 8
-    _LONG_COMMA_SPLIT_CHARS = 24
-    _MAX_CHUNK_CHARS = 80
 
-    def __init__(self) -> None:
+class ClauseSplitter:
+    """统一参数化流式断句器：屏蔽代码块、Markdown 噪声并按配置档位切分口语分句。"""
+
+    def __init__(self, config: ClauseSplitterConfig = STANDARD_SPLITTER_CONFIG) -> None:
+        self._config = config
         self._full = ""
         self._cursor = 0
         self._emitted_count = 0
@@ -162,7 +141,8 @@ class FastSentenceSplitter:
         if not remaining:
             return []
 
-        sentences: list[str] = []
+        cfg = self._config
+        clauses: list[str] = []
         consumed = 0
 
         while True:
@@ -170,54 +150,62 @@ class FastSentenceSplitter:
             if not slice_text:
                 break
 
-            if self._emitted_count == 0:
+            if (
+                self._emitted_count == 0
+                and cfg.first_clause_hard_chars is not None
+                and cfg.first_clause_min_chars is not None
+            ):
                 m = _FIRST_CLAUSE_RE.search(slice_text)
-                if m is not None and m.end() <= self._FIRST_CLAUSE_HARD_CHARS + 4:
+                if m is not None and m.end() <= cfg.first_clause_hard_chars + cfg.first_clause_punct_slack:
                     cleaned = clean_spoken_fragment(slice_text[:m.end()])
-                    if has_spoken_chars(cleaned) and (len(cleaned) >= self._FIRST_CLAUSE_MIN_CHARS or flush):
-                        sentences.append(cleaned)
+                    if has_spoken_chars(cleaned) and (len(cleaned) >= cfg.first_clause_min_chars or flush):
+                        clauses.append(cleaned)
                         self._emitted_count += 1
                         consumed += m.end()
                         continue
-                if not flush and len(slice_text) >= self._FIRST_CLAUSE_HARD_CHARS:
-                    cut = self._FIRST_CLAUSE_HARD_CHARS
+                if not flush and len(slice_text) >= cfg.first_clause_hard_chars:
+                    cut = cfg.first_clause_hard_chars
                     if cut < len(slice_text) and _SENTENCE_END_RE.match(slice_text[cut]):
                         cut += 1
                     cleaned = clean_spoken_fragment(slice_text[:cut])
                     if has_spoken_chars(cleaned):
-                        sentences.append(cleaned)
+                        clauses.append(cleaned)
                         self._emitted_count += 1
                     consumed += cut
                     continue
 
-            m = _SENTENCE_END_RE.search(slice_text)
-            if m is not None:
+            matched_sentence = False
+            for idx, m in enumerate(_SENTENCE_END_RE.finditer(slice_text)):
                 cleaned = clean_spoken_fragment(slice_text[:m.end()])
-                if has_spoken_chars(cleaned) and (len(cleaned) >= self._NEXT_SENTENCE_MIN_CHARS or flush):
-                    sentences.append(cleaned)
+                if has_spoken_chars(cleaned) and (len(cleaned) >= cfg.sentence_min_chars or flush):
+                    clauses.append(cleaned)
                     self._emitted_count += 1
                     consumed += m.end()
-                    continue
-                if not has_spoken_chars(cleaned):
+                    matched_sentence = True
+                    break
+                if idx == 0 and not has_spoken_chars(cleaned):
                     consumed += m.end()
-                    continue
+                    matched_sentence = True
+                    break
+            if matched_sentence:
+                continue
 
-            if len(slice_text) >= self._LONG_COMMA_SPLIT_CHARS:
-                cm = _COMMA_RE.search(slice_text, self._NEXT_SENTENCE_MIN_CHARS)
+            if cfg.long_comma_split_chars is not None and len(slice_text) >= cfg.long_comma_split_chars:
+                cm = _COMMA_RE.search(slice_text, cfg.sentence_min_chars)
                 if cm is not None:
                     cleaned = clean_spoken_fragment(slice_text[:cm.end()])
                     if has_spoken_chars(cleaned):
-                        sentences.append(cleaned)
+                        clauses.append(cleaned)
                         self._emitted_count += 1
                         consumed += cm.end()
                         continue
 
-            if not flush and len(slice_text) >= self._MAX_CHUNK_CHARS:
-                cleaned = clean_spoken_fragment(slice_text[:self._MAX_CHUNK_CHARS])
+            if not flush and len(slice_text) >= cfg.max_chunk_chars:
+                cleaned = clean_spoken_fragment(slice_text[:cfg.max_chunk_chars])
                 if has_spoken_chars(cleaned):
-                    sentences.append(cleaned)
+                    clauses.append(cleaned)
                     self._emitted_count += 1
-                consumed += self._MAX_CHUNK_CHARS
+                consumed += cfg.max_chunk_chars
                 continue
 
             break
@@ -225,12 +213,33 @@ class FastSentenceSplitter:
         if flush and consumed < len(remaining):
             tail = clean_spoken_fragment(remaining[consumed:])
             if has_spoken_chars(tail):
-                sentences.append(tail)
+                clauses.append(tail)
                 self._emitted_count += 1
             consumed = len(remaining)
 
         self._cursor += consumed
-        return sentences
+        return clauses
+
+
+class StandardSentenceSplitter(ClauseSplitter):
+    """标准流式断句策略：按句末标点切分完整短句，兼顾韵律自然度与吞吐。"""
+
+    def __init__(self) -> None:
+        super().__init__(STANDARD_SPLITTER_CONFIG)
+
+
+class FastSentenceSplitter(ClauseSplitter):
+    """低延迟流式断句策略：首句遇标点满 4 字或无标点满 16 字即刻触发 TTS，显著降低首字发声延迟（TTFA）。"""
+
+    def __init__(self) -> None:
+        super().__init__(FAST_SPLITTER_CONFIG)
+
+
+class WebRtcClauseSplitter(ClauseSplitter):
+    """WebRTC 专用极速断句器：首句满 4 字遇任意标点或无标点满 12 字即刻触发流式 TTS。"""
+
+    def __init__(self) -> None:
+        super().__init__(WEBRTC_SPLITTER_CONFIG)
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,8 +261,114 @@ class VoiceTurnInput:
     max_tts_concurrency: int = 2
 
 
+class AudioSink(Protocol):
+    """单句音频输出接收端协议，将解码策略与下游有序队列解耦。"""
+
+    async def emit(self, media_type: str, audio: bytes) -> None: ...
+
+
+class AudioDecodePolicy(Protocol):
+    """TTS 音频流解码与发送策略协议（Strategy Seam）。"""
+
+    async def decode_stream(
+        self,
+        *,
+        stream: AsyncIterator[bytes],
+        media_type: str,
+        turn: VoiceTurnInput,
+        sink: AudioSink,
+        is_cancelled: Callable[[], bool],
+    ) -> None: ...
+
+
+class ClassicAudioDecodePolicy:
+    """经典 WS/SSE 解码策略：按 turn.stream_pcm 决定实时 PCM 解码或整句合包输出。"""
+
+    async def decode_stream(
+        self,
+        *,
+        stream: AsyncIterator[bytes],
+        media_type: str,
+        turn: VoiceTurnInput,
+        sink: AudioSink,
+        is_cancelled: Callable[[], bool],
+    ) -> None:
+        if turn.stream_pcm and StreamingPcmDecoder.supports_media_type(media_type):
+            decoder = StreamingPcmDecoder(media_type)
+            async with aclosing(stream):
+                async for part in stream:
+                    if is_cancelled():
+                        return
+                    for pcm_chunk in await asyncio.to_thread(decoder.feed, part):
+                        await sink.emit(PCM_STREAM_MEDIA_TYPE, pcm_chunk)
+            if not is_cancelled():
+                for pcm_chunk in await asyncio.to_thread(decoder.flush):
+                    await sink.emit(PCM_STREAM_MEDIA_TYPE, pcm_chunk)
+            return
+
+        chunks: list[bytes] = []
+        async with aclosing(stream):
+            async for part in stream:
+                if is_cancelled():
+                    return
+                chunks.append(part)
+        merged = b"".join(chunks)
+        if merged and not is_cancelled():
+            await sink.emit(media_type, merged)
+
+
+class StreamingPcmDecodePolicy:
+    """WebRTC 全流式解码策略：20ms 粒度实时解码 PCM；非支持格式亦零合包直推。"""
+
+    def __init__(self, *, min_emit_bytes: int = _WEBRTC_PCM_MIN_EMIT_BYTES) -> None:
+        self._min_emit_bytes = max(2, min_emit_bytes)
+
+    async def decode_stream(
+        self,
+        *,
+        stream: AsyncIterator[bytes],
+        media_type: str,
+        turn: VoiceTurnInput,
+        sink: AudioSink,
+        is_cancelled: Callable[[], bool],
+    ) -> None:
+        del turn
+        if StreamingPcmDecoder.supports_media_type(media_type):
+            decoder = StreamingPcmDecoder(
+                media_type,
+                min_emit_bytes=self._min_emit_bytes,
+            )
+            async with aclosing(stream):
+                async for part in stream:
+                    if is_cancelled():
+                        return
+                    for pcm_chunk in await asyncio.to_thread(decoder.feed, part):
+                        await sink.emit(PCM_STREAM_MEDIA_TYPE, pcm_chunk)
+            if not is_cancelled():
+                for pcm_chunk in await asyncio.to_thread(decoder.flush):
+                    await sink.emit(PCM_STREAM_MEDIA_TYPE, pcm_chunk)
+            return
+
+        async with aclosing(stream):
+            async for part in stream:
+                if is_cancelled():
+                    return
+                if part:
+                    await sink.emit(media_type, part)
+
+
+class _QueueAudioSink:
+    __slots__ = ("_queue",)
+
+    def __init__(self, queue: asyncio.Queue[tuple[str, bytes] | Exception | None]) -> None:
+        self._queue = queue
+
+    async def emit(self, media_type: str, audio: bytes) -> None:
+        await self._queue.put((media_type, audio))
+
+
 class VoiceTransportAdapter(Protocol):
-    """传输层适配协议（Adapter Seam）：屏蔽 WebSocket 二进制帧与 SSE 文本帧的编码差异。"""
+    """传输层适配协议（Adapter Seam）：屏蔽 WebSocket 二进制帧、SSE 文本帧与 LiveKit AudioSource 差异。"""
 
     async def on_transcript(self, text: str) -> None: ...
 
@@ -273,7 +388,7 @@ class VoiceTransportAdapter(Protocol):
 
 
 class VoiceTurnPipeline:
-    """单轮语音对话核心编排管道：解耦传输帧格式、断句策略与并发有序 TTS 调度。"""
+    """单轮语音对话核心编排管道：解耦传输帧格式、断句策略、音频解码策略与并发有序 TTS 调度。"""
 
     def __init__(
         self,
@@ -281,6 +396,7 @@ class VoiceTurnPipeline:
         voice_service: VoiceService,
         chat_service: ChatService,
         splitter_factory: Callable[[], SentenceSplitter] = StandardSentenceSplitter,
+        decode_policy: AudioDecodePolicy | None = None,
         stop_on_compliance_violation: bool = False,
         stop_on_chat_error: bool = False,
         default_error_code: str = "VOICE_CHAT_ERROR",
@@ -288,6 +404,7 @@ class VoiceTurnPipeline:
         self._voice_service = voice_service
         self._chat_service = chat_service
         self._splitter_factory = splitter_factory
+        self._decode_policy: AudioDecodePolicy = decode_policy or ClassicAudioDecodePolicy()
         self._stop_on_compliance_violation = stop_on_compliance_violation
         self._stop_on_chat_error = stop_on_chat_error
         self._default_error_code = default_error_code
@@ -309,10 +426,14 @@ class VoiceTurnPipeline:
         chat_finished = asyncio.Event()
         tts_notify = asyncio.Event()
 
+        def _is_cancelled() -> bool:
+            return tts_cancelled
+
         async def _synthesize_clause(
             clause: str,
             out_q: asyncio.Queue[tuple[str, bytes] | Exception | None],
         ) -> None:
+            sink = _QueueAudioSink(out_q)
             try:
                 async with tts_sem:
                     payload = PlaybackRequest(
@@ -322,27 +443,13 @@ class VoiceTurnPipeline:
                         text=clause,
                     )
                     stream, media_type = await self._voice_service.preview(turn.user_id, payload)
-                    if turn.stream_pcm and StreamingPcmDecoder.supports_media_type(media_type):
-                        decoder = StreamingPcmDecoder(media_type)
-                        async with aclosing(stream):
-                            async for part in stream:
-                                if tts_cancelled:
-                                    return
-                                for pcm_chunk in await asyncio.to_thread(decoder.feed, part):
-                                    await out_q.put((PCM_STREAM_MEDIA_TYPE, pcm_chunk))
-                        if not tts_cancelled:
-                            for pcm_chunk in await asyncio.to_thread(decoder.flush):
-                                await out_q.put((PCM_STREAM_MEDIA_TYPE, pcm_chunk))
-                    else:
-                        chunks: list[bytes] = []
-                        async with aclosing(stream):
-                            async for part in stream:
-                                if tts_cancelled:
-                                    return
-                                chunks.append(part)
-                        merged = b"".join(chunks)
-                        if merged and not tts_cancelled:
-                            await out_q.put((media_type, merged))
+                    await self._decode_policy.decode_stream(
+                        stream=stream,
+                        media_type=media_type,
+                        turn=turn,
+                        sink=sink,
+                        is_cancelled=_is_cancelled,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -505,14 +612,45 @@ class VoiceTurnPipeline:
         return user_text
 
 
+class WebRtcStreamingPipeline(VoiceTurnPipeline):
+    """LiveKit WebRTC 全流式轮次管线：复用 VoiceTurnPipeline，配置极速切句与 20ms PCM 解码策略。"""
+
+    def __init__(
+        self,
+        *,
+        voice_service: VoiceService,
+        chat_service: ChatService,
+    ) -> None:
+        super().__init__(
+            voice_service=voice_service,
+            chat_service=chat_service,
+            splitter_factory=WebRtcClauseSplitter,
+            decode_policy=StreamingPcmDecodePolicy(min_emit_bytes=_WEBRTC_PCM_MIN_EMIT_BYTES),
+            stop_on_compliance_violation=True,
+            stop_on_chat_error=True,
+            default_error_code="VOICE_WEBRTC_ERROR",
+        )
+
+
 __all__ = [
+    "AudioDecodePolicy",
+    "AudioSink",
     "CODE_BLOCK_RE",
+    "ClassicAudioDecodePolicy",
+    "ClauseSplitter",
+    "ClauseSplitterConfig",
+    "FAST_SPLITTER_CONFIG",
     "FastSentenceSplitter",
+    "STANDARD_SPLITTER_CONFIG",
     "SentenceSplitter",
     "StandardSentenceSplitter",
+    "StreamingPcmDecodePolicy",
     "VoiceTransportAdapter",
     "VoiceTurnInput",
     "VoiceTurnPipeline",
+    "WEBRTC_SPLITTER_CONFIG",
+    "WebRtcClauseSplitter",
+    "WebRtcStreamingPipeline",
     "clean_spoken_fragment",
     "has_spoken_chars",
 ]

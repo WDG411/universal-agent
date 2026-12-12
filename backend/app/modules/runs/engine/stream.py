@@ -37,7 +37,7 @@ from .state import AgentRuntimeContext
 from .turn_timing import latest_assistant_reply, latest_user_message, turn_duration_ms
 
 logger = get_logger(__name__)
-_INTERNAL_MODEL_NODES = {"route_node", "review_node"}
+_INTERNAL_MODEL_NODES = {"route_node"}
 _BRANCH_NAMES = {"chitchat", "normal"}
 _SECRET_TOKEN_RE = re.compile(r"\b(?:sk|Bearer)\s*[-_:]?\s*[A-Za-z0-9._-]{8,}", re.IGNORECASE)
 
@@ -262,8 +262,6 @@ class GraphEventTranslator:
             if (branch := update.get("response_branch")) in _BRANCH_NAMES and self._response_branch is None:
                 self._response_branch = branch
             for message in update.get("messages") or []:
-                if node_name == "review_node" and not isinstance(message, (RemoveMessage, AIMessage)):
-                    continue
                 if is_internal_message(message):
                     continue
                 yield from self._translate_message(message)

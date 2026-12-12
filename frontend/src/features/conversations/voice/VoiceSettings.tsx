@@ -26,7 +26,7 @@ const helpClass = 'mt-0.5 text-xs leading-5 text-slate-500';
 
 export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; onOpenModels: () => void }) {
   const queryClient = useQueryClient();
-  const query = useVoiceConfiguration(accountId);
+  const query = useVoiceConfiguration(accountId, { pollPending: true });
   const config = query.data;
   const preference = useVoicePreferences((state) => state.byAccount[accountId]);
   const select = useVoicePreferences((state) => state.select);

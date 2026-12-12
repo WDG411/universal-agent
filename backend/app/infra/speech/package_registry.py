@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import io
 import json
 from pathlib import Path
+import threading
 from typing import BinaryIO, Protocol
 import zipfile
 
@@ -30,6 +31,65 @@ MAX_GPTSOVITS_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB（兼容双�
 MAX_GPTSOVITS_SINGLE_FILE_BYTES = 1024 * 1024 * 1024       # 1 GiB
 _AUDIO_SUFFIXES = frozenset({".wav", ".flac", ".mp3"})
 _COPY_CHUNK_SIZE = 64 * 1024
+
+_GPTSOVITS_CACHE_MAX = 256
+_gptsovits_cache_lock = threading.Lock()
+_gptsovits_ready_cache: dict[
+    Path,
+    tuple[tuple[int, int, int], tuple[tuple[Path, int, int], ...]],
+] = {}
+_gptsovits_assets_cache: dict[
+    Path,
+    tuple[tuple[int, int, int], tuple[tuple[Path, int, int], ...], "GptSovitsVoiceAssets"],
+] = {}
+
+
+def _dir_stat_key(voice_dir: Path) -> tuple[int, int, int] | None:
+    try:
+        st = voice_dir.stat()
+    except OSError:
+        return None
+    if not voice_dir.is_dir():
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns)
+
+
+def _files_stat_fresh(tracked: tuple[tuple[Path, int, int], ...]) -> bool:
+    for path, expected_mtime_ns, expected_size in tracked:
+        try:
+            st = path.stat()
+        except OSError:
+            return False
+        if st.st_mtime_ns != expected_mtime_ns or st.st_size != expected_size:
+            return False
+    return True
+
+
+def _snapshot_file_stats(paths: list[Path]) -> tuple[tuple[Path, int, int], ...]:
+    snaps: list[tuple[Path, int, int]] = []
+    seen: set[Path] = set()
+    for path in paths:
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        snaps.append((path, st.st_mtime_ns, st.st_size))
+    return tuple(snaps)
+
+
+def clear_gptsovits_asset_cache(voice_dir: Path | None = None) -> None:
+    """清理 GPT-SoVITS 目录就绪与资产定位缓存（用于目录删除/替换或测试隔离）。"""
+    with _gptsovits_cache_lock:
+        if voice_dir is None:
+            _gptsovits_ready_cache.clear()
+            _gptsovits_assets_cache.clear()
+            return
+        resolved = voice_dir.resolve()
+        _gptsovits_ready_cache.pop(resolved, None)
+        _gptsovits_assets_cache.pop(resolved, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,15 +257,40 @@ def _pick_preferred_weight(files: list[Path]) -> Path:
 
 
 def is_gptsovits_dir_ready(voice_dir: Path) -> bool:
-    if not voice_dir.is_dir():
+    dir_key = _dir_stat_key(voice_dir)
+    if dir_key is None:
         return False
-    return any(p.is_file() for p in voice_dir.rglob("*.ckpt")) and any(
-        p.is_file() for p in voice_dir.rglob("*.pth")
-    )
+    resolved = voice_dir.resolve()
+    with _gptsovits_cache_lock:
+        cached = _gptsovits_ready_cache.get(resolved)
+    if cached is not None and cached[0] == dir_key and _files_stat_fresh(cached[1]):
+        return True
+
+    ckpt = next((p for p in voice_dir.rglob("*.ckpt") if p.is_file()), None)
+    pth = next((p for p in voice_dir.rglob("*.pth") if p.is_file()), None) if ckpt is not None else None
+    if ckpt is not None and pth is not None:
+        tracked = _snapshot_file_stats([ckpt, pth])
+        with _gptsovits_cache_lock:
+            if len(_gptsovits_ready_cache) >= _GPTSOVITS_CACHE_MAX:
+                _gptsovits_ready_cache.clear()
+            _gptsovits_ready_cache[resolved] = (dir_key, tracked)
+        return True
+
+    with _gptsovits_cache_lock:
+        _gptsovits_ready_cache.pop(resolved, None)
+    return False
 
 
 def find_gptsovits_voice_assets(voice_dir: Path) -> GptSovitsVoiceAssets:
-    """从已解压的 GPT-SoVITS 音色包目录中定位权重、参考音频与参考文本（支持可选 manifest.json）。"""
+    """从已解压的 GPT-SoVITS 音色包目录中定位权重、参考音频与参考文本（基于目录/文件 mtime_ns 缓存）。"""
+    dir_key = _dir_stat_key(voice_dir)
+    resolved = voice_dir.resolve()
+    if dir_key is not None:
+        with _gptsovits_cache_lock:
+            cached = _gptsovits_assets_cache.get(resolved)
+        if cached is not None and cached[0] == dir_key and _files_stat_fresh(cached[1]):
+            return cached[2]
+
     manifest_path = next((p for p in sorted(voice_dir.rglob("manifest.json")) if p.is_file()), None)
     manifest: dict[str, object] = {}
     if manifest_path is not None:
@@ -222,7 +307,7 @@ def find_gptsovits_voice_assets(voice_dir: Path) -> GptSovitsVoiceAssets:
             return None
         base = manifest_path.parent if manifest_path is not None else voice_dir
         candidate = (base / raw.strip()).resolve()
-        root = voice_dir.resolve()
+        root = resolved
         if (root in candidate.parents or candidate == root) and candidate.is_file():
             return candidate
         return None
@@ -248,19 +333,35 @@ def find_gptsovits_voice_assets(voice_dir: Path) -> GptSovitsVoiceAssets:
         ref_audio = audios[0] if audios else None
 
     ref_text = str(manifest.get("ref_text") or "").strip()
+    sidecar_path: Path | None = None
     if not ref_text and ref_audio is not None:
         sidecar = ref_audio.with_suffix(".txt")
         if sidecar.is_file():
+            sidecar_path = sidecar
             ref_text = sidecar.read_text(encoding="utf-8").strip()
     ref_lang = str(manifest.get("ref_lang") or "zh").strip() or "zh"
 
-    return GptSovitsVoiceAssets(
+    assets = GptSovitsVoiceAssets(
         gpt_weights=gpt_weights,
         sovits_weights=sovits_weights,
         ref_audio=ref_audio,
         ref_text=ref_text,
         ref_lang=ref_lang,
     )
+    if dir_key is not None:
+        tracked_paths = [gpt_weights, sovits_weights]
+        if manifest_path is not None:
+            tracked_paths.append(manifest_path)
+        if ref_audio is not None:
+            tracked_paths.append(ref_audio)
+        if sidecar_path is not None:
+            tracked_paths.append(sidecar_path)
+        tracked_stats = _snapshot_file_stats(tracked_paths)
+        with _gptsovits_cache_lock:
+            if len(_gptsovits_assets_cache) >= _GPTSOVITS_CACHE_MAX:
+                _gptsovits_assets_cache.clear()
+            _gptsovits_assets_cache[resolved] = (dir_key, tracked_stats, assets)
+    return assets
 
 
 VOICE_PACKAGE_REGISTRY = VoicePackageRegistry(

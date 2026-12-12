@@ -429,11 +429,17 @@ def ensure_sensevoice_model_downloaded(
     return _sensevoice_manager.ensure_downloaded(model_dir, urls=urls)
 
 
-async def warmup_sensevoice_model(model_dir: Path) -> None:
-    """应用启动后台非阻塞预热：缺失时自动下载 SenseVoiceSmall，绝不阻塞部署与启动。"""
-    if is_sensevoice_ready(model_dir):
+async def warmup_sensevoice_model(model_dir: Path, *, num_threads: int = 2) -> None:
+    """应用启动后台非阻塞真预热：缺失时先下载，就绪后立即将 OfflineRecognizer 加载进内存消除首轮冷启动。"""
+    if not is_sensevoice_ready(model_dir):
+        await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
+    if not is_sensevoice_ready(model_dir):
         return
-    await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
+    try:
+        from .providers.sherpa_onnx import _load_sensevoice_recognizer
+        await asyncio.to_thread(_load_sensevoice_recognizer, model_dir, num_threads)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("SenseVoiceSmall OfflineRecognizer 后台预热失败", model_dir=str(model_dir), reason=str(exc))
 
 
 _STREAMING_ZIPFORMER_ZIP_LOCK = threading.Lock()

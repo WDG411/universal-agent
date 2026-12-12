@@ -49,12 +49,16 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
   const ticks = useRef(new Map<string, HTMLButtonElement>());
   const bookmarkButton = useRef<HTMLButtonElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const suppressClickTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const touchScrub = useRef<{ pointerId: number; startY: number; moved: boolean; lastId?: string } | null>(null);
   const suppressNextClick = useRef(false);
   const keyboardHelpId = useId();
   const activeIndex = items.findIndex(({ id }) => id === activeId);
 
-  useEffect(() => () => clearTimeout(closeTimer.current), []);
+  useEffect(() => () => {
+    clearTimeout(closeTimer.current);
+    clearTimeout(suppressClickTimer.current);
+  }, []);
 
   useEffect(() => {
     const container = rail.current;
@@ -131,7 +135,8 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
         openPreview(scrub.lastId);
         onNavigate(scrub.lastId);
       }
-      setTimeout(() => { suppressNextClick.current = false; }, 0);
+      clearTimeout(suppressClickTimer.current);
+      suppressClickTimer.current = setTimeout(() => { suppressNextClick.current = false; }, 0);
     }
   }
 

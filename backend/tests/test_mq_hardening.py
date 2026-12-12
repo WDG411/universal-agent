@@ -845,7 +845,7 @@ async def test_handle_chat_compliance_check_full_closure_violation_and_approved(
     assert evt_data["message_id"] == "msg-target-1"
     assert evt_data["violated_rules"] == ["规则A"]
 
-    # 4. 审核通过路径：回写 persist_turn_approved，不发布 compliance_violation
+    # 4. 审核通过路径：回复结束已落盘 review_passed=True，放行直接跳过 RunGate 写锁且不发布 compliance_violation
     updated_states.clear()
     published_events.clear()
 
@@ -871,8 +871,7 @@ async def test_handle_chat_compliance_check_full_closure_violation_and_approved(
         gate=gate,
         thread_events=FakeThreadEvents(),  # type: ignore[arg-type]
     )
-    assert len(updated_states) == 1
-    assert updated_states[0]["values"]["review_passed"] is True
+    assert len(updated_states) == 0
     assert published_events == []
 
 

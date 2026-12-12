@@ -1,11 +1,14 @@
-import { useCallback } from 'react';
+import { lazy, memo, Suspense, useCallback } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { PhoneCall, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { ModelSelections } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
 import { useVoiceCallController } from './useVoiceCallController';
-import { VoiceCallOverlay } from './VoiceCallOverlay';
+
+const VoiceCallOverlay = lazy(() =>
+  import('./VoiceCallOverlay').then((m) => ({ default: m.VoiceCallOverlay })),
+);
 
 interface VoiceControlsProps {
   accountId: number;
@@ -19,7 +22,7 @@ interface VoiceControlsProps {
 const EMPTY_IDS: string[] = [];
 const EMPTY_MODELS: ModelSelections = {};
 
-export function VoiceControls({
+export const VoiceControls = memo(function VoiceControls({
   accountId,
   threadId,
   kbIds = EMPTY_IDS,
@@ -38,7 +41,6 @@ export function VoiceControls({
 
   const {
     state,
-    connectionPhase,
     isActive,
     voiceLabel,
     transportLabel,
@@ -60,6 +62,10 @@ export function VoiceControls({
     stop();
     navigateToSettings();
   }, [navigateToSettings, stop]);
+
+  const handleHangUp = useCallback(() => {
+    stop();
+  }, [stop]);
 
   return (
     <>
@@ -89,28 +95,21 @@ export function VoiceControls({
 
       <AnimatePresence>
         {isActive && (
-          <VoiceCallOverlay
-            phase={connectionPhase}
-            voiceLabel={voiceLabel}
-            transportLabel={transportLabel}
-            speed={speed}
-            kbCount={kbIds.length}
-            muted={state.muted}
-            userSpeaking={state.userSpeaking}
-            aiStreaming={state.aiStreaming}
-            aiPlaying={state.aiPlaying}
-            checkingBargeIn={state.checkingBargeIn}
-            bargeInHint={state.bargeInHint}
-            lastTranscript={state.lastTranscript}
-            assistantCaption={state.assistantCaption}
-            error={state.error}
-            onToggleMute={toggleMute}
-            onManualInterrupt={interrupt}
-            onOpenSettings={handleOpenSettings}
-            onHangUp={() => stop()}
-          />
+          <Suspense fallback={null}>
+            <VoiceCallOverlay
+              state={state}
+              voiceLabel={voiceLabel}
+              transportLabel={transportLabel}
+              speed={speed}
+              kbCount={kbIds.length}
+              onToggleMute={toggleMute}
+              onManualInterrupt={interrupt}
+              onOpenSettings={handleOpenSettings}
+              onHangUp={handleHangUp}
+            />
+          </Suspense>
         )}
       </AnimatePresence>
     </>
   );
-}
+});

@@ -1,4 +1,4 @@
-"""本地独立 GPU Qwen3-TTS（LOCAL_TTS_URL）适配器与动态节点隔离单测。"""
+"""本地独立 GPU TTS（CosyVoice2-0.5B / Qwen3-TTS，LOCAL_TTS_URL）适配器与动态节点隔离单测。"""
 
 from __future__ import annotations
 
@@ -96,6 +96,8 @@ async def test_voice_service_plan_gates_local_gpu_tts_without_fallback(monkeypat
     assert serena is not None
     assert spoken == serena.preview_text
     assert [v.id for v in BUILTIN_LOCAL_TTS_VOICES] == [
+        "local:cosyvoice2:my_voice",
+        "local:cosyvoice2:my_voice_calm",
         "local:qwen3-tts:serena",
         "local:qwen3-tts:aiden",
         "local:qwen3-tts:ono_anna",

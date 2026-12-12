@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import json
 import time
@@ -32,9 +33,8 @@ from app.infra.speech import (
     open_streaming_zipformer_session,
 )
 
-from .pipeline import VoiceTurnInput
+from .pipeline import VoiceTurnInput, WebRtcStreamingPipeline
 from .service import VoiceService
-from .webrtc_pipeline import WebRtcStreamingPipeline
 from .session_config import (
     apply_session_start_payload,
     build_initial_session_config,
@@ -125,7 +125,7 @@ def _build_webrtc_pipeline(
     voice_service: VoiceService,
     chat_service: ChatService,
 ) -> WebRtcStreamingPipeline:
-    """构造 LiveKit WebRTC 专用全流式语音管线（独立于历史 WS 批处理管道）。"""
+    """构造 LiveKit WebRTC 全流式语音管线（共享 VoiceTurnPipeline，配置极速切句与 20ms PCM 解码策略）。"""
     return WebRtcStreamingPipeline(
         voice_service=voice_service,
         chat_service=chat_service,
@@ -189,6 +189,11 @@ class LiveKitRoomSession:
         self._room: Any = None
         self._audio_source: Any = None
         self._server_vad = ServerVadSegmenter()
+        # 会话级单线程执行器：将 Silero VAD 推理移出主事件循环，同时严格保证音频帧 FIFO 顺序与状态机线程安全
+        self._vad_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix=f"vad-{room_name[:12]}",
+        )
         self._streaming_asr: StreamingZipformerSession | None = None
         self._streaming_asr_batch = bytearray()
         self._streaming_asr_last_partial = ""
@@ -198,6 +203,7 @@ class LiveKitRoomSession:
         self._stop_event = asyncio.Event()
         self._audio_stream_tasks: set[asyncio.Task[None]] = set()
         self._revocation_task: asyncio.Task[None] | None = None
+        self._prewarm_task: asyncio.Task[None] | None = None
 
         started_at = time.monotonic()
         self._last_activity = started_at
@@ -208,10 +214,21 @@ class LiveKitRoomSession:
         )
         self._cmd_queue = RoomCommandQueue(room_name=room_name, handler=self._dispatch_cmd)
 
+    async def _run_vad(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._vad_executor, lambda: fn(*args, **kwargs))
+
     async def _send_json(self, payload: dict[str, Any]) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        with suppress(Exception):
+        try:
             await self._room.local_participant.publish_data(raw, reliable=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "LiveKit 数据通道发送失败",
+                room=self._room_name,
+                msg_type=payload.get("type"),
+                error=str(exc),
+            )
 
     async def _capture_pcm24k(self, chunk: bytes) -> None:
         frame = self._rtc.AudioFrame(
@@ -223,8 +240,10 @@ class LiveKitRoomSession:
         await self._audio_source.capture_frame(frame)
 
     def _clear_audio(self) -> None:
-        with suppress(Exception):
+        try:
             self._audio_source.clear_queue()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("LiveKit 清空音频输出队列失败", room=self._room_name, error=str(exc))
 
     async def _cancel_active_turn(self) -> None:
         async with self._turn_lock:
@@ -388,7 +407,7 @@ class LiveKitRoomSession:
                 if self._is_client_asr():
                     continue
                 ai_active = self._active_turn_task is not None and not self._active_turn_task.done()
-                vad_res = self._server_vad.feed(raw, ai_active=ai_active)
+                vad_res = await self._run_vad(self._server_vad.feed, raw, ai_active=ai_active)
                 use_preview = self._should_use_two_pass_preview()
 
                 if vad_res.speech_started:
@@ -432,8 +451,10 @@ class LiveKitRoomSession:
             logger.debug("LiveKit 远端音频流结束", room=self._room_name, error=str(exc))
         finally:
             self._reset_streaming_asr()
-            with suppress(Exception):
+            try:
                 await stream.aclose()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("关闭 LiveKit 远端音频流失败", room=self._room_name, error=str(exc))
 
     async def _dispatch_cmd(self, data: dict[str, Any]) -> None:
         cmd = data.get("type")
@@ -447,14 +468,14 @@ class LiveKitRoomSession:
             # 服务端实时 VAD 已持续维护 200ms 预滚缓冲，此处仅保活不清空正在录制的语音
             pass
         elif cmd == "interrupt":
-            self._server_vad.reset()
+            await self._run_vad(self._server_vad.reset)
             self._reset_streaming_asr()
             await self._cancel_active_turn()
             await self._send_json({"type": "audio_abort", "turn_id": self._turn_counter})
         elif cmd == "speech_end":
             if self._is_client_asr():
                 return
-            wav_bytes = self._server_vad.force_flush()
+            wav_bytes = await self._run_vad(self._server_vad.force_flush)
             self._reset_streaming_asr()
             if not wav_bytes:
                 return
@@ -471,7 +492,7 @@ class LiveKitRoomSession:
             if not text:
                 return
             triggered_at = time.monotonic()
-            self._server_vad.reset()
+            await self._run_vad(self._server_vad.reset)
             await self._start_new_turn(
                 None,
                 text,
@@ -530,26 +551,41 @@ class LiveKitRoomSession:
         self._stop_event.set()
 
     async def _prewarm_session_models(self) -> None:
-        with suppress(Exception):
+        try:
             if not self._is_client_asr():
                 asr_id = str(self._session_cfg.get("asr_model_id") or "").strip()
-                if not asr_id or asr_id == "local:sensevoice-small":
+                if not asr_id or asr_id == LOCAL_ASR_SENSEVOICE_ID:
                     from app.infra.speech.providers.sherpa_onnx import _load_sensevoice_recognizer
                     await asyncio.to_thread(
                         _load_sensevoice_recognizer,
                         settings.voice.sensevoice_path,
                         settings.voice.num_threads,
                     )
-        with suppress(Exception):
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("LiveKit 会话预热 SenseVoice ASR 失败", room=self._room_name, error=str(exc))
+
+        try:
             raw_vid = self._session_cfg.get("voice_id")
             if raw_vid and not self._session_cfg.get("client_tts"):
                 await self._voice_service.prewarm_voice(self._user_id, UUID(str(raw_vid)))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("LiveKit 会话预热音色权重失败", room=self._room_name, error=str(exc))
 
     async def _cleanup(self) -> None:
+        if self._prewarm_task is not None and not self._prewarm_task.done():
+            self._prewarm_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await self._prewarm_task
+        self._prewarm_task = None
         if self._revocation_task is not None and not self._revocation_task.done():
             self._revocation_task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await self._revocation_task
+        self._revocation_task = None
         await self._cmd_queue.close()
         await self._cancel_active_turn()
         for task in list(self._audio_stream_tasks):
@@ -557,9 +593,12 @@ class LiveKitRoomSession:
         for task in list(self._audio_stream_tasks):
             with suppress(asyncio.CancelledError, Exception):
                 await task
+        self._vad_executor.shutdown(wait=False, cancel_futures=True)
         if self._room is not None:
-            with suppress(Exception):
+            try:
                 await self._room.disconnect()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("LiveKit 断开房间连接失败", room=self._room_name, error=str(exc))
         logger.info("LiveKit 语音房间 Agent 已断开清理", **self._session_telemetry.to_log_fields())
 
     async def run(self) -> None:
@@ -597,7 +636,10 @@ class LiveKitRoomSession:
                 )
             logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id, client_asr=self._is_client_asr(), vad_engine=self._server_vad.engine, two_pass_preview=self._streaming_asr is not None)
             self._ready_event.set()
-            asyncio.create_task(self._prewarm_session_models(), name=f"livekit-prewarm-{self._room_name}")
+            self._prewarm_task = asyncio.create_task(
+                self._prewarm_session_models(),
+                name=f"livekit-prewarm-{self._room_name}",
+            )
 
             while not self._stop_event.is_set():
                 if time.monotonic() - self._last_activity > _ROOM_IDLE_TIMEOUT_SECONDS:

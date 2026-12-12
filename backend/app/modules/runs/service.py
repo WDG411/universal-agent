@@ -352,7 +352,16 @@ class ChatService:
                 await self._finish_attempt(
                     run_id, status, error_code=error_code, error_message=error_message,
                 )
-            await quota_observer.flush_usage()
+            try:
+                await quota_observer.flush_usage()
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "落盘模型配额用量失败，已忽略以保留主流程结果",
+                    user_id=resolved_thread.user_id,
+                    thread_id=str(resolved_thread.id),
+                    run_id=str(run_id),
+                    exc_info=True,
+                )
 
     async def _finish_attempt(
         self,

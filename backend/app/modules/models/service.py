@@ -27,7 +27,6 @@ from .catalog_sync import (
     default_base_url as _default_base_url,
     get_user_catalog,
     is_platform_available as _available,
-    listen_for_model_changes,
     refresh_model_catalog,
 )
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
@@ -78,7 +77,6 @@ __all__ = [
     "SpeechModelOption",
     "VoiceProfileReferenceGuard",
     "get_user_catalog",
-    "listen_for_model_changes",
     "refresh_model_catalog",
 ]
 
@@ -156,6 +154,18 @@ class ModelCatalogService:
 
     async def list_speech_models(self, user_id: int, kind: SpeechModelKind) -> list[SpeechModelOption]:
         return await self.speech.list_speech_models(user_id, kind)
+
+    async def resolve_speech_models(
+        self,
+        user_id: int,
+        model_ids: Collection[str],
+        kind: SpeechModelKind,
+        *,
+        require_enabled: bool = True,
+    ) -> dict[str, SpeechModelConnection]:
+        return await self.speech.resolve_speech_models(
+            user_id, model_ids, kind, require_enabled=require_enabled,
+        )
 
     async def resolve_speech_model(
         self,
