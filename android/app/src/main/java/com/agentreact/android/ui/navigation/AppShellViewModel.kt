@@ -39,6 +39,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         chatRepository = container.chatRepository,
         prefsProvider = { container.livePrefs.get() },
         scope = scope,
+        mediaRepository = container.deviceMediaRepository,
     )
 
     val updateCoordinator = AppUpdateCoordinator(
@@ -235,7 +236,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         voicePreviewController.release()
         updateCoordinator.cancelAll()
         chatViewModel.clearAll()
-        callController.hangUp()
+        callController.release()
         container.sherpaSpeechProcessor.release()
         scope.cancel()
         super.onCleared()

@@ -17,6 +17,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +29,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.core.content.ContextCompat
+import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.ui.auth.LoginScreen
 import com.agentreact.android.ui.chat.ChatIntent
 import com.agentreact.android.ui.chat.ChatWorkspaceContext
@@ -41,11 +44,13 @@ import com.agentreact.android.ui.theme.AgentVoiceTheme
 import com.agentreact.android.ui.voice.VoiceCallScreen
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
  * 顶层路由与导航壳层：
- * - 仅承担权限申请、登录态分流、侧边抽屉路由、页面装配与全屏通话浮层，不包含网络/SSE/业务逻辑。
+ * - 仅承担权限申请、登录态分流、侧边抽屉路由、页面装配与全屏通话浮层，不包含网络/SSE/业务逻辑；
+ * - 各业务域 `StateFlow` 下推至对应路由容器内局部收集，杜绝单页高频状态变更触发全应用顶层重组。
  */
 @Composable
 fun AppShell(viewModel: AppShellViewModel) {
@@ -60,12 +65,9 @@ fun AppShell(viewModel: AppShellViewModel) {
     }
 
     val prefs by viewModel.prefs.collectAsState()
-    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
-    val chatState by viewModel.chatViewModel.state.collectAsState()
-    val updateState by viewModel.updateCoordinator.state.collectAsState()
-    val localVoiceState by viewModel.localVoiceModelManager.state.collectAsState()
-    val previewState by viewModel.voicePreviewController.state.collectAsState()
-    val callState by viewModel.callController.state.collectAsState()
+    val callActive by remember(viewModel) {
+        viewModel.callController.state.map { it.active }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.callController.state.value.active)
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var activePage by remember { mutableStateOf(WorkspacePage.CHAT) }
@@ -89,7 +91,7 @@ fun AppShell(viewModel: AppShellViewModel) {
     }
 
     fun requestStartVoiceCall() {
-        val threadId = chatState.activeThreadId
+        val threadId = viewModel.chatViewModel.state.value.activeThreadId
         pendingCallThreadId = threadId
         val granted = ContextCompat.checkSelfPermission(
             context,
@@ -129,8 +131,8 @@ fun AppShell(viewModel: AppShellViewModel) {
         }
     }
 
-    LaunchedEffect(callState.active) {
-        if (callState.active) {
+    LaunchedEffect(callActive) {
+        if (callActive) {
             dismissKeyboard()
         }
     }
@@ -156,22 +158,22 @@ fun AppShell(viewModel: AppShellViewModel) {
         }
     }
 
-    BackHandler(enabled = callState.active || drawerState.isOpen || activePage != WorkspacePage.CHAT) {
+    val drawerOpenOrAnimating by remember(drawerState) {
+        derivedStateOf {
+            drawerState.isOpen ||
+                drawerState.targetValue == DrawerValue.Open ||
+                drawerState.isAnimationRunning
+        }
+    }
+
+    BackHandler(enabled = callActive || drawerState.isOpen || activePage != WorkspacePage.CHAT) {
         when {
-            callState.active -> viewModel.hangUpVoiceCall()
+            callActive -> viewModel.hangUpVoiceCall()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             activePage != WorkspacePage.CHAT -> {
                 viewModel.voicePreviewController.stop()
                 activePage = WorkspacePage.CHAT
             }
-        }
-    }
-
-    val activeVoiceLabel = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, sessionState.voiceConfig) {
-        if (prefs.selectedVoiceIsSystem) {
-            sessionState.voiceConfig?.systemVoices?.find { it.id == prefs.selectedVoiceId }?.label ?: prefs.selectedVoiceId
-        } else {
-            sessionState.voiceConfig?.voices?.find { it.id == prefs.selectedVoiceId }?.name ?: prefs.selectedVoiceId
         }
     }
 
@@ -182,26 +184,17 @@ fun AppShell(viewModel: AppShellViewModel) {
         accentKey = prefs.accentKey,
     ) {
         if (!isLoggedIn) {
-            LoginScreen(
-                initialServerUrl = prefs.serverUrl,
-                initialUsername = prefs.username,
-                isLoading = sessionState.loginLoading,
-                errorMessage = sessionState.loginError,
-                onLogin = { serverUrl, username, password ->
-                    activePage = WorkspacePage.CHAT
-                    viewModel.sessionCoordinator.login(serverUrl, username, password)
-                },
+            LoginRoute(
+                viewModel = viewModel,
+                prefs = prefs,
+                onLoginRequested = { activePage = WorkspacePage.CHAT },
             )
             return@AgentVoiceTheme
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            val drawerOpenOrAnimating =
-                drawerState.isOpen ||
-                    drawerState.targetValue == DrawerValue.Open ||
-                    drawerState.isAnimationRunning
             val drawerGesturesEnabled = shouldEnableNavigationDrawerGestures(
-                callActive = callState.active,
+                callActive = callActive,
                 activePage = activePage,
                 inspectorOpen = isInspectorOpen,
                 drawerOpenOrAnimating = drawerOpenOrAnimating,
@@ -211,11 +204,10 @@ fun AppShell(viewModel: AppShellViewModel) {
                 drawerState = drawerState,
                 gesturesEnabled = drawerGesturesEnabled,
                 drawerContent = {
-                    DrawerContent(
+                    DrawerRouteContent(
+                        viewModel = viewModel,
                         username = prefs.username,
                         activePage = activePage,
-                        threads = chatState.threads,
-                        activeThreadId = chatState.activeThreadId,
                         onSelectPage = { page ->
                             if (page != WorkspacePage.SETTINGS) viewModel.voicePreviewController.stop()
                             activePage = page
@@ -233,147 +225,292 @@ fun AppShell(viewModel: AppShellViewModel) {
                             viewModel.chatViewModel.onIntent(ChatIntent.SelectThread(threadId))
                             scope.launch { drawerState.close() }
                         },
-                        onRenameThread = { threadId, title ->
-                            viewModel.chatViewModel.onIntent(ChatIntent.RenameThread(threadId, title))
-                        },
-                        onPinThread = { threadId, pinned ->
-                            viewModel.chatViewModel.onIntent(ChatIntent.PinThread(threadId, pinned))
-                        },
-                        onDeleteThread = { threadId ->
-                            viewModel.chatViewModel.onIntent(ChatIntent.DeleteThread(threadId))
-                        },
                     )
                 },
             ) {
                 when (activePage) {
-                    WorkspacePage.CHAT -> ChatWorkspaceScreen(
-                        chatState = chatState,
-                        workspace = ChatWorkspaceContext(
-                            knowledgeBases = sessionState.knowledgeBases,
-                            mountedKbIds = prefs.mountedKbIds,
-                            modelCatalog = sessionState.modelCatalog,
-                            selectedModels = prefs.selectedModels,
-                            announcements = sessionState.announcements,
-                            dismissedAnnouncementKeys = prefs.dismissedAnnouncementKeys,
-                            voiceLabel = activeVoiceLabel,
-                        ),
-                        mediaRepository = viewModel.mediaRepository,
+                    WorkspacePage.CHAT -> ChatRoute(
+                        viewModel = viewModel,
+                        prefs = prefs,
                         isInspectorOpen = isInspectorOpen,
                         onInspectorOpenChange = { isInspectorOpen = it },
-                        onChatIntent = viewModel.chatViewModel::onIntent,
                         onOpenDrawer = {
                             isInspectorOpen = false
                             dismissKeyboard()
                             scope.launch { drawerState.open() }
                         },
                         onStartVoiceCall = ::requestStartVoiceCall,
-                        onToggleKb = viewModel::toggleKnowledgeBase,
-                        onSelectRoleModel = viewModel::updateRoleModel,
-                        onClearRoleModels = viewModel::clearSelectedModels,
-                        onDismissAnnouncement = viewModel::dismissAnnouncement,
                     )
 
-                    WorkspacePage.KNOWLEDGE -> KnowledgeScreen(
-                        viewModel = viewModel.knowledgeViewModel,
-                        knowledgeBases = sessionState.knowledgeBases,
-                        mountedKbIds = prefs.mountedKbIds,
+                    WorkspacePage.KNOWLEDGE -> KnowledgeRoute(
+                        viewModel = viewModel,
+                        prefs = prefs,
                         onOpenDrawer = {
                             dismissKeyboard()
                             scope.launch { drawerState.open() }
                         },
-                        onToggleKb = viewModel::toggleKnowledgeBase,
                     )
 
-                    WorkspacePage.SETTINGS -> SettingsScreen(
-                        uiState = SettingsUiState(
-                            prefs = prefs,
-                            knowledgeBases = sessionState.knowledgeBases,
-                            voiceConfig = sessionState.voiceConfig,
-                            selectedVoiceUnavailableReason = sessionState.selectedVoiceUnavailableReason,
-                            statusMessage = sessionState.settingsStatus,
-                            preview = previewState,
-                            updateState = updateState,
-                            canAccessConsole = sessionState.canAccessConsole,
-                            localVoice = localVoiceState,
-                        ),
-                        actions = SettingsActions(
-                            onBack = {
-                                viewModel.voicePreviewController.stop()
-                                activePage = WorkspacePage.CHAT
-                            },
-                            onOpenConsole = {
-                                viewModel.voicePreviewController.stop()
-                                activePage = WorkspacePage.CONSOLE
-                            },
-                            onToggleKb = viewModel::toggleKnowledgeBase,
-                            onRefreshAll = viewModel::refreshAll,
-                            onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
-                            onLogout = {
-                                isInspectorOpen = false
-                                scope.launch { drawerState.close() }
-                                viewModel.sessionCoordinator.logout()
-                            },
-                            onSelectAsr = { asrId -> viewModel.updateVoiceSelection(asrId = asrId) },
-                            onSelectVoice = { id, isSystem -> viewModel.updateVoiceSelection(voiceId = id, isSystem = isSystem) },
-                            onPreviewVoice = viewModel.voicePreviewController::startPreview,
-                            onStopPreview = viewModel.voicePreviewController::stop,
-                            onSelectSpeed = { spd -> viewModel.updateVoiceSelection(speed = spd) },
-                            onSelectThemeMode = { mode -> viewModel.updateTheme(mode = mode) },
-                            onToggleDynamicColor = { enabled -> viewModel.updateTheme(dynamicColor = enabled) },
-                            onToggleAmoledBlack = { enabled -> viewModel.updateTheme(amoledPureBlack = enabled) },
-                            onSelectAccentKey = { key -> viewModel.updateTheme(accentKey = key) },
-                            onToggleAutoDownloadUpdates = viewModel::updateAutoDownloadUpdates,
-                            onCheckUpdate = viewModel.updateCoordinator::checkManually,
-                            onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
-                            onInstallUpdate = viewModel.updateCoordinator::installApk,
-                            onSelectVoiceAsrMode = viewModel::updateVoiceAsrMode,
-                            onDownloadZipformerModel = viewModel.localVoiceModelManager::downloadZipformerModel,
-                            onDeleteZipformerModel = viewModel.localVoiceModelManager::deleteZipformerModel,
-                            onDownloadSenseVoiceModel = viewModel.localVoiceModelManager::downloadSenseVoiceModel,
-                            onDeleteSenseVoiceModel = viewModel.localVoiceModelManager::deleteSenseVoiceModel,
-                            onCancelModelDownload = viewModel.localVoiceModelManager::cancelActiveDownload,
-                            onClearLocalModels = viewModel.localVoiceModelManager::clearAllModels,
-                        ),
-                        modelsViewModel = viewModel.modelsViewModel,
-                        knowledgeViewModel = viewModel.knowledgeViewModel,
+                    WorkspacePage.SETTINGS -> SettingsRoute(
+                        viewModel = viewModel,
+                        prefs = prefs,
+                        onBack = {
+                            viewModel.voicePreviewController.stop()
+                            activePage = WorkspacePage.CHAT
+                        },
+                        onOpenConsole = {
+                            viewModel.voicePreviewController.stop()
+                            activePage = WorkspacePage.CONSOLE
+                        },
+                        onLogout = {
+                            isInspectorOpen = false
+                            scope.launch { drawerState.close() }
+                            viewModel.sessionCoordinator.logout()
+                        },
                     )
 
-                    WorkspacePage.CONSOLE -> ConsoleScreen(
-                        viewModel = viewModel.consoleViewModel,
-                        permissions = sessionState.userPermissions,
-                        currentUserId = sessionState.currentUser?.id,
+                    WorkspacePage.CONSOLE -> ConsoleRoute(
+                        viewModel = viewModel,
                         onBack = { activePage = WorkspacePage.CHAT },
                     )
                 }
             }
 
             AnimatedVisibility(
-                visible = callState.active,
+                visible = callActive,
                 enter = fadeIn(),
                 exit = fadeOut(),
             ) {
-                VoiceCallScreen(
-                    uiState = callState,
-                    amplitudeFlow = viewModel.callController.amplitude,
-                    voiceLabel = activeVoiceLabel,
-                    voiceConfig = sessionState.voiceConfig,
-                    selectedVoiceId = prefs.selectedVoiceId,
-                    selectedVoiceIsSystem = prefs.selectedVoiceIsSystem,
-                    downloadedVoiceIds = emptySet(),
-                    knowledgeBases = sessionState.knowledgeBases,
-                    mountedKbIds = prefs.mountedKbIds,
-                    onSelectVoice = { voiceId, isSystem ->
-                        viewModel.updateVoiceSelection(voiceId = voiceId, isSystem = isSystem)
-                    },
-                    onToggleKb = viewModel::toggleKnowledgeBase,
-                    onClearKbs = viewModel::clearMountedKnowledgeBases,
-                    onToggleMute = viewModel.callController::toggleMute,
-                    onCycleAudioRoute = { allowBluetooth -> viewModel.callController.cycleAudioRoute(allowBluetooth) },
-                    onManualInterrupt = viewModel.callController::manualInterrupt,
-                    onHangUp = viewModel::hangUpVoiceCall,
+                VoiceCallOverlayRoute(
+                    viewModel = viewModel,
+                    prefs = prefs,
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LoginRoute(
+    viewModel: AppShellViewModel,
+    prefs: AppPreferences,
+    onLoginRequested: () -> Unit,
+) {
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    LoginScreen(
+        initialServerUrl = prefs.serverUrl,
+        initialUsername = prefs.username,
+        isLoading = sessionState.loginLoading,
+        errorMessage = sessionState.loginError,
+        onLogin = { serverUrl, username, password ->
+            onLoginRequested()
+            viewModel.sessionCoordinator.login(serverUrl, username, password)
+        },
+    )
+}
+
+@Composable
+private fun DrawerRouteContent(
+    viewModel: AppShellViewModel,
+    username: String,
+    activePage: WorkspacePage,
+    onSelectPage: (WorkspacePage) -> Unit,
+    onNewChat: () -> Unit,
+    onSelectThread: (String) -> Unit,
+) {
+    val drawerChatSlice by remember(viewModel) {
+        viewModel.chatViewModel.state
+            .map { it.threads to it.activeThreadId }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = viewModel.chatViewModel.state.value.let { it.threads to it.activeThreadId },
+    )
+    DrawerContent(
+        username = username,
+        activePage = activePage,
+        threads = drawerChatSlice.first,
+        activeThreadId = drawerChatSlice.second,
+        onSelectPage = onSelectPage,
+        onNewChat = onNewChat,
+        onSelectThread = onSelectThread,
+        onRenameThread = { threadId, title ->
+            viewModel.chatViewModel.onIntent(ChatIntent.RenameThread(threadId, title))
+        },
+        onPinThread = { threadId, pinned ->
+            viewModel.chatViewModel.onIntent(ChatIntent.PinThread(threadId, pinned))
+        },
+        onDeleteThread = { threadId ->
+            viewModel.chatViewModel.onIntent(ChatIntent.DeleteThread(threadId))
+        },
+    )
+}
+
+@Composable
+private fun ChatRoute(
+    viewModel: AppShellViewModel,
+    prefs: AppPreferences,
+    isInspectorOpen: Boolean,
+    onInspectorOpenChange: (Boolean) -> Unit,
+    onOpenDrawer: () -> Unit,
+    onStartVoiceCall: () -> Unit,
+) {
+    val chatState by viewModel.chatViewModel.state.collectAsState()
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    val activeVoiceLabel = rememberActiveVoiceLabel(prefs, sessionState.voiceConfig)
+
+    ChatWorkspaceScreen(
+        chatState = chatState,
+        diagnosticTurnsFlow = viewModel.chatViewModel.diagnosticTurnsByThread,
+        liveStateJsonFlow = viewModel.chatViewModel.liveStateJsonByThread,
+        workspace = ChatWorkspaceContext(
+            knowledgeBases = sessionState.knowledgeBases,
+            mountedKbIds = prefs.mountedKbIds,
+            modelCatalog = sessionState.modelCatalog,
+            selectedModels = prefs.selectedModels,
+            announcements = sessionState.announcements,
+            dismissedAnnouncementKeys = prefs.dismissedAnnouncementKeys,
+            voiceLabel = activeVoiceLabel,
+        ),
+        mediaRepository = viewModel.mediaRepository,
+        isInspectorOpen = isInspectorOpen,
+        onInspectorOpenChange = onInspectorOpenChange,
+        onChatIntent = viewModel.chatViewModel::onIntent,
+        onOpenDrawer = onOpenDrawer,
+        onStartVoiceCall = onStartVoiceCall,
+        onToggleKb = viewModel::toggleKnowledgeBase,
+        onSelectRoleModel = viewModel::updateRoleModel,
+        onClearRoleModels = viewModel::clearSelectedModels,
+        onDismissAnnouncement = viewModel::dismissAnnouncement,
+    )
+}
+
+@Composable
+private fun KnowledgeRoute(
+    viewModel: AppShellViewModel,
+    prefs: AppPreferences,
+    onOpenDrawer: () -> Unit,
+) {
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    KnowledgeScreen(
+        viewModel = viewModel.knowledgeViewModel,
+        knowledgeBases = sessionState.knowledgeBases,
+        mountedKbIds = prefs.mountedKbIds,
+        onOpenDrawer = onOpenDrawer,
+        onToggleKb = viewModel::toggleKnowledgeBase,
+    )
+}
+
+@Composable
+private fun SettingsRoute(
+    viewModel: AppShellViewModel,
+    prefs: AppPreferences,
+    onBack: () -> Unit,
+    onOpenConsole: () -> Unit,
+    onLogout: () -> Unit,
+) {
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    val updateState by viewModel.updateCoordinator.state.collectAsState()
+    val localVoiceState by viewModel.localVoiceModelManager.state.collectAsState()
+    val previewState by viewModel.voicePreviewController.state.collectAsState()
+
+    SettingsScreen(
+        uiState = SettingsUiState(
+            prefs = prefs,
+            knowledgeBases = sessionState.knowledgeBases,
+            voiceConfig = sessionState.voiceConfig,
+            selectedVoiceUnavailableReason = sessionState.selectedVoiceUnavailableReason,
+            statusMessage = sessionState.settingsStatus,
+            preview = previewState,
+            updateState = updateState,
+            canAccessConsole = sessionState.canAccessConsole,
+            localVoice = localVoiceState,
+        ),
+        actions = SettingsActions(
+            onBack = onBack,
+            onOpenConsole = onOpenConsole,
+            onToggleKb = viewModel::toggleKnowledgeBase,
+            onRefreshAll = viewModel::refreshAll,
+            onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
+            onLogout = onLogout,
+            onSelectAsr = { asrId -> viewModel.updateVoiceSelection(asrId = asrId) },
+            onSelectVoice = { id, isSystem -> viewModel.updateVoiceSelection(voiceId = id, isSystem = isSystem) },
+            onPreviewVoice = viewModel.voicePreviewController::startPreview,
+            onStopPreview = viewModel.voicePreviewController::stop,
+            onSelectSpeed = { spd -> viewModel.updateVoiceSelection(speed = spd) },
+            onSelectThemeMode = { mode -> viewModel.updateTheme(mode = mode) },
+            onToggleDynamicColor = { enabled -> viewModel.updateTheme(dynamicColor = enabled) },
+            onToggleAmoledBlack = { enabled -> viewModel.updateTheme(amoledPureBlack = enabled) },
+            onSelectAccentKey = { key -> viewModel.updateTheme(accentKey = key) },
+            onToggleAutoDownloadUpdates = viewModel::updateAutoDownloadUpdates,
+            onCheckUpdate = viewModel.updateCoordinator::checkManually,
+            onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
+            onInstallUpdate = viewModel.updateCoordinator::installApk,
+            onSelectVoiceAsrMode = viewModel::updateVoiceAsrMode,
+            onDownloadZipformerModel = viewModel.localVoiceModelManager::downloadZipformerModel,
+            onDeleteZipformerModel = viewModel.localVoiceModelManager::deleteZipformerModel,
+            onDownloadSenseVoiceModel = viewModel.localVoiceModelManager::downloadSenseVoiceModel,
+            onDeleteSenseVoiceModel = viewModel.localVoiceModelManager::deleteSenseVoiceModel,
+            onCancelModelDownload = viewModel.localVoiceModelManager::cancelActiveDownload,
+            onClearLocalModels = viewModel.localVoiceModelManager::clearAllModels,
+        ),
+        modelsViewModel = viewModel.modelsViewModel,
+        knowledgeViewModel = viewModel.knowledgeViewModel,
+    )
+}
+
+@Composable
+private fun ConsoleRoute(
+    viewModel: AppShellViewModel,
+    onBack: () -> Unit,
+) {
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    ConsoleScreen(
+        viewModel = viewModel.consoleViewModel,
+        permissions = sessionState.userPermissions,
+        currentUserId = sessionState.currentUser?.id,
+        onBack = onBack,
+    )
+}
+
+@Composable
+private fun VoiceCallOverlayRoute(
+    viewModel: AppShellViewModel,
+    prefs: AppPreferences,
+) {
+    val callState by viewModel.callController.state.collectAsState()
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    val activeVoiceLabel = rememberActiveVoiceLabel(prefs, sessionState.voiceConfig)
+
+    VoiceCallScreen(
+        uiState = callState,
+        amplitudeFlow = viewModel.callController.amplitude,
+        voiceLabel = activeVoiceLabel,
+        voiceConfig = sessionState.voiceConfig,
+        selectedVoiceId = prefs.selectedVoiceId,
+        selectedVoiceIsSystem = prefs.selectedVoiceIsSystem,
+        knowledgeBases = sessionState.knowledgeBases,
+        mountedKbIds = prefs.mountedKbIds,
+        onSelectVoice = { voiceId, isSystem ->
+            viewModel.updateVoiceSelection(voiceId = voiceId, isSystem = isSystem)
+        },
+        onToggleKb = viewModel::toggleKnowledgeBase,
+        onClearKbs = viewModel::clearMountedKnowledgeBases,
+        onToggleMute = viewModel.callController::toggleMute,
+        onCycleAudioRoute = { allowBluetooth -> viewModel.callController.cycleAudioRoute(allowBluetooth) },
+        onManualInterrupt = viewModel.callController::manualInterrupt,
+        onHangUp = viewModel::hangUpVoiceCall,
+    )
+}
+
+@Composable
+private fun rememberActiveVoiceLabel(
+    prefs: AppPreferences,
+    voiceConfig: VoiceConfiguration?,
+): String = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, voiceConfig) {
+    if (prefs.selectedVoiceIsSystem) {
+        voiceConfig?.systemVoices?.find { it.id == prefs.selectedVoiceId }?.label ?: prefs.selectedVoiceId
+    } else {
+        voiceConfig?.voices?.find { it.id == prefs.selectedVoiceId }?.name ?: prefs.selectedVoiceId
     }
 }
 

@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -40,8 +41,6 @@ class OnDeviceVoiceCallTest {
             onEvent(VoiceTransportEvent.Connected)
         }
 
-        override fun sendPcmFrame(pcmBytes: ByteArray) {}
-        override fun commitSpeech() {}
         override fun sendTextTurn(text: String) {
             sentTextTurns += text
         }
@@ -66,6 +65,7 @@ class OnDeviceVoiceCallTest {
             prefsProvider = { AppPreferences(voiceAsrMode = VoiceAsrMode.SERVER_STREAMING) },
             ensureThreadId = { "thread-1" },
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
             onDeviceProcessor = null,
         )
 
@@ -119,6 +119,7 @@ class OnDeviceVoiceCallTest {
             prefsProvider = { AppPreferences(voiceAsrMode = VoiceAsrMode.ON_DEVICE_ZIPFORMER) },
             ensureThreadId = { "thread-2" },
             dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
             onDeviceProcessor = fakeProcessor,
         )
 
@@ -148,7 +149,18 @@ class OnDeviceVoiceCallTest {
         repeat(4) { vad.feed(silenceFrame, 16_000, 0f, aiActive = false) }
         val rEnd = vad.feed(silenceFrame, 16_000, 0f, aiActive = false)
         assertTrue(rEnd.speechEnded)
+        assertTrue(rEnd.hasValidUtterance)
         assertNotNull(rEnd.utteranceSamples)
+
+        // 验证 Zipformer 模式下 retainUtteranceSamples = false 不拼接句尾数组
+        val streamingVad = LocalEnergyVad(retainUtteranceSamples = false)
+        assertTrue(streamingVad.feed(speechFrame, 16_000, 0.2f, aiActive = false).speechStarted)
+        streamingVad.feed(speechFrame, 16_000, 0.2f, aiActive = false)
+        repeat(4) { streamingVad.feed(silenceFrame, 16_000, 0f, aiActive = false) }
+        val rStreamEnd = streamingVad.feed(silenceFrame, 16_000, 0f, aiActive = false)
+        assertTrue(rStreamEnd.speechEnded)
+        assertTrue(rStreamEnd.hasValidUtterance)
+        assertNull(rStreamEnd.utteranceSamples)
 
         controller.hangUp()
     }

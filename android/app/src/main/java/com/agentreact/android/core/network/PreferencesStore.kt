@@ -58,7 +58,7 @@ data class AppPreferences(
 
 /**
  * 基于 Android Keystore（AES-256-GCM）的本地令牌加解密工具。
- * 密文统一带 `ks:v1:` 前缀；不接受或回退明文。
+ * 密文统一带 `ks:v1:` 前缀；不接受或回退明文；进程内缓存 SecretKey 避免频繁 Keystore IPC。
  */
 private object TokenCipher {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -68,23 +68,32 @@ private object TokenCipher {
     private const val IV_LENGTH_BYTES = 12
     private const val TAG_LENGTH_BITS = 128
 
-    @Synchronized
-    private fun getOrCreateKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+    @Volatile
+    private var cachedKey: SecretKey? = null
 
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+    private fun getOrCreateKey(): SecretKey {
+        cachedKey?.let { return it }
+        synchronized(this) {
+            cachedKey?.let { return it }
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) {
+                cachedKey = existing
+                return existing
+            }
+
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            generator.init(spec)
+            return generator.generateKey().also { cachedKey = it }
+        }
     }
 
     fun encrypt(plain: String): String {

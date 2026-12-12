@@ -78,6 +78,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -709,14 +710,18 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
 
+                                var draftSpeechSpeed by remember(prefs.speechSpeed) {
+                                    mutableFloatStateOf(prefs.speechSpeed)
+                                }
                                 FlSettingRow(
                                     icon = Icons.Rounded.Speed,
                                     title = "播报语速",
-                                    subtitle = "${"%.1f".format(prefs.speechSpeed)}x",
+                                    subtitle = "${"%.1f".format(draftSpeechSpeed)}x",
                                 )
                                 Slider(
-                                    value = prefs.speechSpeed,
-                                    onValueChange = actions.onSelectSpeed,
+                                    value = draftSpeechSpeed,
+                                    onValueChange = { draftSpeechSpeed = it },
+                                    onValueChangeFinished = { actions.onSelectSpeed(draftSpeechSpeed) },
                                     valueRange = 0.8f..1.4f,
                                     steps = 5,
                                 )

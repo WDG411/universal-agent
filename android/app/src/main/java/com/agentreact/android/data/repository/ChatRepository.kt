@@ -15,8 +15,11 @@ import com.agentreact.android.core.network.RenameThreadRequest
 import com.agentreact.android.core.network.SseFrame
 import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.network.ThreadMessagesResponse
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -29,6 +32,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
+import java.net.URLEncoder
 
 /**
  * 会话与流式对话领域仓储：
@@ -59,12 +63,17 @@ class ChatRepository(
         transport.postNoContent("/chat-thread/delete", DeleteThreadRequest(threadId))
     }
 
-    suspend fun fetchThreadMessages(threadId: String): ThreadMessagesResponse =
-        transport.getJson("/chat-thread/messages?thread_id=$threadId")
+    suspend fun fetchThreadMessages(threadId: String): ThreadMessagesResponse {
+        val encoded = URLEncoder.encode(threadId, Charsets.UTF_8.name())
+        return transport.getJson("/chat-thread/messages?thread_id=$encoded")
+    }
 
     suspend fun fetchThreadStateJson(threadId: String): String {
-        val element: JsonElement = transport.getJson("/chat-thread/state?thread_id=$threadId")
-        return prettyJson.encodeToString(JsonElement.serializer(), element)
+        val encoded = URLEncoder.encode(threadId, Charsets.UTF_8.name())
+        val element: JsonElement = transport.getJson("/chat-thread/state?thread_id=$encoded")
+        return withContext(Dispatchers.Default) {
+            prettyJson.encodeToString(JsonElement.serializer(), element)
+        }
     }
 
     fun streamChat(
@@ -85,7 +94,7 @@ class ChatRepository(
         ).mapNotNull { frame ->
             onRawFrame?.invoke(frame)
             decodeChatSseFrame(frame)
-        }
+        }.flowOn(Dispatchers.IO)
     }
 
     fun resumeChat(
@@ -106,7 +115,7 @@ class ChatRepository(
         ).mapNotNull { frame ->
             onRawFrame?.invoke(frame)
             decodeChatSseFrame(frame)
-        }
+        }.flowOn(Dispatchers.IO)
     }
 
     /**
@@ -122,7 +131,7 @@ class ChatRepository(
         ).mapNotNull { frame ->
             if (frame.event != "compliance_violation") return@mapNotNull null
             decodeAsyncComplianceEvent(frame.data)
-        }
+        }.flowOn(Dispatchers.IO)
 
     internal fun decodeAsyncComplianceEvent(rawJson: String): AsyncComplianceViolationEvent? {
         val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
