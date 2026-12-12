@@ -1,4 +1,4 @@
-// 全局前端版本更新探测：定时与切回前台时静默检测线上构建 SHA，发现新版本后推送全局更新通知并支持一键刷新页面。
+// 全局前端版本更新探测：切回前台、窗口聚焦或懒加载分片失效时按事件静默检测线上构建 SHA，零后台定时轮询。
 
 import { toast } from 'sonner';
 
@@ -8,8 +8,7 @@ export interface FrontendVersionPayload {
 }
 
 const UPDATE_TOAST_ID = 'app-update-available';
-const POLL_INTERVAL_MS = 60_000;
-const FOCUS_THROTTLE_MS = 15_000;
+const FOCUS_THROTTLE_MS = 60_000;
 const IGNORED_SHAS = new Set(['dev', 'local', 'unknown']);
 
 function readMetaContent(doc: Document, name: string): string | null {
@@ -71,7 +70,7 @@ export function initFrontendUpdateWatcher(): () => void {
   let notifiedSha: string | null = null;
 
   const checkForUpdate = async (force = false) => {
-    if (inFlight || document.visibilityState === 'hidden') return;
+    if (inFlight || (!force && document.visibilityState === 'hidden')) return;
     const now = Date.now();
     if (!force && now - lastCheckedAt < FOCUS_THROTTLE_MS) return;
 
@@ -88,15 +87,11 @@ export function initFrontendUpdateWatcher(): () => void {
         notifyFrontendUpdateAvailable(remote.git_sha);
       }
     } catch {
-      // 网络波动时静默忽略，等待下一次轮询或回到前台重试。
+      // 网络波动时静默忽略，等待下次切回前台或资源加载事件再试。
     } finally {
       inFlight = false;
     }
   };
-
-  const intervalId = window.setInterval(() => {
-    void checkForUpdate(false);
-  }, POLL_INTERVAL_MS);
 
   const handleVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
@@ -108,12 +103,17 @@ export function initFrontendUpdateWatcher(): () => void {
     void checkForUpdate(false);
   };
 
+  const handlePreloadError = () => {
+    void checkForUpdate(true);
+  };
+
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', handleFocus);
+  window.addEventListener('vite:preloadError', handlePreloadError);
 
   return () => {
-    window.clearInterval(intervalId);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focus', handleFocus);
+    window.removeEventListener('vite:preloadError', handlePreloadError);
   };
 }

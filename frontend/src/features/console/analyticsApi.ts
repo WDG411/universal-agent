@@ -94,7 +94,6 @@ export function useConsoleAnalytics(days: AnalyticsRangeDays) {
   return useQuery({
     queryKey: analyticsQueryKeys.overview(days),
     queryFn: () => httpGet<AnalyticsOverviewResponse>(`/console/analytics/overview?days=${days}`),
-    refetchInterval: 30_000,
   });
 }
 
