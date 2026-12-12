@@ -10,7 +10,7 @@ import zipfile
 
 from .audio_codec import SpeechInputError, SpeechProviderError
 
-# 解压安全上限：防高压缩比 Zip Bomb 写爆磁盘（兼容 Piper VITS、Matcha-TTS 与 Kokoro FP32 音色包）
+# 解压安全上限：防高压缩比 Zip Bomb 写爆磁盘（兼容 Piper VITS 与 Matcha-TTS 音色包）
 MAX_ONNX_UNCOMPRESSED_BYTES = 768 * 1024 * 1024
 MAX_ONNX_SINGLE_FILE_BYTES = 450 * 1024 * 1024
 MAX_ONNX_ARCHIVE_FILES = 2_000

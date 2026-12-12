@@ -14,7 +14,6 @@ from app.core.exceptions import ApplicationError
 from app.infra.object_storage import ObjectStorage, is_minio_uri
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
-    BUILTIN_KOKORO_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ONNX_TTS_MODEL_ID,
     SpeechInputError,
@@ -207,13 +206,11 @@ async def test_voice_config_exposes_builtin_free_asr_edge_and_offline_tts_withou
     monkeypatch.setattr(service, "open_session", open_session)
     monkeypatch.setattr(service, "ModelCatalogService", Mock(return_value=catalog))
     monkeypatch.setattr(service, "VoiceProfileRepository", Mock(return_value=repo))
+    monkeypatch.setattr(service.settings.voice, "local_tts_url", "")
 
     cfg = await service.VoiceService().config(user_id=7)
     assert cfg.asr_models[0].id == LOCAL_ASR_SENSEVOICE_ID
-    assert [v.id for v in cfg.system_voices] == [
-        *(v.id for v in BUILTIN_KOKORO_VOICES),
-        *(v.id for v in BUILTIN_EDGE_VOICES),
-    ]
+    assert [v.id for v in cfg.system_voices] == [v.id for v in BUILTIN_EDGE_VOICES]
 
 
 @pytest.mark.asyncio

@@ -23,51 +23,12 @@ class BuiltinLocalTtsVoice:
 
 BUILTIN_LOCAL_TTS_VOICES: tuple[BuiltinLocalTtsVoice, ...] = (
     BuiltinLocalTtsVoice(
-        id="local:qwen3-tts:vivian",
-        speaker="vivian",
-        label="Vivian（GPU 清晰女声）",
-        language="Chinese",
-        preview_text="你好，我是 Vivian，正在使用本地 GPU 音色为你播报。",
-        instruct="自然、清晰、温和的播报语气",
-    ),
-    BuiltinLocalTtsVoice(
         id="local:qwen3-tts:serena",
         speaker="serena",
         label="Serena（GPU 温柔女声）",
         language="Chinese",
         preview_text="你好，我是 Serena，你可以直接跟我聊天，我会用温柔自然的语气回复你。",
         instruct="温柔、自然、亲切的对话语气",
-    ),
-    BuiltinLocalTtsVoice(
-        id="local:qwen3-tts:uncle_fu",
-        speaker="uncle_fu",
-        label="Uncle Fu（GPU 沉稳男声）",
-        language="Chinese",
-        preview_text="你好，我是 Uncle Fu，声音沉稳清晰，随时准备为你解答问题。",
-        instruct="沉稳、自然、清晰的讲述语气",
-    ),
-    BuiltinLocalTtsVoice(
-        id="local:qwen3-tts:dylan",
-        speaker="dylan",
-        label="Dylan（GPU 北京男声）",
-        language="Chinese",
-        preview_text="你好，我是 Dylan，咱们可以直接开始聊。",
-        instruct="自然轻松的日常对话语气",
-    ),
-    BuiltinLocalTtsVoice(
-        id="local:qwen3-tts:eric",
-        speaker="eric",
-        label="Eric（GPU 四川男声）",
-        language="Chinese",
-        preview_text="你好，我是 Eric，有啥子需要帮忙的直接说。",
-        instruct="自然生动的口语语气",
-    ),
-    BuiltinLocalTtsVoice(
-        id="local:qwen3-tts:ryan",
-        speaker="ryan",
-        label="Ryan（GPU 英文男声）",
-        language="English",
-        preview_text="Hello, I am Ryan, speaking from your local GPU voice engine.",
     ),
     BuiltinLocalTtsVoice(
         id="local:qwen3-tts:aiden",

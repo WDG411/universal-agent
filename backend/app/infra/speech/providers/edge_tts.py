@@ -31,42 +31,6 @@ BUILTIN_EDGE_VOICES: tuple[BuiltinEdgeVoice, ...] = (
         preview_text="你好，我是云希，你可以直接跟我说话。",
     ),
     BuiltinEdgeVoice(
-        id="local:edge-tts:zh-CN-XiaoyiNeural",
-        voice_name="zh-CN-XiaoyiNeural",
-        label="晓伊",
-        preview_text="你好，我是晓伊，你可以直接跟我说话。",
-    ),
-    BuiltinEdgeVoice(
-        id="local:edge-tts:zh-CN-YunjianNeural",
-        voice_name="zh-CN-YunjianNeural",
-        label="云健",
-        preview_text="你好，我是云健，你可以直接跟我说话。",
-    ),
-    BuiltinEdgeVoice(
-        id="local:edge-tts:zh-CN-YunyangNeural",
-        voice_name="zh-CN-YunyangNeural",
-        label="云扬",
-        preview_text="你好，我是云扬，你可以直接跟我说话。",
-    ),
-    BuiltinEdgeVoice(
-        id="local:edge-tts:zh-CN-YunxiaNeural",
-        voice_name="zh-CN-YunxiaNeural",
-        label="云夏",
-        preview_text="你好，我是云夏，你可以直接跟我说话。",
-    ),
-    BuiltinEdgeVoice(
-        id="local:edge-tts:zh-TW-HsiaoChenNeural",
-        voice_name="zh-TW-HsiaoChenNeural",
-        label="晓臻",
-        preview_text="你好，我是晓臻，语气比较自然柔和，你可以直接跟我说话。",
-    ),
-    BuiltinEdgeVoice(
-        id="local:edge-tts:zh-TW-YunJheNeural",
-        voice_name="zh-TW-YunJheNeural",
-        label="云哲",
-        preview_text="你好，我是云哲，你可以直接跟我说话。",
-    ),
-    BuiltinEdgeVoice(
         id="local:edge-tts:zh-HK-HiuMaanNeural",
         voice_name="zh-HK-HiuMaanNeural",
         label="晓曼（粤语）",

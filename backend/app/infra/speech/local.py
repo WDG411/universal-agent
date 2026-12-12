@@ -4,14 +4,10 @@ from __future__ import annotations
 
 from .archive_manager import (
     _ModelArchiveManager,
-    _kokoro_manager,
     _sensevoice_manager,
-    ensure_kokoro_model_downloaded,
     ensure_sensevoice_model_downloaded,
-    is_kokoro_ready,
     is_offline_tts_ready,
     is_sensevoice_ready,
-    warmup_kokoro_model,
     warmup_sensevoice_model,
 )
 from .onnx_package import (
@@ -31,14 +27,10 @@ from .providers.edge_tts import (
     synthesize_edge_tts,
 )
 from .providers.sherpa_onnx import (
-    BUILTIN_KOKORO_VOICES,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_ONNX_TTS_MODEL_ID,
-    BuiltinKokoroVoice,
-    KokoroSystemTtsAdapter,
     SherpaOnnxTtsAdapter,
-    get_builtin_kokoro_voice,
     is_local_onnx_voice,
     remove_onnx_voice_dir,
     synthesize_local_onnx_wav,
@@ -47,11 +39,8 @@ from .providers.sherpa_onnx import (
 
 __all__ = [
     "BUILTIN_EDGE_VOICES",
-    "BUILTIN_KOKORO_VOICES",
     "BuiltinEdgeVoice",
-    "BuiltinKokoroVoice",
     "EdgeTtsAdapter",
-    "KokoroSystemTtsAdapter",
     "LOCAL_ASR_SENSEVOICE_ID",
     "LOCAL_ASR_SENSEVOICE_LABEL",
     "LOCAL_ONNX_TTS_MODEL_ID",
@@ -60,15 +49,11 @@ __all__ = [
     "MAX_ONNX_UNCOMPRESSED_BYTES",
     "SherpaOnnxTtsAdapter",
     "_ModelArchiveManager",
-    "_kokoro_manager",
     "_sensevoice_manager",
-    "ensure_kokoro_model_downloaded",
     "ensure_sensevoice_model_downloaded",
     "extract_onnx_voice_zip",
     "find_onnx_voice_assets",
     "get_builtin_edge_voice",
-    "get_builtin_kokoro_voice",
-    "is_kokoro_ready",
     "is_local_onnx_voice",
     "is_offline_tts_ready",
     "is_sensevoice_ready",
@@ -78,6 +63,5 @@ __all__ = [
     "synthesize_local_onnx_wav",
     "transcribe_local_sensevoice",
     "validate_onnx_voice_zip",
-    "warmup_kokoro_model",
     "warmup_sensevoice_model",
 ]

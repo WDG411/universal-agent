@@ -184,12 +184,10 @@ class VoiceSettings(EnvSettings):
 
     storage_dir: str = Field(alias="VOICE_STORAGE_DIR", default="")
     sensevoice_model_dir: str = Field(alias="VOICE_SENSEVOICE_MODEL_DIR", default="")
-    kokoro_model_dir: str = Field(alias="VOICE_KOKORO_MODEL_DIR", default="")
     max_onnx_zip_bytes: int = Field(alias="VOICE_MAX_ONNX_ZIP_BYTES", default=1024 * 1024 * 1024, ge=1024)
     cache_max_bytes: int = Field(alias="VOICE_CACHE_MAX_BYTES", default=2 * 1024 * 1024 * 1024, ge=64 * 1024 * 1024)
     num_threads: int = Field(alias="VOICE_CPU_THREADS", default=2, ge=1, le=16)
     auto_download_sensevoice: bool = Field(alias="VOICE_AUTO_DOWNLOAD_SENSEVOICE", default=True)
-    auto_download_kokoro: bool = Field(alias="VOICE_AUTO_DOWNLOAD_KOKORO", default=True)
     # 独立本地 GPU Qwen3-TTS 服务地址（未配置时节点自动隐藏 GPU 音色，不产生额外依赖或开销）
     local_tts_url: str = Field(alias="LOCAL_TTS_URL", default="")
     local_tts_connect_timeout: float = Field(alias="LOCAL_TTS_CONNECT_TIMEOUT", default=3.0, gt=0)
@@ -231,14 +229,6 @@ class VoiceSettings(EnvSettings):
             path = Path(raw)
             return path if path.is_absolute() else (APP_ROOT / path)
         return self.storage_path / "models" / "sensevoice-small"
-
-    @property
-    def kokoro_path(self) -> Path:
-        raw = self.kokoro_model_dir.strip()
-        if raw:
-            path = Path(raw)
-            return path if path.is_absolute() else (APP_ROOT / path)
-        return self.storage_path / "models" / "kokoro-multi-lang-v1_1"
 
 
 class Settings(BaseSettings):
