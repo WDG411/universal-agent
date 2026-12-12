@@ -55,7 +55,7 @@ class VoiceAsrStrategyFactory(
                     OnDeviceZipformerAsrStrategy(onDeviceProcessor, dir)
                 } else {
                     ServerStreamingAsrStrategy(
-                        fallbackNotice = "端侧流式 Zipformer 未下载，本次通话已改用服务端流式识别",
+                        fallbackNotice = "端侧流式 Zipformer 未下载，本次通话已改用服务端 SenseVoiceSmall 识别",
                     )
                 }
             }
@@ -66,7 +66,7 @@ class VoiceAsrStrategyFactory(
                     OnDeviceSenseVoiceAsrStrategy(onDeviceProcessor, dir)
                 } else {
                     ServerStreamingAsrStrategy(
-                        fallbackNotice = "端侧 SenseVoiceSmall 未下载，本次通话已改用服务端流式识别",
+                        fallbackNotice = "端侧 SenseVoiceSmall 未下载，本次通话已改用服务端 SenseVoiceSmall 识别",
                     )
                 }
             }
@@ -81,7 +81,7 @@ class ServerStreamingAsrStrategy(
     override val fallbackNotice: String? = null,
 ) : VoiceAsrStrategy {
     override val usesClientAsr: Boolean = false
-    override val modeLabel: String = "WebRTC · 服务端流式"
+    override val modeLabel: String = "WebRTC · 服务端 SenseVoice"
 }
 
 /**
