@@ -19,6 +19,7 @@ import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.SseStreamClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -28,12 +29,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 
 private const val RELEASE_API_URL =
@@ -147,15 +150,21 @@ class AppUpdater(private val context: Context) {
         return true
     }
 
-    private fun executeWithValidatedRedirects(initialUrl: String): Response {
+    private suspend fun executeWithValidatedRedirects(
+        initialUrl: String,
+        activeCallRef: AtomicReference<Call?>,
+    ): Response {
         require(isTrustedInitialApkUrl(initialUrl)) { "不受信任的 APK 下载地址" }
         var currentUrl = initialUrl
         repeat(MAX_DOWNLOAD_REDIRECTS + 1) { hop ->
+            currentCoroutineContext().ensureActive()
             val request = Request.Builder()
                 .url(currentUrl)
                 .header("User-Agent", "UniversalAgent-Android/${BuildConfig.VERSION_NAME}")
                 .build()
-            val response = downloadClient.newCall(request).execute()
+            val call = downloadClient.newCall(request)
+            activeCallRef.set(call)
+            val response = call.execute()
             if (response.code in setOf(301, 302, 303, 307, 308)) {
                 val location = response.header("Location")
                 response.close()
@@ -333,8 +342,14 @@ class AppUpdater(private val context: Context) {
             if (tempFile.exists()) tempFile.delete()
 
             val digest = MessageDigest.getInstance("SHA-256")
+            val activeCallRef = AtomicReference<Call?>(null)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    activeCallRef.get()?.cancel()
+                }
+            }
             try {
-                executeWithValidatedRedirects(info.apkUrl).use { response ->
+                executeWithValidatedRedirects(info.apkUrl, activeCallRef).use { response ->
                     if (!response.isSuccessful) {
                         error("下载失败（HTTP ${response.code}）")
                     }
@@ -388,6 +403,9 @@ class AppUpdater(private val context: Context) {
             } catch (t: Throwable) {
                 tempFile.delete()
                 throw t
+            } finally {
+                cancelHandle?.dispose()
+                activeCallRef.set(null)
             }
         }
     }
@@ -454,22 +472,24 @@ class AppUpdater(private val context: Context) {
             ).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(settingsIntent)
+            runCatching { context.startActivity(settingsIntent) }
             return false
         }
 
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile,
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(installIntent)
-        return true
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile,
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+            true
+        }.getOrDefault(false)
     }
 
     private fun parseBuildNumber(name: String, body: String): Int {

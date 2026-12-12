@@ -289,6 +289,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                             prefs = prefs,
                             knowledgeBases = sessionState.knowledgeBases,
                             voiceConfig = sessionState.voiceConfig,
+                            selectedVoiceUnavailableReason = sessionState.selectedVoiceUnavailableReason,
                             statusMessage = sessionState.settingsStatus,
                             preview = previewState,
                             updateState = updateState,

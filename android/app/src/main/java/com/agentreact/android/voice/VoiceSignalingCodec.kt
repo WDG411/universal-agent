@@ -49,6 +49,7 @@ sealed interface VoiceSignalingMessage {
     data class Error(
         override val turnId: String?,
         val message: String,
+        val code: String? = null,
     ) : VoiceSignalingMessage
 
     data class Done(
@@ -58,7 +59,7 @@ sealed interface VoiceSignalingMessage {
 
 /**
  * 统一 `turn_id` 串帧门控（线程安全）：
- * - 在打断后开启 `suppressStaleUntilNextTurn`，丢弃旧轮次残余文本与音频帧，直到下一轮 `turn_start` / `session_ready` 到来；
+ * - 在打断后开启 `suppressStaleUntilNextTurn`，丢弃旧轮次残余文本与音频帧，直到下一轮 `turn_start` / `session_ready` / `ready` 到来；
  * - 统一 `done` 帧的 `activeTurnId` 清零语义，消除 WS 与 LiveKit 传输层的行为漂移。
  */
 class VoiceTurnGate {
@@ -82,7 +83,7 @@ class VoiceTurnGate {
     }
 
     /**
-     * 处理 `turn_start` / `session_ready`，若携带非空 `turn_id` 则锁定当前轮次并解除静音门控。
+     * 处理 `turn_start` / `session_ready` / `ready`，若携带非空 `turn_id` 则锁定当前轮次并解除静音门控。
      * @return 是否成功切换到有效 `turn_id`。
      */
     fun onTurnStart(incomingTurnId: String?): Boolean = synchronized(lock) {
@@ -204,7 +205,7 @@ object VoiceSignalingCodec {
                 val speaking = obj["speaking"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
                 VoiceSignalingMessage.VadState(speaking = speaking, turnId = turnId)
             }
-            "turn_start", "session_ready" -> VoiceSignalingMessage.TurnStart(turnId = turnId)
+            "turn_start", "session_ready", "ready" -> VoiceSignalingMessage.TurnStart(turnId = turnId)
             "transcript" -> {
                 val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 VoiceSignalingMessage.Transcript(turnId = turnId, text = text)
@@ -221,7 +222,8 @@ object VoiceSignalingCodec {
             "audio_abort" -> VoiceSignalingMessage.AudioAbort(turnId = turnId)
             "error" -> {
                 val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: defaultErrorMessage
-                VoiceSignalingMessage.Error(turnId = turnId, message = msg)
+                val code = obj["code"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                VoiceSignalingMessage.Error(turnId = turnId, message = msg, code = code)
             }
             "done" -> VoiceSignalingMessage.Done(turnId = turnId)
             else -> null

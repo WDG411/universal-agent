@@ -130,6 +130,7 @@ class VoiceCallController(
     private val playbackQueue = ConcurrentLinkedQueue<Pair<ByteArray, String>>()
     private val sentenceChunker = OnDeviceSentenceChunker()
     private val ttsGeneration = AtomicInteger(0)
+    private val playbackEpoch = AtomicLong(0L)
     private val captionIdSeq = AtomicLong(0L)
     private val lastAmplitudeEmitMs = AtomicLong(0L)
 
@@ -164,6 +165,7 @@ class VoiceCallController(
     fun startCall(initialThreadId: String?) {
         if (fsm.value.active) return
         activeThreadId = initialThreadId
+        playbackEpoch.incrementAndGet()
         playbackQueue.clear()
         currentAssistantText = StringBuilder()
         sentenceChunker.reset()
@@ -397,10 +399,11 @@ class VoiceCallController(
                         if (!fsm.value.active || ttsGeneration.get() != generation || pcm.pcm16Bytes.isEmpty()) {
                             return@synthesizeClauseStreaming
                         }
+                        val chunkEpoch = playbackEpoch.get()
                         updateFsm { it.copy(pendingPcmChunks = it.pendingPcmChunks + 1, userSpeaking = false) }
                         audioPort.writePcmChunk(pcm.pcm16Bytes, pcm.sampleRate) {
                             scope.launch {
-                                if (!fsm.value.active) return@launch
+                                if (!fsm.value.active || playbackEpoch.get() != chunkEpoch) return@launch
                                 updateFsm { cur ->
                                     cur.copy(
                                         pendingPcmChunks = (cur.pendingPcmChunks - 1).coerceAtLeast(0),
@@ -550,10 +553,11 @@ class VoiceCallController(
             is VoiceTransportEvent.AudioChunk -> {
                 if (event.mediaType.startsWith("audio/pcm", ignoreCase = true)) {
                     val sampleRate = parsePcmSampleRate(event.mediaType)
+                    val chunkEpoch = playbackEpoch.get()
                     updateFsm { it.copy(pendingPcmChunks = it.pendingPcmChunks + 1, userSpeaking = false) }
                     audioPort.writePcmChunk(event.bytes, sampleRate) {
                         scope.launch {
-                            if (!fsm.value.active) return@launch
+                            if (!fsm.value.active || playbackEpoch.get() != chunkEpoch) return@launch
                             updateFsm { cur ->
                                 cur.copy(
                                     pendingPcmChunks = (cur.pendingPcmChunks - 1).coerceAtLeast(0),
@@ -568,6 +572,7 @@ class VoiceCallController(
                 }
             }
             is VoiceTransportEvent.AudioAbort -> {
+                playbackEpoch.incrementAndGet()
                 if (activeLocalTtsDir != null) {
                     startLocalTtsWorker()
                 }
@@ -659,6 +664,7 @@ class VoiceCallController(
     }
 
     private fun cancelCurrentTurnAndAudio() {
+        playbackEpoch.incrementAndGet()
         voiceTransport.sendInterrupt()
         voiceTransport.setRemoteAudioVolume(1.0f)
         if (activeLocalTtsDir != null) {

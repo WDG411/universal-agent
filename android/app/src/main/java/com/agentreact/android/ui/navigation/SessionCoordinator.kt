@@ -30,6 +30,7 @@ data class SessionUiState(
     val modelCatalog: ModelMetaResponse? = null,
     val announcements: List<AnnouncementItem> = emptyList(),
     val voiceConfig: VoiceConfiguration? = null,
+    val selectedVoiceUnavailableReason: String? = null,
 ) {
     val userPermissions: Set<String>
         get() = currentUser?.permissions.orEmpty().toSet()
@@ -40,7 +41,7 @@ data class SessionUiState(
 
 /**
  * 全局会话与工作台元数据协调器：
- * - 统一管理登录、登出、401 全局过期事件（订阅 [AuthorizedHttpTransport.sessionExpiredEvents] SharedFlow，
+ * - 统一管理登录、登出（best-effort 调用后端注销接口）、401 全局过期事件（订阅 [AuthorizedHttpTransport.sessionExpiredEvents] SharedFlow，
  *   彻底消灭 AtomicReference 回调槽与两处重复清场逻辑）；
  * - 使用 `supervisorScope` 并发刷新当前用户、知识库列表、模型目录、活跃公告与语音配置，降低冷启动耗时。
  */
@@ -64,7 +65,7 @@ class SessionCoordinator(
         scope.launch {
             transport.sessionExpiredEvents.collect {
                 if (prefsProvider().accessToken.isBlank()) return@collect
-                clearSessionInternal(loginError = "登录状态已过期，请重新登录")
+                clearSessionInternal(loginError = "登录状态已过期，请重新登录", notifyServerLogout = false)
             }
         }
     }
@@ -97,7 +98,7 @@ class SessionCoordinator(
 
     fun logout() {
         scope.launch {
-            clearSessionInternal(loginError = null)
+            clearSessionInternal(loginError = null, notifyServerLogout = true)
         }
     }
 
@@ -128,16 +129,44 @@ class SessionCoordinator(
                 }
                 launch {
                     runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
-                        .onSuccess { cfg -> _state.update { it.copy(voiceConfig = cfg) } }
+                        .onSuccess { result ->
+                            _state.update {
+                                it.copy(
+                                    voiceConfig = result.config,
+                                    selectedVoiceUnavailableReason = result.selectedVoiceUnavailableReason,
+                                )
+                            }
+                        }
                 }
             }
         }
     }
 
     suspend fun ensureVoiceConfigLoaded() {
-        if (_state.value.voiceConfig != null) return
+        if (_state.value.voiceConfig != null) {
+            revalidateVoiceSelection(prefsProvider())
+            return
+        }
         runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
-            .onSuccess { cfg -> _state.update { it.copy(voiceConfig = cfg) } }
+            .onSuccess { result ->
+                _state.update {
+                    it.copy(
+                        voiceConfig = result.config,
+                        selectedVoiceUnavailableReason = result.selectedVoiceUnavailableReason,
+                    )
+                }
+            }
+    }
+
+    fun revalidateVoiceSelection(prefs: AppPreferences) {
+        _state.update { cur ->
+            cur.copy(
+                selectedVoiceUnavailableReason = VoiceConfigRepository.validateSelectedVoice(
+                    config = cur.voiceConfig,
+                    current = prefs,
+                ),
+            )
+        }
     }
 
     fun saveServerUrl(url: String) {
@@ -147,9 +176,13 @@ class SessionCoordinator(
         }
     }
 
-    private suspend fun clearSessionInternal(loginError: String?) {
+    private suspend fun clearSessionInternal(loginError: String?, notifyServerLogout: Boolean) {
         onSessionCleared()
-        authRepository.clearSession()
+        if (notifyServerLogout) {
+            authRepository.logout()
+        } else {
+            authRepository.clearSession()
+        }
         _state.value = SessionUiState(loginError = loginError)
     }
 }

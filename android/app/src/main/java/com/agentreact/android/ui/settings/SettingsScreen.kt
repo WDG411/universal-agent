@@ -101,6 +101,7 @@ import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.core.voice.LocalVoiceModelManager
 import com.agentreact.android.core.voice.LocalVoiceStorageState
+import com.agentreact.android.data.repository.VoiceConfigRepository
 import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.knowledge.KnowledgeViewModel
 import com.agentreact.android.ui.models.ModelsScreen
@@ -133,6 +134,7 @@ data class SettingsUiState(
     val prefs: AppPreferences,
     val knowledgeBases: List<KnowledgeBaseItem>,
     val voiceConfig: VoiceConfiguration?,
+    val selectedVoiceUnavailableReason: String? = null,
     val statusMessage: String?,
     val preview: VoicePreviewUiState,
     val updateState: UpdateState,
@@ -205,8 +207,13 @@ fun SettingsScreen(
         if (!prefs.selectedVoiceIsSystem) allCustomVoices.find { it.id == prefs.selectedVoiceId } else null
     }
 
-    val activeVoiceLabel = remember(activeSystemVoice, activeCustomVoice) {
-        activeSystemVoice?.label ?: activeCustomVoice?.name ?: "默认"
+    val voiceUnavailableReason = remember(uiState.selectedVoiceUnavailableReason, voiceConfig, prefs.selectedVoiceId, prefs.selectedVoiceIsSystem) {
+        uiState.selectedVoiceUnavailableReason ?: VoiceConfigRepository.validateSelectedVoice(voiceConfig, prefs)
+    }
+    val activeVoiceLabel = remember(activeSystemVoice, activeCustomVoice, prefs.selectedVoiceId, voiceUnavailableReason) {
+        activeSystemVoice?.label
+            ?: activeCustomVoice?.name
+            ?: if (voiceUnavailableReason != null) "当前音色不可用" else prefs.selectedVoiceId.ifBlank { "未选择" }
     }
 
     val themeModeShortLabel = when (prefs.themeMode) {
@@ -656,6 +663,33 @@ fun SettingsScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        if (!voiceUnavailableReason.isNullOrBlank()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = voiceUnavailableReason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = actions.onRefreshAll) {
+                                            Text("刷新")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         item {
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(

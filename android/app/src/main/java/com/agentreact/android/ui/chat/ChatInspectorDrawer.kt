@@ -6,7 +6,10 @@ import android.net.Uri
 import android.view.MotionEvent
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -502,6 +505,15 @@ private fun BrowserTabStrip(
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+internal fun isAllowedInspectorWebUrl(url: String?): Boolean {
+    val trimmed = url?.trim().orEmpty()
+    if (trimmed.isEmpty()) return false
+    val colonIdx = trimmed.indexOf(':')
+    if (colonIdx <= 0) return false
+    val scheme = trimmed.substring(0, colonIdx).lowercase()
+    return scheme == "http" || scheme == "https"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WebBrowserTabView(
@@ -515,14 +527,27 @@ private fun WebBrowserTabView(
     var isLoading by remember(tab.id) { mutableStateOf(false) }
     var progress by remember(tab.id) { mutableIntStateOf(0) }
     var webViewRef by remember(tab.id) { mutableStateOf<WebView?>(null) }
+    val webViewDestroyed = remember(tab.id) { AtomicBoolean(false) }
+
+    fun destroyWebViewOnce(target: WebView?) {
+        if (target == null) return
+        if (!webViewDestroyed.compareAndSet(false, true)) return
+        if (webViewRef === target) {
+            webViewRef = null
+        }
+        runCatching {
+            target.stopLoading()
+            target.webViewClient = WebViewClient()
+            target.webChromeClient = null
+            (target.parent as? ViewGroup)?.removeView(target)
+            target.removeAllViews()
+            target.destroy()
+        }
+    }
 
     DisposableEffect(tab.id) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
-            webViewRef = null
+            destroyWebViewOnce(webViewRef)
         }
     }
 
@@ -728,11 +753,28 @@ private fun WebBrowserTabView(
                         }
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = false
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean = !isAllowedInspectorWebUrl(request?.url?.toString())
+
+                            @Deprecated("Deprecated in Java")
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                url: String?,
+                            ): Boolean = !isAllowedInspectorWebUrl(url)
+
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 isLoading = true
                                 if (!url.isNullOrBlank()) {
@@ -776,11 +818,7 @@ private fun WebBrowserTabView(
                     }
                 },
                 onRelease = { webView ->
-                    if (webViewRef === webView) {
-                        webViewRef = null
-                    }
-                    webView.stopLoading()
-                    webView.destroy()
+                    destroyWebViewOnce(webView)
                 },
             )
         }
