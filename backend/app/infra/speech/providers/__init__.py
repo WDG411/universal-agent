@@ -4,6 +4,12 @@ from .base import SpeechEmptyAudioError, TtsAdapter, TtsFallbackChain, TtsReques
 from .dashscope_tts import DashScopeTtsAdapter
 from .edge_tts import BUILTIN_EDGE_VOICES, BuiltinEdgeVoice, EdgeTtsAdapter, get_builtin_edge_voice, synthesize_edge_tts
 from .gptsovits import GptSovitsTtsAdapter, reset_gptsovits_endpoint_state
+from .local_qwen_asr import (
+    LOCAL_ASR_QWEN3_ID,
+    LOCAL_ASR_QWEN3_LABEL,
+    LocalQwenAsrAdapter,
+    transcribe_local_qwen_asr,
+)
 from .local_qwen_tts import (
     BUILTIN_LOCAL_TTS_VOICES,
     BuiltinLocalTtsVoice,
@@ -29,9 +35,12 @@ __all__ = [
     "DashScopeTtsAdapter",
     "EdgeTtsAdapter",
     "GptSovitsTtsAdapter",
+    "LOCAL_ASR_QWEN3_ID",
+    "LOCAL_ASR_QWEN3_LABEL",
     "LOCAL_ASR_SENSEVOICE_ID",
     "LOCAL_ASR_SENSEVOICE_LABEL",
     "LOCAL_ONNX_TTS_MODEL_ID",
+    "LocalQwenAsrAdapter",
     "LocalQwenTtsAdapter",
     "SherpaOnnxTtsAdapter",
     "SpeechEmptyAudioError",
@@ -46,5 +55,6 @@ __all__ = [
     "reset_gptsovits_endpoint_state",
     "synthesize_edge_tts",
     "synthesize_local_onnx_wav",
+    "transcribe_local_qwen_asr",
     "transcribe_local_sensevoice",
 ]
