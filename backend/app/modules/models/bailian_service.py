@@ -167,6 +167,8 @@ class BailianIntegrationService:
                 self.session.add_all(entries)
             await self._finish_edit(revision)
             await cache_delete(bailian_quotas_key(platform.id))
+        else:
+            await self.session.rollback()
         return ImportBailianResponse(added_models=len(entries))
 
     async def get_quotas(

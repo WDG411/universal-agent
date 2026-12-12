@@ -29,8 +29,8 @@ from app.modules.runs.router import get_chat_service
 
 from .barge_in import evaluate_barge_in
 from .schemas import (
-    BargeInResponse, PlaybackRequest, Transcription, VoiceConfig, VoiceDeleteRequest, VoiceDeleteResponse, VoiceProfileItem,
-    WebRtcSessionRequest, WebRtcSessionResponse, WebRtcStatusResponse,
+    VOICE_SPEED_MAX, VOICE_SPEED_MIN, BargeInResponse, PlaybackRequest, Transcription, VoiceConfig, VoiceDeleteRequest,
+    VoiceDeleteResponse, VoiceProfileItem, WebRtcSessionRequest, WebRtcSessionResponse, WebRtcStatusResponse,
 )
 from .chat_stream import stream_voice_chat_sse
 from .service import VoiceService
@@ -235,7 +235,7 @@ async def voice_chat_stream(
     text: Annotated[str | None, Form()] = None,
     voice_id: Annotated[UUID | None, Form()] = None,
     system_model_id: Annotated[str | None, Form()] = None,
-    speed: Annotated[float, Form()] = 1.0,
+    speed: Annotated[float, Form(ge=VOICE_SPEED_MIN, le=VOICE_SPEED_MAX)] = 1.0,
     kb_ids: Annotated[str, Form()] = "[]",
     models: Annotated[str, Form()] = "{}",
 ) -> StreamingResponse:
@@ -255,7 +255,7 @@ async def voice_chat_stream(
     if (voice_id is None) == (not system_model_id):
         raise ApplicationError("请指定一个播报音色", status_code=422, code="INVALID_VOICE_CHAT_INPUT")
 
-    clamped_speed = max(0.5, min(2.0, float(speed)))
+    clamped_speed = max(VOICE_SPEED_MIN, min(VOICE_SPEED_MAX, float(speed)))
     chat_service = get_chat_service(request)
     sse_gen = stream_voice_chat_sse(
         user_id=identity.user_id,

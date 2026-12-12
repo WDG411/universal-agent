@@ -75,6 +75,44 @@ async def test_bailian_full_import_deduplicates_case_insensitively_and_sets_expi
     assert all(row.quota_expires_at is not None for row in timed_rows)
 
 
+@pytest.mark.asyncio
+async def test_bailian_import_noop_rolls_back_to_release_revision_lock() -> None:
+    from datetime import datetime, timezone
+
+    platform = ModelPlatform(id=uuid4(), user_id=5, provider="dashscope")
+    now = datetime.now(timezone.utc)
+    existing_rows = [
+        ModelEntry(
+            id=f"existing-{idx}",
+            user_id=5,
+            platform_id=platform.id,
+            kind=preset.kind,
+            upstream_name=preset.upstream_name,
+            display_name=preset.upstream_name,
+            quota_total=preset.quota_total,
+            quota_used=0,
+            quota_unit=preset.quota_unit,
+            quota_reset_policy=preset.quota_reset_policy,
+            quota_expires_at=now if preset.quota_validity_days else None,
+        )
+        for idx, preset in enumerate(BAILIAN_MODEL_PRESETS)
+    ]
+    session = Mock()
+    session.get = AsyncMock(return_value=platform)
+    session.rollback = AsyncMock()
+    catalog = service.ModelCatalogService(session)
+    catalog.repo.revision = AsyncMock()
+    catalog.repo.platform_model_names = AsyncMock(return_value={p.upstream_name for p in BAILIAN_MODEL_PRESETS})
+    catalog.repo.platform_models = AsyncMock(return_value=existing_rows)
+    catalog._finish_edit = AsyncMock()
+    catalog.bailian._finish_edit = catalog._finish_edit
+
+    resp = await catalog.import_bailian(User(id=5), PlatformKey(id=platform.id))
+    assert resp.added_models == 0
+    catalog._finish_edit.assert_not_awaited()
+    session.rollback.assert_awaited_once()
+
+
 def test_model_view_computes_remaining_quota_and_exhausted_flag() -> None:
     view = ModelView(
         id="m-1",

@@ -34,6 +34,7 @@ from app.modules.auth.streams import _wait_for_revocation
 from app.modules.runs.service import ChatService
 
 from .pipeline import FastSentenceSplitter, VoiceTurnInput, VoiceTurnPipeline
+from .schemas import VOICE_SPEED_MAX, VOICE_SPEED_MIN
 from .service import VoiceService
 
 logger = get_logger(__name__)
@@ -635,7 +636,7 @@ def _build_webrtc_turn_input(
         speed_val = 1.0 if raw_speed is None else float(raw_speed)
         if not math.isfinite(speed_val):
             raise ValueError("speed 必须为有限数值")
-        speed = max(0.8, min(1.4, speed_val))
+        speed = max(VOICE_SPEED_MIN, min(VOICE_SPEED_MAX, speed_val))
 
         if raw_models is None:
             models_map: dict[str, str] = {}

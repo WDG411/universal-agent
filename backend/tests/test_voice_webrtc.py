@@ -468,3 +468,27 @@ def test_record_session_turn_outcome_respects_turn_status() -> None:
     assert fields["turns_completed"] == 1
     assert fields["turns_failed"] == 1
     assert fields["turns_cancelled"] == 1
+
+
+def test_voice_speed_bounds_are_unified_across_schemas() -> None:
+    from pydantic import ValidationError
+    from app.modules.voice.schemas import (
+        VOICE_SPEED_MAX,
+        VOICE_SPEED_MIN,
+        PlaybackRequest,
+        WebRtcSessionRequest,
+    )
+
+    assert VOICE_SPEED_MIN == 0.8
+    assert VOICE_SPEED_MAX == 1.4
+
+    assert PlaybackRequest(system_model_id="local:edge-tts:zh-CN-XiaoxiaoNeural", speed=0.8).speed == 0.8
+    assert PlaybackRequest(system_model_id="local:edge-tts:zh-CN-XiaoxiaoNeural", speed=1.4).speed == 1.4
+    assert WebRtcSessionRequest(speed=0.8).speed == 0.8
+    assert WebRtcSessionRequest(speed=1.4).speed == 1.4
+
+    for bad in (0.5, 0.79, 1.41, 2.0):
+        with pytest.raises(ValidationError):
+            PlaybackRequest(system_model_id="local:edge-tts:zh-CN-XiaoxiaoNeural", speed=bad)
+        with pytest.raises(ValidationError):
+            WebRtcSessionRequest(speed=bad)
