@@ -341,8 +341,11 @@ class LiveKitRoomSession:
             })
             await self._send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
 
+    def _is_client_asr(self) -> bool:
+        return bool(self._session_cfg.get("client_asr"))
+
     def _should_use_streaming_asr(self) -> bool:
-        if self._streaming_asr is None:
+        if self._is_client_asr() or self._streaming_asr is None:
             return False
         asr_id = str(self._session_cfg.get("asr_model_id") or "").strip()
         return not asr_id or asr_id.startswith("local:")
@@ -384,6 +387,8 @@ class LiveKitRoomSession:
                 if not raw:
                     continue
                 self._last_activity = time.monotonic()
+                if self._is_client_asr():
+                    continue
                 ai_active = self._active_turn_task is not None and not self._active_turn_task.done()
                 vad_res = self._server_vad.feed(raw, ai_active=ai_active)
                 use_streaming_asr = self._should_use_streaming_asr()
@@ -459,6 +464,8 @@ class LiveKitRoomSession:
             await self._cancel_active_turn()
             await self._send_json({"type": "audio_abort", "turn_id": self._turn_counter})
         elif cmd == "speech_end":
+            if self._is_client_asr():
+                return
             wav_bytes = self._server_vad.force_flush()
             if not wav_bytes:
                 self._reset_streaming_asr()
@@ -501,6 +508,8 @@ class LiveKitRoomSession:
             if getattr(participant, "identity", None) != self._user_identity:
                 return
             if getattr(track, "kind", None) == self._rtc.TrackKind.KIND_AUDIO:
+                if self._is_client_asr():
+                    return
                 task = asyncio.create_task(self._consume_remote_audio(track))
                 self._audio_stream_tasks.add(task)
                 task.add_done_callback(self._audio_stream_tasks.discard)
@@ -572,15 +581,16 @@ class LiveKitRoomSession:
         local_track = rtc.LocalAudioTrack.create_audio_track("agent-voice", self._audio_source)
         self._bind_room_events()
 
-        try:
-            self._streaming_asr = await asyncio.to_thread(
-                open_streaming_zipformer_session,
-                settings.voice.streaming_asr_path,
-                num_threads=settings.voice.num_threads,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("初始化 CPU 流式 Zipformer 会话失败，将回退到配置 ASR", error=str(exc))
-            self._streaming_asr = None
+        if not self._is_client_asr():
+            try:
+                self._streaming_asr = await asyncio.to_thread(
+                    open_streaming_zipformer_session,
+                    settings.voice.streaming_asr_path,
+                    num_threads=settings.voice.num_threads,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("初始化 CPU 流式 Zipformer 会话失败，将回退到配置 ASR", error=str(exc))
+                self._streaming_asr = None
 
         try:
             self._cmd_queue.start()
@@ -591,7 +601,7 @@ class LiveKitRoomSession:
                     self._watch_revocation(),
                     name=f"livekit-revoke-{self._room_name}",
                 )
-            logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id, streaming_asr=self._streaming_asr is not None)
+            logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id, client_asr=self._is_client_asr(), streaming_asr=self._streaming_asr is not None)
             self._ready_event.set()
 
             while not self._stop_event.is_set():

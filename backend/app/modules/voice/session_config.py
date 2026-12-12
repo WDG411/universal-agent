@@ -23,6 +23,7 @@ _COMMON_SESSION_KEYS: tuple[str, ...] = (
     "speed",
     "kb_ids",
     "models",
+    "client_asr",
     "client_tts",
 )
 
@@ -52,6 +53,7 @@ def build_initial_session_config(
         "kb_ids": list(src.get("kb_ids") or []),
         "models": dict(src.get("models") or {}),
         "stream_pcm": stream_pcm or bool(src.get("stream_pcm")),
+        "client_asr": bool(src.get("client_asr")),
         "client_tts": bool(src.get("client_tts")),
     }
 

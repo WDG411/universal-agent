@@ -336,6 +336,13 @@ export function useLiveKitVoiceCall() {
           }
           break;
         }
+        case 'transcript_partial': {
+          const text = asString(parsed.text)?.trim();
+          if (text) {
+            setLastTranscript(text);
+          }
+          break;
+        }
         case 'transcript': {
           if (isStaleTurn) break;
           const text = asString(parsed.text)?.trim();
