@@ -25,10 +25,10 @@ import java.util.zip.ZipInputStream
 
 data class LocalVoiceStorageState(
     val runtimeLinked: Boolean = false,
-    val asrReady: Boolean = false,
-    val asrSizeBytes: Long = 0L,
-    val downloadedVoiceIds: Set<String> = emptySet(),
-    val voiceSizesBytes: Map<String, Long> = emptyMap(),
+    val senseVoiceReady: Boolean = false,
+    val senseVoiceSizeBytes: Long = 0L,
+    val zipformerReady: Boolean = false,
+    val zipformerSizeBytes: Long = 0L,
     val totalSizeBytes: Long = 0L,
     val activeDownloadKey: String? = null,
     val downloadLabel: String? = null,
@@ -40,9 +40,10 @@ data class LocalVoiceStorageState(
 }
 
 /**
- * 端侧离线语音模型与私有 ONNX 音色包管理器：
- * - 统一管理 `filesDir/voice_models/asr/sensevoice-small` 与 `filesDir/voice_models/tts/<voiceId>`；
- * - 支持带鉴权与 401 静默续期的流式下载、100ms 节流进度上报、可即时取消网络流、防 Zip Slip 原子解压与缓存清理。
+ * 端侧 ASR 模型管理器（TTS 固定走服务端 GPU，仅管理端侧 ASR 模型）：
+ * - `filesDir/voice_models/asr/streaming-zipformer`：流式 Zipformer（边说边出字）；
+ * - `filesDir/voice_models/asr/sensevoice-small`：离线高精度 SenseVoiceSmall；
+ * - 支持带鉴权与 401 静默续期的流式下载、100ms 节流进度上报、防 Zip Slip 原子解压与缓存清理。
  */
 class LocalVoiceModelManager(
     context: Context,
@@ -50,9 +51,9 @@ class LocalVoiceModelManager(
     private val scope: CoroutineScope,
 ) {
     companion object {
-        const val ASR_DOWNLOAD_KEY = "asr:sensevoice-small"
+        const val SENSEVOICE_DOWNLOAD_KEY = "asr:sensevoice-small"
+        const val ZIPFORMER_DOWNLOAD_KEY = "asr:streaming-zipformer"
         private const val PROGRESS_THROTTLE_MS = 100L
-        private val UNSAFE_ID_REGEX = Regex("[^a-zA-Z0-9._-]")
 
         fun formatByteSize(bytes: Long): String = when {
             bytes < 1024L -> "$bytes B"
@@ -63,8 +64,8 @@ class LocalVoiceModelManager(
     }
 
     private val rootDir = File(context.filesDir, "voice_models")
-    private val asrDir = File(rootDir, "asr/sensevoice-small")
-    private val ttsRootDir = File(rootDir, "tts")
+    private val senseVoiceDir = File(rootDir, "asr/sensevoice-small")
+    private val zipformerDir = File(rootDir, "asr/streaming-zipformer")
 
     private val _state = MutableStateFlow(
         LocalVoiceStorageState(runtimeLinked = OnDeviceSpeechRuntime.isLinked),
@@ -92,24 +93,20 @@ class LocalVoiceModelManager(
         }
     }
 
-    fun resolveReadyAsrDir(): File? = asrDir.takeIf { isAsrDirReady(it) }
+    fun resolveReadySenseVoiceDir(): File? = senseVoiceDir.takeIf { isSenseVoiceDirReady(it) }
 
-    fun resolveReadyVoiceDir(voiceId: String): File? {
-        if (voiceId.isBlank()) return null
-        val dir = File(ttsRootDir, sanitizeId(voiceId))
-        return dir.takeIf { isVoiceDirReady(it) }
-    }
+    fun resolveReadyZipformerDir(): File? = zipformerDir.takeIf { isZipformerDirReady(it) }
 
-    fun downloadAsrModel() {
+    fun downloadSenseVoiceModel() {
         if (!downloadActive.compareAndSet(false, true)) return
         downloadJob = scope.launch(Dispatchers.IO) {
             try {
                 runDownloadAndExtract(
-                    downloadKey = ASR_DOWNLOAD_KEY,
+                    downloadKey = SENSEVOICE_DOWNLOAD_KEY,
                     label = "SenseVoiceSmall 离线识别模型",
                     apiPath = "/voice/asr-model/download",
-                    targetDir = asrDir,
-                    validateReady = ::isAsrDirReady,
+                    targetDir = senseVoiceDir,
+                    validateReady = ::isSenseVoiceDirReady,
                 )
             } finally {
                 downloadActive.set(false)
@@ -117,17 +114,16 @@ class LocalVoiceModelManager(
         }
     }
 
-    fun downloadVoiceModel(voiceId: String, voiceName: String) {
-        if (voiceId.isBlank() || !downloadActive.compareAndSet(false, true)) return
-        val safeId = sanitizeId(voiceId)
+    fun downloadZipformerModel() {
+        if (!downloadActive.compareAndSet(false, true)) return
         downloadJob = scope.launch(Dispatchers.IO) {
             try {
                 runDownloadAndExtract(
-                    downloadKey = "tts:$voiceId",
-                    label = "音色「${voiceName.ifBlank { voiceId }}」",
-                    apiPath = "/voice/download/$voiceId",
-                    targetDir = File(ttsRootDir, safeId),
-                    validateReady = ::isVoiceDirReady,
+                    downloadKey = ZIPFORMER_DOWNLOAD_KEY,
+                    label = "Streaming Zipformer 流式识别模型",
+                    apiPath = "/voice/asr-model/streaming-zipformer/download",
+                    targetDir = zipformerDir,
+                    validateReady = ::isZipformerDirReady,
                 )
             } finally {
                 downloadActive.set(false)
@@ -148,34 +144,17 @@ class LocalVoiceModelManager(
         }
     }
 
-    fun deleteAsrModel() {
+    fun deleteSenseVoiceModel() {
         scope.launch(Dispatchers.IO) {
-            asrDir.deleteRecursively()
-            val snapshot = scanStorage()
-            _state.update {
-                snapshot.copy(
-                    activeDownloadKey = it.activeDownloadKey,
-                    downloadLabel = it.downloadLabel,
-                    downloadProgress = it.downloadProgress,
-                    error = null,
-                )
-            }
+            senseVoiceDir.deleteRecursively()
+            publishStorageRefresh()
         }
     }
 
-    fun deleteVoiceModel(voiceId: String) {
-        if (voiceId.isBlank()) return
+    fun deleteZipformerModel() {
         scope.launch(Dispatchers.IO) {
-            File(ttsRootDir, sanitizeId(voiceId)).deleteRecursively()
-            val snapshot = scanStorage()
-            _state.update {
-                snapshot.copy(
-                    activeDownloadKey = it.activeDownloadKey,
-                    downloadLabel = it.downloadLabel,
-                    downloadProgress = it.downloadProgress,
-                    error = null,
-                )
-            }
+            zipformerDir.deleteRecursively()
+            publishStorageRefresh()
         }
     }
 
@@ -186,13 +165,24 @@ class LocalVoiceModelManager(
             activeJob?.cancelAndJoin()
             downloadActive.set(false)
             rootDir.deleteRecursively()
-            val snapshot = scanStorage()
-            _state.value = snapshot
+            _state.value = scanStorage()
         }
     }
 
     fun clearError() {
         _state.update { it.copy(error = null) }
+    }
+
+    private fun publishStorageRefresh() {
+        val snapshot = scanStorage()
+        _state.update {
+            snapshot.copy(
+                activeDownloadKey = it.activeDownloadKey,
+                downloadLabel = it.downloadLabel,
+                downloadProgress = it.downloadProgress,
+                error = null,
+            )
+        }
     }
 
     private suspend fun runDownloadAndExtract(
@@ -231,7 +221,7 @@ class LocalVoiceModelManager(
             stageDir.mkdirs()
             unzipSafely(tmpZip, stageDir)
             if (!validateReady(stageDir)) {
-                throw IOException("模型包缺少必需的 .onnx 或词表文件")
+                throw IOException("模型包缺少必需的 .onnx 或 tokens.txt 文件")
             }
 
             targetDir.parentFile?.mkdirs()
@@ -241,8 +231,7 @@ class LocalVoiceModelManager(
                 stageDir.deleteRecursively()
             }
 
-            val snapshot = scanStorage()
-            _state.value = snapshot
+            _state.value = scanStorage()
         } catch (err: CancellationException) {
             stageDir.deleteRecursively()
             throw err
@@ -357,48 +346,41 @@ class LocalVoiceModelManager(
     }
 
     private fun scanStorage(): LocalVoiceStorageState {
-        val asrReady = isAsrDirReady(asrDir)
-        val asrBytes = if (asrReady) directorySize(asrDir) else 0L
-
-        val voiceSizes = linkedMapOf<String, Long>()
-        if (ttsRootDir.isDirectory) {
-            ttsRootDir.listFiles()?.forEach { child ->
-                if (child.isDirectory && isVoiceDirReady(child)) {
-                    voiceSizes[child.name] = directorySize(child)
-                }
-            }
-        }
-        val total = asrBytes + voiceSizes.values.sum()
+        val svReady = isSenseVoiceDirReady(senseVoiceDir)
+        val svBytes = if (svReady) directorySize(senseVoiceDir) else 0L
+        val zfReady = isZipformerDirReady(zipformerDir)
+        val zfBytes = if (zfReady) directorySize(zipformerDir) else 0L
         return LocalVoiceStorageState(
             runtimeLinked = OnDeviceSpeechRuntime.isLinked,
-            asrReady = asrReady,
-            asrSizeBytes = asrBytes,
-            downloadedVoiceIds = voiceSizes.keys,
-            voiceSizesBytes = voiceSizes,
-            totalSizeBytes = total,
+            senseVoiceReady = svReady,
+            senseVoiceSizeBytes = svBytes,
+            zipformerReady = zfReady,
+            zipformerSizeBytes = zfBytes,
+            totalSizeBytes = svBytes + zfBytes,
         )
     }
 
-    private fun isAsrDirReady(dir: File): Boolean {
+    private fun isSenseVoiceDirReady(dir: File): Boolean {
         if (!dir.isDirectory) return false
         val hasModel = File(dir, "model.int8.onnx").isFile ||
             File(dir, "model.onnx").isFile ||
             dir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
-        val hasTokens = File(dir, "tokens.txt").isFile ||
-            dir.walkTopDown().any { it.isFile && it.name == "tokens.txt" }
+        val hasTokens = dir.walkTopDown().any { it.isFile && it.name == "tokens.txt" }
         return hasModel && hasTokens
     }
 
-    private fun isVoiceDirReady(dir: File): Boolean {
+    private fun isZipformerDirReady(dir: File): Boolean {
         if (!dir.isDirectory) return false
-        return dir.walkTopDown().any { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
+        val files = dir.walkTopDown().filter { it.isFile }.toList()
+        val hasEncoder = files.any { it.name.startsWith("encoder") && it.extension.equals("onnx", ignoreCase = true) }
+        val hasDecoder = files.any { it.name.startsWith("decoder") && it.extension.equals("onnx", ignoreCase = true) }
+        val hasJoiner = files.any { it.name.startsWith("joiner") && it.extension.equals("onnx", ignoreCase = true) }
+        val hasTokens = files.any { it.name == "tokens.txt" }
+        return hasEncoder && hasDecoder && hasJoiner && hasTokens
     }
 
     private fun directorySize(dir: File): Long {
         if (!dir.exists()) return 0L
         return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
-
-    private fun sanitizeId(raw: String): String =
-        UNSAFE_ID_REGEX.replace(raw, "_")
 }

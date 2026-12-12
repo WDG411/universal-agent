@@ -51,6 +51,7 @@ data class VoiceWebRtcSessionRequest(
     val speed: Float = 1.0f,
     @SerialName("kb_ids") val kbIds: List<String> = emptyList(),
     val models: Map<String, String> = emptyMap(),
+    @SerialName("client_asr") val clientAsr: Boolean = false,
     @SerialName("client_tts") val clientTts: Boolean = false,
 )
 

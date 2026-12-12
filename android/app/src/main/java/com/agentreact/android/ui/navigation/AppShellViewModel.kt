@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ThemeMode
-import com.agentreact.android.core.network.VoiceTransportMode
+import com.agentreact.android.core.network.VoiceAsrMode
 import com.agentreact.android.core.update.AppUpdateCoordinator
 import com.agentreact.android.data.repository.VoiceConfigRepository
 import com.agentreact.android.di.AppContainer
@@ -223,30 +223,12 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun updateVoiceTransportMode(mode: VoiceTransportMode) {
-        scope.launch { container.prefsStore.updateVoiceTransportMode(mode) }
+    fun updateVoiceAsrMode(mode: VoiceAsrMode) {
+        scope.launch { container.prefsStore.updateVoiceAsrMode(mode) }
     }
 
     fun updateAutoDownloadUpdates(enabled: Boolean) {
         scope.launch { container.prefsStore.updateAutoDownloadUpdates(enabled) }
-    }
-
-    fun updateLocalVoiceEngine(
-        preferLocalAsr: Boolean? = null,
-        preferLocalTts: Boolean? = null,
-    ) {
-        scope.launch {
-            container.prefsStore.updateLocalVoiceEngine(
-                preferLocalAsr = preferLocalAsr,
-                preferLocalTts = preferLocalTts,
-            )
-            val current = container.livePrefs.get()
-            val updated = current.copy(
-                preferLocalAsr = preferLocalAsr ?: current.preferLocalAsr,
-                preferLocalTts = preferLocalTts ?: current.preferLocalTts,
-            )
-            callController.onPreferencesChanged(updated)
-        }
     }
 
     override fun onCleared() {

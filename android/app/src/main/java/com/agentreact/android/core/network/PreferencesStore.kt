@@ -25,12 +25,16 @@ import javax.crypto.spec.GCMParameterSpec
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
 private const val DEFAULT_SERVER_URL = "https://agent.wdg.ccwu.cc"
-const val DEFAULT_ASR_MODEL_ID = "local:sensevoice-small"
+const val DEFAULT_ASR_MODEL_ID = "local:sherpa-streaming-zipformer"
 const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
-enum class VoiceTransportMode { AUTO, WEBRTC, WS }
+enum class VoiceAsrMode {
+    SERVER_STREAMING,
+    ON_DEVICE_ZIPFORMER,
+    ON_DEVICE_SENSEVOICE,
+}
 
 data class AppPreferences(
     val serverUrl: String = DEFAULT_SERVER_URL,
@@ -49,9 +53,7 @@ data class AppPreferences(
     val selectedModels: Map<String, String> = emptyMap(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoDownloadUpdates: Boolean = true,
-    val preferLocalAsr: Boolean = false,
-    val preferLocalTts: Boolean = false,
-    val voiceTransportMode: VoiceTransportMode = VoiceTransportMode.AUTO,
+    val voiceAsrMode: VoiceAsrMode = VoiceAsrMode.SERVER_STREAMING,
 )
 
 /**
@@ -134,9 +136,7 @@ class PreferencesStore(private val context: Context) {
         val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
-        val PREFER_LOCAL_ASR = booleanPreferencesKey("prefer_local_asr")
-        val PREFER_LOCAL_TTS = booleanPreferencesKey("prefer_local_tts")
-        val VOICE_TRANSPORT_MODE = stringPreferencesKey("voice_transport_mode")
+        val VOICE_ASR_MODE = stringPreferencesKey("voice_asr_mode")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -165,9 +165,7 @@ class PreferencesStore(private val context: Context) {
             selectedModels = decodedModels,
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
-            preferLocalAsr = prefs[Keys.PREFER_LOCAL_ASR] ?: false,
-            preferLocalTts = prefs[Keys.PREFER_LOCAL_TTS] ?: false,
-            voiceTransportMode = prefs[Keys.VOICE_TRANSPORT_MODE]?.let { runCatching { VoiceTransportMode.valueOf(it) }.getOrNull() } ?: VoiceTransportMode.AUTO,
+            voiceAsrMode = prefs[Keys.VOICE_ASR_MODE]?.let { runCatching { VoiceAsrMode.valueOf(it) }.getOrNull() } ?: VoiceAsrMode.SERVER_STREAMING,
         )
     }
 
@@ -276,17 +274,7 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun updateLocalVoiceEngine(
-        preferLocalAsr: Boolean? = null,
-        preferLocalTts: Boolean? = null,
-    ) {
-        context.dataStore.edit { prefs ->
-            preferLocalAsr?.let { prefs[Keys.PREFER_LOCAL_ASR] = it }
-            preferLocalTts?.let { prefs[Keys.PREFER_LOCAL_TTS] = it }
-        }
-    }
-
-    suspend fun updateVoiceTransportMode(mode: VoiceTransportMode) {
-        context.dataStore.edit { it[Keys.VOICE_TRANSPORT_MODE] = mode.name }
+    suspend fun updateVoiceAsrMode(mode: VoiceAsrMode) {
+        context.dataStore.edit { it[Keys.VOICE_ASR_MODE] = mode.name }
     }
 }
