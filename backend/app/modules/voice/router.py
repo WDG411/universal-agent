@@ -46,7 +46,6 @@ logger = get_logger(__name__)
 
 # 兼容已有单测的符号别名（实际实现已归位至 app.infra.speech.archive_manager）
 _collect_sensevoice_assets = collect_sensevoice_assets
-_inspect_sensevoice_assets = inspect_sensevoice_assets
 _get_or_build_sensevoice_zip = get_or_build_sensevoice_zip
 _pack_sensevoice_zip = get_or_build_sensevoice_zip
 

@@ -17,6 +17,7 @@ import shutil
 from tempfile import mkdtemp
 from typing import BinaryIO
 from uuid import UUID, uuid4
+from weakref import WeakValueDictionary
 
 from anyio import to_thread
 
@@ -30,6 +31,7 @@ from app.infra.speech import (
     DetectedVoicePackage,
     SpeechInputError,
     SpeechProviderError,
+    clear_gptsovits_asset_cache,
     extract_voice_zip,
     remove_onnx_voice_dir,
 )
@@ -79,6 +81,7 @@ def _extract_and_swap_atomic(
             old_dir = cache_dir.with_name(f".{cache_dir.name}.old-{uuid4().hex[:8]}")
             cache_dir.rename(old_dir)
         staged_dir.rename(cache_dir)
+        clear_gptsovits_asset_cache(cache_dir)
         return cache_dir
     except Exception:
         shutil.rmtree(staged_dir, ignore_errors=True)
@@ -98,7 +101,7 @@ class VoicePackageStore:
 
     def __init__(self, *, get_storage: Callable[[], object] | None = None) -> None:
         self._get_storage = get_storage or get_object_storage
-        self._extract_locks: dict[tuple[int, UUID], asyncio.Lock] = {}
+        self._extract_locks: WeakValueDictionary[tuple[int, UUID], asyncio.Lock] = WeakValueDictionary()
 
     def _get_extract_lock(self, key: tuple[int, UUID]) -> asyncio.Lock:
         lock = self._extract_locks.get(key)
@@ -196,9 +199,11 @@ class VoicePackageStore:
 
     async def cleanup(self, user_id: int, voice_id: UUID, upstream_voice_id: str | None) -> None:
         """清理 MinIO 持久化对象、本地可重建缓存目录与进程内单飞解压锁条目。"""
+        cache_dir = cached_voice_dir(user_id, voice_id)
         try:
             if upstream_voice_id and is_minio_uri(upstream_voice_id):
                 await self._get_storage().delete_object(upstream_voice_id)
-            await asyncio.to_thread(remove_onnx_voice_dir, cached_voice_dir(user_id, voice_id))
+            clear_gptsovits_asset_cache(cache_dir)
+            await asyncio.to_thread(remove_onnx_voice_dir, cache_dir)
         finally:
             self._extract_locks.pop((user_id, voice_id), None)

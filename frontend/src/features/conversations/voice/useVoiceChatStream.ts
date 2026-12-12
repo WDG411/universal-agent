@@ -1,18 +1,17 @@
 // 单连接后端直推流式语音对话 Hook：
 // 一次 POST /api/voice/chat/stream 完成 ASR 转写（或直接复用语义打断已转写文本）+ voice_graph 流式输出 + 后端直推音频帧，
-// 同时维护实时字幕、音量闪避（Ducking）以及随时打断（Barge-in）级联取消能力。
+// 直接向统一的 voiceCallReducer 派发状态事件，并通过 threadSyncFacade 同步会话存储与缓存。
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef, type Dispatch } from 'react';
 import { postFormSseStream } from '@/shared/api/sse';
 import { SessionChangedError } from '@/shared/api/token';
 import type { ModelSelections } from '@/protocol/api';
 import { asString, decodeAgentSseEvent, isRecord } from '@/protocol/events';
 import { decodeVoiceSseEvent } from '@/protocol/voice';
-import { useChatStore } from '../runtime/store';
 import { isCurrentStreamController } from '../runtime/streamRegistry';
-import { threadQueryKeys } from '../api';
+import { useThreadSyncFacade } from '../runtime/threadSyncFacade';
 import { AudioFrameQueuePlayer } from './audioFrameQueuePlayer';
+import type { VoiceCallAction } from './voiceCallReducer';
 
 export interface VoiceTurnParams {
   threadId: string;
@@ -35,24 +34,19 @@ function parseLooseErrorMessage(rawData: string): string | null {
   }
 }
 
-export function useVoiceChatStream() {
-  const queryClient = useQueryClient();
+export function useVoiceChatStream(dispatch: Dispatch<VoiceCallAction>) {
+  const threadSync = useThreadSyncFacade();
   const playerRef = useRef<AudioFrameQueuePlayer | null>(null);
   const streamControllerRef = useRef<AbortController | null>(null);
   const assistantCaptionRef = useRef('');
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [lastTranscript, setLastTranscript] = useState('');
-  const [assistantCaption, setAssistantCaption] = useState('');
-  const [error, setError] = useState<string>();
 
   const getPlayer = useCallback(() => {
     playerRef.current ??= new AudioFrameQueuePlayer({
-      onPlayingChange: setIsPlaying,
-      onError: setError,
+      onPlayingChange: (playing) => dispatch({ type: 'SET_AI_PLAYING', playing }),
+      onError: (error) => dispatch({ type: 'SET_ERROR', error }),
     });
     return playerRef.current;
-  }, []);
+  }, [dispatch]);
 
   const unlock = useCallback(() => {
     getPlayer().unlock();
@@ -64,10 +58,8 @@ export function useVoiceChatStream() {
 
   const resetCaptions = useCallback(() => {
     assistantCaptionRef.current = '';
-    setLastTranscript('');
-    setAssistantCaption('');
-    setError(undefined);
-  }, []);
+    dispatch({ type: 'RESET_CAPTIONS' });
+  }, [dispatch]);
 
   const stopAudio = useCallback(() => {
     playerRef.current?.stop();
@@ -78,8 +70,8 @@ export function useVoiceChatStream() {
     streamControllerRef.current?.abort();
     streamControllerRef.current = null;
     stopAudio();
-    setIsStreaming(false);
-  }, [stopAudio]);
+    dispatch({ type: 'SET_AI_STREAMING', streaming: false });
+  }, [dispatch, stopAudio]);
 
   const sendVoiceTurn = useCallback(async (params: VoiceTurnParams, externalSignal?: AbortSignal) => {
     if (externalSignal?.aborted) return;
@@ -90,16 +82,15 @@ export function useVoiceChatStream() {
     const onExternalAbort = () => controller.abort();
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
-    setError(undefined);
-    setIsStreaming(true);
+    dispatch({ type: 'SET_ERROR', error: undefined });
+    dispatch({ type: 'SET_AI_STREAMING', streaming: true });
     assistantCaptionRef.current = '';
-    setAssistantCaption('');
+    dispatch({ type: 'SET_ASSISTANT_CAPTION', text: '' });
     if (params.text?.trim()) {
-      setLastTranscript(params.text.trim());
+      dispatch({ type: 'SET_TRANSCRIPT', text: params.text.trim() });
     }
 
-    const store = useChatStore.getState();
-    store.setController(params.threadId, controller);
+    threadSync.setController(params.threadId, controller);
 
     const form = new FormData();
     if (params.text?.trim()) {
@@ -131,8 +122,8 @@ export function useVoiceChatStream() {
           if (voiceEvent) {
             switch (voiceEvent.event) {
               case 'transcript':
-                setLastTranscript(voiceEvent.data.text);
-                useChatStore.getState().pushUserMessage(params.threadId, voiceEvent.data.text);
+                dispatch({ type: 'SET_TRANSCRIPT', text: voiceEvent.data.text });
+                threadSync.pushUserMessage(params.threadId, voiceEvent.data.text);
                 break;
               case 'audio_chunk':
                 player.enqueueBase64(voiceEvent.data.audio_b64, voiceEvent.data.media_type);
@@ -141,7 +132,7 @@ export function useVoiceChatStream() {
                 player.stop();
                 break;
               case 'audio_error':
-                setError(voiceEvent.data.message);
+                dispatch({ type: 'SET_ERROR', error: voiceEvent.data.message });
                 break;
             }
             return;
@@ -149,21 +140,21 @@ export function useVoiceChatStream() {
 
           if (raw.event === 'error') {
             const msg = parseLooseErrorMessage(raw.data);
-            if (msg) setError(msg);
+            if (msg) dispatch({ type: 'SET_ERROR', error: msg });
           }
 
           const chatEvent = decodeAgentSseEvent(raw.event, raw.data);
           if (chatEvent) {
             if (chatEvent.event === 'token' && chatEvent.data.content) {
               assistantCaptionRef.current += chatEvent.data.content;
-              setAssistantCaption(assistantCaptionRef.current);
+              dispatch({ type: 'APPEND_ASSISTANT_CAPTION', chunk: chatEvent.data.content });
             } else if (chatEvent.event === 'compliance_violation') {
               assistantCaptionRef.current = '当前回复因内容安全策略已中止播报。';
-              setAssistantCaption(assistantCaptionRef.current);
+              dispatch({ type: 'SET_ASSISTANT_CAPTION', text: assistantCaptionRef.current });
             } else if (chatEvent.event === 'done') {
               receivedDone = true;
             }
-            useChatStore.getState().dispatchEvent(params.threadId, chatEvent);
+            threadSync.dispatchEvent(params.threadId, chatEvent);
           } else if (raw.event === 'done') {
             // ASR 前置失败等早退场景下 done 帧不携带 run_id，也视为流正常终结。
             receivedDone = true;
@@ -173,8 +164,8 @@ export function useVoiceChatStream() {
 
       if (!controller.signal.aborted && !receivedDone) {
         const msg = '语音流意外中断，请重试';
-        setError(msg);
-        useChatStore.getState().setStreamError(params.threadId, msg);
+        dispatch({ type: 'SET_ERROR', error: msg });
+        threadSync.setStreamError(params.threadId, msg);
       }
     } catch (err) {
       if (err instanceof SessionChangedError) {
@@ -182,28 +173,26 @@ export function useVoiceChatStream() {
       }
       const ownsController = isCurrentStreamController(params.threadId, controller);
       if (controller.signal.aborted) {
-        if (ownsController) useChatStore.getState().markCancelled(params.threadId);
+        if (ownsController) threadSync.markCancelled(params.threadId);
       } else {
         const msg = err instanceof Error ? err.message : '语音对话失败，请重试';
-        setError(msg);
-        if (ownsController) useChatStore.getState().setStreamError(params.threadId, msg);
+        dispatch({ type: 'SET_ERROR', error: msg });
+        if (ownsController) threadSync.setStreamError(params.threadId, msg);
       }
     } finally {
       externalSignal?.removeEventListener('abort', onExternalAbort);
       const isCurrentStream = streamControllerRef.current === controller;
       if (isCurrentStream) {
         streamControllerRef.current = null;
-        setIsStreaming(false);
+        dispatch({ type: 'SET_AI_STREAMING', streaming: false });
       }
       const ownsController = isCurrentStreamController(params.threadId, controller);
       if (ownsController) {
-        useChatStore.getState().setController(params.threadId, undefined);
-        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
-        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(params.threadId) });
-        void queryClient.invalidateQueries({ queryKey: threadQueryKeys.state(params.threadId) });
+        threadSync.setController(params.threadId, undefined);
+        threadSync.invalidateThreadAll(params.threadId);
       }
     }
-  }, [getPlayer, interrupt, queryClient]);
+  }, [dispatch, getPlayer, interrupt, threadSync]);
 
   useEffect(() => () => {
     streamControllerRef.current?.abort();
@@ -213,12 +202,7 @@ export function useVoiceChatStream() {
   }, []);
 
   return {
-    isStreaming,
-    isPlaying,
-    lastTranscript,
-    assistantCaption,
     assistantCaptionRef,
-    error,
     unlock,
     setVolume,
     resetCaptions,

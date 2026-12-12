@@ -127,13 +127,13 @@ class StreamingZipformerSession:
         if sample_count <= 0:
             return ""
         sr = sample_rate or self._sample_rate
-        samples = (
-            np.frombuffer(pcm16_bytes[: sample_count * 2], dtype="<i2").astype(np.float32)
-            / 32768.0
+        samples = np.ascontiguousarray(
+            np.frombuffer(pcm16_bytes[: sample_count * 2], dtype="<i2").astype(np.float32) / 32768.0,
+            dtype=np.float32,
         )
         with self._lock:
             stream = self._ensure_stream()
-            stream.accept_waveform(sr, samples.tolist())
+            stream.accept_waveform(sr, samples)
             self._has_audio = True
             while self._recognizer.is_ready(stream):
                 self._recognizer.decode_stream(stream)
@@ -150,7 +150,7 @@ class StreamingZipformerSession:
             if stream is None or not has_audio:
                 return ""
             tail_silence = np.zeros(int(sr * _TAIL_SILENCE_SECONDS), dtype=np.float32)
-            stream.accept_waveform(sr, tail_silence.tolist())
+            stream.accept_waveform(sr, tail_silence)
             stream.input_finished()
             while self._recognizer.is_ready(stream):
                 self._recognizer.decode_stream(stream)
@@ -204,7 +204,7 @@ async def transcribe_streaming_zipformer_wav(
         stream = recognizer.create_stream()
         stream.accept_waveform(sample_rate, samples)
         tail = np.zeros(int(sample_rate * _TAIL_SILENCE_SECONDS), dtype=np.float32)
-        stream.accept_waveform(sample_rate, tail.tolist())
+        stream.accept_waveform(sample_rate, tail)
         stream.input_finished()
         while recognizer.is_ready(stream):
             recognizer.decode_stream(stream)

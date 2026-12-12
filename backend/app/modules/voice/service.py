@@ -188,7 +188,8 @@ def _build_default_asr_registry() -> AsrProviderRegistry:
 
 def _build_local_qwen_tts_plan(system_model_id: str, text: str | None) -> tuple[list[TtsAdapter], str]:
     builtin = get_builtin_local_tts_voice(system_model_id)
-    assert builtin is not None
+    if builtin is None:
+        raise ValueError(f"未找到内置本地 GPU 音色定义：{system_model_id}")
     base_url = settings.voice.normalized_local_tts_url
     if not base_url:
         raise ApplicationError(
@@ -212,7 +213,8 @@ def _build_local_qwen_tts_plan(system_model_id: str, text: str | None) -> tuple[
 
 def _build_edge_tts_plan(system_model_id: str, text: str | None) -> tuple[list[TtsAdapter], str]:
     builtin = get_builtin_edge_voice(system_model_id)
-    assert builtin is not None
+    if builtin is None:
+        raise ValueError(f"未找到内置 Edge 音色定义：{system_model_id}")
     spoken = text if text is not None else builtin.preview_text
     return [EdgeTtsAdapter(builtin.voice_name, synthesizer=synthesize_edge_tts)], spoken
 
@@ -349,14 +351,37 @@ class VoiceService:
         if not pending_profiles:
             return
 
-        async def _probe_one(profile: VoiceProfile) -> tuple[UUID, VoiceStatus] | None:
-            try:
-                # 只读路径严禁获取 FOR UPDATE 目录写锁，按超时并发探测 DashScope 状态
-                current, model = await self._voice_model(
-                    user_id, profile.id, for_playback=False, lock_catalog=False,
+        # 一次性批量预加载所有待探测音色关联的 TTS 模型连接凭证，消除 N+1 数据库查询
+        unique_model_ids = {profile.model_id for profile in pending_profiles}
+        models_by_id: dict[str, SpeechModelConnection] = {}
+        async with open_session() as session:
+            catalog = ModelCatalogService(session)
+            batch_resolver = getattr(catalog, "resolve_speech_models", None)
+            if callable(batch_resolver):
+                models_by_id = await batch_resolver(
+                    user_id, unique_model_ids, "tts", require_enabled=False,
                 )
+            else:
+                for model_id in unique_model_ids:
+                    try:
+                        models_by_id[model_id] = await catalog.resolve_speech_model(
+                            user_id, model_id, "tts", require_enabled=False,
+                        )
+                    except ApplicationError:
+                        continue
+
+        async def _probe_one(profile: VoiceProfile) -> tuple[UUID, VoiceStatus] | None:
+            model = models_by_id.get(profile.model_id)
+            if model is None:
+                logger.warning(
+                    "暂时无法查询音色状态（关联语音模型不可用）",
+                    voice_id=str(profile.id),
+                    model_id=profile.model_id,
+                )
+                return None
+            try:
                 status = await asyncio.wait_for(
-                    _provider(model).voice_status(current.upstream_voice_id),
+                    _provider(model).voice_status(profile.upstream_voice_id),
                     timeout=_PENDING_STATUS_TIMEOUT_SECONDS,
                 )
             except TimeoutError:
@@ -649,7 +674,8 @@ class VoiceService:
             upstream_voice: str | None = profile.upstream_voice_id
             preview = _PREVIEW_TEXT
         else:
-            assert target.system_model_id is not None
+            if target.system_model_id is None:
+                raise ApplicationError("请指定可用的系统音色", status_code=422, code="INVALID_SPEECH_MODEL")
             model = await self._resolve_model(user_id, target.system_model_id, "tts")
             spec = get_tts_spec(model.upstream_name)
             if spec is None or spec.system_preview is None:

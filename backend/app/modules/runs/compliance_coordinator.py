@@ -1,6 +1,6 @@
 """回复后异步合规协调器（PostReplyComplianceCoordinator）：
 
-独占「构建多轮上下文 → 异步合规审核 → 争抢 RunGate 写锁 → 回写检查点 → 发布 ThreadEventBus」完整副作用闭环，
+独占「构建多轮上下文 → 异步合规审核 → 违规时争抢 RunGate 写锁 → 回写检查点 → 发布 ThreadEventBus」完整副作用闭环，
 彻底与纯流式事件翻译器 GraphEventTranslator 解耦。
 """
 
@@ -16,12 +16,15 @@ from uuid import UUID
 from langchain_core.messages import HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 
+from app.common.prompts import DEFAULT_REVIEWER_INLINE_RULES
 from app.core.config import settings
 from app.core.logging import get_logger
 
 from .concurrency import RunGate
-from .engine.checkpoint_writer import persist_compliance_violation, persist_turn_approved
+from .engine.checkpoint_writer import persist_compliance_violation
 from .engine.compliance_monitor import StreamingComplianceMonitor, extract_recent_conversation_history
+from .engine.model_strategies import ModelReviewStrategy
+from .engine.prompts.reviewer import load_review_policies
 from .engine.router import find_latest_user_query
 from .engine.serialization import extract_message_text
 from .engine.state import AgentRuntimeContext
@@ -42,13 +45,47 @@ _CHECKPOINT_LOCK_WAIT_SECONDS = 30.0
 _CHECKPOINT_LOCK_POLL_SECONDS = 0.25
 
 
+def _has_active_review_rules(
+    review_strategy: ReviewStrategy,
+    context: AgentRuntimeContext | None,
+) -> bool:
+    """判断当前策略是否存在有效审核规则或显式审核配置（自定义规则/提示词/模型或策略目录下的规则文件）。"""
+    if not isinstance(review_strategy, ModelReviewStrategy):
+        return True
+    if context is not None:
+        if context.system_prompts and (
+            str(context.system_prompts.get("reviewer_rules") or "").strip()
+            or str(context.system_prompts.get("reviewer") or "").strip()
+        ):
+            return True
+        if context.models and str(context.models.get("reviewer") or "").strip():
+            return True
+    if DEFAULT_REVIEWER_INLINE_RULES.strip():
+        return True
+    return bool(load_review_policies(review_strategy.policy_dir))
+
+
+def should_skip_post_reply_review(
+    review_strategy: ReviewStrategy,
+    context: AgentRuntimeContext | None,
+    *,
+    voice_mode: bool = False,
+) -> bool:
+    """短路判断：语音连麦默认关闭审核（REVIEW_VOICE_ENABLED=False），无自定义规则时跳过无谓 LLM 审核。"""
+    if voice_mode and not settings.review.voice_enabled:
+        return True
+    if settings.review.skip_when_no_rules and not _has_active_review_rules(review_strategy, context):
+        return True
+    return False
+
+
 def make_run_gate_write_lock(
     gate: RunGate,
     *,
     wait_seconds: float = _CHECKPOINT_LOCK_WAIT_SECONDS,
     poll_seconds: float = _CHECKPOINT_LOCK_POLL_SECONDS,
 ) -> CheckpointWriteLockFactory:
-    """构造基于 RunGate 的检查点写锁工厂：后台回写前短暂争抢会话锁，避免与新一轮对话并发写检查点。"""
+    """构造基于 RunGate 的检查点写锁工厂：仅在违规回写前短暂争抢会话锁，避免与新一轮对话并发写检查点。"""
 
     @asynccontextmanager
     async def _lock(thread_id: UUID) -> AsyncGenerator[None, None]:
@@ -111,8 +148,12 @@ class PostReplyComplianceCoordinator:
         checkpoint_write_lock: CheckpointWriteLockFactory | None = None,
         on_compliance_violation: ComplianceViolationCallback | None = None,
         user_id: int | None = None,
-    ) -> asyncio.Task[None]:
-        """根据结构化执行摘要与检查点快照派发后台异步合规审核任务。"""
+        voice_mode: bool = False,
+    ) -> asyncio.Task[None] | None:
+        """根据结构化执行摘要与检查点快照派发后台异步合规审核任务（命中短路策略时直接跳过）。"""
+        if should_skip_post_reply_review(review_strategy, context, voice_mode=voice_mode):
+            return None
+
         values = snapshot.values if snapshot is not None and isinstance(snapshot.values, dict) else {}
         messages = list(values.get("messages") or [])
 
@@ -211,26 +252,19 @@ class PostReplyComplianceCoordinator:
     ) -> None:
         try:
             verdict = await monitor.review_completed_turn()
-            if verdict is None:
+            if verdict is None or verdict.passed:
+                # 回复结束时 persist_turn_completed 已落盘 review_passed=True，放行直接跳过 RunGate 写锁
                 return
+
             lock_cm = lock_factory(summary.thread_id) if lock_factory is not None else nullcontext()
             async with lock_cm:
-                if not verdict.passed:
-                    payload = await persist_compliance_violation(
-                        graph,
-                        config,
-                        verdict=verdict,
-                        target_message_id=target_message_id,
-                        incoming_user_message=incoming_user_message,
-                    )
-                else:
-                    await persist_turn_approved(
-                        graph,
-                        config,
-                        comment=verdict.comment,
-                        target_message_id=target_message_id or None,
-                    )
-                    return
+                payload = await persist_compliance_violation(
+                    graph,
+                    config,
+                    verdict=verdict,
+                    target_message_id=target_message_id,
+                    incoming_user_message=incoming_user_message,
+                )
 
             if on_compliance_violation is not None:
                 await on_compliance_violation(summary.thread_id, summary.run_id, payload)
@@ -262,4 +296,5 @@ __all__ = [
     "ComplianceViolationCallback",
     "PostReplyComplianceCoordinator",
     "make_run_gate_write_lock",
+    "should_skip_post_reply_review",
 ]

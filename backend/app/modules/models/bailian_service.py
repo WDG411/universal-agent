@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import load_merged_env
 from app.core.crypto import decrypt_key
 from app.core.exceptions import ApplicationError
+from app.core.logging import get_logger
 from app.infra.redis import (
     BAILIAN_QUOTAS_CACHE_TTL_SECONDS,
     bailian_quotas_key,
@@ -35,6 +36,8 @@ from .schemas import (
     PlatformKey,
     PlatformQuotaQuery,
 )
+
+logger = get_logger(__name__)
 
 StartEditFn = Callable[[User], Awaitable[CatalogRevision]]
 FinishEditFn = Callable[[CatalogRevision], Awaitable[None]]

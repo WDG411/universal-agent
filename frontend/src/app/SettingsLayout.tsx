@@ -1,18 +1,33 @@
-// 设置独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单。
+// 设置独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，三个子页按需懒加载。
 
+import { lazy, Suspense } from 'react';
 import { ArrowLeft, Boxes, Database, Mic } from 'lucide-react';
 import { NavLink, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuthStore } from '@/features/auth/store';
-import { VoiceSettings } from '@/features/conversations/voice/VoiceSettings';
-import { KnowledgeSettings } from '@/features/knowledge/KnowledgeSettings';
-import { ModelSettings, type ModelSettingsTab } from '@/features/models/ModelSettings';
+import type { ModelSettingsTab } from '@/features/models/ModelSettings';
 import { cn } from '@/shared/lib/cn';
+
+const ModelSettings = lazy(() =>
+  import('@/features/models/ModelSettings').then((m) => ({ default: m.ModelSettings })),
+);
+const KnowledgeSettings = lazy(() =>
+  import('@/features/knowledge/KnowledgeSettings').then((m) => ({ default: m.KnowledgeSettings })),
+);
+const VoiceSettings = lazy(() =>
+  import('@/features/conversations/voice/VoiceSettings').then((m) => ({ default: m.VoiceSettings })),
+);
 
 const sections = [
   { to: '/settings', label: '模型控制台', icon: Boxes },
   { to: '/settings/knowledge', label: '知识库', icon: Database },
   { to: '/settings/voice', label: '语音', icon: Mic },
 ];
+
+const settingsFallback = (
+  <div className="flex flex-1 items-center justify-center py-12 text-xs text-[#64748B]">
+    正在加载设置页面…
+  </div>
+);
 
 export function SettingsLayout() {
   const navigate = useNavigate();
@@ -79,21 +94,31 @@ export function SettingsLayout() {
       {isKnowledgePage ? (
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
           <div className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-8">
-            <KnowledgeSettings />
+            <Suspense fallback={settingsFallback}>
+              <KnowledgeSettings />
+            </Suspense>
           </div>
         </main>
       ) : isVoicePage ? (
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
           <div className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-8">
             {user && (
-              <VoiceSettings key={user.id} accountId={user.id} onOpenModels={() => navigate('/settings?tab=models', {
-                replace: true, state: location.state,
-              })} />
+              <Suspense fallback={settingsFallback}>
+                <VoiceSettings
+                  key={user.id}
+                  accountId={user.id}
+                  onOpenModels={() => navigate('/settings?tab=models', {
+                    replace: true, state: location.state,
+                  })}
+                />
+              </Suspense>
             )}
           </div>
         </main>
       ) : (
-        <ModelSettings tab={tab} onTabChange={setTab} />
+        <Suspense fallback={settingsFallback}>
+          <ModelSettings tab={tab} onTabChange={setTab} />
+        </Suspense>
       )}
     </div>
   );

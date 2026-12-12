@@ -1,6 +1,6 @@
 # Gitee MCP 全流程协作规范
 
-通过仓库内置脚本 `scripts/gitee_mcp.py` 对接 Gitee 官方远程 MCP（`https://api.gitee.com/mcp`），实现跨账号、零依赖的分支切换、暂存提交、Issue、Pull Request、自动复核、合并、分支清理与可选 GitHub 镜像同步。
+通过仓库内置脚本 `scripts/gitee_mcp.py` 对接 Gitee 官方远程 MCP（`https://api.gitee.com/mcp`），实现跨账号、零依赖的状态查询、分支切换、暂存提交、Issue、Pull Request、自动复核、合并、分支清理与可选 GitHub 镜像同步。
 
 ## 1. 令牌与连接约定
 
@@ -15,8 +15,8 @@
 
 ## 3. 一站式脚本协议（命令行零 `git` 关键字）
 
-### 方式一：JSON 清单协议（推荐）
-先用内置文件工具写入 `/tmp/ship.json`：
+### 方式一：JSON 清单协议（推荐，默认 `.agent-tmp/ship.json`）
+先用内置文件工具写入 `.agent-tmp/ship.json`（已被 `.gitignore` 忽略，脚本提交前会自动校验合法字段并拦截 `commit_message` 等错键）：
 
 ```json
 {
@@ -36,25 +36,30 @@
 
 - `mirror_github`（可选布尔值，默认 `false`）：合并至 `main` 且同步本地主干后，是否自动将最新 `main` 镜像推送至已配置的 GitHub CI 仓库（也可单独执行 `python3 scripts/gitee_mcp.py mirror-github` 手动触发镜像）。
 
-然后只跑一句干净命令完成全流程：
+然后只跑一句干净命令完成全流程（未传 `--spec-file` 时自动读取 `.agent-tmp/ship.json`）：
 
 ```bash
-python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json
+python3 scripts/gitee_mcp.py pr-ship
 ```
 
-### 方式二：CLI 参数协议
+### 方式二：只读查询与 CLI 参数协议
 ```bash
+# 0. 只读查看当前分支、工作区状态与最近 5 条提交 / PR 详情 / Issue 评论
+python3 scripts/gitee_mcp.py repo-status
+python3 scripts/gitee_mcp.py pr-detail --number 123
+python3 scripts/gitee_mcp.py issue-comments --number I12345
+
 # 1. 切出工作分支（默认基于 main）
 python3 scripts/gitee_mcp.py work-start --branch feat/xxx --from main --sync
 
-# 2. 创建 Issue（正文先写入 /tmp/issue_body.md）
-python3 scripts/gitee_mcp.py issue-create --title "fix: 修复 XXX" --body-file /tmp/issue_body.md
+# 2. 创建 Issue（正文先写入 .agent-tmp/issue_body.md）
+python3 scripts/gitee_mcp.py issue-create --title "fix: 修复 XXX" --body-file .agent-tmp/issue_body.md
 
 # 3. 暂存 + 提交 + 推送 + 建 PR + 复核 + 合并到 main + 删远端源分支 + 同步本地 main（可附加 --mirror-github）
-python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(console): ..." --body-file /tmp/pr_body.md --deploy auto --push --sync-base --mirror-github
+python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(console): ..." --body-file .agent-tmp/pr_body.md --deploy auto --push --sync-base --mirror-github
 
 # 4. 仅预览不写入
-python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json --dry-run
+python3 scripts/gitee_mcp.py pr-ship --dry-run
 
 # 5. 单独同步本地 main 至 GitHub 镜像仓库
 python3 scripts/gitee_mcp.py mirror-github
@@ -76,6 +81,18 @@ python3 scripts/gitee_mcp.py mirror-github
 
 ## 5. 零弹窗与安全红线
 
-- **先本地全绿、再远端发版**：`pytest` / `tsc -b` / `eslint` 必须先单独在本地跑通，**禁止**把未验证测试和 `pr-ship` 拼在同一条命令里。
+- **先本地全绿、再远端发版**：先单独运行 `make verify`（或 `make verify-backend` / `make verify-frontend`）确保本地全绿，**禁止**把未验证测试和 `pr-ship` 拼在同一条命令里。
 - **不在 Shell 里拼接凭证或破坏性 Git 参数**：推送走 `pr-ship --push`（瞬时 `http.extraheader`），禁止 `TOKEN=$(cat ...)`、`git reset --hard`、`git branch -D`、`git push --force`。
 - **链接展示**：面向用户展示 Gitee PR / Issue 链接时，放入纯文本 `text` 代码块，防止聊天界面改写链接。
+
+## 6. Issue 分流标签规范
+
+处理 Gitee Issue 分流时，按以下标签映射使用（应用前检查仓库已有标签，缺失时先创建）：
+
+| 分流标签 | 含义 |
+| --- | --- |
+| `needs-triage` | 等待维护者评估 |
+| `needs-info` | 等待提出者补充信息 |
+| `ready-for-agent` | 需求明确，可由代理执行 |
+| `ready-for-human` | 需要人工处理 |
+| `wontfix` | 已决定关闭此请求 |

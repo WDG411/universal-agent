@@ -1,6 +1,6 @@
 // 封装上传、策略建议、入库、检索测试与个人解析凭据配置。知识库状态变化由用户级 SSE 通知。
 
-import { useEffect } from 'react';
+import { useCallback } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   ChunkingRecommendation,
@@ -22,9 +22,9 @@ import type {
   UpdateKnowledgeSettingsRequest,
 } from '@/protocol/api';
 import { KNOWLEDGE_INGESTION_EVENTS } from '@/protocol/events';
-import { ApiError, httpGet, httpPost, httpPostForm } from '@/shared/api/http';
-import { SessionChangedError } from '@/shared/api/token';
-import { getSseStream } from '@/shared/api/sse';
+import { httpGet, httpPost, httpPostForm } from '@/shared/api/http';
+import type { SseFrame } from '@/shared/api/sse';
+import { useReconnectingSse, type ReconnectingSseFrameContext } from '@/shared/hooks/useReconnectingSse';
 import { getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
 export const knowledgeQueryKeys = {
@@ -42,41 +42,27 @@ export function useKnowledgeBaseList() {
 export function useKnowledgeIngestionEvents() {
   const queryClient = useQueryClient();
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let retry = 1000;
-    let timer: ReturnType<typeof setTimeout>;
-
-    async function connect() {
-      try {
-        await getSseStream('/knowledge/events', signal, (event) => {
-          if (event === KNOWLEDGE_INGESTION_EVENTS.ready) {
-            retry = 1000;
-            return;
-          }
-          if (event === KNOWLEDGE_INGESTION_EVENTS.changed) {
-            retry = 1000;
-            const query = { queryKey: knowledgeQueryKeys.list };
-            void queryClient.cancelQueries(query).then(() => {
-              if (!signal.aborted) void queryClient.invalidateQueries(query);
-            });
-          }
-        });
-      } catch (error) {
-        if (error instanceof SessionChangedError || (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429)) return;
+  const handleFrame = useCallback(
+    ({ event }: SseFrame, { signal, resetBackoff }: ReconnectingSseFrameContext) => {
+      if (event === KNOWLEDGE_INGESTION_EVENTS.ready) {
+        resetBackoff();
+        return;
       }
-      if (signal.aborted) return;
-      timer = setTimeout(() => void connect(), retry);
-      retry = Math.min(retry * 2, 30_000);
-    }
+      if (event === KNOWLEDGE_INGESTION_EVENTS.changed) {
+        resetBackoff();
+        const query = { queryKey: knowledgeQueryKeys.list };
+        void queryClient.cancelQueries(query).then(() => {
+          if (!signal.aborted) void queryClient.invalidateQueries(query);
+        });
+      }
+    },
+    [queryClient],
+  );
 
-    void connect();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [queryClient]);
+  useReconnectingSse({
+    path: '/knowledge/events',
+    onFrame: handleFrame,
+  });
 }
 
 export function useCreateKnowledgeBase() {

@@ -5,13 +5,7 @@ import type { AgentSseEvent, InterruptPayload } from '@/protocol/events';
 
 export type ChatRunStatus = 'idle' | 'streaming' | 'interrupted' | 'error';
 
-export interface CompletedReply {
-  runId: string;
-  messageId: string;
-}
-
 export interface ThreadChatRuntime {
-  completedReply?: CompletedReply;
   hydrated: boolean;
   messages: MessageItem[];
   status: ChatRunStatus;
@@ -291,13 +285,8 @@ export function applySseEvent(
 
     case 'done': {
       const status = sseEvent.data.status;
-      const completedReply =
-        status === 'completed' && sseEvent.data.final_message_id
-          ? { runId: sseEvent.data.run_id, messageId: sseEvent.data.final_message_id }
-          : state.completedReply;
       return {
         ...state,
-        completedReply,
         activeRunId: null,
         activeTasks: [],
         status: status === 'interrupted' ? 'interrupted' : status === 'error' ? 'error' : 'idle',

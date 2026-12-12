@@ -19,7 +19,6 @@ import {
 } from '@/features/conversations/api';
 import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/components/ThreadSidebar';
 import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/attachments';
-import { useChatStore } from '@/features/conversations/runtime/store';
 import { useDiagnostics } from '@/features/diagnostics/controller';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
 import { useAutoSelectDefaultRoles } from '@/features/models/useAutoSelectDefaultRoles';
@@ -99,9 +98,8 @@ export function AppLayout() {
     }
   }
 
-  // 乐观删除：先中止在途流并切离已删会话，再异步清理缓存与后端数据。
+  // 乐观删除：切离已删会话后由 deleteThreadMutation.onMutate -> removeThread 统一中止在途流并清理缓存。
   function handleDeleteThread(targetId: string) {
-    useChatStore.getState().abortThread(targetId);
     if (targetId === threadId) {
       navigate('/');
     }

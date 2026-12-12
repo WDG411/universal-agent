@@ -2,10 +2,11 @@
 """Parameterized Gitee remote MCP CLI helper (stdlib-only).
 
 Supports:
+  - repo-status: read-only current branch, working tree status, and last 5 commits
   - work-start: create/switch to a working branch from base (default: main) without raw git shell commands
-  - list-pulls / list-issues
+  - list-pulls / pr-detail / list-issues / issue-comments
   - issue-create
-  - pr-ship: unified main-first release pipeline (optional branch -> stage -> commit -> push -> create/reuse PR -> verify base -> merge with [deploy: ...] tag -> prune remote branch -> safe local base sync), accepting CLI flags or --spec-file JSON manifest
+  - pr-ship: unified main-first release pipeline (optional branch -> stage -> commit -> push -> create/reuse PR -> verify base -> merge with [deploy: ...] tag -> prune remote branch -> safe local base sync), accepting CLI flags or --spec-file JSON manifest (defaults to .agent-tmp/ship.json when present)
   - release-main: compatibility command for dev -> main release without pruning dev
 """
 
@@ -26,6 +27,7 @@ from typing import Any
 
 DEFAULT_MCP_URL = "https://api.gitee.com/mcp"
 DEFAULT_TOKEN_FILE = Path.home() / ".config" / "gitee-mcp" / "token"
+DEFAULT_SHIP_SPEC_FILE = Path(".agent-tmp") / "ship.json"
 DEFAULT_GITHUB_TOKEN_FILES: tuple[Path, ...] = (
     Path.home() / ".config" / "github_token",
     Path.home() / ".config" / "github" / "token",
@@ -46,6 +48,59 @@ DEPLOY_ALLOWED_ACTIONS: tuple[str, ...] = (
 DEPLOY_ALLOWED_SET: frozenset[str] = frozenset(DEPLOY_ALLOWED_ACTIONS)
 DEPLOY_EXCLUSIVE_ACTIONS: frozenset[str] = frozenset({"skip", "auto"})
 DEPLOY_TAG_PATTERN = re.compile(r"\[deploy\s*:", re.IGNORECASE)
+
+ALLOWED_SHIP_SPEC_KEYS: frozenset[str] = frozenset({
+    "branch",
+    "stage",
+    "stage_all",
+    "message",
+    "title",
+    "body",
+    "body_file",
+    "head",
+    "base",
+    "deploy",
+    "issue",
+    "merge_method",
+    "no_merge",
+    "keep_branch",
+    "skip_dirty_check",
+    "push",
+    "sync_base",
+    "mirror_github",
+    "github_repo",
+    "dry_run",
+    "allow_main",
+})
+
+SHIP_SPEC_BOOL_KEYS: frozenset[str] = frozenset({
+    "stage_all",
+    "no_merge",
+    "keep_branch",
+    "skip_dirty_check",
+    "push",
+    "sync_base",
+    "mirror_github",
+    "dry_run",
+    "allow_main",
+})
+
+MISNAMED_SHIP_SPEC_HINTS: dict[str, str] = {
+    "commit_message": "message",
+    "commit_msg": "message",
+    "commit": "message",
+    "pr_title": "title",
+    "pr_body": "body",
+    "description": "body",
+    "target_branch": "base",
+    "source_branch": "head",
+    "files": "stage",
+    "paths": "stage",
+    "deploy_action": "deploy",
+    "deploy_mode": "deploy",
+    "issue_id": "issue",
+    "issue_number": "issue",
+}
 
 
 class McpError(RuntimeError):
@@ -397,6 +452,19 @@ def mcp_call(tool_name: str, arguments: dict[str, Any], *, req_id: int = 1) -> A
     return text
 
 
+def cmd_repo_status(_args: argparse.Namespace) -> int:
+    branch = git_output("rev-parse", "--abbrev-ref", "HEAD")
+    status = git_output("status", "--short")
+    commits = git_output("log", "-n", "5", "--oneline")
+    print(f"BRANCH: {branch}")
+    print("STATUS:")
+    print(status if status else "  (clean)")
+    print("RECENT_COMMITS:")
+    for line in commits.splitlines():
+        print(f"  {line}")
+    return 0
+
+
 def cmd_work_start(args: argparse.Namespace) -> int:
     if args.sync:
         _git_fetch_origin_with_token(args.from_base)
@@ -425,6 +493,27 @@ def cmd_list_pulls(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pr_detail(args: argparse.Namespace) -> int:
+    owner, repo = resolve_repo(args)
+    detail = mcp_call("get_pull_detail", {"owner": owner, "repo": repo, "number": args.number})
+    if not isinstance(detail, dict):
+        print(detail)
+        return 0
+    head = (detail.get("head") or {}).get("ref", "?")
+    base = (detail.get("base") or {}).get("ref", "?")
+    print(f"PR !{detail.get('number', args.number)} [{detail.get('state', '?')}] {head} -> {base}")
+    print(f"TITLE: {detail.get('title', '')}")
+    if detail.get("html_url"):
+        print(f"URL: {detail['html_url']}")
+    if "mergeable" in detail:
+        print(f"MERGEABLE: {detail['mergeable']}")
+    body = (detail.get("body") or "").strip()
+    if body:
+        print("BODY:")
+        print(body)
+    return 0
+
+
 def cmd_list_issues(args: argparse.Namespace) -> int:
     owner, repo = resolve_repo(args)
     issues = mcp_call("list_repo_issues", {"owner": owner, "repo": repo, "state": args.state})
@@ -436,6 +525,27 @@ def cmd_list_issues(args: argparse.Namespace) -> int:
         return 0
     for item in issues:
         print(f"{item.get('number')} [{item.get('state')}] {item.get('title')} | {item.get('html_url', '')}")
+    return 0
+
+
+def cmd_issue_comments(args: argparse.Namespace) -> int:
+    owner, repo = resolve_repo(args)
+    comments = mcp_call(
+        "list_issue_comments",
+        {"owner": owner, "repo": repo, "issue_number": args.number.lstrip("#")},
+    )
+    if not isinstance(comments, list):
+        print(comments)
+        return 0
+    if not comments:
+        print(f"({owner}/{repo}) Issue #{args.number.lstrip('#')} 暂无评论")
+        return 0
+    for item in comments:
+        user = (item.get("user") or {}).get("login") or (item.get("user") or {}).get("name") or "?"
+        created = item.get("created_at", "")
+        body = (item.get("body") or "").strip()
+        print(f"--- @{user} ({created}) ---")
+        print(body)
     return 0
 
 
@@ -582,14 +692,64 @@ def _ship_pr(
     return 0
 
 
-def _load_spec(spec_file: str | None) -> dict[str, Any]:
-    if not spec_file:
-        return {}
-    raw = Path(spec_file).read_text(encoding="utf-8")
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise McpError("--spec-file 内容必须是 JSON 对象")
+def validate_ship_spec(data: dict[str, Any], source: str) -> dict[str, Any]:
+    """Strictly validate pr-ship JSON manifest keys and value types before any git/MCP mutation."""
+    unknown_keys = sorted(key for key in data if key not in ALLOWED_SHIP_SPEC_KEYS)
+    if unknown_keys:
+        details: list[str] = []
+        for key in unknown_keys:
+            hint = MISNAMED_SHIP_SPEC_HINTS.get(key)
+            if hint:
+                details.append(f"{key!r}（请改用 {hint!r}）")
+            else:
+                details.append(repr(key))
+        allowed = ", ".join(sorted(ALLOWED_SHIP_SPEC_KEYS))
+        raise McpError(
+            f"发版清单 {source} 包含非法字段: {', '.join(details)}；仅允许字段: {allowed}"
+        )
+
+    for key in SHIP_SPEC_BOOL_KEYS:
+        if key in data and data[key] is not None and not isinstance(data[key], bool):
+            raise McpError(f"发版清单 {source} 字段 {key!r} 必须为布尔值 (true/false)")
+
+    if "stage" in data and data["stage"] is not None:
+        stage_val = data["stage"]
+        if isinstance(stage_val, list):
+            if any(not isinstance(item, str) or not item.strip() for item in stage_val):
+                raise McpError(f"发版清单 {source} 字段 'stage' 列表项必须为非空字符串")
+        elif not isinstance(stage_val, str) or not stage_val.strip():
+            raise McpError(f"发版清单 {source} 字段 'stage' 必须为非空字符串或字符串数组")
+
+    if "merge_method" in data and data["merge_method"] is not None:
+        if data["merge_method"] not in {"merge", "squash", "rebase"}:
+            raise McpError(f"发版清单 {source} 字段 'merge_method' 仅允许 merge / squash / rebase")
+
+    if "deploy" in data and data["deploy"] is not None:
+        parse_deploy_directive(str(data["deploy"]))
+
     return data
+
+
+def _load_spec(spec_file: str | None) -> dict[str, Any]:
+    target: Path | None = None
+    if spec_file:
+        target = Path(spec_file)
+        if not target.is_file():
+            raise McpError(f"找不到发版清单文件: {target}")
+    elif DEFAULT_SHIP_SPEC_FILE.is_file():
+        target = DEFAULT_SHIP_SPEC_FILE
+    else:
+        return {}
+
+    try:
+        raw = target.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise McpError(f"发版清单 {target} 不是合法 JSON: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise McpError(f"发版清单 {target} 内容必须是 JSON 对象")
+    return validate_ship_spec(data, str(target))
 
 
 def cmd_pr_ship(args: argparse.Namespace) -> int:
@@ -605,6 +765,18 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
     stage_all = bool(args.stage_all or spec.get("stage_all"))
     dry_run = bool(args.dry_run or spec.get("dry_run"))
     deploy = args.deploy if args.deploy is not None else spec.get("deploy")
+    merge_method = args.merge_method or str(spec.get("merge_method") or "merge")
+    title = args.title or spec.get("title") or str(message)
+
+    # 提交前先完成标题与部署指令校验，避免产生脏提交后再失败。
+    if not str(title).strip():
+        raise McpError("--title 或 --message 不能为空（发版清单请使用 'message' / 'title' 字段）")
+    if base == "main":
+        if merge_method != "merge":
+            raise McpError(
+                "Deploy Protocol v1 要求合并到 main 固定使用 --merge-method merge，避免其他合并方式改写合并提交标题中的 [deploy: ...] 标签"
+            )
+        format_release_title(str(title), str(deploy) if deploy is not None else "auto")
 
     if branch and not dry_run:
         ensure_branch(str(branch), base=base)
@@ -617,7 +789,6 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
         )
 
     head = args.head or spec.get("head") or (str(branch) if branch else git_output("rev-parse", "--abbrev-ref", "HEAD"))
-    title = args.title or spec.get("title") or str(message)
     body_fallback = ""
     if spec.get("body_file"):
         body_fallback = Path(str(spec["body_file"])).read_text(encoding="utf-8")
@@ -626,7 +797,6 @@ def cmd_pr_ship(args: argparse.Namespace) -> int:
     body = read_body(args, fallback=body_fallback)
 
     issue = args.issue if args.issue is not None else spec.get("issue")
-    merge_method = args.merge_method or str(spec.get("merge_method") or "merge")
     no_merge = bool(args.no_merge or spec.get("no_merge"))
     keep_branch = bool(args.keep_branch or spec.get("keep_branch"))
     skip_dirty_check = bool(args.skip_dirty_check or spec.get("skip_dirty_check"))
@@ -688,6 +858,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", help="仓库名称（默认从 git origin 自动解析）")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_rs = sub.add_parser("repo-status", help="只读输出当前分支、工作区状态与最近 5 条提交")
+    p_rs.set_defaults(func=cmd_repo_status)
+
     p_ws = sub.add_parser("work-start", help="切出或切换工作分支（免去命令行直接写 git checkout）")
     p_ws.add_argument("--branch", required=True, help="目标工作分支名（如 feat/xxx）")
     p_ws.add_argument("--from", dest="from_base", default="main", help="基准分支（默认 main）")
@@ -698,9 +871,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_lp.add_argument("--state", default="open", choices=["open", "closed", "merged", "all"])
     p_lp.set_defaults(func=cmd_list_pulls)
 
+    p_pd = sub.add_parser("pr-detail", help="查看指定 PR 详情（只读）")
+    p_pd.add_argument("--number", type=int, required=True, help="PR 编号")
+    p_pd.set_defaults(func=cmd_pr_detail)
+
     p_li = sub.add_parser("list-issues", help="列出 Issue")
     p_li.add_argument("--state", default="open", choices=["open", "progressing", "closed", "rejected", "all"])
     p_li.set_defaults(func=cmd_list_issues)
+
+    p_icom = sub.add_parser("issue-comments", help="查看指定 Issue 的评论列表（只读）")
+    p_icom.add_argument("--number", required=True, help="Issue 编号（如 I12345）")
+    p_icom.set_defaults(func=cmd_issue_comments)
 
     p_ic = sub.add_parser("issue-create", help="创建 Issue")
     p_ic.add_argument("--title", required=True)
@@ -711,7 +892,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ic.set_defaults(func=cmd_issue_create)
 
     p_ps = sub.add_parser("pr-ship", help="一站式切分支/暂存/提交/推送/提 PR/合并到 main/删远端分支/同步本地基准分支")
-    p_ps.add_argument("--spec-file", help="JSON 协议清单文件路径（推荐，避免命令行拼接复杂参数与 git 关键字）")
+    p_ps.add_argument(
+        "--spec-file",
+        help=f"JSON 协议清单文件路径（未传入且 {DEFAULT_SHIP_SPEC_FILE} 存在时自动读取）",
+    )
     p_ps.add_argument("--branch", help="可选：提交前自动创建或切换到指定工作分支")
     p_ps.add_argument("--stage", action="append", help="指定要暂存的文件/目录（可多次传；传 ALL 表示全部暂存）")
     p_ps.add_argument("--stage-all", action="store_true", help="暂存全部工作区改动")

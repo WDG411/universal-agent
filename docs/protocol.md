@@ -102,7 +102,7 @@
 
 | 方法与路径 | 请求参数 / Body | 响应类型 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `POST /api/chat/stream` | `{ thread_id, message, kb_ids?, models?, voice_mode? }` | `text/event-stream` | 发送新消息（可选挂载知识库、覆盖模型及开启 `voice_mode` 语音模式），流式返回带事件 `id` 的执行事件 |
+| `POST /api/chat/stream` | `{ thread_id, message, kb_ids?, models? }` | `text/event-stream` | 发送新消息（可选挂载知识库与单轮模型覆盖），流式返回带事件 `id` 的执行事件 |
 | `POST /api/chat/resume` | `{ thread_id, interrupt_id, decision }` | `text/event-stream` | 提交 HITL 人工决策恢复统一执行图，继续流式返回 |
 | `GET /api/chat/events` | Header JWT | `text/event-stream` | 订阅当前用户的会话异步事件（连接建立推送 `ready`，空闲每 25 秒发送 `: keepalive`，后台合规审核命中违规时推送 `compliance_violation` 替换事件） |
 | `GET /api/chat/runs/{run_id}/events` | Header `Last-Event-ID` 或 Query `last_event_id` | `text/event-stream` | 从 Redis Streams 缓冲按 `Last-Event-ID` 补拉断线期间遗漏的 SSE 事件（支持弱网续传） |
@@ -203,8 +203,9 @@
 | `POST /api/voice/chat/stream` | `multipart/form-data`：`thread_id`、`asr_model_id`、`audio?`、`text?`、`voice_id?`、`system_model_id?`、`speed?`、`kb_ids?`、`models?` | `text/event-stream` | 单连接流式语音对话（ASR 转写或复用已转写 `text` + `voice_graph` 流式生成 + 句级并发合成直推 `transcript` / `audio_chunk` / `audio_abort` / `audio_error` 及对话 SSE 帧，受 `guarded_stream` 保护） |
 | `GET /api/voice/asr-model/info` | Header JWT | `{ id: "local:sensevoice-small", ready, size_bytes, files }` | 查询端侧 SenseVoiceSmall 离线模型文件就绪状态、总字节数与文件清单（供 Android 端侧离线识别检查） |
 | `GET /api/voice/asr-model/download` | Header JWT | `application/zip`（`sensevoice-small.zip`，`ZIP_STORED`） | 打包下载端侧 SenseVoiceSmall 离线模型包（未就绪时返回 `503 ASR_MODEL_NOT_READY`） |
+| `GET /api/voice/asr-model/streaming-zipformer/download` | Header JWT | `application/zip`（`streaming-zipformer.zip`，`ZIP_STORED`） | 打包下载端侧流式 Zipformer 离线模型包（供 Two-Pass 首阶段端侧实时字幕使用，未就绪时返回 `503 ASR_MODEL_NOT_READY`） |
 | `GET /api/voice/webrtc/status` | Header JWT | `{ enabled, url?, reason? }` | 查询 LiveKit WebRTC 实时语音通道是否已启用与信令地址 |
-| `POST /api/voice/webrtc/session` | `{ thread_id?, asr_model_id?, voice_id?, system_model_id?, speed?, kb_ids?, models?, client_tts? }` | `{ url, room, token, identity }` | 创建 LiveKit WebRTC 语音房间并签发客户端接入令牌（`speed` 范围 `0.8..1.4`，默认 `1.0`；`client_tts` 默认 `false`） |
+| `POST /api/voice/webrtc/session` | `{ thread_id?, asr_model_id?, voice_id?, system_model_id?, speed?, kb_ids?, models?, client_asr?, client_tts? }` | `{ url, room, token, identity }` | 创建 LiveKit WebRTC 语音房间并签发客户端接入令牌（`speed` 范围 `0.8..1.4`，默认 `1.0`；`client_asr` 与 `client_tts` 默认省略 / `false`） |
 | `WS /api/voice/ws` | Header `Authorization: Bearer <token>` 或 Query `?token=<token>` | 双向 JSON 控制帧 + 二进制音频帧 | 全双工二进制实时语音 WebSocket 通道（支持 `stream_pcm: true` 24kHz PCM16 极速增量推流、`client_tts: true` 端侧合成与即时 `interrupt` 打断） |
 
 #### 全双工二进制语音 WebSocket 协议（`WS /api/voice/ws`）
@@ -232,22 +233,23 @@
 客户端先调用 `POST /api/voice/webrtc/session` 获取 `{ url, room, token, identity }`，再使用 LiveKit SDK 加入房间，与后端机器人参与者建立全双工音轨与可靠 DataChannel 控制通道：
 
 - **双通道媒体规格**：
-  - **上行音轨**：客户端启用浏览器/移动端原生 WebRTC `echoCancellation` / `noiseSuppression` / `autoGainControl` 推送 Opus 麦克风轨；服务端接收后统一重采样为 **16kHz 单声道 PCM16**，并运行 **420ms 实时服务端 VAD + 200ms 预滚缓冲**（捕获起音前导，消除约 2.5~3.5s 端到端尾静音延迟），静音满 420ms 即自动截断并触发 `VoiceTurnPipeline`；
+  - **上行音轨**：客户端启用浏览器/移动端原生 WebRTC `echoCancellation` / `noiseSuppression` / `autoGainControl` 推送 Opus 麦克风轨；服务端接收后统一重采样为 **16kHz 单声道 PCM16**，并运行 **Silero VAD（280ms 预滚缓冲）** 与 **Two-Pass ASR**（流式 Zipformer 首位实时输出 `transcript_partial` 字幕，句末由 SenseVoice 精修最终 `transcript` 并触发 `VoiceTurnPipeline`）；当建连时开启 `client_asr: true`，客户端通过 `text_turn` 直接上传端侧转写文本；
   - **下行音轨**：服务端将 TTS 增量解码为 **24kHz 单声道 PCM16** 写入 LiveKit `AudioSource` 音轨实时推送给客户端播放（若建连时开启 `client_tts: true`，服务端跳过 TTS 仅经 DataChannel 下发字幕）。
 - **DataChannel 控制事件（UTF-8 JSON，`reliable: true`）**：
   - **客户端上行**：`ping`、`session_config`（动态更新配置）、`speech_start`、`speech_end`、`text_turn`、`interrupt`。
-  - **服务端下行**：
+  - **服务端下行**（前端统一由 `protocol/voice.ts` 的 `decodeVoiceDataChannelEvent()` 收口解码）：
     - `{"type": "session_ready", "thread_id"}`：房间媒体与会话就绪；
     - `{"type": "turn_start", "turn_id"}`：新回复轮次开始；
-    - `{"type": "vad_state", "speaking": boolean}`：服务端实时 VAD 语音活动状态同步；
-    - `{"type": "transcript", "turn_id", "text"}`：本轮 ASR 转写结果；
+    - `{"type": "vad_state", "speaking": boolean, "amplitude?": number}`：服务端实时 Silero VAD 语音活动状态与归一化音量幅值同步；
+    - `{"type": "transcript_partial", "turn_id?", "text"}`：Two-Pass 第一阶段流式 Zipformer 实时中间转写字幕；
+    - `{"type": "transcript", "turn_id", "text"}`：Two-Pass 第二阶段 SenseVoice 精修后的最终 ASR 转写结果；
     - `{"type": "token", "turn_id", "content"}`：实时助手字幕增量；
     - `{"type": "audio_abort", "turn_id"}`：打断或违规时中止当前下行音频播放；
     - `{"type": "done", "turn_id", "status"}`：本轮完成或异常结束（`completed` / `error`）；
     - `{"type": "error", "code", "message"}`：业务、ASR 或 TTS 错误；
     - `{"type": "pong"}`：心跳响应。
 
-模型列表项 `VoiceModelOption` 包含 `{ id, label, is_free?, quota_total?, quota_used?, quota_remaining?, quota_reset_policy?, quota_expires_at?, quota_exhausted? }`。`asr_models` 按优先级排序：配置 `LOCAL_ASR_URL` 时将本地 GPU `local:qwen3-asr:0.6b` 排在首位，其次为内置离线 CPU `local:sensevoice-small`，最后为用户配置的云端百炼 ASR 模型。`tts_models` 列出可用于音色复刻的模型；`system_voices` 在配置 `LOCAL_TTS_URL` 时先列出 4 个本地 GPU Qwen3-TTS 音色（`serena` / `aiden` / `ono_anna` / `sohee`），随后列出 3 个微软免费 Edge TTS 音色（`Xiaoxiao` 晓晓、`Yunxi` 云希、`HiuMaan` 晓曼·粤语）。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
+模型列表项 `VoiceModelOption` 包含 `{ id, label, is_free?, quota_total?, quota_used?, quota_remaining?, quota_reset_policy?, quota_expires_at?, quota_exhausted? }`。`asr_models` 按优先级排序：首位为 **Two-Pass ASR（流式 Zipformer + SenseVoice 精修）**，其次为内置离线 CPU `local:sensevoice-small`，最后为用户配置的云端百炼 ASR 模型。`tts_models` 列出可用于音色复刻的模型；`system_voices` 优先列出本地 GPU **CosyVoice2-0.5B** 的 6 个音色（前 2 位为专属克隆音色），随后列出 3 个微软免费 Edge TTS 音色（`Xiaoxiao` 晓晓、`Yunxi` 云希、`HiuMaan` 晓曼·粤语）。模型目录接受百炼的 `asr` 与 `tts` 类型，语音模型共享所属平台的地址和凭证。语音设置、模型选择和音色均独立于对话职责。
 
 `VoiceProfile` 为 `{ id, model_id, name, status, is_local? }`，状态为 `pending`、`ready` 或 `failed`。音色和会话均按 JWT 用户校验归属，未就绪的音色返回 409。转写与录入均接收 16 kHz 单声道 16 位 PCM WAV。转写最多 45 秒，音色录入 10 至 60 秒。应用持久化私有音色的标识和状态，录入样本、输入录音和合成音频均随请求处理。
 

@@ -1,6 +1,6 @@
 // 实时语音通话统一控制器 Hook：
-// 编排传输通道选择（auto -> webrtc -> ws/sse）、静音与打断动作、配置变更/会话切换自动挂断，
-// 并结合 voiceCallReducer 统一对外提供通话视图状态与动作接口。
+// 通过 VoiceTransportAdapter（LiveKitTransportAdapter / ClassicSseTransportAdapter）
+// 驱动单一数据源 voiceCallReducer，编排通道自动降级、静音/打断与配置变更自动挂断。
 
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -21,14 +21,17 @@ import {
   voicePlaybackTarget,
   type VoiceSelection,
 } from './preferences';
+import {
+  ClassicSseTransportAdapter,
+  LiveKitTransportAdapter,
+  type VoiceTransportAdapter,
+} from './transportAdapter';
 import { useLiveKitVoiceCall } from './useLiveKitVoiceCall';
 import { useVoiceChatStream } from './useVoiceChatStream';
-import { useVoiceSession, type VoiceCallPhase } from './useVoiceSession';
+import { useVoiceSession } from './useVoiceSession';
 import {
-  deriveVoiceCallPhase,
   initialVoiceCallState,
   voiceCallReducer,
-  type ActiveVoiceTransport,
   type VoiceCallState,
 } from './voiceCallReducer';
 
@@ -43,7 +46,6 @@ export interface UseVoiceCallControllerOptions {
 
 export interface UseVoiceCallControllerResult {
   state: VoiceCallState;
-  connectionPhase: VoiceCallPhase;
   isActive: boolean;
   voiceLabel: string;
   transportLabel: string;
@@ -85,16 +87,17 @@ export function useVoiceCallController({
   onEnsureThread,
   onOpenSettings,
 }: UseVoiceCallControllerOptions): UseVoiceCallControllerResult {
-  const [controlState, dispatch] = useReducer(voiceCallReducer, initialVoiceCallState);
+  const [state, dispatch] = useReducer(voiceCallReducer, initialVoiceCallState);
   const mutedRef = useRef(false);
   const activeSelectionRef = useRef<VoiceSelection | null>(null);
+  const activeAdapterRef = useRef<VoiceTransportAdapter | null>(null);
   const callSessionAbortRef = useRef<AbortController | null>(null);
   const callThreadIdRef = useRef<string | undefined>(threadId);
   const prevThreadIdRef = useRef<string | undefined>(threadId);
 
   const queryClient = useQueryClient();
   const config = useVoiceConfiguration(accountId);
-  const savedSelection = useVoicePreferences((state) => state.byAccount[accountId]);
+  const savedSelection = useVoicePreferences((store) => store.byAccount[accountId]);
   const { asrId, voiceId, speed: resolvedSpeed, transportMode: resolvedTransport } = resolveVoiceSelection(
     config.data,
     savedSelection,
@@ -102,35 +105,16 @@ export function useVoiceCallController({
   const speed = normalizeVoiceSpeed(resolvedSpeed);
   const transportMode = normalizeVoiceTransportMode(resolvedTransport);
 
-  const voiceChatStream = useVoiceChatStream();
   const {
-    isStreaming,
-    isPlaying,
-    lastTranscript,
-    assistantCaption,
     assistantCaptionRef,
-    error: streamError,
     unlock,
     setVolume,
     resetCaptions,
     sendVoiceTurn,
     interrupt: interruptWsStream,
-  } = voiceChatStream;
+  } = useVoiceChatStream(dispatch);
 
-  const {
-    phase: liveKitPhase,
-    speaking: liveKitSpeaking,
-    isStreaming: liveKitIsStreaming,
-    isPlaying: liveKitIsPlaying,
-    lastTranscript: liveKitLastTranscript,
-    assistantCaption: liveKitAssistantCaption,
-    error: liveKitError,
-    start: startLiveKitCall,
-    stop: stopLiveKitCall,
-    setMuted: setLiveKitMuted,
-    interrupt: interruptLiveKitCall,
-    resetCaptions: resetLiveKitCaptions,
-  } = useLiveKitVoiceCall();
+  const liveKitControls = useLiveKitVoiceCall(dispatch);
 
   useEffect(() => {
     if (threadId) callThreadIdRef.current = threadId;
@@ -236,22 +220,31 @@ export function useVoiceCallController({
     [dispatchVoiceTurn, interruptWsStream],
   );
 
-  const {
-    phase: wsPhase,
-    speaking: wsSpeaking,
-    checkingBargeIn,
-    bargeInHint,
-    error: sessionError,
-    start: startWsSession,
-    stop: stopWsSession,
-  } = useVoiceSession({
-    muted: controlState.muted,
-    aiActive: isStreaming || isPlaying,
+  const { start: startWsSession, stop: stopWsSession } = useVoiceSession({
+    connectionPhase: state.transport === 'ws' ? state.connectionPhase : 'off',
+    muted: state.muted,
+    aiActive: state.transport === 'ws' && (state.aiStreaming || state.aiPlaying),
+    dispatch,
     onNormalUtterance: handleNormalUtterance,
     onBargeInCheck: handleBargeInCheck,
     onBargeInConfirmed: handleBargeInConfirmed,
     onVolumeChange: setVolume,
   });
+
+  const liveKitAdapter = useMemo(
+    () => new LiveKitTransportAdapter(liveKitControls),
+    [liveKitControls],
+  );
+
+  const classicSseAdapter = useMemo(
+    () => new ClassicSseTransportAdapter({
+      unlockAudio: unlock,
+      startSession: startWsSession,
+      stopSession: stopWsSession,
+      interruptStream: interruptWsStream,
+    }),
+    [interruptWsStream, startWsSession, stopWsSession, unlock],
+  );
 
   const stop = useCallback(
     (message?: string) => {
@@ -259,31 +252,25 @@ export function useVoiceCallController({
       callSessionAbortRef.current?.abort();
       callSessionAbortRef.current = null;
       mutedRef.current = false;
-      stopWsSession();
-      interruptWsStream();
-      stopLiveKitCall();
+      activeAdapterRef.current = null;
+      classicSseAdapter.stop();
+      liveKitAdapter.stop();
       dispatch({ type: 'HANG_UP', error: message });
     },
-    [interruptWsStream, stopLiveKitCall, stopWsSession],
+    [classicSseAdapter, liveKitAdapter],
   );
 
   const toggleMute = useCallback(() => {
     const next = !mutedRef.current;
     mutedRef.current = next;
     dispatch({ type: 'SET_MUTED', muted: next });
-    if (controlState.transport === 'webrtc') {
-      setLiveKitMuted(next);
-    }
-  }, [controlState.transport, setLiveKitMuted]);
+    activeAdapterRef.current?.setMuted(next);
+  }, []);
 
   const interrupt = useCallback(() => {
     dispatch({ type: 'INTERRUPT' });
-    if (controlState.transport === 'webrtc') {
-      interruptLiveKitCall();
-    } else {
-      interruptWsStream();
-    }
-  }, [controlState.transport, interruptLiveKitCall, interruptWsStream]);
+    activeAdapterRef.current?.interrupt();
+  }, []);
 
   // 从一个已有会话切换到另一个会话时自动挂断通话；草稿态首次发声建会话时保持连续通话
   useEffect(() => {
@@ -301,13 +288,9 @@ export function useVoiceCallController({
     return undefined;
   }, [stop, threadId]);
 
-  const activeTransport: ActiveVoiceTransport = controlState.transport;
-  const isWebRtc = activeTransport === 'webrtc';
-  const connectionPhase: VoiceCallPhase = isWebRtc ? liveKitPhase : wsPhase;
-
   useEffect(() => {
     const expected = activeSelectionRef.current;
-    if (connectionPhase === 'off' || !expected || matchesVoiceSelection(expected, { asrId, voiceId })) {
+    if (state.connectionPhase === 'off' || !expected || matchesVoiceSelection(expected, { asrId, voiceId })) {
       return;
     }
     let cancelled = false;
@@ -318,7 +301,7 @@ export function useVoiceCallController({
     return () => {
       cancelled = true;
     };
-  }, [asrId, connectionPhase, selectionIsCurrent, stop, voiceId]);
+  }, [asrId, selectionIsCurrent, state.connectionPhase, stop, voiceId]);
 
   const start = useCallback(async () => {
     if (!asrId || !voiceId) {
@@ -349,7 +332,6 @@ export function useVoiceCallController({
     callThreadIdRef.current = threadId;
     mutedRef.current = false;
     resetCaptions();
-    resetLiveKitCaptions();
     if (transportMode !== 'webrtc') {
       unlock();
     }
@@ -360,8 +342,9 @@ export function useVoiceCallController({
       try {
         const activeThreadId = await resolveThreadId();
         if (callAbort.signal.aborted || !isCurrent()) return;
-        dispatch({ type: 'START_CONNECTING', transport: 'webrtc' });
-        const result = await startLiveKitCall(
+        activeAdapterRef.current = liveKitAdapter;
+        dispatch({ type: 'START_CONNECTING', transport: liveKitAdapter.kind });
+        const result = await liveKitAdapter.start(
           {
             threadId: activeThreadId,
             asrModelId: asrId,
@@ -372,12 +355,13 @@ export function useVoiceCallController({
             models,
           },
           callAbort.signal,
+          isCurrent,
         );
         if (result.ok) {
-          dispatch({ type: 'SET_CONNECTION_PHASE', connectionPhase: 'active' });
           return;
         }
         if (transportMode === 'webrtc') {
+          activeAdapterRef.current = null;
           dispatch({ type: 'HANG_UP' });
           toast.error(result.message);
           return;
@@ -387,6 +371,7 @@ export function useVoiceCallController({
         if (callAbort.signal.aborted) return;
         if (transportMode === 'webrtc') {
           const message = err instanceof Error ? err.message : '连接 LiveKit WebRTC 失败';
+          activeAdapterRef.current = null;
           dispatch({ type: 'HANG_UP' });
           toast.error(message);
           return;
@@ -395,23 +380,34 @@ export function useVoiceCallController({
     }
 
     if (callAbort.signal.aborted || !isCurrent()) return;
-    dispatch({ type: 'START_CONNECTING', transport: 'ws' });
-    unlock();
-    void startWsSession(isCurrent);
+    activeAdapterRef.current = classicSseAdapter;
+    dispatch({ type: 'START_CONNECTING', transport: classicSseAdapter.kind });
+    await classicSseAdapter.start(
+      {
+        threadId: callThreadIdRef.current ?? '',
+        asrModelId: asrId,
+        voiceId: target.voice_id,
+        systemModelId: target.system_model_id,
+        speed,
+        kbIds,
+        models,
+      },
+      callAbort.signal,
+      isCurrent,
+    );
   }, [
     accountId,
     asrId,
+    classicSseAdapter,
     kbIds,
+    liveKitAdapter,
     models,
     onOpenSettings,
     queryClient,
     resetCaptions,
-    resetLiveKitCaptions,
     resolveThreadId,
     selectionIsCurrent,
     speed,
-    startLiveKitCall,
-    startWsSession,
     stop,
     threadId,
     transportMode,
@@ -419,58 +415,11 @@ export function useVoiceCallController({
     voiceId,
   ]);
 
-  const userSpeaking = isWebRtc ? (controlState.muted ? false : liveKitSpeaking) : wsSpeaking;
-  const aiStreaming = isWebRtc ? liveKitIsStreaming : isStreaming;
-  const aiPlaying = isWebRtc ? liveKitIsPlaying : isPlaying;
-  const effectiveCheckingBargeIn = isWebRtc ? false : checkingBargeIn;
-  const combinedError =
-    controlState.error ?? (isWebRtc ? liveKitError : (sessionError ?? streamError));
-
-  const state: VoiceCallState = useMemo(
-    () => ({
-      connectionPhase,
-      phase: deriveVoiceCallPhase({
-        connectionPhase,
-        muted: controlState.muted,
-        checkingBargeIn: effectiveCheckingBargeIn,
-        aiPlaying,
-        aiStreaming,
-      }),
-      transport: activeTransport,
-      muted: controlState.muted,
-      userSpeaking,
-      aiStreaming,
-      aiPlaying,
-      checkingBargeIn: effectiveCheckingBargeIn,
-      bargeInHint: isWebRtc ? undefined : bargeInHint,
-      lastTranscript: isWebRtc ? liveKitLastTranscript : lastTranscript,
-      assistantCaption: isWebRtc ? liveKitAssistantCaption : assistantCaption,
-      error: combinedError,
-    }),
-    [
-      activeTransport,
-      aiPlaying,
-      aiStreaming,
-      assistantCaption,
-      bargeInHint,
-      combinedError,
-      connectionPhase,
-      controlState.muted,
-      effectiveCheckingBargeIn,
-      isWebRtc,
-      lastTranscript,
-      liveKitAssistantCaption,
-      liveKitLastTranscript,
-      userSpeaking,
-    ],
-  );
-
   return {
     state,
-    connectionPhase,
-    isActive: connectionPhase !== 'off',
+    isActive: state.connectionPhase !== 'off',
     voiceLabel,
-    transportLabel: isWebRtc ? 'WebRTC' : '经典通道',
+    transportLabel: state.transport === 'webrtc' ? liveKitAdapter.label : classicSseAdapter.label,
     speed,
     start,
     stop,

@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import shutil
 import threading
+from typing import Any
 import wave
 
 from app.core.logging import get_logger
@@ -52,8 +53,8 @@ def is_local_onnx_voice(model_id: str) -> bool:
     return model_id == LOCAL_ONNX_TTS_MODEL_ID
 
 
-def _decode_wav_mono_float32(audio_bytes: bytes) -> tuple[list[float], int]:
-    """将客户端上传的 WAV 字节解码为单声道 float32 采样列表与采样率。"""
+def _decode_wav_mono_float32(audio_bytes: bytes) -> tuple[Any, int]:
+    """将客户端上传的 WAV 字节解码为一维连续 np.float32 采样数组与采样率（零 Python list 装箱）。"""
     try:
         import numpy as np
     except ImportError as exc:  # pragma: no cover
@@ -74,7 +75,7 @@ def _decode_wav_mono_float32(audio_bytes: bytes) -> tuple[list[float], int]:
     samples = np.frombuffer(raw_frames, dtype=np.int16).astype(np.float32) / 32768.0
     if channels > 1:
         samples = samples.reshape(-1, channels).mean(axis=1)
-    return samples.tolist(), sample_rate
+    return np.ascontiguousarray(samples, dtype=np.float32), sample_rate
 
 
 def _encode_wav_pcm16(samples: list[float] | object, sample_rate: int) -> bytes:
@@ -166,6 +167,17 @@ async def transcribe_local_sensevoice(model_dir: Path, audio_bytes: bytes, *, nu
     return await asyncio.to_thread(_run)
 
 
+def _prune_tts_key_locks_locked() -> None:
+    """清理未在活跃缓存中且当前未被持有的单飞锁，防止长期运行或加载失败导致的字典泄漏。"""
+    stale_keys = [
+        key
+        for key, lock in _tts_key_locks.items()
+        if key not in _tts_cache and not lock.locked()
+    ]
+    for key in stale_keys:
+        _tts_key_locks.pop(key, None)
+
+
 def remove_onnx_voice_dir(voice_dir: Path) -> None:
     """清理本地音色缓存/目录并同步失效缓存。"""
     key_prefix = str(voice_dir.resolve())
@@ -174,11 +186,13 @@ def remove_onnx_voice_dir(voice_dir: Path) -> None:
             _tts_cache.pop(key, None)
         for key in [k for k in _tts_key_locks if k[0] == key_prefix]:
             _tts_key_locks.pop(key, None)
+        _prune_tts_key_locks_locked()
     shutil.rmtree(voice_dir, ignore_errors=True)
 
 
 def _get_tts_key_lock(cache_key: tuple[str, int]) -> threading.Lock:
     with _tts_cache_lock:
+        _prune_tts_key_locks_locked()
         lock = _tts_key_locks.get(cache_key)
         if lock is None:
             lock = threading.Lock()
@@ -315,26 +329,31 @@ def _load_local_onnx_tts(
 
     # 慢路径：仅针对同一 cache_key 串行初始化，避免重 I/O 占用全局缓存锁
     key_lock = _get_tts_key_lock(cache_key)
-    with key_lock:
-        with _tts_cache_lock:
-            cached = _tts_cache.get(cache_key)
-            if cached is not None:
-                _tts_cache.move_to_end(cache_key)
-                return cached
-        try:
-            import sherpa_onnx
-        except ImportError as exc:
-            raise SpeechProviderError("后端尚未安装 sherpa-onnx，请执行 pip install sherpa-onnx") from exc
+    try:
+        with key_lock:
+            with _tts_cache_lock:
+                cached = _tts_cache.get(cache_key)
+                if cached is not None:
+                    _tts_cache.move_to_end(cache_key)
+                    return cached
+            try:
+                import sherpa_onnx
+            except ImportError as exc:
+                raise SpeechProviderError("后端尚未安装 sherpa-onnx，请执行 pip install sherpa-onnx") from exc
 
-        tts_cfg, engine_kind, primary_onnx = _build_sherpa_tts_config(sherpa_onnx, voice_dir, num_threads)
-        engine = sherpa_onnx.OfflineTts(tts_cfg)
+            tts_cfg, engine_kind, primary_onnx = _build_sherpa_tts_config(sherpa_onnx, voice_dir, num_threads)
+            engine = sherpa_onnx.OfflineTts(tts_cfg)
+            with _tts_cache_lock:
+                _tts_cache[cache_key] = engine
+                while len(_tts_cache) > _TTS_CACHE_MAX:
+                    evicted_key, _ = _tts_cache.popitem(last=False)
+                    _tts_key_locks.pop(evicted_key, None)
+                _prune_tts_key_locks_locked()
+            logger.info("已加载本地 ONNX 语音合成模型", engine=engine_kind, model_file=str(primary_onnx))
+            return engine
+    finally:
         with _tts_cache_lock:
-            _tts_cache[cache_key] = engine
-            while len(_tts_cache) > _TTS_CACHE_MAX:
-                evicted_key, _ = _tts_cache.popitem(last=False)
-                _tts_key_locks.pop(evicted_key, None)
-        logger.info("已加载本地 ONNX 语音合成模型", engine=engine_kind, model_file=str(primary_onnx))
-        return engine
+            _prune_tts_key_locks_locked()
 
 
 async def synthesize_local_onnx_wav(
@@ -397,4 +416,3 @@ class SherpaOnnxTtsAdapter:
             speed=request.speed,
             sid=self._sid,
         )
-

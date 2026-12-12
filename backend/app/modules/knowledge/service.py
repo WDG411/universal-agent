@@ -45,6 +45,7 @@ from .schemas import (
 from .vector_cleanup import delete_vectors_before_pg, resolve_vector_collections, to_doc_item, to_kb_config, to_kb_item
 
 logger = get_logger(__name__)
+_STORAGE_CONCURRENCY = 8
 
 
 class KnowledgeService:
@@ -76,16 +77,24 @@ class KnowledgeService:
             for doc, _ in docs
             if doc.status in {"processing", "failed"}
         ]
-        progress = await asyncio.to_thread(
-            lambda: {
-                doc_id: ParseCheckpoint.for_document(doc_id, storage_path).progress()
-                for doc_id, storage_path in active_docs
-            }
-        )
-        for item in items:
-            for doc in item.documents:
-                if doc.doc_id in progress:
-                    doc.pages_done, doc.pages_total = progress[doc.doc_id]
+        if active_docs:
+            sem = asyncio.Semaphore(_STORAGE_CONCURRENCY)
+
+            async def _fetch_progress(doc_id: UUID, storage_path: str) -> tuple[UUID, tuple[int, int]]:
+                async with sem:
+                    result = await asyncio.to_thread(
+                        ParseCheckpoint.for_document(doc_id, storage_path).progress
+                    )
+                    return doc_id, result
+
+            progress_pairs = await asyncio.gather(
+                *(_fetch_progress(doc_id, storage_path) for doc_id, storage_path in active_docs)
+            )
+            progress = dict(progress_pairs)
+            for item in items:
+                for doc in item.documents:
+                    if doc.doc_id in progress:
+                        doc.pages_done, doc.pages_total = progress[doc.doc_id]
         return items
 
     async def create_knowledge_base(
@@ -211,7 +220,7 @@ class KnowledgeService:
             logger.info("删除知识库已提交并入队异步清理", user_id=user_id, kb_id=str(kb_id))
             return OkResponse()
 
-        # 未开启 RabbitMQ 时：无锁清理 Milvus → 短事务加锁并复检活跃入库 → 删库提交 → 锁释放后清理 MinIO。
+        # 未开启 RabbitMQ 时：无锁清理 Milvus → 短事务加锁并复检活跃入库 → 删库提交 → 锁释放后并发清理 MinIO。
         if needs_vector_cleanup:
             await delete_vectors_before_pg(
                 user_id,
@@ -231,9 +240,14 @@ class KnowledgeService:
         await self.repo.delete_kb(locked_kb)
 
         store = get_object_storage()
-        await store.delete_prefix(f"{user_id}/{kb_id}/")
-        for doc_id in doc_ids:
-            await store.delete_prefix(make_checkpoint_prefix(doc_id))
+        prefixes = [f"{user_id}/{kb_id}/", *(make_checkpoint_prefix(doc_id) for doc_id in doc_ids)]
+        sem = asyncio.Semaphore(_STORAGE_CONCURRENCY)
+
+        async def _delete_prefix(prefix: str) -> None:
+            async with sem:
+                await store.delete_prefix(prefix)
+
+        await asyncio.gather(*(_delete_prefix(prefix) for prefix in prefixes))
 
         logger.info("删除知识库完成", user_id=user_id, kb_id=str(kb_id))
         return OkResponse()

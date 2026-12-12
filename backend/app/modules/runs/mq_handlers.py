@@ -1,5 +1,5 @@
 # 对话回复后合规审核事件发布与消费者：解耦 chat.compliance.check 到独立 Worker 进程异步执行，
-# 并在 Worker 内完成「还原 AgentRuntimeContext -> 模型合规审核 -> RunGate 写锁回写 Checkpointer -> ThreadEventBus 推送前端替换」闭环。
+# 并在 Worker 内完成「还原 AgentRuntimeContext -> 模型合规审核 -> 违规时 RunGate 写锁回写 Checkpointer -> ThreadEventBus 推送前端替换」闭环。
 
 from __future__ import annotations
 
@@ -10,13 +10,15 @@ from uuid import UUID
 
 from langgraph.graph.state import CompiledStateGraph
 
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.mq import EventHandler, EventMessage, ROUTING_CHAT_COMPLIANCE_CHECK, enqueue_outbox_event
 
 from .concurrency import RunGate
-from .engine.checkpoint_writer import persist_compliance_violation, persist_turn_approved
+from .engine.checkpoint_writer import persist_compliance_violation
 from .engine.compliance_monitor import StreamingComplianceMonitor
+from .engine.model_resolver import resolve_agent_model
 from .engine.model_strategies import ModelReviewStrategy
 from .engine.state import AgentRuntimeContext, WorkflowModelDefaults
 from .engine.strategies import ReviewStrategy
@@ -101,7 +103,7 @@ async def handle_chat_compliance_check(
     thread_events: ThreadEventBus | None = None,
     model_defaults: Callable[[int], WorkflowModelDefaults] | None = None,
 ) -> None:
-    """消费 chat.compliance.check 事件：还原用户上下文执行审核、加锁回写 Checkpointer 并推送违规通知。"""
+    """消费 chat.compliance.check 事件：还原用户上下文执行审核，仅违规时加锁回写 Checkpointer 并推送通知。"""
     payload = message.payload or {}
     reply_text = str(payload.get("reply_text") or "")
     if not reply_text.strip():
@@ -126,11 +128,8 @@ async def handle_chat_compliance_check(
         context = AgentRuntimeContext(user_id=user_id, default_models=resolved_defaults)
 
     if review_strategy is None:
-        from app.bootstrap import _resolve_agent_model
-        from app.core.config import settings
-
         strategy: ReviewStrategy = ModelReviewStrategy(
-            _resolve_agent_model,
+            resolve_agent_model,
             policy_dir=settings.review.policy_path,
         )
     else:
@@ -165,8 +164,10 @@ async def handle_chat_compliance_check(
 
     raw_thread_id = str(payload.get("thread_id") or "").strip()
     violation_payload: dict[str, Any] | None = None
+    persisted = False
 
-    if graph is not None and raw_thread_id:
+    # 回复结束时 persist_turn_completed 已落盘 review_passed=True，仅在违规时才争抢 RunGate 写锁回写
+    if not verdict.passed and graph is not None and raw_thread_id:
         thread_uuid = UUID(raw_thread_id)
         config: dict[str, Any] = {"configurable": {"thread_id": str(thread_uuid)}}
         if gate is not None:
@@ -177,22 +178,15 @@ async def handle_chat_compliance_check(
             lock_cm = nullcontext()
 
         async with lock_cm:
-            if not verdict.passed:
-                violation_payload = await persist_compliance_violation(
-                    graph,
-                    config,
-                    verdict=verdict,
-                    target_message_id=target_message_id,
-                )
-            else:
-                await persist_turn_approved(
-                    graph,
-                    config,
-                    comment=verdict.comment,
-                    target_message_id=target_message_id or None,
-                )
+            violation_payload = await persist_compliance_violation(
+                graph,
+                config,
+                verdict=verdict,
+                target_message_id=target_message_id,
+            )
+            persisted = True
 
-        if not verdict.passed and violation_payload is not None and thread_events is not None and user_id is not None:
+        if violation_payload is not None and thread_events is not None and user_id is not None:
             await thread_events.publish(
                 user_id,
                 "compliance_violation",
@@ -210,7 +204,7 @@ async def handle_chat_compliance_check(
         thread_id=raw_thread_id,
         user_id=user_id,
         passed=verdict.passed,
-        persisted=graph is not None and bool(raw_thread_id),
+        persisted=persisted,
     )
 
 

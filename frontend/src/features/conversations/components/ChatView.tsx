@@ -1,6 +1,6 @@
-// 组合会话标题、历史、人工输入卡片和输入框。运行数据由会话状态仓库提供。
+// 组合会话标题、流式历史分区与细粒度订阅的底部交互区，隔离逐 Token 重渲染边界。
 
-import { useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
@@ -52,6 +52,211 @@ const ORCHESTRATOR_PROMPTS = [
   },
 ] as const;
 
+interface ConversationStreamPaneProps {
+  accountId?: number;
+  threadId?: string;
+  kbNameMap: Map<string, string>;
+  onSendMessage: (content: string) => void;
+  followLatestReplyRef: MutableRefObject<() => void>;
+}
+
+const ConversationStreamPane = memo(function ConversationStreamPane({
+  accountId,
+  threadId,
+  kbNameMap,
+  onSendMessage,
+  followLatestReplyRef,
+}: ConversationStreamPaneProps) {
+  const runtime = useChatStore((state) =>
+    threadId ? (state.byThread[threadId] ?? EMPTY_THREAD_RUNTIME) : EMPTY_THREAD_RUNTIME,
+  );
+
+  const turns = useMemo(() => groupTurns(runtime.messages), [runtime.messages]);
+  const navigatorItems = useMemo(
+    () =>
+      turns.flatMap<ConversationNavigatorItem>(({ user, replies }) =>
+        user
+          ? [{
+              id: user.id,
+              question: user.content.slice(0, 240),
+              answer: replies.find(isAnswer)?.content.slice(0, 480),
+              bookmarkable: !user.id.startsWith('local-user-'),
+            }]
+          : [],
+      ),
+    [turns],
+  );
+  const showNavigator = Boolean(threadId && navigatorItems.length > 1);
+  const { viewportRef, activeTurnId, onHistoryScroll, navigateToTurn, followLatestReply } =
+    useConversationScroll(threadId, runtime);
+
+  useEffect(() => {
+    followLatestReplyRef.current = followLatestReply;
+  }, [followLatestReply, followLatestReplyRef]);
+
+  const isStreaming = runtime.status === 'streaming';
+  const isInterrupted = runtime.pendingInterrupt !== null;
+
+  return (
+    <div className="relative flex min-h-0 flex-1 bg-[#f8fafc]/60">
+      <div
+        ref={viewportRef}
+        onScroll={onHistoryScroll}
+        className={cn(
+          'min-w-0 flex-1 overflow-y-auto px-3.5 pt-4 pb-6 sm:px-5 sm:pt-6 sm:pb-8',
+          showNavigator && 'pl-11',
+        )}
+      >
+        <div className="mx-auto max-w-3xl">
+          {runtime.messages.length === 0 && !isStreaming && (
+            <div className="animate-fade-up pt-10 pb-6">
+              <div className="mb-8 flex flex-col items-center text-center">
+                <BrandLogo size="md" />
+                <h3 className="mt-4 text-xl font-bold tracking-tight text-slate-950">
+                  开始一段新对话
+                </h3>
+                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
+                  在下方输入框直接提问，或点击推荐示例快速体验多职责编排与知识库检索
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {ORCHESTRATOR_PROMPTS.map(({ icon: Icon, label, text }) => (
+                  <button
+                    key={text}
+                    type="button"
+                    onClick={() => { if (!isInterrupted) onSendMessage(text); }}
+                    className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4 text-left transition-all duration-150 hover:border-[#1D4ED8]/45 hover:shadow-[0_8px_24px_rgba(29,78,216,0.08)]"
+                  >
+                    <div>
+                      <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
+                        <Icon className="h-3 w-3" />
+                        {label}
+                      </span>
+                      <span className="block text-xs leading-relaxed text-slate-700 group-hover:text-slate-950">
+                        {text}
+                      </span>
+                    </div>
+                    <span className="mt-3.5 flex items-center justify-end text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-slate-900">
+                      <ArrowUpRight className="h-3.5 w-3.5" />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {threadId && (
+            <ConversationHistory key={threadId} runtime={runtime} turns={turns} kbNameMap={kbNameMap} />
+          )}
+        </div>
+      </div>
+      {showNavigator && threadId && (
+        <div className="pointer-events-none absolute inset-y-2 left-1 z-10 flex items-center">
+          <ConversationNavigator
+            items={navigatorItems}
+            activeId={navigatorItems.some((item) => item.id === activeTurnId) ? activeTurnId : navigatorItems.at(-1)?.id}
+            onNavigate={navigateToTurn}
+            threadId={threadId}
+            accountId={accountId}
+          />
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface ChatFooterPaneProps extends ComposerOptions {
+  accountId?: number;
+  threadId?: string;
+  onResumeInterrupt: (interruptId: string, decision: ResumeDecision) => void;
+  onEnsureThread: () => Promise<string>;
+  onFollowLatestReply: () => void;
+}
+
+const ChatFooterPane = memo(function ChatFooterPane({
+  accountId,
+  threadId,
+  models,
+  modelPreferencesPending,
+  attachedEmbeddingModels,
+  embeddingConflict,
+  knowledgeBases,
+  attachedKbIds,
+  onSelectModel,
+  onToggleKnowledgeBase,
+  onOpenKnowledgeWorkspace,
+  onSendMessage,
+  onResumeInterrupt,
+  onStopStreaming,
+  onEnsureThread,
+  onFollowLatestReply,
+}: ChatFooterPaneProps) {
+  // 仅订阅细粒度状态字段，避免流式逐 Token 写入时触发底部输入框与语音控件重渲染。
+  const status = useChatStore((state) =>
+    threadId ? (state.byThread[threadId]?.status ?? EMPTY_THREAD_RUNTIME.status) : EMPTY_THREAD_RUNTIME.status,
+  );
+  const pendingInterrupt = useChatStore((state) =>
+    threadId ? (state.byThread[threadId]?.pendingInterrupt ?? null) : null,
+  );
+  const activeNode = useChatStore((state) =>
+    threadId ? (state.byThread[threadId]?.activeTasks.at(-1)?.node ?? null) : null,
+  );
+  const requestActive = useChatStore((state) => Boolean(threadId && state.activeRequestThreads[threadId]));
+
+  const isStreaming = status === 'streaming';
+  const isInterrupted = pendingInterrupt !== null;
+
+  return (
+    <div className="shrink-0 bg-gradient-to-t from-[#f8fafc] via-[#f8fafc] to-transparent px-2.5 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
+      <NodeStatusBar activeNode={activeNode} status={status} />
+
+      <div className="mx-auto max-w-3xl">
+        <AnimatePresence mode="wait" initial={false}>
+          {pendingInterrupt && (
+            <HitlInterruptRenderer
+              key={pendingInterrupt.interrupt_id}
+              interrupt={pendingInterrupt}
+              disabled={requestActive}
+              onSubmit={(decision) => {
+                onFollowLatestReply();
+                onResumeInterrupt(pendingInterrupt.interrupt_id, decision);
+              }}
+            />
+          )}
+        </AnimatePresence>
+        <ChatComposer
+          models={models}
+          modelPreferencesPending={modelPreferencesPending}
+          attachedEmbeddingModels={attachedEmbeddingModels}
+          embeddingConflict={embeddingConflict}
+          knowledgeBases={knowledgeBases}
+          attachedKbIds={attachedKbIds}
+          onSelectModel={onSelectModel}
+          onToggleKnowledgeBase={onToggleKnowledgeBase}
+          onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace}
+          onSendMessage={onSendMessage}
+          onStopStreaming={onStopStreaming}
+          onFocusInput={onFollowLatestReply}
+          isStreaming={isStreaming}
+          isInterrupted={isInterrupted}
+          voiceControls={accountId !== undefined && (
+            <VoiceControls
+              key={accountId}
+              accountId={accountId}
+              threadId={threadId}
+              kbIds={attachedKbIds}
+              models={models}
+              busy={requestActive || isStreaming || isInterrupted}
+              onEnsureThread={onEnsureThread}
+            />
+          )}
+        />
+      </div>
+    </div>
+  );
+});
+
 export function ChatView({
   accountId,
   threadId,
@@ -72,32 +277,17 @@ export function ChatView({
   onStopStreaming,
   onEnsureThread,
 }: ChatViewProps) {
-  const runtime = useChatStore((state) =>
-    threadId ? (state.byThread[threadId] ?? EMPTY_THREAD_RUNTIME) : EMPTY_THREAD_RUNTIME,
-  );
+  const followLatestReplyRef = useRef<() => void>(() => {});
 
-  const requestActive = useChatStore((state) => Boolean(threadId && state.activeRequestThreads[threadId]));
+  const handleFollowLatestReply = useCallback(() => {
+    followLatestReplyRef.current();
+  }, []);
 
-  const turns = useMemo(() => groupTurns(runtime.messages), [runtime.messages]);
-  const navigatorItems = useMemo(() => turns.flatMap<ConversationNavigatorItem>(({ user, replies }) =>
-    user ? [{
-      id: user.id,
-      question: user.content.slice(0, 240),
-      answer: replies.find(isAnswer)?.content.slice(0, 480),
-      bookmarkable: !user.id.startsWith('local-user-'),
-    }] : [],
-  ), [turns]);
-  const showNavigator = Boolean(threadId && navigatorItems.length > 1);
-  const { viewportRef, activeTurnId, onHistoryScroll, navigateToTurn, followLatestReply } =
-    useConversationScroll(threadId, runtime);
+  const sendMessage = useCallback((content: string) => {
+    followLatestReplyRef.current();
+    onSendMessage(content);
+  }, [onSendMessage]);
 
-  function sendMessage(content: string, options?: { voiceMode?: boolean }) {
-    followLatestReply();
-    onSendMessage(content, options);
-  }
-
-  const isStreaming = runtime.status === 'streaming';
-  const isInterrupted = runtime.pendingInterrupt !== null;
   const kbNameMap = useMemo(
     () => new Map(knowledgeBases.map((kb) => [kb.kb_id, kb.name])),
     [knowledgeBases],
@@ -138,115 +328,32 @@ export function ChatView({
         </div>
       </header>
 
-      <div className="relative flex min-h-0 flex-1 bg-[#f8fafc]/60">
-        <div
-          ref={viewportRef}
-          onScroll={onHistoryScroll}
-          className={cn('min-w-0 flex-1 overflow-y-auto px-3.5 pt-4 pb-6 sm:px-5 sm:pt-6 sm:pb-8', showNavigator && 'pl-11')}
-        >
-          <div className="mx-auto max-w-3xl">
-            {runtime.messages.length === 0 && !isStreaming && (
-              <div className="animate-fade-up pt-10 pb-6">
-                <div className="mb-8 flex flex-col items-center text-center">
-                  <BrandLogo size="md" />
-                  <h3 className="mt-4 text-xl font-bold tracking-tight text-slate-950">
-                    开始一段新对话
-                  </h3>
-                  <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
-                    在下方输入框直接提问，或点击推荐示例快速体验多职责编排与知识库检索
-                  </p>
-                </div>
+      <ConversationStreamPane
+        accountId={accountId}
+        threadId={threadId}
+        kbNameMap={kbNameMap}
+        onSendMessage={sendMessage}
+        followLatestReplyRef={followLatestReplyRef}
+      />
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  {ORCHESTRATOR_PROMPTS.map(({ icon: Icon, label, text }) => (
-                    <button
-                      key={text}
-                      type="button"
-                      onClick={() => { if (!isInterrupted) sendMessage(text); }}
-                      className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4 text-left transition-all duration-150 hover:border-[#1D4ED8]/45 hover:shadow-[0_8px_24px_rgba(29,78,216,0.08)]"
-                    >
-                      <div>
-                        <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
-                          <Icon className="h-3 w-3" />
-                          {label}
-                        </span>
-                        <span className="block text-xs leading-relaxed text-slate-700 group-hover:text-slate-950">
-                          {text}
-                        </span>
-                      </div>
-                      <span className="mt-3.5 flex items-center justify-end text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-slate-900">
-                        <ArrowUpRight className="h-3.5 w-3.5" />
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {threadId && (
-              <ConversationHistory key={threadId} runtime={runtime} turns={turns} kbNameMap={kbNameMap} />
-            )}
-          </div>
-        </div>
-        {showNavigator && threadId && (
-          <div className="pointer-events-none absolute inset-y-2 left-1 z-10 flex items-center">
-            <ConversationNavigator
-              items={navigatorItems}
-              activeId={navigatorItems.some((item) => item.id === activeTurnId) ? activeTurnId : navigatorItems.at(-1)?.id}
-              onNavigate={navigateToTurn}
-              threadId={threadId}
-              accountId={accountId}
-            />
-          </div>
-        )}
-      </div>
-
-      <div className="shrink-0 bg-gradient-to-t from-[#f8fafc] via-[#f8fafc] to-transparent px-2.5 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
-        <NodeStatusBar activeNode={runtime.activeTasks.at(-1)?.node ?? null} status={runtime.status} />
-
-        <div className="mx-auto max-w-3xl">
-          <AnimatePresence mode="wait" initial={false}>
-            {runtime.pendingInterrupt && (
-              <HitlInterruptRenderer
-                key={runtime.pendingInterrupt.interrupt_id}
-                interrupt={runtime.pendingInterrupt}
-                disabled={requestActive}
-                onSubmit={(decision) => {
-                  followLatestReply();
-                  onResumeInterrupt(runtime.pendingInterrupt!.interrupt_id, decision);
-                }}
-              />
-            )}
-          </AnimatePresence>
-          <ChatComposer
-            models={models}
-            modelPreferencesPending={modelPreferencesPending}
-            attachedEmbeddingModels={attachedEmbeddingModels}
-            embeddingConflict={embeddingConflict}
-            knowledgeBases={knowledgeBases}
-            attachedKbIds={attachedKbIds}
-            onSelectModel={onSelectModel}
-            onToggleKnowledgeBase={onToggleKnowledgeBase}
-            onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace}
-            onSendMessage={sendMessage}
-            onStopStreaming={onStopStreaming}
-            onFocusInput={followLatestReply}
-            isStreaming={isStreaming}
-            isInterrupted={isInterrupted}
-            voiceControls={accountId !== undefined && (
-              <VoiceControls
-                key={accountId}
-                accountId={accountId}
-                threadId={threadId}
-                kbIds={attachedKbIds}
-                models={models}
-                busy={requestActive || isStreaming || isInterrupted}
-                onEnsureThread={onEnsureThread}
-              />
-            )}
-          />
-        </div>
-      </div>
+      <ChatFooterPane
+        accountId={accountId}
+        threadId={threadId}
+        models={models}
+        modelPreferencesPending={modelPreferencesPending}
+        attachedEmbeddingModels={attachedEmbeddingModels}
+        embeddingConflict={embeddingConflict}
+        knowledgeBases={knowledgeBases}
+        attachedKbIds={attachedKbIds}
+        onSelectModel={onSelectModel}
+        onToggleKnowledgeBase={onToggleKnowledgeBase}
+        onOpenKnowledgeWorkspace={onOpenKnowledgeWorkspace}
+        onSendMessage={sendMessage}
+        onResumeInterrupt={onResumeInterrupt}
+        onStopStreaming={onStopStreaming}
+        onEnsureThread={onEnsureThread}
+        onFollowLatestReply={handleFollowLatestReply}
+      />
     </section>
   );
 }

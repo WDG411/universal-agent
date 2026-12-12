@@ -81,7 +81,6 @@ export interface ChatStreamRequest {
   message: string;
   kb_ids?: string[];
   models?: ModelSelections;
-  voice_mode?: boolean;
 }
 
 // 用中断 ID 定位此前挂起的运行，服务端恢复原轮配置。

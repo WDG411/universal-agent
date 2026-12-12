@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { Captions, CaptionsOff, Mic, MicOff, PhoneOff, Settings2, Square } from 'lucide-react';
-import type { VoiceCallPhase } from './useVoiceSession';
+import type { VoiceCallState } from './voiceCallReducer';
 
-export type VoiceCallVisualState =
+type ActiveVoiceVisualState =
   | 'connecting'
   | 'muted'
   | 'checking_barge_in'
@@ -13,37 +13,18 @@ export type VoiceCallVisualState =
   | 'listening_idle';
 
 interface VoiceCallOverlayProps {
-  phase: VoiceCallPhase;
+  state: VoiceCallState;
   voiceLabel: string;
   transportLabel?: string;
   speed: number;
   kbCount: number;
-  muted: boolean;
-  userSpeaking: boolean;
-  aiStreaming: boolean;
-  aiPlaying: boolean;
-  checkingBargeIn: boolean;
-  bargeInHint?: string;
-  lastTranscript: string;
-  assistantCaption: string;
-  error?: string;
   onToggleMute: () => void;
   onManualInterrupt: () => void;
   onOpenSettings: () => void;
   onHangUp: () => void;
 }
 
-function resolveVisualState(props: VoiceCallOverlayProps): VoiceCallVisualState {
-  if (props.phase === 'connecting') return 'connecting';
-  if (props.muted) return 'muted';
-  if (props.checkingBargeIn) return 'checking_barge_in';
-  if (props.aiPlaying) return 'speaking';
-  if (props.aiStreaming) return 'thinking';
-  if (props.userSpeaking) return 'listening_active';
-  return 'listening_idle';
-}
-
-const STATE_META: Record<VoiceCallVisualState, { label: string; sublabel: string; orbClass: string; ringClass: string }> = {
+const STATE_META: Record<ActiveVoiceVisualState, { label: string; sublabel: string; orbClass: string; ringClass: string }> = {
   connecting: {
     label: '正在连接麦克风…',
     sublabel: '请允许浏览器麦克风权限',
@@ -88,11 +69,26 @@ const STATE_META: Record<VoiceCallVisualState, { label: string; sublabel: string
   },
 };
 
-export function VoiceCallOverlay(props: VoiceCallOverlayProps) {
+export function VoiceCallOverlay({
+  state,
+  voiceLabel,
+  transportLabel,
+  speed,
+  kbCount,
+  onToggleMute,
+  onManualInterrupt,
+  onOpenSettings,
+  onHangUp,
+}: VoiceCallOverlayProps) {
   const [showCaptions, setShowCaptions] = useState(true);
-  const visualState = resolveVisualState(props);
+  const visualState: ActiveVoiceVisualState =
+    state.phase === 'listening' || state.phase === 'off'
+      ? state.userSpeaking
+        ? 'listening_active'
+        : 'listening_idle'
+      : state.phase;
   const meta = STATE_META[visualState];
-  const canInterrupt = props.aiPlaying || props.aiStreaming;
+  const canInterrupt = state.aiPlaying || state.aiStreaming;
 
   const orbScale =
     visualState === 'listening_active'
@@ -130,19 +126,19 @@ export function VoiceCallOverlay(props: VoiceCallOverlayProps) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-slate-100">
             <span className="size-2 rounded-full bg-emerald-400" />
-            {props.voiceLabel}
+            {voiceLabel}
           </span>
           <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">
-            {props.speed.toFixed(1)}x
+            {speed.toFixed(1)}x
           </span>
-          {props.transportLabel && (
+          {transportLabel && (
             <span className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-1 text-xs text-emerald-200">
-              {props.transportLabel}
+              {transportLabel}
             </span>
           )}
-          {props.kbCount > 0 && (
+          {kbCount > 0 && (
             <span className="rounded-full border border-sky-400/25 bg-sky-400/10 px-2.5 py-1 text-xs text-sky-200">
-              已挂载 {props.kbCount} 个知识库
+              已挂载 {kbCount} 个知识库
             </span>
           )}
         </div>
@@ -159,7 +155,7 @@ export function VoiceCallOverlay(props: VoiceCallOverlayProps) {
           </button>
           <button
             type="button"
-            onClick={props.onOpenSettings}
+            onClick={onOpenSettings}
             title="语音与音色设置"
             aria-label="语音与音色设置"
             className="inline-flex size-9 items-center justify-center rounded-full border border-white/15 bg-white/10 text-slate-200 transition hover:bg-white/20"
@@ -201,34 +197,34 @@ export function VoiceCallOverlay(props: VoiceCallOverlayProps) {
         <div className="flex flex-col items-center gap-1.5 text-center">
           <p className="text-xl font-semibold tracking-wide text-white">{meta.label}</p>
           <p className="text-xs text-slate-300/80 sm:text-sm">{meta.sublabel}</p>
-          {props.bargeInHint && (
+          {state.bargeInHint && (
             <span className="mt-1 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs text-sky-200">
-              {props.bargeInHint}
+              {state.bargeInHint}
             </span>
           )}
-          {props.error && (
+          {state.error && (
             <span
               role="alert"
               className="mt-2 max-w-md rounded-xl border border-rose-400/30 bg-rose-500/15 px-3.5 py-2 text-xs text-rose-200"
             >
-              {props.error}
+              {state.error}
             </span>
           )}
         </div>
 
         {/* 实时字幕区域 */}
-        {showCaptions && (props.lastTranscript || props.assistantCaption) && (
+        {showCaptions && (state.lastTranscript || state.assistantCaption) && (
           <div className="w-full max-w-xl space-y-2.5 rounded-2xl border border-white/10 bg-white/5 px-5 py-4 backdrop-blur-md">
-            {props.lastTranscript && (
+            {state.lastTranscript && (
               <p className="text-xs leading-relaxed text-slate-300 sm:text-sm">
                 <span className="mr-2 font-medium text-sky-300">你</span>
-                {props.lastTranscript}
+                {state.lastTranscript}
               </p>
             )}
-            {props.assistantCaption && (
+            {state.assistantCaption && (
               <p className="max-h-28 overflow-y-auto text-sm leading-relaxed text-white sm:text-base">
                 <span className="mr-2 font-medium text-emerald-300">助手</span>
-                {props.assistantCaption}
+                {state.assistantCaption}
               </p>
             )}
           </div>
@@ -240,23 +236,23 @@ export function VoiceCallOverlay(props: VoiceCallOverlayProps) {
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={props.onToggleMute}
-            aria-label={props.muted ? '取消静音' : '静音'}
+            onClick={onToggleMute}
+            aria-label={state.muted ? '取消静音' : '静音'}
             className={`inline-flex size-14 items-center justify-center rounded-full border transition ${
-              props.muted
+              state.muted
                 ? 'border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
                 : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
             }`}
           >
-            {props.muted ? <MicOff className="size-6" /> : <Mic className="size-6" />}
+            {state.muted ? <MicOff className="size-6" /> : <Mic className="size-6" />}
           </button>
-          <span className="text-xs text-slate-300">{props.muted ? '已静音' : '静音'}</span>
+          <span className="text-xs text-slate-300">{state.muted ? '已静音' : '静音'}</span>
         </div>
 
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
-            onClick={props.onHangUp}
+            onClick={onHangUp}
             aria-label="挂断通话"
             className="inline-flex size-16 items-center justify-center rounded-full bg-rose-500 text-white shadow-lg shadow-rose-500/35 transition hover:bg-rose-400 active:scale-95"
           >
@@ -269,7 +265,7 @@ export function VoiceCallOverlay(props: VoiceCallOverlayProps) {
           <button
             type="button"
             disabled={!canInterrupt}
-            onClick={props.onManualInterrupt}
+            onClick={onManualInterrupt}
             aria-label="打断当前播报"
             className={`inline-flex size-14 items-center justify-center rounded-full border transition ${
               canInterrupt

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
@@ -95,6 +95,34 @@ class SpeechCatalogService:
             for model, platform in await self.repo.speech_models(user_id, kind, SPEECH_UPSTREAMS[kind])
             if is_platform_available(platform)
         ]
+
+    async def resolve_speech_models(
+        self,
+        user_id: int,
+        model_ids: Collection[str],
+        kind: SpeechModelKind,
+        *,
+        require_enabled: bool = True,
+    ) -> dict[str, SpeechModelConnection]:
+        """按 model_ids 批量解析可用语音模型连接凭证，消除并发探测时的 N+1 数据库查询。"""
+        unique_ids = tuple(dict.fromkeys(model_ids))
+        if not unique_ids:
+            return {}
+        rows = await self.repo.speech_models(
+            user_id, kind, SPEECH_UPSTREAMS[kind], model_ids=unique_ids, require_enabled=require_enabled,
+        )
+        if not rows:
+            return {}
+        env = load_merged_env()
+        resolved: dict[str, SpeechModelConnection] = {}
+        for model, platform in rows:
+            if not is_platform_available(platform):
+                continue
+            api_key, base_url = ModelFactory.resolve_auth(build_connection_spec(platform), env)
+            resolved[model.id] = SpeechModelConnection(
+                model.id, model.display_name, model.upstream_name, platform.id, base_url, api_key,
+            )
+        return resolved
 
     async def resolve_speech_model(
         self,

@@ -47,8 +47,12 @@ export function useVoicePlayback() {
   useEffect(() => () => {
     request.current?.abort();
     request.current = null;
-    audioRef.current?.pause();
-    audioRef.current = null;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+      audioRef.current = null;
+    }
   }, []);
 
   return { playingKey, error, play, stopPlayback, unlockPlayback };

@@ -3,6 +3,15 @@ export const MAX_UTTERANCE_SECONDS = 45;
 export const MIN_SAMPLE_SECONDS = 10;
 export const MAX_SAMPLE_SECONDS = 60;
 
+export function computeRms(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    sum += samples[i] * samples[i];
+  }
+  return Math.sqrt(sum / samples.length);
+}
+
 export function encodeVoiceWav(samples: Float32Array): Blob {
   const size = samples.length * 2;
   const buffer = new ArrayBuffer(44 + size);

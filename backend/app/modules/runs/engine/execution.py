@@ -141,6 +141,7 @@ class RunExecution:
                     incoming_user_message=incoming_user_message,
                     checkpoint_write_lock=checkpoint_write_lock,
                     on_compliance_violation=on_compliance_violation,
+                    voice_mode=voice_mode,
                 )
 
         return _stream()

@@ -15,12 +15,17 @@ from app.infra.garbage_collector import (
     cleanup_orphan_minio_objects,
     cleanup_stale_voice_files,
 )
-from app.infra.llm import get_chat_model, get_role_model, model_registry
+from app.infra.llm import model_registry
 from app.infra.maintenance import MaintenanceJob, PeriodicMaintenanceRunner
 from app.infra.milvus import close_milvus_store
 from app.infra.pg_listener import PgNotificationMux
 from app.infra.redis import close_redis
-from app.infra.speech import warmup_sensevoice_model, warmup_silero_vad_model, warmup_streaming_asr_model
+from app.infra.speech import (
+    close_shared_speech_http_clients,
+    warmup_sensevoice_model,
+    warmup_silero_vad_model,
+    warmup_streaming_asr_model,
+)
 from app.modules.app_updates.service import release_hub
 from app.modules.auth.sessions import REVOCATION_CHANNEL, cleanup_expired_sessions
 from app.modules.auth.streams import SessionRevocations
@@ -32,35 +37,18 @@ from app.modules.runs.concurrency import RedisRunGateBackend, RunGate
 from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
 from app.modules.runs.engine.graphs.voice_graph import build_voice_graph
+from app.modules.runs.engine.model_resolver import (
+    resolve_agent_model as _resolve_agent_model,
+    workflow_model_defaults as _workflow_model_defaults,
+)
 from app.modules.runs.engine.model_strategies import ModelIntentStrategy, ModelReviewStrategy
-from app.modules.runs.engine.state import ModelSelection, WorkflowModelDefaults, WorkflowModelRole
-from app.modules.runs.engine.strategies import ChatModel, WorkflowStrategies
+from app.modules.runs.engine.strategies import WorkflowStrategies
 from app.modules.runs.repository import RunAttemptRepository
 from app.modules.runs.thread_events import ThreadEventBus
 from app.modules.voice.service import VoiceService
 from app.modules.voice.webrtc_session import get_livekit_session_manager
 
 logger = get_logger(__name__)
-
-
-def _workflow_model_defaults(user_id: int) -> WorkflowModelDefaults:
-    bindings = model_registry.for_user(user_id).list_roles()
-    roles: tuple[WorkflowModelRole, ...] = ("router", "chitchat", "normal", "reviewer")
-    return {role: bindings[role] for role in roles if role in bindings}
-
-
-def _resolve_agent_model(role: WorkflowModelRole, selection: ModelSelection) -> ChatModel:
-    if selection.user_id is None:
-        raise ValueError("模型选择缺少账号上下文")
-    internal = role in ("router", "reviewer")
-    if selection.model_id is None:
-        return get_role_model(role, user_id=selection.user_id, disable_streaming=internal)
-    return get_chat_model(
-        selection.model_id,
-        user_id=selection.user_id,
-        with_fallback=not selection.is_override,
-        disable_streaming=internal,
-    )
 
 
 def _build_pg_notification_mux(
@@ -157,7 +145,14 @@ async def lifespan(app: FastAPI):
             maintenance_task,
         ]
         if settings.voice.auto_download_sensevoice:
-            background_tasks.append(asyncio.create_task(warmup_sensevoice_model(settings.voice.sensevoice_path)))
+            background_tasks.append(
+                asyncio.create_task(
+                    warmup_sensevoice_model(
+                        settings.voice.sensevoice_path,
+                        num_threads=settings.voice.num_threads,
+                    )
+                )
+            )
             background_tasks.append(asyncio.create_task(warmup_silero_vad_model(settings.voice.silero_vad_path)))
         background_tasks.append(
             asyncio.create_task(
@@ -178,6 +173,7 @@ async def lifespan(app: FastAPI):
             await asyncio.gather(*background_tasks, return_exceptions=True)
     finally:
         logger.info("应用关闭中，开始释放基础设施连接")
+        await close_shared_speech_http_clients()
         await model_registry.aclose()
         close_milvus_store()
         await close_checkpointer()

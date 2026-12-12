@@ -1,6 +1,6 @@
 # agent-react 数据库架构设计
 
-本文描述当前业务表与 3 张检查点表。检查点结构对应本地安装的 `langgraph-checkpoint-postgres 3.2.1`。Milvus 字段和索引以本地基础集合的只读检查结果为例。
+本文描述当前 PostgreSQL 7 个 Schema（6 个业务 Schema：`identity`、`conversation`、`knowledge`、`model_catalog`、`system`、`infra`，以及 `checkpoint`）的业务表与 3 张检查点表。检查点结构对应本地安装的 `langgraph-checkpoint-postgres 3.2.1`。Milvus 字段和索引以本地基础集合的只读检查结果为例。
 
 ## 1. 数据存放位置
 
@@ -123,7 +123,7 @@ erDiagram
 | `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 知识库所有者，用于业务鉴权和检索范围计算。 |
 | `name` | `varchar(120)` | 必填 | 知识库显示名称。 |
 | `description` | `varchar(500)` | 必填，默认空字符串 | 用户填写的知识库用途说明。 |
-| `embedding_model` | `text` | 必填，默认空字符串 `''`（允许留空） | 可选的默认向量模型偏好（逻辑外键 → `model_catalog.models.id`）；v2 基线（`01-schema.sql`）允许留空，留空时入库按文档显式参数或全局默认向量职责选取，具体索引向量模型按文档独立记录于 `knowledge.ingestion_jobs.embedding_model`。 |
+| `embedding_model` | `text` | 必填，默认空字符串 `''`（允许留空） | 可选的默认向量模型偏好（逻辑外键 → `model_catalog.models.id`）；v2.0 基线（`01-schema.sql`）允许留空，留空时入库按文档显式参数或全局默认向量职责选取，具体索引向量模型按文档独立记录于 `knowledge.ingestion_jobs.embedding_model`。 |
 | `config` | `jsonb` | 必填，JSON 对象 | 当前默认分块与检索参数。内部字段见 [知识库配置](#knowledge-config)。 |
 | `rerank_model` | `text` | 可空，持久化生成列（`GENERATED ALWAYS AS (NULLIF(config->>'rerank_model', '')) STORED`） | 从 `config` 提取的重排模型 ID，供索引与模型引用守卫快速查询。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 知识库创建时间。 |
@@ -171,7 +171,7 @@ erDiagram
 | `top_k` | 整数，默认 `4`，范围 1–20 | 目标返回父块数。工具或召回测试显式指定的值优先，实际返回可以更少。 |
 | `query_strategy` | 字符串，默认 `single`，可选 `multi_query` | `single` 用原问题召回，`multi_query` 可额外生成至多两条查询并融合结果。 |
 
-`config` 是知识库当前默认值。Worker 使用入库尝试冻结的 `chunking`、`embedding_model` 和目标 `catalog_id`。线上检索使用知识库当前检索参数和请求覆盖值。v2 基线（`01-schema.sql`）已解除知识库切换默认向量模型的限制：库级 `embedding_model` 仅作为新建入库的默认偏好，已入库文档各自在 `knowledge.ingestion_jobs.embedding_model` 记录实际向量模型，召回时按文档所属模型分别访问对应集合并执行多集合 RRF 融合。
+`config` 是知识库当前默认值。Worker 使用入库尝试冻结的 `chunking`、`embedding_model` 和目标 `catalog_id`。线上检索使用知识库当前检索参数和请求覆盖值。v2.0 基线（`01-schema.sql`）已解除知识库切换默认向量模型的限制：库级 `embedding_model` 仅作为新建入库的默认偏好，已入库文档各自在 `knowledge.ingestion_jobs.embedding_model` 记录实际向量模型，召回时按文档所属模型分别访问对应集合并执行多集合 RRF 融合。
 
 ### 2.6 `knowledge.ingestion_jobs` — 入库执行尝试
 
@@ -220,7 +220,7 @@ erDiagram
 
 ### 2.9 业务索引
 
-v2 基线（`01-schema.sql` 与 `001_v2_schema_cleanup.sql`）已清理被主键左前缀或复合索引覆盖的冗余索引（`checkpoint.*_thread_id_idx`、`conversation.ix_threads_owner_activity`）及历史冗余复合 `UNIQUE` 约束，并固化高频查询与后台清理任务的部分/复合索引：
+v2.0 基线（`01-schema.sql` 与 `001_v2_schema_cleanup.sql`）已清理被主键左前缀或复合索引覆盖的冗余索引（`checkpoint.*_thread_id_idx`、`conversation.ix_threads_owner_activity`）及历史冗余复合 `UNIQUE` 约束，并固化高频查询与后台清理任务的部分/复合索引：
 
 | 索引 | 字段或条件 | 服务的查询和约束 |
 | --- | --- | --- |
@@ -349,7 +349,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | `blob` | `bytea` | 必填 | 序列化后的状态值、中断、恢复数据或其他任务写入。 |
 | `task_path` | `text` | 必填，默认空字符串 | SDK 内部的任务路径，辅助还原任务写入的顺序和来源。 |
 
-三张检查点表的复合主键均以 `thread_id` 为最左前缀，已天然支持按会话查找和清理；历史冗余的 3 条 `*_thread_id_idx` 单列索引已在 v2 基线（`01-schema.sql` 与 `001_v2_schema_cleanup.sql`）中清理。
+三张检查点表的复合主键均以 `thread_id` 为最左前缀，已天然支持按会话查找和清理；历史冗余的 3 条 `*_thread_id_idx` 单列索引已在 v2.0 基线（`01-schema.sql` 与 `001_v2_schema_cleanup.sql`）中清理。
 
 ### 3.4 项目图状态与持久化载荷
 
@@ -426,7 +426,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 
 > 汇总记录 `identity.users.email`、`system` 全量系统表、Redis 热点缓存/限流/续传/统计键空间与编号增量迁移清单，确保文档与 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 及 [migrations/](../deploy/postgres/migrations/README.md) 保持一致。
 
-### 7.1 `identity.users.email` 与 `system` 全量表
+### 7.1 `identity.users.email` 与 `system` / `infra` 全量表
 
 | 表 / 字段 | 核心字段与约束 | 职责 |
 | --- | --- | --- |
@@ -458,22 +458,22 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 
 ### 7.3 数据库演进机制与迁移记录
 
-- **初始化基线**：空库首次启动由 Docker 执行 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 与 [02-checkpoint.sql](../deploy/postgres/init/02-checkpoint.sql)。
+- **初始化基线**：空库首次启动由 Docker 执行 v2.0 初始化基线 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 与 [02-checkpoint.sql](../deploy/postgres/init/02-checkpoint.sql)。
 - **增量迁移**：后续所有改表按编号追加到 [deploy/postgres/migrations/](../deploy/postgres/migrations/README.md)，通过 `python3 scripts/db_migrate.py status` / `up [--dry-run]` 事务执行。已合入迁移清单：
 
 | 迁移脚本 | 变更内容 |
 | :--- | :--- |
-| `001_v2_schema_cleanup.sql` | **v2 冻结基线幂等升级脚本**（历史 `001..007` 已折叠进 `01-schema.sql`）：裁剪死列（`daily_metrics.extra`、`role_bindings.kind`、`documents.{content_sha256,mime_type}`、`parent_chunks.char_count`、`voice_profiles.error_message`）与冗余索引；收紧 `run_attempts.user_id NOT NULL`；修复 `trg_threads_touch_updated_at` / `trg_users_touch_updated_at` / `trg_models_touch_updated_at` 触发器守卫；新增 `ix_platforms_owner_name`、`ix_documents_created_at`、`ix_voice_profiles_owner_model`、`ux_mail_accounts_endpoint` 及邮箱全小写 CHECK 约束。在新库上执行为安全 no-op。 |
+| `001_v2_schema_cleanup.sql` | **v2.0 冻结基线幂等升级脚本**（历史 `001..007` 已折叠进 `01-schema.sql`）：裁剪死列（`daily_metrics.extra`、`role_bindings.kind`、`documents.{content_sha256,mime_type}`、`parent_chunks.char_count`、`voice_profiles.error_message`）与冗余索引；收紧 `run_attempts.user_id NOT NULL`；修复 `trg_threads_touch_updated_at` / `trg_users_touch_updated_at` / `trg_models_touch_updated_at` 触发器守卫；新增 `ix_platforms_owner_name`、`ix_documents_created_at`、`ix_voice_profiles_owner_model`、`ux_mail_accounts_endpoint` 及邮箱全小写 CHECK 约束。在新库上执行为安全 no-op。 |
 | `002_outbox_and_mq.sql` | **RabbitMQ 事务性发件箱与幂等去重表**（幂等建表，遵循零物理外键规范）：创建 `infra` Schema、`infra.outbox_events`（含部分索引 `idx_outbox_pending`）与 `infra.consumed_events`，支撑 `backend/app/infra/mq/` 异步解耦管线。 |
 | `003_outbox_and_mq_hardening.sql` | **Outbox 租约锁与多消费者幂等表生产加固**（幂等升级，零物理外键）：为 `infra.outbox_events` 新增 `locked_until` 租约列与终态历史清理索引；将 `infra.consumed_events` 升级为复合主键 `(consumer, event_key)` 并新增 `status`、`lease_until` 及超时/历史清理索引。 |
 
 ### 7.4 全库逻辑外键规范（已落地）
 
-- **零物理外键红线**：自 v2 基线（`01-schema.sql`）起，全库业务 Schema（`identity`、`conversation`、`model_catalog`、`knowledge`、`system`）与全部 23 个 SQLAlchemy ORM 模型均**不声明物理 `FOREIGN KEY` / `REFERENCES` 约束**，上文 ER 图与字段字典中的关联关系均表示**逻辑外键**，并由 `backend/tests/test_db_orm_alignment.py` 自动化门禁守护。
+- **零物理外键红线**：自 v2.0 基线（`01-schema.sql`）起，全库 6 个业务 Schema（`identity`、`conversation`、`model_catalog`、`knowledge`、`system`、`infra`，连同 `checkpoint` 共 7 个 Schema）与全部 SQLAlchemy ORM 模型均**不声明物理 `FOREIGN KEY` / `REFERENCES` 约束**，上文 ER 图与字段字典中的关联关系均表示**逻辑外键**，并由 `backend/tests/test_db_orm_alignment.py` 自动化门禁守护。
 - **应用层事务级联清理**：
   - 删除用户（`ConsoleUsersRepository.delete_user`）：在同一事务内显式撤销会话、清理全部 15 张个人关联子表与关联会话的 LangGraph 检查点表（`checkpoints` / `checkpoint_blobs` / `checkpoint_writes`），并置空 `system.settings.updated_by` 与 `system.announcements.created_by`；开启 RabbitMQ 时同事务写入 `resource.cleanup.requested` Outbox 事件异步清理对应 MinIO 文档/音色对象与 Milvus 向量（关闭时保留提交后同步回退清理）。
   - 删除角色（`ConsoleRepository.delete_role`）：显式清理 `identity.role_permissions` 与 `identity.user_roles`。
   - 过期会话回收（`cleanup_expired_sessions`）：显式清理关联 `identity.refresh_tokens`。
   - 删除会话（`ChatThreadRepository.delete`）：显式清理关联 `conversation.run_attempts`。
   - 删除知识库 / 文档（`KnowledgeRepository.delete_kb` / `delete_document`）：显式清理关联 `knowledge.parent_chunks`、`knowledge.ingestion_jobs` 与 `knowledge.documents`。
-- **存量库平滑升级**：执行 `python scripts/db_migrate.py up` 即可幂等执行 `001_v2_schema_cleanup.sql`，无损追平存量库结构（全新 v2 空库上执行为安全 no-op）。
+- **存量库平滑升级**：执行 `python scripts/db_migrate.py up` 即可幂等执行 `001_v2_schema_cleanup.sql`，无损追平存量库结构（全新 v2.0 空库上执行为安全 no-op）。
