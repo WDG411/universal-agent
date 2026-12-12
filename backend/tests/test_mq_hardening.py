@@ -1040,7 +1040,7 @@ def test_check_database_includes_infra_mq_tables():
 
 def test_migration_003_init_schema_and_docker_rabbitmq_hardening_parity():
     repo_root = Path(__file__).resolve().parents[2]
-    mig_003 = (repo_root / "backend/migrations/003_outbox_and_mq_hardening.sql").read_text(encoding="utf-8")
+    mig_003 = (repo_root / "deploy/postgres/migrations/003_outbox_and_mq_hardening.sql").read_text(encoding="utf-8")
     init_sql = (repo_root / "deploy/postgres/init/01-schema.sql").read_text(encoding="utf-8")
     rmq_conf = (repo_root / "deploy/rabbitmq/rabbitmq.conf").read_text(encoding="utf-8")
     compose = (repo_root / "deploy/docker-compose.yml").read_text(encoding="utf-8")

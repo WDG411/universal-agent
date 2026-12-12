@@ -464,8 +464,8 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | 迁移脚本 | 变更内容 |
 | :--- | :--- |
 | `001_v2_schema_cleanup.sql` | **v2 冻结基线幂等升级脚本**（历史 `001..007` 已折叠进 `01-schema.sql`）：裁剪死列（`daily_metrics.extra`、`role_bindings.kind`、`documents.{content_sha256,mime_type}`、`parent_chunks.char_count`、`voice_profiles.error_message`）与冗余索引；收紧 `run_attempts.user_id NOT NULL`；修复 `trg_threads_touch_updated_at` / `trg_users_touch_updated_at` / `trg_models_touch_updated_at` 触发器守卫；新增 `ix_platforms_owner_name`、`ix_documents_created_at`、`ix_voice_profiles_owner_model`、`ux_mail_accounts_endpoint` 及邮箱全小写 CHECK 约束。在新库上执行为安全 no-op。 |
-| `backend/migrations/002_outbox_and_mq.sql` | **RabbitMQ 事务性发件箱与幂等去重表**（幂等建表，遵循零物理外键规范）：创建 `infra` Schema、`infra.outbox_events`（含部分索引 `idx_outbox_pending`）与 `infra.consumed_events`，支撑 `backend/app/infra/mq/` 异步解耦管线。 |
-| `backend/migrations/003_outbox_and_mq_hardening.sql` | **Outbox 租约锁与多消费者幂等表生产加固**（幂等升级，零物理外键）：为 `infra.outbox_events` 新增 `locked_until` 租约列与终态历史清理索引；将 `infra.consumed_events` 升级为复合主键 `(consumer, event_key)` 并新增 `status`、`lease_until` 及超时/历史清理索引。 |
+| `002_outbox_and_mq.sql` | **RabbitMQ 事务性发件箱与幂等去重表**（幂等建表，遵循零物理外键规范）：创建 `infra` Schema、`infra.outbox_events`（含部分索引 `idx_outbox_pending`）与 `infra.consumed_events`，支撑 `backend/app/infra/mq/` 异步解耦管线。 |
+| `003_outbox_and_mq_hardening.sql` | **Outbox 租约锁与多消费者幂等表生产加固**（幂等升级，零物理外键）：为 `infra.outbox_events` 新增 `locked_until` 租约列与终态历史清理索引；将 `infra.consumed_events` 升级为复合主键 `(consumer, event_key)` 并新增 `status`、`lease_until` 及超时/历史清理索引。 |
 
 ### 7.4 全库逻辑外键规范（已落地）
 
