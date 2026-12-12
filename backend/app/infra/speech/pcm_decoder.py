@@ -78,9 +78,14 @@ class StreamingPcmDecoder:
             self._out_buf.clear()
         return chunks
 
+    def _append_resampled_frame(self, rf: av.AudioFrame) -> None:
+        valid_bytes = rf.samples * 2
+        if valid_bytes > 0:
+            self._out_buf.extend(memoryview(rf.planes[0])[:valid_bytes])
+
     def _push_audio_frame(self, af: av.AudioFrame) -> None:
         for rf in self._resampler.resample(af):
-            self._out_buf.extend(bytes(rf.planes[0]))
+            self._append_resampled_frame(rf)
 
     def _feed_mp3(self, data: bytes) -> None:
         assert self._mp3_codec is not None
@@ -171,10 +176,10 @@ class StreamingPcmDecoder:
                 for af in self._mp3_codec.decode(None):
                     self._push_audio_frame(af)
             for rf in self._resampler.resample(None):
-                self._out_buf.extend(bytes(rf.planes[0]))
+                self._append_resampled_frame(rf)
         elif self._is_wav and self._wav_header_parsed:
             for rf in self._resampler.resample(None):
-                self._out_buf.extend(bytes(rf.planes[0]))
+                self._append_resampled_frame(rf)
         return self._drain_ready_chunks(flush=True)
 
 

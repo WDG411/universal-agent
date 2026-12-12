@@ -26,6 +26,7 @@ from app.modules.auth.streams import _wait_for_revocation
 from app.modules.runs.service import ChatService
 
 from app.infra.speech import (
+    LOCAL_ASR_STREAMING_ZIPFORMER_ID,
     StreamingZipformerSession,
     open_streaming_zipformer_session,
 )
@@ -348,7 +349,7 @@ class LiveKitRoomSession:
         if self._is_client_asr() or self._streaming_asr is None:
             return False
         asr_id = str(self._session_cfg.get("asr_model_id") or "").strip()
-        return not asr_id or asr_id.startswith("local:")
+        return asr_id == LOCAL_ASR_STREAMING_ZIPFORMER_ID
 
     def _reset_streaming_asr(self) -> None:
         self._streaming_asr_batch.clear()
@@ -581,7 +582,10 @@ class LiveKitRoomSession:
         local_track = rtc.LocalAudioTrack.create_audio_track("agent-voice", self._audio_source)
         self._bind_room_events()
 
-        if not self._is_client_asr():
+        if (
+            not self._is_client_asr()
+            and str(self._session_cfg.get("asr_model_id") or "").strip() == LOCAL_ASR_STREAMING_ZIPFORMER_ID
+        ):
             try:
                 self._streaming_asr = await asyncio.to_thread(
                     open_streaming_zipformer_session,
