@@ -232,8 +232,8 @@ def test_server_vad_cuts_at_420ms_silence_and_avoids_duplicate_flush() -> None:
     assert started is True
     assert vad.in_speech is True
 
-    # 喂入 280ms 尾静音（14 帧）尚未切分，第 15 帧（300ms）应立刻切分输出 WAV
-    for _ in range(14):
+    # 喂入 400ms 尾静音（20 帧）尚未切分，第 21 帧（420ms）应立刻切分输出 WAV
+    for _ in range(20):
         res = vad.feed(silence, ai_active=False)
         assert res.utterance_wav is None
     cut = vad.feed(silence, ai_active=False)
@@ -257,7 +257,7 @@ def test_server_vad_barge_in_requires_higher_energy_when_ai_active() -> None:
         assert not res.barge_in
 
     triggered = False
-    for _ in range(12):
+    for _ in range(13):
         res = vad.feed(loud, ai_active=True)
         if res.speech_started and res.barge_in:
             triggered = True
@@ -304,7 +304,7 @@ def test_server_vad_adaptive_noise_floor_rejects_steady_noise_and_triggers_above
     # 高于动态 SNR 门限的清晰人声（RMS ~0.212）应正常触发语音开始与打断
     strong_voice = _make_tone_frame(440.0, 0.30, ms=20)
     barge_in_triggered = False
-    for _ in range(12):
+    for _ in range(13):
         res = vad.feed(strong_voice, ai_active=True)
         if res.speech_started and res.barge_in:
             barge_in_triggered = True
@@ -732,3 +732,14 @@ def test_webrtc_sensevoice_does_not_hijack_to_streaming_zipformer() -> None:
     # 仅显式选择 local:sherpa-streaming-zipformer 时启用
     session._session_cfg["asr_model_id"] = LOCAL_ASR_STREAMING_ZIPFORMER_ID
     assert session._should_use_streaming_asr() is True
+
+
+def test_server_vad_rejects_brief_echo_barge_in() -> None:
+    vad = _ServerVadSegmenter()
+    assert vad._silence_end_ms == 420.0
+    # 180ms 突发回声（RMS ~0.06 < 0.075 且不足 260ms）不得触发误打断
+    sample = int(0.06 * 32768)
+    frame_20ms = (sample.to_bytes(2, "little", signed=True) * 320)
+    for _ in range(9):
+        res = vad.feed(frame_20ms, ai_active=True)
+        assert res.barge_in is False

@@ -172,6 +172,7 @@ class LiveKitRoomSession:
         self._user_id = user_id
         self._user_identity = user_identity
         self._session_cfg = build_initial_session_config(initial_cfg, stream_pcm=True)
+        self._voice_service = voice_service
         self._pipeline = _build_webrtc_pipeline(
             voice_service=voice_service,
             chat_service=chat_service,
@@ -552,6 +553,22 @@ class LiveKitRoomSession:
         })
         self._stop_event.set()
 
+    async def _prewarm_session_models(self) -> None:
+        with suppress(Exception):
+            if not self._is_client_asr():
+                asr_id = str(self._session_cfg.get("asr_model_id") or "").strip()
+                if not asr_id or asr_id == "local:sensevoice-small":
+                    from app.infra.speech.providers.sherpa_onnx import _load_sensevoice_recognizer
+                    await asyncio.to_thread(
+                        _load_sensevoice_recognizer,
+                        settings.voice.sensevoice_path,
+                        settings.voice.num_threads,
+                    )
+        with suppress(Exception):
+            raw_vid = self._session_cfg.get("voice_id")
+            if raw_vid and not self._session_cfg.get("client_tts"):
+                await self._voice_service.prewarm_voice(self._user_id, UUID(str(raw_vid)))
+
     async def _cleanup(self) -> None:
         if self._revocation_task is not None and not self._revocation_task.done():
             self._revocation_task.cancel()
@@ -607,6 +624,7 @@ class LiveKitRoomSession:
                 )
             logger.info("LiveKit 语音房间 Agent 已就绪", room=self._room_name, user_id=self._user_id, client_asr=self._is_client_asr(), streaming_asr=self._streaming_asr is not None)
             self._ready_event.set()
+            asyncio.create_task(self._prewarm_session_models(), name=f"livekit-prewarm-{self._room_name}")
 
             while not self._stop_event.is_set():
                 if time.monotonic() - self._last_activity > _ROOM_IDLE_TIMEOUT_SECONDS:
