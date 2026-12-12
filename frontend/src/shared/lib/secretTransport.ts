@@ -67,6 +67,11 @@ function getOrCreateKeyPair(): Promise<EphemeralKeyPair | null> {
   return keyPairPromise;
 }
 
+/** 登出或切换账号时立即丢弃内存中的会话级临时密钥对，防止跨会话复用。 */
+export function resetTransportKeyPair(): void {
+  keyPairPromise = null;
+}
+
 export function isTransportSecret(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.startsWith(TRANSPORT_SECRET_PREFIX);
 }

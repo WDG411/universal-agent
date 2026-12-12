@@ -58,7 +58,11 @@ export class AudioFrameQueuePlayer {
   }
 
   enqueueBase64(audioB64: string, mediaType = 'audio/mpeg'): void {
-    this.enqueueBlob(decodeBase64AudioBlob(audioB64, mediaType), mediaType);
+    try {
+      this.enqueueBlob(decodeBase64AudioBlob(audioB64, mediaType), mediaType);
+    } catch {
+      this.onError?.('语音音频帧解码失败');
+    }
   }
 
   enqueueBlob(blob: Blob, mediaType = 'audio/mpeg'): void {
@@ -73,6 +77,7 @@ export class AudioFrameQueuePlayer {
     this.queue = [];
     this.draining = false;
     if (this.audio) {
+      this.audio.pause();
       this.audio.volume = 1;
     }
     this.onPlayingChange?.(false);

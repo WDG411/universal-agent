@@ -52,6 +52,7 @@ export function useVoiceSession({
   const bargeInControllerRef = useRef<AbortController | null>(null);
   const microphoneRef = useRef<VoiceMicrophone | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const normalInFlightRef = useRef(false);
 
   const aiActiveRef = useRef(aiActive);
   const mutedRef = useRef(muted);
@@ -97,7 +98,13 @@ export function useVoiceSession({
       bargeInControllerRef.current?.abort();
       bargeInControllerRef.current = null;
       volumeCbRef.current(1);
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) setCheckingBargeIn(false);
+      });
+      return () => { cancelled = true; };
     }
+    return undefined;
   }, [aiActive]);
 
   const stop = useCallback(() => {
@@ -107,6 +114,7 @@ export function useVoiceSession({
     sessionRef.current = null;
     bargeInControllerRef.current = null;
     microphoneRef.current = null;
+    normalInFlightRef.current = false;
     volumeCbRef.current(1);
     setPhase('off');
     setSpeaking(false);
@@ -172,9 +180,19 @@ export function useVoiceSession({
         await handleBargeInCandidate(samples);
         return;
       }
+      if (normalInFlightRef.current) return;
+      normalInFlightRef.current = true;
       setError(undefined);
-      const wav = encodeVoiceWav(samples);
-      await normalCbRef.current(wav, controller.signal);
+      try {
+        const wav = encodeVoiceWav(samples);
+        await normalCbRef.current(wav, controller.signal);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setError(err instanceof Error ? err.message : '语音请求失败');
+        }
+      } finally {
+        normalInFlightRef.current = false;
+      }
     }
 
     function onFailure(err: unknown) {

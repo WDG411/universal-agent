@@ -10,6 +10,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext, suppress
 import json
+import math
 from typing import Any
 from uuid import UUID
 
@@ -158,127 +159,150 @@ async def handle_voice_websocket(
         await websocket.close(code=4429, reason="并发语音连接数超限")
         return
     _ACTIVE_WS_BY_USER[identity.user_id] = current_conns + 1
-
-    await websocket.accept()
-    send_lock = asyncio.Lock()
-
-    async def send_json_safe(payload: dict[str, Any]) -> None:
-        async with send_lock:
-            await websocket.send_text(json.dumps(payload, ensure_ascii=False))
-
-    async def send_audio_frame(turn_id: int, seq: int, media_type: str, raw_audio: bytes) -> None:
-        async with send_lock:
-            await websocket.send_text(
-                json.dumps(
-                    {
-                        "type": "audio_meta",
-                        "turn_id": turn_id,
-                        "seq": seq,
-                        "media_type": media_type,
-                    },
-                    ensure_ascii=False,
-                )
-            )
-            await websocket.send_bytes(raw_audio)
-
-    pipeline = VoiceTurnPipeline(
-        voice_service=voice_service,
-        chat_service=chat_service,
-        splitter_factory=FastSentenceSplitter,
-        stop_on_compliance_violation=True,
-        stop_on_chat_error=True,
-        default_error_code="VOICE_WS_ERROR",
-    )
-
-    session_cfg: dict[str, Any] = {
-        "thread_id": None,
-        "asr_model_id": "local:sensevoice-small",
-        "voice_id": None,
-        "system_model_id": "local:edge-tts:zh-CN-XiaoxiaoNeural",
-        "speed": 1.0,
-        "kb_ids": [],
-        "models": {},
-        "stream_pcm": False,
-        "client_tts": False,
-    }
-    pcm_buffer = bytearray()
-    turn_counter = 0
+    revoke_watcher: asyncio.Task[None] | None = None
     active_turn_task: asyncio.Task[None] | None = None
 
-    async def cancel_active_turn(*, notify_abort: bool = False) -> None:
-        nonlocal active_turn_task
-        task = active_turn_task
-        active_turn_task = None
-        if task is not None and not task.done():
-            task.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await task
-        if notify_abort:
+    try:
+        await websocket.accept()
+        send_lock = asyncio.Lock()
+
+        async def send_json_safe(payload: dict[str, Any]) -> None:
+            async with send_lock:
+                await websocket.send_text(json.dumps(payload, ensure_ascii=False))
+
+        async def send_audio_frame(turn_id: int, seq: int, media_type: str, raw_audio: bytes) -> None:
+            async with send_lock:
+                await websocket.send_text(
+                    json.dumps(
+                        {
+                            "type": "audio_meta",
+                            "turn_id": turn_id,
+                            "seq": seq,
+                            "media_type": media_type,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                await websocket.send_bytes(raw_audio)
+
+        pipeline = VoiceTurnPipeline(
+            voice_service=voice_service,
+            chat_service=chat_service,
+            splitter_factory=FastSentenceSplitter,
+            stop_on_compliance_violation=True,
+            stop_on_chat_error=True,
+            default_error_code="VOICE_WS_ERROR",
+        )
+
+        session_cfg: dict[str, Any] = {
+            "thread_id": None,
+            "asr_model_id": "local:sensevoice-small",
+            "voice_id": None,
+            "system_model_id": "local:edge-tts:zh-CN-XiaoxiaoNeural",
+            "speed": 1.0,
+            "kb_ids": [],
+            "models": {},
+            "stream_pcm": False,
+            "client_tts": False,
+        }
+        pcm_buffer = bytearray()
+        turn_counter = 0
+
+        async def cancel_active_turn(*, notify_abort: bool = False) -> None:
+            nonlocal active_turn_task
+            task = active_turn_task
+            active_turn_task = None
+            if task is not None and not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+            if notify_abort:
+                with suppress(Exception):
+                    await send_json_safe({"type": "audio_abort", "turn_id": turn_counter})
+
+        async def run_turn(turn_id: int, wav_bytes: bytes | None, pre_text: str | None) -> None:
+            thread_raw = session_cfg.get("thread_id")
+            if not thread_raw:
+                await send_json_safe({"type": "error", "code": "MISSING_THREAD", "message": "缺少会话 ID"})
+                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
+                return
+            try:
+                thread_uuid = UUID(str(thread_raw))
+            except ValueError:
+                await send_json_safe({"type": "error", "code": "INVALID_THREAD", "message": "会话 ID 格式无效"})
+                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
+                return
+
+            raw_voice_id = session_cfg.get("voice_id")
+            raw_kb_ids = session_cfg.get("kb_ids")
+            raw_speed = session_cfg.get("speed")
+            raw_models = session_cfg.get("models")
+            try:
+                voice_uuid = UUID(str(raw_voice_id)) if raw_voice_id else None
+                if raw_kb_ids is None:
+                    kb_ids: list[UUID] = []
+                elif isinstance(raw_kb_ids, list):
+                    kb_ids = [UUID(str(x)) for x in raw_kb_ids]
+                else:
+                    raise TypeError("kb_ids 必须为数组")
+
+                speed_val = 1.0 if raw_speed is None else float(raw_speed)
+                if not math.isfinite(speed_val):
+                    raise ValueError("speed 必须为有限数值")
+                speed = max(0.8, min(1.4, speed_val))
+
+                if raw_models is None:
+                    models_map: dict[str, str] = {}
+                elif isinstance(raw_models, dict) and all(
+                    isinstance(k, str) and isinstance(v, str) for k, v in raw_models.items()
+                ):
+                    models_map = dict(raw_models)
+                else:
+                    raise TypeError("models 必须为字符串键值映射")
+            except (ValueError, TypeError):
+                await send_json_safe({"type": "error", "code": "INVALID_SESSION_CONFIG", "message": "会话参数格式无效"})
+                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
+                return
+
+            turn_input = VoiceTurnInput(
+                user_id=identity.user_id,
+                thread_id=thread_uuid,
+                asr_model_id=str(session_cfg.get("asr_model_id") or "local:sensevoice-small"),
+                voice_id=voice_uuid,
+                system_model_id=str(session_cfg.get("system_model_id")) if session_cfg.get("system_model_id") else None,
+                speed=speed,
+                kb_ids=kb_ids,
+                models=models_map,
+                audio_bytes=wav_bytes,
+                text=pre_text,
+                stream_pcm=bool(session_cfg.get("stream_pcm")),
+                skip_tts=bool(session_cfg.get("client_tts")),
+                max_tts_concurrency=4,
+            )
+            adapter = _WsVoiceTransportAdapter(
+                turn_id=turn_id,
+                send_json=send_json_safe,
+                send_audio=send_audio_frame,
+            )
+            await send_json_safe({"type": "turn_start", "turn_id": turn_id})
+            await pipeline.execute(turn_input, adapter)
+
+        revocations = getattr(websocket.app.state, "session_revocations", None)
+        revoke_ctx = revocations.subscribe(identity.sid) if revocations is not None else nullcontext(None)
+
+        async def _watch_session_revocation(signal: asyncio.Event) -> None:
+            await _wait_for_revocation(identity, signal)
+            await cancel_active_turn(notify_abort=True)
             with suppress(Exception):
-                await send_json_safe({"type": "audio_abort", "turn_id": turn_counter})
+                await send_json_safe({"type": "error", "code": "SESSION_REVOKED", "message": "会话已失效，请重新登录"})
+            with suppress(Exception):
+                await websocket.close(code=4401, reason="会话已失效")
 
-    async def run_turn(turn_id: int, wav_bytes: bytes | None, pre_text: str | None) -> None:
-        thread_raw = session_cfg.get("thread_id")
-        if not thread_raw:
-            await send_json_safe({"type": "error", "code": "MISSING_THREAD", "message": "缺少会话 ID"})
-            await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-            return
-        try:
-            thread_uuid = UUID(str(thread_raw))
-        except ValueError:
-            await send_json_safe({"type": "error", "code": "INVALID_THREAD", "message": "会话 ID 格式无效"})
-            await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-            return
+        await send_json_safe({"type": "ready"})
 
-        raw_voice_id = session_cfg.get("voice_id")
-        try:
-            voice_uuid = UUID(str(raw_voice_id)) if raw_voice_id else None
-            kb_ids = [UUID(str(x)) for x in (session_cfg.get("kb_ids") or [])]
-        except ValueError:
-            await send_json_safe({"type": "error", "code": "INVALID_PARAM", "message": "音色或知识库 ID 格式无效"})
-            await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-            return
-
-        turn_input = VoiceTurnInput(
-            user_id=identity.user_id,
-            thread_id=thread_uuid,
-            asr_model_id=str(session_cfg.get("asr_model_id") or "local:sensevoice-small"),
-            voice_id=voice_uuid,
-            system_model_id=str(session_cfg.get("system_model_id")) if session_cfg.get("system_model_id") else None,
-            speed=max(0.8, min(1.4, float(session_cfg.get("speed") or 1.0))),
-            kb_ids=kb_ids,
-            models=dict(session_cfg.get("models") or {}),
-            audio_bytes=wav_bytes,
-            text=pre_text,
-            stream_pcm=bool(session_cfg.get("stream_pcm")),
-            skip_tts=bool(session_cfg.get("client_tts")),
-            max_tts_concurrency=4,
-        )
-        adapter = _WsVoiceTransportAdapter(
-            turn_id=turn_id,
-            send_json=send_json_safe,
-            send_audio=send_audio_frame,
-        )
-        await pipeline.execute(turn_input, adapter)
-
-    revocations = getattr(websocket.app.state, "session_revocations", None)
-    revoke_ctx = revocations.subscribe(identity.sid) if revocations is not None else nullcontext(None)
-    revoke_watcher: asyncio.Task[None] | None = None
-
-    async def _watch_session_revocation(signal: asyncio.Event) -> None:
-        await _wait_for_revocation(identity, signal)
-        await cancel_active_turn(notify_abort=True)
-        with suppress(Exception):
-            await send_json_safe({"type": "error", "code": "SESSION_REVOKED", "message": "会话已失效，请重新登录"})
-        with suppress(Exception):
-            await websocket.close(code=4401, reason="会话已失效")
-
-    await send_json_safe({"type": "ready"})
-
-    with revoke_ctx as revoke_signal:
-        if revoke_signal is not None:
-            revoke_watcher = asyncio.create_task(_watch_session_revocation(revoke_signal))
-        try:
+        with revoke_ctx as revoke_signal:
+            if revoke_signal is not None:
+                revoke_watcher = asyncio.create_task(_watch_session_revocation(revoke_signal))
             while True:
                 msg = await websocket.receive()
                 if msg.get("type") == "websocket.disconnect":
@@ -354,16 +378,19 @@ async def handle_voice_websocket(
                     await cancel_active_turn(notify_abort=False)
                     turn_counter += 1
                     active_turn_task = asyncio.create_task(run_turn(turn_counter, None, text))
-        except WebSocketDisconnect:
-            pass
-        finally:
-            remaining = _ACTIVE_WS_BY_USER.get(identity.user_id, 1) - 1
-            if remaining <= 0:
-                _ACTIVE_WS_BY_USER.pop(identity.user_id, None)
-            else:
-                _ACTIVE_WS_BY_USER[identity.user_id] = remaining
-            if revoke_watcher is not None and not revoke_watcher.done():
-                revoke_watcher.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await revoke_watcher
-            await cancel_active_turn(notify_abort=False)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        remaining = _ACTIVE_WS_BY_USER.get(identity.user_id, 1) - 1
+        if remaining <= 0:
+            _ACTIVE_WS_BY_USER.pop(identity.user_id, None)
+        else:
+            _ACTIVE_WS_BY_USER[identity.user_id] = remaining
+        if revoke_watcher is not None and not revoke_watcher.done():
+            revoke_watcher.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await revoke_watcher
+        if active_turn_task is not None and not active_turn_task.done():
+            active_turn_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await active_turn_task

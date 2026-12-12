@@ -13,6 +13,7 @@ import httpx
 from app.core.config import settings
 
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _normalize_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -25,6 +26,8 @@ def _normalize_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
 def validate_public_ip(raw: str, *, allow_private_in_debug: bool = True) -> None:
     """校验单个 IP 地址为合法公网可路由地址（调试模式下按需放行回环与私有内网，始终阻断 CGNAT/保留地址）。"""
     ip = _normalize_ip(raw)
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET:
+        raise ValueError(f"不允许出站访问保留或 CGNAT IP（{ip}）")
     if ip.is_global:
         return
     if (
@@ -35,6 +38,41 @@ def validate_public_ip(raw: str, *, allow_private_in_debug: bool = True) -> None
     ):
         return
     raise ValueError(f"不允许出站访问非公网 IP（{ip}）")
+
+
+def _normalize_and_check_host(raw_host: str, *, allow_private_in_debug: bool = True) -> tuple[str, bool]:
+    host = raw_host.strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("目标主机名不能为空")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if (not allow_private_in_debug or not settings.app.debug) and (
+            host == "localhost" or host.endswith(_BLOCKED_HOST_SUFFIXES)
+        ):
+            raise ValueError(f"生产环境不允许出站访问本地或内网域名（{host}）")
+        return host, False
+    validate_public_ip(host, allow_private_in_debug=allow_private_in_debug)
+    return host, True
+
+
+def validate_outbound_host(raw_host: str, port: int, *, allow_private_in_debug: bool = True) -> str:
+    """同步校验非 HTTP 出站目标（如 SMTP）的主机名与全部 DNS 解析 IP，返回首个已校验 IP。"""
+    host, is_literal_ip = _normalize_and_check_host(raw_host, allow_private_in_debug=allow_private_in_debug)
+    if is_literal_ip:
+        return host
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return _extract_verified_ip(infos, host, allow_private_in_debug=allow_private_in_debug)
+
+
+async def validate_outbound_host_async(raw_host: str, port: int, *, allow_private_in_debug: bool = True) -> str:
+    """异步校验非 HTTP 出站目标（如 SMTP）的主机名与全部 DNS 解析 IP，返回首个已校验 IP。"""
+    host, is_literal_ip = _normalize_and_check_host(raw_host, allow_private_in_debug=allow_private_in_debug)
+    if is_literal_ip:
+        return host
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return _extract_verified_ip(infos, host, allow_private_in_debug=allow_private_in_debug)
 
 
 def validate_outbound_url(url: str, *, allow_private_in_debug: bool = True) -> tuple[str, str, int]:

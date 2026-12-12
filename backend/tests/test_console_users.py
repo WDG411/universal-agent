@@ -173,3 +173,74 @@ async def test_delete_user_enforces_guards_and_deletes_target():
     service.repo.delete_user = AsyncMock(return_value=1)
     await service.delete_user(_actor(1), DeleteUserRequest(user_id=3))
     service.repo.delete_user.assert_awaited_once_with(normal_user)
+
+
+@pytest.mark.asyncio
+async def test_users_repository_delete_user_uses_checkpoint_schema_prefix(monkeypatch: pytest.MonkeyPatch):
+    from unittest.mock import patch
+    from app.modules.console.users_repository import ConsoleUsersRepository
+
+    executed_sqls: list[str] = []
+
+    class _FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class _FakeScalars:
+        def __init__(self, vals):
+            self._vals = vals
+
+        def all(self):
+            return self._vals
+
+    class _FakeSession:
+        def __init__(self) -> None:
+            self.deleted = []
+            self.committed = False
+            self._scalars_calls = 0
+            self._exec_calls = 0
+
+        async def scalars(self, _stmt):
+            self._scalars_calls += 1
+            if self._scalars_calls == 1:
+                return _FakeScalars(["tid-1", "tid-2"])
+            if self._scalars_calls == 2:
+                return _FakeScalars([])
+            return _FakeScalars([])
+
+        async def execute(self, stmt, params=None):
+            sql = str(stmt)
+            executed_sqls.append(sql)
+            self._exec_calls += 1
+            if "FROM conversation.threads" in sql:
+                return _FakeResult([("tid-1",), ("tid-2",)])
+            return _FakeResult([])
+
+        async def delete(self, obj):
+            self.deleted.append(obj)
+
+        async def commit(self):
+            self.committed = True
+
+    session = _FakeSession()
+    repo = ConsoleUsersRepository()
+    repo.session = session
+    monkeypatch.setattr(repo, "_revoke_active_sessions_in_tx", AsyncMock(return_value=[]))
+    monkeypatch.setattr(repo, "_cleanup_external_user_assets", AsyncMock())
+
+    target = User(id=99, username="delme", email="delme@example.com", password_hash="hash", status="active")
+    with (
+        patch("app.modules.console.users_repository.cache_delete", AsyncMock()),
+        patch("app.modules.console.users_repository.cache_sessions_revoked", AsyncMock()),
+    ):
+        await repo.delete_user(target)
+
+    assert session.committed is True
+    assert target in session.deleted
+    assert any("DELETE FROM checkpoint.checkpoint_writes WHERE thread_id = ANY(:tids)" in s for s in executed_sqls)
+    assert any("DELETE FROM checkpoint.checkpoint_blobs WHERE thread_id = ANY(:tids)" in s for s in executed_sqls)
+    assert any("DELETE FROM checkpoint.checkpoints WHERE thread_id = ANY(:tids)" in s for s in executed_sqls)
+    assert not any("DELETE FROM checkpoint_writes " in s for s in executed_sqls)

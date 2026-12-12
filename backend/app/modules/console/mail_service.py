@@ -7,7 +7,7 @@ from typing import Any
 from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError, NotFoundError
 from app.core.logging import get_logger
-from app.infra.mail import normalize_email, send_mail_via_account
+from app.infra.mail import normalize_email, send_mail_via_account, validate_smtp_host
 from app.infra.redis import (
     CONSOLE_STATIC_CACHE_TTL_SECONDS,
     cache_delete,
@@ -86,6 +86,7 @@ class ConsoleMailService:
 
     async def create_mail_account(self, actor: User, request: CreateMailAccountRequest) -> MailAccountItem:
         from_email = normalize_email(request.from_email)
+        await validate_smtp_host(request.smtp_host, request.smtp_port)
         ciphertext = encrypt_key(request.password)
         record = await self.repo.create_mail_account(
             name=request.name,
@@ -108,6 +109,7 @@ class ConsoleMailService:
         if record is None:
             raise NotFoundError("发信邮箱不存在", code="MAIL_ACCOUNT_NOT_FOUND")
         from_email = normalize_email(request.from_email)
+        await validate_smtp_host(request.smtp_host, request.smtp_port)
         ciphertext = encrypt_key(request.password) if request.password else None
         updated = await self.repo.update_mail_account(
             record,
@@ -148,6 +150,7 @@ class ConsoleMailService:
         if record is None:
             raise NotFoundError("发信邮箱不存在", code="MAIL_ACCOUNT_NOT_FOUND")
         to_email = normalize_email(request.to_email)
+        await validate_smtp_host(record.smtp_host, record.smtp_port)
         now = datetime.now(timezone.utc)
         try:
             await send_mail_via_account(

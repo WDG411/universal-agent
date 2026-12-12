@@ -103,7 +103,7 @@ export function useForceRefreshAnalytics(days: AnalyticsRangeDays) {
     mutationFn: () =>
       httpGet<AnalyticsOverviewResponse>(`/console/analytics/overview?days=${days}&force_refresh=true`),
     onSuccess: (fresh) => {
-      queryClient.setQueryData(analyticsQueryKeys.overview(days), fresh);
+      queryClient.setQueryData(analyticsQueryKeys.overview(fresh.days as AnalyticsRangeDays), fresh);
     },
   });
 }

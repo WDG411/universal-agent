@@ -117,8 +117,32 @@ def git_output(*args: str, env: dict[str, str] | None = None) -> str:
     return proc.stdout.strip()
 
 
+def _git_basic_auth_env(username: str, token: str) -> dict[str, str]:
+    """Build git subprocess env injecting HTTP Basic auth via GIT_CONFIG_* (never exposing tokens in argv)."""
+    basic = base64.b64encode(f"{username}:{token}".encode("utf-8")).decode("ascii")
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "http.extraheader"
+    env["GIT_CONFIG_VALUE_0"] = f"Authorization: Basic {basic}"
+    return env
+
+
+def _git_fetch_origin_with_token(branch: str) -> None:
+    """Fetch origin/<branch> with transient Basic auth when token is available (supports private repos)."""
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        owner, _ = detect_owner_repo()
+        token = resolve_token()
+        env = _git_basic_auth_env(owner, token)
+    except McpError:
+        pass
+    git_output("fetch", "origin", branch, env=env)
+
+
 def ensure_branch(branch: str, *, base: str = "main") -> str:
-    """Create or switch to target feature branch; preserves uncommitted worktree edits."""
+    """Create or switch to target feature branch; uses explicit base when worktree is clean."""
     target = branch.strip()
     if not target:
         raise McpError("分支名不能为空")
@@ -134,8 +158,18 @@ def ensure_branch(branch: str, *, base: str = "main") -> str:
         git_output("checkout", target)
         print(f"BRANCH_SWITCHED: {target}")
     else:
-        git_output("checkout", "-b", target)
-        print(f"BRANCH_CREATED: {target} (from {current or base})")
+        clean = not git_output("status", "--porcelain")
+        base_exists = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", base],
+            capture_output=True,
+            check=False,
+        ).returncode == 0
+        if clean and base_exists and current != base:
+            git_output("checkout", "-b", target, base)
+            print(f"BRANCH_CREATED: {target} (from {base})")
+        else:
+            git_output("checkout", "-b", target)
+            print(f"BRANCH_CREATED: {target} (from {current or base})")
     return target
 
 
@@ -180,21 +214,12 @@ def stage_and_commit(
 
 
 def git_push_with_token(owner: str, repo: str, branch: str) -> None:
-    """Push branch to Gitee using transient HTTP Basic header without temp exec files or .git/config tokens."""
+    """Push branch to Gitee using transient GIT_CONFIG_* HTTP Basic header (never exposing tokens in argv)."""
     token = resolve_token()
-    basic = base64.b64encode(f"{owner}:{token}".encode("utf-8")).decode("ascii")
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    env = _git_basic_auth_env(owner, token)
     remote_url = f"https://gitee.com/{owner}/{repo}.git"
     proc = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"http.extraheader=Authorization: Basic {basic}",
-            "push",
-            remote_url,
-            f"HEAD:refs/heads/{branch}",
-        ],
+        ["git", "push", remote_url, f"HEAD:refs/heads/{branch}"],
         capture_output=True,
         text=True,
         check=False,
@@ -225,23 +250,14 @@ def mirror_branch_to_github(
 ) -> None:
     """Fetch origin/<branch> and mirror-push to GitHub via transient Basic auth header, then list latest Actions runs."""
     token = resolve_github_token()
-    git_output("fetch", "origin", branch)
+    _git_fetch_origin_with_token(branch)
     head_info = git_output("log", "-1", "--format=%h | %s", f"origin/{branch}")
     print(f"ORIGIN_{branch.upper()}: {head_info}")
 
-    basic = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
-    env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    env = _git_basic_auth_env("x-access-token", token)
     remote_url = f"https://github.com/{github_repo}.git"
     proc = subprocess.run(
-        [
-            "git",
-            "-c",
-            f"http.extraheader=Authorization: Basic {basic}",
-            "push",
-            remote_url,
-            f"origin/{branch}:refs/heads/{branch}",
-        ],
+        ["git", "push", remote_url, f"origin/{branch}:refs/heads/{branch}"],
         capture_output=True,
         text=True,
         check=False,
@@ -281,7 +297,7 @@ def mirror_branch_to_github(
 
 def safe_sync_base(base: str, merged_head: str) -> None:
     """Safely fast-forward local base branch and delete merged local feature branch without --hard or -D."""
-    git_output("fetch", "origin", base)
+    _git_fetch_origin_with_token(base)
     git_output("checkout", base)
     git_output("merge", "--ff-only", f"origin/{base}")
     if merged_head != base:
@@ -343,6 +359,7 @@ def mcp_call(tool_name: str, arguments: dict[str, Any], *, req_id: int = 1) -> A
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
+            content_type = resp.headers.get("Content-Type", "")
             raw = resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", "replace")[:300]
@@ -350,7 +367,18 @@ def mcp_call(tool_name: str, arguments: dict[str, Any], *, req_id: int = 1) -> A
     except urllib.error.URLError as exc:
         raise McpError(f"无法连接 Gitee MCP ({mcp_url}): {exc}") from exc
 
-    data = json.loads(raw)
+    raw_stripped = raw.strip()
+    if "text/event-stream" in content_type.lower() or raw_stripped.startswith(("event:", "data:")):
+        data_lines = [
+            line[5:].strip()
+            for line in raw_stripped.splitlines()
+            if line.startswith("data:") and line[5:].strip()
+        ]
+        if not data_lines:
+            raise McpError(f"MCP SSE 响应缺少 data 载荷: {raw_stripped[:200]}")
+        data = json.loads(data_lines[-1])
+    else:
+        data = json.loads(raw_stripped)
     if "error" in data and data["error"]:
         raise McpError(f"MCP RPC 错误 ({tool_name}): {json.dumps(data['error'], ensure_ascii=False)}")
 
@@ -371,7 +399,7 @@ def mcp_call(tool_name: str, arguments: dict[str, Any], *, req_id: int = 1) -> A
 
 def cmd_work_start(args: argparse.Namespace) -> int:
     if args.sync:
-        git_output("fetch", "origin", args.from_base)
+        _git_fetch_origin_with_token(args.from_base)
         git_output("checkout", args.from_base)
         git_output("merge", "--ff-only", f"origin/{args.from_base}")
     ensure_branch(args.branch, base=args.from_base)

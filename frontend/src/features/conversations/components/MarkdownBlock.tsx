@@ -89,7 +89,7 @@ export function MarkdownBlock({
     a: ({ href, children }) => {
       if (!href?.startsWith('#source-')) {
         return (
-          <a href={href} target="_blank" rel="noreferrer">
+          <a href={href} target="_blank" rel="noopener noreferrer">
             {children}
           </a>
         );

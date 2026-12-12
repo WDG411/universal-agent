@@ -62,6 +62,7 @@ export async function startVoiceMicrophone(callbacks: UtteranceCallbacks, signal
 
   signal.addEventListener('abort', close, { once: true });
   try {
+    signal.throwIfAborted();
     const input = await openVoiceMicrophone();
     stream = input;
     signal.throwIfAborted();
@@ -90,6 +91,7 @@ export async function startVoiceMicrophone(callbacks: UtteranceCallbacks, signal
       onSpeechStart: () => {
         if (!enabled || signal.aborted) return;
         utteranceActive = true;
+        clearTimeout(speechTimer);
         // 暂停会提交当前语段，避免持续讲话时累积无限长的音频。
         const timer = setTimeout(() => {
           changeVad(async (instance) => {

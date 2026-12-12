@@ -2,7 +2,7 @@
 
 import { Fragment } from 'react';
 import { Check, ChevronRight, Copy, FileText } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import { useClipboardCopy } from '@/shared/hooks/useClipboardCopy';
@@ -11,6 +11,13 @@ import type { SourceTabPayload } from '../store';
 
 const REMARK_PLUGINS = [remarkGfm];
 const REHYPE_PLUGINS = [rehypeHighlight];
+const SOURCE_MARKDOWN_COMPONENTS: Components = {
+  a: ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
 
 export function SourceTabView({ payload }: { payload: SourceTabPayload }) {
   const { source, number, kbName, cited } = payload;
@@ -74,7 +81,7 @@ export function SourceTabView({ payload }: { payload: SourceTabPayload }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3.5 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="markdown-citation break-words">
-          <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}>
+          <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={SOURCE_MARKDOWN_COMPONENTS}>
             {source.content}
           </ReactMarkdown>
         </div>

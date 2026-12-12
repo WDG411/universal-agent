@@ -6,13 +6,13 @@
 
 线上演示站点已部署并持续跟随 `main` 分支自动构建与验收上线：
 
-- **访问地址**：<https://agent.wdg.ccwu.cc>（IPv6 直连）
-- **存活探针与在线版本**：`GET https://agent.wdg.ccwu.cc/health`
-- **全量依赖就绪探针**：`GET https://agent.wdg.ccwu.cc/health/ready`（实测 PostgreSQL、Redis、MinIO、Milvus）
+- **访问地址**：<https://temp.wdg.ccwu.cc>（IPv6 直连）
+- **存活探针与在线版本**：`GET https://temp.wdg.ccwu.cc/health`
+- **全量依赖就绪探针**：`GET https://temp.wdg.ccwu.cc/health/ready`（实测 PostgreSQL、Redis、MinIO、Milvus）
 
 ### 线上已开放能力
 
-- **账号与安全**：支持邮箱验证码注册、**用户名或邮箱**双模式登录；应用主密钥统一收口为 `APP_SECRET_KEY`（兼容旧 `JWT_SECRET_KEY`）；所有敏感凭据（模型 API Key、MinerU Token、用户密码、SMTP 密码）响应体采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:...`）端到端加密传输并由前端本地解密展示。
+- **账号与安全**：支持邮箱验证码注册、**用户名或邮箱**双模式登录；应用主密钥统一收口为 `APP_SECRET_KEY`；所有敏感凭据（模型 API Key、MinerU Token、用户密码、SMTP 密码）响应体采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM`（`enc:v1:...`）端到端加密传输并由前端本地解密展示。
 - **智能对话、会话置顶与回复后异步合规审核**：主图按 `意图 → 闲聊 / 正常 → END` 自动编排，逐 Token 实时直出前端直至本轮完结，不因串行审核阻塞首字输出；回复完成后由后台 `PostReplyComplianceCoordinator` 异步复核并争抢会话检查点写锁回写，命中规则条款时经用户级 `GET /api/chat/events` 实时推送违规替换卡片；支持会话置顶（`POST /api/chat-thread/pin`）、工具调用、执行过程实时可视化、POST-SSE 弱网断线续传（`Last-Event-ID`）与 HITL 人工决策/补充输入卡片。
 - **知识库与高精度检索（RAG）**：原始文档与解析断点持久化至 MinIO 独立业务桶，支持 Markdown/纯文本直读、MinerU 富版式解析（PDF / Office / 图片）及解析后 `document_repair` 版式修复优化；支持按文档独立指定向量模型、父子分块、多查询扩展、多集合 RRF 融合与重排、独立召回测试面板及回答来源溯源。
 - **LiveKit WebRTC + 全双工 WS 双协议实时语音对话、服务端 420ms VAD 与多引擎音色**：

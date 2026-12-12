@@ -27,7 +27,7 @@ export const threadQueryKeys = {  // 补全当前数据结构或表达式的这�
 export function useThreadList() {  // 声明 useThreadList 的调用入口及其输入约定。
   return useQuery({  // 以当前分支的结果结束本步骤。
     queryKey: threadQueryKeys.list,  // 记录以稳定键组织服务端缓存。
-    queryFn: () => httpGet<ChatThreadItem[]>('/chat-thread/list'),  // 记录执行获取最新数据的请求。
+    queryFn: ({ signal }) => httpGet<ChatThreadItem[]>('/chat-thread/list', undefined, signal),  // 记录执行获取最新数据的请求。
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
@@ -101,7 +101,7 @@ export function useDeleteThread() {
 export function useThreadMessages(threadId: string | undefined) {  // 声明 useThreadMessages 的调用入口及其输入约定。
   return useQuery({  // 以当前分支的结果结束本步骤。
     queryKey: threadQueryKeys.messages(threadId ?? ''),  // 记录以稳定键组织服务端缓存。
-    queryFn: () => httpGet<ThreadMessagesResponse>('/chat-thread/messages', { thread_id: threadId }),  // 记录执行获取最新数据的请求。
+    queryFn: ({ signal }) => httpGet<ThreadMessagesResponse>('/chat-thread/messages', { thread_id: threadId }, signal),  // 记录执行获取最新数据的请求。
     enabled: Boolean(threadId),  // 记录是否启用这项能力。
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。
@@ -110,7 +110,7 @@ export function useThreadMessages(threadId: string | undefined) {  // 声明 use
 export function useThreadState(threadId: string | undefined, enabled: boolean) {  // 声明 useThreadState 的调用入口及其输入约定。
   return useQuery({  // 以当前分支的结果结束本步骤。
     queryKey: threadQueryKeys.state(threadId ?? ''),  // 记录以稳定键组织服务端缓存。
-    queryFn: () => httpGet<ThreadStateResponse>('/chat-thread/state', { thread_id: threadId }),  // 记录执行获取最新数据的请求。
+    queryFn: ({ signal }) => httpGet<ThreadStateResponse>('/chat-thread/state', { thread_id: threadId }, signal),  // 记录执行获取最新数据的请求。
     enabled: Boolean(threadId && enabled),  // 记录是否启用这项能力。
   });  // 结束或衔接当前声明、表达式或组件参数。
 }  // 结束或衔接当前声明、表达式或组件参数。

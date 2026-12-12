@@ -5,11 +5,13 @@ import { useAuthStore } from '@/features/auth/store';
 import { useKnowledgeStore } from '@/features/conversations/runtime/attachments';
 import { useChatStore } from '@/features/conversations/runtime/store';
 import { resetDiagnostics } from '@/features/diagnostics/controller';
+import { resetTransportKeyPair } from '@/shared/lib/secretTransport';
 
 function resetClientStores(queryClient: QueryClient): void {
   useChatStore.getState().resetAll();
   useKnowledgeStore.getState().resetAll();
   resetDiagnostics();
+  resetTransportKeyPair();
   void queryClient.cancelQueries();
   queryClient.clear();
 }
