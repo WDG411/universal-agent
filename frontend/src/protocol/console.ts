@@ -41,10 +41,6 @@ export interface DeleteUserRequest {
   user_id: number;
 }
 
-export interface SetUserRolesRequest {
-  user_id: number;
-  role_codes: string[];
-}
 
 export interface PermissionItem {
   code: string;

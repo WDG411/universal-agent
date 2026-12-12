@@ -10,6 +10,7 @@ import type { ModelSelections } from '@/protocol/api';
 import { asString, decodeAgentSseEvent, isRecord } from '@/protocol/events';
 import { decodeVoiceSseEvent } from '@/protocol/voice';
 import { useChatStore } from '../runtime/store';
+import { isCurrentStreamController } from '../runtime/streamRegistry';
 import { threadQueryKeys } from '../api';
 import { AudioFrameQueuePlayer } from './audioFrameQueuePlayer';
 
@@ -179,7 +180,7 @@ export function useVoiceChatStream() {
       if (err instanceof SessionChangedError) {
         return;
       }
-      const ownsController = useChatStore.getState().controllers[params.threadId] === controller;
+      const ownsController = isCurrentStreamController(params.threadId, controller);
       if (controller.signal.aborted) {
         if (ownsController) useChatStore.getState().markCancelled(params.threadId);
       } else {
@@ -194,7 +195,7 @@ export function useVoiceChatStream() {
         streamControllerRef.current = null;
         setIsStreaming(false);
       }
-      const ownsController = useChatStore.getState().controllers[params.threadId] === controller;
+      const ownsController = isCurrentStreamController(params.threadId, controller);
       if (ownsController) {
         useChatStore.getState().setController(params.threadId, undefined);
         void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });

@@ -15,7 +15,6 @@ export interface UseCrudEditorOptions<TItem, TForm> {
   toForm: (item: TItem) => TForm;
 }
 
-export const formatApiError = getErrorMessage;
 
 export interface MutationToastOptions<TData> {
   successMessage?: string | ((data: TData) => string);

@@ -304,8 +304,9 @@ async def _listen_for_jobs(wake: asyncio.Event) -> None:  # 在单独连接上�
 async def run_ingestion_worker(  # 运行可独立部署的队列消费者。
     stop: Event, refresh_catalog: Callable[[int], Awaitable[None]], *,
     strategies: IngestionStrategies, concurrency: int = 2,
+    wake: asyncio.Event | None = None,
 ) -> None:  # 停机后调用方关闭进程基础设施。
-    wake = asyncio.Event()  # 多条通知可合并为一次队列检查。
+    wake = wake if wake is not None else asyncio.Event()  # 多条通知可合并为一次队列检查。
     listener = asyncio.create_task(_listen_for_jobs(wake))  # 每个进程共用一条监听连接。
 
     async def consume() -> None:  # 一个并行文档处理槽。

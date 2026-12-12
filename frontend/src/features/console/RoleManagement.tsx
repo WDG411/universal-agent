@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { RoleItem } from '@/protocol/api';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
@@ -19,7 +20,7 @@ import {
   useUpdateRole,
 } from './api';
 import { PermissionTree } from './PermissionTree';
-import { formatApiError, useActionToast, useCrudEditor } from './useCrudEditor';
+import { useActionToast, useCrudEditor } from './useCrudEditor';
 
 interface RoleForm {
   code: string;
@@ -271,7 +272,7 @@ export function RoleManagement() {
   if (rolesQuery.isError) {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-        <span>{formatApiError(rolesQuery.error, '加载角色列表失败')}</span>
+        <span>{getErrorMessage(rolesQuery.error, '加载角色列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void rolesQuery.refetch()}>重试</Button>
       </div>
     );

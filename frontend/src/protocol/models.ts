@@ -34,7 +34,7 @@ export type ModelKind = ModelRoleOptions['kind'] | 'asr' | 'tts' | 'vision';
 export type CatalogRole = ModelRole | 'chunking_advisor' | 'document_repair';
 export type ModelProvider = 'ollama' | 'dashscope' | 'openai' | 'deepseek';
 
-export interface ModelParameters {
+interface ModelParameters {
   display_name: string;
   upstream_name: string;
   enabled: boolean;
@@ -93,7 +93,7 @@ export interface ModelPlatform extends Omit<PlatformCreate, 'api_key'> {
   api_key?: string | null;
 }
 
-export interface BailianPriceView {
+interface BailianPriceView {
   type: string;
   price: string;
   price_unit: string;

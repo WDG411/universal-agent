@@ -6,6 +6,7 @@ import { LogOut, Pencil, ShieldCheck, Trash2 } from 'lucide-react';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { ConsoleUserItem, ConsoleUserStatus } from '@/protocol/api';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
@@ -16,7 +17,7 @@ import {
   useConsoleUsers,
   useSetConsoleUserStatus,
 } from './api';
-import { formatApiError, useActionToast } from './useCrudEditor';
+import { useActionToast } from './useCrudEditor';
 import { UserManagementDialogs, type UserModalState } from './UserManagementDialogs';
 
 const DEFAULT_ROLE_LABELS: Record<string, string> = {
@@ -257,7 +258,7 @@ export function UserManagement() {
   if (usersQuery.isError) {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-        <span>{formatApiError(usersQuery.error, '加载用户列表失败')}</span>
+        <span>{getErrorMessage(usersQuery.error, '加载用户列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void usersQuery.refetch()}>重试</Button>
       </div>
     );

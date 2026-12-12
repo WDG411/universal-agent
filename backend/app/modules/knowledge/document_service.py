@@ -14,6 +14,7 @@ from app.common.schemas import OkResponse
 from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
+from app.infra.mq import ROUTING_KNOWLEDGE_INGEST_REQUESTED, ROUTING_RESOURCE_CLEANUP_REQUESTED
 from app.infra.object_storage import (
     get_object_storage,
     make_checkpoint_prefix,
@@ -34,7 +35,7 @@ from .schemas import (
     RetryDocumentRequest,
     ToggleDocumentRequest,
 )
-from .vector_cleanup import delete_vectors_before_pg, to_doc_item, to_kb_config
+from .vector_cleanup import delete_vectors_before_pg, resolve_vector_collections, to_doc_item, to_kb_config
 
 logger = get_logger(__name__)
 
@@ -57,8 +58,8 @@ class KnowledgeDocumentService:
         kb_id: UUID,
         upload_file: UploadFile,
     ) -> KnowledgeDocumentItem:
-        """原始文件写入 MinIO 对象存储，元数据写入 PostgreSQL（上传阶段不依赖任何模型）。"""
-        kb = await self.repo.get_owned_kb(user_id, kb_id, lock=True)
+        """原始文件先写入 MinIO（不持 FOR UPDATE 锁），再短事务落库并可选写入 Outbox，落库失败补偿删对象。"""
+        kb = await self.repo.get_owned_kb(user_id, kb_id, lock=False)
         if kb is None:
             raise KnowledgeBaseNotFoundError()
 
@@ -98,19 +99,31 @@ class KnowledgeDocumentService:
                     object_key, tmp_path, content_type=content_type,
                 )
 
-            doc = await self.repo.create_document(
-                KnowledgeDocument(
-                    id=doc_id,
-                    kb_id=kb_id,
-                    user_id=user_id,
-                    file_name=safe_name,
-                    file_type=file_type,
-                    size_bytes=size_bytes,
-                    storage_path=storage_uri,
-                    enabled=True,
-                    status="uploaded",
-                )
+            new_doc = KnowledgeDocument(
+                id=doc_id,
+                kb_id=kb_id,
+                user_id=user_id,
+                file_name=safe_name,
+                file_type=file_type,
+                size_bytes=size_bytes,
+                storage_path=storage_uri,
+                enabled=True,
+                status="uploaded",
             )
+            if settings.rabbitmq.enabled:
+                outbox_event = (
+                    f"knowledge.ingest:upload:{doc_id}",
+                    ROUTING_KNOWLEDGE_INGEST_REQUESTED,
+                    {
+                        "doc_id": str(doc_id),
+                        "kb_id": str(kb_id),
+                        "user_id": user_id,
+                        "stage": "uploaded",
+                    },
+                )
+                doc = await self.repo.create_document(new_doc, outbox_event=outbox_event)
+            else:
+                doc = await self.repo.create_document(new_doc)
         except Exception:
             if storage_uri is not None:
                 await get_object_storage().delete_object(storage_uri)
@@ -236,25 +249,67 @@ class KnowledgeDocumentService:
         return to_doc_item(updated, job)
 
     async def delete_document(self, user_id: int, request: DeleteDocumentRequest) -> OkResponse:
-        doc = await self.repo.get_owned_doc(user_id, request.doc_id, lock=True)
+        # 1. 无锁预检，严禁在持有 FOR UPDATE 行锁期间执行 Milvus / MinIO 外部 I/O。
+        doc = await self.repo.get_owned_doc(user_id, request.doc_id, lock=False)
         if doc is None:
             raise KnowledgeDocumentNotFoundError()
         if doc.status == "processing":
             raise ConflictError("文档仍在等待或执行入库", code="DOCUMENT_INGESTION_ACTIVE")
+
         doc_id = doc.id
         storage_path = doc.storage_path
         job = await self.repo.latest_job(doc_id)
         generations = await self.repo.list_vector_generations_for_doc(doc_id)
+        model_name = job.embedding_model if job is not None else (generations[-1][0] if generations else "")
+
+        if settings.rabbitmq.enabled:
+            # 2a. 开启 RabbitMQ 时：无锁解析集合名 → 短事务加锁删库 + 写入 Outbox 清理事件立即提交。
+            collections = (
+                await resolve_vector_collections(user_id, model_name, generations=generations)
+                if (job is not None or generations)
+                else []
+            )
+            locked_doc = await self.repo.get_owned_doc(user_id, request.doc_id, lock=True)
+            if locked_doc is None:
+                raise KnowledgeDocumentNotFoundError()
+            if locked_doc.status == "processing":
+                raise ConflictError("文档仍在等待或执行入库", code="DOCUMENT_INGESTION_ACTIVE")
+
+            outbox_event = (
+                f"resource.cleanup:doc:{doc_id}",
+                ROUTING_RESOURCE_CLEANUP_REQUESTED,
+                {
+                    "resource": "document",
+                    "user_id": user_id,
+                    "doc_ids": [str(doc_id)],
+                    "milvus_collection": collections[0] if collections else "",
+                    "milvus_collections": collections,
+                    "milvus_expr": f'doc_id == "{doc_id}"',
+                    "minio_uris": [storage_path] if storage_path else [],
+                    "minio_prefixes": [make_checkpoint_prefix(doc_id)],
+                },
+            )
+            await self.repo.delete_document(locked_doc, outbox_event=outbox_event)
+            logger.info("删除知识库文档已提交并入队异步清理", user_id=user_id, doc_id=str(doc_id))
+            return OkResponse()
+
+        # 2b. 未开启 RabbitMQ 时：在无锁状态下先清理 Milvus，再短事务加锁删库，提交释放锁后再清理 MinIO。
         if job is not None or generations:
             await delete_vectors_before_pg(
                 user_id,
-                job.embedding_model if job is not None else generations[-1][0],
+                model_name,
                 f'doc_id == "{doc_id}"',
                 resource="文档",
                 resource_id=str(doc_id),
                 generations=generations,
             )
-        await self.repo.delete_document(doc)
+        locked_doc = await self.repo.get_owned_doc(user_id, request.doc_id, lock=True)
+        if locked_doc is None:
+            raise KnowledgeDocumentNotFoundError()
+        if locked_doc.status == "processing":
+            raise ConflictError("文档仍在等待或执行入库", code="DOCUMENT_INGESTION_ACTIVE")
+        await self.repo.delete_document(locked_doc)
+
         store = get_object_storage()
         await store.delete_object(storage_path)
         await store.delete_prefix(make_checkpoint_prefix(doc_id))

@@ -76,7 +76,7 @@ export function ChatView({
     threadId ? (state.byThread[threadId] ?? EMPTY_THREAD_RUNTIME) : EMPTY_THREAD_RUNTIME,
   );
 
-  const requestActive = useChatStore((state) => Boolean(threadId && state.controllers[threadId]));
+  const requestActive = useChatStore((state) => Boolean(threadId && state.activeRequestThreads[threadId]));
 
   const turns = useMemo(() => groupTurns(runtime.messages), [runtime.messages]);
   const navigatorItems = useMemo(() => turns.flatMap<ConversationNavigatorItem>(({ user, replies }) =>

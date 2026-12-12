@@ -192,7 +192,7 @@ export function asOptionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-export function asStringArray(value: unknown): string[] | null {
+function asStringArray(value: unknown): string[] | null {
   if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) return null;
   return value;
 }

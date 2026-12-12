@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Check,
   Code2,
@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { getErrorMessage } from '@/shared/api/error';
 import { useClipboardCopy } from '@/shared/hooks/useClipboardCopy';
-import { decryptTransportSecret, isTransportSecret } from '@/shared/lib/secretTransport';
+import { useTransportSecretField } from '@/shared/hooks/useTransportSecretField';
 import { useKnowledgeSettings, useUpdateKnowledgeSettings } from './api';
 
 const MINERU_FORMATS = ['.pdf', '.docx', '.pptx', '.png', '.jpg'] as const;
@@ -21,61 +21,22 @@ export function KnowledgeSettings() {
   const query = useKnowledgeSettings();
   const update = useUpdateKnowledgeSettings();
   const data = query.data;
-  const rawToken = data?.mineru_token ?? null;
-
-  const [prevRawToken, setPrevRawToken] = useState<string | null>(null);
-  const [savedToken, setSavedToken] = useState('');
-  const [decrypting, setDecrypting] = useState(false);
-  const [decryptError, setDecryptError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [reveal, setReveal] = useState(false);
+  const tokenField = useTransportSecretField(data?.mineru_token);
   const { copied, copy } = useClipboardCopy(1800);
   const [notice, setNotice] = useState<string | null>(null);
 
-  if (rawToken !== prevRawToken) {
-    setPrevRawToken(rawToken);
-    const needsDecrypt = Boolean(rawToken && isTransportSecret(rawToken));
-    setSavedToken(rawToken && !needsDecrypt ? rawToken : '');
-    setDecrypting(needsDecrypt);
-    setDecryptError(null);
-    setDraft(null);
-  }
-
-  useEffect(() => {
-    if (!rawToken || !isTransportSecret(rawToken)) {
-      return undefined;
-    }
-    let cancelled = false;
-    void decryptTransportSecret(rawToken).then((result) => {
-      if (cancelled) return;
-      if (result.ok) {
-        setSavedToken(result.value ?? '');
-        setDecryptError(null);
-      } else {
-        setSavedToken('');
-        setDecryptError(result.reason);
-      }
-      setDecrypting(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [rawToken]);
-
-  const secretBlocked = decrypting || Boolean(decryptError);
-  const token = draft ?? savedToken;
-  const trimmed = token.trim();
-  const hasChanges = !secretBlocked && trimmed !== savedToken;
+  const trimmed = tokenField.value.trim();
+  const hasChanges = !tokenField.blocked && trimmed !== tokenField.savedValue;
   const configured = Boolean(data?.has_mineru_token);
 
   function handleSave() {
-    if (secretBlocked) return;
+    if (tokenField.blocked) return;
     setNotice(null);
     update.mutate(
       { mineru_token: trimmed },
       {
         onSuccess: (next) => {
-          setDraft(null);
+          tokenField.reset();
           setNotice(next.has_mineru_token ? '已加密保存个人 MinerU Token' : '已清除个人 MinerU Token');
         },
       },
@@ -83,14 +44,13 @@ export function KnowledgeSettings() {
   }
 
   function handleClear() {
-    if (secretBlocked) return;
+    if (tokenField.blocked) return;
     setNotice(null);
     update.mutate(
       { mineru_token: '' },
       {
         onSuccess: () => {
-          setDraft(null);
-          setReveal(false);
+          tokenField.reset();
           setNotice('已清除个人 MinerU Token');
         },
       },
@@ -98,11 +58,11 @@ export function KnowledgeSettings() {
   }
 
   function handleCopy() {
-    if (!trimmed || secretBlocked) return;
+    if (!trimmed || tokenField.blocked) return;
     void copy(trimmed);
   }
 
-  const errorMessage = decryptError
+  const errorMessage = tokenField.decryptError
     ?? (update.isError
       ? getErrorMessage(update.error, '保存 MinerU Token 失败，请稍后重试')
       : query.isError
@@ -131,33 +91,33 @@ export function KnowledgeSettings() {
           <div className="relative flex items-center">
             <input
               id="mineru-token-input"
-              type={reveal ? 'text' : 'password'}
-              value={token}
+              type={tokenField.revealed ? 'text' : 'password'}
+              value={tokenField.value}
               onChange={(e) => {
-                setDraft(e.target.value);
+                tokenField.setValue(e.target.value);
                 setNotice(null);
               }}
-              placeholder={decrypting ? '正在解密已保存的 MinerU Token…' : '请输入你的 MinerU API Token'}
+              placeholder={tokenField.decrypting ? '正在解密已保存的 MinerU Token…' : '请输入你的 MinerU API Token'}
               autoComplete="off"
               spellCheck={false}
-              disabled={query.isPending || update.isPending || secretBlocked}
+              disabled={query.isPending || update.isPending || tokenField.blocked}
               className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-white pr-20 pl-3 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#64748B] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 disabled:bg-[#F1F5F9]"
             />
             <div className="absolute right-2 flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setReveal((v) => !v)}
-                disabled={!token || secretBlocked}
-                aria-label={reveal ? '隐藏 Token' : '显示 Token'}
-                title={reveal ? '隐藏 Token' : '显示 Token'}
+                onClick={tokenField.toggleReveal}
+                disabled={!tokenField.value || tokenField.blocked}
+                aria-label={tokenField.revealed ? '隐藏 Token' : '显示 Token'}
+                title={tokenField.revealed ? '隐藏 Token' : '显示 Token'}
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {reveal ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                {tokenField.revealed ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
               </button>
               <button
                 type="button"
                 onClick={handleCopy}
-                disabled={!trimmed || secretBlocked}
+                disabled={!trimmed || tokenField.blocked}
                 aria-label="复制 Token"
                 title="复制 Token"
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] disabled:cursor-not-allowed disabled:opacity-40"
@@ -184,7 +144,7 @@ export function KnowledgeSettings() {
             <button
               type="button"
               onClick={handleClear}
-              disabled={update.isPending || secretBlocked}
+              disabled={update.isPending || tokenField.blocked}
               className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-white px-3.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] disabled:opacity-50"
             >
               <Trash2 className="size-3.5" />
@@ -194,7 +154,7 @@ export function KnowledgeSettings() {
           <button
             type="button"
             onClick={handleSave}
-            disabled={query.isPending || update.isPending || secretBlocked || !hasChanges}
+            disabled={query.isPending || update.isPending || tokenField.blocked || !hasChanges}
             className="inline-flex h-9 cursor-pointer items-center rounded-full bg-[#1D4ED8] px-4 text-xs font-medium text-white transition-colors hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
           >
             {update.isPending ? '保存中…' : '保存配置'}

@@ -16,6 +16,7 @@ from uuid import UUID
 from langchain_core.messages import HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 
+from app.core.config import settings
 from app.core.logging import get_logger
 
 from .concurrency import RunGate
@@ -28,6 +29,7 @@ from .engine.strategies import ReviewStrategy
 from .engine.stream import RunExecutionSummary
 from .engine.turn_timing import latest_assistant_reply
 from .exceptions import ThreadBusyError
+from .mq_handlers import enqueue_compliance_check_event
 from .thread_events import ThreadEventBus
 
 logger = get_logger(__name__)
@@ -145,6 +147,41 @@ class PostReplyComplianceCoordinator:
             lock_factory = make_run_gate_write_lock(self._gate)
 
         resolved_user_id = user_id if user_id is not None else (context.user_id if context is not None else None)
+
+        if settings.rabbitmq.enabled and on_compliance_violation is None and reply_text.strip():
+            async def _enqueue_to_outbox() -> None:
+                try:
+                    await enqueue_compliance_check_event(
+                        run_id=summary.run_id,
+                        thread_id=str(summary.thread_id),
+                        user_id=resolved_user_id,
+                        user_query=user_query,
+                        reply_text=reply_text,
+                        target_message_id=target_message_id,
+                        response_branch=summary.response_branch or "normal",
+                        conversation_history=list(monitor.conversation_history),
+                        tool_contexts=list(summary.tool_contexts),
+                    )
+                except Exception:
+                    logger.warning(
+                        "合规审核事件写入 Outbox 失败，回退进程内异步审核",
+                        run_id=summary.run_id,
+                        thread_id=str(summary.thread_id),
+                        exc_info=True,
+                    )
+                    await self._run_review(
+                        graph=graph,
+                        config=config,
+                        summary=summary,
+                        monitor=monitor,
+                        target_message_id=target_message_id,
+                        incoming_user_message=incoming_user_message,
+                        lock_factory=lock_factory,
+                        on_compliance_violation=on_compliance_violation,
+                        user_id=resolved_user_id,
+                    )
+
+            return self._track_task(_enqueue_to_outbox())
 
         coro = self._run_review(
             graph=graph,

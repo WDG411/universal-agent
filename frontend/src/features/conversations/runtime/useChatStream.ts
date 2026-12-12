@@ -8,6 +8,7 @@ import { ApiError } from '@/shared/api/http';
 import { postSseStream, resumeSseStream, type SseFrame } from '@/shared/api/sse';
 import { SessionChangedError } from '@/shared/api/token';
 import { useChatStore } from './store';
+import { hasActiveStreamController, isCurrentStreamController } from './streamRegistry';
 
 const MAX_RECONNECT_ATTEMPTS = 3;
 const RECONNECT_BACKOFF_MS = [800, 1600, 2400] as const;
@@ -67,7 +68,7 @@ export function useChatStream({
       let receivedDone = false;
       setController(targetThreadId, controller);
       // 仅当前控制器拥有写入资格；切换账号、重发或停止后，旧连接的迟到回调全部忽略。
-      const isCurrent = () => useChatStore.getState().controllers[targetThreadId] === controller;
+      const isCurrent = () => isCurrentStreamController(targetThreadId, controller);
 
       const handleFrame = ({ id, event: rawEvent, data: rawData }: SseFrame) => {
         if (!isCurrent()) return;
@@ -178,7 +179,7 @@ export function useChatStream({
           creatingRef.current = false;
         }
       }
-      if (!targetThreadId || useChatStore.getState().controllers[targetThreadId]) return;
+      if (!targetThreadId || hasActiveStreamController(targetThreadId)) return;
 
       pushUserMessage(targetThreadId, trimmed);
       const body: ChatStreamRequest = {
@@ -196,8 +197,8 @@ export function useChatStream({
   const resumeInterrupt = useCallback(
     async (interruptId: string, decision: ResumeDecision) => {
       if (!threadId) return;
-      const { controllers, byThread } = useChatStore.getState();
-      if (controllers[threadId]) return;
+      if (hasActiveStreamController(threadId)) return;
+      const { byThread } = useChatStore.getState();
       const runtime = byThread[threadId];
       const prompt = runtime?.pendingInterrupt?.interrupt_id === interruptId
         ? runtime.messages.findLast((message) => message.role === 'user')?.content

@@ -91,6 +91,27 @@ export async function httpGet<T>(
   return (await response.json()) as T;
 }
 
+export async function httpGetBlob(
+  path: string,
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
+): Promise<Blob> {
+  const response = await authorizedFetch(
+    `${APP_CONFIG.apiBase}${path}`,
+    {
+      method: 'GET',
+      headers: extraHeaders,
+      signal,
+    },
+    !PUBLIC_AUTH_PATHS.has(path.split('?')[0]),
+  );
+
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return response.blob();
+}
+
 export async function httpPost<TReq, TRes>(
   path: string,
   body: TReq,

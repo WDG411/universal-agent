@@ -79,7 +79,7 @@ function quotaTier(remaining: number | null): number {
   return 2;
 }
 
-export function compareAutoSelectableModels(
+function compareAutoSelectableModels(
   left: AutoSelectableModel,
   right: AutoSelectableModel,
   nowMs: number = Date.now(),
