@@ -7,11 +7,10 @@ from typing import TypeVar
 from uuid import UUID  # 使用已签发的会话标识。
 
 from anyio import move_on_after  # 保证取消后仍可在有界时间内回收子任务。
-from psycopg import AsyncConnection  # 保持 PostgreSQL 通知订阅。
 
-from app.core.config import settings  # 使用现有 PostgreSQL 连接配置。
 from app.core.logging import get_logger  # 记录监听异常。
 from app.infra.database import open_session  # 周期性校验只用短连接。
+from app.infra.pg_listener import PgListenLoop
 
 from .sessions import AccessIdentity, REVOCATION_CHANNEL, authorized_user  # 和普通请求采用同一授权来源。
 
@@ -36,23 +35,21 @@ class SessionRevocations:  # 每个 API 进程持有自己的 sid 到连接映�
             if not subscribers:  # 尽早释放无连接的会话集合。
                 self._subscriptions.pop(sid, None)  # 防止映射累积。
 
+    def _handle_notify(self, _channel: str, payload: str) -> None:
+        try:
+            sid = UUID(payload)
+        except ValueError:
+            return
+        for subscriber in self._subscriptions.get(sid, ()):
+            subscriber.set()
+
     async def listen(self) -> None:  # 所有 API 副本收到同一事务通知。
-        while True:  # 临时断连后重新订阅。
-            try:  # 使用独立通知连接。
-                async with await AsyncConnection.connect(  # 保持通知会话直到关闭。
-                    settings.db.checkpoint_url, autocommit=True, connect_timeout=5,  # LISTEN 立即生效。
-                ) as connection:  # 停机会关闭物理连接。
-                    await connection.execute(f"LISTEN {REVOCATION_CHANNEL}")  # 通道由应用固定。
-                    async for notice in connection.notifies():  # 读取已提交的撤销。
-                        try:  # 过滤无法解码的载荷。
-                            sid = UUID(notice.payload)  # 转换为内部会话 ID。
-                        except ValueError:  # 非 UUID 通知不能影响真实连接。
-                            continue  # 保持监听其他撤销。
-                        for subscriber in self._subscriptions.get(sid, ()):  # 只选择关联 SSE。
-                            subscriber.set()  # 立即唤醒。
-            except Exception:  # 监听缺失时连接定期回源。
-                logger.warning("会话撤销监听中断", exc_info=True)  # 记录断线。
-                await asyncio.sleep(2)  # 避免故障时频繁重连。
+        loop = PgListenLoop(
+            REVOCATION_CHANNEL,
+            self._handle_notify,
+            label="session_revocations",
+        )
+        await loop.run_forever()
 
 
 async def _is_authorized(identity: AccessIdentity) -> bool:  # 按持久会话状态判定流的资格。

@@ -28,6 +28,10 @@ class SpeechInputError(SpeechProviderError):
     """Invalid audio, model selection, or synthesis text."""
 
 
+class SpeechEmptyAudioError(SpeechProviderError):
+    """TTS 引擎正常结束但未产出任何音频帧。"""
+
+
 def read_pcm(audio: bytes, *, min_seconds: int, max_seconds: int) -> bytes:
     """校验 16 kHz / 单声道 / 16 位 PCM WAV 并提取纯净 PCM 字节流。"""
     if len(audio) > max_seconds * AUDIO_SAMPLE_RATE * AUDIO_SAMPLE_BYTES + WAV_HEADER_ALLOWANCE:

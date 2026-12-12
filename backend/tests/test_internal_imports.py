@@ -166,6 +166,9 @@ def test_layer_dependency_boundaries() -> None:
             elif parts[:2] == ("modules", "auth"):
                 if target.startswith("app.modules.console"):
                     violations.append(f"app/{rel}:{lineno}: `auth` 模块禁止反向依赖 `console` (`{target}`)")
+            elif parts[:2] == ("modules", "models"):
+                if target.startswith("app.modules.knowledge"):
+                    violations.append(f"app/{rel}:{lineno}: `models` 模块禁止反向依赖 `knowledge` (`{target}`)")
             elif parts[:3] == ("modules", "runs", "engine"):
                 if target == "fastapi" or target.startswith("fastapi."):
                     violations.append(f"app/{rel}:{lineno}: `runs/engine` 禁止依赖 Web 框架 `{target}`")

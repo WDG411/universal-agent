@@ -3,11 +3,8 @@
 from collections.abc import Collection
 from uuid import UUID  # 传递固定的索引代际。
 
-from sqlalchemy import delete, func, or_, select, text, update  # 构建数据库查询。
+from sqlalchemy import delete, select, text  # 构建数据库查询。
 from sqlalchemy.ext.asyncio import AsyncSession  # 为异步数据库会话标注类型。
-
-from app.modules.knowledge.repository import KnowledgeRepository  # 引入 notify_ingestion_change，供下文使用。
-from app.modules.knowledge.models import ACTIVE_INGESTION_STATUSES, IngestionJob, KnowledgeBase, KnowledgeDocument
 
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
 
@@ -20,7 +17,6 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
 
     async def revision(self, user_id: int, *, writable: bool = False) -> CatalogRevision:  # 声明异步 revision 入口，具体输入和返回值由签名约束。
         # 读取方持共享锁，防止读取到一半时另一个进程替换模型或角色。
-        # with_for_update 的结果，结果存入stmt。
         stmt = select(CatalogRevision).where(CatalogRevision.user_id == user_id).with_for_update(read=not writable)
         # 迁移保证版本行恰好存在一条。出现零行或多行应立即暴露数据库问题。
         return (await self.session.scalars(stmt)).one()  # 返回one 的结果。
@@ -81,84 +77,14 @@ class ModelCatalogRepository:  # 定义 ModelCatalogRepository 的数据结构�
         stmt = select(RoleBinding.role).where(RoleBinding.user_id == user_id, RoleBinding.model_id.in_(model_ids)).order_by(RoleBinding.role)
         return list(await self.session.scalars(stmt))
 
-    async def referenced_knowledge_bases(self, model_ids: Collection[str], user_id: int) -> list[str]:
-        stmt = select(KnowledgeBase.name).where(KnowledgeBase.user_id == user_id, or_(
-            KnowledgeBase.embedding_model.in_(model_ids),
-            KnowledgeBase.rerank_model.in_(model_ids),
-        )).order_by(KnowledgeBase.name, KnowledgeBase.id)
-        return list(await self.session.scalars(stmt))
-
-    async def referenced_ingestion_jobs(
-        self, model_ids: Collection[str], user_id: int,
-    ) -> list[tuple[str, str, str]]:
-        stmt = (
-            select(KnowledgeDocument.file_name, KnowledgeBase.name, IngestionJob.status)
-            .select_from(IngestionJob)
-            .join(KnowledgeDocument, IngestionJob.doc_id == KnowledgeDocument.id)
-            .join(KnowledgeBase, KnowledgeDocument.kb_id == KnowledgeBase.id)
-            .where(IngestionJob.user_id == user_id, IngestionJob.embedding_model.in_(model_ids))
-            .order_by(IngestionJob.id.desc())
-        )
-        return [(file_name, base_name, status) for file_name, base_name, status in await self.session.execute(stmt)]
-
     async def clear_model_references(self, model_ids: Collection[str], user_id: int) -> None:
-        """强制删除模型前解除默认职责绑定、清理知识库向量/重排引用并终止进行中的入库任务。"""
+        """强制删除模型前解除模型目录内的默认职责绑定（外部领域引用由对应 ModelReferenceGuard 插件清理）。"""
         ids = tuple(model_ids)
         if not ids:
             return
         await self.session.execute(
             delete(RoleBinding).where(RoleBinding.user_id == user_id, RoleBinding.model_id.in_(ids))
         )
-        await self.session.execute(
-            update(KnowledgeBase)
-            .where(KnowledgeBase.user_id == user_id, KnowledgeBase.embedding_model.in_(ids))
-            .values(embedding_model="", updated_at=func.now())
-        )
-        bases = list(await self.session.scalars(
-            select(KnowledgeBase).where(KnowledgeBase.user_id == user_id, KnowledgeBase.rerank_model.in_(ids))
-        ))
-        for base in bases:
-            config = dict(base.config or {})
-            config["rerank_model"] = ""
-            config["rerank_enabled"] = False
-            base.config = config
-        failed_jobs = await self.session.execute(
-            update(IngestionJob)
-            .where(
-                IngestionJob.user_id == user_id,
-                IngestionJob.embedding_model.in_(ids),
-                IngestionJob.status.in_(ACTIVE_INGESTION_STATUSES),
-            )
-            .values(
-                status="failed",
-                error_message="关联向量模型已删除",
-                started_at=func.coalesce(IngestionJob.started_at, func.now()),
-                finished_at=func.now(),
-                lease_token=None,
-                lease_until=None,
-            )
-            .returning(IngestionJob.doc_id)
-        )
-        affected_doc_ids = set(failed_jobs.scalars())
-        if affected_doc_ids:
-            await self.session.execute(
-                update(KnowledgeDocument)
-                .where(
-                    KnowledgeDocument.user_id == user_id,
-                    KnowledgeDocument.id.in_(affected_doc_ids),
-                    KnowledgeDocument.status == "processing",
-                )
-                .values(
-                    status="failed",
-                    parent_chunks=0,
-                    child_chunks=0,
-                    updated_at=func.now(),
-                )
-            )
-
-    async def queue_reindex(self, model_id: str, catalog_id: UUID, *, user_id: int | None = None) -> int:
-        # 复用知识库仓储在同一数据库事务内完成文档状态切换、重建入队与通知。
-        return await KnowledgeRepository(self.session).queue_reindex_for_model(model_id, catalog_id, user_id=user_id)
 
     async def notify_change(self, revision: CatalogRevision) -> int:  # 声明异步 notify_change 入口，具体输入和返回值由签名约束。
         # PostgreSQL 在事务成功提交后才向其他进程送出通知。

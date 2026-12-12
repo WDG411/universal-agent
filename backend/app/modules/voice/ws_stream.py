@@ -10,7 +10,6 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext, suppress
 import json
-import math
 from typing import Any
 from uuid import UUID
 
@@ -32,9 +31,13 @@ from app.modules.auth.sessions import AccessIdentity, authorized_user
 from app.modules.auth.streams import _wait_for_revocation
 from app.modules.runs.service import ChatService
 
-from .pipeline import FastSentenceSplitter, VoiceTurnInput, VoiceTurnPipeline
-from .schemas import VOICE_SPEED_MAX, VOICE_SPEED_MIN
+from .pipeline import FastSentenceSplitter, VoiceTurnPipeline
 from .service import VoiceService
+from .session_config import (
+    apply_session_start_payload,
+    build_initial_session_config,
+    build_voice_turn_input,
+)
 
 __all__ = [
     "FastSentenceSplitter",
@@ -195,17 +198,7 @@ async def handle_voice_websocket(
             default_error_code="VOICE_WS_ERROR",
         )
 
-        session_cfg: dict[str, Any] = {
-            "thread_id": None,
-            "asr_model_id": "local:sensevoice-small",
-            "voice_id": None,
-            "system_model_id": "local:edge-tts:zh-CN-XiaoxiaoNeural",
-            "speed": 1.0,
-            "kb_ids": [],
-            "models": {},
-            "stream_pcm": False,
-            "client_tts": False,
-        }
+        session_cfg = build_initial_session_config(stream_pcm=False)
         pcm_buffer = bytearray()
         turn_counter = 0
 
@@ -222,64 +215,18 @@ async def handle_voice_websocket(
                     await send_json_safe({"type": "audio_abort", "turn_id": turn_counter})
 
         async def run_turn(turn_id: int, wav_bytes: bytes | None, pre_text: str | None) -> None:
-            thread_raw = session_cfg.get("thread_id")
-            if not thread_raw:
-                await send_json_safe({"type": "error", "code": "MISSING_THREAD", "message": "缺少会话 ID"})
-                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-                return
-            try:
-                thread_uuid = UUID(str(thread_raw))
-            except ValueError:
-                await send_json_safe({"type": "error", "code": "INVALID_THREAD", "message": "会话 ID 格式无效"})
-                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-                return
-
-            raw_voice_id = session_cfg.get("voice_id")
-            raw_kb_ids = session_cfg.get("kb_ids")
-            raw_speed = session_cfg.get("speed")
-            raw_models = session_cfg.get("models")
-            try:
-                voice_uuid = UUID(str(raw_voice_id)) if raw_voice_id else None
-                if raw_kb_ids is None:
-                    kb_ids: list[UUID] = []
-                elif isinstance(raw_kb_ids, list):
-                    kb_ids = [UUID(str(x)) for x in raw_kb_ids]
-                else:
-                    raise TypeError("kb_ids 必须为数组")
-
-                speed_val = 1.0 if raw_speed is None else float(raw_speed)
-                if not math.isfinite(speed_val):
-                    raise ValueError("speed 必须为有限数值")
-                speed = max(VOICE_SPEED_MIN, min(VOICE_SPEED_MAX, speed_val))
-
-                if raw_models is None:
-                    models_map: dict[str, str] = {}
-                elif isinstance(raw_models, dict) and all(
-                    isinstance(k, str) and isinstance(v, str) for k, v in raw_models.items()
-                ):
-                    models_map = dict(raw_models)
-                else:
-                    raise TypeError("models 必须为字符串键值映射")
-            except (ValueError, TypeError):
-                await send_json_safe({"type": "error", "code": "INVALID_SESSION_CONFIG", "message": "会话参数格式无效"})
-                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
-                return
-
-            turn_input = VoiceTurnInput(
+            turn_input, err = build_voice_turn_input(
                 user_id=identity.user_id,
-                thread_id=thread_uuid,
-                asr_model_id=str(session_cfg.get("asr_model_id") or "local:sensevoice-small"),
-                voice_id=voice_uuid,
-                system_model_id=str(session_cfg.get("system_model_id")) if session_cfg.get("system_model_id") else None,
-                speed=speed,
-                kb_ids=kb_ids,
-                models=models_map,
-                audio_bytes=wav_bytes,
-                text=pre_text,
-                stream_pcm=bool(session_cfg.get("stream_pcm")),
-                skip_tts=bool(session_cfg.get("client_tts")),
-                max_tts_concurrency=4,
+                session_cfg=session_cfg,
+                wav_bytes=wav_bytes,
+                text_override=pre_text,
             )
+            if err is not None or turn_input is None:
+                code, message = err or ("INVALID_SESSION_CONFIG", "会话参数格式无效")
+                await send_json_safe({"type": "error", "code": code, "message": message})
+                await send_json_safe({"type": "done", "turn_id": turn_id, "status": "error"})
+                return
+
             adapter = _WsVoiceTransportAdapter(
                 turn_id=turn_id,
                 send_json=send_json_safe,
@@ -329,23 +276,7 @@ async def handle_voice_websocket(
                 if cmd == "ping":
                     await send_json_safe({"type": "pong"})
                 elif cmd == "session_start":
-                    for key in (
-                        "thread_id",
-                        "asr_model_id",
-                        "voice_id",
-                        "system_model_id",
-                        "speed",
-                        "kb_ids",
-                        "models",
-                        "stream_pcm",
-                        "client_tts",
-                    ):
-                        if key in data:
-                            session_cfg[key] = data[key]
-                    if data.get("voice_id") and "system_model_id" not in data:
-                        session_cfg["system_model_id"] = None
-                    elif data.get("system_model_id") and "voice_id" not in data:
-                        session_cfg["voice_id"] = None
+                    apply_session_start_payload(session_cfg, data, allow_stream_pcm=True)
                     pcm_buffer.clear()
                     await send_json_safe({"type": "ready"})
                 elif cmd == "interrupt":

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import BinaryIO, Protocol
 import zipfile
 
+from .archive_manager import is_offline_tts_ready
 from .audio_codec import SpeechInputError
 from .onnx_package import (
     MAX_ONNX_ARCHIVE_FILES,
@@ -51,7 +52,7 @@ class GptSovitsVoiceAssets:
 
 
 class VoicePackageHandler(Protocol):
-    """单个自有音色包引擎的探测与安全校验策略接口。"""
+    """单个自有音色包引擎的探测、安全校验与运行时目录就绪检测策略接口。"""
 
     @property
     def model_id(self) -> str: ...
@@ -72,6 +73,8 @@ class VoicePackageHandler(Protocol):
 
     def validate_assets(self, entry_parts: list[tuple[str, ...]]) -> None: ...
 
+    def is_dir_ready(self, voice_dir: Path) -> bool: ...
+
 
 class SherpaOnnxPackageHandler:
     model_id = "local:sherpa-onnx"
@@ -90,6 +93,9 @@ class SherpaOnnxPackageHandler:
             raise SpeechInputError("音色包中未找到 .onnx 模型文件")
         if not has_tokens:
             raise SpeechInputError("音色包中未找到 tokens.txt 词表文件")
+
+    def is_dir_ready(self, voice_dir: Path) -> bool:
+        return is_offline_tts_ready(voice_dir)
 
 
 class GptSovitsPackageHandler:
@@ -112,9 +118,12 @@ class GptSovitsPackageHandler:
         if not has_pth:
             raise SpeechInputError("GPT-SoVITS 音色包中未找到 .pth 权重文件")
 
+    def is_dir_ready(self, voice_dir: Path) -> bool:
+        return is_gptsovits_dir_ready(voice_dir)
+
 
 class VoicePackageRegistry:
-    """自有音色包处理器注册表：统一执行安全校验并分发到匹配的引擎处理器。"""
+    """自有音色包处理器注册表：统一执行安全校验、运行时目录检测并分发到匹配的引擎处理器。"""
 
     def __init__(self, handlers: tuple[VoicePackageHandler, ...] = ()) -> None:
         self._handlers: list[VoicePackageHandler] = list(handlers)
@@ -129,6 +138,12 @@ class VoicePackageRegistry:
 
     def get(self, model_id: str) -> VoicePackageHandler | None:
         return self._by_model_id.get(model_id)
+
+    def is_dir_ready(self, model_id: str, voice_dir: Path) -> bool:
+        handler = self._by_model_id.get(model_id)
+        if handler is not None:
+            return handler.is_dir_ready(voice_dir)
+        return is_offline_tts_ready(voice_dir)
 
     def inspect_and_validate(self, archive: bytes | BinaryIO) -> DetectedVoicePackage:
         """逐块读取音色包，完成完整性、解压限制与资产校验。"""

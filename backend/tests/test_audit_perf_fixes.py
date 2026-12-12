@@ -23,6 +23,7 @@ from app.infra.speech import DashScopeSpeech, SpeechProviderError
 from app.infra.speech.providers import gptsovits
 from app.infra.speech.providers.base import TtsRequest
 from app.modules.auth.sessions import AccessIdentity
+from app.modules.knowledge.model_reference_guard import KnowledgeReferenceGuard
 from app.modules.knowledge.repository import KnowledgeRepository
 from app.modules.models import catalog_sync
 from app.modules.models.repository import ModelCatalogRepository
@@ -56,8 +57,14 @@ async def test_clear_model_references_clears_embedding_fixes_started_at_and_fail
             executed_sql.append(sql)
             return []
 
-    repo = ModelCatalogRepository(_FakeSession())  # type: ignore[arg-type]
+    session = _FakeSession()
+    repo = ModelCatalogRepository(session)  # type: ignore[arg-type]
     await repo.clear_model_references(["emb-1"], user_id=42)
+    assert any("DELETE FROM model_catalog.role_bindings" in s for s in executed_sql)
+    assert not any("knowledge." in s for s in executed_sql)
+
+    guard = KnowledgeReferenceGuard(session)  # type: ignore[arg-type]
+    await guard.clear_references(42, ["emb-1"])
 
     assert any("UPDATE knowledge.bases SET embedding_model=" in s for s in executed_sql)
     job_updates = [s for s in executed_sql if "UPDATE knowledge.ingestion_jobs" in s]

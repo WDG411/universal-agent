@@ -30,8 +30,8 @@
 
 | 层级 | 技术选型 |
 | --- | --- |
-| **后端服务** | FastAPI、LangChain / LangGraph（持久化 Checkpoint）、LiveKit SFU 实时语音管线、独立异步入库 Worker |
-| **数据与存储** | PostgreSQL 16（6 Schema、全库逻辑外键规范）、Milvus 3.0、MinIO（知识库原文/断点、自有音色包与系统语音模型）、Redis（RBAC/列表缓存、限流、幂等、SSE Streams、实时指标与发版推送） |
+| **后端服务** | FastAPI、LangChain / LangGraph（持久化 Checkpoint）、RabbitMQ 事务性发件箱与阶梯重试/DLQ 事件总线（`RABBITMQ_ENABLED`）、LiveKit SFU 实时语音管线、独立异步入库 Worker |
+| **数据与存储** | PostgreSQL 16（含 `infra.outbox_events` / `infra.consumed_events`，全库逻辑外键规范与统一 `PgListenLoop` 监听）、RabbitMQ（`agent.events` / `10s->60s->300s` 阶梯重试 / `agent.dlq`）、Milvus 3.0、MinIO（知识库原文/断点、自有音色包与系统语音模型）、Redis（RBAC/列表缓存、限流、幂等、SSE Streams、实时指标与发版推送） |
 | **前端工作台** | React 19、TypeScript（strict）、Vite 8、Vitest、Tailwind CSS v4、Zustand、TanStack Query / Table、Recharts（按需懒加载）、LiveKit Client（按需动态加载）、Radix UI |
 
 ## 目录结构

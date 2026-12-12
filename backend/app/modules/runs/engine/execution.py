@@ -1,7 +1,6 @@
 # 将发送或恢复命令转换为 LangGraph 输入。会话 ID 同时用作历史查询与恢复的检查点键。
 
 from collections.abc import AsyncGenerator, Callable
-from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 import time
 from typing import Any
@@ -108,47 +107,40 @@ class RunExecution:
         translator = GraphEventTranslator(run_id=run_id, thread_id=thread_id)
         incoming_user_message = _extract_incoming_user_message(graph_input)
 
+        async def _before_finalize(active_translator: GraphEventTranslator) -> None:
+            if not active_translator.interrupted:
+                await persist_turn_completed(target_graph, config)
+
         async def _stream() -> AsyncGenerator[RunEvent, None]:
-            yield translator.start_event()
-            try:
-                raw_stream = target_graph.astream(
-                    graph_input,
+            async for event in translator.stream(
+                graph=target_graph,
+                graph_input=graph_input,
+                config=config,
+                context=context,
+                before_finalize=_before_finalize,
+            ):
+                yield event
+
+            summary = translator.summary
+            if on_summary is not None and summary is not None:
+                on_summary(summary)
+
+            if (
+                self.review_strategy is not None
+                and summary is not None
+                and summary.status != "error"
+                and not translator.interrupted
+            ):
+                self.compliance_coordinator.schedule(
+                    graph=target_graph,
                     config=config,
+                    summary=summary,
+                    snapshot=translator.last_snapshot,
+                    review_strategy=self.review_strategy,
                     context=context,
-                    stream_mode=["tasks", "messages", "updates"],
-                    subgraphs=True,
+                    incoming_user_message=incoming_user_message,
+                    checkpoint_write_lock=checkpoint_write_lock,
+                    on_compliance_violation=on_compliance_violation,
                 )
-                async with aclosing(raw_stream) as aiter:
-                    async for namespace, mode, chunk in aiter:
-                        for event in translator.handle_chunk(namespace, mode, chunk):
-                            yield event
-
-                if not translator.interrupted:
-                    await persist_turn_completed(target_graph, config)
-
-                for event in await translator.finalize(target_graph, config):
-                    yield event
-
-                summary = translator.summary
-                if on_summary is not None and summary is not None:
-                    on_summary(summary)
-
-                if self.review_strategy is not None and not translator.interrupted and summary is not None:
-                    self.compliance_coordinator.schedule(
-                        graph=target_graph,
-                        config=config,
-                        summary=summary,
-                        snapshot=translator.last_snapshot,
-                        review_strategy=self.review_strategy,
-                        context=context,
-                        incoming_user_message=incoming_user_message,
-                        checkpoint_write_lock=checkpoint_write_lock,
-                        on_compliance_violation=on_compliance_violation,
-                    )
-            except Exception as exc:  # noqa: BLE001
-                for event in translator.handle_error(exc):
-                    yield event
-                if on_summary is not None and translator.summary is not None:
-                    on_summary(translator.summary)
 
         return _stream()

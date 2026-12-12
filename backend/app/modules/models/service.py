@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Collection, Iterable, Sequence
 from contextlib import asynccontextmanager
-from typing import Any, Protocol
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -31,6 +31,12 @@ from .catalog_sync import (
     refresh_model_catalog,
 )
 from .models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
+from .reference_guard import (
+    ModelReferenceGuard,
+    RoleBindingReferenceGuard,
+    build_registered_reference_guards,
+    run_model_reindex_hooks,
+)
 from .repository import ModelCatalogRepository
 from .schemas import (
     BailianPlatformQuotasResponse,
@@ -65,7 +71,6 @@ from .speech_service import (
 )
 
 __all__ = [
-    "KnowledgeReferenceGuard",
     "ModelCatalogService",
     "ModelReferenceGuard",
     "RoleBindingReferenceGuard",
@@ -78,58 +83,6 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
-
-
-class ModelReferenceGuard(Protocol):
-    """跨领域模型引用守卫协议（Plugin Seam）：隔离目录服务与角色、知识库、语音等下游依赖。"""
-
-    @property
-    def name(self) -> str: ...
-
-    async def find_references(self, user_id: int, model_ids: Collection[str]) -> list[Any]: ...
-
-    async def clear_references(self, user_id: int, model_ids: Collection[str]) -> None: ...
-
-
-class RoleBindingReferenceGuard:
-    """角色绑定引用守卫：检查并清理默认职责绑定（及目录内关联引用）。"""
-
-    def __init__(self, repo: ModelCatalogRepository) -> None:
-        self._repo = repo
-
-    @property
-    def name(self) -> str:
-        return "roles"
-
-    async def find_references(self, user_id: int, model_ids: Collection[str]) -> list[str]:
-        return await self._repo.referenced_roles(model_ids, user_id)
-
-    async def clear_references(self, user_id: int, model_ids: Collection[str]) -> None:
-        await self._repo.clear_model_references(model_ids, user_id)
-
-
-class KnowledgeReferenceGuard:
-    """知识库与入库任务引用守卫：检查知识库重排引用与活跃入库任务。"""
-
-    def __init__(self, repo: ModelCatalogRepository) -> None:
-        self._repo = repo
-
-    @property
-    def name(self) -> str:
-        return "knowledge"
-
-    async def find_references(
-        self, user_id: int, model_ids: Collection[str],
-    ) -> list[tuple[str, Any]]:
-        bases = await self._repo.referenced_knowledge_bases(model_ids, user_id)
-        jobs = await self._repo.referenced_ingestion_jobs(model_ids, user_id)
-        refs: list[tuple[str, Any]] = [("knowledge_base", name) for name in bases]
-        refs.extend(("ingestion_job", job) for job in jobs)
-        return refs
-
-    async def clear_references(self, user_id: int, model_ids: Collection[str]) -> None:
-        # 知识库重排字段与活跃入库任务随 ModelCatalogRepository.clear_model_references 原子清理
-        return None
 
 
 class VoiceProfileReferenceGuard:
@@ -179,7 +132,7 @@ class ModelCatalogService:
             if reference_guards is not None
             else (
                 RoleBindingReferenceGuard(self.repo),
-                KnowledgeReferenceGuard(self.repo),
+                *build_registered_reference_guards(self.session),
                 VoiceProfileReferenceGuard(self.session),
             )
         )
@@ -417,7 +370,9 @@ class ModelCatalogService:
         for model in models:
             model.catalog_id = uuid4()
             await self.session.flush()
-            count += await self.repo.queue_reindex(model.id, model.catalog_id, user_id=model.user_id)
+            count += await run_model_reindex_hooks(
+                self.session, model.id, model.catalog_id, user_id=model.user_id,
+            )
         return count
 
     async def _check_unused(self, model_ids: Collection[str], user_id: int) -> None:

@@ -12,24 +12,24 @@ backend/app/
 ├── http.py                  # 请求日志、错误映射、CORS（暴露 X-Voice-Speed-Applied 与 X-Request-ID）
 ├── core/                    # 配置（统一 APP_SECRET_KEY + MinioSettings / VoiceSettings / LiveKitSettings / RAGSettings）、日志、错误、安全与加解密原语（crypto.py）
 ├── common/                  # 可跨模块复用的类型与精简解耦的默认系统提示词元数据（prompts.py）
-├── infra/                   # PostgreSQL、MinIO 对象存储（object_storage.py）、system_models/system_settings、Checkpoint、事件循环安全 Redis、限流/幂等、指标采集、发信邮箱池、Milvus、LLM（strategies + factory + registry + rerank `Reranker` Protocol）、model_quota 与语音（speech/archive_manager + onnx_package + package_registry + pcm_decoder + providers/{base,edge_tts,sherpa_onnx,gptsovits,dashscope_tts,local_qwen_asr,local_qwen_tts} + audio_codec + ws_protocol + dashscope）
+├── infra/                   # PostgreSQL（含统一 LISTEN/NOTIFY `pg_listener.py`：`PgListenLoop` / `PgNotificationMux`）、RabbitMQ 事务性发件箱与事件总线（`mq/{topology,models,outbox,broker,consumer,handlers}.py`）、MinIO 对象存储（object_storage.py）、system_models/system_settings、Checkpoint、事件循环安全 Redis、限流/幂等、指标采集、发信邮箱池、Milvus、LLM（strategies + factory + registry + rerank `Reranker` Protocol）、model_quota 与语音（speech/archive_manager + onnx_package + package_registry + pcm_decoder + providers/{base,edge_tts,sherpa_onnx,gptsovits,dashscope_tts,local_qwen_asr,local_qwen_tts} + audio_codec + ws_protocol + dashscope）
 └── modules/
     ├── auth/                # 账户、用户名/邮箱双模式登录、实时查重、邮箱验证码注册、JWT、可撤销会话、刷新轮换与 RBAC 权限
-    ├── app_updates/         # Android 原生客户端发版 Webhook、Redis 持久化兜底与 SSE 实时推送广播中心（AndroidReleaseHub）
+    ├── app_updates/         # Android 原生客户端发版路由（router.py）+ 领域服务与广播中心（service.py：`AndroidReleaseService` / `AndroidReleaseHub` + 领域异常）
     ├── console/             # 系统管理控制台（routers/* 拆分路由 + service.py 门面 + 6 子域服务 + users/roles/content 拆分页仓储 + analytics/*）
     ├── conversations/       # 会话元数据、归属、标题、置顶（pinned_at）与删除
     ├── runs/                # 执行校验、尝试记录、Redis Streams 断线续传缓冲、PostReplyComplianceCoordinator、ThreadEventBus（/api/chat/events）与 SSE API
     │   └── engine/          # LangGraph 主图、按知识库动态裁剪工具的 workflows、模型策略、StreamingComplianceMonitor、checkpoint_writer、事件翻译与历史适配
     ├── voice/               # 语音领域编排（service.py）、统一流式语音管线（pipeline.py `VoiceTurnPipeline`）、LiveKit WebRTC 双通道与服务端 420ms VAD（webrtc_session.py）、单连接 SSE（chat_stream.py）、全双工二进制 WS（ws_stream.py，支持 client_tts）、语义打断（barge_in.py）、端侧 SenseVoice 模型分发（/asr-model/*）与音色包 LRU 缓存（package_store.py + garbage_collector.py）
-    ├── knowledge/           # 知识库门面（service.py）+ document_service.py + vector_cleanup.py
+    ├── knowledge/           # 知识库门面（service.py）+ document_service.py + vector_cleanup.py + model_reference_guard.py（向 models 注册插件）+ mq_handlers.py
     │   ├── ingestion/       # 分块建议、MinerU 解析、parse 后 LLM 修复优化（repairer.py / document_repair）、分块、队列消费
     │   └── retrieval/       # 查询扩展、按文档向量模型动态聚合的多集合召回、RRF 融合与重排（面向 Reranker Protocol 解耦）
-    └── models/              # 模型目录门面（service.py）+ ModelReferenceGuard + bailian_service.py + bailian_catalog.py + speech_service.py + catalog_sync 运行时同步器
+    └── models/              # 模型目录门面（service.py）+ reference_guard.py（ModelReferenceGuard 插件协议与注册表）+ bailian_service.py + bailian_catalog.py + speech_service.py + catalog_sync 运行时同步器
 ```
 
 - HTTP 路由负责鉴权、输入验证和响应编码。业务服务协调仓储与能力；复杂模块按深度模块（Deep Module）原则收口接口并拆分子域：
   - `console/router.py` 拆分为 `routers/{deps,users_router,roles_router,content_router,mail_router}.py`，`console/service.py` 组合 6 个子域服务，`console/analytics.py` 拆出 `analytics_metrics.py` 与 `analytics_schemas.py`；
-  - `models/service.py` 组合 `ModelReferenceGuard`（集中校验默认职责、知识库、历史入库与私有音色引用约束）、`bailian_service.py` 与 `speech_service.py`，`models/catalog_sync.py` 负责运行时 `ModelRegistry` 快照构建与 `LISTEN/NOTIFY` 失效同步；
+  - `models/reference_guard.py` 提供 `ModelReferenceGuard` 插件协议与注册表（`register_model_reference_guard` / `register_model_reindex_hook`），`knowledge/model_reference_guard.py` 在知识库模块加载时反向注册引用守卫与向量重建钩子，彻底消除 `models <-> knowledge` 循环依赖（由 `test_internal_imports.py` 静态门禁守护）；`models/service.py` 组合插件守卫、`bailian_service.py` 与 `speech_service.py`，`models/catalog_sync.py`、`knowledge/notifications.py`、`knowledge/ingestion/worker.py` 与 `auth/streams.py` 统一复用 `infra/pg_listener.py`（`PgListenLoop` / `PgNotificationMux`，支持指数退避重连与取消安全）；
   - `infra/llm/strategies.py` 采用 Strategy + Registry + Template Method 对接四大平台官方包，`infra/llm/rerank.py` 提供 `Reranker` Protocol 抽象以解耦检索层与具体重排厂商实现（`DashScopeReranker` 等），`infra/model_quota.py` 负责调用额度消耗累加及百炼 403 `AllocationQuota.FreeTierOnly` 即时熔断标记；
   - `knowledge/service.py` 组合 `document_service.py` 与 `vector_cleanup.py`；上传原始文件与解析断点（`_checkpoints/{doc_id}/`）均存 MinIO 独立业务桶（`infra/object_storage.py`，PG `documents.storage_path` 记录 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{ext}`，兼容存量本地路径），知识库实现零本地磁盘持久化；`ParentChunkRepository.fetch_scoped_configs` 按范围内已启用就绪文档的实际向量模型动态聚合，采用确定性多库配置合并（`_merge_scoped_configs`）并执行多集合 RRF 融合检索；
   - `infra/speech/` 与 `modules/voice/` 采用策略、管线与存储分离设计：
@@ -40,9 +40,10 @@ backend/app/
     - `providers/local_qwen_tts.py` 对接可选本地 GPU **Qwen3-TTS** HTTP 服务（配置 `LOCAL_TTS_URL` 时启用 4 个音色：`serena` / `aiden` / `ono_anna` / `sohee`）；`providers/edge_tts.py` 提供 3 个免费微软神经系统音色（`Xiaoxiao` 晓晓、`Yunxi` 云希、`HiuMaan` 晓曼·粤语），系统音色不混入用户付费 API 模型，且不做跨音色静默降级；
     - `package_registry.py`（OCP 策略注册表）自动识别用户上传的自有 **Piper ONNX** 与 **GPT-SoVITS** 音色压缩包（含 Zip Bomb / Zip Slip 防护），`modules/voice/package_store.py`（`VoicePackageStore`）封装流式上传至 MinIO `voice-models` 桶、临时目录（`VOICE_STORAGE_DIR/tmp`，避开 `/tmp` tmpfs）、按需解压至默认 XDG 缓存目录（`$XDG_CACHE_HOME/agent-react/voice`，默认 `~/.cache/agent-react/voice`）与 `VOICE_CACHE_MAX_BYTES`（默认 2 GiB）按 mtime LRU 淘汰；`garbage_collector.py` 豁免 `system/` 前缀；
     - `providers/gptsovits.py` 对接多端点 `api_v2.py` 推理服务（同引擎多端点切换 + 30s 短时熔断，全部不可达时直接明确报错）；全链路（Edge / Piper ONNX / GPT-SoVITS / DashScope CosyVoice & Sambert）统一透传语速参数，并下发 `X-Voice-Speed-Applied: server` 响应头；
-  - `modules/app_updates/router.py`（`AndroidReleaseHub`）接收 GitHub Actions 构建完成 Webhook（校验 `X-Webhook-Secret` 与受信任 GitHub HTTPS APK 域名），写入 Redis（30 天 TTL 兜底重启）并通过 `/api/app/android-release/events` SSE 秒级推送至在线客户端。
+  - `modules/app_updates/` 拆分 `router.py` 与 `service.py`（`AndroidReleaseService` / `AndroidReleaseHub` + `DeploySecretUnconfiguredError` / `WebhookSecretInvalidError` 领域异常），接收 GitHub Actions 构建完成 Webhook（校验 `X-Webhook-Secret` 与受信任 GitHub HTTPS APK 域名），写入 Redis（30 天 TTL 兜底重启）并通过 `/api/app/android-release/events` SSE 秒级推送至在线客户端；
+  - **RabbitMQ 异步事件总线与事务性发件箱（`backend/app/infra/mq/`）**：由 `RABBITMQ_ENABLED` 开关控制（关闭时保持同步/本地无缝回退）；采用 Transactional Outbox（`infra.outbox_events`）+ 三级阶梯延迟重试队列（`agent.retry`：`10s -> 60s -> 300s`）+ 死信队列（`agent.dlx` → `agent.dlq`）+ `IdempotentEventDispatcher`（基于 `infra.consumed_events` 实现消费幂等去重），解耦三条高耗时/跨存储异步管线：`resource.cleanup.requested`（删号/删库/删文档后的 Milvus + MinIO 资源清理）、`knowledge.ingest.requested`（知识库文档入库触发）与 `chat.compliance.check`（回复后异步合规复核）。
 - **依赖方向严格单向且由静态 AST 测试强制门禁**（`backend/tests/test_internal_imports.py` 的 `test_layer_dependency_boundaries`）：
-  - `modules -> (core, common, infra)`，禁止 `core`/`common`/`infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；
+  - `modules -> (core, common, infra)`，禁止 `core`/`common`/`infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`，禁止 `models` 反向依赖 `knowledge`；
   - `modules/runs/engine/` 禁止依赖 `fastapi` 或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止依赖 `fastapi`；
   - `system` schema ORM 模型与 `is_registration_enabled` / `get_system_prompt_overrides` 查询下沉在 `app/infra/system_models.py` 与 `app/infra/system_settings.py`。
 - **统一主密钥、可逆口令存储架构决策（SEC-01）与 Fail-Closed 端到端密文传输（SEC-02）**：
@@ -66,12 +67,12 @@ frontend/src/
 │   │   ├── components/      # 会话视图、置顶会话排序、记忆化单轮历史、稳定代码块 MarkdownBlock、滚动同步、紧凑单行输入控件与账号菜单
 │   │   ├── execution/       # 运行过程与工具展示
 │   │   ├── hitl/            # 人工输入和决策卡片
-│   │   └── voice/           # LiveKit WebRTC 双通道（useLiveKitVoiceCall 动态懒加载 livekit-client）与经典全双工通话/双层 Barge-in（useVoiceSession / useVoiceChatStream）、无 React 依赖有序音频帧播放器（AudioFrameQueuePlayer）、统一 Select 个人音色管理（VoiceProfileList）与自有音色包导入导出
+│   │   └── voice/           # LiveKit WebRTC 双通道（useLiveKitVoiceCall 动态懒加载 livekit-client）与经典全双工通话/双层 Barge-in（useVoiceCallController + 纯状态机 voiceCallReducer / useVoiceSession / useVoiceChatStream）、无 React 依赖有序音频帧播放器（AudioFrameQueuePlayer）、统一 Select 个人音色管理（VoiceProfileList）与自有音色包导入导出
 │   ├── diagnostics/         # 多标签侧边工作面板（InspectorDrawer 关闭态零订阅，SseInspectorView + SourceTabView）
 │   ├── knowledge/           # 知识库工作区、纯计算模型选项解析（hooks/useKnowledgeModelOptions.ts）、KnowledgeChunkSettingsForm 分块配置与 MinerU 设置页
 │   └── models/              # 模型控制台、免费额度追踪展示与领域内自动选型
 ├── protocol/                # 按业务域拆分的强类型 DTO（auth.ts / conversations.ts / models.ts / knowledge.ts / console.ts / voice.ts + api.ts Barrel 兼容重导出 + events.ts / voice.ts 穷尽式 SSE 解码器）
-├── shared/                  # 统一 401 刷新与跨标签守卫（api/token.ts + api/http.ts + api/error.ts）、共享 JSON/FormData SSE 流读取器（api/sse.ts）、通用剪贴板 Hook（hooks/useClipboardCopy.ts）、端到端密文解密（lib/secretTransport.ts）、移动端视口同步、版本轮询与共享 UI 基元
+├── shared/                  # 统一 401 刷新与跨标签守卫（api/token.ts + api/http.ts + api/error.ts）、共享 JSON/FormData SSE 流读取器（api/sse.ts）、通用剪贴板 Hook（hooks/useClipboardCopy.ts）、端到端密文解密与统一密文字段状态（lib/secretTransport.ts + hooks/useTransportSecretField.ts）、移动端视口同步、版本轮询与共享 UI 基元
 └── styles/                  # Tailwind v4 入口与全局排版/Markdown 样式
 ```
 

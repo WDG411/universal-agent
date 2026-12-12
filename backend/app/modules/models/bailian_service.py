@@ -187,7 +187,7 @@ class BailianIntegrationService:
                 try:
                     return BailianPlatformQuotasResponse.model_validate(cached)
                 except Exception:  # noqa: BLE001
-                    pass
+                    logger.warning("百炼限流缓存反序列化失败，回源拉取", platform_id=str(platform.id), exc_info=True)
 
         client = self._build_client(platform)
         saved_names = await self.repo.platform_model_names(platform.id)
