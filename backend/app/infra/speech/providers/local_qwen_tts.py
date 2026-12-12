@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from ..audio_codec import SpeechProviderError
+from ..http_client import EndpointCircuitBreaker, LocalSpeechHttpClient
 from .base import SpeechEmptyAudioError, TtsRequest
 
 
@@ -75,33 +75,33 @@ class LocalQwenTtsAdapter:
         connect_timeout: float = 3.0,
         read_timeout: float = 60.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        circuit_breaker: EndpointCircuitBreaker | None = None,
     ) -> None:
-        self._base_url = base_url.strip().rstrip("/")
         self._speaker = speaker.strip()
         self._language = language.strip() or "Chinese"
         self._instruct = instruct.strip() if instruct and instruct.strip() else None
-        self._api_token = api_token.strip()
-        self._connect_timeout = connect_timeout
-        self._read_timeout = read_timeout
-        self._transport = transport
+        self._http = LocalSpeechHttpClient(
+            base_url=base_url,
+            service_name="本地 GPU TTS",
+            unconfigured_message="未配置本地 GPU TTS 服务地址（LOCAL_TTS_URL）",
+            api_token=api_token,
+            connect_timeout=connect_timeout,
+            read_timeout=read_timeout,
+            transport=transport,
+            circuit_breaker=circuit_breaker,
+        )
 
     @property
     def name(self) -> str:
         return f"qwen3-tts:{self._speaker}"
 
     def is_available(self) -> bool:
-        return bool(self._base_url)
+        return self._http.is_available()
 
     async def synthesize(self, request: TtsRequest) -> AsyncGenerator[bytes, None]:
-        if not self._base_url:
-            raise SpeechProviderError("未配置本地 GPU TTS 服务地址（LOCAL_TTS_URL）")
         text = request.text.strip()
         if not text:
             raise SpeechEmptyAudioError("合成文本为空")
-
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if self._api_token:
-            headers["Authorization"] = f"Bearer {self._api_token}"
 
         payload: dict[str, object] = {
             "text": text,
@@ -113,38 +113,12 @@ class LocalQwenTtsAdapter:
         if self._instruct:
             payload["instruct"] = self._instruct
 
-        timeout = httpx.Timeout(
-            connect=self._connect_timeout,
-            read=self._read_timeout,
-            write=10.0,
-            pool=5.0,
-        )
-        url = f"{self._base_url}/v1/tts"
-        emitted = False
-
-        try:
-            async with httpx.AsyncClient(
-                timeout=timeout,
-                trust_env=False,
-                transport=self._transport,
-            ) as client:
-                async with client.stream("POST", url, json=payload, headers=headers) as response:
-                    if response.status_code != 200:
-                        raw_err = await response.aread()
-                        detail = raw_err.decode("utf-8", errors="replace").strip()[:300]
-                        raise SpeechProviderError(
-                            f"本地 GPU TTS 合成失败（HTTP {response.status_code}）：{detail or 'upstream error'}"
-                        )
-                    async for chunk in response.aiter_bytes(chunk_size=16_384):
-                        if chunk:
-                            emitted = True
-                            yield chunk
-        except SpeechProviderError:
-            raise
-        except httpx.TimeoutException as exc:
-            raise SpeechProviderError(f"本地 GPU TTS 请求超时：{exc}") from exc
-        except httpx.HTTPError as exc:
-            raise SpeechProviderError(f"无法连接本地 GPU TTS 服务：{exc}") from exc
-
-        if not emitted:
-            raise SpeechEmptyAudioError("本地 GPU TTS 未返回任何音频数据")
+        async for chunk in self._http.stream_post(
+            "/v1/tts",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+            chunk_size=16_384,
+            error_prefix="本地 GPU TTS 合成失败",
+            empty_audio_message="本地 GPU TTS 未返回任何音频数据",
+        ):
+            yield chunk

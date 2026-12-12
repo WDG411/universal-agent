@@ -6,10 +6,12 @@ from typing import Any
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage
+from langgraph.errors import InvalidUpdateError
 from langgraph.graph.state import CompiledStateGraph
 
 from .compliance_monitor import build_violation_notice
 from .schemas import ReviewDecision
+from .serialization import extract_pending_interrupt
 from .turn_timing import complete_turn_message, latest_assistant_reply, latest_user_message
 
 _TERMINAL_REPLY_NODES = frozenset({"chitchat", "normal"})
@@ -23,6 +25,12 @@ async def persist_turn_completed(
     if not hasattr(graph, "aupdate_state"):
         return
     snapshot = await graph.aget_state(config)
+    # 存在未决 HITL 中断或后续待执行节点时本轮尚未结束，跳过检查点落盘避免歧义写入。
+    if snapshot is not None and (
+        extract_pending_interrupt(snapshot) is not None
+        or getattr(snapshot, "next", None)
+    ):
+        return
     values = snapshot.values if snapshot and isinstance(snapshot.values, dict) else {}
     messages: list[BaseMessage] = list(values.get("messages") or [])
     update: dict[str, Any] = {
@@ -34,7 +42,14 @@ async def persist_turn_completed(
     completed_turn = complete_turn_message(messages)
     if completed_turn is not None:
         update["messages"] = [completed_turn]
-    await graph.aupdate_state(config, update)
+    try:
+        await graph.aupdate_state(config, update)
+    except InvalidUpdateError:
+        # 多分支并行图在终态未指定 as_node 时会触发歧义校验，优先取最近一次写入节点完成落盘。
+        writes = (snapshot.metadata or {}).get("writes") if snapshot else None
+        last_node = next(iter(writes), None) if isinstance(writes, dict) and writes else None
+        if last_node and last_node in getattr(graph, "nodes", ()):
+            await graph.aupdate_state(config, update, as_node=last_node)
 
 
 async def persist_compliance_violation(

@@ -26,14 +26,11 @@ from app.core.logging import get_logger
 from app.infra.garbage_collector import enforce_voice_cache_limit
 from app.infra.object_storage import get_object_storage, is_minio_uri, make_voice_object_key
 from app.infra.speech import (
-    LOCAL_GPTSOVITS_TTS_MODEL_ID,
     VOICE_PACKAGE_REGISTRY,
     DetectedVoicePackage,
     SpeechInputError,
     SpeechProviderError,
     extract_voice_zip,
-    is_gptsovits_dir_ready,
-    is_offline_tts_ready,
     remove_onnx_voice_dir,
 )
 
@@ -149,11 +146,7 @@ class VoicePackageStore:
 
     @staticmethod
     def _is_cache_ready(cache_dir: Path, model_id: str) -> bool:
-        return (
-            is_gptsovits_dir_ready(cache_dir)
-            if model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID
-            else is_offline_tts_ready(cache_dir)
-        )
+        return VOICE_PACKAGE_REGISTRY.is_dir_ready(model_id, cache_dir)
 
     async def ensure_runtime_dir(self, user_id: int, profile: VoiceProfile) -> Path:
         """为推理引擎准备可重建缓存目录；按 (user_id, voice_id) 单飞加锁，先解压至同级临时目录再原子切换。"""

@@ -24,6 +24,9 @@ from app.infra.speech import (
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
+    LOCAL_ONNX_TTS_MODEL_ID,
+    AsrAdapter,
+    AsrProviderRegistry,
     DashScopeSpeech,
     DashScopeTtsAdapter,
     EdgeTtsAdapter,
@@ -34,6 +37,7 @@ from app.infra.speech import (
     SpeechInputError,
     SpeechProviderError,
     TtsAdapter,
+    TtsAdapterFactory,
     TtsFallbackChain,
     TtsRequest,
     get_builtin_edge_voice,
@@ -101,13 +105,151 @@ def _voice_model_option(model: SpeechModelOption) -> VoiceModelOption:
     )
 
 
+class _ConfiguredLocalQwenAsrAdapter:
+    """将动态配置的 LOCAL_ASR_URL 包装为符合 AsrAdapter 协议的适配器。"""
+
+    @property
+    def name(self) -> str:
+        return LOCAL_ASR_QWEN3_ID
+
+    def is_available(self) -> bool:
+        return bool(settings.voice.normalized_local_asr_url)
+
+    async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
+        del language
+        base_url = settings.voice.normalized_local_asr_url
+        if not base_url:
+            raise ApplicationError(
+                "当前节点未配置本地 GPU ASR 服务地址（LOCAL_ASR_URL）",
+                status_code=503,
+                code="VOICE_ENDPOINT_UNCONFIGURED",
+            )
+        return await transcribe_local_qwen_asr(
+            base_url,
+            audio,
+            api_token=settings.app_secret,
+            connect_timeout=settings.voice.local_asr_connect_timeout,
+            read_timeout=settings.voice.local_asr_read_timeout,
+        )
+
+
+class _ConfiguredSenseVoiceAsrAdapter:
+    """将本地 SenseVoiceSmall CPU 识别封装为符合 AsrAdapter 协议的适配器。"""
+
+    @property
+    def name(self) -> str:
+        return LOCAL_ASR_SENSEVOICE_ID
+
+    def is_available(self) -> bool:
+        return True
+
+    async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
+        del language
+        return await transcribe_local_sensevoice(
+            settings.voice.sensevoice_path,
+            audio,
+            num_threads=settings.voice.num_threads,
+        )
+
+
+def _build_default_asr_registry() -> AsrProviderRegistry:
+    registry = AsrProviderRegistry()
+    registry.register(LOCAL_ASR_QWEN3_ID, _ConfiguredLocalQwenAsrAdapter)
+    registry.register(LOCAL_ASR_SENSEVOICE_ID, _ConfiguredSenseVoiceAsrAdapter)
+    return registry
+
+
+def _build_local_qwen_tts_plan(system_model_id: str, text: str | None) -> tuple[list[TtsAdapter], str]:
+    builtin = get_builtin_local_tts_voice(system_model_id)
+    assert builtin is not None
+    base_url = settings.voice.normalized_local_tts_url
+    if not base_url:
+        raise ApplicationError(
+            "当前节点未配置本地 GPU TTS 服务地址（LOCAL_TTS_URL）",
+            status_code=503,
+            code="VOICE_ENDPOINT_UNCONFIGURED",
+        )
+    spoken = text if text is not None else builtin.preview_text
+    return [
+        LocalQwenTtsAdapter(
+            base_url=base_url,
+            speaker=builtin.speaker,
+            language=builtin.language,
+            instruct=builtin.instruct,
+            api_token=settings.app_secret,
+            connect_timeout=settings.voice.local_tts_connect_timeout,
+            read_timeout=settings.voice.local_tts_read_timeout,
+        )
+    ], spoken
+
+
+def _build_edge_tts_plan(system_model_id: str, text: str | None) -> tuple[list[TtsAdapter], str]:
+    builtin = get_builtin_edge_voice(system_model_id)
+    assert builtin is not None
+    spoken = text if text is not None else builtin.preview_text
+    return [EdgeTtsAdapter(builtin.voice_name, synthesizer=synthesize_edge_tts)], spoken
+
+
+def _build_gptsovits_tts_plan(runtime_dir: Path, text: str | None) -> tuple[list[TtsAdapter], str]:
+    if not settings.voice.gptsovits_endpoints:
+        raise ApplicationError(
+            "未配置 GPT-SoVITS 推理服务地址，请先在服务端配置 VOICE_GPTSOVITS_ENDPOINTS",
+            status_code=503,
+            code="VOICE_ENDPOINT_UNCONFIGURED",
+        )
+    spoken = text if text is not None else _PREVIEW_TEXT
+    adapters: list[TtsAdapter] = [
+        GptSovitsTtsAdapter(
+            base_url=endpoint,
+            voice_dir=runtime_dir,
+            api_token=settings.app_secret,
+            connect_timeout=settings.voice.gptsovits_connect_timeout,
+            read_timeout=settings.voice.gptsovits_read_timeout,
+        )
+        for endpoint in settings.voice.gptsovits_endpoints
+    ]
+    return adapters, spoken
+
+
+def _build_sherpa_onnx_tts_plan(runtime_dir: Path, text: str | None) -> tuple[list[TtsAdapter], str]:
+    spoken = text if text is not None else _PREVIEW_TEXT
+    return [
+        SherpaOnnxTtsAdapter(
+            runtime_dir,
+            num_threads=settings.voice.num_threads,
+            synthesizer=synthesize_local_onnx_wav,
+        )
+    ], spoken
+
+
+def _build_default_tts_factory() -> TtsAdapterFactory:
+    factory = TtsAdapterFactory()
+    factory.register_system_voice(
+        "local-qwen3-tts",
+        lambda model_id: get_builtin_local_tts_voice(model_id) is not None,
+        _build_local_qwen_tts_plan,
+    )
+    factory.register_system_voice(
+        "local-edge-tts",
+        lambda model_id: get_builtin_edge_voice(model_id) is not None,
+        _build_edge_tts_plan,
+    )
+    factory.register_self_owned(LOCAL_GPTSOVITS_TTS_MODEL_ID, _build_gptsovits_tts_plan)
+    factory.register_self_owned(LOCAL_ONNX_TTS_MODEL_ID, _build_sherpa_onnx_tts_plan)
+    return factory
+
+
 class VoiceService:
     def __init__(
         self,
         *,
         package_store: VoicePackageStore | None = None,
+        asr_registry: AsrProviderRegistry | None = None,
+        tts_factory: TtsAdapterFactory | None = None,
     ) -> None:
         self.package_store = package_store or VoicePackageStore(get_storage=lambda: get_object_storage())
+        self.asr_registry = asr_registry or _build_default_asr_registry()
+        self.tts_factory = tts_factory or _build_default_tts_factory()
 
     async def _resolve_model(self, user_id: int, model_id: str, kind: SpeechModelKind) -> SpeechModelConnection:
         async with open_session() as session:
@@ -177,33 +319,10 @@ class VoiceService:
                 profiles[:] = await repo.list_owned(user_id)
 
     async def transcribe(self, user_id: int, model_id: str, audio: bytes) -> Transcription:
-        if model_id == LOCAL_ASR_QWEN3_ID:
-            base_url = settings.voice.normalized_local_asr_url
-            if not base_url:
-                raise ApplicationError(
-                    "当前节点未配置本地 GPU ASR 服务地址（LOCAL_ASR_URL）",
-                    status_code=503,
-                    code="VOICE_ENDPOINT_UNCONFIGURED",
-                )
+        local_adapter: AsrAdapter | None = self.asr_registry.resolve(model_id)
+        if local_adapter is not None:
             try:
-                text = await transcribe_local_qwen_asr(
-                    base_url,
-                    audio,
-                    api_token=settings.app_secret,
-                    connect_timeout=settings.voice.local_asr_connect_timeout,
-                    read_timeout=settings.voice.local_asr_read_timeout,
-                )
-            except SpeechProviderError as exc:
-                raise speech_error(exc) from exc
-            return Transcription(text=text)
-
-        if model_id == LOCAL_ASR_SENSEVOICE_ID:
-            try:
-                text = await transcribe_local_sensevoice(
-                    settings.voice.sensevoice_path,
-                    audio,
-                    num_threads=settings.voice.num_threads,
-                )
+                text = await local_adapter.transcribe(audio)
             except SpeechProviderError as exc:
                 raise speech_error(exc) from exc
             return Transcription(text=text)
@@ -381,32 +500,9 @@ class VoiceService:
     ) -> tuple[list[TtsAdapter], str]:
         """解析目标音色对应的 TtsAdapter 策略列表与实际播报文本，不做跨音色静默降级。"""
         if target.system_model_id is not None:
-            builtin_local_gpu = get_builtin_local_tts_voice(target.system_model_id)
-            if builtin_local_gpu is not None:
-                base_url = settings.voice.normalized_local_tts_url
-                if not base_url:
-                    raise ApplicationError(
-                        "当前节点未配置本地 GPU TTS 服务地址（LOCAL_TTS_URL）",
-                        status_code=503,
-                        code="VOICE_ENDPOINT_UNCONFIGURED",
-                    )
-                spoken = text if text is not None else builtin_local_gpu.preview_text
-                return [
-                    LocalQwenTtsAdapter(
-                        base_url=base_url,
-                        speaker=builtin_local_gpu.speaker,
-                        language=builtin_local_gpu.language,
-                        instruct=builtin_local_gpu.instruct,
-                        api_token=settings.app_secret,
-                        connect_timeout=settings.voice.local_tts_connect_timeout,
-                        read_timeout=settings.voice.local_tts_read_timeout,
-                    )
-                ], spoken
-
-            builtin_edge = get_builtin_edge_voice(target.system_model_id)
-            if builtin_edge is not None:
-                spoken = text if text is not None else builtin_edge.preview_text
-                return [EdgeTtsAdapter(builtin_edge.voice_name, synthesizer=synthesize_edge_tts)], spoken
+            resolved_system = self.tts_factory.resolve_system_voice(target.system_model_id, text)
+            if resolved_system is not None:
+                return resolved_system
 
         if target.voice_id is not None:
             async with open_session() as session:
@@ -416,34 +512,11 @@ class VoiceService:
             if owned.status != "ready":
                 raise ConflictError("这个音色尚未就绪", code="VOICE_NOT_READY")
             if is_self_owned_voice(owned.model_id):
-                spoken = text if text is not None else _PREVIEW_TEXT
                 runtime_dir = await self.package_store.ensure_runtime_dir(user_id, owned)
-                if owned.model_id == LOCAL_GPTSOVITS_TTS_MODEL_ID:
-                    if not settings.voice.gptsovits_endpoints:
-                        raise ApplicationError(
-                            "未配置 GPT-SoVITS 推理服务地址，请先在服务端配置 VOICE_GPTSOVITS_ENDPOINTS",
-                            status_code=503,
-                            code="VOICE_ENDPOINT_UNCONFIGURED",
-                        )
-                    gptsovits_adapters: list[TtsAdapter] = [
-                        GptSovitsTtsAdapter(
-                            base_url=endpoint,
-                            voice_dir=runtime_dir,
-                            api_token=settings.app_secret,
-                            connect_timeout=settings.voice.gptsovits_connect_timeout,
-                            read_timeout=settings.voice.gptsovits_read_timeout,
-                        )
-                        for endpoint in settings.voice.gptsovits_endpoints
-                    ]
-                    return gptsovits_adapters, spoken
-
-                return [
-                    SherpaOnnxTtsAdapter(
-                        runtime_dir,
-                        num_threads=settings.voice.num_threads,
-                        synthesizer=synthesize_local_onnx_wav,
-                    )
-                ], spoken
+                resolved_self = self.tts_factory.resolve_self_owned(owned.model_id, runtime_dir, text)
+                if resolved_self is None:
+                    raise ApplicationError("暂不支持该自有音色推理引擎", status_code=422, code="UNSUPPORTED_VOICE_ENGINE")
+                return resolved_self
 
             profile, model = await self._voice_model(user_id, target.voice_id, for_playback=True)
             upstream_voice: str | None = profile.upstream_voice_id

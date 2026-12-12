@@ -106,6 +106,7 @@ async def _is_run_still_running(run_id_hex: str) -> bool:
             status = await session.scalar(select(RunAttempt.status).where(RunAttempt.id == run_uuid))
         return status == "running"
     except Exception:
+        logger.debug("查询运行状态失败，按已结束处理", run_id=run_id_hex, exc_info=True)
         return False
 
 

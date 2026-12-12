@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from functools import singledispatchmethod
@@ -445,8 +445,9 @@ class GraphEventTranslator:
         graph_input: Any,
         config: dict[str, Any],
         context: AgentRuntimeContext | None = None,
+        before_finalize: Callable[[GraphEventTranslator], Awaitable[None]] | None = None,
     ) -> AsyncGenerator[RunEvent, None]:
-        """纯流式翻译主流程：启动事件 -> 逐帧翻译 -> 只读终态核对与摘要冻结（零 DB 写副作用、零后台任务）。"""
+        """流式翻译主流程：启动事件 -> 逐帧翻译 -> 可选收尾前钩子 -> 终态核对与摘要冻结。"""
         yield self.start_event()
         try:
             raw_stream = graph.astream(
@@ -460,6 +461,8 @@ class GraphEventTranslator:
                 async for namespace, mode, chunk in aiter:
                     for event in self.handle_chunk(namespace, mode, chunk):
                         yield event
+            if before_finalize is not None:
+                await before_finalize(self)
             for event in await self.finalize(graph, config):
                 yield event
         except Exception as exc:  # noqa: BLE001

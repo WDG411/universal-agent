@@ -10,12 +10,14 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import settings
+from app.http import configure_http
 import app.modules.app_updates.router as app_updates_module
 from app.modules.auth.deps import get_current_user
 
 
 def _make_app() -> FastAPI:
     app = FastAPI()
+    configure_http(app)
     app.include_router(app_updates_module.router)
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=1, username="tester")
     return app
@@ -41,6 +43,7 @@ def test_webhook_returns_503_when_secret_unconfigured(monkeypatch: pytest.Monkey
 
     resp = client.post("/api/app/android-release/webhook", json=_sample_payload())
     assert resp.status_code == 503
+    assert resp.json()["code"] == "DEPLOY_SECRET_UNCONFIGURED"
 
 
 def test_webhook_rejects_invalid_secret(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,6 +57,7 @@ def test_webhook_rejects_invalid_secret(monkeypatch: pytest.MonkeyPatch) -> None
         headers={"X-Webhook-Secret": "wrong-secret"},
     )
     assert resp.status_code == 401
+    assert resp.json()["code"] == "INVALID_WEBHOOK_SECRET"
 
 
 def test_webhook_publishes_and_latest_returns_release(monkeypatch: pytest.MonkeyPatch) -> None:

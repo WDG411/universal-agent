@@ -7,6 +7,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import shutil
 import tarfile
@@ -14,6 +15,7 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
+import zipfile
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -28,6 +30,8 @@ _SENSEVOICE_ARCHIVE = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz
 _SENSEVOICE_DOWNLOAD_URLS = (
     f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{_SENSEVOICE_ARCHIVE}",
 )
+_SENSEVOICE_ZIP_LOCK = threading.Lock()
+
 
 @dataclass(slots=True)
 class _ModelArchiveManager:
@@ -336,6 +340,63 @@ def is_offline_tts_ready(model_dir: Path) -> bool:
     )
 
 
+def collect_sensevoice_assets(model_dir: Path) -> list[Path]:
+    """收集端侧离线识别所需的 SenseVoiceSmall 权重与词表文件。"""
+    if not is_sensevoice_ready(model_dir):
+        return []
+    assets: list[Path] = []
+    for name in ("model.int8.onnx", "model.onnx"):
+        candidate = model_dir / name
+        if candidate.is_file():
+            assets.append(candidate)
+            break
+    tokens = model_dir / "tokens.txt"
+    if tokens.is_file():
+        assets.append(tokens)
+    return assets
+
+
+def inspect_sensevoice_assets(model_dir: Path) -> dict[str, object]:
+    """返回端侧 SenseVoiceSmall 离线模型元信息。"""
+    assets = collect_sensevoice_assets(model_dir)
+    size_bytes = sum(p.stat().st_size for p in assets) if assets else 0
+    return {
+        "id": "local:sensevoice-small",
+        "ready": len(assets) >= 2,
+        "size_bytes": size_bytes,
+        "files": [p.name for p in assets],
+    }
+
+
+def get_or_build_sensevoice_zip(assets: list[Path], *, cache_dir: Path | None = None) -> Path:
+    """在磁盘缓存目录预构建并复用 SenseVoiceSmall ZIP，避免重复打包撑爆 /tmp tmpfs。"""
+    resolved_cache_dir = cache_dir if cache_dir is not None else Path(settings.voice.tmp_path)
+    resolved_cache_dir.mkdir(parents=True, exist_ok=True)
+    cached_zip = resolved_cache_dir / "sensevoice-small.zip"
+    latest_asset_mtime = max((p.stat().st_mtime for p in assets), default=0.0)
+
+    with _SENSEVOICE_ZIP_LOCK:
+        if cached_zip.is_file():
+            try:
+                if cached_zip.stat().st_mtime >= latest_asset_mtime and cached_zip.stat().st_size > 0:
+                    return cached_zip
+            except OSError:
+                pass
+        fd, tmp_name = tempfile.mkstemp(prefix="sensevoice_mobile_", suffix=".zip", dir=resolved_cache_dir)
+        os.close(fd)
+        tmp_archive = Path(tmp_name)
+        try:
+            # ONNX 权重本身已高度压缩，使用 ZIP_STORED 避免 CPU 重复压缩开销
+            with zipfile.ZipFile(tmp_archive, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                for asset in assets:
+                    zf.write(asset, arcname=asset.name)
+            os.replace(tmp_archive, cached_zip)
+        except Exception:
+            tmp_archive.unlink(missing_ok=True)
+            raise
+        return cached_zip
+
+
 _sensevoice_manager = _ModelArchiveManager(
     display_name="SenseVoiceSmall",
     archive_name=_SENSEVOICE_ARCHIVE,
@@ -346,6 +407,7 @@ _sensevoice_manager = _ModelArchiveManager(
     hf_files=("model.int8.onnx", "tokens.txt"),
     minio_prefix="system/sensevoice-small",
 )
+
 
 def ensure_sensevoice_model_downloaded(
     model_dir: Path,
@@ -360,4 +422,3 @@ async def warmup_sensevoice_model(model_dir: Path) -> None:
     if is_sensevoice_ready(model_dir):
         return
     await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
-

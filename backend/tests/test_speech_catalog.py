@@ -46,6 +46,7 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
     platform = ModelPlatform(id=uuid4(), user_id=2, provider="dashscope")
     session = Mock()
     session.get = AsyncMock(return_value=platform)
+    session.rollback = AsyncMock()
     catalog = service.ModelCatalogService(session)
     catalog.repo.revision = AsyncMock()
     existing = {"paraformer-realtime-v2", "cosyvoice-v3.5-flash"}
@@ -71,6 +72,7 @@ async def test_bailian_import_skips_existing_and_can_be_repeated():
     assert response.added_models == 0
     session.add_all.assert_called_once()
     catalog._finish_edit.assert_awaited_once()
+    session.rollback.assert_awaited_once()
 
 
 @pytest.mark.asyncio

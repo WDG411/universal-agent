@@ -12,6 +12,7 @@ from app.modules.conversations.models import ChatThread
 from app.modules.knowledge.chunk_models import KnowledgeParentChunk
 from app.modules.knowledge.models import IngestionJob, KnowledgeBase, KnowledgeDocument, KnowledgeUserSettings
 from app.modules.models.models import CatalogRevision, ModelEntry, ModelPlatform, RoleBinding
+from app.modules.knowledge.model_reference_guard import KnowledgeReferenceGuard
 from app.modules.models.repository import ModelCatalogRepository
 from app.modules.runs.repository import RunAttempt
 from app.modules.voice.references import clear_local_voice_profiles, voice_profile_models
@@ -85,7 +86,7 @@ async def test_repository_queries_use_generated_rerank_column_and_explicit_user_
     session = FakeSession()
     repo = ModelCatalogRepository(session)  # type: ignore[arg-type]
 
-    await repo.referenced_knowledge_bases(["m1"], user_id=7)
+    await KnowledgeReferenceGuard(session).referenced_knowledge_bases(["m1"], user_id=7)  # type: ignore[arg-type]
     assert "knowledge.bases.rerank_model IN" in captured[-1]
     assert "config ->>" not in captured[-1]
     assert "knowledge.bases.user_id =" in captured[-1]

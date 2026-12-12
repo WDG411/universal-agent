@@ -9,15 +9,14 @@ from threading import Event  # 在线程和协程之间传递停止信号。
 from uuid import UUID  # 显式表示向量索引代际。
 
 from anyio import from_thread  # 从 MinerU 线程向事件循环发送进度。
-from psycopg import AsyncConnection as NotificationConnection  # 接收 PostgreSQL 提交后的唤醒通知。
 from sqlalchemy import select  # 查询模型代际和入库状态。
 from sqlalchemy.ext.asyncio import AsyncConnection  # 在同一物理连接上持有文档锁和续租。
 
-from app.core.config import settings  # 提供 PostgreSQL 连接配置。
 from app.core.crypto import decrypt_key
 from app.core.logging import get_logger  # 记录任务阶段与异常。
 from app.infra.database import engine, open_session  # 长连接只持锁，业务状态使用短事务。
 from app.infra.object_storage import get_object_storage
+from app.infra.pg_listener import PgListenLoop
 from app.modules.models.models import ModelEntry  # 最终提交时核对数据库代际。
 
 from ..exceptions import DocumentParseError  # 将无可用正文转为用户可读失败。
@@ -287,18 +286,13 @@ async def _process_next(
 
 
 async def _listen_for_jobs(wake: asyncio.Event) -> None:  # 在单独连接上接收事务提交后的入队信号。
-    while True:  # 数据库重启后自动恢复订阅。
-        try:  # 建立监听与轮询相互补充。
-            async with await NotificationConnection.connect(  # 监听使用可独立取消的 psycopg 连接。
-                settings.db.checkpoint_url, autocommit=True, connect_timeout=5,  # LISTEN 注册立即可见。
-            ) as connection:  # 断线或取消时释放连接。
-                await connection.execute(f"LISTEN {INGESTION_QUEUE_CHANNEL}")  # 只订阅固定的应用通道。
-                wake.set()  # 重连期间可能有遗漏，立即检查持久队列。
-                async for _ in connection.notifies():  # 载荷无需包含任务或用户信息。
-                    wake.set()  # 唤醒当前进程的空闲消费协程。
-        except Exception:  # 轮询仍可回收过期任务。
-            logger.warning("入库任务通知连接中断", exc_info=True)  # 记录通知降级。
-            await asyncio.sleep(2)  # 防止断线时密集重连。
+    loop = PgListenLoop(
+        INGESTION_QUEUE_CHANNEL,
+        lambda _channel, _payload: wake.set(),
+        on_connect=wake.set,
+        label="knowledge_ingestion_worker",
+    )
+    await loop.run_forever()
 
 
 async def run_ingestion_worker(  # 运行可独立部署的队列消费者。

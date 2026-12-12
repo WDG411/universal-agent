@@ -6,15 +6,14 @@ from dataclasses import asdict, replace
 from typing import Any
 from weakref import WeakValueDictionary
 
-from psycopg import AsyncConnection
-
-from app.core.config import load_merged_env, settings
+from app.core.config import load_merged_env
 from app.core.crypto import decrypt_key
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.llm import ModelRegistry, ProviderSpec, model_registry
 from app.infra.llm.providers import PROVIDERS
 from app.infra.llm.roles import ROLE_SPECS
+from app.infra.pg_listener import PgListenLoop
 
 from .models import ModelEntry, ModelPlatform, RoleBinding
 from .repository import CHANGE_CHANNEL, ModelCatalogRepository
@@ -146,21 +145,22 @@ async def get_user_catalog(user_id: int) -> ModelRegistry:
 
 async def listen_for_model_changes() -> None:
     """通过 PostgreSQL LISTEN/NOTIFY 订阅模型目录变更并增量刷新已缓存账号。"""
-    while True:
-        try:
-            async with await AsyncConnection.connect(
-                settings.db.checkpoint_url, autocommit=True, connect_timeout=5,
-            ) as connection:
-                await connection.execute(f"LISTEN {CHANGE_CHANNEL}")
-                await refresh_model_catalog(force=True)
-                set_catalog_listener_healthy(True)
-                async for notification in connection.notifies():
-                    if notification.payload.isdecimal():
-                        owner = int(notification.payload)
-                        if model_registry.is_cached(owner):
-                            await refresh_model_catalog(owner, force=True)
-        except Exception:
-            logger.exception("模型目录监听中断")
-        finally:
-            set_catalog_listener_healthy(False)
-        await asyncio.sleep(2)
+
+    async def _on_connect() -> None:
+        await refresh_model_catalog(force=True)
+        set_catalog_listener_healthy(True)
+
+    async def _on_notify(_channel: str, payload: str) -> None:
+        if payload.isdecimal():
+            owner = int(payload)
+            if model_registry.is_cached(owner):
+                await refresh_model_catalog(owner, force=True)
+
+    loop = PgListenLoop(
+        CHANGE_CHANNEL,
+        _on_notify,
+        on_connect=_on_connect,
+        on_disconnect=lambda: set_catalog_listener_healthy(False),
+        label="model_catalog",
+    )
+    await loop.run_forever()

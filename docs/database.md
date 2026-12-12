@@ -11,6 +11,7 @@
 | PostgreSQL `knowledge` | 库配置、向量模型绑定、用户级解析设置（加密 MinerU Token）、文档、历次入库尝试和父块正文 | 知识库服务、入库 Worker、RAG 回表 |
 | PostgreSQL `model_catalog` | 平台连接、模型参数、职责绑定与目录版本 | 设置控制台和运行时 |
 | PostgreSQL `system` | 全局系统治理配置（`system.settings`）、系统公告（`system.announcements`）、发信邮箱池（`system.mail_accounts`）、日维度指标（`system.daily_metrics`）与迁移记录（`system.schema_migrations`） | 管理员控制台、公开鉴权开关、发信调度与工作台顶部公告横幅 |
+| PostgreSQL `infra` | 事务性发件箱（`infra.outbox_events`）与 MQ 消费幂等去重记录（`infra.consumed_events`） | Outbox Relay 与 RabbitMQ 异步消费者 |
 | PostgreSQL `checkpoint` | LangGraph 快照与任务待写记录，承载对话消息、执行过程、未决 HITL 和来源快照 | LangGraph 继续执行、历史与诊断接口 |
 | Milvus | 子块正文、稠密向量、BM25 稀疏向量、用于归属过滤及回表的标量字段 | RAG 检索器 |
 | MinIO 业务对象桶 | 知识库上传原文件、长 PDF 解析断点（`_checkpoints/{doc_id}/`）、自有音色压缩包及 `system/` 离线语音模型 | 知识库 API / Worker、语音服务 |
@@ -435,6 +436,8 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | `system.mail_accounts` | `id (uuid PK)`、`name`、`smtp_host`、`smtp_port (CHECK 1..65535)`、`use_tls`、`username`、`password_ciphertext (bytea)`、`from_email (CHECK 全小写)`、`from_name`、`enabled`、`priority`、`last_used_at`、`last_error`；唯一索引 `ux_mail_accounts_endpoint` | Fernet 可逆加密存储 SMTP 发信邮箱池，按优先级与最近使用时间调度并自动故障转移。 |
 | `system.daily_metrics` | `metric_date (date PK)`、`active_users`、`new_users`、`chat_runs`、`chat_runs_completed`、`chat_runs_failed`、`documents_uploaded`、`mail_sent`、`mail_failed`、`api_requests (bigint)`、`updated_at` | 控制台「数据大屏」日维度长期持久化表，由后台维护任务定时幂等刷盘（v2 已移除未使用的 `extra` 列）。 |
 | `system.schema_migrations` | `version (varchar(120) PK)`、`checksum (varchar(64))`、`applied_at` | 记录 `deploy/postgres/migrations/` 已执行迁移版本与 SHA-256 防篡改校验和。 |
+| `infra.outbox_events` | `id (uuid PK)`、`event_key (text UNIQUE)`、`routing_key (text)`、`payload (jsonb)`、`status (pending / published / failed)`、`attempts (int)`、`last_error`、`available_at`、`published_at`、`created_at`；部分索引 `idx_outbox_pending (available_at) WHERE status = 'pending'` | Transactional Outbox 事务性发件箱：与业务事务原子提交后由 Relay 发布至 RabbitMQ `agent.events`。 |
+| `infra.consumed_events` | `event_key (text PK)`、`consumer (text)`、`processed_at (timestamptz)` | `IdempotentEventDispatcher` 消费幂等去重表，保证 `resource.cleanup.requested` / `knowledge.ingest.requested` / `chat.compliance.check` 至少一次投递下的精准幂等执行。 |
 
 ### 7.2 Redis 键空间总览（均带 `{REDIS_KEY_PREFIX}:` 前缀，故障自动降级）
 
@@ -460,6 +463,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | 迁移脚本 | 变更内容 |
 | :--- | :--- |
 | `001_v2_schema_cleanup.sql` | **v2 冻结基线幂等升级脚本**（历史 `001..007` 已折叠进 `01-schema.sql`）：裁剪死列（`daily_metrics.extra`、`role_bindings.kind`、`documents.{content_sha256,mime_type}`、`parent_chunks.char_count`、`voice_profiles.error_message`）与冗余索引；收紧 `run_attempts.user_id NOT NULL`；修复 `trg_threads_touch_updated_at` / `trg_users_touch_updated_at` / `trg_models_touch_updated_at` 触发器守卫；新增 `ix_platforms_owner_name`、`ix_documents_created_at`、`ix_voice_profiles_owner_model`、`ux_mail_accounts_endpoint` 及邮箱全小写 CHECK 约束。在新库上执行为安全 no-op。 |
+| `backend/migrations/002_outbox_and_mq.sql` | **RabbitMQ 事务性发件箱与幂等去重表**（幂等建表，遵循零物理外键规范）：创建 `infra` Schema、`infra.outbox_events`（含部分索引 `idx_outbox_pending`）与 `infra.consumed_events`，支撑 `backend/app/infra/mq/` 异步解耦管线。 |
 
 ### 7.4 全库逻辑外键规范（已落地）
 

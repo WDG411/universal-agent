@@ -37,6 +37,7 @@ def _decrypt_optional(ciphertext: bytes | None) -> str | None:
     try:
         return decrypt_key(ciphertext)
     except Exception:
+        logger.warning("发信邮箱凭据解密失败，按空密码降级", exc_info=True)
         return None
 
 

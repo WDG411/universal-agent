@@ -1,6 +1,15 @@
-"""语音推理 Provider 策略与责任链降级子包。"""
+"""语音推理 Provider 策略、注册表与责任链降级子包。"""
 
-from .base import SpeechEmptyAudioError, TtsAdapter, TtsFallbackChain, TtsRequest, TtsStreamResult
+from .base import (
+    AsrAdapter,
+    AsrProviderRegistry,
+    SpeechEmptyAudioError,
+    TtsAdapter,
+    TtsAdapterFactory,
+    TtsFallbackChain,
+    TtsRequest,
+    TtsStreamResult,
+)
 from .dashscope_tts import DashScopeTtsAdapter
 from .edge_tts import BUILTIN_EDGE_VOICES, BuiltinEdgeVoice, EdgeTtsAdapter, get_builtin_edge_voice, synthesize_edge_tts
 from .gptsovits import GptSovitsTtsAdapter, reset_gptsovits_endpoint_state
@@ -28,6 +37,8 @@ from .sherpa_onnx import (
 )
 
 __all__ = [
+    "AsrAdapter",
+    "AsrProviderRegistry",
     "BUILTIN_EDGE_VOICES",
     "BUILTIN_LOCAL_TTS_VOICES",
     "BuiltinEdgeVoice",
@@ -45,6 +56,7 @@ __all__ = [
     "SherpaOnnxTtsAdapter",
     "SpeechEmptyAudioError",
     "TtsAdapter",
+    "TtsAdapterFactory",
     "TtsFallbackChain",
     "TtsRequest",
     "TtsStreamResult",

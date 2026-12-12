@@ -150,6 +150,7 @@ class RunQuotaObserver:
                 catalog = await get_user_catalog(user_id)
                 model_ref = catalog.resolve_role(role)
             except Exception:
+                logger.debug("解析角色默认模型引用失败，跳过配额归属", user_id=user_id, role=role, exc_info=True)
                 model_ref = None
         return model_ref
 
