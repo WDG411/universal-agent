@@ -25,7 +25,7 @@ import javax.crypto.spec.GCMParameterSpec
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
 private const val DEFAULT_SERVER_URL = "https://agent.wdg.ccwu.cc"
-const val DEFAULT_ASR_MODEL_ID = "local:sherpa-streaming-zipformer"
+const val DEFAULT_ASR_MODEL_ID = "local:sensevoice-small"
 const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
@@ -142,7 +142,8 @@ class PreferencesStore(private val context: Context) {
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
         val rawUrl = prefs[Keys.SERVER_URL]?.trim()?.trimEnd('/')
         val normalizedUrl = if (rawUrl.isNullOrBlank()) DEFAULT_SERVER_URL else rawUrl
-        val normalizedAsr = prefs[Keys.SELECTED_ASR_ID]?.takeIf { it.isNotBlank() } ?: DEFAULT_ASR_MODEL_ID
+        val rawAsr = prefs[Keys.SELECTED_ASR_ID]?.takeIf { it.isNotBlank() }
+        val normalizedAsr = if (rawAsr == null || rawAsr == "local:sherpa-streaming-zipformer") DEFAULT_ASR_MODEL_ID else rawAsr
         val normalizedVoice = prefs[Keys.SELECTED_VOICE_ID]?.takeIf { it.isNotBlank() } ?: DEFAULT_SYSTEM_VOICE_ID
         val decodedModels = prefs[Keys.SELECTED_MODELS_JSON]
             ?.takeIf { it.isNotBlank() }
