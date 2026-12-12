@@ -466,7 +466,7 @@ CREATE TABLE system.schema_migrations (
 );
 
 
--- 基础设施事务性发件箱与事件消费幂等去重表（Stage 2 RabbitMQ + Outbox + DLQ）
+-- 基础设施事务性发件箱与事件消费幂等去重表（Stage 1 Hardening: RabbitMQ + Outbox + DLQ）
 CREATE SCHEMA IF NOT EXISTS infra;
 
 CREATE TABLE IF NOT EXISTS infra.outbox_events (
@@ -474,10 +474,12 @@ CREATE TABLE IF NOT EXISTS infra.outbox_events (
     event_key TEXT NOT NULL UNIQUE,
     routing_key TEXT NOT NULL,
     payload JSONB NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'published', 'failed')),
+    status TEXT NOT NULL DEFAULT 'pending'
+        CONSTRAINT ck_outbox_events_status CHECK (status IN ('pending', 'processing', 'published', 'failed')),
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
     available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    locked_until TIMESTAMPTZ,
     published_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -486,10 +488,25 @@ CREATE INDEX IF NOT EXISTS idx_outbox_pending
     ON infra.outbox_events (available_at)
     WHERE status = 'pending';
 
+CREATE INDEX IF NOT EXISTS idx_outbox_published_at
+    ON infra.outbox_events (published_at)
+    WHERE status = 'published';
+
+CREATE INDEX IF NOT EXISTS idx_outbox_processing_lease
+    ON infra.outbox_events (locked_until)
+    WHERE status = 'processing';
+
 CREATE TABLE IF NOT EXISTS infra.consumed_events (
-    event_key TEXT PRIMARY KEY,
     consumer TEXT NOT NULL,
-    processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    event_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'completed'
+        CONSTRAINT ck_consumed_events_status CHECK (status IN ('processing', 'completed')),
+    lease_until TIMESTAMPTZ,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT pk_consumed_events PRIMARY KEY (consumer, event_key)
 );
+
+CREATE INDEX IF NOT EXISTS idx_consumed_processed_at
+    ON infra.consumed_events (processed_at);
 
 COMMIT;

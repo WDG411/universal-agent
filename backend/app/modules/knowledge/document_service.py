@@ -14,7 +14,7 @@ from app.common.schemas import OkResponse
 from app.core.config import settings
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
-from app.infra.mq import ROUTING_KNOWLEDGE_INGEST_REQUESTED, ROUTING_RESOURCE_CLEANUP_REQUESTED
+from app.infra.mq import ROUTING_RESOURCE_CLEANUP_REQUESTED
 from app.infra.object_storage import (
     get_object_storage,
     make_checkpoint_prefix,
@@ -58,7 +58,7 @@ class KnowledgeDocumentService:
         kb_id: UUID,
         upload_file: UploadFile,
     ) -> KnowledgeDocumentItem:
-        """原始文件先写入 MinIO（不持 FOR UPDATE 锁），再短事务落库并可选写入 Outbox，落库失败补偿删对象。"""
+        """原始文件先写入 MinIO（不持 FOR UPDATE 锁），再短事务落库（仅 uploaded 态，不触发入库事件），落库失败补偿删对象。"""
         kb = await self.repo.get_owned_kb(user_id, kb_id, lock=False)
         if kb is None:
             raise KnowledgeBaseNotFoundError()
@@ -110,20 +110,8 @@ class KnowledgeDocumentService:
                 enabled=True,
                 status="uploaded",
             )
-            if settings.rabbitmq.enabled:
-                outbox_event = (
-                    f"knowledge.ingest:upload:{doc_id}",
-                    ROUTING_KNOWLEDGE_INGEST_REQUESTED,
-                    {
-                        "doc_id": str(doc_id),
-                        "kb_id": str(kb_id),
-                        "user_id": user_id,
-                        "stage": "uploaded",
-                    },
-                )
-                doc = await self.repo.create_document(new_doc, outbox_event=outbox_event)
-            else:
-                doc = await self.repo.create_document(new_doc)
+            # 仅上传阶段（status="uploaded"）不写入 knowledge.ingest.requested，待用户确认入库时由 queue_document 触发。
+            doc = await self.repo.create_document(new_doc)
         except Exception:
             if storage_uri is not None:
                 await get_object_storage().delete_object(storage_uri)

@@ -110,22 +110,29 @@ async def test_in_memory_broker_stepped_retries_then_dlq():
 
 @pytest.mark.asyncio
 async def test_idempotent_event_dispatcher_deduplicates_and_releases_on_failure():
-    consumed: set[str] = set()
+    consumed: dict[tuple[str, str], str] = {}
 
     class FakeSession:
         async def scalar(self, stmt):
             params = stmt.compile().params
-            key = params["event_key"]
-            if key in consumed:
+            pair = (params["consumer"], params["event_key"])
+            if pair in consumed:
                 return None
-            consumed.add(key)
-            return key
+            consumed[pair] = params.get("status", "processing")
+            return params["event_key"]
 
         async def execute(self, stmt):
+            sql = str(stmt).upper()
             params = stmt.compile().params
-            for val in params.values():
-                if isinstance(val, str):
-                    consumed.discard(val)
+            consumer = next((v for k, v in params.items() if "consumer" in k), None)
+            event_key = next((v for k, v in params.items() if "event_key" in k), None)
+            if consumer is None or event_key is None:
+                return
+            pair = (consumer, event_key)
+            if sql.startswith("DELETE"):
+                consumed.pop(pair, None)
+            elif sql.startswith("UPDATE") and pair in consumed:
+                consumed[pair] = params.get("status", "completed")
 
         async def commit(self):
             pass
@@ -161,12 +168,12 @@ async def test_idempotent_event_dispatcher_deduplicates_and_releases_on_failure(
 
     with pytest.raises(RuntimeError, match="transient error"):
         await flaky_dispatcher(flaky_msg)
-    assert "evt-retry-ok" not in consumed
+    assert ("flaky", "evt-retry-ok") not in consumed
 
     await flaky_dispatcher(flaky_msg)
     await flaky_dispatcher(flaky_msg)
     assert flaky_calls == 2
-    assert "evt-retry-ok" in consumed
+    assert consumed.get(("flaky", "evt-retry-ok")) == "completed"
 
 
 @pytest.mark.asyncio
@@ -198,8 +205,25 @@ async def test_outbox_relay_publishes_and_backs_off_on_broker_failure():
             self._now_ref = now_ref
 
         async def scalars(self, stmt):
-            due = [r for r in rows if r.status == "pending" and r.available_at <= self._now_ref[0]]
+            due = [
+                r for r in rows
+                if (r.status == "pending" and r.available_at <= self._now_ref[0])
+                or (r.status == "processing" and r.locked_until is not None and r.locked_until <= self._now_ref[0])
+            ]
             return FakeScalars(due)
+
+        async def execute(self, stmt):
+            params = stmt.compile().params
+            target_ids = None
+            for k, v in params.items():
+                if "id" in k:
+                    target_ids = set(v) if isinstance(v, (list, tuple, set)) else {v}
+                    break
+            for r in rows:
+                if target_ids is None or r.id in target_ids:
+                    for field_name in ("status", "attempts", "last_error", "available_at", "published_at", "locked_until"):
+                        if field_name in params:
+                            setattr(r, field_name, params[field_name])
 
         async def commit(self):
             pass
@@ -336,10 +360,9 @@ async def test_upload_and_delete_document_never_hold_for_update_during_external_
     await svc.delete_document(1, SimpleNamespace(doc_id=doc_id))
 
     assert observed_locks_during_io == [("minio_put", False)]
-    assert len(outbox_captured) == 2
-    assert outbox_captured[0][1] == ROUTING_KNOWLEDGE_INGEST_REQUESTED
-    assert outbox_captured[1][1] == ROUTING_RESOURCE_CLEANUP_REQUESTED
-    cleanup_payload = outbox_captured[1][2]
+    assert len(outbox_captured) == 1
+    assert outbox_captured[0][1] == ROUTING_RESOURCE_CLEANUP_REQUESTED
+    cleanup_payload = outbox_captured[0][2]
     assert cleanup_payload["doc_ids"] == [str(doc_id)]
     assert len(cleanup_payload["minio_uris"]) == 1
     assert len(cleanup_payload["milvus_collections"]) == 1
@@ -355,8 +378,8 @@ async def test_mq_handlers_resource_cleanup_ingest_and_compliance(monkeypatch):
         deleted_vectors.append((col, expr))
 
     fake_storage = SimpleNamespace(
-        delete_object=AsyncMock(side_effect=lambda uri: deleted_objects.append(uri)),
-        delete_prefix=AsyncMock(side_effect=lambda prefix: deleted_prefixes.append(prefix)),
+        delete_object=AsyncMock(side_effect=lambda uri, **_kw: deleted_objects.append(uri)),
+        delete_prefix=AsyncMock(side_effect=lambda prefix, **_kw: deleted_prefixes.append(prefix)),
     )
     monkeypatch.setattr("app.infra.mq.handlers.delete_vectors_for_collection", fake_delete_vectors)
     monkeypatch.setattr("app.infra.mq.handlers.get_object_storage", lambda: fake_storage)

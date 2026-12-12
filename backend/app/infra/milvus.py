@@ -3,6 +3,7 @@
 from __future__ import annotations  # 引入 annotations，供下文使用。
 
 import asyncio  # 使用 Python 异步任务与事件循环。
+from collections import OrderedDict  # 使用有序字典实现有界 LRU 缓存。
 from hashlib import sha256  # 引入 sha256，供下文使用。
 from threading import Lock  # 引入 Lock，供下文使用。
 
@@ -140,7 +141,9 @@ class MilvusChildStore:  # 定义 MilvusChildStore 的数据结构与行为。
         self._vector_store.client.close()  # 执行 close 步骤。
 
 
-_stores: dict[tuple[str, bytes], MilvusChildStore] = {}  # 设置_stores并声明其类型。
+MAX_CACHED_STORES = 32  # 进程内有界 LRU 缓存上限，防止模型换代或轮换 API Key 后 gRPC 客户端泄漏。
+
+_stores: OrderedDict[tuple[str, bytes], MilvusChildStore] = OrderedDict()  # 有界 LRU 向量库客户端缓存。
 _delete_clients: dict[str, MilvusClient] = {}  # 按 uri 复用的删除用 MilvusClient 连接池。
 _stores_lock = Lock()  # 创建 Lock 实例，结果存入_stores_lock。
 
@@ -156,16 +159,27 @@ def _get_model_store(model_name: str, *, catalog: ModelRegistry) -> MilvusChildS
     # 固定同一快照读取索引身份和客户端，即使此时另一个请求正在更新目录。
     name = collection_name_for_model(model_name, catalog.embedding_index_key(model_name))  # collection_name_for_model 的结果，结果存入name。
     cache_key = (name, catalog.embedding_connection_key(model_name))  # 设置cache_key。
+    evicted: list[MilvusChildStore] = []
     with _stores_lock:  # 在受控上下文中_stores_lock，退出时自动清理。
         store = _stores.get(cache_key)  # 查找指定键并允许按默认值处理缺失，结果存入store。
-        if store is None:  # 仅当条件成立时执行：store指向空值。
-            store = MilvusChildStore(  # 创建 MilvusChildStore 实例，结果存入store。
-                collection_name=name,  # 为调用传入 collection_name。
-                uri=settings.rag.milvus_uri,  # 为调用传入 uri。
-                embedding=catalog.get_embedding(model_name),  # 为调用传入 embedding。
-            )  # 结束 MilvusChildStore 的参数列表。
-            _stores[cache_key] = store  # 设置_stores[cache_key]。
-        return store  # 返回store。
+        if store is not None:
+            _stores.move_to_end(cache_key)
+            return store
+        store = MilvusChildStore(  # 创建 MilvusChildStore 实例，结果存入store。
+            collection_name=name,  # 为调用传入 collection_name。
+            uri=settings.rag.milvus_uri,  # 为调用传入 uri。
+            embedding=catalog.get_embedding(model_name),  # 为调用传入 embedding。
+        )  # 结束 MilvusChildStore 的参数列表。
+        _stores[cache_key] = store  # 设置_stores[cache_key]。
+        while len(_stores) > MAX_CACHED_STORES:
+            _, old_store = _stores.popitem(last=False)
+            evicted.append(old_store)
+    for old_store in evicted:
+        try:
+            old_store.close()
+        except Exception:  # noqa: BLE001
+            logger.warning("关闭已淘汰的 Milvus 客户端失败", collection=old_store.collection_name, exc_info=True)
+    return store  # 返回store。
 
 
 # 将同步客户端获取操作移到线程，保持异步请求响应能力。
@@ -192,7 +206,10 @@ def close_milvus_store() -> None:  # 释放各嵌入模型的 Milvus 连接并�
         delete_clients = list(_delete_clients.values())
         _delete_clients.clear()
     for store in stores:  # 逐项处理stores中的 store。
-        store.close()  # 执行 close 步骤。
+        try:
+            store.close()  # 执行 close 步骤。
+        except Exception:  # noqa: BLE001
+            pass
     for client in delete_clients:
         try:
             client.close()

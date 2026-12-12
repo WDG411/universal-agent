@@ -195,7 +195,10 @@ class VoicePackageStore:
             return cache_dir
 
     async def cleanup(self, user_id: int, voice_id: UUID, upstream_voice_id: str | None) -> None:
-        """清理 MinIO 持久化对象与本地可重建缓存目录。"""
-        if upstream_voice_id and is_minio_uri(upstream_voice_id):
-            await self._get_storage().delete_object(upstream_voice_id)
-        await asyncio.to_thread(remove_onnx_voice_dir, cached_voice_dir(user_id, voice_id))
+        """清理 MinIO 持久化对象、本地可重建缓存目录与进程内单飞解压锁条目。"""
+        try:
+            if upstream_voice_id and is_minio_uri(upstream_voice_id):
+                await self._get_storage().delete_object(upstream_voice_id)
+            await asyncio.to_thread(remove_onnx_voice_dir, cached_voice_dir(user_id, voice_id))
+        finally:
+            self._extract_locks.pop((user_id, voice_id), None)

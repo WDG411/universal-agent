@@ -6,9 +6,11 @@ from uuid import UUID
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.security import decrypt_password
 from app.infra.milvus import collection_name_for_model, delete_vectors_for_collection
+from app.infra.mq import ROUTING_RESOURCE_CLEANUP_REQUESTED, enqueue_outbox_event
 from app.infra.object_storage import get_object_storage, is_minio_uri, make_checkpoint_prefix
 from app.infra.redis import cache_delete, cache_sessions_revoked, rbac_user_roles_key
 from app.modules.auth.models import LoginSession, User, UserRole
@@ -190,7 +192,8 @@ class ConsoleUsersRepository:
         return len(revoked_ids)
 
     async def delete_user(self, user: User) -> int:
-        """遵循逻辑外键规范：在同一事务内显式撤销会话、清理全部关联子表与 LangGraph 检查点，提交后异步清理 MinIO/Milvus 外部资产。"""
+        """遵循逻辑外键规范：在同一事务内显式撤销会话、清理全部关联子表与 LangGraph 检查点，
+        开启 RabbitMQ 时同事务写入 resource.cleanup.requested Outbox 异步清理，否则提交后同步回退清理。"""
         user_id = user.id
         params = {"uid": user_id}
 
@@ -269,18 +272,71 @@ class ConsoleUsersRepository:
                     {"tids": thread_ids},
                 )
         await self.session.delete(user)
+
+        use_mq_cleanup = bool(settings.rabbitmq.enabled)
+        if use_mq_cleanup:
+            minio_uris: list[str] = []
+            seen_uris: set[str] = set()
+            for _, storage_path in doc_rows:
+                if isinstance(storage_path, str) and is_minio_uri(storage_path) and storage_path not in seen_uris:
+                    seen_uris.add(storage_path)
+                    minio_uris.append(storage_path)
+            for uri in voice_uris:
+                if uri not in seen_uris:
+                    seen_uris.add(uri)
+                    minio_uris.append(uri)
+
+            minio_prefixes: list[str] = [
+                *(f"{user_id}/{kid}/" for kid in kb_ids),
+                *(make_checkpoint_prefix(doc_id) for doc_id, _ in doc_rows),  # type: ignore[arg-type]
+            ]
+            milvus_targets: list[dict[str, object]] = [
+                {"kb_id": kid, "vector_generation": None} for kid in kb_ids
+            ]
+            milvus_collections: list[str] = []
+            seen_cols: set[str] = set()
+            for model_name, catalog_id in vector_generations:
+                col = collection_name_for_model(model_name, catalog_id)
+                if col not in seen_cols:
+                    seen_cols.add(col)
+                    milvus_collections.append(col)
+            milvus_expr = (
+                "kb_id in [" + ", ".join(f'"{kid}"' for kid in kb_ids) + "]"
+                if kb_ids
+                else ""
+            )
+
+            if minio_uris or minio_prefixes or milvus_targets or milvus_collections:
+                await enqueue_outbox_event(
+                    self.session,
+                    event_key=f"resource.cleanup:user:{user_id}",
+                    routing_key=ROUTING_RESOURCE_CLEANUP_REQUESTED,
+                    payload={
+                        "resource": "user",
+                        "user_id": user_id,
+                        "kb_ids": kb_ids,
+                        "doc_ids": [str(doc_id) for doc_id, _ in doc_rows],
+                        "minio_uris": minio_uris,
+                        "minio_prefixes": minio_prefixes,
+                        "milvus_targets": milvus_targets,
+                        "milvus_collections": milvus_collections,
+                        "milvus_expr": milvus_expr,
+                    },
+                )
+
         await self.session.commit()
         await cache_delete(rbac_user_roles_key(user_id))
         await cache_sessions_revoked(revoked_ids)
 
-        # 事务提交后尽力清理外部 MinIO 对象与 Milvus 向量，失败仅记录告警并由定时 GC 兜底
-        await self._cleanup_external_user_assets(
-            user_id=user_id,
-            doc_rows=doc_rows,
-            voice_uris=voice_uris,
-            kb_ids=kb_ids,
-            vector_generations=vector_generations,
-        )
+        if not use_mq_cleanup:
+            # 未开启 RabbitMQ 时：事务提交后同步回退清理外部 MinIO 对象与 Milvus 向量
+            await self._cleanup_external_user_assets(
+                user_id=user_id,
+                doc_rows=doc_rows,
+                voice_uris=voice_uris,
+                kb_ids=kb_ids,
+                vector_generations=vector_generations,
+            )
         return len(revoked_ids)
 
     @staticmethod

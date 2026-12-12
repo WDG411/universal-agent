@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,8 @@ from app.core.exceptions import ApplicationError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.infra.database import open_session
 from app.infra.model_quota import is_free_tier_exhausted_error, mark_model_quota_exhausted, record_model_quota_usage
-from app.infra.object_storage import get_object_storage
+from app.infra.mq import ROUTING_RESOURCE_CLEANUP_REQUESTED, enqueue_outbox_event
+from app.infra.object_storage import get_object_storage, is_minio_uri
 from app.infra.speech import (
     BUILTIN_EDGE_VOICES,
     BUILTIN_LOCAL_TTS_VOICES,
@@ -66,6 +68,7 @@ from .schemas import (
 
 logger = get_logger(__name__)
 _PREVIEW_TEXT = "你好，我是你的 AI 助手。你可以直接跟我说话，我会用这个音色回答。"
+_PENDING_STATUS_TIMEOUT_SECONDS = 5.0
 
 __all__ = ["VoiceService", "_enforce_voice_cache_limit", "speech_error"]
 
@@ -297,18 +300,45 @@ class VoiceService:
         )
 
     async def _refresh_pending(self, user_id: int, profiles: list[VoiceProfile]) -> None:
-        refreshed: dict[UUID, VoiceStatus] = {}
-        for profile in profiles:
-            if profile.status != "pending" or is_self_owned_voice(profile.model_id):
-                continue
+        pending_profiles = [
+            profile
+            for profile in profiles
+            if profile.status == "pending" and not is_self_owned_voice(profile.model_id)
+        ]
+        if not pending_profiles:
+            return
+
+        async def _probe_one(profile: VoiceProfile) -> tuple[UUID, VoiceStatus] | None:
             try:
-                current, model = await self._voice_model(user_id, profile.id, for_playback=False)
-                status = await _provider(model).voice_status(current.upstream_voice_id)
+                # 只读路径严禁获取 FOR UPDATE 目录写锁，按超时并发探测 DashScope 状态
+                current, model = await self._voice_model(
+                    user_id, profile.id, for_playback=False, lock_catalog=False,
+                )
+                status = await asyncio.wait_for(
+                    _provider(model).voice_status(current.upstream_voice_id),
+                    timeout=_PENDING_STATUS_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                logger.warning(
+                    "查询音色状态超时，保留原 pending 状态",
+                    voice_id=str(profile.id),
+                    timeout_seconds=_PENDING_STATUS_TIMEOUT_SECONDS,
+                )
+                return None
             except (ApplicationError, SpeechProviderError) as exc:
                 logger.warning("暂时无法查询音色状态", voice_id=str(profile.id), reason=str(exc))
-                continue
+                return None
             if status != "pending":
-                refreshed[profile.id] = status
+                return (profile.id, status)
+            return None
+
+        results = await asyncio.gather(*(_probe_one(profile) for profile in pending_profiles))
+        refreshed: dict[UUID, VoiceStatus] = {
+            voice_id: status
+            for item in results
+            if item is not None
+            for voice_id, status in (item,)
+        }
 
         if refreshed:
             async with open_session() as session:
@@ -422,11 +452,17 @@ class VoiceService:
             yield download
 
     async def _voice_model(
-        self, user_id: int, voice_id: UUID, *, for_playback: bool,
+        self,
+        user_id: int,
+        voice_id: UUID,
+        *,
+        for_playback: bool,
+        lock_catalog: bool = True,
     ) -> tuple[VoiceProfile, SpeechModelConnection]:
         async with open_session() as session:
             catalog = ModelCatalogService(session)
-            await catalog.lock_for_speech(user_id)
+            if lock_catalog:
+                await catalog.lock_for_speech(user_id)
             profile = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
             if profile is None:
                 raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
@@ -446,11 +482,28 @@ class VoiceService:
                 raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
             upstream_ref = owned.upstream_voice_id
             if is_self_owned_voice(owned.model_id):
+                queued_remote_cleanup = bool(
+                    settings.rabbitmq.enabled and upstream_ref and is_minio_uri(upstream_ref)
+                )
                 with CancelScope(shield=True):
                     async with open_session() as session:
                         await VoiceProfileRepository(session).delete(user_id, voice_id)
+                        if queued_remote_cleanup and upstream_ref:
+                            await enqueue_outbox_event(
+                                session,
+                                event_key=f"resource.cleanup:voice:{voice_id}",
+                                routing_key=ROUTING_RESOURCE_CLEANUP_REQUESTED,
+                                payload={
+                                    "resource": "voice",
+                                    "user_id": user_id,
+                                    "voice_id": str(voice_id),
+                                    "minio_uris": [upstream_ref],
+                                },
+                            )
                         await session.commit()
-                    await self.package_store.cleanup(user_id, voice_id, upstream_ref)
+                    await self.package_store.cleanup(
+                        user_id, voice_id, None if queued_remote_cleanup else upstream_ref,
+                    )
                 logger.info("用户删除自有音色模型", user_id=user_id, voice_id=str(voice_id), model_id=owned.model_id)
                 return VoiceDeleteResponse(remote_deleted=True)
 
@@ -471,8 +524,25 @@ class VoiceService:
                 removed = await VoiceProfileRepository(session).delete(user_id, voice_id)
                 if local_only and not removed:
                     raise NotFoundError("音色不存在", code="VOICE_NOT_FOUND")
+                queued_remote_cleanup = bool(
+                    settings.rabbitmq.enabled and upstream_ref and is_minio_uri(upstream_ref)
+                )
+                if queued_remote_cleanup and upstream_ref:
+                    await enqueue_outbox_event(
+                        session,
+                        event_key=f"resource.cleanup:voice:{voice_id}",
+                        routing_key=ROUTING_RESOURCE_CLEANUP_REQUESTED,
+                        payload={
+                            "resource": "voice",
+                            "user_id": user_id,
+                            "voice_id": str(voice_id),
+                            "minio_uris": [upstream_ref],
+                        },
+                    )
                 await session.commit()
-            await self.package_store.cleanup(user_id, voice_id, upstream_ref)
+            await self.package_store.cleanup(
+                user_id, voice_id, None if queued_remote_cleanup else upstream_ref,
+            )
         if local_only:
             logger.info("用户移除本地音色记录", user_id=user_id, voice_id=str(voice_id))
         return VoiceDeleteResponse(remote_deleted=not local_only)

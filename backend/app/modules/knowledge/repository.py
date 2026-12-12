@@ -355,7 +355,7 @@ class KnowledgeRepository:
         result = await self.session.execute(text(
             f"""
             WITH ready AS (
-                SELECT d.id, d.user_id, prior.chunking
+                SELECT d.id, d.kb_id, d.user_id, prior.chunking
                 FROM knowledge.documents AS d
                 JOIN LATERAL (
                     SELECT chunking, embedding_model FROM knowledge.ingestion_jobs
@@ -370,17 +370,56 @@ class KnowledgeRepository:
                 UPDATE knowledge.documents AS d
                 SET status = 'processing', parent_chunks = 0, child_chunks = 0, updated_at = now()
                 FROM ready WHERE d.id = ready.id
-                RETURNING d.id, d.user_id, ready.chunking
+                RETURNING d.id, d.kb_id, d.user_id, ready.chunking
             ), jobs AS (
                 INSERT INTO knowledge.ingestion_jobs (doc_id, user_id, chunking, embedding_model, reuse_parent_chunks, catalog_id)
-                SELECT id, user_id, chunking, :model_id, true, :catalog_id FROM reset RETURNING doc_id
+                SELECT id, user_id, chunking, :model_id, true, :catalog_id FROM reset
+                RETURNING id, doc_id
             )
-            SELECT ready.user_id FROM jobs JOIN ready ON ready.id = jobs.doc_id
+            SELECT ready.user_id, jobs.id AS job_id, jobs.doc_id, ready.kb_id
+            FROM jobs JOIN ready ON ready.id = jobs.doc_id
             """
         ), params)
-        user_ids = list(result.scalars())
+        if hasattr(result, "all"):
+            rows = list(result.all())
+        else:
+            rows = [(owner_id, None, None, None) for owner_id in result.scalars()]
+
+        user_ids = [row[0] for row in rows]
+        if rows and settings.rabbitmq.enabled:
+            grouped: dict[tuple[int, str], tuple[list[int], list[str]]] = {}
+            for owner_id, job_id, doc_id, kb_id in rows:
+                kb_key = str(kb_id) if kb_id is not None else ""
+                job_ids_list, doc_ids_list = grouped.setdefault((int(owner_id), kb_key), ([], []))
+                if job_id is not None:
+                    job_ids_list.append(int(job_id))
+                if doc_id is not None:
+                    doc_ids_list.append(str(doc_id))
+
+            for (owner_id, kb_key), (job_ids_list, doc_ids_list) in grouped.items():
+                first_job = job_ids_list[0] if job_ids_list else 0
+                payload: dict[str, Any] = {
+                    "job_ids": job_ids_list,
+                    "doc_ids": doc_ids_list,
+                    "kb_id": kb_key,
+                    "user_id": owner_id,
+                    "model_id": model_id,
+                    "catalog_id": str(catalog_id),
+                    "stage": "reindex",
+                }
+                if len(job_ids_list) == 1:
+                    payload["job_id"] = job_ids_list[0]
+                if len(doc_ids_list) == 1:
+                    payload["doc_id"] = doc_ids_list[0]
+                await enqueue_outbox_event(
+                    self.session,
+                    event_key=f"knowledge.ingest:reindex:{catalog_id}:{kb_key or owner_id}:{first_job}",
+                    routing_key=ROUTING_KNOWLEDGE_INGEST_REQUESTED,
+                    payload=payload,
+                )
+
         if user_ids:
             await notify_ingestion_queued(self.session)
-        for user_id in set(user_ids):
-            await notify_ingestion_change(self.session, user_id)
+        for owner_id in set(user_ids):
+            await notify_ingestion_change(self.session, owner_id)
         return len(user_ids)

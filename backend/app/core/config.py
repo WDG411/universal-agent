@@ -130,6 +130,7 @@ class RabbitMQSettings(EnvSettings):
     """RabbitMQ 异步消息总线与 Outbox 中继配置（复用统一 INFRA_USER / INFRA_PASSWORD）"""
 
     enabled: bool = Field(alias="RABBITMQ_ENABLED", default=False)
+    use_tls: bool = Field(alias="RABBITMQ_USE_TLS", default=False)
     host: str = Field(alias="RABBITMQ_HOST", default="127.0.0.1")
     port: int = Field(alias="RABBITMQ_PORT", default=5672)
     vhost: str = Field(alias="RABBITMQ_VHOST", default="/")
@@ -137,13 +138,18 @@ class RabbitMQSettings(EnvSettings):
     password: str = Field(alias="INFRA_PASSWORD", default="agent_dev_pass")
     prefetch_count: int = Field(alias="RABBITMQ_PREFETCH_COUNT", default=4, ge=1)
     max_retries: int = Field(alias="RABBITMQ_MAX_RETRIES", default=3, ge=0)
+    heartbeat: int = Field(alias="RABBITMQ_HEARTBEAT", default=60, ge=0)
+    connect_timeout: float = Field(alias="RABBITMQ_CONNECT_TIMEOUT", default=15.0, gt=0)
+    shutdown_drain_timeout: float = Field(alias="RABBITMQ_SHUTDOWN_DRAIN_TIMEOUT", default=30.0, gt=0)
+    max_publish_attempts: int = Field(alias="RABBITMQ_MAX_PUBLISH_ATTEMPTS", default=10, ge=1)
     outbox_poll_interval: float = Field(alias="RABBITMQ_OUTBOX_POLL_INTERVAL", default=1.0, gt=0)
     outbox_batch_size: int = Field(alias="RABBITMQ_OUTBOX_BATCH_SIZE", default=32, ge=1)
 
     @computed_field
     @property
     def url(self) -> str:
-        """AMQP 连接串（对用户名、密码与自定义 vhost 做 URL 编码）"""
+        """AMQP / AMQPS 连接串（对用户名、密码与自定义 vhost 做 URL 编码）"""
+        scheme = "amqps" if self.use_tls else "amqp"
         encoded_user = quote_plus(self.user)
         encoded_pass = quote_plus(self.password)
         raw_vhost = self.vhost.strip()
@@ -151,7 +157,7 @@ class RabbitMQSettings(EnvSettings):
             encoded_vhost = ""
         else:
             encoded_vhost = quote_plus(raw_vhost.lstrip("/"))
-        return f"amqp://{encoded_user}:{encoded_pass}@{self.host}:{self.port}/{encoded_vhost}"
+        return f"{scheme}://{encoded_user}:{encoded_pass}@{self.host}:{self.port}/{encoded_vhost}"
 
 
 class LoggingSettings(EnvSettings):

@@ -145,7 +145,8 @@ async def test_cleanup_expired_history_records_commits_deletions(monkeypatch):
 
         async def execute(self, _stmt, _params):
             self.calls += 1
-            return SimpleNamespace(rowcount=5 if self.calls == 1 else 3)
+            counts = {1: 5, 2: 3, 3: 7, 4: 4}
+            return SimpleNamespace(rowcount=counts.get(self.calls, 0))
 
         async def commit(self) -> None:
             self.committed = True
@@ -158,5 +159,10 @@ async def test_cleanup_expired_history_records_commits_deletions(monkeypatch):
 
     monkeypatch.setattr(gc_mod, "open_session", fake_open_session)
     res = await gc_mod.cleanup_expired_history_records(retention_days=30)
-    assert res == {"removed_runs": 5, "removed_jobs": 3}
+    assert res == {
+        "removed_runs": 5,
+        "removed_jobs": 3,
+        "removed_outbox": 7,
+        "removed_consumed": 4,
+    }
     assert session.committed is True

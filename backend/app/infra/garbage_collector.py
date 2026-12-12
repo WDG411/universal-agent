@@ -33,6 +33,8 @@ logger = get_logger(__name__)
 VOICE_TMP_MAX_AGE_SECONDS = 6 * 3600
 MINIO_ORPHAN_GRACE_HOURS = 24
 HISTORY_RETENTION_DAYS = 30
+MQ_HISTORY_RETENTION_DAYS = 14
+MQ_HISTORY_DELETE_BATCH_SIZE = 1000
 _CHECKPOINT_PREFIX = "_checkpoints/"
 _SYSTEM_VOICE_PREFIX = "system/"
 
@@ -236,9 +238,18 @@ async def cleanup_orphan_minio_objects(
     }
 
 
-async def cleanup_expired_history_records(*, retention_days: int = HISTORY_RETENTION_DAYS) -> dict[str, int]:
-    """清理超过保留期的已结束运行尝试记录与历史非最新入库任务记录。"""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+async def cleanup_expired_history_records(
+    *,
+    retention_days: int = HISTORY_RETENTION_DAYS,
+    mq_retention_days: int = MQ_HISTORY_RETENTION_DAYS,
+    batch_size: int = MQ_HISTORY_DELETE_BATCH_SIZE,
+) -> dict[str, int]:
+    """清理超过保留期的历史运行尝试、非最新入库任务以及超过 14 天的 Outbox/Consumed 历史表记录。"""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=retention_days)
+    mq_cutoff = now - timedelta(days=mq_retention_days)
+    effective_batch = max(1, int(batch_size))
+
     async with open_session() as session:
         run_res = await session.execute(
             text(
@@ -261,8 +272,59 @@ async def cleanup_expired_history_records(*, retention_days: int = HISTORY_RETEN
         )
         await session.commit()
 
+    removed_outbox = 0
+    while True:
+        async with open_session() as session:
+            outbox_res = await session.execute(
+                text(
+                    "DELETE FROM infra.outbox_events "
+                    "WHERE id IN ("
+                    "  SELECT id FROM infra.outbox_events "
+                    "  WHERE status = 'published' AND published_at IS NOT NULL AND published_at < :mq_cutoff "
+                    "  LIMIT :batch_size"
+                    ")"
+                ),
+                {"mq_cutoff": mq_cutoff, "batch_size": effective_batch},
+            )
+            await session.commit()
+        deleted = int(outbox_res.rowcount or 0)
+        removed_outbox += deleted
+        if deleted < effective_batch:
+            break
+
+    removed_consumed = 0
+    while True:
+        async with open_session() as session:
+            consumed_res = await session.execute(
+                text(
+                    "DELETE FROM infra.consumed_events "
+                    "WHERE ctid IN ("
+                    "  SELECT ctid FROM infra.consumed_events "
+                    "  WHERE status = 'completed' AND processed_at < :mq_cutoff "
+                    "  LIMIT :batch_size"
+                    ")"
+                ),
+                {"mq_cutoff": mq_cutoff, "batch_size": effective_batch},
+            )
+            await session.commit()
+        deleted = int(consumed_res.rowcount or 0)
+        removed_consumed += deleted
+        if deleted < effective_batch:
+            break
+
     removed_runs = int(run_res.rowcount or 0)
     removed_jobs = int(job_res.rowcount or 0)
-    if removed_runs or removed_jobs:
-        logger.info("定时清理过期历史记录完成", removed_runs=removed_runs, removed_jobs=removed_jobs)
-    return {"removed_runs": removed_runs, "removed_jobs": removed_jobs}
+    if removed_runs or removed_jobs or removed_outbox or removed_consumed:
+        logger.info(
+            "定时清理过期历史记录完成",
+            removed_runs=removed_runs,
+            removed_jobs=removed_jobs,
+            removed_outbox=removed_outbox,
+            removed_consumed=removed_consumed,
+        )
+    return {
+        "removed_runs": removed_runs,
+        "removed_jobs": removed_jobs,
+        "removed_outbox": removed_outbox,
+        "removed_consumed": removed_consumed,
+    }

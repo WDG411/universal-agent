@@ -1,17 +1,26 @@
 # RabbitMQ 异步消息总线、事务性发件箱、阶梯重试与幂等消费框架公开导出。
 
-from .broker import EventBroker, EventHandler, EventMessage, InMemoryEventBroker, RabbitMqBroker
+from .broker import (
+    EventBroker,
+    EventHandler,
+    EventMessage,
+    InMemoryEventBroker,
+    RabbitMqBroker,
+    sanitize_forward_headers,
+)
 from .consumer import IdempotentEventDispatcher
 from .handlers import handle_resource_cleanup, register_mq_consumers
 from .models import ConsumedEvent, OutboxEvent
-from .outbox import OutboxRelay, enqueue_outbox_event
+from .outbox import OUTBOX_NOTIFY_CHANNEL, OutboxRelay, enqueue_outbox_event, is_connection_level_error
 from .topology import (
+    AE_EXCHANGE,
     BUSINESS_QUEUES,
     DLQ_QUEUE,
     DLQ_ROUTING_KEY,
     DLX_EXCHANGE,
     EVENTS_EXCHANGE,
     QUEUE_CHAT_COMPLIANCE,
+    QUEUE_DEFAULT_ROUTING_KEYS,
     QUEUE_KNOWLEDGE_INGEST,
     QUEUE_RESOURCE_CLEANUP,
     RETRY_EXCHANGE,
@@ -24,11 +33,13 @@ from .topology import (
     ROUTING_RESOURCE_CLEANUP_REQUESTED,
     BusinessQueueBinding,
     RetryLevel,
+    get_queue_prefetch_count,
     select_retry_routing_key,
     topic_matches,
 )
 
 __all__ = [
+    "AE_EXCHANGE",
     "BUSINESS_QUEUES",
     "BusinessQueueBinding",
     "ConsumedEvent",
@@ -41,9 +52,11 @@ __all__ = [
     "EventMessage",
     "IdempotentEventDispatcher",
     "InMemoryEventBroker",
+    "OUTBOX_NOTIFY_CHANNEL",
     "OutboxEvent",
     "OutboxRelay",
     "QUEUE_CHAT_COMPLIANCE",
+    "QUEUE_DEFAULT_ROUTING_KEYS",
     "QUEUE_KNOWLEDGE_INGEST",
     "QUEUE_RESOURCE_CLEANUP",
     "RETRY_EXCHANGE",
@@ -57,8 +70,11 @@ __all__ = [
     "RabbitMqBroker",
     "RetryLevel",
     "enqueue_outbox_event",
+    "get_queue_prefetch_count",
     "handle_resource_cleanup",
+    "is_connection_level_error",
     "register_mq_consumers",
+    "sanitize_forward_headers",
     "select_retry_routing_key",
     "topic_matches",
 ]

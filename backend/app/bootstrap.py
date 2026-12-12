@@ -1,7 +1,7 @@
 # 管理 API 的模型、数据库、图检查点和向量库连接。后台入库由独立 Worker 负责。
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
@@ -18,13 +18,16 @@ from app.infra.garbage_collector import (
 from app.infra.llm import get_chat_model, get_role_model, model_registry
 from app.infra.maintenance import MaintenanceJob, PeriodicMaintenanceRunner
 from app.infra.milvus import close_milvus_store
+from app.infra.pg_listener import PgNotificationMux
 from app.infra.redis import close_redis
 from app.infra.speech import warmup_sensevoice_model
-from app.modules.auth.sessions import cleanup_expired_sessions
+from app.modules.app_updates.service import release_hub
+from app.modules.auth.sessions import REVOCATION_CHANNEL, cleanup_expired_sessions
 from app.modules.auth.streams import SessionRevocations
-from app.modules.knowledge.notifications import KnowledgeNotifications
+from app.modules.knowledge.notifications import KnowledgeNotifications, _CHANNEL as KNOWLEDGE_CHANGE_CHANNEL
 from app.modules.knowledge.retrieval.retriever import HybridParentRetriever
-from app.modules.models.service import listen_for_model_changes
+from app.modules.models.catalog_sync import refresh_model_catalog, set_catalog_listener_healthy
+from app.modules.models.repository import CHANGE_CHANNEL as MODEL_CATALOG_CHANNEL
 from app.modules.runs.concurrency import RedisRunGateBackend, RunGate
 from app.modules.runs.engine.execution import RunExecution
 from app.modules.runs.engine.graphs.orchestrator import build_main_graph
@@ -60,6 +63,42 @@ def _resolve_agent_model(role: WorkflowModelRole, selection: ModelSelection) -> 
     )
 
 
+def _build_pg_notification_mux(
+    knowledge_notifications: KnowledgeNotifications,
+    session_revocations: SessionRevocations,
+) -> PgNotificationMux:
+    """将 knowledge_ingestion_changed / auth_session_revoked / model_catalog_changed 收敛为单连接多通道复用。"""
+    mux = PgNotificationMux(label="api_pg_notifications")
+
+    mux.register(
+        KNOWLEDGE_CHANGE_CHANNEL,
+        knowledge_notifications._handle_notify,
+        on_connect=knowledge_notifications._wake_all,
+    )
+    mux.register(
+        REVOCATION_CHANNEL,
+        session_revocations._handle_notify,
+    )
+
+    async def _on_model_catalog_connect() -> None:
+        await refresh_model_catalog(force=True)
+        set_catalog_listener_healthy(True)
+
+    async def _on_model_catalog_notify(_channel: str, payload: str) -> None:
+        if payload.isdecimal():
+            owner = int(payload)
+            if model_registry.is_cached(owner):
+                await refresh_model_catalog(owner, force=True)
+
+    mux.register(
+        MODEL_CATALOG_CHANNEL,
+        _on_model_catalog_notify,
+        on_connect=_on_model_catalog_connect,
+        on_disconnect=lambda: set_catalog_listener_healthy(False),
+    )
+    return mux
+
+
 # 启动完成后开始接收请求。停机时先关闭通知监听，再释放请求所需连接。
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -91,11 +130,16 @@ async def lifespan(app: FastAPI):
 
         logger.info("应用初始化完成", graph_version=execution.graph_version)
         app.state.knowledge_notifications = KnowledgeNotifications()
-        listener = asyncio.create_task(app.state.knowledge_notifications.listen())
         app.state.session_revocations = SessionRevocations()
-        revocation_listener = asyncio.create_task(app.state.session_revocations.listen())
+        pg_mux = _build_pg_notification_mux(
+            app.state.knowledge_notifications,
+            app.state.session_revocations,
+        )
+        app.state.pg_notification_mux = pg_mux
+        pg_mux_listener = asyncio.create_task(pg_mux.run_forever())
         thread_events_listener = asyncio.create_task(app.state.thread_events.listen())
-        model_listener = asyncio.create_task(listen_for_model_changes())
+        await release_hub.start()
+        app.state.release_hub = release_hub
         maintenance = PeriodicMaintenanceRunner([
             MaintenanceJob("orphan_checkpoints", cleanup_orphan_checkpoints),
             MaintenanceJob("expired_sessions", cleanup_expired_sessions),
@@ -108,9 +152,7 @@ async def lifespan(app: FastAPI):
         ])
         maintenance_task = asyncio.create_task(maintenance.run_forever())
         background_tasks: list[asyncio.Task[object]] = [
-            listener,
-            model_listener,
-            revocation_listener,
+            pg_mux_listener,
             thread_events_listener,
             maintenance_task,
         ]
@@ -121,6 +163,7 @@ async def lifespan(app: FastAPI):
         finally:
             await get_livekit_session_manager().close_all()
             await execution.wait_background_reviews(timeout=5.0)
+            await release_hub.stop()
             for task in background_tasks:
                 task.cancel()
             await asyncio.gather(*background_tasks, return_exceptions=True)

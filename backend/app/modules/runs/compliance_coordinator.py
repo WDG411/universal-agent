@@ -148,7 +148,7 @@ class PostReplyComplianceCoordinator:
 
         resolved_user_id = user_id if user_id is not None else (context.user_id if context is not None else None)
 
-        if settings.rabbitmq.enabled and on_compliance_violation is None and reply_text.strip():
+        if settings.rabbitmq.enabled and reply_text.strip():
             async def _enqueue_to_outbox() -> None:
                 try:
                     await enqueue_compliance_check_event(
