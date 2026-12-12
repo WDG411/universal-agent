@@ -588,6 +588,22 @@ class VoiceService:
             logger.info("用户移除本地音色记录", user_id=user_id, voice_id=str(voice_id))
         return VoiceDeleteResponse(remote_deleted=not local_only)
 
+    async def prewarm_voice(self, user_id: int, voice_id: UUID) -> None:
+        """在房间建连期后台预热自有 GPT-SoVITS 权重，消除首轮首包加载延迟。"""
+        async with open_session() as session:
+            owned = await VoiceProfileRepository(session).get_owned(user_id, voice_id)
+        if owned is None or owned.status != "ready" or not is_self_owned_voice(owned.model_id):
+            return
+        runtime_dir = await self.package_store.ensure_runtime_dir(user_id, owned)
+        resolved = self.tts_factory.resolve_self_owned(owned.model_id, runtime_dir, None)
+        if resolved is None:
+            return
+        adapters, _ = resolved
+        for adapter in adapters:
+            if isinstance(adapter, GptSovitsTtsAdapter) and adapter.is_available():
+                await adapter.prewarm()
+                return
+
     async def preview(self, user_id: int, payload: PlaybackRequest) -> tuple[AsyncGenerator[bytes, None], str]:
         custom_text = payload.text.strip() if payload.text and payload.text.strip() else None
         return await self._prepare_synthesis(user_id, payload, custom_text, speed=payload.speed)

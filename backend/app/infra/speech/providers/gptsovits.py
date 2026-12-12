@@ -115,6 +115,13 @@ class GptSovitsTtsAdapter:
         with _state_lock:
             _loaded_weights_by_endpoint[self._base_url] = desired
 
+    async def prewarm(self) -> None:
+        """预加载当前音色对应的 GPT/SoVITS 权重至推理服务，避免首轮合成冷启动阻塞。"""
+        assets = find_gptsovits_voice_assets(self._voice_dir)
+        async with _get_endpoint_lock(self._base_url):
+            async with self._http.open_client() as client:
+                await self._ensure_weights_loaded(client, assets)
+
     async def synthesize(self, request: TtsRequest) -> AsyncGenerator[bytes, None]:
         assets = find_gptsovits_voice_assets(self._voice_dir)
         payload: dict[str, object] = {
