@@ -129,15 +129,23 @@ class OnDeviceVoiceCallTest {
         assertNotNull(transport.lastCapturedAudio)
         assertEquals("WebRTC · 端侧流式", controller.state.value.transportLabel)
 
-        // 验证 LocalEnergyVad 正常起说 + 300ms 静默切句
+        // 验证 LocalEnergyVad 正常起说 + 420ms 静默切句 + AI 播报期防瞬时误打断
         val vad = LocalEnergyVad()
         val speechFrame = FloatArray(1600) { 0.2f } // 100ms @ 16kHz
         val silenceFrame = FloatArray(1600) { 0f }
+        // 100ms 突发尖峰不得触发误打断
+        assertFalse(vad.feed(speechFrame, 16_000, 0.3f, aiActive = true).bargeIn)
+        vad.reset()
+        // 持续 300ms (>= 260ms) 高能量语音才触发打断
+        assertFalse(vad.feed(speechFrame, 16_000, 0.3f, aiActive = true).bargeIn)
+        assertFalse(vad.feed(speechFrame, 16_000, 0.3f, aiActive = true).bargeIn)
+        assertTrue(vad.feed(speechFrame, 16_000, 0.3f, aiActive = true).bargeIn)
+        vad.reset()
+
         val r1 = vad.feed(speechFrame, 16_000, 0.2f, aiActive = false)
         assertTrue(r1.speechStarted)
         vad.feed(speechFrame, 16_000, 0.2f, aiActive = false)
-        vad.feed(silenceFrame, 16_000, 0f, aiActive = false)
-        vad.feed(silenceFrame, 16_000, 0f, aiActive = false)
+        repeat(4) { vad.feed(silenceFrame, 16_000, 0f, aiActive = false) }
         val rEnd = vad.feed(silenceFrame, 16_000, 0f, aiActive = false)
         assertTrue(rEnd.speechEnded)
         assertNotNull(rEnd.utteranceSamples)

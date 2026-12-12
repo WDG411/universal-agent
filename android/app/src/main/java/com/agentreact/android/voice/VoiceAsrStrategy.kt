@@ -88,10 +88,11 @@ class ServerStreamingAsrStrategy(
  * 供端侧 ASR 策略共用的轻量能量 VAD（200ms 预滚、300ms 静默判停、AI 播报期抬高打断阈值）。
  */
 internal class LocalEnergyVad(
-    private val speechThreshold: Float = 0.06f,
-    private val bargeInThreshold: Float = 0.14f,
-    private val minSpeechMs: Float = 180f,
-    private val silenceEndMs: Float = 300f,
+    private val speechThreshold: Float = 0.09f,
+    private val bargeInThreshold: Float = 0.25f,
+    private val bargeInMinMs: Float = 260f,
+    private val minSpeechMs: Float = 200f,
+    private val silenceEndMs: Float = 420f,
     private val preRollMs: Float = 200f,
     private val maxUtteranceMs: Float = 15_000f,
 ) {
@@ -110,6 +111,7 @@ internal class LocalEnergyVad(
     private val speechChunks = ArrayList<FloatArray>()
     private var speechDurationMs = 0f
     private var silenceDurationMs = 0f
+    private var bargeInAccumMs = 0f
     private var speaking = false
 
     fun reset() {
@@ -118,15 +120,13 @@ internal class LocalEnergyVad(
         speechChunks.clear()
         speechDurationMs = 0f
         silenceDurationMs = 0f
+        bargeInAccumMs = 0f
         speaking = false
     }
 
     fun feed(samples: FloatArray, sampleRate: Int, rmsAmplitude: Float, aiActive: Boolean): StepResult {
         if (samples.isEmpty() || sampleRate <= 0) return StepResult(inSpeech = speaking)
         val frameMs = samples.size * 1000f / sampleRate
-        val threshold = if (aiActive && !speaking) bargeInThreshold else speechThreshold
-        val isSpeechFrame = rmsAmplitude >= threshold
-
         if (!speaking) {
             preRollQueue.addLast(samples)
             preRollDurationMs += frameMs
@@ -134,11 +134,25 @@ internal class LocalEnergyVad(
                 val dropped = preRollQueue.removeFirst()
                 preRollDurationMs -= dropped.size * 1000f / sampleRate
             }
-            if (!isSpeechFrame) {
-                return StepResult(inSpeech = false)
+            if (aiActive) {
+                if (rmsAmplitude >= bargeInThreshold) {
+                    bargeInAccumMs += frameMs
+                    if (bargeInAccumMs < bargeInMinMs) {
+                        return StepResult(inSpeech = false)
+                    }
+                } else {
+                    bargeInAccumMs = 0f
+                    return StepResult(inSpeech = false)
+                }
+            } else {
+                bargeInAccumMs = 0f
+                if (rmsAmplitude < speechThreshold) {
+                    return StepResult(inSpeech = false)
+                }
             }
             speaking = true
             silenceDurationMs = 0f
+            bargeInAccumMs = 0f
             val preRollMerged = concatChunks(preRollQueue)
             preRollQueue.clear()
             preRollDurationMs = 0f
@@ -152,6 +166,7 @@ internal class LocalEnergyVad(
                 inSpeech = true,
             )
         }
+        val isSpeechFrame = rmsAmplitude >= speechThreshold
 
         speechChunks.add(samples)
         speechDurationMs += frameMs

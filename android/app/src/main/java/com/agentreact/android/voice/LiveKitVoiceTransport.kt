@@ -60,9 +60,9 @@ class LiveKitVoiceTransport(
         private const val AMPLITUDE_EMIT_INTERVAL_MS = 50L
         private const val AMPLITUDE_SMOOTHING_ALPHA = 0.35f
         private const val AMPLITUDE_NOISE_FLOOR = 0.015f
-        private const val LOCAL_SPEAKING_AMPLITUDE_THRESHOLD = 0.08f
-        private const val SPEECH_RMS_NORM_INT16 = 6_000f
-        private const val SPEECH_RMS_NORM_FLOAT = 0.2f
+        private const val LOCAL_SPEAKING_AMPLITUDE_THRESHOLD = 0.12f
+        private const val SPEECH_RMS_NORM_INT16 = 8_000f
+        private const val SPEECH_RMS_NORM_FLOAT = 0.25f
         private const val VOLUME_EPSILON = 0.001f
         private const val CODE_SESSION_REVOKED = "SESSION_REVOKED"
     }
@@ -145,13 +145,13 @@ class LiveKitVoiceTransport(
             if (closedByUser.get() || isMuted || numFrames <= 0) return
             val audioConsumer = if (clientAsrActive) capturedAudioCallback else null
             val rawAmplitude = if (audioConsumer != null) {
-                val (samples, amp) = extractSamplesAndRms(buffer, numFrames)
+                val (samples, amp) = extractSamplesAndRms(buffer, numBands, numFrames)
                 if (samples.isNotEmpty()) {
                     audioConsumer.invoke(samples, captureSampleRateHz, amp)
                 }
                 amp
             } else {
-                computeNormalizedRms(buffer, numFrames)
+                computeNormalizedRms(buffer, numBands, numFrames)
             }
             val nextSmoothed = smoothedAmplitude * (1f - AMPLITUDE_SMOOTHING_ALPHA) +
                 rawAmplitude * AMPLITUDE_SMOOTHING_ALPHA
@@ -247,7 +247,7 @@ class LiveKitVoiceTransport(
                     ),
                     audioTrackPublishDefaults = AudioTrackPublishDefaults(
                         audioBitrate = AudioPresets.SPEECH.maxBitrate,
-                        dtx = true,
+                        dtx = false,
                         red = true,
                     ),
                 )
@@ -553,13 +553,13 @@ class LiveKitVoiceTransport(
         }
     }
 
-    private fun extractSamplesAndRms(buffer: ByteBuffer, numFrames: Int): Pair<FloatArray, Float> {
+    private fun extractSamplesAndRms(buffer: ByteBuffer, numBands: Int, numFrames: Int): Pair<FloatArray, Float> {
         val dup = buffer.duplicate().order(ByteOrder.nativeOrder())
         val remaining = dup.remaining()
         if (remaining <= 0) return FloatArray(0) to 0f
 
         return when {
-            remaining >= numFrames * Float.SIZE_BYTES -> {
+            numBands <= 1 && remaining == numFrames * Float.SIZE_BYTES -> {
                 val floatBuf = dup.asFloatBuffer()
                 val count = minOf(numFrames, floatBuf.remaining())
                 if (count <= 0) return FloatArray(0) to 0f
@@ -600,13 +600,13 @@ class LiveKitVoiceTransport(
         }
     }
 
-    private fun computeNormalizedRms(buffer: ByteBuffer, numFrames: Int): Float {
+    private fun computeNormalizedRms(buffer: ByteBuffer, numBands: Int, numFrames: Int): Float {
         val dup = buffer.duplicate().order(ByteOrder.nativeOrder())
         val remaining = dup.remaining()
         if (remaining <= 0) return 0f
 
         return when {
-            remaining >= numFrames * Float.SIZE_BYTES -> {
+            numBands <= 1 && remaining == numFrames * Float.SIZE_BYTES -> {
                 val floatBuf = dup.asFloatBuffer()
                 val count = minOf(numFrames, floatBuf.remaining())
                 if (count <= 0) return 0f
