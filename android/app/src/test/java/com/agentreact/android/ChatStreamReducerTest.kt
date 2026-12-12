@@ -145,4 +145,58 @@ class ChatStreamReducerTest {
         assertNull(ignored.messages.first { it.id == "a-1" }.complianceViolation)
         assertTrue(ignored == state)
     }
+
+    @Test
+    fun `syncs server message_id on token for streaming message_remove and clears content on violation`() {
+        var state = ChatUiState(
+            threads = listOf(ChatThreadItem(threadId = "t-1", title = "新对话")),
+            activeThreadId = "t-1",
+            messages = listOf(
+                ThreadMessageItem(id = "u-1", role = "user", content = "测试"),
+                ThreadMessageItem(id = "local_assistant_1", role = "assistant", content = ""),
+            ),
+            isStreaming = true,
+        )
+
+        // 首个带服务端 messageId 的 Token 同步本地占位 ID
+        state = ChatStreamReducer.reduce(
+            state,
+            "local_assistant_1",
+            ChatSseEvent.Token(messageId = "srv-msg-1", content = "正在查询…", reasoning = "思考中"),
+        )
+        assertEquals("srv-msg-1", state.messages.last().id)
+        assertEquals("正在查询…", state.messages.last().content)
+
+        // 流式期 MessageRemove 精准撤回过渡消息
+        state = ChatStreamReducer.reduce(
+            state,
+            "local_assistant_1",
+            ChatSseEvent.MessageRemove(messageId = "srv-msg-1"),
+        )
+        assertEquals(1, state.messages.size)
+
+        // 撤回后正式回复到达并关联新服务端 ID
+        state = ChatStreamReducer.reduce(
+            state,
+            "local_assistant_1",
+            ChatSseEvent.Token(messageId = "srv-msg-2", content = "最终回答", reasoning = "推理过程"),
+        )
+        assertEquals(2, state.messages.size)
+        assertEquals("srv-msg-2", state.messages.last().id)
+
+        // 异步合规事件精准命中 srv-msg-2 并清空原 content 与 reasoning
+        val violated = ChatStreamReducer.applyAsyncComplianceViolation(
+            state,
+            AsyncComplianceViolationEvent(
+                threadId = "t-1",
+                messageId = "srv-msg-2",
+                notice = "内容已拦截",
+                violatedRules = listOf("RULE_SAFETY"),
+            ),
+        )
+        val target = violated.messages.first { it.id == "srv-msg-2" }
+        assertEquals("", target.content)
+        assertNull(target.reasoning)
+        assertEquals("内容已拦截", target.complianceViolation?.notice)
+    }
 }

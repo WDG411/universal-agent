@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   build-release-apk:
-    name: Build Android Release APK
+    name: Build Android APK
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -47,7 +47,18 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run JVM unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK (PR check only)
+        if: github.event_name == 'pull_request'
+        run: ./gradlew :app:assembleDebug --stacktrace
+
       - name: Decode fixed signing keystore
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           APP_SECRET_KEY: ${{ secrets.APP_SECRET_KEY }}
@@ -63,13 +74,8 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 -d > dev-signing.jks
           echo "Fixed signing keystore decoded."
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Run JVM unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
-
       - name: Build Release APK
+        if: github.event_name != 'pull_request'
         env:
           ANDROID_VERSION_CODE: ${{ github.run_number }}
           ANDROID_VERSION_NAME: 0.1.${{ github.run_number }}
@@ -77,7 +83,12 @@ jobs:
           APP_SECRET_KEY: ${{ secrets.APP_SECRET_KEY }}
         run: ./gradlew :app:assembleRelease --stacktrace
 
+      - name: Clean up signing keystore
+        if: always()
+        run: rm -f dev-signing.jks
+
       - name: Prepare APK filename and SHA-256
+        if: github.event_name != 'pull_request'
         run: |
           if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
             echo "::error::Signed app-release.apk was not produced."
@@ -87,6 +98,7 @@ jobs:
           sha256sum app/build/outputs/apk/release/universal-agent-android-dev.apk | awk '{print $1}' > app/build/outputs/apk/release/universal-agent-android-dev.apk.sha256
 
       - name: Upload Release APK artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: agent-react-android-release-${{ github.run_number }}
@@ -97,6 +109,7 @@ jobs:
           retention-days: 30
 
       - name: Publish build summary
+        if: github.event_name != 'pull_request'
         env:
           RUN_NUMBER: ${{ github.run_number }}
           REF_NAME: ${{ github.ref_name }}
@@ -117,7 +130,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Notify build failure by email
-        if: failure()
+        if: failure() && github.event_name != 'pull_request'
         env:
           SMTP_HOST: ${{ secrets.NOTIFY_SMTP_HOST }}
           SMTP_PORT: ${{ secrets.NOTIFY_SMTP_PORT }}
@@ -182,6 +195,9 @@ jobs:
     needs: build-release-apk
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    concurrency:
+      group: android-dev-release
+      cancel-in-progress: false
     permissions:
       contents: write
 

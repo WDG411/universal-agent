@@ -38,6 +38,7 @@ import kotlinx.serialization.json.JsonObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -64,14 +65,16 @@ class LiveKitVoiceTransport(
         private const val SPEECH_RMS_NORM_INT16 = 6_000f
         private const val SPEECH_RMS_NORM_FLOAT = 0.2f
         private const val VOLUME_EPSILON = 0.001f
+        private const val CODE_SESSION_REVOKED = "SESSION_REVOKED"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val closedByUser = AtomicBoolean(true)
     private val turnGate = VoiceTurnGate()
 
-    @Volatile
-    private var room: Room? = null
+    private val lifecycleLock = Any()
+    private val roomRef = AtomicReference<Room?>(null)
+    private val pendingCleanupJob = AtomicReference<Job?>(null)
 
     @Volatile
     private var eventCallback: ((VoiceTransportEvent) -> Unit)? = null
@@ -158,7 +161,10 @@ class LiveKitVoiceTransport(
         prefs: AppPreferences,
         onEvent: (VoiceTransportEvent) -> Unit,
     ) {
-        close()
+        val prevConnectJob = closeInternal()
+        if (prevConnectJob != null) {
+            pendingCleanupJob.set(prevConnectJob)
+        }
         closedByUser.set(false)
         lastThreadId = threadId
         lastPrefs = prefs
@@ -184,6 +190,8 @@ class LiveKitVoiceTransport(
         }
 
         connectJob = scope.launch {
+            pendingCleanupJob.getAndSet(null)?.join()
+            if (closedByUser.get()) return@launch
             var createdRoom: Room? = null
             try {
                 val request = VoiceWebRtcSessionRequest(
@@ -234,7 +242,15 @@ class LiveKitVoiceTransport(
                     overrides = overrides,
                 )
                 createdRoom = lkRoom
-                room = lkRoom
+                val replaced = roomRef.getAndSet(lkRoom)
+                if (replaced != null && replaced !== lkRoom) {
+                    runCatching { replaced.disconnect() }
+                    runCatching { replaced.release() }
+                }
+                if (closedByUser.get()) {
+                    cleanupRoom(lkRoom)
+                    return@launch
+                }
 
                 eventsJob = scope.launch {
                     lkRoom.events.collect { event ->
@@ -262,19 +278,11 @@ class LiveKitVoiceTransport(
                 eventCallback?.invoke(VoiceTransportEvent.Connected)
             } catch (err: CancellationException) {
                 withContext(NonCancellable) {
-                    val target = createdRoom ?: room
-                    if (room === target) {
-                        room = null
-                    }
-                    cleanupRoom(target)
+                    cleanupRoom(createdRoom)
                 }
                 throw err
             } catch (err: Exception) {
-                val target = createdRoom ?: room
-                if (room === target) {
-                    room = null
-                }
-                cleanupRoom(target)
+                cleanupRoom(createdRoom)
                 if (closedByUser.get()) return@launch
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: "连接 LiveKit WebRTC 失败"
                 eventCallback?.invoke(VoiceTransportEvent.Error(msg))
@@ -287,7 +295,7 @@ class LiveKitVoiceTransport(
         outboundJob?.cancel()
         outboundJob = scope.launch {
             for (payload in channel) {
-                if (closedByUser.get() || lkRoom !== room) break
+                if (closedByUser.get() || lkRoom !== roomRef.get()) break
                 val bytes = payload.toString().toByteArray(Charsets.UTF_8)
                 val publishAttempt = runCatching {
                     lkRoom.localParticipant.publishData(
@@ -300,7 +308,7 @@ class LiveKitVoiceTransport(
                 if (failure != null) {
                     if (failure is CancellationException) throw failure
                     Log.w(TAG, "Failed to publish LiveKit signaling payload: ${failure.message}", failure)
-                    if (!closedByUser.get() && lkRoom === room) {
+                    if (!closedByUser.get() && lkRoom === roomRef.get()) {
                         eventCallback?.invoke(
                             VoiceTransportEvent.Error(
                                 failure.message?.takeIf { it.isNotBlank() } ?: "发送语音信令失败",
@@ -313,7 +321,7 @@ class LiveKitVoiceTransport(
     }
 
     private fun handleRoomEvent(lkRoom: Room, event: RoomEvent) {
-        if (lkRoom !== room || closedByUser.get()) return
+        if (lkRoom !== roomRef.get() || closedByUser.get()) return
         when (event) {
             is RoomEvent.DataReceived -> {
                 val text = runCatching { event.data.toString(Charsets.UTF_8) }.getOrNull() ?: return
@@ -336,13 +344,13 @@ class LiveKitVoiceTransport(
                 }
 
                 // 语音切分与打断已由服务端 420ms 实时 PCM VAD 直接驱动（零 SFU ActiveSpeakers 滞后），
-                // 此处仅在未收到服务端 vad_state 时作为弱视觉辅助。
-                if (nowLocalSpeaking && !localSpeaking) {
-                    localSpeaking = true
+                // 此处始终同步 localSpeaking 状态，避免停播后状态卡死为 true。
+                if (nowLocalSpeaking != localSpeaking) {
+                    localSpeaking = nowLocalSpeaking
                     eventCallback?.invoke(
                         VoiceTransportEvent.LocalAudioState(
-                            speaking = true,
-                            amplitude = maxOf(lastLocalAmplitude, 0.35f),
+                            speaking = nowLocalSpeaking,
+                            amplitude = if (nowLocalSpeaking) maxOf(lastLocalAmplitude, 0.35f) else 0f,
                         ),
                     )
                 }
@@ -415,6 +423,11 @@ class LiveKitVoiceTransport(
             return
         }
 
+        if (msg is VoiceSignalingMessage.Error && (msg.code == CODE_SESSION_REVOKED || msg.turnId.isNullOrBlank())) {
+            handleSignalingError(msg)
+            return
+        }
+
         if (!turnGate.acceptIncoming(msg.turnId)) return
 
         when (msg) {
@@ -434,7 +447,7 @@ class LiveKitVoiceTransport(
                 eventCallback?.invoke(VoiceTransportEvent.AudioAbort)
             }
             is VoiceSignalingMessage.Error -> {
-                eventCallback?.invoke(VoiceTransportEvent.Error(msg.message))
+                handleSignalingError(msg)
             }
             is VoiceSignalingMessage.Done -> {
                 turnGate.onDone(msg.turnId)
@@ -567,7 +580,7 @@ class LiveKitVoiceTransport(
             lastLocalAmplitude = 0f
             eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
         }
-        val currentRoom = room ?: return
+        val currentRoom = roomRef.get() ?: return
         scope.launch {
             runCatching { currentRoom.localParticipant.setMicrophoneEnabled(!muted) }
         }
@@ -575,14 +588,14 @@ class LiveKitVoiceTransport(
 
     override fun setAudioRoute(route: AudioRoute) {
         desiredAudioRoute = route
-        applyAudioRoute(room, route)
+        applyAudioRoute(roomRef.get(), route)
     }
 
     override fun setRemoteAudioVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         if (abs(clamped - remoteAudioVolume) <= VOLUME_EPSILON) return
         remoteAudioVolume = clamped
-        applyRemoteAudioVolume(room, clamped)
+        applyRemoteAudioVolume(roomRef.get(), clamped)
     }
 
     override fun sendPcmFrame(pcmBytes: ByteArray) {
@@ -606,13 +619,29 @@ class LiveKitVoiceTransport(
         publishJson(VoiceSignalingCodec.encodeInterrupt())
     }
 
-    private fun cleanupRoom(target: Room?) {
-        if (target == null) return
-        runCatching { target.disconnect() }
-        runCatching { target.release() }
+    private fun handleSignalingError(msg: VoiceSignalingMessage.Error) {
+        if (msg.code == CODE_SESSION_REVOKED) {
+            val callback = eventCallback
+            close()
+            transport.notifySessionExpired()
+            callback?.invoke(VoiceTransportEvent.Error(msg.message))
+            callback?.invoke(VoiceTransportEvent.Done)
+        } else {
+            eventCallback?.invoke(VoiceTransportEvent.Error(msg.message))
+        }
     }
 
-    override fun close() {
+    private fun cleanupRoom(target: Room? = null) {
+        val toRelease = if (target != null) {
+            if (roomRef.compareAndSet(target, null)) target else null
+        } else {
+            roomRef.getAndSet(null)
+        } ?: return
+        runCatching { toRelease.disconnect() }
+        runCatching { toRelease.release() }
+    }
+
+    private fun closeInternal(): Job? = synchronized(lifecycleLock) {
         closedByUser.set(true)
         localAudioChannel?.close()
         localAudioChannel = null
@@ -622,18 +651,26 @@ class LiveKitVoiceTransport(
         outboundChannel = null
         outboundJob?.cancel()
         outboundJob = null
-        connectJob?.cancel()
+        val prevConnect = connectJob
         connectJob = null
+        prevConnect?.cancel()
         eventsJob?.cancel()
         eventsJob = null
         scope.coroutineContext.cancelChildren()
-        cleanupRoom(room)
-        room = null
+        cleanupRoom(null)
         eventCallback = null
         turnGate.reset()
         localSpeaking = false
         remoteSpeaking = false
         lastLocalAmplitude = 0f
         remoteAudioVolume = 1.0f
+        prevConnect
+    }
+
+    override fun close() {
+        val prev = closeInternal()
+        if (prev != null) {
+            pendingCleanupJob.set(prev)
+        }
     }
 }

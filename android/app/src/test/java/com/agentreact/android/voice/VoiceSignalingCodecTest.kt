@@ -142,4 +142,26 @@ class VoiceSignalingCodecTest {
         gate.onDone("turn-2")
         assertNull(gate.currentTurnId())
     }
+
+    @Test
+    fun `decodeDownstream supports ready and parses error code including SESSION_REVOKED`() {
+        assertEquals(
+            VoiceSignalingMessage.TurnStart(turnId = null),
+            VoiceSignalingCodec.decodeDownstream("""{"type":"ready"}"""),
+        )
+        assertEquals(
+            VoiceSignalingMessage.TurnStart(turnId = "t-9"),
+            VoiceSignalingCodec.decodeDownstream("""{"type":"ready","turn_id":"t-9"}"""),
+        )
+        assertEquals(
+            VoiceSignalingMessage.Error(
+                turnId = null,
+                message = "登录会话已失效，请重新登录",
+                code = "SESSION_REVOKED",
+            ),
+            VoiceSignalingCodec.decodeDownstream(
+                """{"type":"error","code":"SESSION_REVOKED","message":"登录会话已失效，请重新登录"}""",
+            ),
+        )
+    }
 }

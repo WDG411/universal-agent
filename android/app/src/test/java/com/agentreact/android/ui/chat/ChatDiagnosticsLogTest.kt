@@ -82,4 +82,16 @@ class ChatDiagnosticsLogTest {
         assertEquals("run-6", turns.first().latestRunId)
         assertEquals("run-25", turns.last().latestRunId)
     }
+
+    @Test
+    fun `isAllowedInspectorWebUrl allows only http and https schemes`() {
+        assertTrue(isAllowedInspectorWebUrl("https://example.com/path"))
+        assertTrue(isAllowedInspectorWebUrl("HTTP://example.com"))
+        assertFalse(isAllowedInspectorWebUrl("file:///etc/hosts"))
+        assertFalse(isAllowedInspectorWebUrl("content://com.example.provider/secret"))
+        assertFalse(isAllowedInspectorWebUrl("intent://scan/#Intent;end"))
+        assertFalse(isAllowedInspectorWebUrl("javascript:alert(1)"))
+        assertFalse(isAllowedInspectorWebUrl(null))
+        assertFalse(isAllowedInspectorWebUrl(""))
+    }
 }

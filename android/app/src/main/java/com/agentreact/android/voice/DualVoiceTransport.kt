@@ -35,6 +35,7 @@ class DualVoiceTransport(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val lifecycleLock = Any()
 
     @Volatile
     private var activeDelegate: VoiceTransport = wsTransport
@@ -56,34 +57,59 @@ class DualVoiceTransport(
         onEvent: (VoiceTransportEvent) -> Unit,
     ) {
         close()
-        closed.set(false)
+        synchronized(lifecycleLock) {
+            closed.set(false)
+        }
 
         when {
             shouldRouteToWs(prefs) -> {
                 connectWs(threadId, prefs, onEvent)
             }
             prefs.voiceTransportMode == VoiceTransportMode.WEBRTC -> {
-                activeDelegate = webRtcTransport
+                synchronized(lifecycleLock) {
+                    if (closed.get()) return
+                    activeDelegate = webRtcTransport
+                }
                 webRtcTransport.connect(threadId, prefs, onEvent)
+                if (closed.get()) {
+                    runCatching { webRtcTransport.close() }
+                }
             }
             else -> {
-                activeDelegate = webRtcTransport
                 val connectState = AtomicReference(ConnectState.PENDING)
+                synchronized(lifecycleLock) {
+                    if (closed.get()) return
+                    activeDelegate = webRtcTransport
+                }
 
                 fun fallbackToWs() {
-                    if (closed.get()) return
-                    if (connectState.compareAndSet(ConnectState.PENDING, ConnectState.FALLBACK)) {
-                        connectTimeoutJob?.cancel()
-                        connectTimeoutJob = null
+                    val shouldFallback = synchronized(lifecycleLock) {
+                        if (closed.get()) return@synchronized false
+                        if (connectState.compareAndSet(ConnectState.PENDING, ConnectState.FALLBACK)) {
+                            connectTimeoutJob?.cancel()
+                            connectTimeoutJob = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldFallback) {
                         runCatching { webRtcTransport.close() }
                         connectWs(threadId, prefs, onEvent)
                     }
                 }
 
                 if (connectTimeoutMs > 0L) {
-                    connectTimeoutJob = scope.launch {
+                    val timeoutJob = scope.launch {
                         delay(connectTimeoutMs)
                         fallbackToWs()
+                    }
+                    synchronized(lifecycleLock) {
+                        if (closed.get() || connectState.get() != ConnectState.PENDING) {
+                            timeoutJob.cancel()
+                        } else {
+                            connectTimeoutJob = timeoutJob
+                        }
                     }
                 }
 
@@ -91,9 +117,17 @@ class DualVoiceTransport(
                     if (closed.get() || connectState.get() == ConnectState.FALLBACK) return@connect
                     when (event) {
                         is VoiceTransportEvent.Connected -> {
-                            if (connectState.compareAndSet(ConnectState.PENDING, ConnectState.CONNECTED)) {
-                                connectTimeoutJob?.cancel()
-                                connectTimeoutJob = null
+                            val accepted = synchronized(lifecycleLock) {
+                                if (closed.get()) return@synchronized false
+                                if (connectState.compareAndSet(ConnectState.PENDING, ConnectState.CONNECTED)) {
+                                    connectTimeoutJob?.cancel()
+                                    connectTimeoutJob = null
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (accepted) {
                                 onEvent(event)
                             }
                         }
@@ -112,6 +146,9 @@ class DualVoiceTransport(
                         else -> onEvent(event)
                     }
                 }
+                if (closed.get()) {
+                    runCatching { webRtcTransport.close() }
+                }
             }
         }
     }
@@ -121,10 +158,18 @@ class DualVoiceTransport(
         prefs: AppPreferences,
         onEvent: (VoiceTransportEvent) -> Unit,
     ) {
-        if (closed.get()) return
-        activeDelegate = wsTransport
+        synchronized(lifecycleLock) {
+            if (closed.get()) return
+            activeDelegate = wsTransport
+        }
         onEvent(VoiceTransportEvent.TransportModeChanged(label = "WS", managesNativeAudio = false))
-        wsTransport.connect(threadId, prefs, onEvent)
+        synchronized(lifecycleLock) {
+            if (closed.get()) return
+            wsTransport.connect(threadId, prefs, onEvent)
+        }
+        if (closed.get()) {
+            runCatching { wsTransport.close() }
+        }
     }
 
     override fun updateSessionConfig(prefs: AppPreferences) {
@@ -160,10 +205,12 @@ class DualVoiceTransport(
     }
 
     override fun close() {
-        closed.set(true)
-        connectTimeoutJob?.cancel()
-        connectTimeoutJob = null
-        runCatching { webRtcTransport.close() }
-        runCatching { wsTransport.close() }
+        synchronized(lifecycleLock) {
+            closed.set(true)
+            connectTimeoutJob?.cancel()
+            connectTimeoutJob = null
+            runCatching { webRtcTransport.close() }
+            runCatching { wsTransport.close() }
+        }
     }
 }

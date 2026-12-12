@@ -1,8 +1,13 @@
 package com.agentreact.android.core.audio
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.os.Build
+import androidx.core.content.ContextCompat
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -79,24 +84,94 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
         }
     }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     override fun configureCommunicationAudio(route: AudioRoute) {
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val devices = runCatching { audioManager.availableCommunicationDevices }.getOrDefault(emptyList())
+            val speakerDevice = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            val earpieceDevice = devices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            }
+            when (route) {
+                AudioRoute.SPEAKER -> {
+                    if (speakerDevice != null) {
+                        runCatching { audioManager.setCommunicationDevice(speakerDevice) }
+                    } else {
+                        runCatching { audioManager.clearCommunicationDevice() }
+                    }
+                }
+                AudioRoute.EARPIECE -> {
+                    if (earpieceDevice != null) {
+                        runCatching { audioManager.setCommunicationDevice(earpieceDevice) }
+                    } else {
+                        runCatching { audioManager.clearCommunicationDevice() }
+                    }
+                }
+                AudioRoute.BLUETOOTH -> {
+                    val btDevice = if (hasBluetoothConnectPermission()) {
+                        devices.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        }
+                    } else {
+                        null
+                    }
+                    val switched = btDevice != null && runCatching {
+                        audioManager.setCommunicationDevice(btDevice)
+                    }.getOrDefault(false)
+                    if (!switched) {
+                        // 缺少 BLUETOOTH_CONNECT 权限、设备未连接或系统抛出 SecurityException 时安全降级
+                        if (speakerDevice != null) {
+                            runCatching { audioManager.setCommunicationDevice(speakerDevice) }
+                        } else {
+                            runCatching { audioManager.clearCommunicationDevice() }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         @Suppress("DEPRECATION")
         when (route) {
             AudioRoute.SPEAKER -> {
-                audioManager.stopBluetoothSco()
-                audioManager.isBluetoothScoOn = false
-                audioManager.isSpeakerphoneOn = true
+                runCatching {
+                    audioManager.stopBluetoothSco()
+                    audioManager.isBluetoothScoOn = false
+                    audioManager.isSpeakerphoneOn = true
+                }
             }
             AudioRoute.EARPIECE -> {
-                audioManager.stopBluetoothSco()
-                audioManager.isBluetoothScoOn = false
-                audioManager.isSpeakerphoneOn = false
+                runCatching {
+                    audioManager.stopBluetoothSco()
+                    audioManager.isBluetoothScoOn = false
+                    audioManager.isSpeakerphoneOn = false
+                }
             }
             AudioRoute.BLUETOOTH -> {
-                audioManager.isSpeakerphoneOn = false
-                audioManager.startBluetoothSco()
-                audioManager.isBluetoothScoOn = true
+                val switched = hasBluetoothConnectPermission() && runCatching {
+                    audioManager.isSpeakerphoneOn = false
+                    audioManager.startBluetoothSco()
+                    audioManager.isBluetoothScoOn = true
+                    true
+                }.getOrDefault(false)
+                if (!switched) {
+                    runCatching {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
+                        audioManager.isSpeakerphoneOn = true
+                    }
+                }
             }
         }
     }
@@ -339,7 +414,6 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
         runCatching {
             executor.execute {
                 if (playbackGen.get() != gen) {
-                    onWritten()
                     return@execute
                 }
                 val track = synchronized(playbackLock) {
@@ -356,10 +430,14 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
                         offset += written
                     }
                 }
-                onWritten()
+                if (playbackGen.get() == gen) {
+                    onWritten()
+                }
             }
         }.onFailure {
-            onWritten()
+            if (playbackGen.get() == gen) {
+                onWritten()
+            }
         }
     }
 
@@ -533,12 +611,16 @@ class NativeAudioEngine(private val context: Context) : VoiceAudioPort {
         } else {
             synchronized(playbackLock) { releasePlayerLocked() }
         }
-        audioManager.mode = AudioManager.MODE_NORMAL
-        @Suppress("DEPRECATION")
-        runCatching {
-            audioManager.stopBluetoothSco()
-            audioManager.isBluetoothScoOn = false
-            audioManager.isSpeakerphoneOn = false
+        runCatching { audioManager.mode = AudioManager.MODE_NORMAL }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { audioManager.clearCommunicationDevice() }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching {
+                audioManager.stopBluetoothSco()
+                audioManager.isBluetoothScoOn = false
+                audioManager.isSpeakerphoneOn = false
+            }
         }
     }
 }

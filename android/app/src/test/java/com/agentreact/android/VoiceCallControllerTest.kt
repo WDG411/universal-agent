@@ -595,4 +595,46 @@ class VoiceCallControllerTest {
         controller.hangUp()
     }
 
+
+    @Test
+    fun `stale onWritten callback from aborted turn does not underflow new turn pendingPcmChunks`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val audioPort = FakeVoiceAudioPort()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            audioPort = audioPort,
+            foregroundGuard = FakeForegroundGuard(),
+            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
+            prefsProvider = { AppPreferences(accessToken = "tok") },
+            ensureThreadId = { "thread-epoch" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("thread-epoch")
+        transport.emit(VoiceTransportEvent.Connected)
+
+        // 第一轮入队 PCM 块，保留滞后回调引用
+        transport.emit(VoiceTransportEvent.AudioChunk(1, "audio/pcm;rate=24000", byteArrayOf(1, 2)))
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+        val staleOnWritten = audioPort.pendingPcmCompletions.single()
+
+        // 触发打断，递增 playbackEpoch
+        controller.manualInterrupt()
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+
+        // 新轮次入队 1 帧 PCM 块进入 SPEAKING
+        transport.emit(VoiceTransportEvent.AudioChunk(2, "audio/pcm;rate=24000", byteArrayOf(3, 4)))
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+
+        // 旧轮次滞后的 onWritten 回调到达：应被 epoch 忽略，不可把新轮次状态提前置回 LISTENING_IDLE
+        staleOnWritten.invoke()
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+
+        // 新轮次自身 onWritten 回调到达后才恢复 LISTENING_IDLE
+        audioPort.pendingPcmCompletions.removeAt(0).invoke()
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+
+        controller.hangUp()
+    }
 }

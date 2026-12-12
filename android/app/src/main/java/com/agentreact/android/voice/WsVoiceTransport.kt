@@ -33,6 +33,7 @@ class WsVoiceTransport(
     companion object {
         private const val MAX_RECONNECT_ATTEMPTS = 3
         private const val INITIAL_RECONNECT_DELAY_MS = 1_000L
+        private const val CODE_SESSION_REVOKED = "SESSION_REVOKED"
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -124,6 +125,12 @@ class WsVoiceTransport(
                         return
                     }
 
+                    // 无 turn_id 的全局错误（以及 SESSION_REVOKED）绕过 turnGate 门控，避免打断后被静默吞掉
+                    if (msg is VoiceSignalingMessage.Error && (msg.code == CODE_SESSION_REVOKED || msg.turnId.isNullOrBlank())) {
+                        handleSignalingError(msg)
+                        return
+                    }
+
                     if (!turnGate.acceptIncoming(msg.turnId)) return
 
                     when (msg) {
@@ -146,7 +153,7 @@ class WsVoiceTransport(
                             eventCallback?.invoke(VoiceTransportEvent.AudioAbort)
                         }
                         is VoiceSignalingMessage.Error -> {
-                            eventCallback?.invoke(VoiceTransportEvent.Error(msg.message))
+                            handleSignalingError(msg)
                         }
                         is VoiceSignalingMessage.Done -> {
                             turnGate.onDone(msg.turnId)
@@ -213,6 +220,18 @@ class WsVoiceTransport(
             webSocket = createdWs
         } else {
             createdWs.close(1000, "stale")
+        }
+    }
+
+    private fun handleSignalingError(msg: VoiceSignalingMessage.Error) {
+        if (msg.code == CODE_SESSION_REVOKED) {
+            val callback = eventCallback
+            close()
+            transport.notifySessionExpired()
+            callback?.invoke(VoiceTransportEvent.Error(msg.message))
+            callback?.invoke(VoiceTransportEvent.Done)
+        } else {
+            eventCallback?.invoke(VoiceTransportEvent.Error(msg.message))
         }
     }
 

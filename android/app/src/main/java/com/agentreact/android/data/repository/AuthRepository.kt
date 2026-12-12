@@ -13,11 +13,12 @@ import kotlinx.serialization.encodeToString
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
  * 认证与会话持久层：
  * - 统一管理服务端地址规范化、`/auth/login` 鉴权、`agent_refresh` Cookie 提取与本地 DataStore 落盘事务；
- * - 提供当前用户信息查询与会话清理能力。
+ * - 提供当前用户信息查询、后端登出吊销（best-effort）与本地会话清理能力。
  */
 class AuthRepository(
     private val transport: AuthorizedHttpTransport,
@@ -72,6 +73,36 @@ class AuthRepository(
     }
 
     suspend fun fetchMe(): UserInfo = transport.getJson("/auth/me")
+
+    /**
+     * 主动登出：best-effort 调用 `POST /api/auth/logout` 吊销服务端会话与 Refresh Token
+     *（捕获所有网络/401/超时异常不阻塞登出），随后清空本地 DataStore 与内存态。
+     */
+    suspend fun logout() {
+        val prefs = currentPrefsProvider()
+        if (prefs.accessToken.isNotBlank() || prefs.refreshToken.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val reqBuilder = Request.Builder()
+                        .url(transport.apiUrl("/auth/logout"))
+                        .post("".toRequestBody(AuthorizedHttpTransport.JSON_MEDIA))
+                    if (prefs.accessToken.isNotBlank()) {
+                        reqBuilder.header("Authorization", "Bearer ${prefs.accessToken}")
+                    }
+                    if (prefs.refreshToken.isNotBlank()) {
+                        reqBuilder.header("Cookie", "agent_refresh=${prefs.refreshToken}")
+                    }
+                    val logoutClient = transport.httpClient.newBuilder()
+                        .connectTimeout(5, TimeUnit.SECONDS)
+                        .readTimeout(5, TimeUnit.SECONDS)
+                        .writeTimeout(5, TimeUnit.SECONDS)
+                        .build()
+                    logoutClient.newCall(reqBuilder.build()).execute().close()
+                }
+            }
+        }
+        clearSession()
+    }
 
     suspend fun clearSession() {
         onLivePrefsUpdated { it.copy(accessToken = "", refreshToken = "") }

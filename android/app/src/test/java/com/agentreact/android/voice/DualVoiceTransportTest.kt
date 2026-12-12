@@ -288,4 +288,26 @@ class DualVoiceTransportTest {
         assertTrue(events.contains(VoiceTransportEvent.Connected))
     }
 
+    @Test
+    fun closeBeforeTimeoutPreventsOrphanWsConnection() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val webRtc = StubTransport(hangConnect = true, label = "WebRTC", nativeAudio = true)
+        val ws = StubTransport(shouldFailConnect = false, label = "WS", nativeAudio = false)
+        val dual = DualVoiceTransport(
+            webRtcTransport = webRtc,
+            wsTransport = ws,
+            connectTimeoutMs = 1_000L,
+            dispatcher = dispatcher,
+        )
+        val events = mutableListOf<VoiceTransportEvent>()
+
+        dual.connect("t-close-race", AppPreferences(voiceTransportMode = VoiceTransportMode.AUTO)) { events += it }
+        advanceTimeBy(500L)
+        dual.close()
+        advanceTimeBy(2_000L)
+        runCurrent()
+
+        assertEquals(0, ws.connectCount)
+        assertFalse(events.contains(VoiceTransportEvent.Connected))
+    }
 }

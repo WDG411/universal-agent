@@ -10,15 +10,19 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 
-data class VoiceSelectionPatch(
-    val asrId: String? = null,
-    val voiceId: String? = null,
-    val isSystem: Boolean? = null,
+data class VoiceSelectionValidation(
+    val reconciledAsrId: String? = null,
+    val selectedVoiceUnavailableReason: String? = null,
+)
+
+data class VoiceConfigReconcileResult(
+    val config: VoiceConfiguration,
+    val selectedVoiceUnavailableReason: String? = null,
 )
 
 /**
  * 语音配置与语义打断领域仓储：
- * - 拉取语音配置并执行合法性兜底校正（reconcileVoiceConfig），确保本地已选 ASR / 音色失效时自动回退至可用项；
+ * - 拉取语音配置并执行只读音色可用性校验（严禁静默跨音色/跨引擎回退与改写）；
  * - 负责音色试听音频拉取与实时通话两层语义打断评估（/voice/barge-in）。
  */
 class VoiceConfigRepository(
@@ -32,24 +36,19 @@ class VoiceConfigRepository(
     suspend fun fetchVoiceConfig(): VoiceConfiguration =
         transport.getJson("/voice/config")
 
-    suspend fun fetchAndReconcileVoiceConfig(): VoiceConfiguration {
+    suspend fun fetchAndReconcileVoiceConfig(): VoiceConfigReconcileResult {
         val config = fetchVoiceConfig()
-        val patch = computeReconciledSelection(config, currentPrefsProvider())
-        if (patch != null) {
+        val validation = validateSelection(config, currentPrefsProvider())
+        if (validation.reconciledAsrId != null) {
             onLivePrefsUpdated { current ->
-                current.copy(
-                    selectedAsrId = patch.asrId ?: current.selectedAsrId,
-                    selectedVoiceId = patch.voiceId ?: current.selectedVoiceId,
-                    selectedVoiceIsSystem = patch.isSystem ?: current.selectedVoiceIsSystem,
-                )
+                current.copy(selectedAsrId = validation.reconciledAsrId)
             }
-            prefsStore.updateVoiceSelection(
-                asrId = patch.asrId,
-                voiceId = patch.voiceId,
-                isSystem = patch.isSystem,
-            )
+            prefsStore.updateVoiceSelection(asrId = validation.reconciledAsrId)
         }
-        return config
+        return VoiceConfigReconcileResult(
+            config = config,
+            selectedVoiceUnavailableReason = validation.selectedVoiceUnavailableReason,
+        )
     }
 
     suspend fun fetchVoicePreview(
@@ -83,52 +82,55 @@ class VoiceConfigRepository(
 
     companion object {
         /**
-         * 纯函数合法性兜底：检查本地持久化选中的 ASR 与音色是否仍在服务端可用列表中。
-         * 若全部有效返回 null；否则返回需要回退修正的字段补丁。
+         * 纯函数只读校验：检查当前所选音色在服务端配置中是否可用。
+         * 绝不静默改写 `selectedVoiceId` 或 `selectedVoiceIsSystem`，不可用时返回明确提示由用户手动切换。
          */
-        fun computeReconciledSelection(
+        fun validateSelectedVoice(
+            config: VoiceConfiguration?,
+            current: AppPreferences,
+        ): String? {
+            if (config == null) return null
+            if (current.selectedVoiceId.isBlank()) {
+                return "尚未选择播报音色，请在语音设置中手动选择音色"
+            }
+            return if (current.selectedVoiceIsSystem) {
+                val systemVoiceIds = config.systemVoices.map { it.id }
+                when {
+                    systemVoiceIds.isEmpty() ->
+                        "当前系统音色列表不可用，请刷新配置或在语音设置中手动切换音色"
+                    current.selectedVoiceId !in systemVoiceIds ->
+                        "当前所选系统音色不可用，请在语音设置中手动切换音色"
+                    else -> null
+                }
+            } else {
+                val matched = config.voices.find { it.id == current.selectedVoiceId }
+                when {
+                    matched == null ->
+                        "当前所选专属音色不存在或暂不可用，请在语音设置中手动切换音色"
+                    matched.status != "ready" ->
+                        "当前所选专属音色「${matched.name}」暂不可用（状态：${matched.status}），请稍后重试或在语音设置中手动切换"
+                    else -> null
+                }
+            }
+        }
+
+        /**
+         * 纯函数校验：仅对缺失的 ASR 给出默认候选，对 TTS 音色只返回只读校验原因，绝不静默切换音色或引擎。
+         */
+        fun validateSelection(
             config: VoiceConfiguration,
             current: AppPreferences,
-        ): VoiceSelectionPatch? {
+        ): VoiceSelectionValidation {
             val validAsrIds = config.asrModels.map { it.id }
             val nextAsr = if (validAsrIds.isNotEmpty() && current.selectedAsrId !in validAsrIds) {
                 validAsrIds.first()
             } else {
                 null
             }
-
-            val readyCustomIds = config.voices.filter { it.status == "ready" }.map { it.id }
-            val systemVoiceIds = config.systemVoices.map { it.id }
-            val voiceStillValid = if (current.selectedVoiceIsSystem) {
-                current.selectedVoiceId in systemVoiceIds
-            } else {
-                current.selectedVoiceId in readyCustomIds
-            }
-
-            var nextVoiceId: String? = null
-            var nextVoiceIsSystem: Boolean? = null
-            if (!voiceStillValid) {
-                when {
-                    systemVoiceIds.isNotEmpty() -> {
-                        nextVoiceId = systemVoiceIds.first()
-                        nextVoiceIsSystem = true
-                    }
-                    readyCustomIds.isNotEmpty() -> {
-                        nextVoiceId = readyCustomIds.first()
-                        nextVoiceIsSystem = false
-                    }
-                }
-            }
-
-            return if (nextAsr != null || nextVoiceId != null) {
-                VoiceSelectionPatch(
-                    asrId = nextAsr,
-                    voiceId = nextVoiceId,
-                    isSystem = nextVoiceIsSystem,
-                )
-            } else {
-                null
-            }
+            return VoiceSelectionValidation(
+                reconciledAsrId = nextAsr,
+                selectedVoiceUnavailableReason = validateSelectedVoice(config, current),
+            )
         }
     }
 }

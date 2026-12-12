@@ -15,7 +15,6 @@
 -keepclassmembers class com.agentreact.android.core.update.** {
     *** Companion;
 }
--keep class com.agentreact.android.core.update.** { *; }
 
 # Keep Sherpa-ONNX JNI native bridge classes and members
 -keep class com.k2fsa.sherpa.onnx.** { *; }

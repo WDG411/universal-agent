@@ -6,6 +6,7 @@ import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.VoiceTransportMode
 import com.agentreact.android.core.update.AppUpdateCoordinator
+import com.agentreact.android.data.repository.VoiceConfigRepository
 import com.agentreact.android.di.AppContainer
 import com.agentreact.android.ui.chat.ChatIntent
 import com.agentreact.android.ui.chat.ChatViewModel
@@ -119,9 +120,17 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         voicePreviewController.stop()
         scope.launch {
             sessionCoordinator.ensureVoiceConfigLoaded()
-            if (container.livePrefs.get().accessToken.isNotBlank()) {
-                callController.startCall(threadId)
+            val currentPrefs = container.livePrefs.get()
+            if (currentPrefs.accessToken.isBlank()) return@launch
+            val unavailableReason = VoiceConfigRepository.validateSelectedVoice(
+                config = sessionCoordinator.state.value.voiceConfig,
+                current = currentPrefs,
+            )
+            if (!unavailableReason.isNullOrBlank()) {
+                chatViewModel.onIntent(ChatIntent.SetError(unavailableReason))
+                return@launch
             }
+            callController.startCall(threadId)
         }
     }
 
@@ -193,6 +202,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
                 selectedVoiceIsSystem = isSystem ?: current.selectedVoiceIsSystem,
                 speechSpeed = speed?.coerceIn(0.8f, 1.4f) ?: current.speechSpeed,
             )
+            sessionCoordinator.revalidateVoiceSelection(updated)
             callController.onPreferencesChanged(updated)
         }
     }

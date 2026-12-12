@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
 data class LocalVoiceStorageState(
@@ -69,6 +71,7 @@ class LocalVoiceModelManager(
     )
     val state: StateFlow<LocalVoiceStorageState> = _state.asStateFlow()
 
+    private val downloadActive = AtomicBoolean(false)
     private var downloadJob: Job? = null
 
     init {
@@ -98,35 +101,44 @@ class LocalVoiceModelManager(
     }
 
     fun downloadAsrModel() {
-        if (_state.value.isDownloading) return
+        if (!downloadActive.compareAndSet(false, true)) return
         downloadJob = scope.launch(Dispatchers.IO) {
-            runDownloadAndExtract(
-                downloadKey = ASR_DOWNLOAD_KEY,
-                label = "SenseVoiceSmall 离线识别模型",
-                apiPath = "/voice/asr-model/download",
-                targetDir = asrDir,
-                validateReady = ::isAsrDirReady,
-            )
+            try {
+                runDownloadAndExtract(
+                    downloadKey = ASR_DOWNLOAD_KEY,
+                    label = "SenseVoiceSmall 离线识别模型",
+                    apiPath = "/voice/asr-model/download",
+                    targetDir = asrDir,
+                    validateReady = ::isAsrDirReady,
+                )
+            } finally {
+                downloadActive.set(false)
+            }
         }
     }
 
     fun downloadVoiceModel(voiceId: String, voiceName: String) {
-        if (voiceId.isBlank() || _state.value.isDownloading) return
+        if (voiceId.isBlank() || !downloadActive.compareAndSet(false, true)) return
         val safeId = sanitizeId(voiceId)
         downloadJob = scope.launch(Dispatchers.IO) {
-            runDownloadAndExtract(
-                downloadKey = "tts:$voiceId",
-                label = "音色「${voiceName.ifBlank { voiceId }}」",
-                apiPath = "/voice/download/$voiceId",
-                targetDir = File(ttsRootDir, safeId),
-                validateReady = ::isVoiceDirReady,
-            )
+            try {
+                runDownloadAndExtract(
+                    downloadKey = "tts:$voiceId",
+                    label = "音色「${voiceName.ifBlank { voiceId }}」",
+                    apiPath = "/voice/download/$voiceId",
+                    targetDir = File(ttsRootDir, safeId),
+                    validateReady = ::isVoiceDirReady,
+                )
+            } finally {
+                downloadActive.set(false)
+            }
         }
     }
 
     fun cancelActiveDownload() {
         downloadJob?.cancel()
         downloadJob = null
+        downloadActive.set(false)
         _state.update {
             it.copy(
                 activeDownloadKey = null,
@@ -168,8 +180,11 @@ class LocalVoiceModelManager(
     }
 
     fun clearAllModels() {
-        cancelActiveDownload()
+        val activeJob = downloadJob
+        downloadJob = null
         scope.launch(Dispatchers.IO) {
+            activeJob?.cancelAndJoin()
+            downloadActive.set(false)
             rootDir.deleteRecursively()
             val snapshot = scanStorage()
             _state.value = snapshot
