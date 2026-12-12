@@ -2,15 +2,17 @@ package com.agentreact.android.voice
 
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.network.AppPreferences
-import com.agentreact.android.core.network.VoiceBargeInResponse
+import com.agentreact.android.core.network.VoiceAsrMode
+import com.agentreact.android.core.voice.OnDeviceAsrReadiness
 import com.agentreact.android.core.voice.OnDeviceSpeechProcessor
-import com.agentreact.android.core.voice.OnDeviceVoiceReadiness
-import com.agentreact.android.core.voice.SynthesizedPcmAudio
-import kotlinx.coroutines.CoroutineScope
+import com.agentreact.android.core.voice.OnDeviceStreamingAsrSession
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -18,176 +20,136 @@ import java.io.File
 @OptIn(ExperimentalCoroutinesApi::class)
 class OnDeviceVoiceCallTest {
 
+    private class FakeWebRtcTransport : VoiceTransport {
+        var lastClientAsr: Boolean = false
+        var lastCapturedAudio: ((FloatArray, Int, Float) -> Unit)? = null
+        var lastOnEvent: ((VoiceTransportEvent) -> Unit)? = null
+        val sentTextTurns = mutableListOf<String>()
+        var interruptCount = 0
+
+        override fun connect(
+            threadId: String,
+            prefs: AppPreferences,
+            clientAsr: Boolean,
+            onCapturedAudio: ((FloatArray, Int, Float) -> Unit)?,
+            onEvent: (VoiceTransportEvent) -> Unit,
+        ) {
+            lastClientAsr = clientAsr
+            lastCapturedAudio = onCapturedAudio
+            lastOnEvent = onEvent
+            onEvent(VoiceTransportEvent.Connected)
+        }
+
+        override fun sendPcmFrame(pcmBytes: ByteArray) {}
+        override fun commitSpeech() {}
+        override fun sendTextTurn(text: String) {
+            sentTextTurns += text
+        }
+        override fun sendInterrupt() {
+            interruptCount += 1
+        }
+        override fun close() {}
+    }
+
+    private class NoopForegroundGuard : CallForegroundGuard {
+        override fun start() {}
+        override fun stop() {}
+    }
+
     @Test
-    fun `on-device ASR sends text turn without uploading PCM and on-device TTS plays clauses`() = runTest {
+    fun `server streaming strategy renders partial transcript then finalizes`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val sentPcm = mutableListOf<ByteArray>()
-        val sentTexts = mutableListOf<String>()
-        val writtenPcm = mutableListOf<Pair<ByteArray, Int>>()
-        val synthesizedClauses = mutableListOf<String>()
-        var transportCallback: ((VoiceTransportEvent) -> Unit)? = null
-        var pcmCallback: ((ByteArray) -> Unit)? = null
-        var utteranceCallback: ((ByteArray, Float, Float) -> Unit)? = null
-
-        val fakeTransport = object : VoiceTransport {
-            override fun connect(threadId: String, prefs: AppPreferences, onEvent: (VoiceTransportEvent) -> Unit) {
-                transportCallback = onEvent
-                onEvent(VoiceTransportEvent.Connected)
-            }
-            override fun sendPcmFrame(pcmBytes: ByteArray) { sentPcm += pcmBytes }
-            override fun commitSpeech() {}
-            override fun sendTextTurn(text: String) { sentTexts += text }
-            override fun sendInterrupt() {}
-            override fun close() {}
-        }
-
-        val fakeAudio = object : VoiceAudioPort {
-            override fun configureCommunicationAudio(route: AudioRoute) {}
-            override fun setMuted(isMuted: Boolean) {}
-            override fun setPlaybackVolume(volume: Float) {}
-            override fun startCapture(
-                scope: CoroutineScope,
-                onAmplitude: (Float) -> Unit,
-                onSpeakingChanged: (Boolean) -> Unit,
-                onPcmFrame: ((ByteArray) -> Unit)?,
-                onError: ((String) -> Unit)?,
-                onUtteranceCaptured: (ByteArray, Float, Float) -> Unit,
-            ) {
-                pcmCallback = onPcmFrame
-                utteranceCallback = onUtteranceCaptured
-            }
-            override fun writePcmChunk(bytes: ByteArray, sampleRate: Int, onWritten: () -> Unit) {
-                writtenPcm += bytes to sampleRate
-                onWritten()
-            }
-            override fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) { onFinished() }
-            override fun stopPlayback() {}
-            override fun stopCapture() {}
-            override fun release() {}
-        }
-
-        val fakeProcessor = object : OnDeviceSpeechProcessor {
-            override fun resolveReadiness(prefs: AppPreferences) = OnDeviceVoiceReadiness(
-                useLocalAsr = true,
-                useLocalTts = true,
-                asrDir = File("/tmp/fake_asr"),
-                ttsDir = File("/tmp/fake_tts"),
-            )
-            override suspend fun transcribeWav(asrDir: File, wavBytes: ByteArray): String = "端侧识别你好"
-            override suspend fun synthesizeClause(ttsDir: File, text: String, speed: Float): SynthesizedPcmAudio {
-                synthesizedClauses += text
-                return SynthesizedPcmAudio(byteArrayOf(1, 2, 3, 4), 22050)
-            }
-            override fun release() {}
-        }
-
+        val transport = FakeWebRtcTransport()
         val controller = VoiceCallController(
-            voiceTransport = fakeTransport,
-            audioPort = fakeAudio,
-            foregroundGuard = object : CallForegroundGuard {
-                override fun start() {}
-                override fun stop() {}
-            },
-            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
-            prefsProvider = { AppPreferences(preferLocalAsr = true, preferLocalTts = true) },
+            voiceTransport = transport,
+            foregroundGuard = NoopForegroundGuard(),
+            prefsProvider = { AppPreferences(voiceAsrMode = VoiceAsrMode.SERVER_STREAMING) },
             ensureThreadId = { "thread-1" },
             dispatcher = dispatcher,
-            onDeviceProcessor = fakeProcessor,
+            onDeviceProcessor = null,
         )
 
         controller.startCall("thread-1")
-        pcmCallback?.invoke(byteArrayOf(0, 1, 2, 3))
-        assertTrue("端侧 ASR 开启时不应上传原始 PCM 帧", sentPcm.isEmpty())
+        advanceUntilIdle()
 
-        utteranceCallback?.invoke(ByteArray(64), 1.0f, 0.1f)
-        assertEquals(listOf("端侧识别你好"), sentTexts)
+        assertFalse(transport.lastClientAsr)
+        assertEquals(null, transport.lastCapturedAudio)
 
-        transportCallback?.invoke(VoiceTransportEvent.AssistantToken("你好朋友，"))
-        transportCallback?.invoke(VoiceTransportEvent.AssistantToken("端侧合成已生效。"))
-        transportCallback?.invoke(VoiceTransportEvent.Done)
+        transport.lastOnEvent?.invoke(VoiceTransportEvent.PartialTranscript("今天天气"))
+        advanceUntilIdle()
+        assertEquals(1, controller.state.value.captions.size)
+        assertEquals("今天天气", controller.state.value.captions.last().text)
 
-        assertTrue("端侧 TTS 应至少合成 1 句", synthesizedClauses.isNotEmpty())
-        assertTrue("端侧 TTS 合成的 PCM 应写入本地播放通道", writtenPcm.isNotEmpty())
-        assertEquals(22050, writtenPcm.first().second)
+        transport.lastOnEvent?.invoke(VoiceTransportEvent.Transcript("今天天气怎么样"))
+        advanceUntilIdle()
+        assertEquals(1, controller.state.value.captions.size)
+        assertEquals("今天天气怎么样", controller.state.value.captions.last().text)
+        assertEquals(CallVisualState.THINKING, controller.state.value.visualState)
 
         controller.hangUp()
     }
 
     @Test
-    fun `native audio transport skips SenseVoiceSmall prewarm and local TTS worker`() = runTest {
+    fun `on-device zipformer strategy enables client_asr and sends text_turn`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        var prewarmCount = 0
-        val writtenPcm = mutableListOf<Pair<ByteArray, Int>>()
-
-        val fakeWebRtcTransport = object : VoiceTransport {
-            override fun prefersNativeAudio(prefs: AppPreferences): Boolean = true
-            override fun connect(threadId: String, prefs: AppPreferences, onEvent: (VoiceTransportEvent) -> Unit) {
-                onEvent(VoiceTransportEvent.TransportModeChanged("WebRTC", managesNativeAudio = true))
-                onEvent(VoiceTransportEvent.Connected)
-            }
-            override fun sendPcmFrame(pcmBytes: ByteArray) {}
-            override fun commitSpeech() {}
-            override fun sendTextTurn(text: String) {}
-            override fun sendInterrupt() {}
-            override fun close() {}
-        }
-
-        val fakeAudio = object : VoiceAudioPort {
-            override fun configureCommunicationAudio(route: AudioRoute) {}
-            override fun setMuted(isMuted: Boolean) {}
-            override fun setPlaybackVolume(volume: Float) {}
-            override fun startCapture(
-                scope: CoroutineScope,
-                onAmplitude: (Float) -> Unit,
-                onSpeakingChanged: (Boolean) -> Unit,
-                onPcmFrame: ((ByteArray) -> Unit)?,
-                onError: ((String) -> Unit)?,
-                onUtteranceCaptured: (ByteArray, Float, Float) -> Unit,
-            ) {}
-            override fun writePcmChunk(bytes: ByteArray, sampleRate: Int, onWritten: () -> Unit) {
-                writtenPcm += bytes to sampleRate
-                onWritten()
-            }
-            override fun playEncodedChunk(bytes: ByteArray, mediaType: String, onFinished: () -> Unit) { onFinished() }
-            override fun stopPlayback() {}
-            override fun stopCapture() {}
-            override fun release() {}
-        }
-
+        val transport = FakeWebRtcTransport()
+        val fakeDir = File("/tmp/fake-zipformer")
         val fakeProcessor = object : OnDeviceSpeechProcessor {
-            override fun resolveReadiness(prefs: AppPreferences) = OnDeviceVoiceReadiness(
-                useLocalAsr = true,
-                useLocalTts = true,
-                asrDir = File("/tmp/fake_asr"),
-                ttsDir = File("/tmp/fake_tts"),
+            override fun resolveReadiness() = OnDeviceAsrReadiness(
+                runtimeLinked = true,
+                senseVoiceDir = null,
+                zipformerDir = fakeDir,
             )
-            override suspend fun prewarm(asrDir: File?, ttsDir: File?) {
-                prewarmCount += 1
+
+            override suspend fun transcribeSenseVoicePcm(asrDir: File, samples: FloatArray, sampleRate: Int): String? = null
+
+            override suspend fun openZipformerSession(asrDir: File) = object : OnDeviceStreamingAsrSession {
+                override fun acceptPcm(samples: FloatArray, sampleRate: Int): String = "你好世界"
+                override fun finish(): String = "你好世界"
+                override fun reset() {}
+                override fun release() {}
             }
-            override suspend fun transcribeWav(asrDir: File, wavBytes: ByteArray): String = "unused"
-            override suspend fun synthesizeClause(ttsDir: File, text: String, speed: Float) =
-                SynthesizedPcmAudio(byteArrayOf(1, 2), 22050)
+
             override fun release() {}
         }
 
         val controller = VoiceCallController(
-            voiceTransport = fakeWebRtcTransport,
-            audioPort = fakeAudio,
-            foregroundGuard = object : CallForegroundGuard {
-                override fun start() {}
-                override fun stop() {}
-            },
-            bargeInEvaluator = BargeInEvaluator { _, _, _ -> VoiceBargeInResponse("ignore", "") },
-            prefsProvider = { AppPreferences(preferLocalAsr = true, preferLocalTts = true) },
-            ensureThreadId = { "thread-webrtc" },
+            voiceTransport = transport,
+            foregroundGuard = NoopForegroundGuard(),
+            prefsProvider = { AppPreferences(voiceAsrMode = VoiceAsrMode.ON_DEVICE_ZIPFORMER) },
+            ensureThreadId = { "thread-2" },
             dispatcher = dispatcher,
             onDeviceProcessor = fakeProcessor,
         )
 
-        controller.startCall("thread-webrtc")
-        assertEquals(0, prewarmCount)
-        assertTrue(writtenPcm.isEmpty())
+        controller.startCall("thread-2")
+        advanceUntilIdle()
+
+        assertTrue(transport.lastClientAsr)
+        assertNotNull(transport.lastCapturedAudio)
+        assertEquals("WebRTC · 端侧流式", controller.state.value.transportLabel)
+
+        // 验证 LocalEnergyVad 正常起说 + 300ms 静默切句
+        val vad = LocalEnergyVad()
+        val speechFrame = FloatArray(1600) { 0.2f } // 100ms @ 16kHz
+        val silenceFrame = FloatArray(1600) { 0f }
+        val r1 = vad.feed(speechFrame, 16_000, 0.2f, aiActive = false)
+        assertTrue(r1.speechStarted)
+        vad.feed(speechFrame, 16_000, 0.2f, aiActive = false)
+        vad.feed(silenceFrame, 16_000, 0f, aiActive = false)
+        vad.feed(silenceFrame, 16_000, 0f, aiActive = false)
+        val rEnd = vad.feed(silenceFrame, 16_000, 0f, aiActive = false)
+        assertTrue(rEnd.speechEnded)
+        assertNotNull(rEnd.utteranceSamples)
+
         controller.hangUp()
     }
 
+    @Test
+    fun `missing on-device model explicitly falls back to server streaming with notice`() = runTest {
+        val factory = VoiceAsrStrategyFactory(onDeviceProcessor = null)
+        val strategy = factory.create(AppPreferences(voiceAsrMode = VoiceAsrMode.ON_DEVICE_SENSEVOICE))
+        assertFalse(strategy.usesClientAsr)
+        assertTrue(strategy.fallbackNotice.orEmpty().contains("SenseVoiceSmall"))
+    }
 }

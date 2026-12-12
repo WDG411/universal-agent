@@ -13,6 +13,7 @@ sealed interface VoiceTransportEvent {
     data object Reconnecting : VoiceTransportEvent
     data object Reconnected : VoiceTransportEvent
     data class ConnectionQualityChanged(val quality: String) : VoiceTransportEvent
+    data class PartialTranscript(val text: String) : VoiceTransportEvent
     data class Transcript(val text: String) : VoiceTransportEvent
     data class AssistantToken(val delta: String) : VoiceTransportEvent
     data class AudioChunk(val seq: Int, val mediaType: String, val bytes: ByteArray) : VoiceTransportEvent
@@ -31,6 +32,8 @@ interface VoiceTransport {
     fun connect(
         threadId: String,
         prefs: AppPreferences,
+        clientAsr: Boolean = false,
+        onCapturedAudio: ((samples: FloatArray, sampleRate: Int, rmsAmplitude: Float) -> Unit)? = null,
         onEvent: (VoiceTransportEvent) -> Unit,
     )
 

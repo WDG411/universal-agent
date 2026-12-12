@@ -1,175 +1,132 @@
 package com.agentreact.android.core.voice
 
-import com.agentreact.android.core.network.AppPreferences
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTts
-import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-
-data class SynthesizedPcmAudio(
-    val pcm16Bytes: ByteArray,
-    val sampleRate: Int,
-)
 
 /**
- * 端侧离线语音推理端口契约（供 [com.agentreact.android.voice.VoiceCallController] 注入与单测替换）。
+ * 端侧流式 ASR 增量解码会话（由 [OnDeviceSpeechProcessor.openZipformerSession] 创建）。
  */
-interface OnDeviceSpeechProcessor {
-    fun resolveReadiness(prefs: AppPreferences): OnDeviceVoiceReadiness
-    suspend fun prewarm(asrDir: File?, ttsDir: File?) {}
-    suspend fun transcribeWav(asrDir: File, wavBytes: ByteArray): String?
-    suspend fun synthesizeClause(ttsDir: File, text: String, speed: Float): SynthesizedPcmAudio?
-    suspend fun synthesizeClauseStreaming(
-        ttsDir: File,
-        text: String,
-        speed: Float,
-        isActive: () -> Boolean,
-        onChunk: (SynthesizedPcmAudio) -> Unit,
-    ) {
-        if (!isActive()) return
-        val full = synthesizeClause(ttsDir, text, speed) ?: return
-        if (isActive() && full.pcm16Bytes.isNotEmpty()) {
-            onChunk(full)
-        }
-    }
-
+interface OnDeviceStreamingAsrSession {
+    fun acceptPcm(samples: FloatArray, sampleRate: Int): String
+    fun finish(): String
+    fun reset()
     fun release()
 }
 
 /**
- * 基于官方 `sherpa-onnx 1.13.8 (arm64-v8a)` 原生 JNI 的手机端离线推理引擎：
- * - ASR：加载 `SenseVoiceSmall`（`model.int8.onnx` + `tokens.txt`），启用逆文本正则化（ITN）；
- * - TTS：加载用户自有 Piper VITS `.onnx` 音色包（自动定位 `.onnx` / `tokens.txt` / `lexicon.txt` / `espeak-ng-data` / `dict`）；
- * - 原生会话创建统一串行化（避免并发初始化 Ort::Env / espeak-ng 全局状态引发 JNI 崩溃与内存峰值抖动），
- *   并使用稳定验证的 `tts.generate()` 替代原生 JNI 回调。
+ * 端侧语音识别端口契约（TTS 固定走服务端 GPU，仅提供端侧 ASR 推理）。
+ */
+interface OnDeviceSpeechProcessor {
+    fun resolveReadiness(): OnDeviceAsrReadiness
+    suspend fun prewarmSenseVoice(asrDir: File) {}
+    suspend fun prewarmZipformer(asrDir: File) {}
+    suspend fun transcribeSenseVoicePcm(asrDir: File, samples: FloatArray, sampleRate: Int): String?
+    suspend fun openZipformerSession(asrDir: File): OnDeviceStreamingAsrSession?
+    fun release()
+}
+
+/**
+ * 基于官方 `sherpa-onnx 1.13.8 (arm64-v8a)` 原生 JNI 的手机端 ASR 推理引擎：
+ * - 离线高精度：`SenseVoiceSmall`（`OfflineRecognizer` + ITN）；
+ * - 实时流式：`Streaming Zipformer`（`OnlineRecognizer` 增量解码）；
+ * - 原生会话创建统一串行化，避免并发初始化 Ort::Env 引发 JNI 崩溃与内存峰值抖动。
  */
 class SherpaOnnxSpeechProcessor(
     private val modelManager: LocalVoiceModelManager,
 ) : OnDeviceSpeechProcessor {
 
     private val nativeInitLock = Any()
-    private val asrLock = Any()
-    private val ttsLock = Any()
+    private val senseVoiceLock = Any()
+    private val zipformerLock = Any()
 
-    // SenseVoiceSmall 启用 2-3 核加速识别，Piper VITS 保持 2 核避免小张量线程同步开销与内存飙升
     private val asrThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 3)
-    private val ttsThreads: Int = 2
 
     @Volatile
-    private var cachedAsrPath: String? = null
-    private var cachedRecognizer: OfflineRecognizer? = null
+    private var cachedSenseVoicePath: String? = null
+    private var cachedSenseVoice: OfflineRecognizer? = null
 
     @Volatile
-    private var cachedTtsPath: String? = null
-    private var cachedTts: OfflineTts? = null
+    private var cachedZipformerPath: String? = null
+    private var cachedZipformer: OnlineRecognizer? = null
 
-    override fun resolveReadiness(prefs: AppPreferences): OnDeviceVoiceReadiness =
-        resolveOnDeviceVoiceReadiness(prefs, modelManager)
+    override fun resolveReadiness(): OnDeviceAsrReadiness =
+        resolveOnDeviceAsrReadiness(modelManager)
 
-    /**
-     * 串行预热端侧 ASR 与 TTS 模型：避免并发构造两个 ONNX Runtime / espeak-ng 原生会话引发崩溃或 OOM。
-     */
-    override suspend fun prewarm(asrDir: File?, ttsDir: File?) = withContext(Dispatchers.Default) {
-        if (asrDir != null) {
-            synchronized(asrLock) { getOrCreateRecognizerLocked(asrDir) }
-        }
-        if (ttsDir != null) {
-            synchronized(ttsLock) { getOrCreateTtsLocked(ttsDir) }
-        }
+    override suspend fun prewarmSenseVoice(asrDir: File) = withContext(Dispatchers.Default) {
+        synchronized(senseVoiceLock) { getOrCreateSenseVoiceLocked(asrDir) }
         Unit
     }
 
-    override suspend fun transcribeWav(asrDir: File, wavBytes: ByteArray): String? =
-        withContext(Dispatchers.Default) {
-            val (samples, sampleRate) = decodePcm16Wav(wavBytes) ?: return@withContext null
-            if (samples.isEmpty()) return@withContext null
+    override suspend fun prewarmZipformer(asrDir: File) = withContext(Dispatchers.Default) {
+        synchronized(zipformerLock) { getOrCreateZipformerLocked(asrDir) }
+        Unit
+    }
 
-            synchronized(asrLock) {
-                val recognizer = getOrCreateRecognizerLocked(asrDir) ?: return@withContext null
-                val stream = recognizer.createStream()
-                try {
-                    stream.acceptWaveform(samples, sampleRate)
-                    recognizer.decode(stream)
-                    recognizer.getResult(stream).text.trim().takeIf { it.isNotBlank() }
-                } finally {
-                    stream.release()
-                }
+    override suspend fun transcribeSenseVoicePcm(
+        asrDir: File,
+        samples: FloatArray,
+        sampleRate: Int,
+    ): String? = withContext(Dispatchers.Default) {
+        if (samples.isEmpty() || sampleRate <= 0) return@withContext null
+        synchronized(senseVoiceLock) {
+            val recognizer = getOrCreateSenseVoiceLocked(asrDir) ?: return@withContext null
+            val stream = recognizer.createStream()
+            try {
+                stream.acceptWaveform(samples, sampleRate)
+                recognizer.decode(stream)
+                recognizer.getResult(stream).text.trim().takeIf { it.isNotBlank() }
+            } finally {
+                stream.release()
             }
         }
-
-    override suspend fun synthesizeClause(
-        ttsDir: File,
-        text: String,
-        speed: Float,
-    ): SynthesizedPcmAudio? = withContext(Dispatchers.Default) {
-        val cleaned = text.trim()
-        if (cleaned.isEmpty()) return@withContext null
-
-        synchronized(ttsLock) {
-            val tts = getOrCreateTtsLocked(ttsDir) ?: return@withContext null
-            val audio = tts.generate(
-                text = cleaned,
-                sid = 0,
-                speed = speed.coerceIn(0.8f, 1.4f),
-            )
-            if (audio.samples.isEmpty() || audio.sampleRate <= 0) return@withContext null
-            SynthesizedPcmAudio(
-                pcm16Bytes = floatSamplesToPcm16Le(audio.samples),
-                sampleRate = audio.sampleRate,
-            )
-        }
     }
 
-    override suspend fun synthesizeClauseStreaming(
-        ttsDir: File,
-        text: String,
-        speed: Float,
-        isActive: () -> Boolean,
-        onChunk: (SynthesizedPcmAudio) -> Unit,
-    ) {
-        if (!isActive()) return
-        val full = synthesizeClause(ttsDir, text, speed) ?: return
-        if (isActive() && full.pcm16Bytes.isNotEmpty()) {
-            onChunk(full)
+    override suspend fun openZipformerSession(asrDir: File): OnDeviceStreamingAsrSession? =
+        withContext(Dispatchers.Default) {
+            synchronized(zipformerLock) {
+                val recognizer = getOrCreateZipformerLocked(asrDir) ?: return@withContext null
+                val stream = recognizer.createStream()
+                SherpaZipformerSession(recognizer, stream, zipformerLock)
+            }
         }
-    }
 
     override fun release() {
-        synchronized(asrLock) {
-            runCatching { cachedRecognizer?.release() }
-            cachedRecognizer = null
-            cachedAsrPath = null
+        synchronized(senseVoiceLock) {
+            runCatching { cachedSenseVoice?.release() }
+            cachedSenseVoice = null
+            cachedSenseVoicePath = null
         }
-        synchronized(ttsLock) {
-            runCatching { cachedTts?.release() }
-            cachedTts = null
-            cachedTtsPath = null
+        synchronized(zipformerLock) {
+            runCatching { cachedZipformer?.release() }
+            cachedZipformer = null
+            cachedZipformerPath = null
         }
     }
 
-    private fun getOrCreateRecognizerLocked(asrDir: File): OfflineRecognizer? {
+    private fun getOrCreateSenseVoiceLocked(asrDir: File): OfflineRecognizer? {
         val dirPath = asrDir.absolutePath
-        if (cachedAsrPath == dirPath && cachedRecognizer != null) {
-            return cachedRecognizer
+        if (cachedSenseVoicePath == dirPath && cachedSenseVoice != null) {
+            return cachedSenseVoice
         }
         return synchronized(nativeInitLock) {
-            if (cachedAsrPath == dirPath && cachedRecognizer != null) {
-                return@synchronized cachedRecognizer
+            if (cachedSenseVoicePath == dirPath && cachedSenseVoice != null) {
+                return@synchronized cachedSenseVoice
             }
-            runCatching { cachedRecognizer?.release() }
-            cachedRecognizer = null
-            cachedAsrPath = null
+            runCatching { cachedSenseVoice?.release() }
+            cachedSenseVoice = null
+            cachedSenseVoicePath = null
 
-            val modelFile = findPreferredAsrModel(asrDir) ?: return@synchronized null
+            val modelFile = findPreferredSenseVoiceModel(asrDir) ?: return@synchronized null
             val tokensFile = findFileByName(asrDir, "tokens.txt") ?: return@synchronized null
 
             val config = OfflineRecognizerConfig(
@@ -187,122 +144,119 @@ class SherpaOnnxSpeechProcessor(
             )
             runCatching {
                 OfflineRecognizer(assetManager = null, config = config).also {
-                    cachedRecognizer = it
-                    cachedAsrPath = dirPath
+                    cachedSenseVoice = it
+                    cachedSenseVoicePath = dirPath
                 }
             }.getOrNull()
         }
     }
 
-    private fun getOrCreateTtsLocked(ttsDir: File): OfflineTts? {
-        val dirPath = ttsDir.absolutePath
-        if (cachedTtsPath == dirPath && cachedTts != null) {
-            return cachedTts
+    private fun getOrCreateZipformerLocked(asrDir: File): OnlineRecognizer? {
+        val dirPath = asrDir.absolutePath
+        if (cachedZipformerPath == dirPath && cachedZipformer != null) {
+            return cachedZipformer
         }
         return synchronized(nativeInitLock) {
-            if (cachedTtsPath == dirPath && cachedTts != null) {
-                return@synchronized cachedTts
+            if (cachedZipformerPath == dirPath && cachedZipformer != null) {
+                return@synchronized cachedZipformer
             }
-            runCatching { cachedTts?.release() }
-            cachedTts = null
-            cachedTtsPath = null
+            runCatching { cachedZipformer?.release() }
+            cachedZipformer = null
+            cachedZipformerPath = null
 
-            val onnxFile = ttsDir.walkTopDown()
-                .firstOrNull { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
-                ?: return@synchronized null
-            val tokensFile = findFileByName(ttsDir, "tokens.txt") ?: return@synchronized null
-            val lexiconFile = findFileByName(ttsDir, "lexicon.txt")
-            val dataDir = findDirByName(ttsDir, "espeak-ng-data")
-            val dictDir = findDirByName(ttsDir, "dict")
+            val encoder = findPreferredPrefixOnnx(asrDir, "encoder") ?: return@synchronized null
+            val decoder = findPreferredPrefixOnnx(asrDir, "decoder") ?: return@synchronized null
+            val joiner = findPreferredPrefixOnnx(asrDir, "joiner") ?: return@synchronized null
+            val tokens = findFileByName(asrDir, "tokens.txt") ?: return@synchronized null
 
-            val config = OfflineTtsConfig(
-                model = OfflineTtsModelConfig(
-                    vits = OfflineTtsVitsModelConfig(
-                        model = onnxFile.absolutePath,
-                        lexicon = lexiconFile?.absolutePath.orEmpty(),
-                        tokens = tokensFile.absolutePath,
-                        dataDir = dataDir?.absolutePath.orEmpty(),
-                        dictDir = dictDir?.absolutePath.orEmpty(),
+            val config = OnlineRecognizerConfig(
+                modelConfig = OnlineModelConfig(
+                    transducer = OnlineTransducerModelConfig(
+                        encoder = encoder.absolutePath,
+                        decoder = decoder.absolutePath,
+                        joiner = joiner.absolutePath,
                     ),
-                    numThreads = ttsThreads,
+                    tokens = tokens.absolutePath,
+                    numThreads = asrThreads,
                     debug = false,
                     provider = "cpu",
                 ),
-                maxNumSentences = 1,
+                enableEndpoint = false,
+                decodingMethod = "greedy_search",
             )
             runCatching {
-                OfflineTts(assetManager = null, config = config).also {
-                    cachedTts = it
-                    cachedTtsPath = dirPath
+                OnlineRecognizer(assetManager = null, config = config).also {
+                    cachedZipformer = it
+                    cachedZipformerPath = dirPath
                 }
             }.getOrNull()
         }
     }
 
-    private fun findPreferredAsrModel(dir: File): File? {
-        val int8 = File(dir, "model.int8.onnx")
-        if (int8.isFile) return int8
-        val full = File(dir, "model.onnx")
-        if (full.isFile) return full
+    private fun findPreferredSenseVoiceModel(dir: File): File? {
+        val directInt8 = File(dir, "model.int8.onnx")
+        if (directInt8.isFile) return directInt8
+        val directFp32 = File(dir, "model.onnx")
+        if (directFp32.isFile) return directFp32
         return dir.walkTopDown().firstOrNull { it.isFile && it.extension.equals("onnx", ignoreCase = true) }
     }
 
-    private fun findFileByName(dir: File, name: String): File? {
-        val direct = File(dir, name)
+    private fun findPreferredPrefixOnnx(dir: File, prefix: String): File? {
+        val all = dir.walkTopDown()
+            .filter { it.isFile && it.name.startsWith(prefix) && it.extension.equals("onnx", ignoreCase = true) }
+            .sortedBy { it.name }
+            .toList()
+        return all.firstOrNull { it.name.contains(".int8.") } ?: all.firstOrNull()
+    }
+
+    private fun findFileByName(dir: File, targetName: String): File? {
+        val direct = File(dir, targetName)
         if (direct.isFile) return direct
-        return dir.walkTopDown().firstOrNull { it.isFile && it.name == name }
+        return dir.walkTopDown().firstOrNull { it.isFile && it.name == targetName }
     }
 
-    private fun findDirByName(dir: File, name: String): File? {
-        val direct = File(dir, name)
-        if (direct.isDirectory) return direct
-        return dir.walkTopDown().firstOrNull { it.isDirectory && it.name == name }
-    }
+    private class SherpaZipformerSession(
+        private val recognizer: OnlineRecognizer,
+        private val stream: OnlineStream,
+        private val lock: Any,
+    ) : OnDeviceStreamingAsrSession {
+        @Volatile
+        private var released = false
 
-    internal companion object {
-        fun decodePcm16Wav(wavBytes: ByteArray): Pair<FloatArray, Int>? {
-            if (wavBytes.size < 44) return null
-            val header = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
-            val riff = String(wavBytes, 0, 4, Charsets.US_ASCII)
-            if (riff != "RIFF") return null
-            val sampleRate = header.getInt(24).coerceIn(8_000, 48_000)
-
-            // 定位 "data" chunk（兼容标准 44 字节头及带额外 metadata chunk 的 WAV）
-            var offset = 12
-            var dataStart = 44
-            var dataSize = wavBytes.size - 44
-            while (offset + 8 <= wavBytes.size) {
-                val chunkId = String(wavBytes, offset, 4, Charsets.US_ASCII)
-                val chunkSize = ByteBuffer.wrap(wavBytes, offset + 4, 4)
-                    .order(ByteOrder.LITTLE_ENDIAN)
-                    .int
-                    .coerceAtLeast(0)
-                if (chunkId == "data") {
-                    dataStart = offset + 8
-                    dataSize = chunkSize.coerceAtMost(wavBytes.size - dataStart)
-                    break
-                }
-                offset += 8 + chunkSize + (chunkSize and 1)
+        override fun acceptPcm(samples: FloatArray, sampleRate: Int): String = synchronized(lock) {
+            if (released || samples.isEmpty() || sampleRate <= 0) return ""
+            stream.acceptWaveform(samples, sampleRate)
+            while (recognizer.isReady(stream)) {
+                recognizer.decode(stream)
             }
-
-            val sampleCount = dataSize / 2
-            if (sampleCount <= 0) return null
-            val samples = FloatArray(sampleCount)
-            val pcmBuf = ByteBuffer.wrap(wavBytes, dataStart, sampleCount * 2).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until sampleCount) {
-                samples[i] = pcmBuf.short / 32768.0f
-            }
-            return samples to sampleRate
+            recognizer.getResult(stream).text.trim()
         }
 
-        fun floatSamplesToPcm16Le(samples: FloatArray): ByteArray {
-            val out = ByteArray(samples.size * 2)
-            val buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
-            for (sample in samples) {
-                val clamped = (sample * 32767.0f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                buf.putShort(clamped.toShort())
+        override fun finish(): String = synchronized(lock) {
+            if (released) return ""
+            // 补 300ms 静音尾帧冲刷 Zipformer 延迟上下文
+            val tailSilence = FloatArray(4800)
+            stream.acceptWaveform(tailSilence, 16_000)
+            stream.inputFinished()
+            while (recognizer.isReady(stream)) {
+                recognizer.decode(stream)
             }
-            return out
+            val text = recognizer.getResult(stream).text.trim()
+            recognizer.reset(stream)
+            text
+        }
+
+        override fun reset() = synchronized(lock) {
+            if (released) return
+            recognizer.reset(stream)
+        }
+
+        override fun release() {
+            synchronized(lock) {
+                if (released) return
+                released = true
+                runCatching { stream.release() }
+            }
         }
     }
 }

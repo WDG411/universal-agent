@@ -53,7 +53,6 @@ import kotlin.math.sqrt
 class LiveKitVoiceTransport(
     private val appContext: Context,
     private val transport: AuthorizedHttpTransport,
-    private val clientTtsEnabled: (AppPreferences) -> Boolean = { false },
 ) : VoiceTransport {
 
     companion object {
@@ -78,6 +77,12 @@ class LiveKitVoiceTransport(
 
     @Volatile
     private var eventCallback: ((VoiceTransportEvent) -> Unit)? = null
+
+    @Volatile
+    private var capturedAudioCallback: ((FloatArray, Int, Float) -> Unit)? = null
+
+    @Volatile
+    private var clientAsrActive: Boolean = false
 
     @Volatile
     private var lastThreadId: String? = null
@@ -112,6 +117,9 @@ class LiveKitVoiceTransport(
 
     private inner class LocalAmplitudeProcessor : AudioProcessorInterface {
         @Volatile
+        private var captureSampleRateHz: Int = 48_000
+
+        @Volatile
         private var smoothedAmplitude: Float = 0f
 
         @Volatile
@@ -122,18 +130,29 @@ class LiveKitVoiceTransport(
         override fun getName(): String = "agentreact-local-amplitude"
 
         override fun initializeAudioProcessing(sampleRateHz: Int, numChannels: Int) {
+            if (sampleRateHz > 0) captureSampleRateHz = sampleRateHz
             smoothedAmplitude = 0f
             lastEmitMs = 0L
         }
 
         override fun resetAudioProcessing(newRate: Int) {
+            if (newRate > 0) captureSampleRateHz = newRate
             smoothedAmplitude = 0f
             lastEmitMs = 0L
         }
 
         override fun processAudio(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
             if (closedByUser.get() || isMuted || numFrames <= 0) return
-            val rawAmplitude = computeNormalizedRms(buffer, numFrames)
+            val audioConsumer = if (clientAsrActive) capturedAudioCallback else null
+            val rawAmplitude = if (audioConsumer != null) {
+                val (samples, amp) = extractSamplesAndRms(buffer, numFrames)
+                if (samples.isNotEmpty()) {
+                    audioConsumer.invoke(samples, captureSampleRateHz, amp)
+                }
+                amp
+            } else {
+                computeNormalizedRms(buffer, numFrames)
+            }
             val nextSmoothed = smoothedAmplitude * (1f - AMPLITUDE_SMOOTHING_ALPHA) +
                 rawAmplitude * AMPLITUDE_SMOOTHING_ALPHA
             val cleanAmplitude = if (nextSmoothed < AMPLITUDE_NOISE_FLOOR) 0f else nextSmoothed.coerceIn(0f, 1f)
@@ -159,6 +178,8 @@ class LiveKitVoiceTransport(
     override fun connect(
         threadId: String,
         prefs: AppPreferences,
+        clientAsr: Boolean,
+        onCapturedAudio: ((samples: FloatArray, sampleRate: Int, rmsAmplitude: Float) -> Unit)?,
         onEvent: (VoiceTransportEvent) -> Unit,
     ) {
         val prevConnectJob = closeInternal()
@@ -168,6 +189,8 @@ class LiveKitVoiceTransport(
         closedByUser.set(false)
         lastThreadId = threadId
         lastPrefs = prefs
+        clientAsrActive = clientAsr
+        capturedAudioCallback = onCapturedAudio
         eventCallback = onEvent
         turnGate.reset()
         isMuted = false
@@ -202,7 +225,8 @@ class LiveKitVoiceTransport(
                     speed = prefs.speechSpeed,
                     kbIds = prefs.mountedKbIds.toList(),
                     models = prefs.selectedModels.filterValues { it.isNotBlank() },
-                    clientTts = clientTtsEnabled(prefs),
+                    clientAsr = clientAsr,
+                    clientTts = false,
                 )
                 val session = transport.postJson<VoiceWebRtcSessionRequest, VoiceWebRtcSessionResponse>(
                     path = "/voice/webrtc/session",
@@ -403,6 +427,7 @@ class LiveKitVoiceTransport(
         ) ?: return
 
         if (msg is VoiceSignalingMessage.VadState) {
+            if (clientAsrActive) return
             if (!isMuted || !msg.speaking) {
                 localSpeaking = msg.speaking
                 eventCallback?.invoke(
@@ -431,6 +456,11 @@ class LiveKitVoiceTransport(
         if (!turnGate.acceptIncoming(msg.turnId)) return
 
         when (msg) {
+            is VoiceSignalingMessage.TranscriptPartial -> {
+                if (!clientAsrActive && msg.text.isNotBlank()) {
+                    eventCallback?.invoke(VoiceTransportEvent.PartialTranscript(msg.text))
+                }
+            }
             is VoiceSignalingMessage.Transcript -> {
                 if (msg.text.isNotBlank()) {
                     eventCallback?.invoke(VoiceTransportEvent.Transcript(msg.text))
@@ -523,6 +553,53 @@ class LiveKitVoiceTransport(
         }
     }
 
+    private fun extractSamplesAndRms(buffer: ByteBuffer, numFrames: Int): Pair<FloatArray, Float> {
+        val dup = buffer.duplicate().order(ByteOrder.nativeOrder())
+        val remaining = dup.remaining()
+        if (remaining <= 0) return FloatArray(0) to 0f
+
+        return when {
+            remaining >= numFrames * Float.SIZE_BYTES -> {
+                val floatBuf = dup.asFloatBuffer()
+                val count = minOf(numFrames, floatBuf.remaining())
+                if (count <= 0) return FloatArray(0) to 0f
+                val out = FloatArray(count)
+                var sumSq = 0.0
+                var maxAbs = 0f
+                for (i in 0 until count) {
+                    val sample = floatBuf.get(i)
+                    out[i] = sample
+                    val a = abs(sample)
+                    if (a > maxAbs) maxAbs = a
+                    sumSq += sample * sample
+                }
+                if (maxAbs > 1.5f) {
+                    for (i in 0 until count) {
+                        out[i] = (out[i] / 32768f).coerceIn(-1f, 1f)
+                    }
+                }
+                val rms = sqrt(sumSq / count).toFloat()
+                val divisor = if (maxAbs > 1.5f) SPEECH_RMS_NORM_INT16 else SPEECH_RMS_NORM_FLOAT
+                out to (rms / divisor).coerceIn(0f, 1f)
+            }
+            remaining >= numFrames * Short.SIZE_BYTES -> {
+                val shortBuf = dup.asShortBuffer()
+                val count = minOf(numFrames, shortBuf.remaining())
+                if (count <= 0) return FloatArray(0) to 0f
+                val out = FloatArray(count)
+                var sumSq = 0.0
+                for (i in 0 until count) {
+                    val sample = shortBuf.get(i).toFloat()
+                    out[i] = (sample / 32768f).coerceIn(-1f, 1f)
+                    sumSq += sample * sample
+                }
+                val rms = sqrt(sumSq / count).toFloat()
+                out to (rms / SPEECH_RMS_NORM_INT16).coerceIn(0f, 1f)
+            }
+            else -> FloatArray(0) to 0f
+        }
+    }
+
     private fun computeNormalizedRms(buffer: ByteBuffer, numFrames: Int): Float {
         val dup = buffer.duplicate().order(ByteOrder.nativeOrder())
         val remaining = dup.remaining()
@@ -567,7 +644,7 @@ class LiveKitVoiceTransport(
         val payload = VoiceSignalingCodec.encodeSessionStart(
             threadId = tid,
             prefs = prefs,
-            clientTts = clientTtsEnabled(prefs),
+            clientTts = false,
             streamPcm = false,
         )
         publishJson(payload)
@@ -659,6 +736,8 @@ class LiveKitVoiceTransport(
         scope.coroutineContext.cancelChildren()
         cleanupRoom(null)
         eventCallback = null
+        capturedAudioCallback = null
+        clientAsrActive = false
         turnGate.reset()
         localSpeaking = false
         remoteSpeaking = false

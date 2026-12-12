@@ -26,6 +26,11 @@ sealed interface VoiceSignalingMessage {
         override val turnId: String?,
     ) : VoiceSignalingMessage
 
+    data class TranscriptPartial(
+        override val turnId: String?,
+        val text: String,
+    ) : VoiceSignalingMessage
+
     data class Transcript(
         override val turnId: String?,
         val text: String,
@@ -206,6 +211,10 @@ object VoiceSignalingCodec {
                 VoiceSignalingMessage.VadState(speaking = speaking, turnId = turnId)
             }
             "turn_start", "session_ready", "ready" -> VoiceSignalingMessage.TurnStart(turnId = turnId)
+            "transcript_partial" -> {
+                val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                VoiceSignalingMessage.TranscriptPartial(turnId = turnId, text = text)
+            }
             "transcript" -> {
                 val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 VoiceSignalingMessage.Transcript(turnId = turnId, text = text)

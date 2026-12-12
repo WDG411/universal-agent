@@ -2,7 +2,6 @@ package com.agentreact.android.di
 
 import android.app.Application
 import com.agentreact.android.core.audio.AndroidCallForegroundGuard
-import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.audio.VoicePreviewPlayer
 import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AppPreferences
@@ -12,18 +11,14 @@ import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.update.AppUpdater
 import com.agentreact.android.core.voice.LocalVoiceModelManager
 import com.agentreact.android.core.voice.SherpaOnnxSpeechProcessor
-import com.agentreact.android.core.voice.resolveOnDeviceVoiceReadiness
 import com.agentreact.android.data.repository.AdminConsoleRepository
 import com.agentreact.android.data.repository.AuthRepository
 import com.agentreact.android.data.repository.ChatRepository
 import com.agentreact.android.data.repository.KnowledgeRepository
 import com.agentreact.android.data.repository.ModelConsoleRepository
 import com.agentreact.android.data.repository.VoiceConfigRepository
-import com.agentreact.android.voice.BargeInEvaluator
-import com.agentreact.android.voice.DualVoiceTransport
 import com.agentreact.android.voice.LiveKitVoiceTransport
 import com.agentreact.android.voice.VoiceCallController
-import com.agentreact.android.voice.WsVoiceTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -103,34 +98,17 @@ class AppContainer(
 
     val sherpaSpeechProcessor = SherpaOnnxSpeechProcessor(localVoiceModelManager)
 
-    private val clientTtsPredicate: (AppPreferences) -> Boolean = { prefs ->
-        resolveOnDeviceVoiceReadiness(prefs, localVoiceModelManager).useLocalTts
-    }
-    private val wsVoiceTransport = WsVoiceTransport(
-        transport = httpTransport,
-        clientTtsEnabled = clientTtsPredicate,
-    )
-    private val liveKitVoiceTransport = LiveKitVoiceTransport(
+    private val voiceTransport = LiveKitVoiceTransport(
         appContext = application.applicationContext,
         transport = httpTransport,
-        clientTtsEnabled = { false },
     )
-    private val voiceTransport = DualVoiceTransport(
-        webRtcTransport = liveKitVoiceTransport,
-        wsTransport = wsVoiceTransport,
-    )
-    private val audioPort = NativeAudioEngine(application)
     private val foregroundGuard = AndroidCallForegroundGuard(application)
 
     fun createVoiceCallController(
         ensureThreadId: suspend () -> String,
     ): VoiceCallController = VoiceCallController(
         voiceTransport = voiceTransport,
-        audioPort = audioPort,
         foregroundGuard = foregroundGuard,
-        bargeInEvaluator = BargeInEvaluator { asrModelId, wavBytes, speakingContext ->
-            voiceConfigRepository.evaluateBargeIn(asrModelId, wavBytes, speakingContext)
-        },
         prefsProvider = { livePrefs.get() },
         ensureThreadId = ensureThreadId,
         onDeviceProcessor = sherpaSpeechProcessor,
