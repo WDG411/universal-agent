@@ -81,7 +81,7 @@ class ServerStreamingAsrStrategy(
     override val fallbackNotice: String? = null,
 ) : VoiceAsrStrategy {
     override val usesClientAsr: Boolean = false
-    override val modeLabel: String = "WebRTC · 服务端 SenseVoice"
+    override val modeLabel: String = "WebRTC · 双通道 (实时字幕 + SenseVoice)"
 }
 
 /**
