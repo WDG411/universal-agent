@@ -20,7 +20,7 @@ from app.infra.maintenance import MaintenanceJob, PeriodicMaintenanceRunner
 from app.infra.milvus import close_milvus_store
 from app.infra.pg_listener import PgNotificationMux
 from app.infra.redis import close_redis
-from app.infra.speech import warmup_sensevoice_model
+from app.infra.speech import warmup_sensevoice_model, warmup_streaming_asr_model
 from app.modules.app_updates.service import release_hub
 from app.modules.auth.sessions import REVOCATION_CHANNEL, cleanup_expired_sessions
 from app.modules.auth.streams import SessionRevocations
@@ -158,6 +158,14 @@ async def lifespan(app: FastAPI):
         ]
         if settings.voice.auto_download_sensevoice:
             background_tasks.append(asyncio.create_task(warmup_sensevoice_model(settings.voice.sensevoice_path)))
+        background_tasks.append(
+            asyncio.create_task(
+                warmup_streaming_asr_model(
+                    settings.voice.streaming_asr_path,
+                    num_threads=settings.voice.num_threads,
+                )
+            )
+        )
         try:
             yield
         finally:

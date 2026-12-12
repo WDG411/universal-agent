@@ -27,9 +27,9 @@ export interface LiveKitVoiceStartParams {
 const VAD_POLL_MS = 60;
 const VAD_SPEECH_RMS = 0.022;
 const VAD_BARGE_IN_RMS = 0.038;
-const VAD_SILENCE_MS = 420;
+const VAD_SILENCE_MS = 300;
 const VAD_MIN_SPEECH_MS = 220;
-const PLAYOUT_TAIL_MS = 650;
+const PLAYOUT_TAIL_MS = 350;
 
 const MIC_CAPTURE_OPTIONS = {
   echoCancellation: true,

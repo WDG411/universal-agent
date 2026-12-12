@@ -25,6 +25,8 @@ from app.infra.speech import (
     LOCAL_ASR_QWEN3_LABEL,
     LOCAL_ASR_SENSEVOICE_ID,
     LOCAL_ASR_SENSEVOICE_LABEL,
+    LOCAL_ASR_STREAMING_ZIPFORMER_ID,
+    LOCAL_ASR_STREAMING_ZIPFORMER_LABEL,
     LOCAL_GPTSOVITS_TTS_MODEL_ID,
     LOCAL_ONNX_TTS_MODEL_ID,
     AsrAdapter,
@@ -49,7 +51,9 @@ from app.infra.speech import (
     synthesize_edge_tts,
     synthesize_local_onnx_wav,
     transcribe_local_qwen_asr,
+    is_streaming_zipformer_ready,
     transcribe_local_sensevoice,
+    transcribe_streaming_zipformer_wav,
 )
 from app.modules.models.schemas import SpeechModelKind
 from app.modules.models.service import ModelCatalogService, SpeechModelConnection, SpeechModelOption
@@ -155,8 +159,28 @@ class _ConfiguredSenseVoiceAsrAdapter:
         )
 
 
+class _ConfiguredStreamingZipformerAsrAdapter:
+    """将本地 CPU 流式 Zipformer 识别封装为符合 AsrAdapter 协议的适配器。"""
+
+    @property
+    def name(self) -> str:
+        return LOCAL_ASR_STREAMING_ZIPFORMER_ID
+
+    def is_available(self) -> bool:
+        return is_streaming_zipformer_ready(settings.voice.streaming_asr_path)
+
+    async def transcribe(self, audio: bytes, *, language: str | None = None) -> str:
+        del language
+        return await transcribe_streaming_zipformer_wav(
+            settings.voice.streaming_asr_path,
+            audio,
+            num_threads=settings.voice.num_threads,
+        )
+
+
 def _build_default_asr_registry() -> AsrProviderRegistry:
     registry = AsrProviderRegistry()
+    registry.register(LOCAL_ASR_STREAMING_ZIPFORMER_ID, _ConfiguredStreamingZipformerAsrAdapter)
     registry.register(LOCAL_ASR_QWEN3_ID, _ConfiguredLocalQwenAsrAdapter)
     registry.register(LOCAL_ASR_SENSEVOICE_ID, _ConfiguredSenseVoiceAsrAdapter)
     return registry
@@ -208,6 +232,7 @@ def _build_gptsovits_tts_plan(runtime_dir: Path, text: str | None) -> tuple[list
             api_token=settings.app_secret,
             connect_timeout=settings.voice.gptsovits_connect_timeout,
             read_timeout=settings.voice.gptsovits_read_timeout,
+            streaming_mode=settings.voice.gptsovits_streaming_mode,
         )
         for endpoint in settings.voice.gptsovits_endpoints
     ]
@@ -282,6 +307,17 @@ class VoiceService:
                 continue
             enrollment_models.append(_voice_model_option(model))
 
+        streaming_zipformer_asr = (
+            [
+                VoiceModelOption(
+                    id=LOCAL_ASR_STREAMING_ZIPFORMER_ID,
+                    label=LOCAL_ASR_STREAMING_ZIPFORMER_LABEL,
+                    is_free=True,
+                )
+            ]
+            if is_streaming_zipformer_ready(settings.voice.streaming_asr_path)
+            else []
+        )
         local_gpu_asr = (
             [VoiceModelOption(id=LOCAL_ASR_QWEN3_ID, label=LOCAL_ASR_QWEN3_LABEL, is_free=True)]
             if settings.voice.normalized_local_asr_url
@@ -293,7 +329,12 @@ class VoiceService:
             is_free=True,
         )
         return VoiceConfig(
-            asr_models=[*local_gpu_asr, builtin_asr, *(_voice_model_option(model) for model in asr_models)],
+            asr_models=[
+                *streaming_zipformer_asr,
+                *local_gpu_asr,
+                builtin_asr,
+                *(_voice_model_option(model) for model in asr_models),
+            ],
             tts_models=enrollment_models,
             voices=[_voice_item(profile) for profile in profiles],
             system_voices=system_voices,

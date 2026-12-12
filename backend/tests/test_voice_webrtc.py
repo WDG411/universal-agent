@@ -232,8 +232,8 @@ def test_server_vad_cuts_at_420ms_silence_and_avoids_duplicate_flush() -> None:
     assert started is True
     assert vad.in_speech is True
 
-    # 喂入 400ms 尾静音（20 帧）尚未切分，第 21 帧（420ms）应立刻切分输出 WAV
-    for _ in range(20):
+    # 喂入 280ms 尾静音（14 帧）尚未切分，第 15 帧（300ms）应立刻切分输出 WAV
+    for _ in range(14):
         res = vad.feed(silence, ai_active=False)
         assert res.utterance_wav is None
     cut = vad.feed(silence, ai_active=False)
@@ -492,3 +492,153 @@ def test_voice_speed_bounds_are_unified_across_schemas() -> None:
             PlaybackRequest(system_model_id="local:edge-tts:zh-CN-XiaoxiaoNeural", speed=bad)
         with pytest.raises(ValidationError):
             WebRtcSessionRequest(speed=bad)
+
+
+def test_streaming_zipformer_session_incremental_feed_and_finish() -> None:
+    from app.infra.speech.providers.sherpa_streaming_asr import StreamingZipformerSession
+
+    class _FakeStream:
+        def __init__(self) -> None:
+            self.chunks: list[tuple[int, int]] = []
+            self.finished = False
+
+        def accept_waveform(self, sr: int, samples: list[float]) -> None:
+            self.chunks.append((sr, len(samples)))
+
+        def input_finished(self) -> None:
+            self.finished = True
+
+    class _FakeRecognizer:
+        def __init__(self) -> None:
+            self.decode_calls = 0
+            self.ready_budget = 0
+
+        def create_stream(self) -> _FakeStream:
+            return _FakeStream()
+
+        def is_ready(self, stream: _FakeStream) -> bool:
+            del stream
+            if self.ready_budget > 0:
+                self.ready_budget -= 1
+                return True
+            return False
+
+        def decode_stream(self, stream: _FakeStream) -> None:
+            del stream
+            self.decode_calls += 1
+
+        def get_result(self, stream: _FakeStream) -> str:
+            return "你好世界" if stream.finished else "你好"
+
+    rec = _FakeRecognizer()
+    sess = StreamingZipformerSession(rec)
+    pcm = _make_pcm_frame(0.1, ms=60)
+    rec.ready_budget = 1
+    assert sess.feed_pcm16(pcm) == "你好"
+    rec.ready_budget = 1
+    assert sess.finish() == "你好世界"
+    assert rec.decode_calls == 2
+    assert sess.finish() == ""
+
+
+@pytest.mark.asyncio
+async def test_gptsovits_adapter_uses_streaming_mode_2_and_4kb_chunks(tmp_path: Any) -> None:
+    import httpx
+    from app.infra.speech.providers.base import TtsRequest
+    from app.infra.speech.providers.gptsovits import (
+        GptSovitsTtsAdapter,
+        reset_gptsovits_endpoint_state,
+    )
+
+    reset_gptsovits_endpoint_state()
+    (tmp_path / "demo.ckpt").write_bytes(b"ckpt")
+    (tmp_path / "demo.pth").write_bytes(b"pth")
+    (tmp_path / "ref.wav").write_bytes(b"RIFFref")
+    (tmp_path / "ref.txt").write_text("参考文本", encoding="utf-8")
+
+    captured_payload: dict[str, Any] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path in ("/set_gpt_weights", "/set_sovits_weights"):
+            return httpx.Response(200, text="success")
+        assert request.url.path == "/tts"
+        import json
+        captured_payload.update(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, content=b"RIFF" + b"\x00" * 12000, headers={"content-type": "audio/wav"})
+
+    adapter = GptSovitsTtsAdapter(
+        base_url="http://127.0.0.1:9880",
+        voice_dir=tmp_path,
+        streaming_mode=2,
+        transport=httpx.MockTransport(_handler),
+    )
+    chunks = [c async for c in adapter.synthesize(TtsRequest(text="测试流式合成", speed=1.0))]
+    assert captured_payload["streaming_mode"] == 2
+    assert captured_payload["media_type"] == "wav"
+    assert captured_payload["batch_size"] == 1
+    assert captured_payload["parallel_infer"] is True
+    assert len(chunks) >= 3
+    assert len(chunks[0]) == 4096
+
+
+@pytest.mark.asyncio
+async def test_webrtc_streaming_pipeline_skips_offline_asr_when_text_predecoded() -> None:
+    from app.modules.voice.webrtc_pipeline import WebRtcStreamingPipeline
+
+    transcribe_called = False
+
+    class _FakeVoiceService:
+        async def transcribe(self, user_id: int, asr_model_id: str, wav_bytes: bytes) -> Any:
+            nonlocal transcribe_called
+            transcribe_called = True
+            return SimpleNamespace(text="should-not-run")
+
+        async def preview(self, user_id: int, payload: Any) -> tuple[AsyncIterator[bytes], str]:
+            del user_id, payload
+
+            async def _gen() -> AsyncIterator[bytes]:
+                yield b"\x01\x00" * (_LIVEKIT_FRAME_BYTES // 2)
+
+            return _gen(), "audio/pcm;rate=24000;channels=1;bits=16"
+
+    class _FakeChatService:
+        @asynccontextmanager
+        async def prepare_run(self, user_id: int, req: Any):
+            del user_id
+            yield "exec", "thread", req
+
+        async def stream_run(self, execution: Any, thread: Any, prepared: Any):
+            del execution, thread, prepared
+            yield SimpleNamespace(event="token", data={"content": "好的，马上开始。"})
+            yield SimpleNamespace(event="done", data={"status": "completed"})
+
+    events: list[dict[str, object]] = []
+    frames: list[bytes] = []
+
+    async def send_json(payload: dict[str, object]) -> None:
+        events.append(payload)
+
+    async def capture_pcm(chunk: bytes) -> None:
+        frames.append(chunk)
+
+    pipeline = WebRtcStreamingPipeline(
+        voice_service=_FakeVoiceService(),  # type: ignore[arg-type]
+        chat_service=_FakeChatService(),  # type: ignore[arg-type]
+    )
+    turn_input, err = _build_webrtc_turn_input(
+        user_id=1,
+        session_cfg={"thread_id": str(uuid4()), "system_model_id": "local:edge-tts:zh-CN-XiaoxiaoNeural"},
+        wav_bytes=None,
+        text_override="流式实时转写文本",
+    )
+    assert err is None and turn_input is not None
+    adapter = _LiveKitVoiceTransportAdapter(
+        turn_id=9,
+        send_json=send_json,
+        capture_pcm24k=capture_pcm,
+        clear_audio=lambda: None,
+    )
+    await pipeline.execute(turn_input, adapter)
+    assert transcribe_called is False
+    assert any(e.get("type") == "transcript" and e.get("text") == "流式实时转写文本" for e in events)
+    assert len(frames) >= 1

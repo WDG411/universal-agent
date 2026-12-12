@@ -25,8 +25,14 @@ from app.modules.auth.sessions import AccessIdentity
 from app.modules.auth.streams import _wait_for_revocation
 from app.modules.runs.service import ChatService
 
-from .pipeline import FastSentenceSplitter, VoiceTurnInput, VoiceTurnPipeline
+from app.infra.speech import (
+    StreamingZipformerSession,
+    open_streaming_zipformer_session,
+)
+
+from .pipeline import VoiceTurnInput
 from .service import VoiceService
+from .webrtc_pipeline import WebRtcStreamingPipeline
 from .session_config import (
     apply_session_start_payload,
     build_initial_session_config,
@@ -116,15 +122,11 @@ def _build_webrtc_pipeline(
     *,
     voice_service: VoiceService,
     chat_service: ChatService,
-) -> VoiceTurnPipeline:
-    """构造与 WebSocket 语音流一致的实时断句编排管道。"""
-    return VoiceTurnPipeline(
+) -> WebRtcStreamingPipeline:
+    """构造 LiveKit WebRTC 专用全流式语音管线（独立于历史 WS 批处理管道）。"""
+    return WebRtcStreamingPipeline(
         voice_service=voice_service,
         chat_service=chat_service,
-        splitter_factory=FastSentenceSplitter,
-        stop_on_compliance_violation=True,
-        stop_on_chat_error=True,
-        default_error_code="VOICE_WEBRTC_ERROR",
     )
 
 
@@ -183,6 +185,9 @@ class LiveKitRoomSession:
         self._room: Any = None
         self._audio_source: Any = None
         self._server_vad = ServerVadSegmenter()
+        self._streaming_asr: StreamingZipformerSession | None = None
+        self._streaming_asr_batch = bytearray()
+        self._streaming_asr_last_partial = ""
         self._active_turn_task: asyncio.Task[None] | None = None
         self._turn_lock = asyncio.Lock()
         self._turn_counter = 0
@@ -336,8 +341,42 @@ class LiveKitRoomSession:
             })
             await self._send_json({"type": "done", "turn_id": current_turn_id, "status": "error"})
 
+    def _should_use_streaming_asr(self) -> bool:
+        if self._streaming_asr is None:
+            return False
+        asr_id = str(self._session_cfg.get("asr_model_id") or "").strip()
+        return not asr_id or asr_id.startswith("local:")
+
+    def _reset_streaming_asr(self) -> None:
+        self._streaming_asr_batch.clear()
+        self._streaming_asr_last_partial = ""
+        if self._streaming_asr is not None:
+            self._streaming_asr.reset()
+
+    async def _flush_streaming_asr_batch(self) -> None:
+        if self._streaming_asr is None or not self._streaming_asr_batch:
+            return
+        chunk = bytes(self._streaming_asr_batch)
+        self._streaming_asr_batch.clear()
+        partial = await asyncio.to_thread(self._streaming_asr.feed_pcm16, chunk)
+        if partial and partial != self._streaming_asr_last_partial:
+            self._streaming_asr_last_partial = partial
+            await self._send_json({"type": "transcript_partial", "text": partial})
+
+    async def _finish_streaming_asr(self) -> str:
+        if self._streaming_asr is None:
+            return ""
+        if self._streaming_asr_batch:
+            chunk = bytes(self._streaming_asr_batch)
+            self._streaming_asr_batch.clear()
+            await asyncio.to_thread(self._streaming_asr.feed_pcm16, chunk)
+        self._streaming_asr_last_partial = ""
+        return await asyncio.to_thread(self._streaming_asr.finish)
+
     async def _consume_remote_audio(self, track: Any) -> None:
         stream = self._rtc.AudioStream(track, sample_rate=16_000, num_channels=1)
+        # 60ms @ 16kHz s16le mono = 1920 bytes，兼顾实时增量解码与线程切换开销
+        asr_batch_bytes = 1920
         try:
             async for frame_event in stream:
                 frame = frame_event.frame
@@ -347,34 +386,60 @@ class LiveKitRoomSession:
                 self._last_activity = time.monotonic()
                 ai_active = self._active_turn_task is not None and not self._active_turn_task.done()
                 vad_res = self._server_vad.feed(raw, ai_active=ai_active)
+                use_streaming_asr = self._should_use_streaming_asr()
+
                 if vad_res.speech_started:
                     if vad_res.barge_in:
                         self._session_telemetry.record_barge_in()
                         await self._cancel_active_turn()
                         await self._send_json({"type": "audio_abort", "turn_id": self._turn_counter})
+                    if use_streaming_asr:
+                        self._reset_streaming_asr()
+                        if vad_res.pre_roll_pcm:
+                            self._streaming_asr_batch.extend(vad_res.pre_roll_pcm)
+                            await self._flush_streaming_asr_batch()
                     await self._send_json({
                         "type": "vad_state",
                         "speaking": True,
                         "amplitude": round(vad_res.amplitude, 3),
                     })
+                elif self._server_vad.in_speech and use_streaming_asr:
+                    self._streaming_asr_batch.extend(raw)
+                    if len(self._streaming_asr_batch) >= asr_batch_bytes:
+                        await self._flush_streaming_asr_batch()
+
                 if vad_res.speech_ended:
                     await self._send_json({
                         "type": "vad_state",
                         "speaking": False,
                         "amplitude": round(vad_res.amplitude, 3),
                     })
-                if vad_res.utterance_wav:
-                    await self._start_new_turn(
-                        vad_res.utterance_wav,
-                        None,
-                        trigger="vad_speech_end",
-                        triggered_at=time.monotonic(),
-                    )
+                    if use_streaming_asr:
+                        if vad_res.utterance_wav:
+                            triggered_at = time.monotonic()
+                            final_text = await self._finish_streaming_asr()
+                            if final_text:
+                                await self._start_new_turn(
+                                    None,
+                                    final_text,
+                                    trigger="streaming_asr",
+                                    triggered_at=triggered_at,
+                                )
+                        else:
+                            self._reset_streaming_asr()
+                    elif vad_res.utterance_wav:
+                        await self._start_new_turn(
+                            vad_res.utterance_wav,
+                            None,
+                            trigger="vad_speech_end",
+                            triggered_at=time.monotonic(),
+                        )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.debug("LiveKit 远端音频流结束", room=self._room_name, error=str(exc))
         finally:
+            self._reset_streaming_asr()
             with suppress(Exception):
                 await stream.aclose()
 
@@ -390,14 +455,26 @@ class LiveKitRoomSession:
             pass
         elif cmd == "interrupt":
             self._server_vad.reset()
+            self._reset_streaming_asr()
             await self._cancel_active_turn()
             await self._send_json({"type": "audio_abort", "turn_id": self._turn_counter})
         elif cmd == "speech_end":
             wav_bytes = self._server_vad.force_flush()
             if not wav_bytes:
+                self._reset_streaming_asr()
                 return
             triggered_at = time.monotonic()
             await self._send_json({"type": "vad_state", "speaking": False, "amplitude": 0.0})
+            if self._should_use_streaming_asr():
+                final_text = await self._finish_streaming_asr()
+                if final_text:
+                    await self._start_new_turn(
+                        None,
+                        final_text,
+                        trigger="streaming_asr",
+                        triggered_at=triggered_at,
+                    )
+                return
             await self._start_new_turn(
                 wav_bytes,
                 None,
@@ -494,6 +571,16 @@ class LiveKitRoomSession:
         self._audio_source = rtc.AudioSource(LIVEKIT_OUT_SAMPLE_RATE, LIVEKIT_OUT_CHANNELS)
         local_track = rtc.LocalAudioTrack.create_audio_track("agent-voice", self._audio_source)
         self._bind_room_events()
+
+        try:
+            self._streaming_asr = await asyncio.to_thread(
+                open_streaming_zipformer_session,
+                settings.voice.streaming_asr_path,
+                num_threads=settings.voice.num_threads,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("初始化 CPU 流式 Zipformer 会话失败，将回退到配置 ASR", error=str(exc))
+            self._streaming_asr = None
 
         try:
             self._cmd_queue.start()
