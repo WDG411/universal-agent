@@ -9,9 +9,9 @@
 
 ```text
 agent-react/
-├── backend/    # FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 + MinIO + Redis + RAG + LiveKit WebRTC/WS 语音 + RBAC + 邮箱池 + 数据大屏 + Android 发版推送
+├── backend/    # FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 + MinIO + Redis + RabbitMQ + RAG + LiveKit WebRTC/WS 语音 + RBAC + 邮箱池 + 数据大屏 + Android 发版推送
 ├── frontend/   # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts + LiveKit Client（按需动态加载）
-├── deploy/     # Docker Compose（Postgres 容器 learn-agent-postgres / 库与用户 learn_agent）、初始化基线 SQL 与增量迁移目录
+├── deploy/     # Docker Compose（Postgres 容器 learn-agent-postgres / 库与用户 learn_agent，含 RabbitMQ）、初始化基线 SQL 与增量迁移目录
 ├── docs/       # 架构蓝图（architecture.md）、数据库字典（database.md）、契约（protocol.md、deploy-contract.md）与代理规范（agents/）
 └── scripts/    # 跨账号复用的自动化脚本：gitee_mcp.py（发版与 GitHub 镜像同步）、db_migrate.py（PostgreSQL 增量迁移）
 ```
@@ -22,7 +22,7 @@ agent-react/
 
 - **环境管理**：使用 **Conda**（`environment.yml` + `requirements.txt`），**禁止**引入 `uv` 或生成 `uv.lock`。
 - **持久化、逻辑外键与异步**：
-  - 使用 Docker PostgreSQL（业务 Schema 为 `identity`、`conversation`、`knowledge`、`model_catalog`、`system`，LangGraph 使用 `checkpoint`）、Milvus 3.0、MinIO（知识库原文件与解析检查点、自有音色包及系统离线语音模型，实现零本地磁盘持久化）与 Redis；全异步 I/O；Windows 下 `uvicorn` 与 Worker 必须保留 `SelectorEventLoop`。
+  - 使用 Docker PostgreSQL（业务 Schema 为 `identity`、`conversation`、`knowledge`、`model_catalog`、`system`、`infra`，LangGraph 使用 `checkpoint`）、Milvus 3.0、MinIO（知识库原文件与解析检查点、自有音色包及系统离线语音模型，实现零本地磁盘持久化）、Redis 与 RabbitMQ（Transactional Outbox + 阶梯延迟重试 + 死信队列 + 幂等消费）；全异步 I/O；Windows 下 `uvicorn` 与 Worker 必须保留 `SelectorEventLoop`。
   - **全库逻辑外键红线**：全库 SQL（`deploy/postgres/init/01-schema.sql`）与全部 SQLAlchemy ORM 模型**严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束**（由 `backend/tests/test_db_orm_alignment.py` 自动化门禁校验）。所有实体关联一致性与级联清理必须在后端仓储/服务层的数据库事务中显式完成（如 `ConsoleRepository.delete_user`、`delete_role`、`ChatThreadRepository.delete`、`KnowledgeRepository.delete_kb/delete_document`、`cleanup_expired_sessions`）。
   - **Redis 基础设施（全部遵循可重建 + 故障静默降级原则）**：
     - 两层解耦 RBAC 热点缓存：`rbac:user_roles:{user_id}` + `rbac:role_perms:{role_code}`（86400s TTL，$O(1)$ 精准失效）；
@@ -39,7 +39,7 @@ agent-react/
   - **基线 + 增量迁移**：`deploy/postgres/init/01-schema.sql` 作为 v1.0 空库初始化基线；后续表结构演进统一向 `deploy/postgres/migrations/NNN_desc.sql` 追加只增不改的编号 SQL，通过 `python3 scripts/db_migrate.py up` 事务执行。
 - **分层与设计模式铁律**（由 `backend/tests/test_internal_imports.py` 自动化 AST 门禁强制校验）：
   1. 模块内部遵循 `router -> service -> repository`。复杂模块按单一职责（SRP）拆分并对外提供 Facade（如 `modules/console/service.py` 组合 6 个子域服务，`modules/models/service.py` 组合百炼与语音子域服务，`modules/knowledge/service.py` 组合文档与向量清理协作者，`infra/speech/dashscope.py` 组合 `audio_codec.py` 与 `ws_protocol.py`）。
-  2. 禁止 `core` / `common` / `infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；`modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止导入 FastAPI，运行时依赖由装配层通过上下文注入。
+  2. 禁止 `core` / `common` / `infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`，禁止 `models` 反向依赖 `knowledge`；`modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止导入 FastAPI，运行时依赖由装配层通过上下文注入。
   3. `app/main.py` 负责应用工厂和路由挂载，`app/bootstrap.py` 装配依赖与后台维护任务，`app/worker.py` 为独立入库 Worker 入口。统一执行图由 `build_main_graph(checkpointer)` 构建。
 - **模型、语音、凭证与编排约束**：
   - `app/infra/llm/` 获取模型必须显式传参，禁止隐式默认模型；启动期预热加载并输出结构化日志。
@@ -88,7 +88,7 @@ agent-react/
 
 ## 5. AI 代理零弹窗执行与发版红线
 
-为最大限度避免终端审核弹窗并防止重复发版，所有 AI 代理在本仓库作业时必须遵守以下 5 条硬红线：
+为最大限度避免终端审核弹窗并防止重复发版，所有 AI 代理在本仓库作业时必须遵守以下 6 条硬红线：
 
 1. **仓库放持久化工作区**：克隆在会话持久化目录（如 `repo/`），禁止放 `/tmp`。
 2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码、文档或 PR 正文。
@@ -97,6 +97,7 @@ agent-react/
    - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`（使用 `"message"`、`"base": "main"`、`"deploy": "auto"` 或指定动作、`"push": true`、`"sync_base": true`，按需开启 `"mirror_github": true` 将合并后的 `main` 镜像推送至 GitHub CI 仓库），再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并至 `main`、删远端分支与同步本地 `main`。
 4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件（`TOKEN=$(cat ...)`）、禁止把 token 拼入 URL、禁止使用 `git reset --hard`、`git branch -D`、`git push --force` 或 `rm -rf`。
 5. **单一主干 `main` 提 PR 合并**：不再维护 `dev` 分支；所有改动基于 `origin/main` 切特性分支开发，最终单次 `pr-ship` 提 PR 合并到 `main`（自动附带 `[deploy: ...]` 标签触发 Webhook 部署）。
+6. **拉取外部资源一律优先国内镜像源**：凡涉及容器镜像（Docker/Podman）、Python 依赖（PyPI/pip、PyTorch CUDA）、模型权重（HuggingFace）、系统软件包（Debian APT）或前端依赖（npm）的脚本与运维命令，**必须优先使用国内镜像源并保留上游回落**（如容器镜像优先 `docker.m.daocloud.io` / `docker.1ms.run` / `mirror.ccs.tencentyun.com` 并 `tag` 为标准镜像名、PyPI 优先清华源 `pypi.tuna.tsinghua.edu.cn`、PyTorch 优先南京大学源 `mirrors.nju.edu.cn/pytorch/whl/`、HuggingFace 优先 `HF_ENDPOINT=https://hf-mirror.com`），禁止无镜像直接硬拉海外源导致国内节点超时。
 
 ---
 
