@@ -122,7 +122,7 @@ erDiagram
 | `user_id` | `bigint` | 必填，逻辑外键 → `identity.users.id` | 知识库所有者，用于业务鉴权和检索范围计算。 |
 | `name` | `varchar(120)` | 必填 | 知识库显示名称。 |
 | `description` | `varchar(500)` | 必填，默认空字符串 | 用户填写的知识库用途说明。 |
-| `embedding_model` | `text` | 必填，默认空字符串 `''`（允许留空） | 可选的默认向量模型偏好（逻辑外键 → `model_catalog.models.id`）；自迁移 `005` 起解除非空约束，留空时入库按文档显式参数或全局默认向量职责选取，具体索引向量模型按文档独立记录于 `knowledge.ingestion_jobs.embedding_model`。 |
+| `embedding_model` | `text` | 必填，默认空字符串 `''`（允许留空） | 可选的默认向量模型偏好（逻辑外键 → `model_catalog.models.id`）；v2 基线（`01-schema.sql`）允许留空，留空时入库按文档显式参数或全局默认向量职责选取，具体索引向量模型按文档独立记录于 `knowledge.ingestion_jobs.embedding_model`。 |
 | `config` | `jsonb` | 必填，JSON 对象 | 当前默认分块与检索参数。内部字段见 [知识库配置](#knowledge-config)。 |
 | `rerank_model` | `text` | 可空，持久化生成列（`GENERATED ALWAYS AS (NULLIF(config->>'rerank_model', '')) STORED`） | 从 `config` 提取的重排模型 ID，供索引与模型引用守卫快速查询。 |
 | `created_at` | `timestamptz` | 必填，默认当前时间 | 知识库创建时间。 |
@@ -170,7 +170,7 @@ erDiagram
 | `top_k` | 整数，默认 `4`，范围 1–20 | 目标返回父块数。工具或召回测试显式指定的值优先，实际返回可以更少。 |
 | `query_strategy` | 字符串，默认 `single`，可选 `multi_query` | `single` 用原问题召回，`multi_query` 可额外生成至多两条查询并融合结果。 |
 
-`config` 是知识库当前默认值。Worker 使用入库尝试冻结的 `chunking`、`embedding_model` 和目标 `catalog_id`。线上检索使用知识库当前检索参数和请求覆盖值。自迁移 `005` 起已解除知识库切换默认向量模型的限制：库级 `embedding_model` 仅作为新建入库的默认偏好，已入库文档各自在 `knowledge.ingestion_jobs.embedding_model` 记录实际向量模型，召回时按文档所属模型分别访问对应集合并执行多集合 RRF 融合。
+`config` 是知识库当前默认值。Worker 使用入库尝试冻结的 `chunking`、`embedding_model` 和目标 `catalog_id`。线上检索使用知识库当前检索参数和请求覆盖值。v2 基线（`01-schema.sql`）已解除知识库切换默认向量模型的限制：库级 `embedding_model` 仅作为新建入库的默认偏好，已入库文档各自在 `knowledge.ingestion_jobs.embedding_model` 记录实际向量模型，召回时按文档所属模型分别访问对应集合并执行多集合 RRF 融合。
 
 ### 2.6 `knowledge.ingestion_jobs` — 入库执行尝试
 
@@ -219,25 +219,25 @@ erDiagram
 
 ### 2.9 业务索引
 
-迁移 `006_perf_indexes.sql` 清理了 4 条被主键左前缀或复合索引完全覆盖的冗余索引（`checkpoint.*_thread_id_idx`、`conversation.ix_threads_owner_activity`）及 6 条逻辑外键改造前遗留的冗余复合 `UNIQUE` 约束，并补齐了 12 条高频查询与后台清理任务的部分/复合索引：
+v2 基线（`01-schema.sql` 与 `001_v2_schema_cleanup.sql`）已清理被主键左前缀或复合索引覆盖的冗余索引（`checkpoint.*_thread_id_idx`、`conversation.ix_threads_owner_activity`）及历史冗余复合 `UNIQUE` 约束，并固化高频查询与后台清理任务的部分/复合索引：
 
 | 索引 | 字段或条件 | 服务的查询和约束 |
 | --- | --- | --- |
 | `users_username_key` | `(username)`，唯一 | 登录查找账号及注册去重。 |
 | `users_email_key` | `(email)`，唯一 | 注册邮箱实时查重与唯一性约束。 |
-| `ix_users_created_at` | `(created_at)` | 控制台按时间范围统计新增用户与列表排序（迁移 `006`）。 |
+| `ix_users_created_at` | `(created_at)` | 控制台按时间范围统计新增用户与列表排序。 |
 | `ix_sessions_owner` | `(user_id)` | 查询与撤销用户登录会话。 |
 | `ix_sessions_expires_at` | `(expires_at)` | 定期清理过期会话。 |
-| `ix_sessions_owner_active_expires` | `(user_id, expires_at DESC) WHERE revoked_at IS NULL` | 快速查询用户当前有效活跃会话（迁移 `006`）。 |
-| `ix_sessions_revoked_at` | `(revoked_at) WHERE revoked_at IS NOT NULL` | 后台定时清理已撤销会话记录（迁移 `006`）。 |
+| `ix_sessions_owner_active_expires` | `(user_id, expires_at DESC) WHERE revoked_at IS NULL` | 快速查询用户当前有效活跃会话。 |
+| `ix_sessions_revoked_at` | `(revoked_at) WHERE revoked_at IS NOT NULL` | 后台定时清理已撤销会话记录。 |
 | `ix_refresh_tokens_session` | `(session_id)` | 按会话查找与撤销刷新令牌链。 |
-| `ix_refresh_tokens_used_at` | `(used_at) WHERE used_at IS NOT NULL` | 后台定时回收已消费的历史刷新令牌（迁移 `006`）。 |
+| `ix_refresh_tokens_used_at` | `(used_at) WHERE used_at IS NOT NULL` | 后台定时回收已消费的历史刷新令牌。 |
 | `ix_voice_profiles_owner` | `(user_id, created_at DESC)` | 按创建时间倒序列出账号私有音色。 |
 | `ix_voice_profiles_owner_model` | `(user_id, model_id)` | 多租户维度校验 TTS 模型是否被私有音色引用（v2 替代旧单列索引）。 |
-| `ix_threads_owner_pin_activity` | `(user_id, pinned_at DESC NULLS LAST, updated_at DESC)` | 置顶优先排序加载会话侧栏（迁移 `002`）。 |
+| `ix_threads_owner_pin_activity` | `(user_id, pinned_at DESC NULLS LAST, updated_at DESC)` | 置顶优先排序加载会话侧栏。 |
 | `ix_run_attempts_thread_time` | `(thread_id, created_at)` | 查询会话下的尝试。 |
-| `ix_run_attempts_running_created` | `(created_at) WHERE status = 'running'` | 巡检/回收长期挂起的运行中尝试（迁移 `006`）。 |
-| `ix_run_attempts_finished_at` | `(finished_at) WHERE finished_at IS NOT NULL` | 按完成时间清理或回溯历史运行记录（迁移 `006`）。 |
+| `ix_run_attempts_running_created` | `(created_at) WHERE status = 'running'` | 巡检/回收长期挂起的运行中尝试。 |
+| `ix_run_attempts_finished_at` | `(finished_at) WHERE finished_at IS NOT NULL` | 按完成时间清理或回溯历史运行记录。 |
 | `ix_run_attempts_created_status` | `(created_at, status)` | 数据大屏按日统计运行总量与状态分布。 |
 | `ix_run_attempts_user_created` | `(user_id, created_at DESC)` | 按用户直接统计运行次数与回溯历史尝试（v2 非部分索引）。 |
 | `ix_bases_owner_activity` | `(user_id, updated_at DESC)` | 查询用户知识库及默认配置。 |
@@ -248,8 +248,8 @@ erDiagram
 | `ix_documents_owner_kb_ready` | `(user_id, kb_id) WHERE status = 'ready' AND enabled = true` | 检索阶段快速定位范围内可用且已启用文档。 |
 | `ix_documents_created_at` | `(created_at)` | 数据大屏按日统计文档上传趋势（v2 新增）。 |
 | `ix_ingestion_jobs_doc_history` | `(doc_id, id DESC)` | 读取某份文档的最新任务和历史。 |
-| `ix_ingestion_jobs_doc_succeeded` | `(doc_id, id DESC) WHERE status = 'succeeded'` | 回溯文档最近一次成功入库的模型与分块快照（迁移 `006`）。 |
-| `ix_ingestion_jobs_finished_at` | `(finished_at) WHERE finished_at IS NOT NULL` | 按完成时间统计入库吞吐与清理历史任务（迁移 `006`）。 |
+| `ix_ingestion_jobs_doc_succeeded` | `(doc_id, id DESC) WHERE status = 'succeeded'` | 回溯文档最近一次成功入库的模型与分块快照。 |
+| `ix_ingestion_jobs_finished_at` | `(finished_at) WHERE finished_at IS NOT NULL` | 按完成时间统计入库吞吐与清理历史任务。 |
 | `ux_ingestion_jobs_active_doc` | `(doc_id) WHERE status IN ('queued', 'parsing', 'indexing')`，唯一 | 阻止为同一文档重复排队。 |
 | `ix_ingestion_jobs_fifo` | `(queued_at, id) WHERE status IN ('queued', 'parsing', 'indexing')` | 根据确认入队顺序领取，崩溃后未结束任务仍可领取。 |
 | `ix_ingestion_jobs_lease` | `(lease_until, queued_at, id) WHERE status IN ('queued', 'parsing', 'indexing')` | 仅覆盖活跃任务的部分复合索引，按租约到期与入队顺序高效回收超时任务。 |
@@ -257,9 +257,9 @@ erDiagram
 | `ux_parent_chunks_doc_index` | `(doc_id, chunk_index)`，唯一 | 保证文档内父块序号唯一并覆盖按 `doc_id` 前缀查询（v2 已移除冗余 `ix_parent_chunks_doc`）。 |
 | `ix_platforms_owner_name` | `(user_id, name, id)` | 按账号与名称排序查询平台列表（v2 新增）。 |
 | `ix_models_platform` | `(platform_id)` | 按平台级联列出或删除关联模型。 |
-| `ix_models_owner_kind_id` | `(user_id, kind, id)` | 按账号与模态快速筛选模型及校验职责绑定（迁移 `006`）。 |
-| `ix_models_owner_upstream_lower` | `(user_id, lower(upstream_name))` | 按账号不区分大小写快速检索上游模型（迁移 `006`）。 |
-| `ux_models_owner_platform_upstream_lower` | `(user_id, platform_id, lower(upstream_name))`，唯一 | 防止同一用户同一平台下出现仅大小写不同的重复上游模型（迁移 `004`）。 |
+| `ix_models_owner_kind_id` | `(user_id, kind, id)` | 按账号与模态快速筛选模型及校验职责绑定。 |
+| `ix_models_owner_upstream_lower` | `(user_id, lower(upstream_name))` | 按账号不区分大小写快速检索上游模型。 |
+| `ux_models_owner_platform_upstream_lower` | `(user_id, platform_id, lower(upstream_name))`，唯一 | 防止同一用户同一平台下出现仅大小写不同的重复上游模型。 |
 | `ix_role_bindings_owner_model` | `(user_id, model_id)` | 多租户维度校验默认职责引用。 |
 | `ix_announcements_published_updated` | `(published, updated_at DESC)` | 快速查询已发布且按更新时间倒序的生效公告。 |
 | `ux_mail_accounts_endpoint` | `(smtp_host, username, lower(from_email))`，唯一 | 防止发信邮箱池重复录入同一发信账号端点（v2 新增）。 |
@@ -291,8 +291,8 @@ erDiagram
 | 同上 | `quota_used` | `bigint`，必填，默认 `0`（CHECK `>= 0`），累计已消耗额度。 |
 | 同上 | `quota_unit` | `text`，可空，额度计量单位（如 `tokens`、`chars`、`seconds`）。 |
 | 同上 | `quota_reset_policy` | `text`，可空，额度重置策略说明（如一次性免费赠送、按月重置）。 |
-| 同上 | `quota_expires_at` | `timestamptz`，可空，免费额度到期时间（迁移 `004`）。 |
-| 同上 | `quota_exhausted` | `boolean`，必填，默认 `false`，额度已耗尽或上游 403 `AllocationQuota.FreeTierOnly` 熔断标记（迁移 `004`）。 |
+| 同上 | `quota_expires_at` | `timestamptz`，可空，免费额度到期时间。 |
+| 同上 | `quota_exhausted` | `boolean`，必填，默认 `false`，额度已耗尽或上游 403 `AllocationQuota.FreeTierOnly` 熔断标记。 |
 | 同上 | `updated_at` | `timestamptz`，模型最后更新时刻。 |
 | `model_catalog.role_bindings` | `user_id`, `role` | 复合主键，每个账号独立绑定应用职责（v2 已移除冗余 `kind` 列，职责与模态映射由应用层 `ROLE_SPECS` 唯一裁决）。 |
 | 同上 | `model_id` | `text`，逻辑关联 `model_catalog.models.id`，由应用层校验归属与模态一致。 |
@@ -348,7 +348,7 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 | `blob` | `bytea` | 必填 | 序列化后的状态值、中断、恢复数据或其他任务写入。 |
 | `task_path` | `text` | 必填，默认空字符串 | SDK 内部的任务路径，辅助还原任务写入的顺序和来源。 |
 
-三张检查点表的复合主键均以 `thread_id` 为最左前缀，已天然支持按会话查找和清理；历史冗余的 3 条 `*_thread_id_idx` 单列索引已在迁移 `006_perf_indexes.sql` 中清理。
+三张检查点表的复合主键均以 `thread_id` 为最左前缀，已天然支持按会话查找和清理；历史冗余的 3 条 `*_thread_id_idx` 单列索引已在 v2 基线（`01-schema.sql` 与 `001_v2_schema_cleanup.sql`）中清理。
 
 ### 3.4 项目图状态与持久化载荷
 
@@ -463,11 +463,11 @@ Docker 使用 [01-schema.sql](../deploy/postgres/init/01-schema.sql) 统一建�
 
 ### 7.4 全库逻辑外键规范（已落地）
 
-- **零物理外键红线**：自 `001_drop_physical_foreign_keys.sql` 起，全库业务 Schema（`identity`、`conversation`、`model_catalog`、`knowledge`、`system`）与全部 23 个 SQLAlchemy ORM 模型均**不声明物理 `FOREIGN KEY` / `REFERENCES` 约束**，上文 ER 图与字段字典中的关联关系均表示**逻辑外键**，并由 `backend/tests/test_db_orm_alignment.py` 自动化门禁守护。
+- **零物理外键红线**：自 v2 基线（`01-schema.sql`）起，全库业务 Schema（`identity`、`conversation`、`model_catalog`、`knowledge`、`system`）与全部 23 个 SQLAlchemy ORM 模型均**不声明物理 `FOREIGN KEY` / `REFERENCES` 约束**，上文 ER 图与字段字典中的关联关系均表示**逻辑外键**，并由 `backend/tests/test_db_orm_alignment.py` 自动化门禁守护。
 - **应用层事务级联清理**：
   - 删除用户（`ConsoleUsersRepository.delete_user`）：在同一事务内显式撤销会话、清理全部 15 张个人关联子表与关联会话的 LangGraph 检查点表（`checkpoints` / `checkpoint_blobs` / `checkpoint_writes`），并置空 `system.settings.updated_by` 与 `system.announcements.created_by`；事务提交后自动清理对应 MinIO 文档/音色对象与 Milvus 向量。
   - 删除角色（`ConsoleRepository.delete_role`）：显式清理 `identity.role_permissions` 与 `identity.user_roles`。
   - 过期会话回收（`cleanup_expired_sessions`）：显式清理关联 `identity.refresh_tokens`。
   - 删除会话（`ChatThreadRepository.delete`）：显式清理关联 `conversation.run_attempts`。
   - 删除知识库 / 文档（`KnowledgeRepository.delete_kb` / `delete_document`）：显式清理关联 `knowledge.parent_chunks`、`knowledge.ingestion_jobs` 与 `knowledge.documents`。
-- **存量库平滑升级**：执行 `python scripts/db_migrate.py up` 即可幂等执行 `001_drop_physical_foreign_keys.sql`，无损摘除存量库上的物理外键约束。
+- **存量库平滑升级**：执行 `python scripts/db_migrate.py up` 即可幂等执行 `001_v2_schema_cleanup.sql`，无损追平存量库结构（全新 v2 空库上执行为安全 no-op）。

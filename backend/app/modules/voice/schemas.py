@@ -10,6 +10,9 @@ from app.modules.models.schemas import ModelId
 VoiceStatus = Literal["pending", "ready", "failed"]
 BargeInAction = Literal["interrupt", "ignore"]
 
+VOICE_SPEED_MIN = 0.8
+VOICE_SPEED_MAX = 1.4
+
 
 class VoiceModelOption(BaseModel):
     id: str
@@ -63,7 +66,7 @@ class VoiceDeleteResponse(OkResponse):
 class PlaybackRequest(BaseModel):
     voice_id: UUID | None = None
     system_model_id: ModelId | None = None
-    speed: float = Field(default=1.0, ge=0.8, le=1.4)
+    speed: float = Field(default=1.0, ge=VOICE_SPEED_MIN, le=VOICE_SPEED_MAX)
     text: str | None = Field(default=None, max_length=300)
 
     @model_validator(mode="after")
@@ -84,7 +87,7 @@ class WebRtcSessionRequest(BaseModel):
     asr_model_id: str | None = None
     voice_id: str | None = None
     system_model_id: str | None = None
-    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    speed: float = Field(default=1.0, ge=VOICE_SPEED_MIN, le=VOICE_SPEED_MAX)
     kb_ids: list[str] | None = None
     models: dict[str, str] | None = None
     client_tts: bool = False

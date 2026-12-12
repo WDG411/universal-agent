@@ -23,7 +23,7 @@ from app.core.logging import get_logger
 
 from ..audio_codec import SpeechProviderError
 from ..package_registry import GptSovitsVoiceAssets, find_gptsovits_voice_assets, is_gptsovits_dir_ready
-from .base import TtsRequest
+from .base import SpeechEmptyAudioError, TtsRequest
 
 logger = get_logger(__name__)
 
@@ -90,12 +90,14 @@ class GptSovitsTtsAdapter:
         api_token: str = "",
         connect_timeout: float = 3.0,
         read_timeout: float = 180.0,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._voice_dir = voice_dir
         self._api_token = api_token.strip()
         self._connect_timeout = connect_timeout
         self._read_timeout = read_timeout
+        self._transport = transport
 
     @property
     def name(self) -> str:
@@ -150,9 +152,14 @@ class GptSovitsTtsAdapter:
         if assets.ref_audio is not None:
             payload["ref_audio_path"] = str(assets.ref_audio)
 
+        emitted = False
         try:
             async with _get_endpoint_lock(self._base_url):
-                async with httpx.AsyncClient(timeout=timeout) as client:
+                async with httpx.AsyncClient(
+                    timeout=timeout,
+                    trust_env=False,
+                    transport=self._transport,
+                ) as client:
                     await self._ensure_weights_loaded(client, assets)
                     async with client.stream(
                         "POST",
@@ -166,6 +173,7 @@ class GptSovitsTtsAdapter:
                         _mark_endpoint_healthy(self._base_url)
                         async for chunk in resp.aiter_bytes(chunk_size=64 * 1024):
                             if chunk:
+                                emitted = True
                                 yield chunk
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             _mark_endpoint_unhealthy(self._base_url)
@@ -173,3 +181,6 @@ class GptSovitsTtsAdapter:
             raise SpeechProviderError(f"GPT-SoVITS 服务暂不可达：{self._base_url}") from exc
         except httpx.HTTPError as exc:
             raise SpeechProviderError(f"GPT-SoVITS 请求异常：{exc}") from exc
+
+        if not emitted:
+            raise SpeechEmptyAudioError("GPT-SoVITS 未返回任何音频数据")
