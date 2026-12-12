@@ -150,6 +150,7 @@ export function useLiveKitVoiceCall() {
       onSpeechStart: () => {
         // 不发送 interrupt（服务端 interrupt 会 reset server_vad 并丢弃 200ms 预滚缓冲），
         // 由服务端实时 VAD 保留预滚音频并自动触发打断（回推 audio_abort）。
+        setLastTranscript('');
         sendDataJson({ type: 'speech_start' });
       },
       onSpeechEnd: () => {
