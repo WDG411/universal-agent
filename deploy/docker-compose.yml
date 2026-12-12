@@ -143,6 +143,26 @@ services:  # 声明应用依赖的服务进程。
     networks:  # 使用现有容器网络。
       - learn-agent-net  # 保持与其他基础设施一致。
 
+  rabbitmq:  # 异步事件总线与死信队列，承载文档入库、资源清理与回复后合规审核事件。
+    image: rabbitmq:4-management-alpine  # 锁定带管理界面的轻量 RabbitMQ 4 镜像。
+    container_name: learn-agent-rabbitmq  # 固定容器名便于宿主机排查与运维。
+    environment:  # 复用统一基础设施凭证。
+      RABBITMQ_DEFAULT_USER: ${INFRA_USER:-agent}
+      RABBITMQ_DEFAULT_PASS: ${INFRA_PASSWORD:-agent_dev_pass}
+    ports:  # 仅向宿主机回环地址开放 AMQP 与管理控制台端口。
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - learn_agent_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - learn-agent-net
+
 volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
   # 保留已有命名卷，重建容器可继续使用原业务与检查点数据。
   learn_agent_pg_data:  # 声明由 Docker 管理的持久化命名卷。
@@ -154,6 +174,8 @@ volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
   learn_agent_milvus_data:  # 声明由 Docker 管理的持久化命名卷。
   # 保存管理工具的本地配置。
   learn_agent_attu_data:  # 声明由 Docker 管理的持久化命名卷。
+  # 保存 RabbitMQ 持久化队列元数据与消息数据。
+  learn_agent_rabbitmq_data:  # 声明由 Docker 管理的持久化命名卷。
 
 networks:  # 指定各服务所在的 Compose 网络。
   learn-agent-net:  # 所有服务共用的内部网络。

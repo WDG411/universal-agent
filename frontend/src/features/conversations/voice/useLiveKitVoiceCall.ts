@@ -1,6 +1,6 @@
 // LiveKit WebRTC 实时语音通话 Hook：
 // 通过自托管 LiveKit SFU 建立全双工 Opus 音频通道与可靠 DataChannel 信令，
-// 复用浏览器原生 WebRTC AEC/NS/AGC，支持随时打断与无缝回退至经典通道。
+// 复用浏览器原生 WebRTC AEC/NS/AGC 与共享 RMS VAD 监控器，支持随时打断与无缝回退至经典通道。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -12,6 +12,7 @@ import { threadQueryKeys } from '../api';
 import { useChatStore } from '../runtime/store';
 import { createVoiceWebRtcSession } from './api';
 import type { VoiceCallPhase } from './useVoiceSession';
+import { startRmsVadMonitor, type RmsVadMonitorHandle } from './vad/rmsVadMonitor';
 
 export interface LiveKitVoiceStartParams {
   threadId: string;
@@ -56,9 +57,7 @@ export function useLiveKitVoiceCall() {
   const aiActiveRef = useRef(false);
   const assistantCaptionRef = useRef('');
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
-  const vadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const vadSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const vadMonitorRef = useRef<RmsVadMonitorHandle | null>(null);
   const playoutTailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -82,22 +81,8 @@ export function useLiveKitVoiceCall() {
   }, []);
 
   const stopVadLoop = useCallback(() => {
-    if (vadTimerRef.current !== null) {
-      clearInterval(vadTimerRef.current);
-      vadTimerRef.current = null;
-    }
-    if (vadSourceRef.current) {
-      try {
-        vadSourceRef.current.disconnect();
-      } catch {
-        // 忽略音频节点已断开时的异常
-      }
-      vadSourceRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      void audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
-    }
+    vadMonitorRef.current?.stop();
+    vadMonitorRef.current = null;
   }, []);
 
   const detachRemoteAudio = useCallback(() => {
@@ -148,61 +133,29 @@ export function useLiveKitVoiceCall() {
   const startVadMonitor = useCallback((mediaStreamTrack: MediaStreamTrack) => {
     stopVadLoop();
     if (!mountedRef.current) return;
-    const AudioContextCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioContextCtor) return;
-
-    const ctx = new AudioContextCtor();
-    audioCtxRef.current = ctx;
-    void ctx.resume().catch(() => {});
-    const stream = new MediaStream([mediaStreamTrack]);
-    const source = ctx.createMediaStreamSource(stream);
-    vadSourceRef.current = source;
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 1024;
-    source.connect(analyser);
-
-    const timeData = new Float32Array(analyser.fftSize);
-    let isCurrentlySpeaking = false;
-    let speechStartedAt = 0;
-    let lastVoiceAt = 0;
-
-    vadTimerRef.current = setInterval(() => {
-      if (mutedRef.current || !roomRef.current) {
-        if (isCurrentlySpeaking) {
-          isCurrentlySpeaking = false;
-          setSpeaking(false);
+    vadMonitorRef.current = startRmsVadMonitor(mediaStreamTrack, {
+      pollMs: VAD_POLL_MS,
+      speechRms: VAD_SPEECH_RMS,
+      bargeInRms: VAD_BARGE_IN_RMS,
+      silenceMs: VAD_SILENCE_MS,
+      minSpeechMs: VAD_MIN_SPEECH_MS,
+      isMuted: () => mutedRef.current,
+      isAiActive: () => aiActiveRef.current,
+      isActive: () => Boolean(roomRef.current && mountedRef.current),
+      onSpeakingChange: (nextSpeaking) => {
+        if (mountedRef.current) {
+          setSpeaking(nextSpeaking);
         }
-        return;
-      }
-
-      analyser.getFloatTimeDomainData(timeData);
-      let sum = 0;
-      for (let i = 0; i < timeData.length; i += 1) {
-        sum += timeData[i] * timeData[i];
-      }
-      const rms = Math.sqrt(sum / timeData.length);
-      const now = performance.now();
-      const threshold = aiActiveRef.current ? VAD_BARGE_IN_RMS : VAD_SPEECH_RMS;
-
-      if (rms >= threshold) {
-        lastVoiceAt = now;
-        if (!isCurrentlySpeaking) {
-          isCurrentlySpeaking = true;
-          speechStartedAt = now;
-          setSpeaking(true);
-          // 不发送 interrupt（服务端 interrupt 会 reset server_vad 并丢弃 200ms 预滚缓冲），
-          // 由服务端实时 VAD 保留预滚音频并自动触发打断（回推 audio_abort）。
-          sendDataJson({ type: 'speech_start' });
-        }
-      } else if (isCurrentlySpeaking && now - lastVoiceAt >= VAD_SILENCE_MS) {
-        const duration = lastVoiceAt - speechStartedAt;
-        isCurrentlySpeaking = false;
-        setSpeaking(false);
-        if (duration >= VAD_MIN_SPEECH_MS) {
-          sendDataJson({ type: 'speech_end' });
-        }
-      }
-    }, VAD_POLL_MS);
+      },
+      onSpeechStart: () => {
+        // 不发送 interrupt（服务端 interrupt 会 reset server_vad 并丢弃 200ms 预滚缓冲），
+        // 由服务端实时 VAD 保留预滚音频并自动触发打断（回推 audio_abort）。
+        sendDataJson({ type: 'speech_start' });
+      },
+      onSpeechEnd: () => {
+        sendDataJson({ type: 'speech_end' });
+      },
+    });
   }, [sendDataJson, stopVadLoop]);
 
   const setMuted = useCallback((muted: boolean) => {
@@ -361,16 +314,24 @@ export function useLiveKitVoiceCall() {
       const isStaleTurn = Boolean(turnId && activeTurnIdRef.current && turnId !== activeTurnIdRef.current);
 
       switch (type) {
-        case 'turn_start':
-          activeTurnIdRef.current = turnId;
+        case 'turn_start': {
+          const resolvedTurnId = turnId ?? `livekit-turn-${Date.now()}`;
+          activeTurnIdRef.current = resolvedTurnId;
           clearPlayoutTailTimer();
           assistantCaptionRef.current = '';
           setAssistantCaption('');
           setIsStreaming(true);
           aiActiveRef.current = true;
+          if (activeThreadId) {
+            useChatStore.getState().dispatchEvent(activeThreadId, {
+              event: 'run_start',
+              data: { run_id: resolvedTurnId, thread_id: activeThreadId },
+            });
+          }
           break;
+        }
         case 'vad_state': {
-          if (typeof parsed.speaking === 'boolean' && !mutedRef.current && !vadTimerRef.current) {
+          if (typeof parsed.speaking === 'boolean' && !mutedRef.current && !vadMonitorRef.current) {
             setSpeaking(parsed.speaking);
           }
           break;
@@ -395,6 +356,17 @@ export function useLiveKitVoiceCall() {
             setAssistantCaption(assistantCaptionRef.current);
             setIsPlaying(true);
             aiActiveRef.current = true;
+            if (activeThreadId) {
+              const runId = turnId ?? activeTurnIdRef.current ?? `livekit-turn-${Date.now()}`;
+              if (!activeTurnIdRef.current) {
+                activeTurnIdRef.current = runId;
+              }
+              const messageId = asString(parsed.message_id) ?? `livekit-msg-${runId}`;
+              useChatStore.getState().dispatchEvent(activeThreadId, {
+                event: 'token',
+                data: { run_id: runId, message_id: messageId, content },
+              });
+            }
           }
           break;
         }
@@ -407,8 +379,9 @@ export function useLiveKitVoiceCall() {
           setIsPlaying(false);
           resetThreadStreaming(activeThreadId);
           break;
-        case 'done':
+        case 'done': {
           if (isStaleTurn) break;
+          const completedRunId = turnId ?? activeTurnIdRef.current;
           activeTurnIdRef.current = undefined;
           setIsStreaming(false);
           clearPlayoutTailTimer();
@@ -423,12 +396,21 @@ export function useLiveKitVoiceCall() {
           } else {
             setIsPlaying(false);
           }
-          resetThreadStreaming(activeThreadId);
+          if (activeThreadId && completedRunId) {
+            useChatStore.getState().dispatchEvent(activeThreadId, {
+              event: 'done',
+              data: { run_id: completedRunId, status: 'completed' },
+            });
+          } else {
+            resetThreadStreaming(activeThreadId);
+          }
           void queryClient.invalidateQueries({ queryKey: threadQueryKeys.list });
           if (activeThreadId) {
             void queryClient.invalidateQueries({ queryKey: threadQueryKeys.messages(activeThreadId) });
+            void queryClient.invalidateQueries({ queryKey: threadQueryKeys.state(activeThreadId) });
           }
           break;
+        }
         case 'error': {
           const code = asString(parsed.code);
           const msg = asString(parsed.message);

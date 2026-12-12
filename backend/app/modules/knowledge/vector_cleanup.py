@@ -55,6 +55,34 @@ def to_kb_item(
     )
 
 
+async def resolve_vector_collections(
+    user_id: int,
+    model_name: str,
+    *,
+    generations: list[tuple[str, UUID]] | None = None,
+) -> list[str]:
+    """解析资源涉及的全部新旧 Milvus 集合名（无副作用、不持数据库锁，供异步 Outbox 清理载荷使用）。"""
+    collections: list[str] = []
+    seen: set[str] = set()
+    for gen_model, catalog_id in generations or []:
+        col = collection_name_for_model(gen_model, str(catalog_id))
+        if col not in seen:
+            seen.add(col)
+            collections.append(col)
+
+    if model_name:
+        try:
+            catalog = await get_user_catalog(user_id)
+            current_col = collection_name_for_model(model_name, catalog.embedding_index_key(model_name))
+            if current_col not in seen:
+                seen.add(current_col)
+                collections.append(current_col)
+        except ModelNotFoundError:
+            pass
+
+    return collections
+
+
 async def delete_vectors_before_pg(
     user_id: int,
     model_name: str,
@@ -64,7 +92,7 @@ async def delete_vectors_before_pg(
     resource_id: str,
     generations: list[tuple[str, UUID]] | None = None,
 ) -> None:
-    """在删除 PostgreSQL 业务记录前清理新旧全部索引代际的 Milvus 向量；任一代失败即中止以支持重试。"""
+    """清理新旧全部索引代际的 Milvus 向量；任一代失败即中止以支持重试（调用方不得在 FOR UPDATE 锁内调用）。"""
     collections: list[str] = []
     seen: set[str] = set()
     for gen_model, catalog_id in generations or []:

@@ -14,14 +14,13 @@ import { voiceConfigKey } from '@/protocol/voice';
 import {
   ApiError,
   httpGet,
+  httpGetBlob,
   httpPost,
   httpPostForm,
   httpPostFormWithProgress,
   httpPostResponse,
   type UploadProgress,
 } from '@/shared/api/http';
-import { authorizedFetch } from '@/shared/api/token';
-import { APP_CONFIG } from '@/shared/config/env';
 
 const selectionErrorCodes = new Set([
   'INVALID_SPEECH_MODEL',
@@ -66,13 +65,7 @@ export function importOnnxVoice(
 }
 
 export async function downloadOnnxVoice(voiceId: string, voiceName: string) {
-  const response = await authorizedFetch(`${APP_CONFIG.apiBase}/voice/download/${encodeURIComponent(voiceId)}`, {
-    method: 'GET',
-  });
-  if (!response.ok) {
-    throw new ApiError(`下载音色包失败 (${response.status})`, response.status);
-  }
-  const blob = await response.blob();
+  const blob = await httpGetBlob(`/voice/download/${encodeURIComponent(voiceId)}`);
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

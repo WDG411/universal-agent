@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { encodeVoiceWav, microphoneError, SPEECH_SAMPLE_RATE } from './audio';
 import { startVoiceMicrophone, type VoiceMicrophone } from './microphone';
+import { computeRms } from './vad/rmsVadMonitor';
 import type { VoiceBargeInResponse } from '@/protocol/voice';
 
 export type VoiceCallPhase = 'off' | 'connecting' | 'active';
@@ -15,15 +16,6 @@ export type VoiceCallPhase = 'off' | 'connecting' | 'active';
 const BARGE_IN_MIN_SECONDS = 0.45;
 const BARGE_IN_MIN_RMS = 0.015;
 const DUCKED_VOLUME = 0.35;
-
-function computeRms(samples: Float32Array): number {
-  if (samples.length === 0) return 0;
-  let sum = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    sum += samples[i] * samples[i];
-  }
-  return Math.sqrt(sum / samples.length);
-}
 
 interface UseVoiceSessionOptions {
   muted: boolean;

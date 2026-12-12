@@ -7,6 +7,8 @@ from uuid import UUID
 from sqlalchemy import delete, desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
+from app.infra.mq import ROUTING_KNOWLEDGE_INGEST_REQUESTED, enqueue_outbox_event
 from app.modules.models.models import ModelEntry
 
 from .chunk_models import KnowledgeParentChunk
@@ -140,9 +142,19 @@ class KnowledgeRepository:
         result = await self.session.scalars(stmt)
         return list(result.all())
 
-    # 写入原文件引用和待入库状态，提交后通知列表刷新。
-    async def create_document(self, doc: KnowledgeDocument) -> KnowledgeDocument:
+    # 写入原文件引用和待入库状态，提交后通知列表刷新；可选在同一事务内写入 Outbox 事件。
+    async def create_document(
+        self,
+        doc: KnowledgeDocument,
+        *,
+        outbox_event: tuple[str, str, dict[str, Any]] | None = None,
+    ) -> KnowledgeDocument:
         self.session.add(doc)
+        if outbox_event is not None:
+            event_key, routing_key, payload = outbox_event
+            await enqueue_outbox_event(
+                self.session, event_key=event_key, routing_key=routing_key, payload=payload,
+            )
         await notify_ingestion_change(self.session, doc.user_id)
         await self.session.commit()
         await self.session.refresh(doc)
@@ -162,6 +174,20 @@ class KnowledgeRepository:
         self.session.add(job)
         doc.status = "processing"
         doc.updated_at = datetime.now(timezone.utc)
+        if settings.rabbitmq.enabled:
+            await self.session.flush()
+            await enqueue_outbox_event(
+                self.session,
+                event_key=f"knowledge.ingest:job:{job.id}",
+                routing_key=ROUTING_KNOWLEDGE_INGEST_REQUESTED,
+                payload={
+                    "job_id": job.id,
+                    "doc_id": str(doc.id),
+                    "kb_id": str(doc.kb_id),
+                    "user_id": doc.user_id,
+                    "stage": "queued",
+                },
+            )
         await notify_ingestion_queued(self.session)
         await notify_ingestion_change(self.session, doc.user_id)
         await self.session.commit()
@@ -243,15 +269,30 @@ class KnowledgeRepository:
         await self.session.refresh(doc)
         return doc
 
-    async def delete_document(self, doc: KnowledgeDocument) -> None:
-        """遵循逻辑外键规范：显式级联删除该文档的父块与入库尝试，再删除文档记录。"""
+    async def delete_document(
+        self,
+        doc: KnowledgeDocument,
+        *,
+        outbox_event: tuple[str, str, dict[str, Any]] | None = None,
+    ) -> None:
+        """遵循逻辑外键规范：显式级联删除该文档的父块与入库尝试，再删除文档记录（可选同事务写 Outbox）。"""
         await self.session.execute(delete(KnowledgeParentChunk).where(KnowledgeParentChunk.doc_id == doc.id))
         await self.session.execute(delete(IngestionJob).where(IngestionJob.doc_id == doc.id))
         await self.session.delete(doc)
+        if outbox_event is not None:
+            event_key, routing_key, payload = outbox_event
+            await enqueue_outbox_event(
+                self.session, event_key=event_key, routing_key=routing_key, payload=payload,
+            )
         await self.session.commit()
 
-    async def delete_kb(self, kb: KnowledgeBase) -> None:
-        """遵循逻辑外键规范：显式级联删除知识库下全部文档的父块、入库尝试与文档记录，再删除知识库。"""
+    async def delete_kb(
+        self,
+        kb: KnowledgeBase,
+        *,
+        outbox_event: tuple[str, str, dict[str, Any]] | None = None,
+    ) -> None:
+        """遵循逻辑外键规范：显式级联删除知识库下全部文档的父块、入库尝试与文档记录，再删除知识库（可选同事务写 Outbox）。"""
         doc_ids = list(
             await self.session.scalars(select(KnowledgeDocument.id).where(KnowledgeDocument.kb_id == kb.id))
         )
@@ -260,6 +301,11 @@ class KnowledgeRepository:
             await self.session.execute(delete(IngestionJob).where(IngestionJob.doc_id.in_(doc_ids)))
             await self.session.execute(delete(KnowledgeDocument).where(KnowledgeDocument.id.in_(doc_ids)))
         await self.session.delete(kb)
+        if outbox_event is not None:
+            event_key, routing_key, payload = outbox_event
+            await enqueue_outbox_event(
+                self.session, event_key=event_key, routing_key=routing_key, payload=payload,
+            )
         await self.session.commit()
 
     async def get_user_settings(self, user_id: int) -> KnowledgeUserSettings | None:

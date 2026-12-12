@@ -9,9 +9,11 @@ from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.schemas import OkResponse
+from app.core.config import settings
 from app.core.crypto import decrypt_key, encrypt_key
 from app.core.exceptions import ApplicationError, ConflictError
 from app.core.logging import get_logger
+from app.infra.mq import ROUTING_RESOURCE_CLEANUP_REQUESTED
 from app.infra.object_storage import get_object_storage, make_checkpoint_prefix
 from app.modules.knowledge.ingestion.chunking import ChunkingRecommendation
 from app.modules.knowledge.ingestion.parse_checkpoint import ParseCheckpoint
@@ -40,7 +42,7 @@ from .schemas import (
     UpdateKnowledgeConfigRequest,
     UpdateKnowledgeSettingsRequest,
 )
-from .vector_cleanup import delete_vectors_before_pg, to_doc_item, to_kb_config, to_kb_item
+from .vector_cleanup import delete_vectors_before_pg, resolve_vector_collections, to_doc_item, to_kb_config, to_kb_item
 
 logger = get_logger(__name__)
 
@@ -161,7 +163,8 @@ class KnowledgeService:
         user_id: int,
         request: DeleteKnowledgeBaseRequest,
     ) -> OkResponse:
-        kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=True)
+        # 1. 无锁预检，严禁在持有 FOR UPDATE 行锁期间执行 Milvus / MinIO 外部 I/O。
+        kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=False)
         if kb is None:
             raise KnowledgeBaseNotFoundError()
         docs = await self.repo.list_docs_by_kb(kb.id)
@@ -172,7 +175,44 @@ class KnowledgeService:
         model_name = kb.embedding_model
         doc_ids = [doc.id for doc in docs]
         generations = await self.repo.list_vector_generations_for_kb(kb_id)
-        if generations or any(doc.status == "ready" for doc in docs):
+        needs_vector_cleanup = bool(generations or any(doc.status == "ready" for doc in docs))
+
+        if settings.rabbitmq.enabled:
+            collections = (
+                await resolve_vector_collections(user_id, model_name, generations=generations)
+                if needs_vector_cleanup
+                else []
+            )
+            locked_kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=True)
+            if locked_kb is None:
+                raise KnowledgeBaseNotFoundError()
+            locked_docs = await self.repo.list_docs_by_kb(locked_kb.id)
+            if any(doc.status == "processing" for doc in locked_docs):
+                raise ConflictError("知识库仍有待入库的文档", code="DOCUMENT_INGESTION_ACTIVE")
+
+            minio_uris = [doc.storage_path for doc in locked_docs if getattr(doc, "storage_path", None)]
+            minio_prefixes = [f"{user_id}/{kb_id}/", *(make_checkpoint_prefix(doc.id) for doc in locked_docs)]
+            outbox_event = (
+                f"resource.cleanup:kb:{kb_id}",
+                ROUTING_RESOURCE_CLEANUP_REQUESTED,
+                {
+                    "resource": "knowledge_base",
+                    "user_id": user_id,
+                    "kb_id": str(kb_id),
+                    "doc_ids": [str(doc.id) for doc in locked_docs],
+                    "milvus_collection": collections[0] if collections else "",
+                    "milvus_collections": collections,
+                    "milvus_expr": f'kb_id == "{kb_id}"',
+                    "minio_uris": minio_uris,
+                    "minio_prefixes": minio_prefixes,
+                },
+            )
+            await self.repo.delete_kb(locked_kb, outbox_event=outbox_event)
+            logger.info("删除知识库已提交并入队异步清理", user_id=user_id, kb_id=str(kb_id))
+            return OkResponse()
+
+        # 未开启 RabbitMQ 时：无锁清理 Milvus → 短事务加锁删库 → 锁释放后清理 MinIO。
+        if needs_vector_cleanup:
             await delete_vectors_before_pg(
                 user_id,
                 model_name,
@@ -181,7 +221,10 @@ class KnowledgeService:
                 resource_id=str(kb_id),
                 generations=generations,
             )
-        await self.repo.delete_kb(kb)
+        locked_kb = await self.repo.get_owned_kb(user_id, request.kb_id, lock=True)
+        if locked_kb is None:
+            raise KnowledgeBaseNotFoundError()
+        await self.repo.delete_kb(locked_kb)
 
         store = get_object_storage()
         await store.delete_prefix(f"{user_id}/{kb_id}/")

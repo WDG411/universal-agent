@@ -33,6 +33,8 @@ psycopg[binary,pool]>=3.2.6
 langgraph-checkpoint-postgres==3.2.1
 # 连接 MinIO 对象存储保存知识库原始上传文档。
 minio>=7.2.0
+# 异步 RabbitMQ 客户端（支持断线重连、Publisher Confirms 与手动 ACK/DLQ）。
+aio-pika>=9.5.0
 
 # Agent & LLM
 # 模型调用、工具绑定和内容适配使用 LangChain，执行与恢复由 LangGraph 管理。

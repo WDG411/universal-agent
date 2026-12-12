@@ -94,7 +94,7 @@ export function finishTokenBatches(rows: RecordedSseEvent[], runId: string): Rec
 }  // 结束或衔接当前声明、表达式或组件参数。
 
 // 以运行与消息 ID 配对同一批 token，普通事件独立追加。
-export function appendEventRow(rows: RecordedSseEvent[], entry: RecordedSseEvent): RecordedSseEvent[] {  // 声明 appendEventRow 的调用入口及其输入约定。
+function appendEventRow(rows: RecordedSseEvent[], entry: RecordedSseEvent): RecordedSseEvent[] {  // 声明 appendEventRow 的调用入口及其输入约定。
   const event = entry.event;  // 计算或保存 event。
   if (event.event !== 'token') {  // 仅在当前条件满足时执行后续逻辑。
     const updated = event.event === 'done' ? finishTokenBatches(rows, event.data.run_id) : rows;  // 计算或保存 updated。

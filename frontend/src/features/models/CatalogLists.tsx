@@ -3,7 +3,7 @@ import type { ColumnDef } from '@tanstack/react-table';
 import { Gauge, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { ModelConsoleResponse, ModelEntry, ModelPlatform } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
-import type { CatalogFilter } from './CatalogColumnFilter';
+import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { CatalogTable, type CatalogColumnMeta } from './CatalogTable';
 import { ExpiryCell, QuotaCell } from './ModelQuotaCells';
 import { modelKindLabel } from './labels';
@@ -48,7 +48,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
   );
   const typeOptions = Object.entries(modelKindLabel).map(([value, label]) => ({ value, label }));
 
-  const filters: CatalogFilter<ModelEntry>[] = [
+  const filters: TableColumnFilter<ModelEntry>[] = [
     { column: 'platform', label: '平台', options: platformOptions, valueOf: (row) => row.platform_id },
     { column: 'kind', label: '类型', options: typeOptions, valueOf: (row) => row.kind },
   ];
@@ -153,7 +153,7 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
     ([value, label]) => ({ value, label }),
   );
 
-  const filters: CatalogFilter<ModelPlatform>[] = [
+  const filters: TableColumnFilter<ModelPlatform>[] = [
     { column: 'provider', label: '提供商', options: providerOptions, valueOf: (row) => row.provider },
   ];
 

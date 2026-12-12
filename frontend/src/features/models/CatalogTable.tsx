@@ -1,7 +1,7 @@
 import { useCallback, type ReactNode } from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
-import type { CatalogFilter } from './CatalogColumnFilter';
+import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 
 export type CatalogColumnMeta = DataTableColumnMeta;
 
@@ -9,7 +9,7 @@ interface CatalogTableProps<T extends { id: string }> {
   label: string;
   data: T[];
   columns: ColumnDef<T, unknown>[];
-  filters?: CatalogFilter<T>[];
+  filters?: TableColumnFilter<T>[];
   nameOf: (row: T) => string;
   searchText?: (row: T) => string;
   searchPlaceholder?: string;

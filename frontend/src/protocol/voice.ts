@@ -48,9 +48,6 @@ export type VoicePlaybackRequest =
   | { voice_id: string; system_model_id?: never; speed?: number; text?: string }
   | { system_model_id: string; voice_id?: never; speed?: number; text?: string };
 
-export interface VoiceTranscript {
-  text: string;
-}
 
 export interface VoiceBargeInResponse {
   action: 'interrupt' | 'ignore';
@@ -141,11 +138,6 @@ export function decodeVoiceSseEvent(event: string, rawData: string): VoiceSseEve
 
 export type VoiceTransportMode = 'auto' | 'webrtc' | 'ws';
 
-export interface VoiceWebRtcStatus {
-  enabled: boolean;
-  url: string | null;
-  reason: string | null;
-}
 
 export interface VoiceWebRtcSessionRequest {
   thread_id?: string | null;

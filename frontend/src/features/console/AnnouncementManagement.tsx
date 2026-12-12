@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import type { AnnouncementItem, AnnouncementLevel } from '@/protocol/api';
+import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import type { TableColumnFilter } from '@/shared/components/ui/ColumnFilter';
 import { DataTable, type DataTableColumnMeta } from '@/shared/components/ui/DataTable';
@@ -20,7 +21,7 @@ import {
   useToggleAnnouncement,
   useUpdateAnnouncement,
 } from './api';
-import { formatApiError, useActionToast, useCrudEditor } from './useCrudEditor';
+import { useActionToast, useCrudEditor } from './useCrudEditor';
 
 const LEVEL_OPTIONS = [
   { value: 'info', label: '普通通知' },
@@ -296,7 +297,7 @@ export function AnnouncementManagement() {
   if (listQuery.isError) {
     return (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
-        <span>{formatApiError(listQuery.error, '加载公告列表失败')}</span>
+        <span>{getErrorMessage(listQuery.error, '加载公告列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void listQuery.refetch()}>重试</Button>
       </div>
     );
