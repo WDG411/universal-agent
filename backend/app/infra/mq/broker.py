@@ -178,12 +178,39 @@ class RabbitMqBroker:
                 aio_pika.ExchangeType.DIRECT,
                 durable=True,
             )
-            self._events_exchange = await self._publish_channel.declare_exchange(
-                EVENTS_EXCHANGE,
-                aio_pika.ExchangeType.TOPIC,
-                durable=True,
-                arguments={"alternate-exchange": AE_EXCHANGE},
-            )
+            try:
+                self._events_exchange = await self._publish_channel.declare_exchange(
+                    EVENTS_EXCHANGE,
+                    aio_pika.ExchangeType.TOPIC,
+                    durable=True,
+                    arguments={"alternate-exchange": AE_EXCHANGE},
+                )
+            except Exception as exc:
+                err_text = str(exc)
+                if "PRECONDITION_FAILED" not in err_text and "inequivalent" not in err_text.lower():
+                    raise
+                logger.warning(
+                    "检测到既有交换机参数差异，重开信道并回退兼容声明（可通过 RabbitMQ Policy 动态补挂 alternate-exchange）",
+                    exchange=EVENTS_EXCHANGE,
+                    error=err_text,
+                )
+                # AMQP 0-9-1 在 406 PRECONDITION_FAILED 后会关闭当前 Channel，必须重开并重新绑定交换机句柄
+                self._publish_channel = await self._publish_connection.channel(publisher_confirms=True)
+                self._ae_exchange = await self._publish_channel.declare_exchange(
+                    AE_EXCHANGE,
+                    aio_pika.ExchangeType.FANOUT,
+                    durable=True,
+                )
+                self._dlx_exchange = await self._publish_channel.declare_exchange(
+                    DLX_EXCHANGE,
+                    aio_pika.ExchangeType.DIRECT,
+                    durable=True,
+                )
+                self._events_exchange = await self._publish_channel.declare_exchange(
+                    EVENTS_EXCHANGE,
+                    aio_pika.ExchangeType.TOPIC,
+                    durable=True,
+                )
             self._retry_exchange = await self._publish_channel.declare_exchange(
                 RETRY_EXCHANGE,
                 aio_pika.ExchangeType.DIRECT,
