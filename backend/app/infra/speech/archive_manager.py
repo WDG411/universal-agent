@@ -422,3 +422,55 @@ async def warmup_sensevoice_model(model_dir: Path) -> None:
     if is_sensevoice_ready(model_dir):
         return
     await asyncio.to_thread(ensure_sensevoice_model_downloaded, model_dir)
+
+
+_STREAMING_ZIPFORMER_ZIP_LOCK = threading.Lock()
+
+
+def collect_streaming_zipformer_assets(model_dir: Path) -> list[Path]:
+    """收集端侧 Streaming Zipformer 所需的 encoder/decoder/joiner/tokens 文件。"""
+    if not model_dir.is_dir():
+        return []
+
+    def _pick(prefix: str) -> Path | None:
+        int8 = sorted(model_dir.rglob(f"{prefix}*.int8.onnx"))
+        if int8:
+            return int8[0]
+        fp32 = sorted(p for p in model_dir.rglob(f"{prefix}*.onnx") if ".int8." not in p.name)
+        return fp32[0] if fp32 else None
+
+    encoder = _pick("encoder")
+    decoder = _pick("decoder")
+    joiner = _pick("joiner")
+    tokens = next(iter(sorted(model_dir.rglob("tokens.txt"))), None)
+    if not (encoder and decoder and joiner and tokens):
+        return []
+    return [encoder, decoder, joiner, tokens]
+
+
+def get_or_build_streaming_zipformer_zip(assets: list[Path], *, cache_dir: Path | None = None) -> Path:
+    """在磁盘缓存目录预构建并复用 Streaming Zipformer ZIP（ZIP_STORED）。"""
+    resolved_cache_dir = cache_dir if cache_dir is not None else Path(settings.voice.tmp_path)
+    resolved_cache_dir.mkdir(parents=True, exist_ok=True)
+    cached_zip = resolved_cache_dir / "streaming-zipformer.zip"
+    latest_asset_mtime = max((p.stat().st_mtime for p in assets), default=0.0)
+
+    with _STREAMING_ZIPFORMER_ZIP_LOCK:
+        if cached_zip.is_file():
+            try:
+                if cached_zip.stat().st_mtime >= latest_asset_mtime and cached_zip.stat().st_size > 0:
+                    return cached_zip
+            except OSError:
+                pass
+        fd, tmp_name = tempfile.mkstemp(prefix="zipformer_mobile_", suffix=".zip", dir=resolved_cache_dir)
+        os.close(fd)
+        tmp_archive = Path(tmp_name)
+        try:
+            with zipfile.ZipFile(tmp_archive, mode="w", compression=zipfile.ZIP_STORED) as zf:
+                for asset in assets:
+                    zf.write(asset, arcname=asset.name)
+            os.replace(tmp_archive, cached_zip)
+        except Exception:
+            tmp_archive.unlink(missing_ok=True)
+            raise
+        return cached_zip

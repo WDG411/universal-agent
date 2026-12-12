@@ -20,7 +20,9 @@ from app.infra.speech import (
     MAX_ASR_WAV_BYTES,
     MAX_ENROLL_WAV_BYTES,
     collect_sensevoice_assets,
+    collect_streaming_zipformer_assets,
     get_or_build_sensevoice_zip,
+    get_or_build_streaming_zipformer_zip,
     inspect_sensevoice_assets,
 )
 from app.modules.auth.deps import get_stream_identity, get_stream_user_id
@@ -314,6 +316,28 @@ async def download_asr_model(user_id: UserId) -> FileResponse:
         media_type="application/zip",
         headers={
             "Content-Disposition": 'attachment; filename="sensevoice-small.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/asr-model/streaming-zipformer/download", response_class=FileResponse, summary="下载端侧 Streaming Zipformer 流式识别模型包")
+async def download_streaming_zipformer_model(user_id: UserId) -> FileResponse:
+    await enforce_rate_limit("voice-asr-download", str(user_id), 6)
+    model_dir = Path(settings.voice.streaming_asr_path)
+    assets = await to_thread.run_sync(collect_streaming_zipformer_assets, model_dir)
+    if len(assets) < 4:
+        raise ApplicationError(
+            "服务端尚未就绪 Streaming Zipformer 模型文件，请稍后重试",
+            status_code=503,
+            code="ASR_MODEL_NOT_READY",
+        )
+    archive = await to_thread.run_sync(get_or_build_streaming_zipformer_zip, assets)
+    return FileResponse(
+        archive,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="streaming-zipformer.zip"',
             "Cache-Control": "no-store",
         },
     )

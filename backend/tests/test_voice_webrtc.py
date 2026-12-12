@@ -642,3 +642,61 @@ async def test_webrtc_streaming_pipeline_skips_offline_asr_when_text_predecoded(
     assert transcribe_called is False
     assert any(e.get("type") == "transcript" and e.get("text") == "流式实时转写文本" for e in events)
     assert len(frames) >= 1
+
+
+@pytest.mark.asyncio
+async def test_webrtc_client_asr_skips_server_vad_and_handles_text_turn() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from app.modules.voice.webrtc_session import LiveKitRoomSession
+
+    session = LiveKitRoomSession(
+        room_name="voice-client-asr",
+        agent_token="tok",
+        user_id=1,
+        user_identity="user-1",
+        initial_cfg={"thread_id": "00000000-0000-0000-0000-000000000001", "client_asr": True},
+        voice_service=MagicMock(),
+        chat_service=MagicMock(),
+        ready_event=asyncio.Event(),
+        startup_error=[],
+    )
+    assert session._is_client_asr() is True
+    assert session._should_use_streaming_asr() is False
+
+    start_mock = AsyncMock()
+    session._start_new_turn = start_mock  # type: ignore[method-assign]
+    session._send_json = AsyncMock()  # type: ignore[method-assign]
+
+    # client_asr=True 时 speech_end 应直接忽略
+    await session._dispatch_cmd({"type": "speech_end"})
+    start_mock.assert_not_awaited()
+
+    # text_turn 正常触发
+    await session._dispatch_cmd({"type": "text_turn", "text": "端侧识别结果"})
+    start_mock.assert_awaited_once()
+    args, kwargs = start_mock.await_args
+    assert args == (None, "端侧识别结果")
+    assert kwargs["trigger"] == "text_turn"
+
+
+def test_streaming_zipformer_zip_builder(tmp_path: Path) -> None:
+    import zipfile
+    from app.infra.speech import collect_streaming_zipformer_assets, get_or_build_streaming_zipformer_zip
+
+    model_dir = tmp_path / "zipformer"
+    model_dir.mkdir()
+    for name in ("encoder-epoch-99.int8.onnx", "decoder-epoch-99.int8.onnx", "joiner-epoch-99.int8.onnx", "tokens.txt"):
+        (model_dir / name).write_bytes(b"mock-" + name.encode("utf-8"))
+
+    assets = collect_streaming_zipformer_assets(model_dir)
+    assert len(assets) == 4
+    archive = get_or_build_streaming_zipformer_zip(assets, cache_dir=tmp_path / "cache")
+    assert archive.is_file()
+    with zipfile.ZipFile(archive, "r") as zf:
+        assert sorted(zf.namelist()) == [
+            "decoder-epoch-99.int8.onnx",
+            "encoder-epoch-99.int8.onnx",
+            "joiner-epoch-99.int8.onnx",
+            "tokens.txt",
+        ]

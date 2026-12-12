@@ -90,6 +90,7 @@ class WebRtcSessionRequest(BaseModel):
     speed: float = Field(default=1.0, ge=VOICE_SPEED_MIN, le=VOICE_SPEED_MAX)
     kb_ids: list[str] | None = None
     models: dict[str, str] | None = None
+    client_asr: bool = False
     client_tts: bool = False
 
 
