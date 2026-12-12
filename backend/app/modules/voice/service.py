@@ -330,9 +330,9 @@ class VoiceService:
         )
         return VoiceConfig(
             asr_models=[
-                *streaming_zipformer_asr,
                 *local_gpu_asr,
                 builtin_asr,
+                *streaming_zipformer_asr,
                 *(_voice_model_option(model) for model in asr_models),
             ],
             tts_models=enrollment_models,

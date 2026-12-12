@@ -700,3 +700,35 @@ def test_streaming_zipformer_zip_builder(tmp_path: Path) -> None:
             "joiner-epoch-99.int8.onnx",
             "tokens.txt",
         ]
+
+
+def test_webrtc_sensevoice_does_not_hijack_to_streaming_zipformer() -> None:
+    import asyncio
+    from unittest.mock import MagicMock
+    from app.infra.speech import LOCAL_ASR_SENSEVOICE_ID, LOCAL_ASR_STREAMING_ZIPFORMER_ID
+    from app.modules.voice.webrtc_session import LiveKitRoomSession
+
+    session = LiveKitRoomSession(
+        room_name="voice-sensevoice-check",
+        agent_token="tok",
+        user_id=1,
+        user_identity="user-1",
+        initial_cfg={"thread_id": "00000000-0000-0000-0000-000000000001"},
+        voice_service=MagicMock(),
+        chat_service=MagicMock(),
+        ready_event=asyncio.Event(),
+        startup_error=[],
+    )
+    session._streaming_asr = MagicMock()
+
+    # 默认 local:sensevoice-small 不得被劫持为流式 Zipformer
+    assert session._session_cfg["asr_model_id"] == LOCAL_ASR_SENSEVOICE_ID
+    assert session._should_use_streaming_asr() is False
+
+    # 显式为空时也不走流式 Zipformer
+    session._session_cfg["asr_model_id"] = ""
+    assert session._should_use_streaming_asr() is False
+
+    # 仅显式选择 local:sherpa-streaming-zipformer 时启用
+    session._session_cfg["asr_model_id"] = LOCAL_ASR_STREAMING_ZIPFORMER_ID
+    assert session._should_use_streaming_asr() is True

@@ -117,3 +117,25 @@ async def test_voice_service_routes_edge_independently_without_cross_fallback() 
     )
     assert len(edge_adapters) == 1
     assert isinstance(edge_adapters[0], EdgeTtsAdapter)
+
+
+def test_pcm_decoder_32khz_wav_resampling_has_no_garbage_clipping() -> None:
+    """回归：32kHz 流式 WAV 重采样至 24kHz 时必须按 rf.samples*2 截断，禁止读入 FFmpeg 对齐脏字节导致炸麦。"""
+    import numpy as np
+
+    sr = 32_000
+    t = np.arange(sr) / sr
+    samples = (np.sin(2 * np.pi * 440 * t) * 16_000).astype(np.int16)
+    wav_data = pcm16_to_wav(samples.tobytes(), sample_rate=sr)
+
+    decoder = StreamingPcmDecoder("audio/wav", min_emit_bytes=960)
+    out = bytearray()
+    for i in range(0, len(wav_data), 4096):
+        for chunk in decoder.feed(wav_data[i:i + 4096]):
+            out.extend(chunk)
+    for chunk in decoder.flush():
+        out.extend(chunk)
+
+    out_arr = np.frombuffer(bytes(out), dtype=np.int16)
+    assert len(out_arr) == 24_000
+    assert int(np.max(np.abs(out_arr))) <= 16_500
