@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { ConversationSummary } from '@/protocol/conversations';
 import {
   createConversation,
   deleteConversation,
   fetchChatModels,
   fetchConversationMessages,
   fetchConversations,
+  renameConversation,
   streamChatMessage,
   submitHitlDecision,
   updateConversationPin,
@@ -25,6 +25,7 @@ export function ChatWorkspace() {
   const isStreaming = useChatStore((state) => state.streaming !== null);
   const setConversations = useChatStore((state) => state.setConversations);
   const upsertConversation = useChatStore((state) => state.upsertConversation);
+  const renameConversationLocal = useChatStore((state) => state.renameConversationLocal);
   const removeConversation = useChatStore((state) => state.removeConversation);
   const togglePinLocal = useChatStore((state) => state.togglePinLocal);
   const setActiveConversationId = useChatStore((state) => state.setActiveConversationId);
@@ -82,7 +83,7 @@ export function ChatWorkspace() {
     }
   }, [activeConversationId, remoteMessages, setMessages]);
 
-  async function ensureActiveConversation(titleHint?: string): Promise<string> {
+  async function ensureActiveConversation(titleHint?: string): Promise<string | null> {
     if (activeConversationId) {
       return activeConversationId;
     }
@@ -94,21 +95,9 @@ export function ChatWorkspace() {
       upsertConversation(created);
       setActiveConversationId(created.id);
       return created.id;
-    } catch {
-      const localId = `local-${Date.now()}`;
-      const now = new Date().toISOString();
-      const localConv: ConversationSummary = {
-        id: localId,
-        title: titleHint?.slice(0, 28) || '新对话',
-        model_id: selectedModelId,
-        pinned: false,
-        pinned_at: null,
-        created_at: now,
-        updated_at: now,
-      };
-      upsertConversation(localConv);
-      setActiveConversationId(localId);
-      return localId;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '创建会话失败，请稍后重试');
+      return null;
     }
   }
 
@@ -120,19 +109,33 @@ export function ChatWorkspace() {
       });
       upsertConversation(created);
       setActiveConversationId(created.id);
-    } catch {
-      const localId = `local-${Date.now()}`;
-      const now = new Date().toISOString();
-      upsertConversation({
-        id: localId,
-        title: '新对话',
-        model_id: selectedModelId,
-        pinned: false,
-        pinned_at: null,
-        created_at: now,
-        updated_at: now,
-      });
-      setActiveConversationId(localId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '创建会话失败，请稍后重试');
+    }
+  }
+
+  async function handleRenameConversation(conversationId: string, nextTitle: string) {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) {
+      toast.error('会话标题不能为空');
+      return;
+    }
+    const previous = useChatStore
+      .getState()
+      .conversations.find((item) => item.id === conversationId);
+    if (previous && previous.title === trimmed) {
+      return;
+    }
+    renameConversationLocal(conversationId, trimmed);
+    try {
+      const updated = await renameConversation(conversationId, trimmed);
+      upsertConversation(updated);
+      toast.success('会话已重命名');
+    } catch (err) {
+      if (previous) {
+        renameConversationLocal(conversationId, previous.title);
+      }
+      toast.error(err instanceof Error ? err.message : '重命名会话失败');
     }
   }
 
@@ -141,17 +144,24 @@ export function ChatWorkspace() {
     try {
       const updated = await updateConversationPin(conversationId, nextPinned);
       upsertConversation(updated);
-    } catch {
-      toast.error('更新置顶状态失败');
+    } catch (err) {
+      togglePinLocal(conversationId);
+      toast.error(err instanceof Error ? err.message : '更新置顶状态失败');
     }
   }
 
   async function handleDeleteConversation(conversationId: string) {
+    const snapshot = useChatStore
+      .getState()
+      .conversations.find((item) => item.id === conversationId);
     removeConversation(conversationId);
     try {
       await deleteConversation(conversationId);
-    } catch {
-      toast.error('删除会话失败');
+    } catch (err) {
+      if (snapshot) {
+        upsertConversation(snapshot);
+      }
+      toast.error(err instanceof Error ? err.message : '删除会话失败');
     }
   }
 
@@ -161,6 +171,10 @@ export function ChatWorkspace() {
       return;
     }
     const convId = await ensureActiveConversation(text);
+    if (!convId) {
+      return;
+    }
+
     const userMessageId = `user-${Date.now()}`;
     appendMessage(convId, {
       id: userMessageId,
@@ -254,6 +268,7 @@ export function ChatWorkspace() {
     <div className="flex h-screen w-full overflow-hidden bg-slate-50">
       <ConversationSidebar
         onCreateConversation={() => void handleCreateConversation()}
+        onRenameConversation={(id, title) => void handleRenameConversation(id, title)}
         onTogglePin={(id, nextPinned) => void handleTogglePin(id, nextPinned)}
         onDeleteConversation={(id) => void handleDeleteConversation(id)}
       />
@@ -276,7 +291,11 @@ export function ChatWorkspace() {
           onSend={(text) => void handleSend(text)}
           onStop={handleStopStreaming}
           onOpenVoiceCall={() => {
-            void ensureActiveConversation('语音通话').then(() => setVoiceOpen(true));
+            void ensureActiveConversation('语音通话').then((convId) => {
+              if (convId) {
+                setVoiceOpen(true);
+              }
+            });
           }}
         />
       </main>

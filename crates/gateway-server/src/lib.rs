@@ -8,9 +8,12 @@ pub mod console;
 pub mod conversations;
 pub mod crypto;
 pub mod http;
+pub mod http_ext;
+pub mod infra;
 pub mod json;
 pub mod llm;
 pub mod models;
+pub mod modules;
 pub mod mq;
 pub mod pg;
 pub mod pg_stores;
@@ -124,7 +127,7 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
     };
     let conversations = Arc::new(ConversationService::new(conv_store, streams.clone()));
 
-    let model_catalog_store: Arc<dyn ModelCatalogStore> = match pg_client {
+    let model_catalog_store: Arc<dyn ModelCatalogStore> = match pg_client.clone() {
         Some(pg) => Arc::new(PgModelCatalogStore::new(pg)),
         None => Arc::new(InMemoryModelCatalogStore::new()),
     };
@@ -149,6 +152,7 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
 
     Arc::new(GatewayApp {
         config,
+        pg: pg_client,
         auth,
         conversations,
         models,

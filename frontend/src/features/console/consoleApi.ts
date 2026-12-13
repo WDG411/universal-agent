@@ -2,23 +2,32 @@ import type {
   AdminPasswordRevealResponse,
   AdminResetPasswordRequest,
   AdminRoleRecord,
+  AdminSettingsResponse,
   AdminUserRecord,
   AnnouncementRecord,
   CreateAnnouncementRequest,
+  CreateMailAccountRequest,
+  MailAccountRecord,
   ModelCatalogItem,
+  TestModelConnectionRequest,
+  TestModelConnectionResponse,
+  UpdateAdminSettingsRequest,
   UserModelCatalogResponse,
 } from '@/protocol/console';
-import { apiGet, apiPatch, apiPost } from '@/shared/api/http';
+import { apiDelete, apiGet, apiPatch, apiPost } from '@/shared/api/http';
 import { secretTransport } from '@/shared/lib/secretTransport';
 
-function unwrapList<T>(value: unknown, key: string): T[] {
+function unwrapList<T>(value: unknown, ...keys: string[]): T[] {
   if (Array.isArray(value)) {
     return value as T[];
   }
   if (value && typeof value === 'object') {
-    const nested = (value as Record<string, unknown>)[key];
-    if (Array.isArray(nested)) {
-      return nested as T[];
+    const obj = value as Record<string, unknown>;
+    for (const key of keys) {
+      const nested = obj[key];
+      if (Array.isArray(nested)) {
+        return nested as T[];
+      }
     }
   }
   return [];
@@ -26,7 +35,7 @@ function unwrapList<T>(value: unknown, key: string): T[] {
 
 export async function fetchAdminUsers(): Promise<AdminUserRecord[]> {
   const res = await apiGet<unknown>('/api/admin/users');
-  return unwrapList<AdminUserRecord>(res, 'users');
+  return unwrapList<AdminUserRecord>(res, 'users', 'items');
 }
 
 export async function revealUserPasswordSec02(userId: number): Promise<string> {
@@ -49,12 +58,12 @@ export function resetUserPassword(
 
 export async function fetchAdminRoles(): Promise<AdminRoleRecord[]> {
   const res = await apiGet<unknown>('/api/admin/roles');
-  return unwrapList<AdminRoleRecord>(res, 'roles');
+  return unwrapList<AdminRoleRecord>(res, 'roles', 'items');
 }
 
 export async function fetchModelCatalog(): Promise<ModelCatalogItem[]> {
   const res = await apiGet<unknown>('/api/admin/models');
-  return unwrapList<ModelCatalogItem>(res, 'models');
+  return unwrapList<ModelCatalogItem>(res, 'models', 'items');
 }
 
 export function toggleModelCatalogEnabled(
@@ -66,6 +75,12 @@ export function toggleModelCatalogEnabled(
 
 export function fetchUserModelCatalog(): Promise<UserModelCatalogResponse> {
   return apiGet<UserModelCatalogResponse>('/api/models/list');
+}
+
+export function testModelConnection(
+  payload: TestModelConnectionRequest,
+): Promise<TestModelConnectionResponse> {
+  return apiPost<TestModelConnectionResponse>('/api/models/test-connection', payload);
 }
 
 export function createUserPlatform(payload: {
@@ -132,7 +147,7 @@ export function setUserRoleBinding(payload: {
 
 export async function fetchAnnouncements(): Promise<AnnouncementRecord[]> {
   const res = await apiGet<unknown>('/api/admin/announcements');
-  return unwrapList<AnnouncementRecord>(res, 'announcements');
+  return unwrapList<AnnouncementRecord>(res, 'announcements', 'items');
 }
 
 export function createAnnouncement(
@@ -148,4 +163,29 @@ export function toggleAnnouncementPublished(
   return apiPatch<AnnouncementRecord>(`/api/admin/announcements/${announcementId}`, {
     published,
   });
+}
+
+export function deleteAnnouncement(announcementId: string): Promise<void> {
+  return apiDelete<void>(`/api/admin/announcements/${announcementId}`);
+}
+
+export function fetchAdminSettings(): Promise<AdminSettingsResponse> {
+  return apiGet<AdminSettingsResponse>('/api/admin/settings');
+}
+
+export function updateAdminSettings(
+  payload: UpdateAdminSettingsRequest,
+): Promise<AdminSettingsResponse> {
+  return apiPatch<AdminSettingsResponse>('/api/admin/settings', payload);
+}
+
+export async function fetchMailAccounts(): Promise<MailAccountRecord[]> {
+  const res = await apiGet<unknown>('/api/admin/mail-accounts');
+  return unwrapList<MailAccountRecord>(res, 'accounts', 'mail_accounts', 'items');
+}
+
+export function createMailAccount(
+  payload: CreateMailAccountRequest,
+): Promise<MailAccountRecord> {
+  return apiPost<MailAccountRecord>('/api/admin/mail-accounts', payload);
 }

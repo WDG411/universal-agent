@@ -12,17 +12,21 @@ use crate::console::{ConsoleError, ConsoleService};
 use crate::conversations::{ComplianceStatus, ConversationError, ConversationService};
 use crate::json::{json_opt_string, json_string, parse_json};
 use crate::crypto::{parse_client_pubkey_header, wrap_optional_secret};
-use crate::llm::{stream_chat_completion, LlmChatMessage};
+use crate::infra::ssrf::{normalize_provider_base_url, validate_outbound_url};
 use crate::models::ModelService;
-use crate::pg_stores::{UserModelCatalogService, ALLOWED_ROLES};
+use crate::modules::llm_stream::{
+    stream_chat_completion_incremental, LlmStreamEvent, StreamChatMessage, StreamChatRequest,
+};
+use crate::modules::models_ext::{self, ModelPatch, ModelReferenceGuard};
 use crate::mq::{MilvusClient, MinioClient};
+use crate::pg_stores::{UserModelCatalogService, ALLOWED_ROLES};
 use crate::prod_adapters::HttpDependencyProbe;
 use crate::streams::EventStreamHub;
-use crate::updates::{UpdateError, UpdateService};
+use crate::updates::UpdateService;
 
 
 /// Format a Unix epoch second timestamp into an ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SSZ`).
-fn format_unix_iso(ts: u64) -> String {
+pub(crate) fn format_unix_iso(ts: u64) -> String {
     let days = (ts / 86_400) as i64;
     let rem = ts % 86_400;
     let hour = rem / 3600;
@@ -214,6 +218,7 @@ impl HttpResponse {
 /// Aggregated control-plane gateway application.
 pub struct GatewayApp {
     pub config: GatewayConfig,
+    pub pg: Option<crate::pg::PgClient>,
     pub auth: Arc<AuthService>,
     pub conversations: Arc<ConversationService>,
     pub models: Arc<ModelService>,
@@ -313,7 +318,7 @@ impl GatewayApp {
         HttpResponse::json(status_code, body)
     }
 
-    fn authenticate(&self, req: &HttpRequest) -> Result<AuthPrincipal, HttpResponse> {
+    pub(crate) fn authenticate(&self, req: &HttpRequest) -> Result<AuthPrincipal, HttpResponse> {
         let token = req
             .bearer_token()
             .ok_or_else(|| HttpResponse::error(401, "UNAUTHORIZED", "missing bearer token"))?;
@@ -334,6 +339,8 @@ impl GatewayApp {
             ("POST", "/api/auth/register") => self.handle_register(req),
             ("POST", "/api/auth/login") => self.handle_login(req),
             ("GET", "/api/auth/me") => self.handle_me(req),
+            ("PATCH", "/api/auth/me") => self.handle_update_profile(req),
+            ("POST", "/api/auth/change-password") => self.handle_change_password(req),
             ("POST", "/api/auth/logout") => self.handle_logout(req),
             ("GET", "/api/conversations") => self.handle_list_conversations(req),
             ("POST", "/api/conversations") => self.handle_create_conversation(req),
@@ -341,6 +348,7 @@ impl GatewayApp {
             ("GET", "/api/admin/models") => self.handle_admin_list_models(req),
             ("GET", "/api/models/list") => self.handle_models_console_list(req),
             ("GET", "/api/meta/models") => self.handle_meta_models(req),
+            ("POST", "/api/models/test-connection") => self.handle_test_model_connection(req),
             ("POST", "/api/models/platforms/create") => self.handle_platform_create(req),
             ("POST", "/api/models/platforms/update") => self.handle_platform_update(req),
             ("POST", "/api/models/platforms/delete") => self.handle_platform_delete(req),
@@ -353,23 +361,29 @@ impl GatewayApp {
             ("POST", "/api/chat-thread/pin") => self.handle_android_chat_thread_pin(req),
             ("POST", "/api/chat-thread/delete") => self.handle_android_chat_thread_delete(req),
             ("GET", "/api/chat-thread/messages") => self.handle_android_chat_thread_messages(req),
-            ("GET", "/api/voice/voices") => self.handle_list_voices(),
-            ("POST", "/api/voice/sessions") => self.handle_create_voice_session(req),
-            ("GET", "/api/voice/config") => self.handle_android_voice_config(),
-            ("GET", "/api/knowledge/bases") => HttpResponse::json(200, "[]".to_string()),
-            ("GET", "/api/knowledge/list") => HttpResponse::json(200, r#"{"items":[]}"#.to_string()),
+            ("GET", "/api/voice/voices") => self.handle_list_voices_real(req),
+            ("POST", "/api/voice/sessions") => self.handle_create_voice_session_real(req),
+            ("GET", "/api/voice/config") => self.handle_android_voice_config_real(req),
+            ("GET", "/api/knowledge/bases") => self.handle_list_knowledge_bases(req, false),
+            ("POST", "/api/knowledge/bases") => self.handle_create_knowledge_base(req),
+            ("GET", "/api/knowledge/list") => self.handle_list_knowledge_bases(req, true),
+            ("GET", "/api/knowledge/settings") => self.handle_get_knowledge_settings(req),
+            ("POST", "/api/knowledge/settings") => self.handle_update_knowledge_settings(req),
             ("GET", "/api/console/credentials") => self.handle_get_credentials(req),
             ("POST", "/api/console/credentials") => self.handle_save_credential(req),
             ("GET", "/api/admin/users") => self.handle_admin_list_users(req),
             ("GET", "/api/admin/roles") => self.handle_list_roles(req),
-            ("GET", "/api/announcements") | ("GET", "/api/admin/announcements") => {
-                self.handle_list_announcements()
-            }
-            ("POST", "/api/admin/announcements") => self.handle_create_announcement(req),
+            ("GET", "/api/announcements") => self.handle_list_public_announcements(),
+            ("GET", "/api/admin/announcements") => self.handle_admin_list_announcements(req),
+            ("POST", "/api/admin/announcements") => self.handle_admin_create_announcement_pg(req),
+            ("GET", "/api/admin/settings") => self.handle_admin_get_settings(req),
+            ("PATCH", "/api/admin/settings") => self.handle_admin_patch_settings(req),
+            ("GET", "/api/admin/mail-accounts") => self.handle_admin_list_mail_accounts(req),
+            ("POST", "/api/admin/mail-accounts") => self.handle_admin_create_mail_account(req),
             ("POST", "/api/updates/android/webhook")
-            | ("POST", "/api/app/android-release/webhook") => self.handle_android_webhook(req),
+            | ("POST", "/api/app/android-release/webhook") => self.handle_android_webhook_real(req),
             ("GET", "/api/updates/android/latest")
-            | ("GET", "/api/app/android-release/latest") => self.handle_android_latest(),
+            | ("GET", "/api/app/android-release/latest") => self.handle_android_latest_real(req),
             _ => self.handle_dynamic_routes(method, path, req),
         }
     }
@@ -381,7 +395,7 @@ impl GatewayApp {
                 ("GET", [conv_id, "messages"]) => self.handle_list_messages(req, conv_id),
                 ("POST", [conv_id, "messages:stream"]) => self.handle_stream_message(req, conv_id),
                 ("PATCH", [conv_id]) | ("PATCH", [conv_id, "pin"]) => {
-                    self.handle_pin_conversation(req, conv_id)
+                    self.handle_patch_conversation(req, conv_id)
                 }
                 ("PATCH", [conv_id, "compliance"]) => self.handle_update_compliance(req, conv_id),
                 ("DELETE", [conv_id]) => self.handle_delete_conversation(req, conv_id),
@@ -390,11 +404,8 @@ impl GatewayApp {
         } else if let Some(rest) = path.strip_prefix("/api/approvals/") {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {
-                ("POST", [_approval_id, "decision"]) => {
-                    if let Err(resp) = self.authenticate(req) {
-                        return resp;
-                    }
-                    HttpResponse::json(200, r#"{"ok":true}"#.to_string())
+                ("POST", [approval_id, "decision"]) => {
+                    self.handle_approval_decision(req, approval_id)
                 }
                 _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
             }
@@ -414,17 +425,28 @@ impl GatewayApp {
                 HttpResponse::error(404, "NOT_FOUND", "route not found")
             }
         } else if let Some(ann_id) = path.strip_prefix("/api/admin/announcements/") {
-            if method == "PATCH" && !ann_id.is_empty() && !ann_id.contains('/') {
-                self.handle_admin_toggle_announcement(req, ann_id)
+            if !ann_id.is_empty() && !ann_id.contains('/') {
+                match method {
+                    "PATCH" => self.handle_admin_update_announcement_pg(req, ann_id),
+                    "DELETE" => self.handle_admin_delete_announcement_pg(req, ann_id),
+                    _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
+                }
+            } else {
+                HttpResponse::error(404, "NOT_FOUND", "route not found")
+            }
+        } else if let Some(acc_id) = path.strip_prefix("/api/admin/mail-accounts/") {
+            if method == "DELETE" && !acc_id.is_empty() && !acc_id.contains('/') {
+                self.handle_admin_delete_mail_account(req, acc_id)
             } else {
                 HttpResponse::error(404, "NOT_FOUND", "route not found")
             }
         } else if let Some(rest) = path.strip_prefix("/api/knowledge/bases/") {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {
-                ("GET", [_kb_id, "documents"]) => HttpResponse::json(200, "[]".to_string()),
-                ("DELETE", [_kb_id, "documents", _doc_id]) => {
-                    HttpResponse::json(200, r#"{"deleted":true}"#.to_string())
+                ("DELETE", [kb_id]) => self.handle_delete_knowledge_base(req, kb_id),
+                ("GET", [kb_id, "documents"]) => self.handle_list_knowledge_documents(req, kb_id),
+                ("DELETE", [kb_id, "documents", doc_id]) => {
+                    self.handle_delete_knowledge_document(req, kb_id, doc_id)
                 }
                 ("POST", [kb_id, "search"]) => {
                     let query = parse_json(&req.body)
@@ -487,10 +509,16 @@ impl GatewayApp {
         let verification_code = json
             .get_str("verification_code")
             .or_else(|| json.get_str("code"));
-        let role = json
-            .get_str("role")
-            .and_then(Role::parse)
-            .unwrap_or(Role::User);
+        if let Some(ref pg) = self.pg {
+            if !crate::modules::console_pg::is_registration_enabled(pg).unwrap_or(true) {
+                return HttpResponse::error(
+                    403,
+                    "REGISTRATION_DISABLED",
+                    "public registration is currently disabled",
+                );
+            }
+        }
+        let role = crate::modules::auth_pg::enforce_public_register_role();
 
         let smtp_enabled = self
             .config
@@ -624,45 +652,7 @@ impl GatewayApp {
         }
     }
 
-    fn handle_list_voices(&self) -> HttpResponse {
-        HttpResponse::json(
-            200,
-            r#"[{"id":"my_voice","name":"默认音色 (CosyVoice2)","language":"zh-CN","description":"CosyVoice2-0.5B 本地克隆默认音色","is_free":true,"is_cloned":true,"sample_rate":24000},{"id":"my_voice_calm","name":"沉稳音色 (CosyVoice2)","language":"zh-CN","description":"CosyVoice2-0.5B 本地克隆沉稳音色","is_free":true,"is_cloned":true,"sample_rate":24000}]"#.to_string(),
-        )
-    }
 
-    fn handle_create_voice_session(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = parse_json(&req.body).unwrap_or_else(|_| crate::json::JsonValue::Null);
-        let voice_id = json.get_str("voice_id").unwrap_or("my_voice");
-        let conv_id = json.get_str("conversation_id").unwrap_or("default");
-        let now = crate::crypto::unix_now_secs();
-        let session_id = format!("vs_{}_{}", principal.user_id, now);
-        let room_name = format!("room_{}_{}", conv_id, now);
-        let livekit_url = std::env::var("LIVEKIT_PUBLIC_URL")
-            .unwrap_or_else(|_| "wss://agent.wdg.ccwu.cc/rtc".to_string());
-        HttpResponse::json(
-            200,
-            format!(
-                r#"{{"session_id":{},"livekit_url":{},"token":{},"room_name":{},"voice_id":{},"output_sample_rate":24000}}"#,
-                json_string(&session_id),
-                json_string(&livekit_url),
-                json_string(&session_id),
-                json_string(&room_name),
-                json_string(voice_id),
-            ),
-        )
-    }
-
-    fn handle_android_voice_config(&self) -> HttpResponse {
-        HttpResponse::json(
-            200,
-            r#"{"default_voice":"my_voice","voices":[{"id":"my_voice","name":"默认音色 (CosyVoice2)","language":"zh-CN","sample_rate":24000},{"id":"my_voice_calm","name":"沉稳音色 (CosyVoice2)","language":"zh-CN","sample_rate":24000}]}"#.to_string(),
-        )
-    }
 
     fn handle_logout(&self, req: &HttpRequest) -> HttpResponse {
         let principal = match self.authenticate(req) {
@@ -673,7 +663,7 @@ impl GatewayApp {
         HttpResponse::json(200, r#"{"revoked":true}"#.to_string())
     }
 
-    fn conversation_dto_json(c: &crate::conversations::Conversation) -> String {
+    pub(crate) fn conversation_dto_json(c: &crate::conversations::Conversation) -> String {
         let pinned = c.pinned_at.is_some();
         let pinned_at_iso = c.pinned_at.map(format_unix_iso);
         let updated_iso = format_unix_iso(c.updated_at);
@@ -729,27 +719,7 @@ impl GatewayApp {
         HttpResponse::json(201, Self::conversation_dto_json(&c))
     }
 
-    fn handle_pin_conversation(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let pinned = json.get_bool("pinned").unwrap_or(true);
-        match self
-            .conversations
-            .pin_conversation(conv_id, &principal.user_id, pinned, None)
-        {
-            Ok(c) => HttpResponse::json(200, Self::conversation_dto_json(&c)),
-            Err(ConversationError::Forbidden) => {
-                HttpResponse::error(403, "FORBIDDEN", "not conversation owner")
-            }
-            Err(e) => HttpResponse::error(404, "NOT_FOUND", &e.to_string()),
-        }
-    }
+
 
     fn handle_update_compliance(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
         let principal = match self.authenticate(req) {
@@ -855,7 +825,7 @@ impl GatewayApp {
             .get_str("thread_id")
             .or_else(|| json.get_str("id"))
             .unwrap_or("");
-        self.handle_pin_conversation(req, conv_id)
+        self.handle_patch_conversation(req, conv_id)
     }
 
     fn handle_android_chat_thread_delete(&self, req: &HttpRequest) -> HttpResponse {
@@ -910,7 +880,7 @@ impl GatewayApp {
         }
 
         // Resolve user's real configured model & platform API key (ZERO fake models)
-        let (_chosen_model, target) =
+        let (chosen_model, target) =
             match self
                 .model_catalog
                 .resolve_chat_target(&principal.user_id, requested_model)
@@ -923,29 +893,48 @@ impl GatewayApp {
             return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string());
         }
 
-        let history: Vec<LlmChatMessage> = self
+        let history: Vec<StreamChatMessage> = self
             .conversations
             .get_messages(conv_id)
             .into_iter()
-            .map(|m| LlmChatMessage {
-                role: m.role,
-                content: m.content,
-            })
+            .map(|m| StreamChatMessage::new(m.role, m.content))
             .collect();
 
-        let mut chunks: Vec<String> = Vec::new();
-        let reply_text = match stream_chat_completion(&target, &history, |delta| {
-            chunks.push(delta.to_string());
+        let stream_req = StreamChatRequest::from_target(
+            &target,
+            history,
+            chosen_model.disable_thinking,
+        );
+
+        let mut events: Vec<(bool, String)> = Vec::new();
+        let summary = match stream_chat_completion_incremental(&stream_req, |ev| {
+            match ev {
+                LlmStreamEvent::ReasoningDelta(r) => events.push((true, r)),
+                LlmStreamEvent::ContentDelta(c) => events.push((false, c)),
+                _ => {}
+            }
+            true
         }) {
-            Ok(full) => full,
+            Ok(s) => s,
             Err(err) => {
                 return HttpResponse::error(502, "UPSTREAM_LLM_ERROR", &err);
             }
         };
 
+        if let Some(ref pg) = self.pg {
+            if summary.total_tokens > 0 {
+                let _ = models_ext::record_model_quota_usage(
+                    pg,
+                    &principal.user_id,
+                    &chosen_model.id,
+                    summary.total_tokens,
+                );
+            }
+        }
+
         let assistant_msg = match self
             .conversations
-            .add_message(conv_id, "assistant", &reply_text)
+            .add_message(conv_id, "assistant", &summary.content)
         {
             Ok(m) => m,
             Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
@@ -956,19 +945,28 @@ impl GatewayApp {
             json_string(&run_id),
             json_string(&assistant_msg.id),
         );
-        for (idx, chunk) in chunks.iter().enumerate() {
+        for (idx, (is_reasoning, text)) in events.iter().enumerate() {
+            let ev_type = if *is_reasoning { "reasoning" } else { "delta" };
             sse.push_str(&format!(
-                "id: {}-0\nevent: delta\ndata: {{\"type\":\"delta\",\"message_id\":{},\"text\":{}}}\n\n",
+                "id: {}-0\nevent: {}\ndata: {{\"type\":{},\"message_id\":{},\"text\":{}}}\n\n",
                 idx + 2,
+                ev_type,
+                json_string(ev_type),
                 json_string(&assistant_msg.id),
-                json_string(chunk),
+                json_string(text),
             ));
         }
+        let finish_reason = if summary.finish_reason.is_empty() {
+            "stop"
+        } else {
+            summary.finish_reason.as_str()
+        };
         sse.push_str(&format!(
-            "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":\"stop\"}}\n\n",
-            chunks.len() + 2,
+            "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}}}\n\n",
+            events.len() + 2,
             json_string(&run_id),
             json_string(&assistant_msg.id),
+            json_string(finish_reason),
         ));
         HttpResponse::sse(200, sse)
     }
@@ -1024,6 +1022,9 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
+        if AuthService::require_role(&principal, Role::Admin).is_err() {
+            return HttpResponse::error(403, "FORBIDDEN", "admin role required");
+        }
         let platforms = self
             .model_catalog
             .list_platforms(&principal.user_id)
@@ -1269,11 +1270,28 @@ impl GatewayApp {
         };
         let name = json.get_str("name").unwrap_or("");
         let provider = json.get_str("provider").unwrap_or("custom");
-        let base_url = json.get_str("base_url");
+        let base_url = json.get_str("base_url").map(|s| s.trim()).filter(|s| !s.is_empty());
+        let validated_url = if let Some(raw_url) = base_url {
+            let norm = match normalize_provider_base_url(provider, Some(raw_url)) {
+                Ok(u) => u,
+                Err(e) => return HttpResponse::error(400, "INVALID_BASE_URL", &e),
+            };
+            let allow_local = provider.eq_ignore_ascii_case("ollama");
+            match validate_outbound_url(&norm, allow_local) {
+                Ok(u) => Some(u),
+                Err(e) => return HttpResponse::error(400, "INVALID_BASE_URL", &e),
+            }
+        } else {
+            None
+        };
         let api_key = json.get_str("api_key");
-        match self
-            .model_catalog
-            .create_platform(&principal.user_id, name, provider, base_url, api_key)
+        match self.model_catalog.create_platform(
+            &principal.user_id,
+            name,
+            provider,
+            validated_url.as_deref(),
+            api_key,
+        )
         {
             Ok(p) => HttpResponse::json(
                 201,
@@ -1302,7 +1320,20 @@ impl GatewayApp {
         let id = json.get_str("id").unwrap_or("");
         let name = json.get_str("name").unwrap_or("");
         let provider = json.get_str("provider").unwrap_or("custom");
-        let base_url = json.get_str("base_url");
+        let base_url = json.get_str("base_url").map(|s| s.trim()).filter(|s| !s.is_empty());
+        let validated_url = if let Some(raw_url) = base_url {
+            let norm = match normalize_provider_base_url(provider, Some(raw_url)) {
+                Ok(u) => u,
+                Err(e) => return HttpResponse::error(400, "INVALID_BASE_URL", &e),
+            };
+            let allow_local = provider.eq_ignore_ascii_case("ollama");
+            match validate_outbound_url(&norm, allow_local) {
+                Ok(u) => Some(u),
+                Err(e) => return HttpResponse::error(400, "INVALID_BASE_URL", &e),
+            }
+        } else {
+            None
+        };
         let api_key_update = match json.get("api_key") {
             None => None,
             Some(crate::json::JsonValue::Null) => Some(None),
@@ -1313,7 +1344,7 @@ impl GatewayApp {
             id,
             name,
             provider,
-            base_url,
+            validated_url.as_deref(),
             api_key_update,
         ) {
             Ok(p) => HttpResponse::json(
@@ -1402,28 +1433,86 @@ impl GatewayApp {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
-        let id = json.get_str("id").unwrap_or("");
-        let display_name = json.get_str("display_name").unwrap_or("");
-        let upstream_name = json.get_str("upstream_name").unwrap_or("");
-        let platform_id = json.get_str("platform_id").unwrap_or("");
-        let kind = json.get_str("kind").unwrap_or("chat");
-        let enabled = json.get_bool("enabled").unwrap_or(true);
-        let temperature = json.get("temperature").and_then(|v| v.as_f64());
-        let max_tokens = json.get_u64("max_tokens").map(|v| v as u32);
-        let disable_thinking = json.get_bool("disable_thinking").unwrap_or(false);
-        let dimensions = json.get_u64("dimensions").map(|v| v as u32);
+        let id = json.get_str("id").unwrap_or("").trim();
+        if id.is_empty() {
+            return HttpResponse::error(400, "INVALID_MODEL", "model id is required");
+        }
+        let patch = ModelPatch {
+            id: Some(id.to_string()),
+            display_name: json.get_str("display_name").map(|s| s.to_string()),
+            upstream_name: json.get_str("upstream_name").map(|s| s.to_string()),
+            platform_id: json.get_str("platform_id").map(|s| s.to_string()),
+            kind: json.get_str("kind").map(|s| s.to_string()),
+            enabled: json.get_bool("enabled"),
+            temperature: json.get("temperature").and_then(|v| v.as_f64()),
+            max_tokens: json.get_u64("max_tokens").map(|v| v as u32),
+            disable_thinking: json.get_bool("disable_thinking"),
+            dimensions: json.get_u64("dimensions").map(|v| v as u32),
+        };
+        if let Some(ref pg) = self.pg {
+            if patch.enabled == Some(false) {
+                if let Err(err) =
+                    ModelReferenceGuard::check_can_delete_or_disable(pg, &principal.user_id, id)
+                {
+                    if err.starts_with("MODEL_IN_USE") {
+                        return HttpResponse::error(409, "MODEL_IN_USE", &err);
+                    }
+                    return HttpResponse::error(500, "DB_ERROR", &err);
+                }
+            }
+            return match models_ext::patch_user_model(pg, &principal.user_id, &patch) {
+                Ok(res) => HttpResponse::json(
+                    200,
+                    format!(
+                        r#"{{"ok":true,"reindex_documents":0,"revision":{},"id":{},"display_name":{},"enabled":{}}}"#,
+                        res.revision,
+                        json_string(&res.model.id),
+                        json_string(&res.model.display_name),
+                        res.model.enabled,
+                    ),
+                ),
+                Err(e) if e.contains("MODEL_NOT_FOUND") => {
+                    HttpResponse::error(404, "MODEL_NOT_FOUND", &e)
+                }
+                Err(e) => HttpResponse::error(400, "INVALID_MODEL", &e),
+            };
+        }
+
+        // In-memory partial toggle support when display_name/upstream_name/platform_id are omitted
+        if patch.display_name.is_none()
+            && patch.upstream_name.is_none()
+            && patch.platform_id.is_none()
+        {
+            if let Some(en) = patch.enabled {
+                return match self
+                    .model_catalog
+                    .set_model_enabled(&principal.user_id, id, en)
+                {
+                    Ok(m) => HttpResponse::json(
+                        200,
+                        format!(
+                            r#"{{"ok":true,"reindex_documents":0,"id":{},"display_name":{},"enabled":{}}}"#,
+                            json_string(&m.id),
+                            json_string(&m.display_name),
+                            m.enabled,
+                        ),
+                    ),
+                    Err(e) => HttpResponse::error(404, "MODEL_NOT_FOUND", &e),
+                };
+            }
+        }
         match self.model_catalog.update_model(
             &principal.user_id,
             id,
-            display_name,
-            upstream_name,
-            platform_id,
-            kind,
-            enabled,
-            temperature,
-            max_tokens,
-            disable_thinking,
-            dimensions,
+            patch.display_name.as_deref().unwrap_or(""),
+            patch.upstream_name.as_deref().unwrap_or(""),
+            patch.platform_id.as_deref().unwrap_or(""),
+            patch.kind.as_deref().unwrap_or("chat"),
+            patch.enabled.unwrap_or(true),
+            patch.temperature,
+            patch.max_tokens,
+            patch.disable_thinking.unwrap_or(false),
+            patch.dimensions,
         ) {
             Ok(m) => HttpResponse::json(
                 200,
@@ -1448,6 +1537,16 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
         let id = json.get_str("id").unwrap_or("");
+        if let Some(ref pg) = self.pg {
+            if let Err(err) =
+                ModelReferenceGuard::check_can_delete_or_disable(pg, &principal.user_id, id)
+            {
+                if err.starts_with("MODEL_IN_USE") {
+                    return HttpResponse::error(409, "MODEL_IN_USE", &err);
+                }
+                return HttpResponse::error(500, "DB_ERROR", &err);
+            }
+        }
         match self.model_catalog.delete_model(&principal.user_id, id) {
             Ok(()) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(404, "MODEL_NOT_FOUND", &e),
@@ -1669,7 +1768,7 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", roles.join(",")))
     }
 
-    fn announcement_dto_json(a: &crate::console::Announcement) -> String {
+    pub(crate) fn announcement_dto_json(a: &crate::console::Announcement) -> String {
         let created_iso = format_unix_iso(a.created_at);
         format!(
             r#"{{"id":{},"title":{},"content":{},"body":{},"level":"info","published":{},"pinned":{},"created_at":{},"updated_at":{}}}"#,
@@ -1684,132 +1783,34 @@ impl GatewayApp {
         )
     }
 
-    fn handle_list_announcements(&self) -> HttpResponse {
-        let anns: Vec<String> = self
-            .console
-            .list_announcements(false)
-            .iter()
-            .map(Self::announcement_dto_json)
-            .collect();
-        HttpResponse::json(200, format!("[{}]", anns.join(",")))
-    }
-
-    fn handle_create_announcement(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let title = json.get_str("title").unwrap_or("");
-        let body = json
-            .get_str("content")
-            .or_else(|| json.get_str("body"))
-            .unwrap_or("");
-        let pinned = json
-            .get_bool("pinned")
-            .or_else(|| json.get_bool("published"))
-            .unwrap_or(false);
-        match self
-            .console
-            .admin_create_announcement(&principal, title, body, pinned)
-        {
-            Ok(a) => HttpResponse::json(201, Self::announcement_dto_json(&a)),
-            Err(ConsoleError::Forbidden) => {
-                HttpResponse::error(403, "FORBIDDEN", "admin role required")
-            }
-            Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e.to_string()),
-        }
-    }
-
-    fn handle_admin_toggle_announcement(&self, req: &HttpRequest, ann_id: &str) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let published = json.get_bool("published").unwrap_or(true);
-        match self
-            .console
-            .admin_set_announcement_active(&principal, ann_id, published)
-        {
-            Ok(a) => HttpResponse::json(200, Self::announcement_dto_json(&a)),
-            Err(ConsoleError::Forbidden) => {
-                HttpResponse::error(403, "FORBIDDEN", "admin role required")
-            }
-            Err(ConsoleError::NotFound(m)) => HttpResponse::error(404, "NOT_FOUND", &m),
-            Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e.to_string()),
-        }
-    }
-
-    fn handle_android_webhook(&self, req: &HttpRequest) -> HttpResponse {
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let secret = req.header("x-webhook-secret");
-        let version = json.get_str("version").unwrap_or("");
-        let version_code = json.get_u64("version_code").unwrap_or(0);
-        let download_url = json.get_str("download_url").unwrap_or("");
-        let sha256 = json.get_str("sha256").unwrap_or("");
-        let release_notes = json.get_str("release_notes").unwrap_or("");
-
-        match self.updates.ingest_android_webhook(
-            secret,
-            version,
-            version_code,
-            download_url,
-            sha256,
-            release_notes,
-        ) {
-            Ok(rel) => HttpResponse::json(
-                201,
-                format!(
-                    r#"{{"version":{},"version_code":{},"download_url":{},"sha256":{}}}"#,
-                    json_string(&rel.version),
-                    rel.version_code,
-                    json_string(&rel.download_url),
-                    json_string(&rel.sha256),
-                ),
-            ),
-            Err(UpdateError::UnauthorizedSecret) => {
-                HttpResponse::error(401, "INVALID_WEBHOOK_SECRET", "unauthorized webhook secret")
-            }
-            Err(UpdateError::UntrustedDownloadUrl(u)) => {
-                HttpResponse::error(400, "UNTRUSTED_DOWNLOAD_URL", &u)
-            }
-            Err(e) => HttpResponse::error(400, "WEBHOOK_ERROR", &e.to_string()),
-        }
-    }
-
-    fn handle_android_latest(&self) -> HttpResponse {
-        match self.updates.latest_release() {
-            Some(rel) => HttpResponse::json(
-                200,
-                format!(
-                    r#"{{"version":{},"version_code":{},"download_url":{},"sha256":{},"release_notes":{},"published_at":{}}}"#,
-                    json_string(&rel.version),
-                    rel.version_code,
-                    json_string(&rel.download_url),
-                    json_string(&rel.sha256),
-                    json_string(&rel.release_notes),
-                    rel.published_at,
-                ),
-            ),
-            None => HttpResponse::error(404, "NO_RELEASE", "no android release published yet"),
-        }
-    }
-
     fn handle_stream_replay(&self, req: &HttpRequest, topic: &str) -> HttpResponse {
         let stream_key = match topic {
             "updates" => EventStreamHub::STREAM_SYSTEM_UPDATES.to_string(),
-            "config" => EventStreamHub::STREAM_CONFIG_REFRESH.to_string(),
-            conv_id => EventStreamHub::chat_stream_key(conv_id),
+            "config" => {
+                if let Err(resp) = self.authenticate(req) {
+                    return resp;
+                }
+                EventStreamHub::STREAM_CONFIG_REFRESH.to_string()
+            }
+            conv_id => {
+                let principal = match self.authenticate(req) {
+                    Ok(p) => p,
+                    Err(resp) => return resp,
+                };
+                if let Err(e) = self.conversations.get_conversation_for_user(
+                    conv_id,
+                    &principal.user_id,
+                    principal.role == Role::Admin,
+                ) {
+                    let code = if matches!(e, ConversationError::Forbidden) {
+                        403
+                    } else {
+                        404
+                    };
+                    return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
+                }
+                EventStreamHub::chat_stream_key(conv_id)
+            }
         };
         let last_event_id = req.header("last-event-id");
         match self.streams.replay_as_sse(&stream_key, last_event_id, 200) {
@@ -1946,6 +1947,7 @@ mod tests {
 
         let app = GatewayApp {
             config: cfg,
+            pg: None,
             auth,
             conversations,
             models,
@@ -2072,5 +2074,80 @@ mod tests {
         assert_eq!(sse.status, 200);
         assert!(sse.content_type.starts_with("text/event-stream"));
         assert!(sse.body.contains("event: android_release"));
+    }
+
+    #[test]
+    fn p0_security_and_zero_fake_guards() {
+        let (app, _, _, _, _) = build_test_app();
+
+        // 1. Public register MUST ignore `"role":"admin"` and force Role::User
+        let reg = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/register")
+                .with_body(r#"{"username":"mallory","email":"m@a.io","password":"UserPassword1","role":"admin"}"#),
+        );
+        assert_eq!(reg.status, 201);
+        let reg_json = parse_json(&reg.body).unwrap();
+        assert_eq!(reg_json.get_str("role"), Some("User"));
+        let token = reg_json.get_str("access_token").unwrap().to_string();
+        let bearer = format!("Bearer {}", token);
+
+        // 2. Non-admin cannot access /api/admin/models or /api/admin/settings
+        let admin_models = app.handle_request(
+            &HttpRequest::new("GET", "/api/admin/models").with_header("Authorization", &bearer),
+        );
+        assert_eq!(admin_models.status, 403);
+        let admin_settings = app.handle_request(
+            &HttpRequest::new("GET", "/api/admin/settings").with_header("Authorization", &bearer),
+        );
+        assert_eq!(admin_settings.status, 403);
+
+        // 3. ZERO fake voices on /api/voice/voices and /api/voice/config
+        let voices = app.handle_request(
+            &HttpRequest::new("GET", "/api/voice/voices").with_header("Authorization", &bearer),
+        );
+        assert_eq!(voices.status, 200);
+        assert_eq!(voices.body, "[]");
+        let vcfg = app.handle_request(
+            &HttpRequest::new("GET", "/api/voice/config").with_header("Authorization", &bearer),
+        );
+        assert_eq!(vcfg.status, 200);
+        assert!(!vcfg.body.contains("my_voice"));
+
+        // 4. HITL approval decision must NOT return fake {"ok":true} for unknown approval_id
+        let hitl = app.handle_request(
+            &HttpRequest::new("POST", "/api/approvals/nonexistent/decision")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"decision":"approved"}"#),
+        );
+        assert_eq!(hitl.status, 404);
+
+        // 5. SSRF blocked on platform creation (cloud metadata & loopback on non-ollama)
+        let ssrf = app.handle_request(
+            &HttpRequest::new("POST", "/api/models/platforms/create")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"name":"evil","provider":"custom","base_url":"http://169.254.169.254/latest/meta-data/"}"#),
+        );
+        assert_eq!(ssrf.status, 400);
+        assert!(ssrf.body.contains("INVALID_BASE_URL"));
+
+        // 6. Conversation SSE stream requires auth
+        let unauth_stream = app.handle_request(&HttpRequest::new("GET", "/api/streams/conv_000001"));
+        assert_eq!(unauth_stream.status, 401);
+
+        // 7. Conversation rename via PATCH /api/conversations/{id}
+        let created = app.handle_request(
+            &HttpRequest::new("POST", "/api/conversations")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"title":"Old Title"}"#),
+        );
+        assert_eq!(created.status, 201);
+        let cid = parse_json(&created.body).unwrap().get_str("id").unwrap().to_string();
+        let renamed = app.handle_request(
+            &HttpRequest::new("PATCH", &format!("/api/conversations/{}", cid))
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"title":"New Title"}"#),
+        );
+        assert_eq!(renamed.status, 200);
+        assert!(renamed.body.contains("New Title"));
     }
 }

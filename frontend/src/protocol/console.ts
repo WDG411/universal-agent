@@ -88,6 +88,19 @@ export interface UserModelCatalogResponse {
   roles: UserRoleBindingRecord[];
 }
 
+export interface TestModelConnectionRequest {
+  platform_id: string;
+  upstream_name?: string;
+}
+
+export interface TestModelConnectionResponse {
+  ok: boolean;
+  latency_ms?: number;
+  upstream_status?: number;
+  message?: string;
+  error_code?: string;
+}
+
 export interface AnnouncementRecord {
   id: string;
   title: string;
@@ -103,4 +116,42 @@ export interface CreateAnnouncementRequest {
   content: string;
   level: 'info' | 'warning' | 'maintenance';
   published: boolean;
+}
+
+export interface AdminSettingsResponse {
+  registration_enabled: boolean;
+  updated_at?: string | null;
+}
+
+export interface UpdateAdminSettingsRequest {
+  registration_enabled: boolean;
+}
+
+export interface MailAccountRecord {
+  id: string;
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+  last_used_at?: string | null;
+  last_error?: string | null;
+  created_at?: string;
+}
+
+export interface CreateMailAccountRequest {
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  password: string;
+  from_email: string;
+  from_name?: string;
+  enabled?: boolean;
+  priority?: number;
 }

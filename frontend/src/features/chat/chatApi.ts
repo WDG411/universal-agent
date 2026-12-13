@@ -34,6 +34,13 @@ export function createConversation(payload: {
   return apiPost<ConversationSummary>('/api/conversations', payload);
 }
 
+export function renameConversation(
+  conversationId: string,
+  title: string,
+): Promise<ConversationSummary> {
+  return apiPatch<ConversationSummary>(`/api/conversations/${conversationId}`, { title });
+}
+
 export function updateConversationPin(
   conversationId: string,
   pinned: boolean,
