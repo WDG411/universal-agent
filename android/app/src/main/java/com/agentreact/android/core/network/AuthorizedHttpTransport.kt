@@ -138,6 +138,39 @@ class AuthorizedHttpTransport(
         return builder.build()
     }
 
+    fun buildAuthorizedPatchRequest(
+        path: String,
+        jsonPayload: String,
+        accept: String? = null,
+        withClientPubkey: Boolean = false,
+    ): Request {
+        val builder = Request.Builder()
+            .url(apiUrl(path))
+            .withAuth()
+            .withClientPubkey(withClientPubkey)
+            .patch(jsonPayload.toRequestBody(JSON_MEDIA))
+        if (!accept.isNullOrBlank()) {
+            builder.header("Accept", accept)
+        }
+        return builder.build()
+    }
+
+    fun buildAuthorizedDeleteRequest(
+        path: String,
+        accept: String? = null,
+        withClientPubkey: Boolean = false,
+    ): Request {
+        val builder = Request.Builder()
+            .url(apiUrl(path))
+            .withAuth()
+            .withClientPubkey(withClientPubkey)
+            .delete()
+        if (!accept.isNullOrBlank()) {
+            builder.header("Accept", accept)
+        }
+        return builder.build()
+    }
+
     fun extractRefreshCookie(headers: Headers): String {
         for (raw in headers.values("Set-Cookie")) {
             val firstPair = raw.substringBefore(';').trim()
@@ -298,6 +331,54 @@ class AuthorizedHttpTransport(
         val payload = json.encodeToString(body)
         executeAuthorizedCancellable(
             buildRequest = { buildAuthorizedPostRequest(path, payload) },
+        ) { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(200)}")
+            }
+        }
+    }
+
+    suspend inline fun <reified Req, reified Resp> patchJson(
+        path: String,
+        body: Req,
+        withClientPubkey: Boolean = false,
+    ): Resp {
+        val payload = json.encodeToString(body)
+        return patchRawJson(path, payload, withClientPubkey = withClientPubkey)
+    }
+
+    suspend inline fun <reified Resp> patchRawJson(
+        path: String,
+        rawJson: String,
+        withClientPubkey: Boolean = false,
+    ): Resp =
+        executeAuthorizedCancellable(
+            buildRequest = { buildAuthorizedPatchRequest(path, rawJson, withClientPubkey = withClientPubkey) },
+        ) { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
+            }
+            json.decodeFromString(raw)
+        }
+
+    suspend inline fun <reified Resp> deleteJson(
+        path: String,
+        withClientPubkey: Boolean = false,
+    ): Resp =
+        executeAuthorizedCancellable(
+            buildRequest = { buildAuthorizedDeleteRequest(path, withClientPubkey = withClientPubkey) },
+        ) { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
+            }
+            json.decodeFromString(raw)
+        }
+
+    suspend fun deleteNoContent(path: String) {
+        executeAuthorizedCancellable(
+            buildRequest = { buildAuthorizedDeleteRequest(path) },
         ) { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(200)}")

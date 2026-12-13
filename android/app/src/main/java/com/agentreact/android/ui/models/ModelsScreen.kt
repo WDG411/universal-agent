@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -186,6 +187,7 @@ fun ModelsScreen(
                         canManage = canManage,
                         busy = busy,
                         onImportBailian = viewModel::importBailianModels,
+                        onTestPlatform = viewModel::testPlatformConnection,
                         onCreatePlatform = { viewModel.openDialog(ModelsDialogState.CreatePlatform) },
                         onEditPlatform = { viewModel.openDialog(ModelsDialogState.EditPlatform(it)) },
                         onDeletePlatform = { viewModel.openDialog(ModelsDialogState.DeletePlatform(it)) },
@@ -504,6 +506,7 @@ private fun PlatformsTabSection(
     canManage: Boolean,
     busy: Boolean,
     onImportBailian: (String) -> Unit,
+    onTestPlatform: (PlatformViewItem) -> Unit,
     onCreatePlatform: () -> Unit,
     onEditPlatform: (PlatformViewItem) -> Unit,
     onDeletePlatform: (PlatformViewItem) -> Unit,
@@ -577,11 +580,22 @@ private fun PlatformsTabSection(
             )
             if (canManage) {
                 add(
-                    FlTableColumn("actions", "操作", 132.dp, alignment = Alignment.CenterEnd) { platform ->
+                    FlTableColumn("actions", "操作", 164.dp, alignment = Alignment.CenterEnd) { platform ->
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            IconButton(
+                                enabled = !busy,
+                                modifier = Modifier.size(34.dp),
+                                onClick = { onTestPlatform(platform) },
+                            ) {
+                                Icon(
+                                    Icons.Rounded.NetworkCheck,
+                                    contentDescription = "测试连接",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                             if (platform.provider == "dashscope") {
                                 IconButton(
                                     enabled = !busy,

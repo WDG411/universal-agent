@@ -1,14 +1,21 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package com.agentreact.android.core.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonObject
 
 @Serializable
 data class ChatThreadItem(
-    @SerialName("thread_id") val threadId: String,
+    @SerialName("thread_id")
+    @JsonNames("id", "thread_id")
+    val threadId: String = "",
     val title: String = "新对话",
-    @SerialName("is_pinned") val isPinned: Boolean = false,
+    @SerialName("is_pinned")
+    @JsonNames("pinned", "is_pinned")
+    val isPinned: Boolean = false,
     @SerialName("updated_at") val updatedAt: String = "",
 )
 
@@ -21,6 +28,12 @@ data class CreateThreadRequest(
 data class RenameThreadRequest(
     @SerialName("thread_id") val threadId: String,
     val title: String,
+)
+
+@Serializable
+data class PatchConversationRequest(
+    val title: String? = null,
+    val pinned: Boolean? = null,
 )
 
 @Serializable
@@ -86,7 +99,9 @@ data class ThreadMessageItem(
 
 @Serializable
 data class InterruptPayload(
-    @SerialName("interrupt_id") val interruptId: String = "",
+    @SerialName("interrupt_id")
+    @JsonNames("approval_id", "interrupt_id")
+    val interruptId: String = "",
     val kind: String = "approval",
     val title: String = "",
     val description: String? = null,
@@ -95,7 +110,9 @@ data class InterruptPayload(
 
 @Serializable
 data class ThreadMessagesResponse(
-    @SerialName("thread_id") val threadId: String = "",
+    @SerialName("thread_id")
+    @JsonNames("conversation_id", "thread_id")
+    val threadId: String = "",
     val messages: List<ThreadMessageItem> = emptyList(),
     @SerialName("pending_interrupt") val pendingInterrupt: InterruptPayload? = null,
 )
@@ -107,6 +124,19 @@ data class ChatStreamRequest(
     @SerialName("kb_ids") val kbIds: List<String> = emptyList(),
     val models: Map<String, String> = emptyMap(),
     @SerialName("voice_mode") val voiceMode: Boolean = false,
+)
+
+@Serializable
+data class ConversationStreamBody(
+    val content: String,
+    @SerialName("model_id") val modelId: String? = null,
+    @SerialName("kb_ids") val kbIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class ApprovalDecisionBody(
+    val decision: String,
+    val reason: String? = null,
 )
 
 @Serializable

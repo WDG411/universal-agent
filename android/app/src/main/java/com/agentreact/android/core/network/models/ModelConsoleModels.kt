@@ -146,3 +146,18 @@ data class RoleUpdateRequest(
     val role: String,
     @SerialName("model_id") val modelId: String,
 )
+
+@Serializable
+data class ModelTestConnectionRequest(
+    @SerialName("platform_id") val platformId: String? = null,
+    @SerialName("base_url") val baseUrl: String? = null,
+    @SerialName("api_key") val apiKey: String? = null,
+)
+
+@Serializable
+data class ModelTestConnectionResponse(
+    val ok: Boolean = false,
+    @SerialName("status_code") val statusCode: Int = 0,
+    @SerialName("latency_ms") val latencyMs: Long = 0L,
+    val detail: String = "",
+)

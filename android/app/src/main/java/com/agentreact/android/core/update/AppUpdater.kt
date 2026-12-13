@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package com.agentreact.android.core.update
 
 import android.Manifest
@@ -28,6 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNames
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -69,14 +72,26 @@ private data class GitHubAsset(
 )
 
 @Serializable
-private data class BackendAndroidRelease(
-    @SerialName("build_number") val buildNumber: Int = 0,
-    @SerialName("version_name") val versionName: String = "",
+internal data class BackendAndroidRelease(
+    @SerialName("version_code")
+    @JsonNames("build_number", "version_code")
+    val buildNumber: Int = 0,
+    @SerialName("version")
+    @JsonNames("version_name", "version")
+    val versionName: String = "",
     val title: String = "",
+    @SerialName("release_notes")
+    @JsonNames("notes", "release_notes")
     val notes: String = "",
-    @SerialName("apk_url") val apkUrl: String = "",
+    @SerialName("download_url")
+    @JsonNames("apk_url", "download_url")
+    val apkUrl: String = "",
     @SerialName("apk_size_bytes") val apkSizeBytes: Long = 0L,
-    val sha: String = "",
+    @SerialName("sha256")
+    @JsonNames("sha", "sha256")
+    val sha256: String = "",
+    val mandatory: Boolean = false,
+    @SerialName("force_update") val forceUpdate: Boolean = false,
     @SerialName("published_at") val publishedAt: String = "",
 )
 
@@ -88,6 +103,8 @@ data class UpdateInfo(
     val apkUrl: String,
     val apkSizeBytes: Long,
     val publishedAt: String,
+    val sha256: String = "",
+    val mandatory: Boolean = false,
 )
 
 sealed interface UpdateState {
@@ -234,8 +251,8 @@ class AppUpdater(private val context: Context) {
         }
     }
 
-    private fun BackendAndroidRelease.toUpdateInfoOrNull(): UpdateInfo? {
-        if (buildNumber <= BuildConfig.VERSION_CODE || !isTrustedInitialApkUrl(apkUrl)) return null
+    internal fun BackendAndroidRelease.toUpdateInfoOrNull(currentVersionCode: Int = BuildConfig.VERSION_CODE): UpdateInfo? {
+        if (buildNumber <= currentVersionCode || !isTrustedInitialApkUrl(apkUrl)) return null
         return UpdateInfo(
             buildNumber = buildNumber,
             versionName = versionName.ifBlank { "0.1.$buildNumber" },
@@ -244,6 +261,8 @@ class AppUpdater(private val context: Context) {
             apkUrl = apkUrl,
             apkSizeBytes = apkSizeBytes,
             publishedAt = publishedAt,
+            sha256 = sha256.trim().lowercase(),
+            mandatory = mandatory || forceUpdate,
         )
     }
 
@@ -255,7 +274,7 @@ class AppUpdater(private val context: Context) {
             if (transport != null) {
                 val fromBackend = runCatchingCancellable {
                     transport.executeAuthorized {
-                        transport.buildAuthorizedGetRequest("/app/android-release/latest")
+                        transport.buildAuthorizedGetRequest("/updates/android/latest?current_version_code=${BuildConfig.VERSION_CODE}")
                     }.use { resp ->
                         if (!resp.isSuccessful) return@use null
                         val raw = resp.body?.string()?.trim().orEmpty()
@@ -320,12 +339,12 @@ class AppUpdater(private val context: Context) {
         maxBackoffMs = 30_000L,
         buildRequest = {
             transport.buildAuthorizedGetRequest(
-                path = "/app/android-release/events",
+                path = "/streams/updates",
                 accept = "text/event-stream",
             )
         },
     ).mapNotNull { frame ->
-        if (frame.event != "release" || frame.data.isBlank()) return@mapNotNull null
+        if ((frame.event != "android_release" && frame.event != "release") || frame.data.isBlank()) return@mapNotNull null
         runCatchingCancellable {
             json.decodeFromString(BackendAndroidRelease.serializer(), frame.data).toUpdateInfoOrNull()
         }.getOrNull()
@@ -384,7 +403,7 @@ class AppUpdater(private val context: Context) {
                     }
                 }
 
-                val expectedSha256 = parseExpectedSha256(info.notes)
+                val expectedSha256 = info.sha256.takeIf { it.length == 64 } ?: parseExpectedSha256(info.notes)
                 if (expectedSha256 != null) {
                     val actualSha256 = digest.digest().joinToString("") { b -> "%02x".format(b) }
                     if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {

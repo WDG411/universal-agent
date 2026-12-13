@@ -3,11 +3,11 @@ package com.agentreact.android.data.repository
 import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.CreateKnowledgeBaseRequest
 import com.agentreact.android.core.network.DeleteDocumentRequest
-import com.agentreact.android.core.network.DeleteKnowledgeBaseRequest
 import com.agentreact.android.core.network.IngestDocumentRequest
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
 import com.agentreact.android.core.network.KnowledgeRetrievalConfig
+import com.agentreact.android.core.network.KnowledgeSettingsResponse
 import com.agentreact.android.core.network.OkResponse
 import com.agentreact.android.core.network.RetrievePreviewRequest
 import com.agentreact.android.core.network.RetrievedChunkItem
@@ -15,25 +15,39 @@ import com.agentreact.android.core.network.RetryDocumentRequest
 import com.agentreact.android.core.network.ToggleDocumentRequest
 import com.agentreact.android.core.network.UpdateKnowledgeBaseRequest
 import com.agentreact.android.core.network.UpdateKnowledgeConfigRequest
+import com.agentreact.android.core.network.UpdateKnowledgeSettingsRequest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 
 /**
  * 知识库领域仓储：
- * - 统一管理知识库 CRUD、切块与检索配置、文档上传与后台入库编排、重试/启停/删除与召回预览。
+ * - 统一对接 Rust 网关 RESTful 知识库路由（`/knowledge/bases`、`/knowledge/bases/{id}`、`/knowledge/bases/{id}/documents`、`/knowledge/settings`）；
+ * - 支持 MinerU 密钥 SEC-02 信封解密与安全更新。
  */
 class KnowledgeRepository(
     private val transport: AuthorizedHttpTransport,
 ) {
-    suspend fun listKnowledgeBases(): List<KnowledgeBaseItem> =
-        transport.getJson("/knowledge/list")
+    private fun encodeSegment(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 
-    suspend fun createKnowledgeBase(name: String, description: String = ""): KnowledgeBaseItem =
+    suspend fun listKnowledgeBases(): List<KnowledgeBaseItem> =
+        transport.getJson("/knowledge/bases")
+
+    suspend fun createKnowledgeBase(
+        name: String,
+        description: String = "",
+        embeddingModel: String = "",
+    ): KnowledgeBaseItem =
         transport.postJson(
-            "/knowledge/create",
-            CreateKnowledgeBaseRequest(name = name.trim(), description = description.trim()),
+            "/knowledge/bases",
+            CreateKnowledgeBaseRequest(
+                name = name.trim(),
+                description = description.trim(),
+                embeddingModel = embeddingModel.trim(),
+            ),
         )
 
     suspend fun updateKnowledgeBase(
@@ -56,7 +70,38 @@ class KnowledgeRepository(
         )
 
     suspend fun deleteKnowledgeBase(kbId: String): OkResponse =
-        transport.postJson("/knowledge/delete", DeleteKnowledgeBaseRequest(kbId = kbId))
+        transport.deleteJson("/knowledge/bases/${encodeSegment(kbId)}")
+
+    suspend fun listDocuments(kbId: String): List<KnowledgeDocumentItem> =
+        transport.getJson("/knowledge/bases/${encodeSegment(kbId)}/documents")
+
+    suspend fun deleteDocumentInBase(kbId: String, docId: String): OkResponse =
+        transport.deleteJson("/knowledge/bases/${encodeSegment(kbId)}/documents/${encodeSegment(docId)}")
+
+    suspend fun getKnowledgeSettings(includeSecret: Boolean = false): KnowledgeSettingsResponse {
+        val raw = transport.getJson<KnowledgeSettingsResponse>(
+            path = "/knowledge/settings",
+            withClientPubkey = includeSecret,
+        )
+        val sealed = raw.mineruToken
+        return if (includeSecret && !sealed.isNullOrBlank()) {
+            raw.copy(mineruToken = transport.decryptSecretEnvelope(sealed))
+        } else {
+            raw
+        }
+    }
+
+    suspend fun updateKnowledgeSettings(
+        mineruToken: String? = null,
+        clearMineruToken: Boolean = false,
+    ): KnowledgeSettingsResponse =
+        transport.postJson(
+            "/knowledge/settings",
+            UpdateKnowledgeSettingsRequest(
+                mineruToken = mineruToken?.trim()?.ifBlank { null },
+                clearMineruToken = clearMineruToken,
+            ),
+        )
 
     suspend fun uploadDocument(
         kbId: String,
@@ -77,9 +122,6 @@ class KnowledgeRepository(
     suspend fun ingestDocument(docId: String): KnowledgeDocumentItem =
         transport.postJson("/knowledge/document-ingest", IngestDocumentRequest(docId = docId))
 
-    /**
-     * 上传并立即触发异步入库（入库触发失败不回滚已上传文档，保持与后端异步队列语义一致）。
-     */
     suspend fun uploadAndIngestDocument(
         kbId: String,
         fileName: String,

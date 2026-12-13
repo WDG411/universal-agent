@@ -1,7 +1,10 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package com.agentreact.android.core.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
 @Serializable
 data class VoiceModelOption(
@@ -13,9 +16,9 @@ data class VoiceModelOption(
 @Serializable
 data class VoiceProfile(
     val id: String,
-    @SerialName("model_id") val modelId: String,
-    val name: String,
-    val status: String,
+    @SerialName("model_id") val modelId: String = "",
+    val name: String = "",
+    val status: String = "ready",
     @SerialName("is_local") val isLocal: Boolean = false,
 )
 
@@ -25,6 +28,7 @@ data class VoiceConfiguration(
     @SerialName("tts_models") val ttsModels: List<VoiceModelOption> = emptyList(),
     val voices: List<VoiceProfile> = emptyList(),
     @SerialName("system_voices") val systemVoices: List<VoiceModelOption> = emptyList(),
+    @SerialName("default_voice") val defaultVoice: String? = null,
 )
 
 @Serializable
@@ -45,6 +49,7 @@ data class VoiceBargeInResponse(
 @Serializable
 data class VoiceWebRtcSessionRequest(
     @SerialName("thread_id") val threadId: String? = null,
+    @SerialName("conversation_id") val conversationId: String? = threadId,
     @SerialName("asr_model_id") val asrModelId: String? = null,
     @SerialName("voice_id") val voiceId: String? = null,
     @SerialName("system_model_id") val systemModelId: String? = null,
@@ -57,8 +62,11 @@ data class VoiceWebRtcSessionRequest(
 
 @Serializable
 data class VoiceWebRtcSessionResponse(
-    val url: String,
-    val room: String,
-    val token: String,
-    val identity: String,
+    @JsonNames("livekit_url", "url")
+    val url: String = "",
+    @JsonNames("room_name", "room")
+    val room: String = "",
+    val token: String = "",
+    val identity: String = "",
+    @SerialName("session_id") val sessionId: String = "",
 )

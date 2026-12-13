@@ -2,10 +2,13 @@ package com.agentreact.android.data.repository
 
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.ChangePasswordRequest
+import com.agentreact.android.core.network.ChangePasswordResponse
 import com.agentreact.android.core.network.LoginRequest
 import com.agentreact.android.core.network.LoginResponse
 import com.agentreact.android.core.network.LoginSessionResult
 import com.agentreact.android.core.network.PreferencesStore
+import com.agentreact.android.core.network.UpdateProfileRequest
 import com.agentreact.android.core.network.UserInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,7 +21,7 @@ import java.util.concurrent.TimeUnit
 /**
  * 认证与会话持久层：
  * - 统一管理服务端地址规范化、`/auth/login` 鉴权、`agent_refresh` Cookie 提取与本地 DataStore 落盘事务；
- * - 提供当前用户信息查询、后端登出吊销（best-effort）与本地会话清理能力。
+ * - 提供当前用户信息查询、个人资料更新（PATCH /auth/me）、改密（POST /auth/change-password）、后端登出吊销与本地会话清理能力。
  */
 class AuthRepository(
     private val transport: AuthorizedHttpTransport,
@@ -73,6 +76,15 @@ class AuthRepository(
     }
 
     suspend fun fetchMe(): UserInfo = transport.getJson("/auth/me")
+
+    suspend fun updateProfile(displayName: String): UserInfo =
+        transport.patchJson("/auth/me", UpdateProfileRequest(displayName = displayName.trim()))
+
+    suspend fun changePassword(oldPassword: String, newPassword: String): ChangePasswordResponse =
+        transport.postJson(
+            "/auth/change-password",
+            ChangePasswordRequest(oldPassword = oldPassword, newPassword = newPassword),
+        )
 
     /**
      * 主动登出：best-effort 调用 `POST /api/auth/logout` 吊销服务端会话与 Refresh Token
