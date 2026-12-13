@@ -335,9 +335,14 @@ impl GatewayApp {
         match (method, path) {
             ("GET", "/health") => self.health_response(),
             ("GET", "/health/ready") => self.ready_response(),
-            ("POST", "/api/auth/send-code") => self.handle_send_code(req),
+            ("GET", "/api/auth/registration-status") => self.handle_registration_status(),
+            ("GET", "/api/auth/check-availability") => self.handle_check_availability(req),
+            ("POST", "/api/auth/send-code") | ("POST", "/api/auth/send-email-code") => {
+                self.handle_send_code(req)
+            }
             ("POST", "/api/auth/register") => self.handle_register(req),
             ("POST", "/api/auth/login") => self.handle_login(req),
+            ("POST", "/api/auth/refresh") => self.handle_auth_refresh(req),
             ("GET", "/api/auth/me") => self.handle_me(req),
             ("PATCH", "/api/auth/me") => self.handle_update_profile(req),
             ("POST", "/api/auth/change-password") => self.handle_change_password(req),
@@ -358,28 +363,97 @@ impl GatewayApp {
             ("POST", "/api/models/set-role") => self.handle_model_set_role(req),
             ("GET", "/api/chat-thread/list") => self.handle_android_chat_thread_list(req),
             ("POST", "/api/chat-thread/create") => self.handle_create_conversation(req),
+            ("POST", "/api/chat-thread/rename") => self.handle_chat_thread_rename(req),
             ("POST", "/api/chat-thread/pin") => self.handle_android_chat_thread_pin(req),
             ("POST", "/api/chat-thread/delete") => self.handle_android_chat_thread_delete(req),
             ("GET", "/api/chat-thread/messages") => self.handle_android_chat_thread_messages(req),
+            ("GET", "/api/chat-thread/state") => self.handle_chat_thread_state(req),
+            ("POST", "/api/chat/stream") => self.handle_chat_stream_alias(req),
             ("GET", "/api/voice/voices") => self.handle_list_voices_real(req),
-            ("POST", "/api/voice/sessions") => self.handle_create_voice_session_real(req),
+            ("POST", "/api/voice/sessions") | ("POST", "/api/voice/webrtc/session") => {
+                self.handle_create_voice_session_real(req)
+            }
+            ("POST", "/api/voice/delete") => self.handle_voice_delete(req),
             ("GET", "/api/voice/config") => self.handle_android_voice_config_real(req),
-            ("GET", "/api/knowledge/bases") => self.handle_list_knowledge_bases(req, false),
-            ("POST", "/api/knowledge/bases") => self.handle_create_knowledge_base(req),
-            ("GET", "/api/knowledge/list") => self.handle_list_knowledge_bases(req, true),
+            ("GET", "/api/knowledge/bases") => self.handle_knowledge_list_aligned(req),
+            ("POST", "/api/knowledge/bases") | ("POST", "/api/knowledge/create") => {
+                self.handle_knowledge_create_aligned(req)
+            }
+            ("GET", "/api/knowledge/list") => self.handle_knowledge_list_aligned(req),
+            ("POST", "/api/knowledge/update") => self.handle_knowledge_update(req),
+            ("POST", "/api/knowledge/update-config") => self.handle_knowledge_update_config(req),
+            ("POST", "/api/knowledge/delete") => self.handle_knowledge_delete_post(req),
+            ("POST", "/api/knowledge/document-toggle") => self.handle_knowledge_doc_toggle(req),
+            ("POST", "/api/knowledge/document-delete") => {
+                self.handle_knowledge_doc_delete_post(req)
+            }
+            ("POST", "/api/knowledge/document-ingest")
+            | ("POST", "/api/knowledge/document-retry") => {
+                self.handle_knowledge_doc_ingest_or_retry(req)
+            }
+            ("POST", "/api/knowledge/document-recommend-chunking") => {
+                self.handle_knowledge_recommend_chunking(req)
+            }
+            ("POST", "/api/knowledge/retrieve") => self.handle_knowledge_retrieve(req),
+            ("GET", "/api/knowledge/events") => self.handle_knowledge_events_sse(req),
             ("GET", "/api/knowledge/settings") => self.handle_get_knowledge_settings(req),
             ("POST", "/api/knowledge/settings") => self.handle_update_knowledge_settings(req),
             ("GET", "/api/console/credentials") => self.handle_get_credentials(req),
             ("POST", "/api/console/credentials") => self.handle_save_credential(req),
-            ("GET", "/api/admin/users") => self.handle_admin_list_users(req),
-            ("GET", "/api/admin/roles") => self.handle_list_roles(req),
-            ("GET", "/api/announcements") => self.handle_list_public_announcements(),
-            ("GET", "/api/admin/announcements") => self.handle_admin_list_announcements(req),
-            ("POST", "/api/admin/announcements") => self.handle_admin_create_announcement_pg(req),
+            ("GET", "/api/admin/users") | ("GET", "/api/console/users") => {
+                self.handle_admin_list_users(req)
+            }
+            ("POST", "/api/console/users/update") => self.handle_console_user_update(req),
+            ("POST", "/api/console/users/set-status") => self.handle_console_user_set_status(req),
+            ("POST", "/api/console/users/revoke-sessions") => {
+                self.handle_console_user_revoke_sessions(req)
+            }
+            ("POST", "/api/console/users/delete") => self.handle_console_user_delete(req),
+            ("GET", "/api/admin/roles") | ("GET", "/api/console/roles") => {
+                self.handle_console_list_roles_pg(req)
+            }
+            ("GET", "/api/console/permissions") => self.handle_console_list_permissions(req),
+            ("POST", "/api/console/roles/create") => self.handle_console_create_role(req),
+            ("POST", "/api/console/roles/update") => self.handle_console_update_role(req),
+            ("POST", "/api/console/roles/delete") => self.handle_console_delete_role(req),
+            ("GET", "/api/announcements") | ("GET", "/api/announcements/active") => {
+                self.handle_list_public_announcements()
+            }
+            ("GET", "/api/admin/announcements") | ("GET", "/api/console/announcements") => {
+                self.handle_admin_list_announcements(req)
+            }
+            ("POST", "/api/admin/announcements") | ("POST", "/api/console/announcements/create") => {
+                self.handle_admin_create_announcement_pg(req)
+            }
+            ("POST", "/api/console/announcements/update")
+            | ("POST", "/api/console/announcements/toggle") => {
+                self.handle_console_announcement_update_post(req)
+            }
+            ("POST", "/api/console/announcements/delete") => {
+                self.handle_console_announcement_delete_post(req)
+            }
             ("GET", "/api/admin/settings") => self.handle_admin_get_settings(req),
             ("PATCH", "/api/admin/settings") => self.handle_admin_patch_settings(req),
-            ("GET", "/api/admin/mail-accounts") => self.handle_admin_list_mail_accounts(req),
-            ("POST", "/api/admin/mail-accounts") => self.handle_admin_create_mail_account(req),
+            ("GET", "/api/admin/mail-accounts") | ("GET", "/api/console/mail-accounts") => {
+                self.handle_console_list_mail_accounts_aligned(req)
+            }
+            ("POST", "/api/admin/mail-accounts") | ("POST", "/api/console/mail-accounts/create") => {
+                self.handle_admin_create_mail_account(req)
+            }
+            ("POST", "/api/console/mail-accounts/update") => self.handle_console_mail_update(req),
+            ("POST", "/api/console/mail-accounts/toggle") => self.handle_console_mail_toggle(req),
+            ("POST", "/api/console/mail-accounts/delete") => {
+                self.handle_console_mail_delete_post(req)
+            }
+            ("POST", "/api/console/mail-accounts/test") => self.handle_console_mail_test(req),
+            ("GET", "/api/console/prompts") => self.handle_console_list_prompts(req),
+            ("POST", "/api/console/prompts/update") => self.handle_console_update_prompt(req),
+            ("POST", "/api/console/prompts/reset") => self.handle_console_reset_prompt(req),
+            ("GET", "/api/console/apis") => self.handle_console_list_apis(req),
+            ("POST", "/api/console/apis/toggle") => self.handle_console_toggle_api(req),
+            ("GET", "/api/console/analytics/overview") => {
+                self.handle_console_analytics_overview(req)
+            }
             ("POST", "/api/updates/android/webhook")
             | ("POST", "/api/app/android-release/webhook") => self.handle_android_webhook_real(req),
             ("GET", "/api/updates/android/latest")
@@ -393,7 +467,9 @@ impl GatewayApp {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {
                 ("GET", [conv_id, "messages"]) => self.handle_list_messages(req, conv_id),
-                ("POST", [conv_id, "messages:stream"]) => self.handle_stream_message(req, conv_id),
+                ("POST", [conv_id, "messages"]) | ("POST", [conv_id, "messages:stream"]) => {
+                    self.handle_stream_message(req, conv_id)
+                }
                 ("PATCH", [conv_id]) | ("PATCH", [conv_id, "pin"]) => {
                     self.handle_patch_conversation(req, conv_id)
                 }
@@ -495,7 +571,10 @@ impl GatewayApp {
         if let Err(err) = send_smtp_verification_email(&self.config, email.trim(), &code) {
             return HttpResponse::error(502, "MAIL_SEND_FAILED", &err);
         }
-        HttpResponse::json(200, r#"{"sent":true,"expires_in":600}"#.to_string())
+        HttpResponse::json(
+            200,
+            r#"{"ok":true,"cooldown_seconds":60,"sent":true,"expires_in":600}"#.to_string(),
+        )
     }
 
     fn handle_register(&self, req: &HttpRequest) -> HttpResponse {
@@ -508,6 +587,7 @@ impl GatewayApp {
         let password = json.get_str("password").unwrap_or("");
         let verification_code = json
             .get_str("verification_code")
+            .or_else(|| json.get_str("email_code"))
             .or_else(|| json.get_str("code"));
         if let Some(ref pg) = self.pg {
             if !crate::modules::console_pg::is_registration_enabled(pg).unwrap_or(true) {
@@ -575,17 +655,25 @@ impl GatewayApp {
     }
 
     fn user_dto_json(u: &crate::auth::UserRecord) -> String {
-        let role_str = match u.role {
-            Role::Admin => "admin",
-            Role::User => "member",
+        let (role_str, roles_arr, perms_arr) = match u.role {
+            Role::Admin => {
+                let perms: Vec<String> = crate::http_aligned::ALL_ADMIN_PERMISSIONS
+                    .iter()
+                    .map(|(code, _, _)| json_string(code))
+                    .collect();
+                ("admin", r#"["admin"]"#, format!("[{}]", perms.join(",")))
+            }
+            Role::User => ("member", r#"["user"]"#, "[]".to_string()),
         };
         format!(
-            r#"{{"id":{},"username":{},"display_name":{},"email":{},"role":{},"is_active":{},"created_at":{}}}"#,
+            r#"{{"id":{},"username":{},"display_name":{},"email":{},"role":{},"roles":{},"permissions":{},"is_active":{},"created_at":{}}}"#,
             json_string(&u.id),
             json_string(&u.username),
             json_string(&u.username),
             json_string(&u.email),
             json_string(role_str),
+            roles_arr,
+            perms_arr,
             u.is_active,
             json_string(&format_unix_iso(u.created_at))
         )
@@ -669,10 +757,12 @@ impl GatewayApp {
         let updated_iso = format_unix_iso(c.updated_at);
         let created_iso = format_unix_iso(c.created_at);
         format!(
-            r#"{{"id":{},"title":{},"model_id":{},"pinned":{},"pinned_at":{},"compliance_status":{},"compliance_version":{},"updated_at":{},"created_at":{}}}"#,
+            r#"{{"id":{},"thread_id":{},"title":{},"model_id":{},"pinned":{},"is_pinned":{},"pinned_at":{},"compliance_status":{},"compliance_version":{},"updated_at":{},"created_at":{}}}"#,
+            json_string(&c.id),
             json_string(&c.id),
             json_string(&c.title),
             json_string(&c.model_id),
+            pinned,
             pinned,
             json_opt_string(pinned_at_iso.as_deref()),
             json_string(c.compliance_status.as_str()),
@@ -852,7 +942,7 @@ impl GatewayApp {
         self.handle_list_messages(req, conv_id)
     }
 
-    fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
+    pub(crate) fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
         let principal = match self.authenticate(req) {
             Ok(p) => p,
             Err(resp) => return resp,
@@ -873,8 +963,22 @@ impl GatewayApp {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
-        let content = json.get_str("content").unwrap_or("").trim();
-        let requested_model = json.get_str("model_id").filter(|s| !s.trim().is_empty());
+        let content = json
+            .get_str("content")
+            .or_else(|| json.get_str("message"))
+            .unwrap_or("")
+            .trim();
+        let requested_model = json
+            .get_str("model_id")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                json.get("models").and_then(|m| {
+                    m.get_str("normal")
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| m.get_str("chitchat").filter(|s| !s.trim().is_empty()))
+                        .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
+                })
+            });
         if content.is_empty() {
             return HttpResponse::error(400, "EMPTY_CONTENT", "消息内容不能为空");
         }
@@ -1733,7 +1837,7 @@ impl GatewayApp {
         }
     }
 
-    fn handle_list_roles(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) fn handle_list_roles(&self, req: &HttpRequest) -> HttpResponse {
         let principal = match self.authenticate(req) {
             Ok(p) => p,
             Err(resp) => return resp,
