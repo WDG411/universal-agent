@@ -1,160 +1,128 @@
-# 本地应用依赖栈。前端和 API 由宿主机单独运行，容器提供业务数据库、图检查点和向量索引所需服务。
+# 本地与生产中间件编排栈：PostgreSQL 16、Redis 7、MinIO、Milvus（含 etcd）、RabbitMQ 3-management、LiveKit SFU。
+# 所有宿主机端口严格仅绑定 127.0.0.1 回环地址，每个服务均配置 healthcheck。
 
-services:  # 声明应用依赖的服务进程。
-  # PostgreSQL 镜像首次初始化数据卷时执行 deploy/postgres/init 中的建表脚本。
-  postgres:  # 业务数据和图检查点共用的 PostgreSQL 进程。
-    image: postgres:16  # 锁定容器运行使用的镜像标签。
-    container_name: learn-agent-postgres  # 维持本机排查时可识别的容器名。
-    environment:  # 将下面的环境参数传给容器进程。
-      # 默认值应与后端环境模板对应。其余环境变量用于新数据库初始化。
-      POSTGRES_DB: ${DB_NAME:-learn_agent}  # 首次初始化时创建的数据库名。
-      POSTGRES_USER: ${INFRA_USER:-agent}  # 初始化时创建的登录角色。
-      POSTGRES_PASSWORD: ${INFRA_PASSWORD:-agent_dev_pass}  # 初始化数据库角色的密码。
-    ports:  # 配置从宿主机到容器的端口映射。
-      # 仅在宿主本机发布数据库端口，供本地 API 和测试访问。
-      - "127.0.0.1:${DB_PORT:-5432}:5432"  # 仅通过本机回环地址对宿主机提供此端口。
-    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
-      - learn_agent_pg_data:/var/lib/postgresql/data  # 将容器内该数据目录存入可跨容器重建的命名卷。
-      - ./postgres/init:/docker-entrypoint-initdb.d:ro  # 在新 PostgreSQL 数据卷初始化期间只读挂载项目 SQL。
-    healthcheck:  # 定期探测容器是否可接受请求。
-      # 使用 TCP 避开 Docker 初始化时仅监听 Unix socket 的临时服务。
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]  # 执行容器健康检查的命令。
-      interval: 5s  # 两次健康探测之间的间隔。
-      timeout: 5s  # 单次健康检查允许的最长时间。
-      retries: 10  # 容器标记为不健康前允许的连续失败次数。
-    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
-    networks:  # 指定各服务所在的 Compose 网络。
-      - learn-agent-net  # 所有服务共用的内部网络。
+services:
+  postgres:
+    image: postgres:16
+    container_name: agent-react-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agent_react}
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - agent_react_pg_data:/var/lib/postgresql/data
+      - ./migrations/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - agent-react-net
 
-  etcd:  # 保存 Milvus 的集合等元数据。
-    # Milvus 用 etcd 维护元数据。服务通过 Compose 内部 DNS 地址访问，宿主机无须暴露该端口。
-    image: quay.io/coreos/etcd:v3.5.13  # 锁定容器运行使用的镜像标签。
-    container_name: learn-agent-etcd  # 维持本机排查时可识别的容器名。
-    environment:  # 将下面的环境参数传给容器进程。
-      # 按 revision 压缩旧历史，保留有限窗口以控制元数据存储开销。
-      - ETCD_AUTO_COMPACTION_MODE=revision  # 以 revision 为单位清理历史修订。
-      - ETCD_AUTO_COMPACTION_RETENTION=1000  # 保留的最近修订窗口。
-      - ETCD_QUOTA_BACKEND_BYTES=4294967296  # 给 etcd 存储后端设置配额上限。
-      - ETCD_SNAPSHOT_COUNT=50000  # 控制 etcd 日志和快照触发间隔。
-    # 服务在容器内监听客户端请求，对同网络容器宣告 etcd 域名。
-    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd  # 指定镜像内服务进程的实际启动命令。
-    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
-      - learn_agent_etcd_data:/etcd  # 将容器内该数据目录存入可跨容器重建的命名卷。
-    healthcheck:  # 定期探测容器是否可接受请求。
-      test: ["CMD", "etcdctl", "endpoint", "health"]  # 执行容器健康检查的命令。
-      interval: 30s  # 两次健康探测之间的间隔。
-      timeout: 10s  # 单次健康检查允许的最长时间。
-      retries: 5  # 容器标记为不健康前允许的连续失败次数。
-    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
-    networks:  # 指定各服务所在的 Compose 网络。
-      - learn-agent-net  # 所有服务共用的内部网络。
+  redis:
+    image: redis:7-alpine
+    container_name: agent-react-redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-CHANGE_ME_REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-CHANGE_ME_REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - agent_react_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - agent-react-net
 
-  minio:  # 保存 Milvus 产生的向量对象文件。
-    # Milvus 用 MinIO 保存向量系统的对象数据，业务文档与语音模型包也统一持久化在此。
-    image: minio/minio:RELEASE.2022-10-24T18-35-07Z  # 锁定容器运行使用的镜像标签。
-    container_name: learn-agent-minio  # 维持本机排查时可识别的容器名。
-    environment:  # 将下面的环境参数传给容器进程。
-      # Milvus 使用相同的 Compose 环境变量获取对象存储凭证。
-      MINIO_ROOT_USER: ${INFRA_USER:-agent}  # 对象存储管理账户，须与 Milvus 的访问凭证一致。
-      MINIO_ROOT_PASSWORD: ${INFRA_PASSWORD:-agent_dev_pass}  # 对象存储管理密钥，须与 Milvus 的访问凭证一致。
-    # 对象数据写入挂载目录，管理控制台使用独立于对象 API 的端口。
-    command: minio server /minio_data --console-address ":9001"  # 指定镜像内服务进程的实际启动命令。
-    ports:  # 配置从宿主机到容器的端口映射。
-      # 本地 API 与控制台只绑回环地址，供调试环境使用。
-      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"  # 仅通过本机回环地址对宿主机提供此端口。
-      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"  # 仅通过本机回环地址对宿主机提供此端口。
-    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
-      - learn_agent_minio_data:/minio_data  # 将容器内该数据目录存入可跨容器重建的命名卷。
-    healthcheck:  # 定期探测容器是否可接受请求。
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]  # 执行容器健康检查的命令。
-      interval: 30s  # 两次健康探测之间的间隔。
-      timeout: 10s  # 单次健康检查允许的最长时间。
-      retries: 5  # 容器标记为不健康前允许的连续失败次数。
-    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
-    networks:  # 指定各服务所在的 Compose 网络。
-      - learn-agent-net  # 所有服务共用的内部网络。
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.13
+    container_name: agent-react-etcd
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - agent_react_etcd_data:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - agent-react-net
 
-  milvus:  # 建立索引并处理向量召回的数据服务。
-    # 单机 Milvus 承担稠密向量与 BM25 混合召回。元数据依赖 etcd，对象存储依赖 MinIO。
-    image: milvusdb/milvus:v3.0.0  # 锁定容器运行使用的镜像标签。
-    container_name: learn-agent-milvus  # 维持本机排查时可识别的容器名。
-    depends_on:  # 等待列出的依赖服务达到指定状态。
-      etcd:  # 保存 Milvus 的集合等元数据。
-        condition: service_healthy  # 依赖健康后再启动当前服务。
-      minio:  # 保存 Milvus 产生的向量对象文件。
-        condition: service_healthy  # 依赖健康后再启动当前服务。
-    environment:  # 将下面的环境参数传给容器进程。
-      # 依赖地址采用内部服务名，端口改映射只影响宿主机访问。
-      ETCD_ENDPOINTS: etcd:2379  # 从容器网络连接 etcd 的地址。
-      MINIO_ADDRESS: minio:9000  # 从容器网络连接对象存储的地址。
-      MINIO_ACCESS_KEY_ID: ${INFRA_USER:-agent}  # 向 MinIO 认证使用的访问账户。
-      MINIO_SECRET_ACCESS_KEY: ${INFRA_PASSWORD:-agent_dev_pass}  # 向 MinIO 认证使用的密钥。
-    # 在单实例中启用 standalone 部署模式。
-    command: milvus run standalone  # 指定镜像内服务进程的实际启动命令。
-    ports:  # 配置从宿主机到容器的端口映射。
-      # 向量客户端连接 19530，9091 用于健康与诊断接口。
-      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"  # 仅通过本机回环地址对宿主机提供此端口。
-      - "127.0.0.1:9091:9091"  # 仅通过本机回环地址对宿主机提供此端口。
-    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
-      - learn_agent_milvus_data:/var/lib/milvus  # 将容器内该数据目录存入可跨容器重建的命名卷。
-    healthcheck:  # 定期探测容器是否可接受请求。
-      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]  # 执行容器健康检查的命令。
-      interval: 15s  # 两次健康探测之间的间隔。
-      timeout: 10s  # 单次健康检查允许的最长时间。
-      retries: 15  # 容器标记为不健康前允许的连续失败次数。
-    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
-    networks:  # 指定各服务所在的 Compose 网络。
-      - learn-agent-net  # 所有服务共用的内部网络。
+  minio:
+    image: minio/minio:RELEASE.2022-10-24T18-35-07Z
+    container_name: agent-react-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-agent}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-CHANGE_ME_MINIO_PASSWORD}
+    command: minio server /minio_data --console-address ":9001"
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - agent_react_minio_data:/minio_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - agent-react-net
 
-  # 用于浏览向量库的管理界面。启动时等待 Milvus 健康，并通过内部网络连接。
-  attu:  # 通过浏览器查看 Milvus 索引（仅调试环境显式启用 --profile debug）。
-    profiles: ["debug"]
-    image: zilliz/attu:v3.0.0-beta.6  # 锁定容器运行使用的镜像标签。
-    container_name: learn-agent-attu  # 维持本机排查时可识别的容器名。
-    ports:  # 配置从宿主机到容器的端口映射。
-      - "127.0.0.1:3000:3000"  # 仅通过本机回环地址对宿主机提供此端口。
-    environment:  # 将下面的环境参数传给容器进程。
-      # 管理界面访问的是容器网络地址，而非宿主机公开端口。
-      - MILVUS_ADDRESS=milvus:19530  # Attu 在容器网络内访问向量服务的地址。
-    volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
-      - learn_agent_attu_data:/data  # 将容器内该数据目录存入可跨容器重建的命名卷。
-    depends_on:  # 等待列出的依赖服务达到指定状态。
-      milvus:  # 建立索引并处理向量召回的数据服务。
-        condition: service_healthy  # 依赖健康后再启动当前服务。
-    restart: unless-stopped  # 进程异常结束时由 Docker 负责重启，人工停止除外。
-    networks:  # 指定各服务所在的 Compose 网络。
-      - learn-agent-net  # 所有服务共用的内部网络。
+  milvus:
+    image: milvusdb/milvus:v3.0.0
+    container_name: agent-react-milvus
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-agent}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-CHANGE_ME_MINIO_PASSWORD}
+    command: milvus run standalone
+    ports:
+      - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
+      - "127.0.0.1:${MILVUS_HEALTH_PORT:-9091}:9091"
+    volumes:
+      - agent_react_milvus_data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+    restart: unless-stopped
+    networks:
+      - agent-react-net
 
-  redis:  # 缓存会话状态并维护共享限流计数。
-    image: redis:7-alpine  # 使用本地部署所需的轻量 Redis 镜像。
-    container_name: learn-agent-redis  # 管理员可以按固定名称查看状态。
-    environment:  # 注入统一基础设施密码供服务端启动与健康检查共用。
-      INFRA_PASSWORD: ${INFRA_PASSWORD:-agent_dev_pass}
-      REDISCLI_AUTH: ${INFRA_PASSWORD:-agent_dev_pass}
-    ports:  # 仅向宿主机开发服务暴露 Redis。
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"  # 禁止从宿主机外部直接访问。
-    command: ["sh", "-c", "exec redis-server --save '' --appendonly no --requirepass \"$INFRA_PASSWORD\""]  # 数据库保存权威会话，Redis 可重建。
-    healthcheck:  # 检查命令接口可用性。
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]  # 使用容器内客户端。
-      interval: 5s  # 定期检测 Redis。
-      timeout: 3s  # 限制单次探测等待。
-      retries: 5  # 短暂启动波动自动重试。
-    restart: unless-stopped  # Docker 负责恢复异常退出。
-    networks:  # 使用现有容器网络。
-      - learn-agent-net  # 保持与其他基础设施一致。
-
-  rabbitmq:  # 异步事件总线与死信队列，承载文档入库、资源清理与回复后合规审核事件。
-    image: rabbitmq:4-management-alpine  # 锁定带管理界面的轻量 RabbitMQ 4 镜像。
-    container_name: learn-agent-rabbitmq  # 固定容器名便于宿主机排查与运维。
-    environment:  # 复用统一基础设施凭证。
-      RABBITMQ_DEFAULT_USER: ${INFRA_USER:-agent}
-      RABBITMQ_DEFAULT_PASS: ${INFRA_PASSWORD:-agent_dev_pass}
-    ports:  # 仅向宿主机回环地址开放 AMQP 与管理控制台端口。
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: agent-react-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-agent}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-CHANGE_ME_RABBITMQ_PASSWORD}
+    ports:
       - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
       - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     volumes:
-      - learn_agent_rabbitmq_data:/var/lib/rabbitmq
-      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - agent_react_rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 10s
@@ -162,23 +130,35 @@ services:  # 声明应用依赖的服务进程。
       retries: 10
     restart: unless-stopped
     networks:
-      - learn-agent-net
+      - agent-react-net
 
-volumes:  # 连接宿主机卷和容器内部的数据或初始化目录。
-  # 保留已有命名卷，重建容器可继续使用原业务与检查点数据。
-  learn_agent_pg_data:  # 声明由 Docker 管理的持久化命名卷。
-  # 保存 Milvus 元数据。备份时与对象存储保持一致。
-  learn_agent_etcd_data:  # 声明由 Docker 管理的持久化命名卷。
-  # 保存由 Milvus 管理的对象数据。
-  learn_agent_minio_data:  # 声明由 Docker 管理的持久化命名卷。
-  # 保存 Milvus 实例本地数据。
-  learn_agent_milvus_data:  # 声明由 Docker 管理的持久化命名卷。
-  # 保存管理工具的本地配置。
-  learn_agent_attu_data:  # 声明由 Docker 管理的持久化命名卷。
-  # 保存 RabbitMQ 持久化队列元数据与消息数据。
-  learn_agent_rabbitmq_data:  # 声明由 Docker 管理的持久化命名卷。
+  livekit:
+    image: livekit/livekit-server:v1.8.0
+    container_name: agent-react-livekit
+    command: ["--bind", "0.0.0.0", "--node-ip", "127.0.0.1"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-CHANGE_ME_LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:-CHANGE_ME_LIVEKIT_API_SECRET}"
+    ports:
+      - "127.0.0.1:${LIVEKIT_HTTP_PORT:-7880}:7880"
+      - "127.0.0.1:${LIVEKIT_TCP_PORT:-7881}:7881"
+      - "127.0.0.1:${LIVEKIT_UDP_PORT:-7882}:7882/udp"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7880/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - agent-react-net
 
-networks:  # 指定各服务所在的 Compose 网络。
-  learn-agent-net:  # 所有服务共用的内部网络。
-    # 为同一 Compose 项目提供容器间网络和内部 DNS。
-    driver: bridge  # 使用单机 Docker bridge 提供内部地址解析及连通。
+volumes:
+  agent_react_pg_data:
+  agent_react_redis_data:
+  agent_react_etcd_data:
+  agent_react_minio_data:
+  agent_react_milvus_data:
+  agent_react_rabbitmq_data:
+
+networks:
+  agent-react-net:
+    driver: bridge

@@ -13,6 +13,7 @@ use crate::conversations::{ComplianceStatus, ConversationError, ConversationServ
 use crate::json::{json_opt_string, json_opt_u64, json_string, parse_json};
 use crate::models::ModelService;
 use crate::mq::{MilvusClient, MinioClient};
+use crate::prod_adapters::HttpDependencyProbe;
 use crate::streams::EventStreamHub;
 use crate::updates::{UpdateError, UpdateService};
 
@@ -122,6 +123,7 @@ pub struct GatewayApp {
     pub streams: Arc<EventStreamHub>,
     pub minio: Arc<dyn MinioClient>,
     pub milvus: Arc<dyn MilvusClient>,
+    pub dependency_probe: Option<Arc<HttpDependencyProbe>>,
 }
 
 impl GatewayApp {
@@ -135,8 +137,60 @@ impl GatewayApp {
         HttpResponse::json(200, body)
     }
 
-    /// `GET /health/ready` per `docs/deploy-contract.md` (unauthenticated, probes Postgres, Redis, MinIO, Milvus).
+    /// `GET /health/ready` per `docs/deploy-contract.md` (unauthenticated, probes Postgres, Redis, MinIO, Milvus, and RabbitMQ when configured).
     pub fn ready_response(&self) -> HttpResponse {
+        let fmt_check = |res: Result<(), String>| -> String {
+            match res {
+                Ok(()) => json_string("ok"),
+                Err(e) => json_string(&format!("error: {}", e)),
+            }
+        };
+
+        if let Some(ref probe) = self.dependency_probe {
+            let pg = if probe.postgres_addr.is_some() {
+                probe.probe_postgres()
+            } else {
+                self.auth.user_store().ping()
+            };
+            let redis = if probe.redis_url.is_some() {
+                probe.probe_redis()
+            } else {
+                self.streams.ping()
+            };
+            let minio = if probe.minio_endpoint.is_some() {
+                probe.probe_minio()
+            } else {
+                self.minio.health_check()
+            };
+            let milvus = if probe.milvus_endpoint.is_some() {
+                probe.probe_milvus()
+            } else {
+                self.milvus.health_check()
+            };
+            let rabbitmq = probe.probe_rabbitmq();
+
+            let all_ok = pg.is_ok()
+                && redis.is_ok()
+                && minio.is_ok()
+                && milvus.is_ok()
+                && rabbitmq.is_ok();
+            let status_code = if all_ok { 200 } else { 503 };
+            let overall = if all_ok { "ok" } else { "degraded" };
+
+            let body = format!(
+                r#"{{"status":{},"git_sha":{},"deployed_at":{},"checks":{{"postgres":{},"redis":{},"minio":{},"milvus":{},"rabbitmq":{}}}}}"#,
+                json_string(overall),
+                json_opt_string(self.config.app_git_sha.as_deref()),
+                json_opt_string(self.config.app_deployed_at.as_deref()),
+                fmt_check(pg),
+                fmt_check(redis),
+                fmt_check(minio),
+                fmt_check(milvus),
+                fmt_check(rabbitmq),
+            );
+            return HttpResponse::json(status_code, body);
+        }
+
         let pg = self.auth.user_store().ping();
         let redis = self.streams.ping();
         let minio = self.minio.health_check();
@@ -145,13 +199,6 @@ impl GatewayApp {
         let all_ok = pg.is_ok() && redis.is_ok() && minio.is_ok() && milvus.is_ok();
         let status_code = if all_ok { 200 } else { 503 };
         let overall = if all_ok { "ok" } else { "degraded" };
-
-        let fmt_check = |res: Result<(), String>| -> String {
-            match res {
-                Ok(()) => json_string("ok"),
-                Err(e) => json_string(&format!("error: {}", e)),
-            }
-        };
 
         let body = format!(
             r#"{{"status":{},"git_sha":{},"deployed_at":{},"checks":{{"postgres":{},"redis":{},"minio":{},"milvus":{}}}}}"#,
@@ -891,6 +938,7 @@ mod tests {
             streams,
             minio: minio.clone(),
             milvus: milvus.clone(),
+            dependency_probe: None,
         };
         (app, users, redis_backend, minio, milvus)
     }

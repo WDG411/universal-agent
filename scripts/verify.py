@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local verification CLI for agent-react v2 (All-Rust backend + React Web).
+"""Read-only local verification CLI for agent-react (All-Rust backend + React Web).
 
 Subcommands:
   - contracts: validate Protobuf files via protoc, OpenAPI contract, and SQL migration presence
@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS_DIR = REPO_ROOT / "contracts"
 PROTO_ROOT = CONTRACTS_DIR / "proto"
 OPENAPI_FILE = CONTRACTS_DIR / "openapi.yaml"
-MIGRATION_FILE = REPO_ROOT / "deploy" / "migrations" / "001_v2_schema.sql"
+MIGRATION_FILE = REPO_ROOT / "deploy" / "migrations" / "001_schema.sql"
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
 
@@ -108,7 +108,7 @@ def verify_frontend() -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="agent-react v2 本地只读验证工具")
+    parser = argparse.ArgumentParser(description="agent-react 本地只读验证工具")
     parser.add_argument(
         "target",
         choices=("contracts", "rust", "frontend", "all"),
