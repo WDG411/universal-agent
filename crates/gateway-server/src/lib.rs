@@ -17,7 +17,7 @@ pub mod updates;
 
 use std::sync::Arc;
 
-use auth::{AuthService, InMemorySessionStore, InMemoryUserStore};
+use auth::{AuthService, InMemorySessionStore, InMemoryUserStore, Role};
 use config::GatewayConfig;
 use console::{ConsoleService, InMemoryConsoleStore};
 use conversations::{ConversationService, InMemoryConversationStore};
@@ -69,6 +69,17 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         config.app_secret_key.as_bytes().to_vec(),
         config.jwt_ttl_secs,
     ));
+
+    if let (Some(username), Some(email), Some(password)) = (
+        config.bootstrap_admin_username.as_deref(),
+        config.bootstrap_admin_email.as_deref(),
+        config.bootstrap_admin_password.as_deref(),
+    ) {
+        if let Err(err) = auth.register(username, email, password, Role::Admin) {
+            eprintln!("gateway-server bootstrap admin skipped: {}", err);
+        }
+    }
+
     let conversations = Arc::new(ConversationService::new(
         Arc::new(InMemoryConversationStore::new()),
         streams.clone(),
@@ -99,4 +110,25 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         milvus,
         dependency_probe,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstraps_admin_user_from_config_when_provided() {
+        let mut cfg = GatewayConfig::for_test();
+        cfg.bootstrap_admin_username = Some("admin".to_string());
+        cfg.bootstrap_admin_email = Some("admin@example.com".to_string());
+        cfg.bootstrap_admin_password = Some("Str0ngPass!2026".to_string());
+
+        let app = build_default_app(cfg);
+        let login = app
+            .auth
+            .login("admin", "Str0ngPass!2026")
+            .expect("bootstrap admin login");
+        assert_eq!(login.role, Role::Admin);
+        assert_eq!(login.username, "admin");
+    }
 }
