@@ -1,0 +1,7 @@
+[workspace]
+members = [
+    "crates/gateway-server",
+    "crates/ai-runtime",
+    "voice-media",
+]
+resolver = "2"

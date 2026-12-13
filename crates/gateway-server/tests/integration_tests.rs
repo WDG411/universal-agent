@@ -1,0 +1,236 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use gateway_server::build_default_app;
+use gateway_server::config::GatewayConfig;
+use gateway_server::conversations::ComplianceStatus;
+use gateway_server::crypto::{make_test_spki_pubkey_b64, parse_client_pubkey_header, StdCipherEngine};
+use gateway_server::http::HttpRequest;
+use gateway_server::json::parse_json;
+use gateway_server::models::ModelCatalogEntry;
+use gateway_server::mq::{
+    BrokerError, InMemoryOutboxStore, MessageBroker, OutboxRelay, OutboxStatus, OutboxStore,
+    QUEUE_RESOURCE_CLEANUP,
+};
+
+struct RejectOnceBroker {
+    calls: AtomicU64,
+}
+
+impl MessageBroker for RejectOnceBroker {
+    fn publish(&self, _routing_key: &str, _payload: &[u8]) -> Result<(), BrokerError> {
+        let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+        if idx == 0 {
+            Err(BrokerError::Reject("malformed routing key".to_string()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn integration_full_control_plane_flow_and_rbac_boundaries() {
+    let app = build_default_app(GatewayConfig::for_test());
+    app.models.register_model(ModelCatalogEntry {
+        id: "deepseek-v3".to_string(),
+        provider: "deepseek".to_string(),
+        display_name: "DeepSeek V3".to_string(),
+        context_window: 128_000,
+        enabled: true,
+        daily_token_quota: 50_000,
+        rpm_limit: 60,
+    });
+
+    // 1. Register regular user & admin
+    let reg_u = app.handle_request(
+        &HttpRequest::new("POST", "/api/v1/auth/register")
+            .with_body(r#"{"username":"bob","email":"bob@corp.io","password":"BobPassword1","role":"User"}"#),
+    );
+    assert_eq!(reg_u.status, 201);
+    let bob_id = parse_json(&reg_u.body)
+        .unwrap()
+        .get_str("id")
+        .unwrap()
+        .to_string();
+
+    let reg_a = app.handle_request(
+        &HttpRequest::new("POST", "/api/v1/auth/register")
+            .with_body(r#"{"username":"ops","email":"ops@corp.io","password":"OpsPassword1","role":"Admin"}"#),
+    );
+    assert_eq!(reg_a.status, 201);
+
+    let bob_token = parse_json(
+        &app.handle_request(
+            &HttpRequest::new("POST", "/api/v1/auth/login")
+                .with_body(r#"{"identifier":"bob@corp.io","password":"BobPassword1"}"#),
+        )
+        .body,
+    )
+    .unwrap()
+    .get_str("access_token")
+    .unwrap()
+    .to_string();
+    let bob_bearer = format!("Bearer {}", bob_token);
+
+    let ops_token = parse_json(
+        &app.handle_request(
+            &HttpRequest::new("POST", "/api/v1/auth/login")
+                .with_body(r#"{"identifier":"ops","password":"OpsPassword1"}"#),
+        )
+        .body,
+    )
+    .unwrap()
+    .get_str("access_token")
+    .unwrap()
+    .to_string();
+    let ops_bearer = format!("Bearer {}", ops_token);
+
+    // 2. User cannot access admin routes (403)
+    assert_eq!(
+        app.handle_request(
+            &HttpRequest::new("GET", "/api/v1/admin/users").with_header("Authorization", &bob_bearer)
+        )
+        .status,
+        403
+    );
+
+    // 3. Admin inspects Bob's password via SEC-02 (Fail-Closed without pubkey, enc:v1 with pubkey, 400 on bad key)
+    let admin_bad_pk = app.handle_request(
+        &HttpRequest::new("GET", "/api/v1/admin/users")
+            .with_header("Authorization", &ops_bearer)
+            .with_header("X-Client-Pubkey", "!!!not-a-key!!!"),
+    );
+    assert_eq!(admin_bad_pk.status, 400);
+    assert!(admin_bad_pk.body.contains("INVALID_CLIENT_PUBKEY"));
+
+    let pk_b64 = make_test_spki_pubkey_b64(b"admin-console");
+    let pk = parse_client_pubkey_header(Some(&pk_b64)).unwrap().unwrap();
+    let admin_users = app.handle_request(
+        &HttpRequest::new("GET", "/api/v1/admin/users")
+            .with_header("Authorization", &ops_bearer)
+            .with_header("X-Client-Pubkey", &pk_b64),
+    );
+    assert_eq!(admin_users.status, 200);
+    let users_json = parse_json(&admin_users.body).unwrap();
+    let bob_entry = users_json
+        .get("users")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u.get_str("id") == Some(bob_id.as_str()))
+        .unwrap();
+    let enc_pwd = bob_entry.get_str("password_encrypted").unwrap();
+    assert!(enc_pwd.starts_with("enc:v1:"));
+    assert_eq!(
+        StdCipherEngine::unwrap_std_envelope_for_test(enc_pwd, &pk).unwrap(),
+        b"BobPassword1"
+    );
+
+    // 4. Create conversations, pin, update compliance lock-free, verify SSE violation
+    let c1 = parse_json(
+        &app.handle_request(
+            &HttpRequest::new("POST", "/api/v1/conversations")
+                .with_header("Authorization", &bob_bearer)
+                .with_body(r#"{"title":"First","model_id":"deepseek-v3"}"#),
+        )
+        .body,
+    )
+    .unwrap()
+    .get_str("id")
+    .unwrap()
+    .to_string();
+
+    let comp = app.handle_request(
+        &HttpRequest::new("PATCH", &format!("/api/v1/conversations/{}/compliance", c1))
+            .with_header("Authorization", &ops_bearer)
+            .with_body(r#"{"expected":"pending","compliance_status":"flagged","reason":"policy check"}"#),
+    );
+    assert_eq!(comp.status, 200);
+    let sse = app.handle_request(&HttpRequest::new("GET", &format!("/api/v1/streams/{}", c1)));
+    assert_eq!(sse.status, 200);
+    assert!(sse.body.contains("event: compliance_violation"));
+
+    // 5. Admin resets Bob's password => Bob's old token is immediately revoked (401)
+    let reset = app.handle_request(
+        &HttpRequest::new("POST", &format!("/api/v1/admin/users/{}/reset-password", bob_id))
+            .with_header("Authorization", &ops_bearer)
+            .with_body(r#"{"new_password":"BobNewPassword2"}"#),
+    );
+    assert_eq!(reset.status, 200);
+    assert_eq!(
+        app.handle_request(
+            &HttpRequest::new("GET", "/api/v1/conversations")
+                .with_header("Authorization", &bob_bearer)
+        )
+        .status,
+        401
+    );
+}
+
+#[test]
+fn integration_concurrent_lock_free_compliance_updates() {
+    let app = build_default_app(GatewayConfig::for_test());
+    let conv = app
+        .conversations
+        .create_conversation("usr_1", "Concurrency", "deepseek-v3", Some(100));
+
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let convs = app.conversations.clone();
+        let cid = conv.id.clone();
+        handles.push(thread::spawn(move || {
+            let st = if i % 2 == 0 {
+                ComplianceStatus::Clean
+            } else {
+                ComplianceStatus::Flagged
+            };
+            convs
+                .update_compliance_status(&cid, None, st, Some(format!("worker-{}", i)))
+                .unwrap();
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    let final_conv = app
+        .conversations
+        .get_conversation_for_user(&conv.id, "usr_1", false)
+        .unwrap();
+    // Initial version = 1 + 8 atomic updates = 9
+    assert_eq!(final_conv.compliance_version, 9);
+}
+
+#[test]
+fn integration_outbox_reject_continues_and_expired_lease_reclaims() {
+    let store = Arc::new(InMemoryOutboxStore::new());
+    let e1 = store.enqueue("conv", "c1", QUEUE_RESOURCE_CLEANUP, r#"{"n":1}"#.into(), 1, 100);
+    let e2 = store.enqueue("conv", "c2", QUEUE_RESOURCE_CLEANUP, r#"{"n":2}"#.into(), 2, 100);
+
+    // Per-message Reject on e1 must NOT short-circuit e2
+    let broker = Arc::new(RejectOnceBroker {
+        calls: AtomicU64::new(0),
+    });
+    let relay = OutboxRelay::new(store.clone(), broker);
+    let stats = relay.run_once("w1", 10, 30, 101);
+    assert_eq!(stats.claimed, 2);
+    assert_eq!(stats.rejected, 1);
+    assert_eq!(stats.published, 1);
+    assert!(!stats.short_circuited);
+    assert_eq!(store.get(e1.id).unwrap().status, OutboxStatus::Failed);
+    assert_eq!(store.get(e2.id).unwrap().status, OutboxStatus::Published);
+
+    // Expired lease reclaim check
+    let e3 = store.enqueue("conv", "c3", QUEUE_RESOURCE_CLEANUP, r#"{"n":3}"#.into(), 3, 200);
+    let claimed = store.claim_lease("crashed-worker", 10, 15, 200);
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].id, e3.id);
+    // Before expiry (t=210): cannot be reclaimed
+    assert!(store.claim_lease("w2", 10, 15, 210).is_empty());
+    // At expiry (t=215): reclaimed cleanly
+    let reclaimed = store.claim_lease("w2", 10, 15, 215);
+    assert_eq!(reclaimed.len(), 1);
+    assert_eq!(reclaimed[0].lease_owner.as_deref(), Some("w2"));
+}

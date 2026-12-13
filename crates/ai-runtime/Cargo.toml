@@ -1,0 +1,7 @@
+[package]
+name = "ai-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "agent-react v2 pure-Rust AI orchestration, hybrid RAG retrieval, voice inference bridge, and RabbitMQ workers"
+
+[dependencies]
