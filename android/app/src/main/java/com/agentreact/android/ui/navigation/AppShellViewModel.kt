@@ -160,15 +160,28 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
 
     fun updateRoleModel(role: String, modelId: String?) {
         scope.launch {
-            container.prefsStore.updateRoleModel(role, modelId)
-            val current = container.livePrefs.get()
-            val nextModels = current.selectedModels.toMutableMap()
-            if (modelId.isNullOrBlank()) {
-                nextModels.remove(role)
-            } else {
-                nextModels[role] = modelId
+            val trimmed = modelId?.trim().orEmpty()
+            if (trimmed.isEmpty()) {
+                container.prefsStore.updateRoleModel(role, null)
+                val current = container.livePrefs.get()
+                val nextModels = current.selectedModels - role
+                callController.onPreferencesChanged(current.copy(selectedModels = nextModels))
+                return@launch
             }
-            callController.onPreferencesChanged(current.copy(selectedModels = nextModels))
+            runCatching {
+                container.modelConsoleRepository.setDefaultModelRole(role, trimmed)
+            }.onSuccess {
+                sessionCoordinator.applyRoleBindingLocally(role, trimmed)
+                container.prefsStore.updateRoleModel(role, null)
+                val current = container.livePrefs.get()
+                val nextModels = current.selectedModels - role
+                callController.onPreferencesChanged(current.copy(selectedModels = nextModels))
+                sessionCoordinator.refreshModelCatalog()
+            }.onFailure { err ->
+                chatViewModel.onIntent(
+                    ChatIntent.SetError("保存模型配置失败：${err.message ?: "请稍后重试"}"),
+                )
+            }
         }
     }
 

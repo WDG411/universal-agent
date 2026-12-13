@@ -312,11 +312,12 @@ fun RoleModelPickerSheet(
         roles.find { it.role == activeRoleKey }
     }
     fun labelFor(id: String): String = catalog?.modelLabels?.get(id)?.takeIf { it.isNotBlank() } ?: id
-    fun defaultLabelFor(opt: ModelRoleOption): String = when (opt.kind) {
-        "embedding" -> "按索引匹配"
-        "rerank" -> "跟随知识库"
-        else -> opt.defaultModel.takeIf { it.isNotBlank() }?.let(::labelFor) ?: "默认模型"
-    }
+    fun defaultLabelFor(opt: ModelRoleOption): String =
+        opt.defaultModel.takeIf { it.isNotBlank() }?.let(::labelFor) ?: when (opt.kind) {
+            "embedding" -> "按索引匹配"
+            "rerank" -> "跟随知识库"
+            else -> "默认模型"
+        }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -574,8 +575,7 @@ fun RoleModelPickerSheet(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
-                                        val nextVal = if (modelId == activeRole.defaultModel && activeRole.kind == "chat") null else modelId
-                                        onSelectModel(activeRole.role, nextVal)
+                                        onSelectModel(activeRole.role, modelId)
                                         activeRoleKey = null
                                     },
                             ) {

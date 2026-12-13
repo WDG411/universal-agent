@@ -208,8 +208,7 @@ class SessionCoordinator(
                         }
                 }
                 launch {
-                    runCatching { modelConsoleRepository.fetchModelCatalog() }
-                        .onSuccess { catalog -> _state.update { it.copy(modelCatalog = catalog) } }
+                    refreshModelCatalogInternal()
                 }
                 launch {
                     runCatching { adminConsoleRepository.fetchActiveAnnouncements() }
@@ -228,6 +227,38 @@ class SessionCoordinator(
                 }
             }
         }
+    }
+
+    fun refreshModelCatalog() {
+        if (prefsProvider().accessToken.isBlank()) return
+        scope.launch {
+            refreshModelCatalogInternal()
+        }
+    }
+
+    fun applyRoleBindingLocally(role: String, modelId: String) {
+        _state.update { cur ->
+            val catalog = cur.modelCatalog ?: return@update cur
+            val updatedRoles = catalog.roles.toMutableMap().apply { put(role, modelId) }
+            val updatedOptions = catalog.roleOptions.map { opt ->
+                if (opt.role == role) opt.copy(defaultModel = modelId) else opt
+            }
+            cur.copy(
+                modelCatalog = catalog.copy(
+                    roles = updatedRoles,
+                    roleOptions = updatedOptions,
+                ),
+            )
+        }
+    }
+
+    private suspend fun refreshModelCatalogInternal() {
+        runCatching { modelConsoleRepository.fetchModelCatalog() }
+            .onSuccess { catalog ->
+                _state.update { it.copy(modelCatalog = catalog) }
+                val validByRole = catalog.roleOptions.associate { it.role to it.models.toSet() }
+                runCatching { prefsStore.pruneSelectedModels(validByRole) }
+            }
     }
 
     suspend fun ensureVoiceConfigLoaded() {

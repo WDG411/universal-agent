@@ -264,6 +264,21 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun pruneSelectedModels(validModelsByRole: Map<String, Set<String>>) {
+        context.dataStore.edit { prefs ->
+            val raw = prefs[Keys.SELECTED_MODELS_JSON]?.takeIf { it.isNotBlank() } ?: return@edit
+            val current = runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+                ?: return@edit
+            val filtered = current.filter { (role, modelId) ->
+                val allowed = validModelsByRole[role]
+                allowed != null && modelId in allowed
+            }
+            if (filtered.size != current.size) {
+                prefs[Keys.SELECTED_MODELS_JSON] = json.encodeToString(filtered)
+            }
+        }
+    }
+
     suspend fun clearSelectedModels() {
         context.dataStore.edit { prefs ->
             prefs[Keys.SELECTED_MODELS_JSON] = "{}"
