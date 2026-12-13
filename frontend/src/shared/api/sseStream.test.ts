@@ -71,7 +71,7 @@ describe('sseStream', () => {
       ]);
     });
 
-    const result = await readSseStream('/api/v2/conversations/c1/messages:stream', {
+    const result = await readSseStream('/api/conversations/c1/messages:stream', {
       body: { content: 'hi' },
       fetchImpl: fetchMock,
       initialBackoffMs: 100,
@@ -94,7 +94,7 @@ describe('sseStream', () => {
     const delays: number[] = [];
 
     await expect(
-      readSseStream('/api/v2/stream', {
+      readSseStream('/api/stream', {
         fetchImpl: fetchMock,
         maxRetries: 2,
         initialBackoffMs: 50,

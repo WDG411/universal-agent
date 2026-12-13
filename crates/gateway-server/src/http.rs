@@ -230,26 +230,33 @@ impl GatewayApp {
         match (method, path) {
             ("GET", "/health") => self.health_response(),
             ("GET", "/health/ready") => self.ready_response(),
-            ("POST", "/api/v1/auth/register") => self.handle_register(req),
-            ("POST", "/api/v1/auth/login") => self.handle_login(req),
-            ("POST", "/api/v1/auth/logout") => self.handle_logout(req),
-            ("GET", "/api/v1/conversations") => self.handle_list_conversations(req),
-            ("POST", "/api/v1/conversations") => self.handle_create_conversation(req),
-            ("GET", "/api/v1/models") => self.handle_list_models(),
-            ("GET", "/api/v1/console/credentials") => self.handle_get_credentials(req),
-            ("POST", "/api/v1/console/credentials") => self.handle_save_credential(req),
-            ("GET", "/api/v1/admin/users") => self.handle_admin_list_users(req),
-            ("GET", "/api/v1/admin/roles") => self.handle_list_roles(req),
-            ("GET", "/api/v1/announcements") => self.handle_list_announcements(),
-            ("POST", "/api/v1/admin/announcements") => self.handle_create_announcement(req),
-            ("POST", "/api/v1/updates/android/webhook") => self.handle_android_webhook(req),
-            ("GET", "/api/v1/updates/android/latest") => self.handle_android_latest(),
+            ("POST", "/api/auth/register") => self.handle_register(req),
+            ("POST", "/api/auth/login") => self.handle_login(req),
+            ("GET", "/api/auth/me") => self.handle_me(req),
+            ("POST", "/api/auth/logout") => self.handle_logout(req),
+            ("GET", "/api/conversations") => self.handle_list_conversations(req),
+            ("POST", "/api/conversations") => self.handle_create_conversation(req),
+            ("GET", "/api/models") | ("GET", "/api/admin/models") => self.handle_list_models(),
+            ("GET", "/api/voice/voices") => self.handle_list_voices(),
+            ("GET", "/api/knowledge/bases") => HttpResponse::json(200, "[]".to_string()),
+            ("GET", "/api/console/credentials") => self.handle_get_credentials(req),
+            ("POST", "/api/console/credentials") => self.handle_save_credential(req),
+            ("GET", "/api/admin/users") => self.handle_admin_list_users(req),
+            ("GET", "/api/admin/roles") => self.handle_list_roles(req),
+            ("GET", "/api/announcements") | ("GET", "/api/admin/announcements") => {
+                self.handle_list_announcements()
+            }
+            ("POST", "/api/admin/announcements") => self.handle_create_announcement(req),
+            ("POST", "/api/updates/android/webhook")
+            | ("POST", "/api/app/android-release/webhook") => self.handle_android_webhook(req),
+            ("GET", "/api/updates/android/latest")
+            | ("GET", "/api/app/android-release/latest") => self.handle_android_latest(),
             _ => self.handle_dynamic_routes(method, path, req),
         }
     }
 
     fn handle_dynamic_routes(&self, method: &str, path: &str, req: &HttpRequest) -> HttpResponse {
-        if let Some(rest) = path.strip_prefix("/api/v1/conversations/") {
+        if let Some(rest) = path.strip_prefix("/api/conversations/") {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {
                 ("GET", [conv_id, "messages"]) => self.handle_list_messages(req, conv_id),
@@ -258,7 +265,7 @@ impl GatewayApp {
                 ("DELETE", [conv_id]) => self.handle_delete_conversation(req, conv_id),
                 _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
             }
-        } else if let Some(rest) = path.strip_prefix("/api/v1/admin/users/") {
+        } else if let Some(rest) = path.strip_prefix("/api/admin/users/") {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {
                 ("POST", [user_id, "reset-password"]) => {
@@ -266,7 +273,7 @@ impl GatewayApp {
                 }
                 _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
             }
-        } else if let Some(topic) = path.strip_prefix("/api/v1/streams/") {
+        } else if let Some(topic) = path.strip_prefix("/api/streams/") {
             if method == "GET" && !topic.is_empty() {
                 self.handle_stream_replay(req, topic)
             } else {
@@ -291,20 +298,61 @@ impl GatewayApp {
             .unwrap_or(Role::User);
 
         match self.auth.register(username, email, password, role) {
-            Ok(u) => HttpResponse::json(
-                201,
-                format!(
-                    r#"{{"id":{},"username":{},"email":{},"role":{},"password_key_version":{}}}"#,
-                    json_string(&u.id),
-                    json_string(&u.username),
-                    json_string(&u.email),
-                    json_string(u.role.as_str()),
-                    u.password_key_version
-                ),
-            ),
+            Ok(u) => {
+                let user_json = Self::user_dto_json(&u);
+                if let Ok(resp) = self.auth.login(username, password) {
+                    HttpResponse::json(
+                        201,
+                        format!(
+                            r#"{{"id":{},"username":{},"email":{},"role":{},"password_key_version":{},"access_token":{},"token_type":"Bearer","expires_in":{},"session_id":{},"user_id":{},"expires_at":{},"user":{}}}"#,
+                            json_string(&u.id),
+                            json_string(&u.username),
+                            json_string(&u.email),
+                            json_string(u.role.as_str()),
+                            u.password_key_version,
+                            json_string(&resp.access_token),
+                            self.config.jwt_ttl_secs,
+                            json_string(&resp.session_id),
+                            json_string(&resp.user_id),
+                            resp.expires_at,
+                            user_json
+                        ),
+                    )
+                } else {
+                    HttpResponse::json(
+                        201,
+                        format!(
+                            r#"{{"id":{},"username":{},"email":{},"role":{},"password_key_version":{},"user":{}}}"#,
+                            json_string(&u.id),
+                            json_string(&u.username),
+                            json_string(&u.email),
+                            json_string(u.role.as_str()),
+                            u.password_key_version,
+                            user_json
+                        ),
+                    )
+                }
+            }
             Err(AuthError::UserAlreadyExists(m)) => HttpResponse::error(409, "USER_EXISTS", &m),
             Err(e) => HttpResponse::error(400, "REGISTER_FAILED", &e.to_string()),
         }
+    }
+
+    fn user_dto_json(u: &crate::auth::UserRecord) -> String {
+        let role_str = match u.role {
+            Role::Admin => "admin",
+            Role::User => "member",
+        };
+        format!(
+            r#"{{"id":{},"username":{},"display_name":{},"email":{},"role":{},"is_active":{},"created_at":{}}}"#,
+            json_string(&u.id),
+            json_string(&u.username),
+            json_string(&u.username),
+            json_string(&u.email),
+            json_string(role_str),
+            u.is_active,
+            json_string(&u.created_at.to_string())
+        )
     }
 
     fn handle_login(&self, req: &HttpRequest) -> HttpResponse {
@@ -320,23 +368,59 @@ impl GatewayApp {
         let password = json.get_str("password").unwrap_or("");
 
         match self.auth.login(identifier, password) {
-            Ok(resp) => HttpResponse::json(
-                200,
-                format!(
-                    r#"{{"access_token":{},"session_id":{},"user_id":{},"username":{},"role":{},"expires_at":{}}}"#,
-                    json_string(&resp.access_token),
-                    json_string(&resp.session_id),
-                    json_string(&resp.user_id),
-                    json_string(&resp.username),
-                    json_string(resp.role.as_str()),
-                    resp.expires_at
-                ),
-            ),
+            Ok(resp) => {
+                let user_json = self
+                    .auth
+                    .user_store()
+                    .find_by_id(&resp.user_id)
+                    .map(|u| Self::user_dto_json(&u))
+                    .unwrap_or_else(|| {
+                        format!(
+                            r#"{{"id":{},"username":{},"display_name":{},"email":"","role":{},"is_active":true,"created_at":"0"}}"#,
+                            json_string(&resp.user_id),
+                            json_string(&resp.username),
+                            json_string(&resp.username),
+                            json_string(resp.role.as_str())
+                        )
+                    });
+                HttpResponse::json(
+                    200,
+                    format!(
+                        r#"{{"access_token":{},"token_type":"Bearer","expires_in":{},"session_id":{},"user_id":{},"username":{},"role":{},"expires_at":{},"user":{}}}"#,
+                        json_string(&resp.access_token),
+                        self.config.jwt_ttl_secs,
+                        json_string(&resp.session_id),
+                        json_string(&resp.user_id),
+                        json_string(&resp.username),
+                        json_string(resp.role.as_str()),
+                        resp.expires_at,
+                        user_json
+                    ),
+                )
+            }
             Err(AuthError::InvalidCredentials) => {
                 HttpResponse::error(401, "INVALID_CREDENTIALS", "invalid credentials")
             }
             Err(e) => HttpResponse::error(403, "LOGIN_DENIED", &e.to_string()),
         }
+    }
+
+    fn handle_me(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        match self.auth.user_store().find_by_id(&principal.user_id) {
+            Some(u) => HttpResponse::json(200, Self::user_dto_json(&u)),
+            None => HttpResponse::error(404, "USER_NOT_FOUND", "user not found"),
+        }
+    }
+
+    fn handle_list_voices(&self) -> HttpResponse {
+        HttpResponse::json(
+            200,
+            r#"[{"id":"my_voice","name":"默认音色 (CosyVoice2)","language":"zh","provider":"cosyvoice2"},{"id":"my_voice_calm","name":"沉稳音色 (CosyVoice2)","language":"zh","provider":"cosyvoice2"}]"#.to_string(),
+        )
     }
 
     fn handle_logout(&self, req: &HttpRequest) -> HttpResponse {
@@ -986,13 +1070,13 @@ mod tests {
 
         // Register & login admin
         let reg = app.handle_request(
-            &HttpRequest::new("POST", "/api/v1/auth/register")
+            &HttpRequest::new("POST", "/api/auth/register")
                 .with_body(r#"{"username":"admin","email":"admin@a.io","password":"AdminPassword1","role":"Admin"}"#),
         );
         assert_eq!(reg.status, 201);
 
         let login = app.handle_request(
-            &HttpRequest::new("POST", "/api/v1/auth/login")
+            &HttpRequest::new("POST", "/api/auth/login")
                 .with_body(r#"{"identifier":"admin","password":"AdminPassword1"}"#),
         );
         assert_eq!(login.status, 200);
@@ -1005,21 +1089,21 @@ mod tests {
 
         // Save personal credential & verify SEC-02 Fail-Closed + 400 INVALID_CLIENT_PUBKEY
         let save = app.handle_request(
-            &HttpRequest::new("POST", "/api/v1/console/credentials")
+            &HttpRequest::new("POST", "/api/console/credentials")
                 .with_header("Authorization", &bearer)
                 .with_body(r#"{"provider":"deepseek","label":"Prod","secret":"sk-prod-123"}"#),
         );
         assert_eq!(save.status, 201);
 
         let no_pk = app.handle_request(
-            &HttpRequest::new("GET", "/api/v1/console/credentials")
+            &HttpRequest::new("GET", "/api/console/credentials")
                 .with_header("Authorization", &bearer),
         );
         assert_eq!(no_pk.status, 200);
         assert!(no_pk.body.contains(r#""secret_encrypted":null"#));
 
         let bad_pk = app.handle_request(
-            &HttpRequest::new("GET", "/api/v1/console/credentials")
+            &HttpRequest::new("GET", "/api/console/credentials")
                 .with_header("Authorization", &bearer)
                 .with_header("X-Client-Pubkey", "weak-key"),
         );
@@ -1028,7 +1112,7 @@ mod tests {
 
         let valid_pk = make_test_spki_pubkey_b64(b"http-client");
         let ok_pk = app.handle_request(
-            &HttpRequest::new("GET", "/api/v1/console/credentials")
+            &HttpRequest::new("GET", "/api/console/credentials")
                 .with_header("Authorization", &bearer)
                 .with_header("X-Client-Pubkey", &valid_pk),
         );
@@ -1038,7 +1122,7 @@ mod tests {
         // Android webhook -> latest -> SSE replay
         let sha = "b".repeat(64);
         let wh = app.handle_request(
-            &HttpRequest::new("POST", "/api/v1/updates/android/webhook")
+            &HttpRequest::new("POST", "/api/updates/android/webhook")
                 .with_header("X-Webhook-Secret", "android-webhook-secret-token")
                 .with_body(&format!(
                     r#"{{"version":"2.2.0","version_code":220,"download_url":"https://github.com/org/app/releases/download/v2.2.0/app.apk","sha256":"{}","release_notes":"v2.2"}}"#,
@@ -1047,11 +1131,11 @@ mod tests {
         );
         assert_eq!(wh.status, 201);
 
-        let latest = app.handle_request(&HttpRequest::new("GET", "/api/v1/updates/android/latest"));
+        let latest = app.handle_request(&HttpRequest::new("GET", "/api/updates/android/latest"));
         assert_eq!(latest.status, 200);
         assert!(latest.body.contains("2.2.0"));
 
-        let sse = app.handle_request(&HttpRequest::new("GET", "/api/v1/streams/updates"));
+        let sse = app.handle_request(&HttpRequest::new("GET", "/api/streams/updates"));
         assert_eq!(sse.status, 200);
         assert!(sse.content_type.starts_with("text/event-stream"));
         assert!(sse.body.contains("event: android_release"));
