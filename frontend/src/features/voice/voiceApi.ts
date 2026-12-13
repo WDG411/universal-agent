@@ -37,7 +37,7 @@ export const DEFAULT_CLONED_VOICES: VoiceProfile[] = [
 
 export async function fetchVoiceCatalog(): Promise<VoiceProfile[]> {
   try {
-    const result = await apiGet<VoiceProfile[]>('/api/v2/voice/voices');
+    const result = await apiGet<VoiceProfile[]>('/api/voice/voices');
     return result.length > 0 ? result : DEFAULT_CLONED_VOICES;
   } catch {
     return DEFAULT_CLONED_VOICES;
@@ -47,5 +47,5 @@ export async function fetchVoiceCatalog(): Promise<VoiceProfile[]> {
 export function createVoiceSessionToken(
   payload: VoiceSessionTokenRequest,
 ): Promise<VoiceSessionTokenResponse> {
-  return apiPost<VoiceSessionTokenResponse>('/api/v2/voice/sessions', payload);
+  return apiPost<VoiceSessionTokenResponse>('/api/voice/sessions', payload);
 }

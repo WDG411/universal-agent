@@ -7,17 +7,17 @@ import type {
 import { apiGet, apiPost } from '@/shared/api/http';
 
 export function loginWithPassword(payload: LoginRequest): Promise<AuthTokenResponse> {
-  return apiPost<AuthTokenResponse>('/api/v2/auth/login', payload, { skipAuth: true });
+  return apiPost<AuthTokenResponse>('/api/auth/login', payload, { skipAuth: true });
 }
 
 export function registerAccount(payload: RegisterRequest): Promise<AuthTokenResponse> {
-  return apiPost<AuthTokenResponse>('/api/v2/auth/register', payload, { skipAuth: true });
+  return apiPost<AuthTokenResponse>('/api/auth/register', payload, { skipAuth: true });
 }
 
 export function fetchCurrentUser(): Promise<AuthUser> {
-  return apiGet<AuthUser>('/api/v2/auth/me');
+  return apiGet<AuthUser>('/api/auth/me');
 }
 
 export function logoutSession(): Promise<void> {
-  return apiPost<void>('/api/v2/auth/logout');
+  return apiPost<void>('/api/auth/logout');
 }

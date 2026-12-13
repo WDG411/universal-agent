@@ -7,22 +7,22 @@ import type {
 import { apiDelete, apiGet, apiPost } from '@/shared/api/http';
 
 export function fetchKnowledgeBases(): Promise<KnowledgeBase[]> {
-  return apiGet<KnowledgeBase[]>('/api/v2/knowledge/bases');
+  return apiGet<KnowledgeBase[]>('/api/knowledge/bases');
 }
 
 export function fetchKnowledgeDocuments(kbId: string): Promise<KnowledgeDocument[]> {
-  return apiGet<KnowledgeDocument[]>(`/api/v2/knowledge/bases/${kbId}/documents`);
+  return apiGet<KnowledgeDocument[]>(`/api/knowledge/bases/${kbId}/documents`);
 }
 
 export function deleteKnowledgeDocument(kbId: string, docId: string): Promise<void> {
-  return apiDelete<void>(`/api/v2/knowledge/bases/${kbId}/documents/${docId}`);
+  return apiDelete<void>(`/api/knowledge/bases/${kbId}/documents/${docId}`);
 }
 
 export function runHybridSearch(
   payload: HybridSearchRequest,
 ): Promise<HybridSearchResponse> {
   return apiPost<HybridSearchResponse>(
-    `/api/v2/knowledge/bases/${payload.kb_id}/search`,
+    `/api/knowledge/bases/${payload.kb_id}/search`,
     {
       query: payload.query,
       top_k: payload.top_k ?? 8,

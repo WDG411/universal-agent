@@ -35,34 +35,34 @@ export const DEFAULT_CHAT_MODELS: ModelOption[] = [
 ];
 
 export function fetchConversations(): Promise<ConversationSummary[]> {
-  return apiGet<ConversationSummary[]>('/api/v2/conversations');
+  return apiGet<ConversationSummary[]>('/api/conversations');
 }
 
 export function createConversation(payload: {
   title?: string;
   model_id: string;
 }): Promise<ConversationSummary> {
-  return apiPost<ConversationSummary>('/api/v2/conversations', payload);
+  return apiPost<ConversationSummary>('/api/conversations', payload);
 }
 
 export function updateConversationPin(
   conversationId: string,
   pinned: boolean,
 ): Promise<ConversationSummary> {
-  return apiPatch<ConversationSummary>(`/api/v2/conversations/${conversationId}`, { pinned });
+  return apiPatch<ConversationSummary>(`/api/conversations/${conversationId}`, { pinned });
 }
 
 export function deleteConversation(conversationId: string): Promise<void> {
-  return apiDelete<void>(`/api/v2/conversations/${conversationId}`);
+  return apiDelete<void>(`/api/conversations/${conversationId}`);
 }
 
 export function fetchConversationMessages(conversationId: string): Promise<ChatMessage[]> {
-  return apiGet<ChatMessage[]>(`/api/v2/conversations/${conversationId}/messages`);
+  return apiGet<ChatMessage[]>(`/api/conversations/${conversationId}/messages`);
 }
 
 export async function fetchChatModels(): Promise<ModelOption[]> {
   try {
-    const models = await apiGet<ModelOption[]>('/api/v2/models');
+    const models = await apiGet<ModelOption[]>('/api/models');
     return models.length > 0 ? models : DEFAULT_CHAT_MODELS;
   } catch {
     return DEFAULT_CHAT_MODELS;
@@ -70,7 +70,7 @@ export async function fetchChatModels(): Promise<ModelOption[]> {
 }
 
 export function submitHitlDecision(payload: HitlDecisionRequest): Promise<void> {
-  return apiPost<void>(`/api/v2/approvals/${payload.approval_id}/decision`, {
+  return apiPost<void>(`/api/approvals/${payload.approval_id}/decision`, {
     decision: payload.decision,
     comment: payload.comment,
   });
@@ -164,7 +164,7 @@ export async function streamChatMessage(
     onReconnect?: (attempt: number, lastEventId: string | null) => void;
   },
 ): Promise<{ lastEventId: string | null }> {
-  return readSseStream(`/api/v2/conversations/${request.conversation_id}/messages:stream`, {
+  return readSseStream(`/api/conversations/${request.conversation_id}/messages:stream`, {
     method: 'POST',
     body: {
       content: request.content,

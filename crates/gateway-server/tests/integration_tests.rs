@@ -44,7 +44,7 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
 
     // 1. Register regular user & admin
     let reg_u = app.handle_request(
-        &HttpRequest::new("POST", "/api/v1/auth/register")
+        &HttpRequest::new("POST", "/api/auth/register")
             .with_body(r#"{"username":"bob","email":"bob@corp.io","password":"BobPassword1","role":"User"}"#),
     );
     assert_eq!(reg_u.status, 201);
@@ -55,14 +55,14 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
         .to_string();
 
     let reg_a = app.handle_request(
-        &HttpRequest::new("POST", "/api/v1/auth/register")
+        &HttpRequest::new("POST", "/api/auth/register")
             .with_body(r#"{"username":"ops","email":"ops@corp.io","password":"OpsPassword1","role":"Admin"}"#),
     );
     assert_eq!(reg_a.status, 201);
 
     let bob_token = parse_json(
         &app.handle_request(
-            &HttpRequest::new("POST", "/api/v1/auth/login")
+            &HttpRequest::new("POST", "/api/auth/login")
                 .with_body(r#"{"identifier":"bob@corp.io","password":"BobPassword1"}"#),
         )
         .body,
@@ -75,7 +75,7 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
 
     let ops_token = parse_json(
         &app.handle_request(
-            &HttpRequest::new("POST", "/api/v1/auth/login")
+            &HttpRequest::new("POST", "/api/auth/login")
                 .with_body(r#"{"identifier":"ops","password":"OpsPassword1"}"#),
         )
         .body,
@@ -89,7 +89,7 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
     // 2. User cannot access admin routes (403)
     assert_eq!(
         app.handle_request(
-            &HttpRequest::new("GET", "/api/v1/admin/users").with_header("Authorization", &bob_bearer)
+            &HttpRequest::new("GET", "/api/admin/users").with_header("Authorization", &bob_bearer)
         )
         .status,
         403
@@ -97,7 +97,7 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
 
     // 3. Admin inspects Bob's password via SEC-02 (Fail-Closed without pubkey, enc:v1 with pubkey, 400 on bad key)
     let admin_bad_pk = app.handle_request(
-        &HttpRequest::new("GET", "/api/v1/admin/users")
+        &HttpRequest::new("GET", "/api/admin/users")
             .with_header("Authorization", &ops_bearer)
             .with_header("X-Client-Pubkey", "!!!not-a-key!!!"),
     );
@@ -107,7 +107,7 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
     let pk_b64 = make_test_spki_pubkey_b64(b"admin-console");
     let pk = parse_client_pubkey_header(Some(&pk_b64)).unwrap().unwrap();
     let admin_users = app.handle_request(
-        &HttpRequest::new("GET", "/api/v1/admin/users")
+        &HttpRequest::new("GET", "/api/admin/users")
             .with_header("Authorization", &ops_bearer)
             .with_header("X-Client-Pubkey", &pk_b64),
     );
@@ -131,7 +131,7 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
     // 4. Create conversations, pin, update compliance lock-free, verify SSE violation
     let c1 = parse_json(
         &app.handle_request(
-            &HttpRequest::new("POST", "/api/v1/conversations")
+            &HttpRequest::new("POST", "/api/conversations")
                 .with_header("Authorization", &bob_bearer)
                 .with_body(r#"{"title":"First","model_id":"deepseek-v3"}"#),
         )
@@ -143,25 +143,25 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
     .to_string();
 
     let comp = app.handle_request(
-        &HttpRequest::new("PATCH", &format!("/api/v1/conversations/{}/compliance", c1))
+        &HttpRequest::new("PATCH", &format!("/api/conversations/{}/compliance", c1))
             .with_header("Authorization", &ops_bearer)
             .with_body(r#"{"expected":"pending","compliance_status":"flagged","reason":"policy check"}"#),
     );
     assert_eq!(comp.status, 200);
-    let sse = app.handle_request(&HttpRequest::new("GET", &format!("/api/v1/streams/{}", c1)));
+    let sse = app.handle_request(&HttpRequest::new("GET", &format!("/api/streams/{}", c1)));
     assert_eq!(sse.status, 200);
     assert!(sse.body.contains("event: compliance_violation"));
 
     // 5. Admin resets Bob's password => Bob's old token is immediately revoked (401)
     let reset = app.handle_request(
-        &HttpRequest::new("POST", &format!("/api/v1/admin/users/{}/reset-password", bob_id))
+        &HttpRequest::new("POST", &format!("/api/admin/users/{}/reset-password", bob_id))
             .with_header("Authorization", &ops_bearer)
             .with_body(r#"{"new_password":"BobNewPassword2"}"#),
     );
     assert_eq!(reset.status, 200);
     assert_eq!(
         app.handle_request(
-            &HttpRequest::new("GET", "/api/v1/conversations")
+            &HttpRequest::new("GET", "/api/conversations")
                 .with_header("Authorization", &bob_bearer)
         )
         .status,

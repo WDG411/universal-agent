@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { AuthUser } from '@/protocol/auth';
 import { configureAuthTokenProvider, configureUnauthorizedHandler } from '@/shared/api/http';
 
-const STORAGE_KEY = 'agent_react_v2_auth';
+const STORAGE_KEY = 'agent_react_auth';
 
 interface PersistedAuth {
   accessToken: string;
