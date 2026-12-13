@@ -20,6 +20,12 @@ export interface RegisterRequest {
   display_name: string;
   email: string;
   password: string;
+  verification_code: string;
+}
+
+export interface SendVerificationCodeResponse {
+  sent: boolean;
+  expires_in: number;
 }
 
 export interface AuthTokenResponse {

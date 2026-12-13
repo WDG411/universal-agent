@@ -372,6 +372,51 @@ impl ConsoleService {
         Ok(out)
     }
 
+
+    /// Admin-only SEC-02 single-user password reveal.
+    pub fn admin_reveal_user_password(
+        &self,
+        principal: &AuthPrincipal,
+        target_user_id: &str,
+        client_pubkey_header: Option<&str>,
+    ) -> Result<(String, Option<String>, u16), ConsoleError> {
+        AuthService::require_role(principal, Role::Admin)?;
+        let pubkey_opt = parse_client_pubkey_header(client_pubkey_header)?;
+        let user = self
+            .users
+            .find_by_id(target_user_id)
+            .ok_or_else(|| ConsoleError::NotFound(format!("user {}", target_user_id)))?;
+        let envelope = match pubkey_opt.as_ref() {
+            None => None,
+            Some(pk) => {
+                let (_, plain_bytes) = self.cipher.decrypt_reversible(&user.password_hash)?;
+                let plain = String::from_utf8(plain_bytes)
+                    .map_err(|_| ConsoleError::Crypto(CryptoError::InvalidUtf8))?;
+                wrap_optional_secret(self.cipher.as_ref(), Some(pk), &plain)?
+            }
+        };
+        Ok((user.id, envelope, user.password_key_version))
+    }
+
+    /// Admin-only toggle announcement active/published state.
+    pub fn admin_set_announcement_active(
+        &self,
+        principal: &AuthPrincipal,
+        announcement_id: &str,
+        active: bool,
+    ) -> Result<Announcement, ConsoleError> {
+        AuthService::require_role(principal, Role::Admin)?;
+        let mut ann = self
+            .store
+            .list_announcements(false)
+            .into_iter()
+            .find(|a| a.id == announcement_id)
+            .ok_or_else(|| ConsoleError::NotFound(format!("announcement {}", announcement_id)))?;
+        ann.active = active;
+        self.store.save_announcement(ann.clone());
+        Ok(ann)
+    }
+
     /// Admin-assisted password reset: re-encrypts under active SEC-01 key version and revokes
     /// all active sessions for the target user.
     pub fn admin_reset_user_password(

@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Lock, Mail, ShieldCheck, Sparkles, User } from 'lucide-react';
+import { KeyRound, Lock, Mail, ShieldCheck, Sparkles, User } from 'lucide-react';
 import { toast } from 'sonner';
 import { HttpError } from '@/shared/api/http';
-import { loginWithPassword, registerAccount } from './authApi';
+import { loginWithPassword, registerAccount, sendVerificationCode } from './authApi';
 import { useAuthStore } from './authStore';
 
 type AuthMode = 'login' | 'register';
@@ -17,15 +17,49 @@ export function AuthPage() {
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
+  const [verificationCode, setVerificationCode] = useState('');
   const [password, setPassword] = useState('');
+  const [sendingCode, setSendingCode] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cooldown <= 0) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      setCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
 
   const redirectTo =
     (location.state as { from?: string } | null)?.from &&
     (location.state as { from?: string }).from !== '/login'
       ? (location.state as { from: string }).from
       : '/';
+
+  async function handleSendCode() {
+    setErrorMessage(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setErrorMessage('请先输入有效的邮箱地址');
+      return;
+    }
+    setSendingCode(true);
+    try {
+      await sendVerificationCode(trimmedEmail);
+      setCooldown(60);
+      toast.success('验证码已发送至邮箱，10 分钟内有效');
+    } catch (err) {
+      const message =
+        err instanceof HttpError ? err.message : '验证码发送失败，请稍后重试';
+      setErrorMessage(message);
+    } finally {
+      setSendingCode(false);
+    }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -37,9 +71,15 @@ export function AuthPage() {
       return;
     }
 
-    if (mode === 'register' && (!displayName.trim() || !email.trim())) {
-      setErrorMessage('请完整填写昵称与邮箱');
-      return;
+    if (mode === 'register') {
+      if (!displayName.trim() || !email.trim()) {
+        setErrorMessage('请完整填写昵称与邮箱');
+        return;
+      }
+      if (!verificationCode.trim()) {
+        setErrorMessage('请输入邮箱验证码');
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -52,6 +92,7 @@ export function AuthPage() {
               display_name: displayName.trim(),
               email: email.trim(),
               password,
+              verification_code: verificationCode.trim(),
             });
       setSession(response.access_token, response.user);
       toast.success(mode === 'login' ? '登录成功' : '注册成功');
@@ -151,6 +192,36 @@ export function AuthPage() {
                     placeholder="name@example.com"
                     className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
                   />
+                </div>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-700">邮箱验证码</span>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={verificationCode}
+                      onChange={(e) => setVerificationCode(e.target.value)}
+                      placeholder="6 位数字验证码"
+                      className="w-full rounded-lg border border-slate-200 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sendingCode || cooldown > 0}
+                    onClick={() => void handleSendCode()}
+                    className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {sendingCode
+                      ? '发送中'
+                      : cooldown > 0
+                        ? `${cooldown}s 后重试`
+                        : '获取验证码'}
+                  </button>
                 </div>
               </label>
             </>

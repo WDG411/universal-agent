@@ -84,6 +84,8 @@ pub enum AuthError {
     InvalidToken(String),
     Forbidden,
     UserNotFound(String),
+    RateLimited(u64),
+    InvalidVerificationCode(String),
     Crypto(CryptoError),
 }
 
@@ -98,6 +100,8 @@ impl fmt::Display for AuthError {
             AuthError::InvalidToken(m) => write!(f, "invalid token: {}", m),
             AuthError::Forbidden => write!(f, "forbidden: insufficient permissions"),
             AuthError::UserNotFound(id) => write!(f, "user not found: {}", id),
+            AuthError::RateLimited(secs) => write!(f, "please wait {}s before requesting another code", secs),
+            AuthError::InvalidVerificationCode(m) => write!(f, "invalid verification code: {}", m),
             AuthError::Crypto(e) => write!(f, "crypto error: {}", e),
         }
     }
@@ -310,6 +314,13 @@ impl SessionStore for InMemorySessionStore {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EmailCodeEntry {
+    code: String,
+    issued_at: u64,
+    expires_at: u64,
+}
+
 /// Core authentication & RBAC service.
 pub struct AuthService {
     users: Arc<dyn UserStore>,
@@ -318,6 +329,7 @@ pub struct AuthService {
     jwt_secret: Vec<u8>,
     jwt_ttl_secs: u64,
     id_seq: AtomicU64,
+    email_codes: RwLock<BTreeMap<String, EmailCodeEntry>>,
 }
 
 impl AuthService {
@@ -335,6 +347,7 @@ impl AuthService {
             jwt_secret,
             jwt_ttl_secs,
             id_seq: AtomicU64::new(1),
+            email_codes: RwLock::new(BTreeMap::new()),
         }
     }
 
@@ -348,6 +361,73 @@ impl AuthService {
 
     pub fn cipher(&self) -> &Arc<dyn CipherEngine> {
         &self.cipher
+    }
+
+
+    /// Issue a 6-digit email verification code (60s cooldown, 10min TTL).
+    pub fn issue_email_code(&self, email: &str) -> Result<String, AuthError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        if !email_norm.contains('@') || !email_norm.contains('.') || email_norm.len() < 5 {
+            return Err(AuthError::InvalidInput("invalid email address".to_string()));
+        }
+        let now = unix_now_secs();
+        let mut guard = self
+            .email_codes
+            .write()
+            .expect("email_codes lock poisoned");
+        if let Some(existing) = guard.get(&email_norm) {
+            let elapsed = now.saturating_sub(existing.issued_at);
+            if elapsed < 60 {
+                return Err(AuthError::RateLimited(60 - elapsed));
+            }
+        }
+        let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
+        let entropy = now
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(seq.wrapping_mul(1442695040888963407))
+            ^ (email_norm.len() as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        let code = format!("{:06}", (entropy % 900_000) + 100_000);
+        guard.insert(
+            email_norm,
+            EmailCodeEntry {
+                code: code.clone(),
+                issued_at: now,
+                expires_at: now + 600,
+            },
+        );
+        Ok(code)
+    }
+
+    /// Verify and consume a 6-digit email verification code.
+    pub fn verify_email_code(&self, email: &str, code: &str) -> Result<(), AuthError> {
+        let email_norm = email.trim().to_ascii_lowercase();
+        let code_norm = code.trim();
+        if code_norm.is_empty() {
+            return Err(AuthError::InvalidVerificationCode(
+                "verification code is required".to_string(),
+            ));
+        }
+        let now = unix_now_secs();
+        let mut guard = self
+            .email_codes
+            .write()
+            .expect("email_codes lock poisoned");
+        let entry = guard.get(&email_norm).cloned().ok_or_else(|| {
+            AuthError::InvalidVerificationCode("code not found or expired".to_string())
+        })?;
+        if now > entry.expires_at {
+            guard.remove(&email_norm);
+            return Err(AuthError::InvalidVerificationCode(
+                "code has expired".to_string(),
+            ));
+        }
+        if !crate::crypto::constant_time_eq(entry.code.as_bytes(), code_norm.as_bytes()) {
+            return Err(AuthError::InvalidVerificationCode(
+                "incorrect verification code".to_string(),
+            ));
+        }
+        guard.remove(&email_norm);
+        Ok(())
     }
 
     /// Register a new user with SEC-01 reversible encrypted password storage.

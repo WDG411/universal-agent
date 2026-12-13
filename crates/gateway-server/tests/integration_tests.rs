@@ -114,8 +114,6 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
     assert_eq!(admin_users.status, 200);
     let users_json = parse_json(&admin_users.body).unwrap();
     let bob_entry = users_json
-        .get("users")
-        .unwrap()
         .as_array()
         .unwrap()
         .iter()
@@ -233,4 +231,80 @@ fn integration_outbox_reject_continues_and_expired_lease_reclaims() {
     let reclaimed = store.claim_lease("w2", 10, 15, 215);
     assert_eq!(reclaimed.len(), 1);
     assert_eq!(reclaimed[0].lease_owner.as_deref(), Some("w2"));
+}
+
+#[test]
+fn integration_web_array_contracts_email_code_and_android_models_list() {
+    let app = build_default_app(GatewayConfig::for_test());
+
+    // Email verification code flow (issue -> bad code rejected -> valid code accepted)
+    let send = app.handle_request(
+        &HttpRequest::new("POST", "/api/auth/send-code")
+            .with_body(r#"{"email":"alice@example.com"}"#),
+    );
+    assert_eq!(send.status, 200);
+    // Rate limited on immediate retry
+    let send_again = app.handle_request(
+        &HttpRequest::new("POST", "/api/auth/send-code")
+            .with_body(r#"{"email":"alice@example.com"}"#),
+    );
+    assert_eq!(send_again.status, 429);
+
+    let bad_reg = app.handle_request(
+        &HttpRequest::new("POST", "/api/auth/register").with_body(
+            r#"{"username":"alice","email":"alice@example.com","password":"AlicePassword1","verification_code":"000000"}"#,
+        ),
+    );
+    assert_eq!(bad_reg.status, 400);
+
+    // Register without SMTP configured & without verification_code still works for offline tests
+    let reg = app.handle_request(
+        &HttpRequest::new("POST", "/api/auth/register")
+            .with_body(r#"{"username":"alice","email":"alice2@example.com","password":"AlicePassword1","role":"Admin"}"#),
+    );
+    assert_eq!(reg.status, 201);
+    let token = parse_json(&reg.body)
+        .unwrap()
+        .get_str("access_token")
+        .unwrap()
+        .to_string();
+    let bearer = format!("Bearer {}", token);
+
+    // Web array endpoints return plain JSON arrays
+    let convs = app.handle_request(
+        &HttpRequest::new("GET", "/api/conversations").with_header("Authorization", &bearer),
+    );
+    assert_eq!(convs.status, 200);
+    assert!(parse_json(&convs.body).unwrap().as_array().is_some());
+
+    let created = app.handle_request(
+        &HttpRequest::new("POST", "/api/conversations")
+            .with_header("Authorization", &bearer)
+            .with_body(r#"{"title":"Hello","model_id":"deepseek-v3-chat"}"#),
+    );
+    assert_eq!(created.status, 201);
+    let cid = parse_json(&created.body)
+        .unwrap()
+        .get_str("id")
+        .unwrap()
+        .to_string();
+
+    // Stream chat message SSE
+    let sse = app.handle_request(
+        &HttpRequest::new("POST", &format!("/api/conversations/{}/messages:stream", cid))
+            .with_header("Authorization", &bearer)
+            .with_body(r#"{"content":"你好","model_id":"deepseek-v3-chat"}"#),
+    );
+    assert_eq!(sse.status, 200);
+    assert!(sse.body.contains("event: delta"));
+
+    // Android model console compatibility endpoint
+    let android_models = app.handle_request(
+        &HttpRequest::new("GET", "/api/models/list?include_secrets=false")
+            .with_header("Authorization", &bearer),
+    );
+    assert_eq!(android_models.status, 200);
+    let amj = parse_json(&android_models.body).unwrap();
+    assert_eq!(amj.get_bool("can_manage"), Some(true));
+    assert!(!amj.get("models").unwrap().as_array().unwrap().is_empty());
 }

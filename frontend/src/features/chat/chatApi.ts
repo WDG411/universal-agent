@@ -34,8 +34,22 @@ export const DEFAULT_CHAT_MODELS: ModelOption[] = [
   },
 ];
 
-export function fetchConversations(): Promise<ConversationSummary[]> {
-  return apiGet<ConversationSummary[]>('/api/conversations');
+function unwrapList<T>(value: unknown, key: string): T[] {
+  if (Array.isArray(value)) {
+    return value as T[];
+  }
+  if (value && typeof value === 'object') {
+    const nested = (value as Record<string, unknown>)[key];
+    if (Array.isArray(nested)) {
+      return nested as T[];
+    }
+  }
+  return [];
+}
+
+export async function fetchConversations(): Promise<ConversationSummary[]> {
+  const res = await apiGet<unknown>('/api/conversations');
+  return unwrapList<ConversationSummary>(res, 'items');
 }
 
 export function createConversation(payload: {
@@ -56,13 +70,15 @@ export function deleteConversation(conversationId: string): Promise<void> {
   return apiDelete<void>(`/api/conversations/${conversationId}`);
 }
 
-export function fetchConversationMessages(conversationId: string): Promise<ChatMessage[]> {
-  return apiGet<ChatMessage[]>(`/api/conversations/${conversationId}/messages`);
+export async function fetchConversationMessages(conversationId: string): Promise<ChatMessage[]> {
+  const res = await apiGet<unknown>(`/api/conversations/${conversationId}/messages`);
+  return unwrapList<ChatMessage>(res, 'messages');
 }
 
 export async function fetchChatModels(): Promise<ModelOption[]> {
   try {
-    const models = await apiGet<ModelOption[]>('/api/models');
+    const res = await apiGet<unknown>('/api/models');
+    const models = unwrapList<ModelOption>(res, 'models');
     return models.length > 0 ? models : DEFAULT_CHAT_MODELS;
   } catch {
     return DEFAULT_CHAT_MODELS;
