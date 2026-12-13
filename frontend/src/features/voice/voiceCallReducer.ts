@@ -59,7 +59,7 @@ export type VoiceCallAction =
   | { type: 'SET_ERROR'; message: string }
   | { type: 'SIGNALING_EVENT'; event: VoiceSignalingEvent };
 
-export const DEFAULT_VOICE_ID = 'cosyvoice2-zh-female-warm';
+export const DEFAULT_VOICE_ID = '';
 
 export const initialVoiceCallState: VoiceCallState = {
   phase: 'idle',

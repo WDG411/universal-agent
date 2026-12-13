@@ -65,6 +65,7 @@ pub struct GatewayConfig {
     pub redis_url: Option<String>,
     /// Optional production PostgreSQL TCP address (`POSTGRES_ADDR`, e.g. `127.0.0.1:5432`).
     pub postgres_addr: Option<String>,
+    pub database_url: Option<String>,
     /// Optional production MinIO HTTP endpoint (`MINIO_ENDPOINT`, e.g. `http://127.0.0.1:9000`).
     pub minio_endpoint: Option<String>,
     /// Optional production Milvus HTTP endpoint (`MILVUS_ENDPOINT`, e.g. `http://127.0.0.1:9091`).
@@ -141,6 +142,7 @@ impl GatewayConfig {
 
         let redis_url = get_non_empty("REDIS_URL");
         let postgres_addr = get_non_empty("POSTGRES_ADDR");
+        let database_url = get_non_empty("DATABASE_URL");
         let minio_endpoint = get_non_empty("MINIO_ENDPOINT");
         let milvus_endpoint = get_non_empty("MILVUS_ENDPOINT");
         let rabbitmq_addr = get_non_empty("RABBITMQ_ADDR");
@@ -174,6 +176,7 @@ impl GatewayConfig {
             graceful_shutdown_secs,
             redis_url,
             postgres_addr,
+            database_url,
             minio_endpoint,
             milvus_endpoint,
             rabbitmq_addr,
@@ -226,6 +229,7 @@ impl GatewayConfig {
             graceful_shutdown_secs: 5,
             redis_url: None,
             postgres_addr: None,
+            database_url: None,
             minio_endpoint: None,
             milvus_endpoint: None,
             rabbitmq_addr: None,

@@ -67,7 +67,7 @@ export interface ChatState {
   setHighlightedCitation: (citation: CitationRef | null) => void;
 }
 
-export const DEFAULT_MODEL_ID = 'deepseek-v3-chat';
+export const DEFAULT_MODEL_ID = '';
 
 export const useChatStore = create<ChatState>((set) => ({
   conversations: [],

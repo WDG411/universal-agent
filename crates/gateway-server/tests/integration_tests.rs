@@ -234,16 +234,15 @@ fn integration_outbox_reject_continues_and_expired_lease_reclaims() {
 }
 
 #[test]
-fn integration_web_array_contracts_email_code_and_android_models_list() {
+fn integration_user_owned_models_zero_fakes_and_email_code() {
     let app = build_default_app(GatewayConfig::for_test());
 
-    // Email verification code flow (issue -> bad code rejected -> valid code accepted)
+    // Email verification code flow
     let send = app.handle_request(
         &HttpRequest::new("POST", "/api/auth/send-code")
             .with_body(r#"{"email":"alice@example.com"}"#),
     );
     assert_eq!(send.status, 200);
-    // Rate limited on immediate retry
     let send_again = app.handle_request(
         &HttpRequest::new("POST", "/api/auth/send-code")
             .with_body(r#"{"email":"alice@example.com"}"#),
@@ -257,7 +256,7 @@ fn integration_web_array_contracts_email_code_and_android_models_list() {
     );
     assert_eq!(bad_reg.status, 400);
 
-    // Register without SMTP configured & without verification_code still works for offline tests
+    // Register user without SMTP configured
     let reg = app.handle_request(
         &HttpRequest::new("POST", "/api/auth/register")
             .with_body(r#"{"username":"alice","email":"alice2@example.com","password":"AlicePassword1","role":"Admin"}"#),
@@ -270,7 +269,18 @@ fn integration_web_array_contracts_email_code_and_android_models_list() {
         .to_string();
     let bearer = format!("Bearer {}", token);
 
-    // Web array endpoints return plain JSON arrays
+    // 1. ZERO fake models before user configures their own platform & API key!
+    let empty_models = app.handle_request(
+        &HttpRequest::new("GET", "/api/models").with_header("Authorization", &bearer),
+    );
+    assert_eq!(empty_models.status, 200);
+    assert!(parse_json(&empty_models.body)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // 2. Streaming chat without configured model fails explicitly (NO fake canned reply!)
     let convs = app.handle_request(
         &HttpRequest::new("GET", "/api/conversations").with_header("Authorization", &bearer),
     );
@@ -280,7 +290,7 @@ fn integration_web_array_contracts_email_code_and_android_models_list() {
     let created = app.handle_request(
         &HttpRequest::new("POST", "/api/conversations")
             .with_header("Authorization", &bearer)
-            .with_body(r#"{"title":"Hello","model_id":"deepseek-v3-chat"}"#),
+            .with_body(r#"{"title":"Hello"}"#),
     );
     assert_eq!(created.status, 201);
     let cid = parse_json(&created.body)
@@ -289,16 +299,63 @@ fn integration_web_array_contracts_email_code_and_android_models_list() {
         .unwrap()
         .to_string();
 
-    // Stream chat message SSE
-    let sse = app.handle_request(
+    let no_model_stream = app.handle_request(
         &HttpRequest::new("POST", &format!("/api/conversations/{}/messages:stream", cid))
             .with_header("Authorization", &bearer)
-            .with_body(r#"{"content":"你好","model_id":"deepseek-v3-chat"}"#),
+            .with_body(r#"{"content":"你好"}"#),
     );
-    assert_eq!(sse.status, 200);
-    assert!(sse.body.contains("event: delta"));
+    assert_eq!(no_model_stream.status, 400);
+    assert!(no_model_stream.body.contains("NO_MODEL_CONFIGURED"));
 
-    // Android model console compatibility endpoint
+    // 3. User adds their own platform + API key + model + role binding
+    let plat = app.handle_request(
+        &HttpRequest::new("POST", "/api/models/platforms/create")
+            .with_header("Authorization", &bearer)
+            .with_body(r#"{"name":"My DeepSeek","provider":"deepseek","base_url":"https://api.deepseek.com/v1","api_key":"sk-user-own-key"}"#),
+    );
+    assert_eq!(plat.status, 201);
+    let plat_id = parse_json(&plat.body)
+        .unwrap()
+        .get_str("id")
+        .unwrap()
+        .to_string();
+
+    let mdl = app.handle_request(
+        &HttpRequest::new("POST", "/api/models/create")
+            .with_header("Authorization", &bearer)
+            .with_body(&format!(
+                r#"{{"display_name":"DeepSeek Chat","upstream_name":"deepseek-chat","platform_id":"{}","kind":"chat","enabled":true}}"#,
+                plat_id
+            )),
+    );
+    assert_eq!(mdl.status, 201);
+    let mdl_id = parse_json(&mdl.body)
+        .unwrap()
+        .get_str("id")
+        .unwrap()
+        .to_string();
+
+    let bind = app.handle_request(
+        &HttpRequest::new("POST", "/api/models/set-role")
+            .with_header("Authorization", &bearer)
+            .with_body(&format!(r#"{{"role":"normal","model_id":"{}"}}"#, mdl_id)),
+    );
+    assert_eq!(bind.status, 200);
+
+    // 4. Both Web /api/models and Android /api/models/list now return the user's real model
+    let web_models = app.handle_request(
+        &HttpRequest::new("GET", "/api/models").with_header("Authorization", &bearer),
+    );
+    assert_eq!(web_models.status, 200);
+    assert_eq!(
+        parse_json(&web_models.body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
     let android_models = app.handle_request(
         &HttpRequest::new("GET", "/api/models/list?include_secrets=false")
             .with_header("Authorization", &bearer),
@@ -306,5 +363,6 @@ fn integration_web_array_contracts_email_code_and_android_models_list() {
     assert_eq!(android_models.status, 200);
     let amj = parse_json(&android_models.body).unwrap();
     assert_eq!(amj.get_bool("can_manage"), Some(true));
-    assert!(!amj.get("models").unwrap().as_array().unwrap().is_empty());
+    assert_eq!(amj.get("platforms").unwrap().as_array().unwrap().len(), 1);
+    assert_eq!(amj.get("models").unwrap().as_array().unwrap().len(), 1);
 }

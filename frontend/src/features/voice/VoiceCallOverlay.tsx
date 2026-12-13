@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { decodeVoiceSignalingEvent } from '@/protocol/voice';
 import { PillBadge } from '@/shared/components/PillBadge';
-import { createVoiceSessionToken, DEFAULT_CLONED_VOICES, fetchVoiceCatalog } from './voiceApi';
+import { createVoiceSessionToken, fetchVoiceCatalog } from './voiceApi';
 import {
   initialVoiceCallState,
   voiceCallReducer,
@@ -76,10 +76,16 @@ export function VoiceCallOverlay({
   const audioContainerRef = useRef<HTMLDivElement | null>(null);
   const audioElementsRef = useRef<HTMLAudioElement[]>([]);
 
-  const { data: voices = DEFAULT_CLONED_VOICES } = useQuery({
+  const { data: voices = [] } = useQuery({
     queryKey: ['voice-catalog'],
     queryFn: fetchVoiceCatalog,
   });
+
+  useEffect(() => {
+    if (voices.length > 0 && !voices.some((v) => v.id === state.selectedVoiceId)) {
+      dispatch({ type: 'SELECT_VOICE', voiceId: voices[0].id });
+    }
+  }, [voices, state.selectedVoiceId]);
 
   useEffect(() => {
     if (state.playbackStatus === 'soft_paused') {

@@ -9,31 +9,6 @@ import type {
 import { apiDelete, apiGet, apiPatch, apiPost } from '@/shared/api/http';
 import { readSseStream, type SseFrame } from '@/shared/api/sseStream';
 
-export const DEFAULT_CHAT_MODELS: ModelOption[] = [
-  {
-    id: 'deepseek-v3-chat',
-    label: 'DeepSeek V3',
-    provider: 'DeepSeek',
-    is_free: true,
-    context_window: 65_536,
-  },
-  {
-    id: 'qwen-2.5-72b-instruct',
-    label: 'Qwen 2.5 72B',
-    provider: 'Qwen',
-    is_free: true,
-    context_window: 131_072,
-  },
-  {
-    id: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro',
-    provider: 'Google',
-    is_free: false,
-    context_window: 1_000_000,
-    supports_vision: true,
-  },
-];
-
 function unwrapList<T>(value: unknown, key: string): T[] {
   if (Array.isArray(value)) {
     return value as T[];
@@ -76,13 +51,8 @@ export async function fetchConversationMessages(conversationId: string): Promise
 }
 
 export async function fetchChatModels(): Promise<ModelOption[]> {
-  try {
-    const res = await apiGet<unknown>('/api/models');
-    const models = unwrapList<ModelOption>(res, 'models');
-    return models.length > 0 ? models : DEFAULT_CHAT_MODELS;
-  } catch {
-    return DEFAULT_CHAT_MODELS;
-  }
+  const res = await apiGet<unknown>('/api/models');
+  return unwrapList<ModelOption>(res, 'models');
 }
 
 export function submitHitlDecision(payload: HitlDecisionRequest): Promise<void> {

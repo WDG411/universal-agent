@@ -1,6 +1,6 @@
 //! `gateway-server`: agent-react Rust control-plane gateway crate.
-//! Pure Rust standard library (zero external dependencies) with trait abstractions
-//! for PostgreSQL, Redis Streams, RabbitMQ, MinIO, Milvus, and pluggable `CipherEngine`.
+//! Pure Rust standard library (zero external dependencies) with real PostgreSQL Wire Protocol v3,
+//! Redis Streams, MinIO, Milvus, and user-configured upstream LLM streaming adapters.
 
 pub mod auth;
 pub mod config;
@@ -9,22 +9,30 @@ pub mod conversations;
 pub mod crypto;
 pub mod http;
 pub mod json;
+pub mod llm;
 pub mod models;
 pub mod mq;
+pub mod pg;
+pub mod pg_stores;
 pub mod prod_adapters;
 pub mod streams;
 pub mod updates;
 
 use std::sync::Arc;
 
-use auth::{AuthService, InMemorySessionStore, InMemoryUserStore, Role};
+use auth::{AuthService, InMemorySessionStore, InMemoryUserStore, Role, UserStore};
 use config::GatewayConfig;
 use console::{ConsoleService, InMemoryConsoleStore};
-use conversations::{ConversationService, InMemoryConversationStore};
-use crypto::StdCipherEngine;
+use conversations::{ConversationService, ConversationStore, InMemoryConversationStore};
+use crypto::{unix_now_secs, CipherEngine, StdCipherEngine};
 use http::GatewayApp;
 use models::{InMemoryModelStore, ModelService};
 use mq::{InMemoryMilvusClient, InMemoryMinioClient, MilvusClient, MinioClient};
+use pg::PgClient;
+use pg_stores::{
+    InMemoryModelCatalogStore, ModelCatalogStore, PgConversationStore, PgModelCatalogStore,
+    PgUserStore, UserModelCatalogService,
+};
 use prod_adapters::{
     HttpDependencyProbe, HttpMilvusClient, HttpMinioClient, TcpRedisStreamBackend,
 };
@@ -32,10 +40,33 @@ use streams::{EventStreamHub, InMemoryRedisStreamBackend, RedisStreamBackend};
 use updates::{InMemoryReleaseStore, UpdateService};
 
 /// Construct a [`GatewayApp`] wired from [`GatewayConfig`].
-/// Uses real TCP/HTTP/RESP2 production adapters when middleware endpoints are configured
-/// in environment variables, and falls back to in-memory implementations by default.
+/// Connects to real PostgreSQL (`DATABASE_URL`), Redis, MinIO, and Milvus when configured,
+/// and falls back to empty in-memory stores for offline unit tests (ZERO fake models/data).
 pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
-    let users = Arc::new(InMemoryUserStore::new());
+    let pg_client = config
+        .database_url
+        .as_deref()
+        .and_then(|url| match PgClient::from_url(url) {
+            Ok(client) => match client.ping() {
+                Ok(()) => {
+                    eprintln!("gateway-server connected to PostgreSQL");
+                    Some(client)
+                }
+                Err(err) => {
+                    eprintln!("gateway-server PostgreSQL ping failed (falling back): {}", err);
+                    None
+                }
+            },
+            Err(err) => {
+                eprintln!("gateway-server invalid DATABASE_URL: {}", err);
+                None
+            }
+        });
+
+    let users: Arc<dyn UserStore> = match pg_client.clone() {
+        Some(pg) => Arc::new(PgUserStore::new(pg)),
+        None => Arc::new(InMemoryUserStore::new()),
+    };
     let sessions = Arc::new(InMemorySessionStore::new());
     let cipher = Arc::new(StdCipherEngine::new(
         config.active_key_version,
@@ -75,47 +106,34 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         config.bootstrap_admin_email.as_deref(),
         config.bootstrap_admin_password.as_deref(),
     ) {
-        if let Err(err) = auth.register(username, email, password, Role::Admin) {
+        if let Some(existing) = users.find_by_identifier(username) {
+            if !existing.password_hash.starts_with("pwd:") {
+                let ver = cipher.active_key_version();
+                if let Ok(reencrypted) = cipher.encrypt_reversible(ver, password.as_bytes()) {
+                    let _ = users.update_password(&existing.id, reencrypted, ver, unix_now_secs());
+                }
+            }
+        } else if let Err(err) = auth.register(username, email, password, Role::Admin) {
             eprintln!("gateway-server bootstrap admin skipped: {}", err);
         }
     }
 
-    let conversations = Arc::new(ConversationService::new(
-        Arc::new(InMemoryConversationStore::new()),
-        streams.clone(),
+    let conv_store: Arc<dyn ConversationStore> = match pg_client.clone() {
+        Some(pg) => Arc::new(PgConversationStore::new(pg)),
+        None => Arc::new(InMemoryConversationStore::new()),
+    };
+    let conversations = Arc::new(ConversationService::new(conv_store, streams.clone()));
+
+    let model_catalog_store: Arc<dyn ModelCatalogStore> = match pg_client {
+        Some(pg) => Arc::new(PgModelCatalogStore::new(pg)),
+        None => Arc::new(InMemoryModelCatalogStore::new()),
+    };
+    let model_catalog = Arc::new(UserModelCatalogService::new(
+        model_catalog_store,
+        cipher.clone(),
     ));
+
     let models = Arc::new(ModelService::new(Arc::new(InMemoryModelStore::new())));
-    for entry in [
-        models::ModelCatalogEntry {
-            id: "deepseek-v3-chat".to_string(),
-            provider: "DeepSeek".to_string(),
-            display_name: "DeepSeek V3".to_string(),
-            context_window: 65_536,
-            enabled: true,
-            daily_token_quota: 200_000,
-            rpm_limit: 60,
-        },
-        models::ModelCatalogEntry {
-            id: "qwen-2.5-72b-instruct".to_string(),
-            provider: "Qwen".to_string(),
-            display_name: "Qwen 2.5 72B".to_string(),
-            context_window: 131_072,
-            enabled: true,
-            daily_token_quota: 200_000,
-            rpm_limit: 60,
-        },
-        models::ModelCatalogEntry {
-            id: "gemini-2.5-pro".to_string(),
-            provider: "Google".to_string(),
-            display_name: "Gemini 2.5 Pro".to_string(),
-            context_window: 1_000_000,
-            enabled: true,
-            daily_token_quota: 200_000,
-            rpm_limit: 60,
-        },
-    ] {
-        models.register_model(entry);
-    }
     let console = Arc::new(ConsoleService::new(
         Arc::new(InMemoryConsoleStore::new()),
         users,
@@ -134,6 +152,7 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         auth,
         conversations,
         models,
+        model_catalog,
         console,
         updates,
         streams,
@@ -161,5 +180,11 @@ mod tests {
             .expect("bootstrap admin login");
         assert_eq!(login.role, Role::Admin);
         assert_eq!(login.username, "admin");
+        // Zero hardcoded fake models!
+        assert!(app
+            .model_catalog
+            .list_models(&login.user_id, true)
+            .unwrap()
+            .is_empty());
     }
 }
