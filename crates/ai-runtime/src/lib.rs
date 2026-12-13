@@ -1,5 +1,5 @@
-//! `ai-runtime` — agent-react v2 pure-Rust AI orchestration, hybrid RAG retrieval,
-//! voice inference bridge, and RabbitMQ worker library.
+//! `ai-runtime` — agent-react pure-Rust AI orchestration, hybrid RAG retrieval,
+//! voice inference bridge, RabbitMQ worker library, and production HTTP/SSE/PCM adapters.
 //!
 //! Design invariants:
 //! - Zero external crate dependencies (pure Rust `std`, compatible with `rustc 1.63.0`).
@@ -12,6 +12,8 @@
 //!   native 24 kHz mono s16le PCM output.
 
 pub mod agent;
+pub mod http_client;
+pub mod prod_adapters;
 pub mod rag;
 pub mod voice_bridge;
 pub mod workers;

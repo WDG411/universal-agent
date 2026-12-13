@@ -1,5 +1,7 @@
 //! Runtime configuration loaded from environment variables.
-//! Supports `APP_GIT_SHA`, `APP_DEPLOYED_AT`, `APP_SECRET_KEY`, and `GATEWAY_LISTEN_ADDR`.
+//! Supports `APP_GIT_SHA`, `APP_DEPLOYED_AT`, `APP_SECRET_KEY`, `GATEWAY_LISTEN_ADDR`,
+//! and optional production middleware endpoints (`REDIS_URL`, `POSTGRES_ADDR`,
+//! `MINIO_ENDPOINT`, `MILVUS_ENDPOINT`, `RABBITMQ_ADDR`, `COSYVOICE_ENDPOINT`).
 
 use std::collections::BTreeMap;
 use std::env;
@@ -58,6 +60,18 @@ pub struct GatewayConfig {
     pub jwt_ttl_secs: u64,
     /// Graceful shutdown deadline in seconds (`GRACEFUL_SHUTDOWN_SECS`, default 5s per deploy-contract).
     pub graceful_shutdown_secs: u64,
+    /// Optional production Redis connection URL (`REDIS_URL`, e.g. `redis://:pass@127.0.0.1:6379/0`).
+    pub redis_url: Option<String>,
+    /// Optional production PostgreSQL TCP address (`POSTGRES_ADDR`, e.g. `127.0.0.1:5432`).
+    pub postgres_addr: Option<String>,
+    /// Optional production MinIO HTTP endpoint (`MINIO_ENDPOINT`, e.g. `http://127.0.0.1:9000`).
+    pub minio_endpoint: Option<String>,
+    /// Optional production Milvus HTTP endpoint (`MILVUS_ENDPOINT`, e.g. `http://127.0.0.1:9091`).
+    pub milvus_endpoint: Option<String>,
+    /// Optional production RabbitMQ TCP address (`RABBITMQ_ADDR`, e.g. `127.0.0.1:5672`).
+    pub rabbitmq_addr: Option<String>,
+    /// Optional production CosyVoice HTTP endpoint (`COSYVOICE_ENDPOINT`, e.g. `http://127.0.0.1:50000`).
+    pub cosyvoice_endpoint: Option<String>,
 }
 
 impl GatewayConfig {
@@ -106,6 +120,13 @@ impl GatewayConfig {
             None => DEFAULT_GRACEFUL_SHUTDOWN_SECS,
         };
 
+        let redis_url = get_non_empty("REDIS_URL");
+        let postgres_addr = get_non_empty("POSTGRES_ADDR");
+        let minio_endpoint = get_non_empty("MINIO_ENDPOINT");
+        let milvus_endpoint = get_non_empty("MILVUS_ENDPOINT");
+        let rabbitmq_addr = get_non_empty("RABBITMQ_ADDR");
+        let cosyvoice_endpoint = get_non_empty("COSYVOICE_ENDPOINT");
+
         let cfg = Self {
             app_git_sha,
             app_deployed_at,
@@ -115,6 +136,12 @@ impl GatewayConfig {
             active_key_version,
             jwt_ttl_secs,
             graceful_shutdown_secs,
+            redis_url,
+            postgres_addr,
+            minio_endpoint,
+            milvus_endpoint,
+            rabbitmq_addr,
+            cosyvoice_endpoint,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -141,7 +168,7 @@ impl GatewayConfig {
         Ok(())
     }
 
-    /// Build a test-friendly configuration with deterministic values.
+    /// Build a test-friendly configuration with deterministic values (in-memory fallback).
     pub fn for_test() -> Self {
         Self {
             app_git_sha: Some("deadbeef1234".to_string()),
@@ -152,6 +179,12 @@ impl GatewayConfig {
             active_key_version: 1,
             jwt_ttl_secs: 3600,
             graceful_shutdown_secs: 5,
+            redis_url: None,
+            postgres_addr: None,
+            minio_endpoint: None,
+            milvus_endpoint: None,
+            rabbitmq_addr: None,
+            cosyvoice_endpoint: None,
         }
     }
 }
@@ -181,6 +214,59 @@ mod tests {
         assert_eq!(cfg.gateway_listen_addr, DEFAULT_LISTEN_ADDR);
         assert_eq!(cfg.active_key_version, 1);
         assert_eq!(cfg.graceful_shutdown_secs, 5);
+        assert_eq!(cfg.redis_url, None);
+        assert_eq!(cfg.postgres_addr, None);
+        assert_eq!(cfg.minio_endpoint, None);
+        assert_eq!(cfg.milvus_endpoint, None);
+        assert_eq!(cfg.rabbitmq_addr, None);
+        assert_eq!(cfg.cosyvoice_endpoint, None);
+    }
+
+    #[test]
+    fn loads_optional_production_middleware_endpoints() {
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            "APP_SECRET_KEY".to_string(),
+            "super-secret-production-key-01".to_string(),
+        );
+        vars.insert(
+            "REDIS_URL".to_string(),
+            "redis://:secret@127.0.0.1:6379/0".to_string(),
+        );
+        vars.insert("POSTGRES_ADDR".to_string(), "127.0.0.1:5432".to_string());
+        vars.insert(
+            "MINIO_ENDPOINT".to_string(),
+            "http://127.0.0.1:9000".to_string(),
+        );
+        vars.insert(
+            "MILVUS_ENDPOINT".to_string(),
+            "http://127.0.0.1:9091".to_string(),
+        );
+        vars.insert("RABBITMQ_ADDR".to_string(), "127.0.0.1:5672".to_string());
+        vars.insert(
+            "COSYVOICE_ENDPOINT".to_string(),
+            "http://127.0.0.1:50000".to_string(),
+        );
+
+        let cfg = GatewayConfig::from_map(&vars).expect("valid config with prod endpoints");
+        assert_eq!(
+            cfg.redis_url.as_deref(),
+            Some("redis://:secret@127.0.0.1:6379/0")
+        );
+        assert_eq!(cfg.postgres_addr.as_deref(), Some("127.0.0.1:5432"));
+        assert_eq!(
+            cfg.minio_endpoint.as_deref(),
+            Some("http://127.0.0.1:9000")
+        );
+        assert_eq!(
+            cfg.milvus_endpoint.as_deref(),
+            Some("http://127.0.0.1:9091")
+        );
+        assert_eq!(cfg.rabbitmq_addr.as_deref(), Some("127.0.0.1:5672"));
+        assert_eq!(
+            cfg.cosyvoice_endpoint.as_deref(),
+            Some("http://127.0.0.1:50000")
+        );
     }
 
     #[test]
