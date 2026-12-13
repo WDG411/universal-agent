@@ -54,11 +54,9 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
         .unwrap()
         .to_string();
 
-    let reg_a = app.handle_request(
-        &HttpRequest::new("POST", "/api/auth/register")
-            .with_body(r#"{"username":"ops","email":"ops@corp.io","password":"OpsPassword1","role":"Admin"}"#),
-    );
-    assert_eq!(reg_a.status, 201);
+    app.auth
+        .register("ops", "ops@corp.io", "OpsPassword1", gateway_server::auth::Role::Admin)
+        .expect("bootstrap ops admin");
 
     let bob_token = parse_json(
         &app.handle_request(
@@ -146,7 +144,7 @@ fn integration_full_control_plane_flow_and_rbac_boundaries() {
             .with_body(r#"{"expected":"pending","compliance_status":"flagged","reason":"policy check"}"#),
     );
     assert_eq!(comp.status, 200);
-    let sse = app.handle_request(&HttpRequest::new("GET", &format!("/api/streams/{}", c1)));
+    let sse = app.handle_request(&HttpRequest::new("GET", &format!("/api/streams/{}", c1)).with_header("Authorization", &bob_bearer));
     assert_eq!(sse.status, 200);
     assert!(sse.body.contains("event: compliance_violation"));
 

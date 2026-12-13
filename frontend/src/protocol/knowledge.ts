@@ -1,4 +1,4 @@
-export type DocumentStatus = 'ready' | 'indexing' | 'failed';
+export type DocumentStatus = 'uploaded' | 'processing' | 'ready' | 'indexing' | 'failed';
 
 export interface KnowledgeBase {
   id: string;
@@ -7,6 +7,21 @@ export interface KnowledgeBase {
   doc_count: number;
   chunk_count: number;
   updated_at: string;
+}
+
+export interface CreateKnowledgeBaseRequest {
+  name: string;
+  description?: string;
+}
+
+export interface KnowledgeSettingsResponse {
+  has_mineru_token: boolean;
+  mineru_token?: string | null;
+  updated_at?: string | null;
+}
+
+export interface UpdateKnowledgeSettingsRequest {
+  mineru_token: string;
 }
 
 export interface KnowledgeDocument {

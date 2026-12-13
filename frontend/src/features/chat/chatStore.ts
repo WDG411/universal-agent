@@ -43,6 +43,7 @@ export interface ChatState {
   highlightedCitation: CitationRef | null;
   setConversations: (items: ConversationSummary[]) => void;
   upsertConversation: (item: ConversationSummary) => void;
+  renameConversationLocal: (conversationId: string, title: string) => void;
   removeConversation: (conversationId: string) => void;
   togglePinLocal: (conversationId: string) => void;
   setActiveConversationId: (conversationId: string | null) => void;
@@ -96,6 +97,13 @@ export const useChatStore = create<ChatState>((set) => ({
         conversations: sortConversationsPinnedFirst([item, ...filtered]),
       };
     }),
+
+  renameConversationLocal: (conversationId, title) =>
+    set((state) => ({
+      conversations: state.conversations.map((item) =>
+        item.id === conversationId ? { ...item, title } : item,
+      ),
+    })),
 
   removeConversation: (conversationId) =>
     set((state) => {

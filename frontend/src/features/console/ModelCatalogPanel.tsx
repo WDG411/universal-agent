@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cpu, KeyRound, Layers, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Cpu, KeyRound, Layers, PlugZap, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { PillBadge } from '@/shared/components/PillBadge';
 import {
@@ -10,11 +10,17 @@ import {
   deleteUserPlatform,
   fetchUserModelCatalog,
   setUserRoleBinding,
+  testModelConnection,
   updateUserModel,
   updateUserPlatform,
 } from './consoleApi';
 
 type SubTab = 'platforms' | 'models' | 'roles';
+
+interface EditingPlatformOrigin {
+  provider: string;
+  base_url: string;
+}
 
 export function ModelCatalogPanel() {
   const queryClient = useQueryClient();
@@ -26,6 +32,8 @@ export function ModelCatalogPanel() {
   const [platBaseUrl, setPlatBaseUrl] = useState('https://api.deepseek.com/v1');
   const [platApiKey, setPlatApiKey] = useState('');
   const [editingPlatformId, setEditingPlatformId] = useState<string | null>(null);
+  const [editingOrigin, setEditingOrigin] = useState<EditingPlatformOrigin | null>(null);
+  const [testingPlatformId, setTestingPlatformId] = useState<string | null>(null);
 
   // Model form
   const [modelPlatformId, setModelPlatformId] = useState('');
@@ -43,10 +51,24 @@ export function ModelCatalogPanel() {
   const providers = catalog?.providers ?? [];
   const roles = catalog?.roles ?? [];
 
+  const isEndpointChanged = Boolean(
+    editingPlatformId &&
+      editingOrigin &&
+      (platProvider !== editingOrigin.provider ||
+        platBaseUrl.trim() !== editingOrigin.base_url.trim()),
+  );
+
   function invalidateAllModelQueries() {
     void queryClient.invalidateQueries({ queryKey: ['user-model-catalog'] });
     void queryClient.invalidateQueries({ queryKey: ['chat-models'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-models'] });
+  }
+
+  function resetPlatformForm() {
+    setEditingPlatformId(null);
+    setEditingOrigin(null);
+    setPlatName('');
+    setPlatApiKey('');
   }
 
   const savePlatformMutation = useMutation({
@@ -69,13 +91,33 @@ export function ModelCatalogPanel() {
     },
     onSuccess: () => {
       toast.success(editingPlatformId ? '平台配置已更新' : '平台已添加（API Key 已加密存储）');
-      setEditingPlatformId(null);
-      setPlatName('');
-      setPlatApiKey('');
+      resetPlatformForm();
       invalidateAllModelQueries();
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : '保存平台失败');
+    },
+  });
+
+  const testConnectionMutation = useMutation({
+    mutationFn: async (platformId: string) => {
+      setTestingPlatformId(platformId);
+      return testModelConnection({ platform_id: platformId });
+    },
+    onSuccess: (res) => {
+      const latencyText =
+        typeof res.latency_ms === 'number' ? `（延迟 ${res.latency_ms} ms）` : '';
+      if (res.ok) {
+        toast.success(`${res.message || '连接正常'}${latencyText}`);
+      } else {
+        toast.error(`${res.message || '连接失败'}${latencyText}`);
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : '测试连接失败');
+    },
+    onSettled: () => {
+      setTestingPlatformId(null);
     },
   });
 
@@ -156,6 +198,10 @@ export function ModelCatalogPanel() {
     event.preventDefault();
     if (!platName.trim()) {
       toast.error('请填写平台名称');
+      return;
+    }
+    if (isEndpointChanged && !platApiKey.trim() && platProvider !== 'ollama') {
+      toast.error('修改平台类型或 Base URL 后，请重新确认并填写 API Key');
       return;
     }
     savePlatformMutation.mutate();
@@ -244,11 +290,7 @@ export function ModelCatalogPanel() {
               {editingPlatformId ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingPlatformId(null);
-                    setPlatName('');
-                    setPlatApiKey('');
-                  }}
+                  onClick={resetPlatformForm}
                   className="text-xs text-slate-500 hover:text-slate-800"
                 >
                   取消编辑
@@ -298,11 +340,30 @@ export function ModelCatalogPanel() {
                 type="password"
                 value={platApiKey}
                 onChange={(e) => setPlatApiKey(e.target.value)}
-                placeholder={editingPlatformId ? '留空则保持原 API Key 不变' : '输入你的 API Key (sk-...)'}
+                placeholder={
+                  isEndpointChanged
+                    ? '已变更端点，请重新输入 API Key'
+                    : editingPlatformId
+                      ? '留空则保持原 API Key 不变'
+                      : '输入你的 API Key (sk-...)'
+                }
                 autoComplete="off"
-                className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+                className={`rounded-lg border px-3 py-2 text-sm focus:outline-none ${
+                  isEndpointChanged
+                    ? 'border-amber-400 bg-amber-50/40 focus:border-amber-500'
+                    : 'border-slate-200 focus:border-slate-500'
+                }`}
               />
             </div>
+
+            {isEndpointChanged ? (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  检测到已修改平台类型或 Base URL，为防止凭据误发至新端点，请重新确认并填写该平台的 API Key。
+                </span>
+              </div>
+            ) : null}
 
             <div className="mt-3 flex justify-end">
               <button
@@ -327,49 +388,66 @@ export function ModelCatalogPanel() {
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {platforms.map((plat) => (
-                  <div
-                    key={plat.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-slate-900">{plat.name}</span>
-                        <PillBadge tone="info">{plat.provider}</PillBadge>
-                        <PillBadge tone={plat.has_api_key ? 'success' : 'warning'}>
-                          {plat.has_api_key ? '已配置 API Key' : '未填 API Key'}
-                        </PillBadge>
+                {platforms.map((plat) => {
+                  const isTesting =
+                    testConnectionMutation.isPending && testingPlatformId === plat.id;
+                  return (
+                    <div
+                      key={plat.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium text-slate-900">{plat.name}</span>
+                          <PillBadge tone="info">{plat.provider}</PillBadge>
+                          <PillBadge tone={plat.has_api_key ? 'success' : 'warning'}>
+                            {plat.has_api_key ? '已配置 API Key' : '未填 API Key'}
+                          </PillBadge>
+                        </div>
+                        <div className="mt-0.5 truncate text-xs text-slate-500">
+                          {plat.base_url || '未设置 Base URL'}
+                        </div>
                       </div>
-                      <div className="mt-0.5 truncate text-xs text-slate-500">
-                        {plat.base_url || '未设置 Base URL'}
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingPlatformId(plat.id);
-                          setPlatName(plat.name);
-                          setPlatProvider(plat.provider);
-                          setPlatBaseUrl(plat.base_url ?? '');
-                          setPlatApiKey('');
-                        }}
-                        className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                      >
-                        编辑
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => deletePlatformMutation.mutate(plat.id)}
-                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        删除
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => testConnectionMutation.mutate(plat.id)}
+                          disabled={isTesting}
+                          className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50/60 px-2.5 py-1 text-xs font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-50"
+                        >
+                          <PlugZap className="h-3.5 w-3.5" />
+                          {isTesting ? '测试中...' : '测试连接'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingPlatformId(plat.id);
+                            setEditingOrigin({
+                              provider: plat.provider,
+                              base_url: plat.base_url ?? '',
+                            });
+                            setPlatName(plat.name);
+                            setPlatProvider(plat.provider);
+                            setPlatBaseUrl(plat.base_url ?? '');
+                            setPlatApiKey('');
+                          }}
+                          className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deletePlatformMutation.mutate(plat.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          删除
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -498,38 +576,44 @@ export function ModelCatalogPanel() {
 
       {!isLoading && subTab === 'roles' ? (
         <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100">
-          {roles.map((r) => {
-            const candidates = models.filter((m) => m.kind === r.kind && m.enabled);
-            return (
-              <div
-                key={r.role}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-              >
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-slate-900">{r.label}</span>
-                    <PillBadge>{r.role}</PillBadge>
-                    <PillBadge tone="info">{r.kind}</PillBadge>
-                  </div>
-                </div>
-
-                <select
-                  value={r.model_id}
-                  onChange={(e) =>
-                    setRoleMutation.mutate({ role: r.role, model_id: e.target.value })
-                  }
-                  className="min-w-52 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-slate-500 focus:outline-none"
+          {roles.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              暂无职责绑定配置。
+            </div>
+          ) : (
+            roles.map((r) => {
+              const candidates = models.filter((m) => m.kind === r.kind && m.enabled);
+              return (
+                <div
+                  key={r.role}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                 >
-                  <option value="">未指定</option>
-                  {candidates.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.display_name} ({m.upstream_name})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            );
-          })}
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-slate-900">{r.label}</span>
+                      <PillBadge>{r.role}</PillBadge>
+                      <PillBadge tone="info">{r.kind}</PillBadge>
+                    </div>
+                  </div>
+
+                  <select
+                    value={r.model_id}
+                    onChange={(e) =>
+                      setRoleMutation.mutate({ role: r.role, model_id: e.target.value })
+                    }
+                    className="min-w-52 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 focus:border-slate-500 focus:outline-none"
+                  >
+                    <option value="">未指定</option>
+                    {candidates.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.display_name} ({m.upstream_name})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })
+          )}
         </div>
       ) : null}
     </div>
