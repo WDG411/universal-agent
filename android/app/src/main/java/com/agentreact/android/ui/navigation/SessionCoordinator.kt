@@ -24,7 +24,9 @@ import kotlinx.coroutines.supervisorScope
 data class SessionUiState(
     val currentUser: UserInfo? = null,
     val loginLoading: Boolean = false,
+    val sendingCode: Boolean = false,
     val loginError: String? = null,
+    val loginInfo: String? = null,
     val settingsStatus: String? = null,
     val knowledgeBases: List<KnowledgeBaseItem> = emptyList(),
     val modelCatalog: ModelMetaResponse? = null,
@@ -41,8 +43,7 @@ data class SessionUiState(
 
 /**
  * 全局会话与工作台元数据协调器：
- * - 统一管理登录、登出（best-effort 调用后端注销接口）、401 全局过期事件（订阅 [AuthorizedHttpTransport.sessionExpiredEvents] SharedFlow，
- *   彻底消灭 AtomicReference 回调槽与两处重复清场逻辑）；
+ * - 统一管理登录、注册、邮箱验证码发送、登出（best-effort 调用后端注销接口）、401 全局过期事件；
  * - 使用 `supervisorScope` 并发刷新当前用户、知识库列表、模型目录、活跃公告与语音配置，降低冷启动耗时。
  */
 class SessionCoordinator(
@@ -70,9 +71,13 @@ class SessionCoordinator(
         }
     }
 
+    fun clearAuthMessages() {
+        _state.update { it.copy(loginError = null, loginInfo = null) }
+    }
+
     fun login(serverUrl: String, username: String, password: String) {
         scope.launch {
-            _state.update { it.copy(loginLoading = true, loginError = null) }
+            _state.update { it.copy(loginLoading = true, loginError = null, loginInfo = null) }
             runCatching {
                 authRepository.login(serverUrl = serverUrl, username = username, password = password)
             }.onSuccess { session ->
@@ -81,6 +86,7 @@ class SessionCoordinator(
                         currentUser = session.response.user,
                         loginLoading = false,
                         loginError = null,
+                        loginInfo = null,
                     )
                 }
                 onAfterLoginSuccess()
@@ -90,6 +96,88 @@ class SessionCoordinator(
                     it.copy(
                         loginLoading = false,
                         loginError = "登录失败：${err.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendVerificationCode(serverUrl: String, email: String, onSent: () -> Unit = {}) {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank() || !trimmedEmail.contains("@")) {
+            _state.update { it.copy(loginError = "请先输入有效的邮箱地址", loginInfo = null) }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(sendingCode = true, loginError = null, loginInfo = null) }
+            runCatching {
+                authRepository.sendVerificationCode(serverUrl = serverUrl, email = trimmedEmail)
+            }.onSuccess { resp ->
+                val minutes = (resp.expiresIn / 60).coerceAtLeast(1)
+                _state.update {
+                    it.copy(
+                        sendingCode = false,
+                        loginError = null,
+                        loginInfo = "验证码已发送至邮箱，$minutes 分钟内有效",
+                    )
+                }
+                onSent()
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        sendingCode = false,
+                        loginError = "发送验证码失败：${err.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun register(
+        serverUrl: String,
+        username: String,
+        displayName: String,
+        email: String,
+        password: String,
+        verificationCode: String,
+    ) {
+        scope.launch {
+            _state.update { it.copy(loginLoading = true, loginError = null, loginInfo = null) }
+            runCatching {
+                authRepository.register(
+                    serverUrl = serverUrl,
+                    username = username,
+                    displayName = displayName,
+                    email = email,
+                    password = password,
+                    verificationCode = verificationCode,
+                )
+            }.onSuccess { session ->
+                if (session.response.accessToken.isNotBlank()) {
+                    _state.update {
+                        it.copy(
+                            currentUser = session.response.user,
+                            loginLoading = false,
+                            loginError = null,
+                            loginInfo = null,
+                        )
+                    }
+                    onAfterLoginSuccess()
+                    refreshWorkspaceData()
+                } else {
+                    _state.update {
+                        it.copy(
+                            loginLoading = false,
+                            loginError = null,
+                            loginInfo = "注册成功，请使用新账号登录",
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        loginLoading = false,
+                        loginError = "注册失败：${err.message}",
                     )
                 }
             }

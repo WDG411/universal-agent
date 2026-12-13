@@ -11,6 +11,9 @@ Subcommands:
   - ship        : Run verify preflight, then ship PR to `android` + mirror to GitHub via gitee_mcp.py.
   - ci-status   : Query latest GitHub Actions Android Release APK runs.
   - ci-log      : Inspect job/step conclusions and failed step details for a GitHub Actions run.
+  - ci-wait     : Poll an active GitHub Actions run until completion and report all jobs.
+  - ci-rerun    : Re-run a GitHub Actions run (full or --failed-only) and optionally wait for completion.
+  - ota-check   : Query live Dell G15 /api/app/android-release/latest endpoint.
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
@@ -33,6 +38,7 @@ DEFAULT_SPEC_FILE = REPO_ROOT / ".agent-tmp" / "ship.json"
 DEFAULT_MCP_SCRIPT = REPO_ROOT.parent / "repo" / "scripts" / "gitee_mcp.py"
 GITHUB_TOKEN_FILE = Path.home() / ".config" / "github_token"
 GITHUB_REPO = "WDG411/universal-agent"
+LIVE_API_BASE = "https://agent.wdg.ccwu.cc"
 USER_AGENT = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
 
 API_PATH_RE = re.compile(r'"(/[a-z][a-zA-Z0-9_./:{}$-]*)"')
@@ -53,21 +59,35 @@ def _run(cmd: list[str], *, cwd: Path = REPO_ROOT, env: dict[str, str] | None = 
     return proc.returncode
 
 
-def _github_get_json(path: str) -> dict:
+def _github_request(method: str, path: str, payload: dict | None = None) -> tuple[int, dict]:
     if not GITHUB_TOKEN_FILE.is_file():
         raise FileNotFoundError(f"GitHub token file missing: {GITHUB_TOKEN_FILE}")
     token = GITHUB_TOKEN_FILE.read_text(encoding="utf-8").strip()
     url = f"https://api.github.com/repos/{GITHUB_REPO}{path}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/vnd.github+json",
-            "User-Agent": USER_AGENT,
-        },
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "User-Agent": USER_AGENT,
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        raw = resp.read().decode("utf-8").strip()
+        return resp.status, (json.loads(raw) if raw else {})
+
+
+def _github_get_json(path: str) -> dict:
+    _, data = _github_request("GET", path)
+    return data
+
+
+def _resolve_run_id(run_id: str | None) -> str | None:
+    if run_id:
+        return run_id
+    runs = _github_get_json("/actions/runs?branch=android&per_page=1").get("workflow_runs", [])
+    return str(runs[0]["id"]) if runs else None
 
 
 def _summarize_junit() -> tuple[int, int, int, int, int]:
@@ -183,21 +203,82 @@ def cmd_ci_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_ci_log(args: argparse.Namespace) -> int:
-    run_id = args.run_id
-    if not run_id:
-        runs = _github_get_json("/actions/runs?branch=android&per_page=1").get("workflow_runs", [])
-        if not runs:
-            print("No runs found")
-            return 1
-        run_id = str(runs[0]["id"])
+def _print_run_jobs(run_id: str) -> bool:
     jobs = _github_get_json(f"/actions/runs/{run_id}/jobs").get("jobs", [])
+    all_ok = bool(jobs)
     for job in jobs:
-        print(f"Job: {job['name']} | status={job['status']} | conclusion={job['conclusion']}")
+        print(f"Job: {job['name']} | status={job['status']} | conclusion={job['conclusion']}", flush=True)
+        if job.get("conclusion") != "success":
+            all_ok = False
         for step in job.get("steps", []):
-            if step.get("conclusion") not in ("success", "skipped"):
-                print(f"  [!] Step {step['number']}: {step['name']} -> {step['conclusion']}")
+            if step.get("conclusion") not in ("success", "skipped", None):
+                print(f"  [!] Step {step['number']}: {step['name']} -> {step['conclusion']}", flush=True)
+    return all_ok
+
+
+def _wait_for_run(run_id: str, interval: int, timeout: int) -> int:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        run = _github_get_json(f"/actions/runs/{run_id}")
+        st = run.get("status")
+        conc = run.get("conclusion")
+        print(f"Polling run_id={run_id}: status={st} conclusion={conc}", flush=True)
+        if st == "completed":
+            ok = _print_run_jobs(run_id)
+            return 0 if (conc == "success" and ok) else 1
+        time.sleep(interval)
+    print(f"Timed out waiting for run_id={run_id}", file=sys.stderr)
+    return 2
+
+
+def cmd_ci_log(args: argparse.Namespace) -> int:
+    run_id = _resolve_run_id(args.run_id)
+    if not run_id:
+        print("No runs found")
+        return 1
+    _print_run_jobs(run_id)
     return 0
+
+
+def cmd_ci_wait(args: argparse.Namespace) -> int:
+    run_id = _resolve_run_id(args.run_id)
+    if not run_id:
+        print("No runs found")
+        return 1
+    return _wait_for_run(run_id, args.interval, args.timeout)
+
+
+def cmd_ci_rerun(args: argparse.Namespace) -> int:
+    run_id = _resolve_run_id(args.run_id)
+    if not run_id:
+        print("No runs found")
+        return 1
+    endpoint = f"/actions/runs/{run_id}/rerun-failed-jobs" if args.failed_only else f"/actions/runs/{run_id}/rerun"
+    status, _ = _github_request("POST", endpoint, payload={})
+    print(f"Triggered rerun ({'failed-only' if args.failed_only else 'full'}): run_id={run_id} http={status}", flush=True)
+    if not args.wait:
+        return 0
+    time.sleep(5)
+    return _wait_for_run(run_id, args.interval, args.timeout)
+
+
+def cmd_ota_check(args: argparse.Namespace) -> int:
+    url = f"{args.base_url.rstrip('/')}/api/app/android-release/latest"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = resp.read().decode("utf-8")
+            print(f"HTTP {resp.status} {url}")
+            try:
+                parsed = json.loads(body)
+                print(json.dumps(parsed, ensure_ascii=False, indent=2))
+            except Exception:
+                print(body)
+            return 0
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        print(f"HTTP {exc.code} {url}\n{body}", file=sys.stderr)
+        return 1
 
 
 def main() -> int:
@@ -229,6 +310,21 @@ def main() -> int:
     p_log = sub.add_parser("ci-log", help="查询 GitHub Actions 失败 Job/Step 摘要")
     p_log.add_argument("run_id", nargs="?", default=None, help="Run ID（默认最新一次）")
 
+    p_wait = sub.add_parser("ci-wait", help="轮询等待正在执行的 GitHub Actions 任务结束")
+    p_wait.add_argument("run_id", nargs="?", default=None, help="Run ID（默认最新一次）")
+    p_wait.add_argument("--interval", type=int, default=15, help="轮询间隔秒数")
+    p_wait.add_argument("--timeout", type=int, default=420, help="等待超时秒数")
+
+    p_rerun = sub.add_parser("ci-rerun", help="重新运行 GitHub Actions 构建（全量或仅失败任务）")
+    p_rerun.add_argument("run_id", nargs="?", default=None, help="Run ID（默认最新一次）")
+    p_rerun.add_argument("--failed-only", action="store_true", help="仅重跑失败的 Job")
+    p_rerun.add_argument("--wait", action="store_true", help="轮询等待执行结束")
+    p_rerun.add_argument("--interval", type=int, default=15, help="轮询间隔秒数")
+    p_rerun.add_argument("--timeout", type=int, default=420, help="等待超时秒数")
+
+    p_ota = sub.add_parser("ota-check", help="检查线上 Dell G15 Android 最新发版接口")
+    p_ota.add_argument("--base-url", default=LIVE_API_BASE, help="后端地址")
+
     args = parser.parse_args()
     handlers = {
         "status": cmd_status,
@@ -240,6 +336,9 @@ def main() -> int:
         "ship": cmd_ship,
         "ci-status": cmd_ci_status,
         "ci-log": cmd_ci_log,
+        "ci-wait": cmd_ci_wait,
+        "ci-rerun": cmd_ci_rerun,
+        "ota-check": cmd_ota_check,
     }
     return handlers[args.command](args)
 

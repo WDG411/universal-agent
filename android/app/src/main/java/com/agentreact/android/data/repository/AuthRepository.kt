@@ -8,6 +8,9 @@ import com.agentreact.android.core.network.LoginRequest
 import com.agentreact.android.core.network.LoginResponse
 import com.agentreact.android.core.network.LoginSessionResult
 import com.agentreact.android.core.network.PreferencesStore
+import com.agentreact.android.core.network.RegisterRequest
+import com.agentreact.android.core.network.SendVerificationCodeRequest
+import com.agentreact.android.core.network.SendVerificationCodeResponse
 import com.agentreact.android.core.network.UpdateProfileRequest
 import com.agentreact.android.core.network.UserInfo
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +23,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 认证与会话持久层：
- * - 统一管理服务端地址规范化、`/auth/login` 鉴权、`agent_refresh` Cookie 提取与本地 DataStore 落盘事务；
+ * - 统一管理服务端地址规范化、`/auth/login` 鉴权、`/auth/send-code` 与 `/auth/register` 注册、`agent_refresh` Cookie 提取与本地 DataStore 落盘事务；
  * - 提供当前用户信息查询、个人资料更新（PATCH /auth/me）、改密（POST /auth/change-password）、后端登出吊销与本地会话清理能力。
  */
 class AuthRepository(
@@ -29,16 +32,20 @@ class AuthRepository(
     private val onLivePrefsUpdated: ((AppPreferences) -> AppPreferences) -> Unit,
     private val currentPrefsProvider: () -> AppPreferences,
 ) {
-    suspend fun login(
-        serverUrl: String,
-        username: String,
-        password: String,
-    ): LoginSessionResult {
+    private suspend fun syncServerUrlIfNeeded(serverUrl: String) {
         val cleanedUrl = serverUrl.trim().trimEnd('/')
         if (cleanedUrl.isNotBlank() && cleanedUrl != currentPrefsProvider().serverUrl) {
             prefsStore.updateServerUrl(cleanedUrl)
             onLivePrefsUpdated { it.copy(serverUrl = cleanedUrl) }
         }
+    }
+
+    suspend fun login(
+        serverUrl: String,
+        username: String,
+        password: String,
+    ): LoginSessionResult {
+        syncServerUrlIfNeeded(serverUrl)
 
         val session = withContext(Dispatchers.IO) {
             val trimmedUser = username.trim()
@@ -72,6 +79,87 @@ class AuthRepository(
             username = resolvedName,
             refreshToken = session.refreshToken,
         )
+        return session
+    }
+
+    suspend fun sendVerificationCode(
+        serverUrl: String,
+        email: String,
+    ): SendVerificationCodeResponse {
+        syncServerUrlIfNeeded(serverUrl)
+
+        return withContext(Dispatchers.IO) {
+            val body = transport.json
+                .encodeToString(SendVerificationCodeRequest(email = email.trim()))
+                .toRequestBody(AuthorizedHttpTransport.JSON_MEDIA)
+            val req = Request.Builder()
+                .url(transport.apiUrl("/auth/send-code"))
+                .post(body)
+                .build()
+            transport.httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
+                }
+                if (raw.isBlank()) {
+                    SendVerificationCodeResponse()
+                } else {
+                    transport.json.decodeFromString<SendVerificationCodeResponse>(raw)
+                }
+            }
+        }
+    }
+
+    suspend fun register(
+        serverUrl: String,
+        username: String,
+        displayName: String,
+        email: String,
+        password: String,
+        verificationCode: String,
+    ): LoginSessionResult {
+        syncServerUrlIfNeeded(serverUrl)
+
+        val session = withContext(Dispatchers.IO) {
+            val payload = RegisterRequest(
+                username = username.trim(),
+                displayName = displayName.trim().ifBlank { username.trim() },
+                email = email.trim(),
+                password = password,
+                verificationCode = verificationCode.trim(),
+            )
+            val body = transport.json.encodeToString(payload)
+                .toRequestBody(AuthorizedHttpTransport.JSON_MEDIA)
+            val req = Request.Builder()
+                .url(transport.apiUrl("/auth/register"))
+                .post(body)
+                .build()
+            transport.httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code}: ${raw.take(200)}")
+                }
+                val parsed = transport.json.decodeFromString<LoginResponse>(raw)
+                val refreshToken = transport.extractRefreshCookie(resp.headers)
+                LoginSessionResult(response = parsed, refreshToken = refreshToken)
+            }
+        }
+
+        if (session.response.accessToken.isNotBlank()) {
+            val resolvedName = session.response.user?.username ?: username.trim()
+            onLivePrefsUpdated {
+                it.copy(
+                    accessToken = session.response.accessToken,
+                    refreshToken = session.refreshToken,
+                    username = resolvedName,
+                )
+            }
+            prefsStore.saveSession(
+                token = session.response.accessToken,
+                username = resolvedName,
+                refreshToken = session.refreshToken,
+            )
+        }
         return session
     }
 

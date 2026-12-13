@@ -10,8 +10,28 @@ data class LoginRequest(
 )
 
 @Serializable
+data class SendVerificationCodeRequest(
+    val email: String,
+)
+
+@Serializable
+data class SendVerificationCodeResponse(
+    val sent: Boolean = true,
+    @SerialName("expires_in") val expiresIn: Int = 600,
+)
+
+@Serializable
+data class RegisterRequest(
+    val username: String,
+    @SerialName("display_name") val displayName: String = "",
+    val email: String,
+    val password: String,
+    @SerialName("verification_code") val verificationCode: String = "",
+)
+
+@Serializable
 data class LoginResponse(
-    @SerialName("access_token") val accessToken: String,
+    @SerialName("access_token") val accessToken: String = "",
     @SerialName("token_type") val tokenType: String = "bearer",
     val user: UserInfo? = null,
 )
