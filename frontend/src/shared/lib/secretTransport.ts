@@ -1,205 +1,140 @@
-const ENVELOPE_PREFIX = 'enc:v1:';
-const RSA_KEY_BITS = 2048;
-const RSA_PUBLIC_EXPONENT = new Uint8Array([0x01, 0x00, 0x01]);
+// 浏览器会话级临时密钥对（WebCrypto RSA-OAEP 2048 + AES-256-GCM），用于敏感凭据响应体密文传输与前端本地解密。
+// 私钥以 extractable: false 仅驻留内存，零硬编码静态密钥，页面刷新即自动轮换。
 
-interface HybridEnvelopePayload {
-  ek: string;
-  iv: string;
-  ct: string;
+const TRANSPORT_SECRET_PREFIX = 'enc:v1:';
+export const CLIENT_PUBKEY_HEADER = 'X-Client-Pubkey';
+
+export type DecryptSecretResult =
+  | { ok: true; value: string | null }
+  | { ok: false; reason: string };
+
+interface EphemeralKeyPair {
+  privateKey: CryptoKey;
+  publicKeySpkiB64: string;
 }
 
-export class SecretTransportError extends Error {
-  readonly code: string;
+let keyPairPromise: Promise<EphemeralKeyPair | null> | null = null;
 
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = 'SecretTransportError';
-    this.code = code;
-  }
-}
-
-function getSubtleCrypto(): SubtleCrypto {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    throw new SecretTransportError(
-      'WEBCRYPTO_UNAVAILABLE',
-      '当前运行环境不支持 WebCrypto SubtleCrypto',
-    );
-  }
-  return subtle;
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...slice);
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
 }
 
-export function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
-  const normalized = encoded.trim();
-  if (!normalized) {
-    throw new SecretTransportError('INVALID_BASE64', '空 Base64 数据');
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
   }
-  try {
-    const binary = atob(normalized);
-    const buffer = new ArrayBuffer(binary.length);
-    const bytes = new Uint8Array(buffer);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  } catch {
-    throw new SecretTransportError('INVALID_BASE64', 'Base64 解码失败');
-  }
+  return bytes;
 }
 
-function parseEnvelopePayload(envelope: string): HybridEnvelopePayload {
-  if (!envelope.startsWith(ENVELOPE_PREFIX)) {
-    throw new SecretTransportError(
-      'INVALID_ENVELOPE_PREFIX',
-      '凭据密文缺少 enc:v1: 前缀，拒绝明文回退',
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+function getOrCreateKeyPair(): Promise<EphemeralKeyPair | null> {
+  if (typeof globalThis.crypto?.subtle === 'undefined') {
+    return Promise.resolve(null);
+  }
+  if (!keyPairPromise) {
+    keyPairPromise = (async () => {
+      try {
+        const pair = await globalThis.crypto.subtle.generateKey(
+          {
+            name: 'RSA-OAEP',
+            modulusLength: 2048,
+            publicExponent: new Uint8Array([1, 0, 1]),
+            hash: 'SHA-256',
+          },
+          false,
+          ['encrypt', 'decrypt'],
+        );
+        const spki = await globalThis.crypto.subtle.exportKey('spki', pair.publicKey);
+        return {
+          privateKey: pair.privateKey,
+          publicKeySpkiB64: bytesToBase64(new Uint8Array(spki)),
+        };
+      } catch {
+        keyPairPromise = null;
+        return null;
+      }
+    })();
+  }
+  return keyPairPromise;
+}
+
+/** 登出或切换账号时立即丢弃内存中的会话级临时密钥对，防止跨会话复用。 */
+export function resetTransportKeyPair(): void {
+  keyPairPromise = null;
+}
+
+export function isTransportSecret(value: string | null | undefined): boolean {
+  return typeof value === 'string' && value.startsWith(TRANSPORT_SECRET_PREFIX);
+}
+
+/** 生成用于请求头的客户端临时公钥（不支持 WebCrypto 的非安全上下文自动降级为空头）。 */
+export async function getClientPubkeyHeaders(): Promise<Record<string, string>> {
+  const pair = await getOrCreateKeyPair();
+  if (!pair) return {};
+  return { [CLIENT_PUBKEY_HEADER]: pair.publicKeySpkiB64 };
+}
+
+/** 解密后端使用客户端临时公钥封装的 `enc:v1:...` 混合密文；返回显式判别联合类型以区分空值与解密失败。 */
+export async function decryptTransportSecret(value: string | null | undefined): Promise<DecryptSecretResult> {
+  if (value === null || value === undefined) {
+    return { ok: true, value: null };
+  }
+  if (!value.startsWith(TRANSPORT_SECRET_PREFIX)) {
+    return { ok: true, value };
+  }
+
+  const pair = await getOrCreateKeyPair();
+  if (!pair) {
+    return {
+      ok: false,
+      reason: '当前浏览器环境不支持 WebCrypto 解密，请在 HTTPS 环境下刷新重试',
+    };
+  }
+
+  const parts = value.slice(TRANSPORT_SECRET_PREFIX.length).split('.');
+  if (parts.length !== 3) {
+    return {
+      ok: false,
+      reason: '凭据密文格式异常，请刷新页面重新拉取后再编辑',
+    };
+  }
+
+  try {
+    const wrappedKey = base64ToBytes(parts[0]);
+    const iv = base64ToBytes(parts[1]);
+    const ciphertext = base64ToBytes(parts[2]);
+
+    const rawAesKey = await globalThis.crypto.subtle.decrypt(
+      { name: 'RSA-OAEP' },
+      pair.privateKey,
+      toArrayBuffer(wrappedKey),
     );
-  }
-  const encodedBody = envelope.slice(ENVELOPE_PREFIX.length);
-  const bodyBytes = base64ToBytes(encodedBody);
-  const jsonText = new TextDecoder().decode(bodyBytes);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
+    const aesKey = await globalThis.crypto.subtle.importKey(
+      'raw',
+      rawAesKey,
+      { name: 'AES-GCM' },
+      false,
+      ['decrypt'],
+    );
+    const plainBuffer = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+      aesKey,
+      toArrayBuffer(ciphertext),
+    );
+    return { ok: true, value: new TextDecoder().decode(plainBuffer) };
   } catch {
-    throw new SecretTransportError('INVALID_ENVELOPE_JSON', '信封载荷 JSON 解析失败');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new SecretTransportError('INVALID_ENVELOPE_BODY', '信封载荷格式无效');
-  }
-  const record = parsed as Record<string, unknown>;
-  if (
-    typeof record.ek !== 'string' ||
-    typeof record.iv !== 'string' ||
-    typeof record.ct !== 'string'
-  ) {
-    throw new SecretTransportError('MISSING_ENVELOPE_FIELDS', '信封缺少 ek/iv/ct 字段');
-  }
-  return {
-    ek: record.ek,
-    iv: record.iv,
-    ct: record.ct,
-  };
-}
-
-export function isEncryptedSecretEnvelope(value: unknown): value is string {
-  return typeof value === 'string' && value.startsWith(ENVELOPE_PREFIX);
-}
-
-export class SecretTransportManager {
-  private keyPairPromise: Promise<CryptoKeyPair> | null = null;
-  private exportedPubkeyCache: string | null = null;
-
-  async ensureKeyPair(): Promise<CryptoKeyPair> {
-    if (!this.keyPairPromise) {
-      const subtle = getSubtleCrypto();
-      this.keyPairPromise = subtle.generateKey(
-        {
-          name: 'RSA-OAEP',
-          modulusLength: RSA_KEY_BITS,
-          publicExponent: RSA_PUBLIC_EXPONENT,
-          hash: 'SHA-256',
-        },
-        false,
-        ['encrypt', 'decrypt'],
-      );
-    }
-    return this.keyPairPromise;
-  }
-
-  async getClientPubkeyHeader(): Promise<string> {
-    if (this.exportedPubkeyCache) {
-      return this.exportedPubkeyCache;
-    }
-    const subtle = getSubtleCrypto();
-    const pair = await this.ensureKeyPair();
-    const spki = await subtle.exportKey('spki', pair.publicKey);
-    this.exportedPubkeyCache = bytesToBase64(new Uint8Array(spki));
-    return this.exportedPubkeyCache;
-  }
-
-  async decryptEnvelope(envelope: string): Promise<string> {
-    const subtle = getSubtleCrypto();
-    const pair = await this.ensureKeyPair();
-    const { ek, iv, ct } = parseEnvelopePayload(envelope);
-
-    const encryptedKeyBytes = base64ToBytes(ek);
-    const ivBytes = base64ToBytes(iv);
-    const cipherBytes = base64ToBytes(ct);
-
-    if (ivBytes.byteLength !== 12) {
-      throw new SecretTransportError('INVALID_IV_LENGTH', 'AES-GCM IV 长度必须为 12 字节');
-    }
-
-    let rawDek: ArrayBuffer;
-    try {
-      rawDek = await subtle.decrypt({ name: 'RSA-OAEP' }, pair.privateKey, encryptedKeyBytes);
-    } catch {
-      throw new SecretTransportError('RSA_DECRYPT_FAILED', 'RSA-OAEP 解密会话密钥失败');
-    }
-
-    if (rawDek.byteLength !== 32) {
-      throw new SecretTransportError('INVALID_DEK_LENGTH', '会话密钥长度必须为 256 位');
-    }
-
-    const aesKey = await subtle.importKey('raw', rawDek, { name: 'AES-GCM' }, false, ['decrypt']);
-
-    let plainBuffer: ArrayBuffer;
-    try {
-      plainBuffer = await subtle.decrypt({ name: 'AES-GCM', iv: ivBytes }, aesKey, cipherBytes);
-    } catch {
-      throw new SecretTransportError('AES_DECRYPT_FAILED', 'AES-256-GCM 解密或完整性校验失败');
-    }
-
-    return new TextDecoder().decode(plainBuffer);
-  }
-
-  rotateKeyPair(): void {
-    this.keyPairPromise = null;
-    this.exportedPubkeyCache = null;
+    return {
+      ok: false,
+      reason: '凭据解密失败（会话密钥可能已失效），请刷新页面后重试',
+    };
   }
 }
-
-export async function sealSecretEnvelopeWithSpki(
-  spkiBase64: string,
-  plaintext: string,
-): Promise<string> {
-  const subtle = getSubtleCrypto();
-  const spkiBytes = base64ToBytes(spkiBase64);
-  const publicKey = await subtle.importKey(
-    'spki',
-    spkiBytes,
-    { name: 'RSA-OAEP', hash: 'SHA-256' },
-    false,
-    ['encrypt'],
-  );
-
-  const dekBytes = new Uint8Array(new ArrayBuffer(32));
-  const ivBytes = new Uint8Array(new ArrayBuffer(12));
-  globalThis.crypto.getRandomValues(dekBytes);
-  globalThis.crypto.getRandomValues(ivBytes);
-
-  const aesKey = await subtle.importKey('raw', dekBytes, { name: 'AES-GCM' }, false, ['encrypt']);
-  const plainBytes = new TextEncoder().encode(plaintext);
-  const cipherBuffer = await subtle.encrypt({ name: 'AES-GCM', iv: ivBytes }, aesKey, plainBytes);
-  const encryptedDek = await subtle.encrypt({ name: 'RSA-OAEP' }, publicKey, dekBytes);
-
-  const bodyJson = JSON.stringify({
-    ek: bytesToBase64(new Uint8Array(encryptedDek)),
-    iv: bytesToBase64(ivBytes),
-    ct: bytesToBase64(new Uint8Array(cipherBuffer)),
-  });
-
-  return `${ENVELOPE_PREFIX}${bytesToBase64(new TextEncoder().encode(bodyJson))}`;
-}
-
-export const secretTransport = new SecretTransportManager();

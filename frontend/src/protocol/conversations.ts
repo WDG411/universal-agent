@@ -1,114 +1,91 @@
-export type MessageRole = 'user' | 'assistant' | 'system';
+// 对话线程、消息快照、合规违规标记与流式运行请求 DTO。
 
-export interface CitationRef {
-  id: string;
-  index: number;
-  doc_id: string;
-  doc_title: string;
-  page_number: number;
-  snippet: string;
-  score?: number;
-}
+import type { InterruptPayload, KnowledgeSource, JsonObject, ResumeDecision } from './events';
+import type { ModelSelections } from './models';
 
-export interface ComplianceReplacement {
-  message_id: string;
-  reason_code: string;
-  reason_label: string;
-  replacement_text: string;
-  replaced_at: string;
-}
-
-export type HitlDecisionStatus = 'pending' | 'approved' | 'rejected';
-
-export interface HitlApprovalPayload {
-  approval_id: string;
-  run_id: string;
-  tool_name: string;
-  summary: string;
-  arguments: Record<string, unknown>;
-  risk_level: 'low' | 'medium' | 'high';
-  status: HitlDecisionStatus;
-}
-
-export interface HitlDecisionRequest {
-  approval_id: string;
-  decision: 'approved' | 'rejected';
-  comment?: string;
-}
-
-export interface ChatMessage {
-  id: string;
-  conversation_id: string;
-  role: MessageRole;
-  content: string;
-  created_at: string;
-  citations?: CitationRef[];
-  compliance?: ComplianceReplacement;
-  hitl?: HitlApprovalPayload;
-  is_streaming?: boolean;
-}
-
-export interface ConversationSummary {
-  id: string;
+export interface ChatThreadItem {
+  thread_id: string;
   title: string;
-  model_id: string;
-  pinned: boolean;
-  pinned_at: string | null;
-  updated_at: string;
+  is_pinned?: boolean;
+  pinned_at?: string | null;
   created_at: string;
-  last_message_preview?: string;
+  updated_at: string;
 }
 
-export interface SendMessageRequest {
-  conversation_id: string;
-  content: string;
-  model_id: string;
-  kb_ids?: string[];
+export interface CreateThreadRequest {
+  title?: string;
 }
 
-export type ChatSseEvent =
-  | {
-      type: 'run_started';
-      run_id: string;
-      message_id: string;
-    }
-  | {
-      type: 'delta';
-      message_id: string;
-      text: string;
-    }
-  | {
-      type: 'citation';
-      message_id: string;
-      citation: CitationRef;
-    }
-  | {
-      type: 'hitl_request';
-      message_id: string;
-      payload: HitlApprovalPayload;
-    }
-  | {
-      type: 'compliance_replaced';
-      message_id: string;
-      compliance: ComplianceReplacement;
-    }
-  | {
-      type: 'run_completed';
-      run_id: string;
-      message_id: string;
-      finish_reason?: string;
-    }
-  | {
-      type: 'error';
-      code: string;
-      message: string;
-    };
+export interface RenameThreadRequest {
+  thread_id: string;
+  title: string;
+}
 
-export interface ModelOption {
+export interface PinThreadRequest {
+  thread_id: string;
+  pinned: boolean;
+}
+
+export interface DeleteThreadRequest {
+  thread_id: string;
+}
+
+export interface ToolCallItem {
+  tool_call_id: string;
+  name: string;
+  args: JsonObject;
+  output?: string | null;
+  is_error: boolean;
+  sources?: KnowledgeSource[];
+}
+
+export interface ProgressItem {
+  progress_id: string;
+  text: string;
+}
+
+export interface ComplianceViolation {
+  violated_rules: string[];
+  reason?: string;
+  notice: string;
+}
+
+export interface MessageItem {
   id: string;
-  label: string;
-  provider: string;
-  is_free: boolean;
-  context_window: number;
-  supports_vision?: boolean;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string | null;
+  tool_calls: ToolCallItem[];
+  progress?: ProgressItem[];
+  compliance_violation?: ComplianceViolation | null;
+  duration_ms?: number | null;
+}
+
+// 历史和未决 HITL 通过同一个快照同步。
+export interface ThreadMessagesResponse {
+  thread_id: string;
+  messages: MessageItem[];
+  pending_interrupt: InterruptPayload | null;
+}
+
+export interface ThreadStateResponse {
+  thread_id: string;
+  next_nodes: string[];
+  checkpoint_id: string | null;
+  values: JsonObject;
+}
+
+// 新一轮接收知识库 ID 和可选模型覆盖。
+export interface ChatStreamRequest {
+  thread_id: string;
+  message: string;
+  kb_ids?: string[];
+  models?: ModelSelections;
+}
+
+// 用中断 ID 定位此前挂起的运行，服务端恢复原轮配置。
+export interface ChatResumeRequest {
+  thread_id: string;
+  interrupt_id: string;
+  decision: ResumeDecision;
 }
