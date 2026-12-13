@@ -1,111 +1,126 @@
-import type { UserRole } from './auth';
+// 系统管理控制台 HTTP DTO（用户治理、RBAC 角色权限、受控接口、系统提示词、系统公告与发信邮箱池）。
 
-export interface AdminUserRecord {
+export type ConsoleUserStatus = 'active' | 'disabled';
+
+export interface ConsoleUserItem {
   id: number;
   username: string;
-  display_name: string;
   email: string;
-  role: UserRole;
-  is_active: boolean;
-  password_key_version: string;
+  password?: string | null;
+  status: ConsoleUserStatus;
+  role?: string;
+  roles: string[];
+  active_sessions: number;
   created_at: string;
-  last_login_at: string | null;
 }
 
-export interface AdminPasswordRevealResponse {
+export interface UpdateUserRequest {
   user_id: number;
-  password_envelope: string | null;
-  key_version: string;
+  username: string;
+  email: string;
+  role_code: string;
+  status: ConsoleUserStatus;
+  password?: string | null;
 }
 
-export interface AdminResetPasswordRequest {
-  new_password: string;
+export interface SetUserStatusRequest {
+  user_id: number;
+  status: ConsoleUserStatus;
 }
 
-export interface AdminRoleRecord {
-  role: UserRole;
-  display_name: string;
+export interface RevokeUserSessionsRequest {
+  user_id: number;
+}
+
+export interface RevokeSessionsResponse {
+  ok: boolean;
+  revoked_sessions: number;
+}
+
+export interface DeleteUserRequest {
+  user_id: number;
+}
+
+
+export interface PermissionItem {
+  code: string;
+  group: string;
+  description: string;
+}
+
+export interface RoleItem {
+  code: string;
+  name: string;
+  description: string;
+  is_system: boolean;
+  permissions: string[];
+  user_count: number;
+  created_at: string;
+}
+
+export interface CreateRoleRequest {
+  code: string;
+  name: string;
   description: string;
   permissions: string[];
-  member_count: number;
 }
 
-export interface ModelCatalogItem {
-  id: string;
+export interface UpdateRoleRequest {
+  code: string;
   name: string;
-  provider: string;
-  is_free: boolean;
+  description: string;
+  permissions: string[];
+}
+
+export interface DeleteRoleRequest {
+  code: string;
+}
+
+export interface ManagedApiItem {
+  key: string;
+  method: 'GET' | 'POST';
+  path: string;
+  name: string;
+  description: string;
   enabled: boolean;
-  context_window: number;
-  supports_voice: boolean;
-  updated_at: string;
+  updated_at?: string | null;
 }
 
-export interface ModelProviderSpec {
-  name: string;
-  label: string;
-  kinds: string[];
-  requires_api_key: boolean;
-  default_base_url: string;
-}
-
-export interface UserPlatformRecord {
-  id: string;
-  name: string;
-  provider: string;
-  base_url: string | null;
-  has_api_key: boolean;
-}
-
-export interface UserModelRecord {
-  id: string;
-  display_name: string;
-  upstream_name: string;
-  platform_id: string | null;
-  platform_name: string | null;
-  provider: string;
-  kind: string;
+export interface ToggleManagedApiRequest {
+  key: string;
   enabled: boolean;
-  temperature: number | null;
-  max_tokens: number | null;
-  disable_thinking: boolean;
-  dimensions: number | null;
 }
 
-export interface UserRoleBindingRecord {
-  role: string;
-  label: string;
-  kind: string;
-  group: string;
-  model_id: string;
+export type SystemPromptRole = 'router' | 'chitchat' | 'normal' | 'reviewer' | 'document_repair';
+
+export interface SystemPromptItem {
+  key: string;
+  name: string;
+  role: SystemPromptRole;
+  description: string;
+  content: string;
+  default_content: string;
+  is_customized: boolean;
+  allow_empty: boolean;
+  updated_at?: string | null;
 }
 
-export interface UserModelCatalogResponse {
-  can_manage: boolean;
-  platforms: UserPlatformRecord[];
-  models: UserModelRecord[];
-  providers: ModelProviderSpec[];
-  roles: UserRoleBindingRecord[];
+export interface UpdateSystemPromptRequest {
+  key: string;
+  content: string;
 }
 
-export interface TestModelConnectionRequest {
-  platform_id: string;
-  upstream_name?: string;
+export interface ResetSystemPromptRequest {
+  key: string;
 }
 
-export interface TestModelConnectionResponse {
-  ok: boolean;
-  latency_ms?: number;
-  upstream_status?: number;
-  message?: string;
-  error_code?: string;
-}
+export type AnnouncementLevel = 'info' | 'warning' | 'important';
 
-export interface AnnouncementRecord {
+export interface AnnouncementItem {
   id: string;
   title: string;
   content: string;
-  level: 'info' | 'warning' | 'maintenance';
+  level: AnnouncementLevel;
   published: boolean;
   created_at: string;
   updated_at: string;
@@ -114,33 +129,43 @@ export interface AnnouncementRecord {
 export interface CreateAnnouncementRequest {
   title: string;
   content: string;
-  level: 'info' | 'warning' | 'maintenance';
+  level: AnnouncementLevel;
   published: boolean;
 }
 
-export interface AdminSettingsResponse {
-  registration_enabled: boolean;
-  updated_at?: string | null;
+export interface UpdateAnnouncementRequest {
+  id: string;
+  title: string;
+  content: string;
+  level: AnnouncementLevel;
+  published: boolean;
 }
 
-export interface UpdateAdminSettingsRequest {
-  registration_enabled: boolean;
+export interface ToggleAnnouncementRequest {
+  id: string;
+  published: boolean;
 }
 
-export interface MailAccountRecord {
+export interface DeleteAnnouncementRequest {
+  id: string;
+}
+
+export interface MailAccountItem {
   id: string;
   name: string;
   smtp_host: string;
   smtp_port: number;
   use_tls: boolean;
   username: string;
+  password?: string | null;
   from_email: string;
   from_name: string;
   enabled: boolean;
   priority: number;
   last_used_at?: string | null;
   last_error?: string | null;
-  created_at?: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CreateMailAccountRequest {
@@ -151,7 +176,35 @@ export interface CreateMailAccountRequest {
   username: string;
   password: string;
   from_email: string;
-  from_name?: string;
-  enabled?: boolean;
-  priority?: number;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface UpdateMailAccountRequest {
+  id: string;
+  name: string;
+  smtp_host: string;
+  smtp_port: number;
+  use_tls: boolean;
+  username: string;
+  password?: string | null;
+  from_email: string;
+  from_name: string;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface ToggleMailAccountRequest {
+  id: string;
+  enabled: boolean;
+}
+
+export interface DeleteMailAccountRequest {
+  id: string;
+}
+
+export interface TestMailAccountRequest {
+  id: string;
+  to_email: string;
 }
