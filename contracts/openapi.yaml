@@ -1,0 +1,75 @@
+openapi: 3.1.0
+info:
+  title: agent-react v2 API
+  version: 2.0.0-alpha.0
+  description: |
+    Schema-First HTTP/SSE contract for agent-react v2 (Go gateway + Rust voice-media + Python ai-engine).
+    Preserves SEC-01 (reversible AES-256-GCM password storage for admin reset) and
+    SEC-02 (Fail-Closed X-Client-Pubkey RSA-OAEP-2048/SHA-256 + AES-256-GCM hybrid envelope).
+servers:
+  - url: /
+paths:
+  /health:
+    get:
+      summary: Liveness probe (deploy-contract.md)
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /health/ready:
+    get:
+      summary: Readiness probe across PostgreSQL, Redis, MinIO, Milvus, RabbitMQ
+      operationId: getReadiness
+      responses:
+        "200":
+          description: All dependencies ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+        "503":
+          description: One or more dependencies degraded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+components:
+  parameters:
+    ClientPubkeyHeader:
+      name: X-Client-Pubkey
+      in: header
+      required: false
+      description: Base64-encoded SPKI RSA public key (>= 2048-bit) for SEC-02 Fail-Closed secret transport.
+      schema:
+        type: string
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, git_sha, deployed_at]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        git_sha:
+          type: [string, "null"]
+        deployed_at:
+          type: [string, "null"]
+    ReadinessResponse:
+      type: object
+      required: [status, git_sha, deployed_at, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        git_sha:
+          type: [string, "null"]
+        deployed_at:
+          type: [string, "null"]
+        checks:
+          type: object
+          additionalProperties:
+            type: string

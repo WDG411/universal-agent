@@ -1,9 +1,0 @@
-# 开发、Jupyter 实验与测试依赖（生产环境仅需安装 requirements.txt）。
--r requirements.txt
-
-# 运行本仓库的 Jupyter 学习实验。
-ipykernel>=6.29.0
-# 测试包含纯函数校验、模拟模型工作流与真实存储集成。
-pytest>=8.3.0
-# 让 pytest 执行异步测试和异步 fixture。
-pytest-asyncio>=0.25.0
