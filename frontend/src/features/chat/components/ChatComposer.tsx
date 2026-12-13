@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { PhoneCall, SendHorizontal, Settings2, Square } from 'lucide-react';
+import { Cpu, PhoneCall, SendHorizontal, Settings2, Square } from 'lucide-react';
 import type { ModelOption } from '@/protocol/conversations';
 import { PillBadge } from '@/shared/components/PillBadge';
 import { useChatStore } from '../chatStore';
@@ -61,32 +61,42 @@ export function ChatComposer({
         />
 
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-          <div className="flex items-center gap-2">
-            {hasModels ? (
-              <>
-                <select
-                  aria-label="选择对话模型"
-                  value={selectedModel?.id ?? ''}
-                  onChange={(e) => setSelectedModelId(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-slate-400 focus:outline-none"
-                >
-                  {models.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.label}
-                    </option>
-                  ))}
-                </select>
-                {selectedModel?.provider ? <PillBadge>{selectedModel.provider}</PillBadge> : null}
-              </>
-            ) : (
-              <Link
-                to="/models"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1">
+              <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              <select
+                aria-label="选择对话模型"
+                value={selectedModel?.id ?? ''}
+                disabled={!hasModels}
+                onChange={(e) => setSelectedModelId(e.target.value)}
+                className="max-w-[220px] truncate bg-transparent text-xs font-medium text-slate-700 focus:outline-none disabled:cursor-not-allowed disabled:text-slate-400"
               >
-                <Settings2 className="h-3.5 w-3.5" />
-                未配置模型 · 前往添加平台与 API Key
-              </Link>
-            )}
+                {hasModels ? (
+                  models.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.label || model.id}
+                    </option>
+                  ))
+                ) : (
+                  <option value="">暂无可用模型</option>
+                )}
+              </select>
+            </div>
+
+            {selectedModel?.provider ? <PillBadge>{selectedModel.provider}</PillBadge> : null}
+
+            <Link
+              to="/models"
+              title="管理模型与 API 配置"
+              className={
+                hasModels
+                  ? 'inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  : 'inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100'
+              }
+            >
+              <Settings2 className="h-3.5 w-3.5" />
+              {hasModels ? '管理模型' : '去配置模型'}
+            </Link>
           </div>
 
           <div className="flex items-center gap-2">
