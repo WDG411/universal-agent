@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import {
   BookOpen,
+  Cpu,
   LogOut,
   MessageSquarePlus,
   Pin,
@@ -126,6 +127,13 @@ export function ConversationSidebar({
         >
           <BookOpen className="h-4 w-4" />
           知识库工作区
+        </Link>
+        <Link
+          to="/models"
+          className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+        >
+          <Cpu className="h-4 w-4" />
+          模型与 API 配置
         </Link>
         {user?.role === 'admin' ? (
           <Link

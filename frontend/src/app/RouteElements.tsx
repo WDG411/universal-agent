@@ -7,6 +7,9 @@ const LazyKnowledgeWorkspace = lazy(
 const LazyConsoleWorkspace = lazy(
   () => import('@/features/console/ConsoleWorkspace'),
 );
+const LazyModelConfigWorkspace = lazy(
+  () => import('@/features/console/ModelConfigWorkspace'),
+);
 
 function LazyRouteBoundary({ children }: { children: ReactNode }) {
   return (
@@ -27,6 +30,16 @@ export function KnowledgeRoute() {
     <RequireAuth>
       <LazyRouteBoundary>
         <LazyKnowledgeWorkspace />
+      </LazyRouteBoundary>
+    </RequireAuth>
+  );
+}
+
+export function ModelsRoute() {
+  return (
+    <RequireAuth>
+      <LazyRouteBoundary>
+        <LazyModelConfigWorkspace />
       </LazyRouteBoundary>
     </RequireAuth>
   );

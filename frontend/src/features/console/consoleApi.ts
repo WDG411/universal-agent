@@ -6,6 +6,7 @@ import type {
   AnnouncementRecord,
   CreateAnnouncementRequest,
   ModelCatalogItem,
+  UserModelCatalogResponse,
 } from '@/protocol/console';
 import { apiGet, apiPatch, apiPost } from '@/shared/api/http';
 import { secretTransport } from '@/shared/lib/secretTransport';
@@ -61,6 +62,72 @@ export function toggleModelCatalogEnabled(
   enabled: boolean,
 ): Promise<ModelCatalogItem> {
   return apiPatch<ModelCatalogItem>(`/api/admin/models/${modelId}`, { enabled });
+}
+
+export function fetchUserModelCatalog(): Promise<UserModelCatalogResponse> {
+  return apiGet<UserModelCatalogResponse>('/api/models/list');
+}
+
+export function createUserPlatform(payload: {
+  name: string;
+  provider: string;
+  base_url?: string;
+  api_key?: string;
+}): Promise<{ ok: boolean; id: string }> {
+  return apiPost<{ ok: boolean; id: string }>('/api/models/platforms/create', payload);
+}
+
+export function updateUserPlatform(payload: {
+  id: string;
+  name?: string;
+  provider?: string;
+  base_url?: string;
+  api_key?: string;
+}): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>('/api/models/platforms/update', payload);
+}
+
+export function deleteUserPlatform(id: string): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>('/api/models/platforms/delete', { id });
+}
+
+export function createUserModel(payload: {
+  id?: string;
+  display_name: string;
+  upstream_name: string;
+  platform_id: string;
+  kind?: string;
+  enabled?: boolean;
+  temperature?: number | null;
+  max_tokens?: number | null;
+  disable_thinking?: boolean;
+}): Promise<{ ok: boolean; id: string }> {
+  return apiPost<{ ok: boolean; id: string }>('/api/models/create', payload);
+}
+
+export function updateUserModel(payload: {
+  id: string;
+  display_name?: string;
+  upstream_name?: string;
+  platform_id?: string;
+  kind?: string;
+  enabled?: boolean;
+  temperature?: number | null;
+  max_tokens?: number | null;
+  disable_thinking?: boolean;
+}): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>('/api/models/update', payload);
+}
+
+export function deleteUserModel(id: string): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>('/api/models/delete', { id });
+}
+
+export function setUserRoleBinding(payload: {
+  role: string;
+  model_id: string;
+}): Promise<{ ok: boolean }> {
+  return apiPost<{ ok: boolean }>('/api/models/set-role', payload);
 }
 
 export async function fetchAnnouncements(): Promise<AnnouncementRecord[]> {

@@ -41,6 +41,53 @@ export interface ModelCatalogItem {
   updated_at: string;
 }
 
+export interface ModelProviderSpec {
+  name: string;
+  label: string;
+  kinds: string[];
+  requires_api_key: boolean;
+  default_base_url: string;
+}
+
+export interface UserPlatformRecord {
+  id: string;
+  name: string;
+  provider: string;
+  base_url: string | null;
+  has_api_key: boolean;
+}
+
+export interface UserModelRecord {
+  id: string;
+  display_name: string;
+  upstream_name: string;
+  platform_id: string | null;
+  platform_name: string | null;
+  provider: string;
+  kind: string;
+  enabled: boolean;
+  temperature: number | null;
+  max_tokens: number | null;
+  disable_thinking: boolean;
+  dimensions: number | null;
+}
+
+export interface UserRoleBindingRecord {
+  role: string;
+  label: string;
+  kind: string;
+  group: string;
+  model_id: string;
+}
+
+export interface UserModelCatalogResponse {
+  can_manage: boolean;
+  platforms: UserPlatformRecord[];
+  models: UserModelRecord[];
+  providers: ModelProviderSpec[];
+  roles: UserRoleBindingRecord[];
+}
+
 export interface AnnouncementRecord {
   id: string;
   title: string;

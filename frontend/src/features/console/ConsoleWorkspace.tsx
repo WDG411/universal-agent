@@ -17,20 +17,18 @@ import type {
   AdminRoleRecord,
   AdminUserRecord,
   AnnouncementRecord,
-  ModelCatalogItem,
 } from '@/protocol/console';
 import { DataTable } from '@/shared/components/DataTable';
 import { PillBadge } from '@/shared/components/PillBadge';
+import { ModelCatalogPanel } from './ModelCatalogPanel';
 import {
   createAnnouncement,
   fetchAdminRoles,
   fetchAdminUsers,
   fetchAnnouncements,
-  fetchModelCatalog,
   resetUserPassword,
   revealUserPasswordSec02,
   toggleAnnouncementPublished,
-  toggleModelCatalogEnabled,
 } from './consoleApi';
 
 type ConsoleTab = 'users' | 'roles' | 'models' | 'announcements';
@@ -63,11 +61,6 @@ export function ConsoleWorkspace() {
     enabled: activeTab === 'roles',
   });
 
-  const { data: models = [], isLoading: loadingModels } = useQuery({
-    queryKey: ['admin-models'],
-    queryFn: fetchModelCatalog,
-    enabled: activeTab === 'models',
-  });
 
   const { data: announcements = [], isLoading: loadingAnnouncements } = useQuery({
     queryKey: ['admin-announcements'],
@@ -104,16 +97,6 @@ export function ConsoleWorkspace() {
     },
   });
 
-  const toggleModelMutation = useMutation({
-    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
-      toggleModelCatalogEnabled(id, enabled),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['admin-models'] });
-    },
-    onError: (err) => {
-      toast.error(err instanceof Error ? err.message : '更新模型状态失败');
-    },
-  });
 
   const createAnnouncementMutation = useMutation({
     mutationFn: () =>
@@ -256,45 +239,6 @@ export function ConsoleWorkspace() {
     [],
   );
 
-  const modelColumns = useMemo<ColumnDef<ModelCatalogItem, unknown>[]>(
-    () => [
-      {
-        accessorKey: 'name',
-        header: '模型名称',
-        cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-slate-900">{row.original.name}</span>
-            {row.original.is_free ? <PillBadge>免费</PillBadge> : null}
-          </div>
-        ),
-      },
-      { accessorKey: 'provider', header: '提供方' },
-      {
-        accessorKey: 'context_window',
-        header: '上下文窗口',
-        cell: ({ row }) => <span>{Math.round(row.original.context_window / 1024)}K</span>,
-      },
-      {
-        accessorKey: 'enabled',
-        header: '状态',
-        cell: ({ row }) => (
-          <button
-            type="button"
-            onClick={() =>
-              toggleModelMutation.mutate({
-                id: row.original.id,
-                enabled: !row.original.enabled,
-              })
-            }
-            className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            {row.original.enabled ? '已启用' : '已停用'}
-          </button>
-        ),
-      },
-    ],
-    [toggleModelMutation],
-  );
 
   const announcementColumns = useMemo<ColumnDef<AnnouncementRecord, unknown>[]>(
     () => [
@@ -416,15 +360,7 @@ export function ConsoleWorkspace() {
           />
         ) : null}
 
-        {activeTab === 'models' ? (
-          <DataTable
-            data={models}
-            columns={modelColumns}
-            isLoading={loadingModels}
-            searchPlaceholder="搜索模型名称或提供方"
-            emptyText="暂无模型记录"
-          />
-        ) : null}
+        {activeTab === 'models' ? <ModelCatalogPanel /> : null}
 
         {activeTab === 'announcements' ? (
           <div className="space-y-6">

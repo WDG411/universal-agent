@@ -4,7 +4,6 @@ import { toast } from 'sonner';
 import type { ConversationSummary } from '@/protocol/conversations';
 import {
   createConversation,
-  DEFAULT_CHAT_MODELS,
   deleteConversation,
   fetchChatModels,
   fetchConversationMessages,
@@ -29,6 +28,7 @@ export function ChatWorkspace() {
   const removeConversation = useChatStore((state) => state.removeConversation);
   const togglePinLocal = useChatStore((state) => state.togglePinLocal);
   const setActiveConversationId = useChatStore((state) => state.setActiveConversationId);
+  const setSelectedModelId = useChatStore((state) => state.setSelectedModelId);
   const setMessages = useChatStore((state) => state.setMessages);
   const appendMessage = useChatStore((state) => state.appendMessage);
   const startStreaming = useChatStore((state) => state.startStreaming);
@@ -42,10 +42,22 @@ export function ChatWorkspace() {
   const [voiceOpen, setVoiceOpen] = useState(false);
   const streamAbortRef = useRef<AbortController | null>(null);
 
-  const { data: models = DEFAULT_CHAT_MODELS } = useQuery({
+  const { data: models = [] } = useQuery({
     queryKey: ['chat-models'],
     queryFn: fetchChatModels,
   });
+
+  useEffect(() => {
+    if (models.length === 0) {
+      if (selectedModelId) {
+        setSelectedModelId('');
+      }
+      return;
+    }
+    if (!models.some((m) => m.id === selectedModelId)) {
+      setSelectedModelId(models[0].id);
+    }
+  }, [models, selectedModelId, setSelectedModelId]);
 
   const { data: remoteConversations } = useQuery({
     queryKey: ['conversations'],
@@ -144,6 +156,10 @@ export function ChatWorkspace() {
   }
 
   async function handleSend(text: string) {
+    if (!selectedModelId) {
+      toast.error('请先在「模型与 API 配置」中添加你自己的平台与 API Key');
+      return;
+    }
     const convId = await ensureActiveConversation(text);
     const userMessageId = `user-${Date.now()}`;
     appendMessage(convId, {
