@@ -58,16 +58,16 @@ pub struct RoleBinding {
 
 pub const ALLOWED_PROVIDERS: &[&str] = &["ollama", "dashscope", "openai", "deepseek", "custom"];
 pub const ALLOWED_MODEL_KINDS: &[&str] = &["chat", "embedding", "rerank", "asr", "tts", "vision"];
-pub const ALLOWED_ROLES: &[(&str, &str, &str)] = &[
-    ("normal", "默认对话模型", "chat"),
-    ("router", "路由决策模型", "chat"),
-    ("chitchat", "闲聊快速模型", "chat"),
-    ("reviewer", "合规审核模型", "chat"),
-    ("query_expansion", "检索改写模型", "chat"),
-    ("embedding", "向量嵌入模型", "embedding"),
-    ("rerank", "重排序模型", "rerank"),
-    ("document_repair", "文档修复模型", "chat"),
-    ("chunking_advisor", "分块建议模型", "chat"),
+pub const ALLOWED_ROLES: &[(&str, &str, &str, &str)] = &[
+    ("router", "意图", "chat", "graph"),
+    ("chitchat", "闲聊", "chat", "graph"),
+    ("normal", "正常", "chat", "graph"),
+    ("reviewer", "审核", "chat", "graph"),
+    ("query_expansion", "检索查询扩展", "chat", "knowledge"),
+    ("embedding", "检索向量", "embedding", "knowledge"),
+    ("rerank", "检索重排", "rerank", "knowledge"),
+    ("document_repair", "解析修复优化", "chat", "knowledge"),
+    ("chunking_advisor", "分块策略建议", "chat", "knowledge"),
 ];
 
 pub trait ModelCatalogStore: Send + Sync {
@@ -338,7 +338,7 @@ impl UserModelCatalogService {
     }
 
     pub fn set_role_binding(&self, user_id: &str, role: &str, model_id: &str) -> Result<(), String> {
-        if !ALLOWED_ROLES.iter().any(|(r, _, _)| *r == role) {
+        if !ALLOWED_ROLES.iter().any(|(r, _, _, _)| *r == role) {
             return Err(format!("不支持的职责类型: {}", role));
         }
         self.store.set_role_binding(user_id, role, model_id)

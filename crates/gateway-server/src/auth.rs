@@ -330,6 +330,7 @@ pub struct AuthService {
     jwt_ttl_secs: u64,
     id_seq: AtomicU64,
     email_codes: RwLock<BTreeMap<String, EmailCodeEntry>>,
+    mem_refresh_tokens: RwLock<BTreeMap<String, (String, String, u64, bool)>>,
 }
 
 impl AuthService {
@@ -348,6 +349,7 @@ impl AuthService {
             jwt_ttl_secs,
             id_seq: AtomicU64::new(1),
             email_codes: RwLock::new(BTreeMap::new()),
+            mem_refresh_tokens: RwLock::new(BTreeMap::new()),
         }
     }
 
@@ -546,6 +548,119 @@ impl AuthService {
             session_id: claims.jti,
             role,
         })
+    }
+
+    pub fn generate_refresh_token(&self) -> String {
+        use std::io::Read;
+        let mut buf = [0u8; 32];
+        let mut ok = false;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut buf).is_ok() {
+                ok = true;
+            }
+        }
+        if !ok {
+            let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
+            let now = unix_now_secs();
+            let seed = format!("rt-{}-{}-{:p}", seq, now, &buf as *const _);
+            buf = crate::crypto::sha256(seed.as_bytes());
+        }
+        crate::crypto::base64url_encode(&buf)
+    }
+
+    /// Issue a fresh HS256 access token + backing session record for an already-verified user.
+    pub fn issue_access_token_for_user(
+        &self,
+        user: &UserRecord,
+        explicit_session_id: Option<&str>,
+    ) -> LoginResponse {
+        let now = unix_now_secs();
+        let exp = now + self.jwt_ttl_secs;
+        let session_id = match explicit_session_id {
+            Some(sid) if !sid.trim().is_empty() => sid.trim().to_string(),
+            _ => {
+                let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
+                format!("sess_{:06}_{}", seq, now)
+            }
+        };
+        self.sessions.save_session(SessionRecord {
+            session_id: session_id.clone(),
+            user_id: user.id.clone(),
+            role: user.role,
+            issued_at: now,
+            expires_at: exp,
+            revoked_at: None,
+        });
+        let claims = JwtClaims {
+            sub: user.id.clone(),
+            jti: session_id.clone(),
+            role: user.role.as_str().to_string(),
+            iat: now,
+            exp,
+        };
+        let access_token = sign_jwt_hs256(&claims, &self.jwt_secret);
+        LoginResponse {
+            access_token,
+            session_id,
+            user_id: user.id.clone(),
+            username: user.username.clone(),
+            role: user.role,
+            expires_at: exp,
+        }
+    }
+
+    pub fn create_mem_refresh_session(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        token_hash: &str,
+        ttl_secs: u64,
+    ) {
+        let exp = unix_now_secs() + ttl_secs;
+        let mut map = self.mem_refresh_tokens.write().expect("refresh lock poisoned");
+        map.insert(
+            token_hash.to_string(),
+            (session_id.to_string(), user_id.to_string(), exp, false),
+        );
+    }
+
+    pub fn rotate_mem_refresh_token(
+        &self,
+        old_hash: &str,
+        new_hash: &str,
+        ttl_secs: u64,
+    ) -> Result<(String, String), String> {
+        let now = unix_now_secs();
+        let mut map = self.mem_refresh_tokens.write().expect("refresh lock poisoned");
+        let (sid, uid, exp, used) = match map.get(old_hash).cloned() {
+            Some(v) => v,
+            None => return Err("INVALID_REFRESH_TOKEN".to_string()),
+        };
+        if used {
+            map.retain(|_, (s, _, _, _)| s != &sid);
+            self.sessions.revoke_session(&sid, now);
+            return Err("REFRESH_REUSED".to_string());
+        }
+        if now >= exp {
+            map.remove(old_hash);
+            return Err("SESSION_EXPIRED".to_string());
+        }
+        if let Some(entry) = map.get_mut(old_hash) {
+            entry.3 = true;
+        }
+        map.insert(
+            new_hash.to_string(),
+            (sid.clone(), uid.clone(), now + ttl_secs, false),
+        );
+        Ok((sid, uid))
+    }
+
+    pub fn revoke_mem_refresh_token(&self, token_hash: &str) {
+        let mut map = self.mem_refresh_tokens.write().expect("refresh lock poisoned");
+        if let Some((sid, _, _, _)) = map.remove(token_hash) {
+            map.retain(|_, (s, _, _, _)| s != &sid);
+            self.sessions.revoke_session(&sid, unix_now_secs());
+        }
     }
 
     pub fn logout(&self, session_id: &str) -> bool {

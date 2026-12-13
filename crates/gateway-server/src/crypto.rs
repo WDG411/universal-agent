@@ -804,11 +804,25 @@ impl CipherEngine for StdCipherEngine {
         client_pubkey: &ClientPublicKey,
         plaintext: &[u8],
     ) -> Result<String, CryptoError> {
-        // Ephemeral 32-byte Content Encryption Key (CEK) + 12-byte nonce
+        // Ephemeral 32-byte Content Encryption Key (CEK) + 12-byte IV
         let cek_vec = self.next_nonce(b"sec02-cek", 32);
         let mut cek = [0u8; 32];
         cek.copy_from_slice(&cek_vec);
         let nonce = self.next_nonce(b"sec02-nonce", 12);
+
+        // Real WebCrypto-compatible RSA-OAEP-SHA256 + AES-256-GCM hybrid envelope:
+        // enc:v1:<base64(rsa_oaep_key)>.<base64(iv_12)>.<base64(aes_gcm_ct || tag16)>
+        if let Ok(wrapped_key) = crate::aes_gcm::rsa_oaep_sha256_wrap(&client_pubkey.der_bytes, &cek) {
+            let mut iv = [0u8; 12];
+            iv.copy_from_slice(&nonce);
+            let ct_and_tag = crate::aes_gcm::aes256_gcm_encrypt(&cek, &iv, plaintext);
+            return Ok(format!(
+                "enc:v1:{}.{}.{}",
+                base64_std_encode(&wrapped_key),
+                base64_std_encode(&iv),
+                base64_std_encode(&ct_and_tag),
+            ));
+        }
 
         let enc_key = hmac_sha256(&cek, b"enc:v1:payload");
         let ct = Self::xor_keystream(&enc_key, &nonce, plaintext);

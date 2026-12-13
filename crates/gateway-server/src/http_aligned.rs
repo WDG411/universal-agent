@@ -49,41 +49,49 @@ const DEFAULT_SYSTEM_PROMPTS: &[PromptDefaultSpec] = &[
         key: "router",
         name: "意图路由提示词",
         role: "router",
-        description: "决定用户输入是走闲聊分支还是完整工具/检索执行分支。",
-        default_content: "你是请求路由分类器，根据用户问题复杂度将其路由至合适的处理链路。",
+        description: "判断对话进入闲聊或正常分支，并按需生成会话标题",
+        default_content: "判断本轮输入属于闲聊还是具体任务，并按需生成会话标题。\n- chitchat：纯问候、道谢、告别或无具体诉求的闲聊。\n- normal：其余所有请求（含问答、规划、追问或需澄清的输入）。\n需要标题时拟一个简短具体的标题（不加引号和句末标点），否则留空。",
         allow_empty: false,
     },
     PromptDefaultSpec {
         key: "chitchat",
-        name: "轻量闲聊提示词",
+        name: "闲聊回复提示词",
         role: "chitchat",
-        description: "用于简短寒暄或轻量问答的系统人设提示词。",
-        default_content: "你是友好、简洁、专业的 AI 助手，请直接用自然语言回答用户问题。",
+        description: "控制日常问候与轻量闲聊的回复风格",
+        default_content: "你是友好自然的助手，负责日常问候与轻量闲聊。回复简洁（1~3 句），不编造事实。",
         allow_empty: false,
     },
     PromptDefaultSpec {
         key: "normal",
-        name: "主对话系统提示词",
+        name: "通用助手提示词",
         role: "normal",
-        description: "标准多轮对话与知识库增强回答的主系统提示词。",
-        default_content: "你是全能型 AI 助手，回答应准确、清晰、结构合理，并优先基于用户提供的上下文与知识库作答。",
+        description: "控制正常分支的基础人设与回答原则，工具规范由引擎按需附加",
+        default_content: "你是通用助手，负责解答问题、制定计划并按需调用工具。\n关键信息缺失时先澄清；需要用户拍板或确认时调用 ask_human 提供清晰选项。",
         allow_empty: false,
     },
     PromptDefaultSpec {
         key: "reviewer",
-        name: "安全与合规审核提示词",
+        name: "合规审核提示词",
         role: "reviewer",
-        description: "在输出返回前复核准确性与安全边界的审核提示词。",
-        default_content: "请审查回答是否存在事实冲突或明显不合规内容，保持客观克制。",
+        description: "定义合规审核员的角色与裁决原则",
+        default_content: "你是对话合规审核员。依据给定规则，结合最近对话上下文，审核本轮完整的用户输入与助手回复，任一方明确违规即判为不通过。\n- 严格按规则条文裁决，不以常识或主观立场弱化任何规则。\n- 若本轮追问、代指或简短回复（如“是”“不是”等）在上下文中实质延续、诱导或确认了前文违规内容（含前文已被拦截的轮次），同样判为不通过。\n- 仅关注是否违规，不评价回答质量。",
+        allow_empty: false,
+    },
+    PromptDefaultSpec {
+        key: "reviewer_rules",
+        name: "合规规则与使用条款",
+        role: "reviewer",
+        description: "附加到合规审核员的规则条款正文，可留空",
+        default_content: "",
         allow_empty: true,
     },
     PromptDefaultSpec {
         key: "document_repair",
-        name: "知识库文档修复提示词",
+        name: "文档解析修复提示词",
         role: "document_repair",
-        description: "文档解析后对乱码或断行 Markdown 进行轻量修复的提示词。",
-        default_content: "请修复解析后的 Markdown 文本中的断行与格式异常，不得增删原始事实内容。",
-        allow_empty: true,
+        description: "修复文档解析产出的 OCR 错字、断行、标题与表格结构",
+        default_content: "你是文档解析修复助手，负责整理原始解析出的 Markdown 文本以便检索：\n1. 纠正明显 OCR 错字、断词与异常硬换行，合并被拆断的自然段。\n2. 规范标题层级、表格、列表与公式排版，去除重复页眉页脚与乱码，完整保留代码块。\n3. 严禁增删或改写原文事实与数据；直接输出修复后的 Markdown，不加解释或外层围栏。",
+        allow_empty: false,
     },
 ];
 
@@ -417,8 +425,70 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_auth_refresh(&self, _req: &HttpRequest) -> HttpResponse {
-        HttpResponse::error(401, "REFRESH_REQUIRED", "session expired, please sign in again")
+    pub(crate) fn handle_auth_refresh(&self, req: &HttpRequest) -> HttpResponse {
+        let raw_cookie = req.extract_cookie("agent_refresh").or_else(|| {
+            parse_json(&req.body)
+                .ok()
+                .and_then(|j| j.get_str("refresh_token").map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+        });
+        let old_raw = match raw_cookie {
+            Some(v) => v,
+            None => {
+                return HttpResponse::error(401, "REFRESH_REQUIRED", "session expired, please sign in again")
+                    .with_headers(Self::clear_refresh_cookie_headers());
+            }
+        };
+        let ttl = Self::refresh_cookie_ttl_secs();
+        let old_hash = crate::modules::auth_pg::hash_refresh_token(&old_raw);
+        let new_raw = self.auth.generate_refresh_token();
+        let new_hash = crate::modules::auth_pg::hash_refresh_token(&new_raw);
+
+        let rotated: Result<(String, String), String> = if let Some(ref pg) = self.pg {
+            let store = PgRefreshSessionStore::new(pg.clone());
+            store
+                .rotate_refresh_token(&old_hash, &new_hash, ttl)
+                .map(|r| (r.session_id, r.user_id))
+        } else {
+            self.auth.rotate_mem_refresh_token(&old_hash, &new_hash, ttl)
+        };
+
+        let (session_id, user_id) = match rotated {
+            Ok(pair) => pair,
+            Err(code) => {
+                return HttpResponse::error(401, &code, "refresh session invalid or expired")
+                    .with_headers(Self::clear_refresh_cookie_headers());
+            }
+        };
+
+        let user = match self.auth.user_store().find_by_id(&user_id) {
+            Some(u) if u.is_active => u,
+            _ => {
+                return HttpResponse::error(401, "USER_DISABLED", "account is inactive or missing")
+                    .with_headers(Self::clear_refresh_cookie_headers());
+            }
+        };
+
+        let resp = self
+            .auth
+            .issue_access_token_for_user(&user, Some(&session_id));
+        let user_json = Self::user_dto_json(&user);
+        HttpResponse::json(
+            200,
+            format!(
+                r#"{{"access_token":{},"token_type":"Bearer","expires_in":{},"session_id":{},"user_id":{},"username":{},"role":{},"expires_at":{},"user":{}}}"#,
+                json_string(&resp.access_token),
+                self.config.jwt_ttl_secs,
+                json_string(&resp.session_id),
+                json_string(&resp.user_id),
+                json_string(&resp.username),
+                json_string(resp.role.as_str()),
+                resp.expires_at,
+                user_json,
+            ),
+        )
+        .with_header("Set-Cookie", Self::format_refresh_set_cookie(&new_raw, ttl))
+        .with_header("Cache-Control", "no-store".to_string())
     }
 
     // ========================================================================
@@ -495,9 +565,9 @@ impl GatewayApp {
     ) -> Result<String, String> {
         let pubkey_opt = parse_client_pubkey_header(pubkey_hdr).map_err(|e| e.to_string())?;
         let sql = format!(
-            "SELECT u.id, u.username, u.email, u.status, u.password_ciphertext, \
+            "SELECT u.id, u.username, u.email, u.status, u.password_hash, \
              EXTRACT(EPOCH FROM u.created_at)::bigint AS created_epoch, \
-             (SELECT COUNT(*) FROM identity.refresh_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > NOW()) AS active_sessions \
+             (SELECT COUNT(*) FROM identity.sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > NOW()) AS active_sessions \
              FROM identity.users u WHERE u.id = {} LIMIT 1",
             target_uid
         );
@@ -523,9 +593,9 @@ impl GatewayApp {
         let created_iso = format_unix_iso(row.get_u64("created_epoch").unwrap_or(0));
         let active_sessions = row.get_i64("active_sessions").unwrap_or(0);
         let pwd_ct = row
-            .get("password_ciphertext")
-            .and_then(crate::pg::pg_decode_bytea)
-            .and_then(|b| String::from_utf8(b).ok());
+            .get("password_hash")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let wrapped_pwd = if let (Some(ref pk), Some(ref ct)) = (pubkey_opt.as_ref(), pwd_ct.as_ref()) {
             if let Ok((_, plain)) = self.auth.cipher().decrypt_reversible(ct) {
                 if let Ok(plain_str) = String::from_utf8(plain) {
@@ -645,8 +715,8 @@ impl GatewayApp {
             pg_quote(status),
         );
         if let Some(pwd) = raw_password {
-            if pwd.len() < 8 {
-                return HttpResponse::error(400, "WEAK_PASSWORD", "password must be at least 8 characters");
+            if pwd.len() < 6 {
+                return HttpResponse::error(400, "WEAK_PASSWORD", "密码长度不能少于 6 位");
             }
             let ver = self.auth.cipher().active_key_version();
             let enc = match self.auth.cipher().encrypt_reversible(ver, pwd.as_bytes()) {
@@ -654,9 +724,9 @@ impl GatewayApp {
                 Err(e) => return HttpResponse::error(500, "CRYPTO_ERROR", &e.to_string()),
             };
             update_sql.push_str(&format!(
-                ", password_ciphertext = {}, password_key_version = {}",
-                pg_quote_bytea(enc.as_bytes()),
-                ver,
+                ", password_hash = {}, password_key_version = {}",
+                pg_quote(&enc),
+                pg_quote(&format!("v{}", ver)),
             ));
         }
         update_sql.push_str(&format!(" WHERE id = {} RETURNING id", target_uid));
@@ -1368,26 +1438,45 @@ impl GatewayApp {
         }
     }
 
-    fn format_prompt_item_json(spec: &PromptDefaultSpec, stored: Option<&console_pg::SystemPromptRecord>) -> String {
-        let (content, is_customized, updated_iso) = match stored {
-            Some(rec) => (
-                rec.content.as_str(),
-                rec.content != spec.default_content,
-                Some(format_unix_iso(rec.updated_at)),
-            ),
-            None => (spec.default_content, false, None),
-        };
+    fn load_prompt_overrides(&self) -> (BTreeMap<String, String>, Option<String>) {
+        let mut map = BTreeMap::new();
+        let mut updated_iso = None;
+        if let Some(ref pg) = self.pg {
+            if let Ok(Some(rec)) = console_pg::get_setting(pg, "system_prompts") {
+                if rec.updated_at > 0 {
+                    updated_iso = Some(format_unix_iso(rec.updated_at));
+                }
+                if let Ok(JsonValue::Object(obj)) = parse_json(&rec.value_json) {
+                    for (k, v) in obj {
+                        if let Some(s) = v.as_str() {
+                            map.insert(k, s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        (map, updated_iso)
+    }
+
+    fn format_prompt_item_json(
+        spec: &PromptDefaultSpec,
+        custom: Option<&str>,
+        updated_iso: Option<&str>,
+    ) -> String {
+        let is_customized = custom.is_some();
+        let effective = custom.unwrap_or(spec.default_content);
+        let item_updated = if is_customized { updated_iso } else { None };
         format!(
             r#"{{"key":{},"name":{},"role":{},"description":{},"content":{},"default_content":{},"is_customized":{},"allow_empty":{},"updated_at":{}}}"#,
             json_string(spec.key),
             json_string(spec.name),
             json_string(spec.role),
             json_string(spec.description),
-            json_string(content),
+            json_string(effective),
             json_string(spec.default_content),
             is_customized,
             spec.allow_empty,
-            json_opt_string(updated_iso.as_deref()),
+            json_opt_string(item_updated),
         )
     }
 
@@ -1399,18 +1488,16 @@ impl GatewayApp {
         if let Err(resp) = require_admin(&principal) {
             return resp;
         }
-        let stored_map: BTreeMap<String, console_pg::SystemPromptRecord> = if let Some(ref pg) = self.pg {
-            console_pg::list_system_prompts(pg)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| (r.key.clone(), r))
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
+        let (overrides, updated_iso) = self.load_prompt_overrides();
         let rows: Vec<String> = DEFAULT_SYSTEM_PROMPTS
             .iter()
-            .map(|spec| Self::format_prompt_item_json(spec, stored_map.get(spec.key)))
+            .map(|spec| {
+                Self::format_prompt_item_json(
+                    spec,
+                    overrides.get(spec.key).map(|s| s.as_str()),
+                    updated_iso.as_deref(),
+                )
+            })
             .collect();
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
@@ -1428,33 +1515,45 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
         let key = json.get_str("key").unwrap_or("").trim();
-        let content = json.get_str("content").unwrap_or("");
+        let normalized = json.get_str("content").unwrap_or("").trim();
         let spec = match DEFAULT_SYSTEM_PROMPTS.iter().find(|s| s.key == key) {
             Some(s) => s,
-            None => return HttpResponse::error(404, "PROMPT_NOT_FOUND", "unknown system prompt key"),
+            None => return HttpResponse::error(404, "SYSTEM_PROMPT_NOT_FOUND", "系统提示词配置不存在"),
         };
-        if content.trim().is_empty() && !spec.allow_empty {
-            return HttpResponse::error(400, "INVALID_PROMPT", "prompt content cannot be empty");
+        if normalized.is_empty() && !spec.allow_empty {
+            return HttpResponse::error(422, "SYSTEM_PROMPT_EMPTY", "该提示词不能为空");
         }
+        let (mut overrides, _) = self.load_prompt_overrides();
+        if normalized == spec.default_content.trim() {
+            overrides.remove(spec.key);
+        } else {
+            overrides.insert(spec.key.to_string(), normalized.to_string());
+        }
+        let pairs: Vec<String> = overrides
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_string(k), json_string(v)))
+            .collect();
+        let json_body = format!("{{{}}}", pairs.join(","));
+        let mut updated_iso = Some(format_unix_iso(unix_now_secs()));
         if let Some(ref pg) = self.pg {
             let actor_uid = principal.user_id.trim().parse::<i64>().ok();
-            let effective = if content.trim().is_empty() { " " } else { content };
-            match console_pg::upsert_system_prompt(pg, spec.key, spec.name, effective, actor_uid) {
-                Ok(rec) => HttpResponse::json(200, Self::format_prompt_item_json(spec, Some(&rec))),
-                Err(e) => HttpResponse::error(400, "PROMPT_UPDATE_FAILED", &e),
+            match console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid) {
+                Ok(rec) => {
+                    if rec.updated_at > 0 {
+                        updated_iso = Some(format_unix_iso(rec.updated_at));
+                    }
+                }
+                Err(e) => return HttpResponse::error(400, "PROMPT_UPDATE_FAILED", &e),
             }
-        } else {
-            let fake = console_pg::SystemPromptRecord {
-                key: spec.key.to_string(),
-                name: spec.name.to_string(),
-                content: content.to_string(),
-                version: 1,
-                updated_by: None,
-                created_at: unix_now_secs(),
-                updated_at: unix_now_secs(),
-            };
-            HttpResponse::json(200, Self::format_prompt_item_json(spec, Some(&fake)))
         }
+        HttpResponse::json(
+            200,
+            Self::format_prompt_item_json(
+                spec,
+                overrides.get(spec.key).map(|s| s.as_str()),
+                updated_iso.as_deref(),
+            ),
+        )
     }
 
     pub(crate) fn handle_console_reset_prompt(&self, req: &HttpRequest) -> HttpResponse {
@@ -1472,15 +1571,20 @@ impl GatewayApp {
         let key = json.get_str("key").unwrap_or("").trim();
         let spec = match DEFAULT_SYSTEM_PROMPTS.iter().find(|s| s.key == key) {
             Some(s) => s,
-            None => return HttpResponse::error(404, "PROMPT_NOT_FOUND", "unknown system prompt key"),
+            None => return HttpResponse::error(404, "SYSTEM_PROMPT_NOT_FOUND", "系统提示词配置不存在"),
         };
+        let (mut overrides, _) = self.load_prompt_overrides();
+        overrides.remove(spec.key);
+        let pairs: Vec<String> = overrides
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_string(k), json_string(v)))
+            .collect();
+        let json_body = format!("{{{}}}", pairs.join(","));
         if let Some(ref pg) = self.pg {
-            let _ = pg.query(&format!(
-                "DELETE FROM system.system_prompts WHERE key = {}",
-                pg_quote(spec.key)
-            ));
+            let actor_uid = principal.user_id.trim().parse::<i64>().ok();
+            let _ = console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid);
         }
-        HttpResponse::json(200, Self::format_prompt_item_json(spec, None))
+        HttpResponse::json(200, Self::format_prompt_item_json(spec, None, None))
     }
 
     fn load_managed_api_states(&self) -> (BTreeMap<String, bool>, Option<String>) {
@@ -2484,5 +2588,118 @@ mod tests {
         );
         assert_eq!(rec.status, 200);
         assert!(rec.body.contains("parent_child_markdown"));
+    }
+
+    #[test]
+    fn six_feature_alignment_regressions_pass() {
+        let (app, _token) = build_aligned_test_app();
+
+        // 1 & 2: Login issues Set-Cookie: agent_refresh=... and refresh rotates cleanly
+        let login = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/login")
+                .with_body(r#"{"identifier":"admin","password":"AdminPass!123"}"#),
+        );
+        assert_eq!(login.status, 200);
+        let set_cookie = login
+            .extra_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
+            .map(|(_, v)| v.clone())
+            .expect("login must emit Set-Cookie");
+        assert!(set_cookie.starts_with("agent_refresh="));
+        assert!(set_cookie.contains("Path=/api/auth"));
+        assert!(set_cookie.contains("HttpOnly"));
+        let raw_rt1 = set_cookie
+            .strip_prefix("agent_refresh=")
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Refresh with cookie succeeds and rotates cookie
+        let ref1 = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/refresh")
+                .with_header("Cookie", &format!("agent_refresh={}", raw_rt1)),
+        );
+        assert_eq!(ref1.status, 200);
+        let ref1_json = parse_json(&ref1.body).unwrap();
+        let fresh_access = ref1_json.get_str("access_token").unwrap().to_string();
+        let bearer = format!("Bearer {}", fresh_access);
+        let set_cookie2 = ref1
+            .extra_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
+            .map(|(_, v)| v.clone())
+            .expect("refresh must rotate Set-Cookie");
+        let raw_rt2 = set_cookie2
+            .strip_prefix("agent_refresh=")
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        assert_ne!(raw_rt1, raw_rt2);
+
+        // Reusing old refresh token triggers replay detection -> 401
+        let replay = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/refresh")
+                .with_header("Cookie", &format!("agent_refresh={}", raw_rt1)),
+        );
+        assert_eq!(replay.status, 401);
+
+        // Fresh login for remaining checks
+        let login2 = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/login")
+                .with_body(r#"{"identifier":"admin","password":"AdminPass!123"}"#),
+        );
+        let tok2 = parse_json(&login2.body)
+            .unwrap()
+            .get_str("access_token")
+            .unwrap()
+            .to_string();
+        let bearer2 = format!("Bearer {}", tok2);
+        let _ = bearer;
+
+        // 3 & 4: Voice config includes SenseVoiceSmall and 6 Edge-TTS system_voices
+        let vcfg = app.handle_request(
+            &HttpRequest::new("GET", "/api/voice/config")
+                .with_header("Authorization", &bearer2),
+        );
+        assert_eq!(vcfg.status, 200);
+        assert!(vcfg.body.contains("local:sensevoice-small"));
+        assert!(vcfg.body.contains("SenseVoiceSmall"));
+        assert!(vcfg.body.contains("local:edge-tts:zh-CN-XiaoxiaoNeural"));
+        assert!(vcfg.body.contains("local:edge-tts:zh-CN-YunxiaNeural"));
+
+        // 5: Console users returns SEC-02 wrapped "password" field when X-Client-Pubkey provided
+        let pk = crate::crypto::make_test_spki_pubkey_b64(b"admin-ui");
+        let users = app.handle_request(
+            &HttpRequest::new("GET", "/api/console/users")
+                .with_header("Authorization", &bearer2)
+                .with_header("X-Client-Pubkey", &pk),
+        );
+        assert_eq!(users.status, 200);
+        assert!(users.body.contains(r#""password":"enc:v1:"#));
+        assert!(users.body.contains(r#""status":"active""#));
+
+        // 6: Prompts catalog has all 6 prompts including reviewer_rules
+        let prompts = app.handle_request(
+            &HttpRequest::new("GET", "/api/console/prompts")
+                .with_header("Authorization", &bearer2),
+        );
+        assert_eq!(prompts.status, 200);
+        assert!(prompts.body.contains(r#""key":"reviewer_rules""#));
+        assert!(prompts.body.contains("合规规则与使用条款"));
+        assert!(prompts.body.contains("闲聊回复提示词"));
+
+        // 7: /api/meta/models groups knowledge roles properly and excludes catalog-only roles
+        let meta = app.handle_request(
+            &HttpRequest::new("GET", "/api/meta/models")
+                .with_header("Authorization", &bearer2),
+        );
+        assert_eq!(meta.status, 200);
+        assert!(meta.body.contains(r#""role":"query_expansion","label":"检索查询扩展","kind":"chat","group":"knowledge""#));
+        assert!(!meta.body.contains(r#""role":"document_repair""#));
     }
 }

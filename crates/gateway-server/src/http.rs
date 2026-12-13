@@ -160,12 +160,28 @@ impl HttpRequest {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
     }
+
+    pub fn extract_cookie(&self, name: &str) -> Option<String> {
+        let raw = self.header("cookie")?;
+        for part in raw.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                if k.trim() == name {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
     pub content_type: String,
+    pub extra_headers: Vec<(String, String)>,
     pub body: String,
 }
 
@@ -174,6 +190,7 @@ impl HttpResponse {
         Self {
             status,
             content_type: "application/json; charset=utf-8".to_string(),
+            extra_headers: Vec::new(),
             body,
         }
     }
@@ -182,8 +199,19 @@ impl HttpResponse {
         Self {
             status,
             content_type: "text/event-stream; charset=utf-8".to_string(),
+            extra_headers: Vec::new(),
             body,
         }
+    }
+
+    pub fn with_header(mut self, name: &str, value: String) -> Self {
+        self.extra_headers.push((name.to_string(), value));
+        self
+    }
+
+    pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.extra_headers.extend(headers);
+        self
     }
 
     pub fn error(status: u16, code: &str, message: &str) -> Self {
@@ -357,6 +385,16 @@ impl GatewayApp {
             ("POST", "/api/models/platforms/create") => self.handle_platform_create(req),
             ("POST", "/api/models/platforms/update") => self.handle_platform_update(req),
             ("POST", "/api/models/platforms/delete") => self.handle_platform_delete(req),
+            ("POST", "/api/models/platforms/import-bailian") => {
+                self.handle_import_bailian(req, false)
+            }
+            ("POST", "/api/models/platforms/import-bailian-speech") => {
+                self.handle_import_bailian(req, true)
+            }
+            ("POST", "/api/models/platforms/quotas") => self.handle_bailian_quotas(req),
+            ("POST", "/api/models/clear-local-voice-profiles") => {
+                self.handle_clear_local_voice_profiles(req)
+            }
             ("POST", "/api/models/create") => self.handle_model_create(req),
             ("POST", "/api/models/update") => self.handle_model_update(req),
             ("POST", "/api/models/delete") => self.handle_model_delete(req),
@@ -617,6 +655,7 @@ impl GatewayApp {
             Ok(u) => {
                 let user_json = Self::user_dto_json(&u);
                 if let Ok(resp) = self.auth.login(username, password) {
+                    let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id);
                     HttpResponse::json(
                         201,
                         format!(
@@ -634,6 +673,7 @@ impl GatewayApp {
                             user_json
                         ),
                     )
+                    .with_headers(hdrs)
                 } else {
                     HttpResponse::json(
                         201,
@@ -654,7 +694,59 @@ impl GatewayApp {
         }
     }
 
-    fn user_dto_json(u: &crate::auth::UserRecord) -> String {
+    pub(crate) fn refresh_cookie_ttl_secs() -> u64 {
+        30 * 24 * 3600
+    }
+
+    pub(crate) fn format_refresh_set_cookie(raw_token: &str, max_age: u64) -> String {
+        format!(
+            "agent_refresh={}; Path=/api/auth; Max-Age={}; HttpOnly; Secure; SameSite=Strict",
+            raw_token, max_age
+        )
+    }
+
+    pub(crate) fn clear_refresh_cookie_headers() -> Vec<(String, String)> {
+        vec![
+            (
+                "Set-Cookie".to_string(),
+                "agent_refresh=; Path=/api/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
+                    .to_string(),
+            ),
+            ("Cache-Control".to_string(), "no-store".to_string()),
+        ]
+    }
+
+    pub(crate) fn issue_refresh_cookie_headers(
+        &self,
+        req: &HttpRequest,
+        user_id: &str,
+        fallback_session_id: &str,
+    ) -> Vec<(String, String)> {
+        let ttl = Self::refresh_cookie_ttl_secs();
+        let raw_token = self.auth.generate_refresh_token();
+        let token_hash = crate::modules::auth_pg::hash_refresh_token(&raw_token);
+        if let Some(ref pg) = self.pg {
+            let store = crate::modules::auth_pg::PgRefreshSessionStore::new(pg.clone());
+            let ua = req.header("user-agent");
+            let ip = req
+                .header("x-forwarded-for")
+                .and_then(|s| s.split(',').next())
+                .map(|s| s.trim());
+            let _ = store.create_session(user_id, &token_hash, ttl, ua, ip);
+        } else {
+            self.auth
+                .create_mem_refresh_session(user_id, fallback_session_id, &token_hash, ttl);
+        }
+        vec![
+            (
+                "Set-Cookie".to_string(),
+                Self::format_refresh_set_cookie(&raw_token, ttl),
+            ),
+            ("Cache-Control".to_string(), "no-store".to_string()),
+        ]
+    }
+
+    pub(crate) fn user_dto_json(u: &crate::auth::UserRecord) -> String {
         let (role_str, roles_arr, perms_arr) = match u.role {
             Role::Admin => {
                 let perms: Vec<String> = crate::http_aligned::ALL_ADMIN_PERMISSIONS
@@ -707,6 +799,7 @@ impl GatewayApp {
                             json_string(resp.role.as_str())
                         )
                     });
+                let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id);
                 HttpResponse::json(
                     200,
                     format!(
@@ -721,6 +814,7 @@ impl GatewayApp {
                         user_json
                     ),
                 )
+                .with_headers(hdrs)
             }
             Err(AuthError::InvalidCredentials) => {
                 HttpResponse::error(401, "INVALID_CREDENTIALS", "invalid credentials")
@@ -748,7 +842,26 @@ impl GatewayApp {
             Err(resp) => return resp,
         };
         self.auth.logout(&principal.session_id);
-        HttpResponse::json(200, r#"{"revoked":true}"#.to_string())
+        if let Some(raw_rt) = req.extract_cookie("agent_refresh") {
+            let hash = crate::modules::auth_pg::hash_refresh_token(&raw_rt);
+            if let Some(ref pg) = self.pg {
+                let store = crate::modules::auth_pg::PgRefreshSessionStore::new(pg.clone());
+                if let Ok(sql) = crate::modules::auth_pg::build_lookup_refresh_token_sql(&hash) {
+                    if let Ok(rows) = pg.query(&sql) {
+                        if let Some(r) = rows.first() {
+                            let sid = r.get_str("session_id");
+                            if !sid.is_empty() {
+                                let _ = store.revoke_session(&sid);
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.auth.revoke_mem_refresh_token(&hash);
+            }
+        }
+        HttpResponse::json(200, r#"{"revoked":true,"ok":true}"#.to_string())
+            .with_headers(Self::clear_refresh_cookie_headers())
     }
 
     pub(crate) fn conversation_dto_json(c: &crate::conversations::Conversation) -> String {
@@ -975,6 +1088,7 @@ impl GatewayApp {
                 json.get("models").and_then(|m| {
                     m.get_str("normal")
                         .filter(|s| !s.trim().is_empty())
+                        .or_else(|| m.get_str("chat").filter(|s| !s.trim().is_empty()))
                         .or_else(|| m.get_str("chitchat").filter(|s| !s.trim().is_empty()))
                         .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
                 })
@@ -1264,9 +1378,8 @@ impl GatewayApp {
 
         let role_rows: Vec<String> = ALLOWED_ROLES
             .iter()
-            .map(|(role, label, kind)| {
+            .map(|(role, label, kind, group)| {
                 let bound = binding_map.get(*role).map(|s| s.as_str()).unwrap_or("");
-                let group = if *kind == "chat" { "graph" } else { "knowledge" };
                 format!(
                     r#"{{"role":{},"label":{},"kind":{},"group":{},"model_id":{}}}"#,
                     json_string(role),
@@ -1331,9 +1444,9 @@ impl GatewayApp {
             .collect();
         let role_options: Vec<String> = ALLOWED_ROLES
             .iter()
-            .map(|(role, label, kind)| {
+            .filter(|(role, _, _, _)| *role != "chunking_advisor" && *role != "document_repair")
+            .map(|(role, label, kind, group)| {
                 let bound = binding_map.get(*role).map(|s| s.as_str()).unwrap_or("");
-                let group = if *kind == "chat" { "graph" } else { "knowledge" };
                 let kind_ids: Vec<String> = models
                     .iter()
                     .filter(|m| m.kind == *kind)
@@ -1746,6 +1859,16 @@ impl GatewayApp {
             Err(resp) => return resp,
         };
         let pubkey_hdr = req.header("x-client-pubkey");
+        let mut active_sessions_map: BTreeMap<String, i64> = BTreeMap::new();
+        if let Some(ref pg) = self.pg {
+            if let Ok(srows) = pg.query(
+                "SELECT user_id::text AS uid, COUNT(*) AS cnt FROM identity.sessions                  WHERE revoked_at IS NULL AND expires_at > NOW() GROUP BY user_id",
+            ) {
+                for sr in &srows {
+                    active_sessions_map.insert(sr.get_str("uid"), sr.get_i64("cnt").unwrap_or(0));
+                }
+            }
+        }
         match self.console.admin_list_users(&principal, pubkey_hdr) {
             Ok(users) => {
                 let rows: Vec<String> = users
@@ -1753,18 +1876,24 @@ impl GatewayApp {
                     .map(|u| {
                         let role_str = match u.role {
                             Role::Admin => "admin",
-                            Role::User => "member",
+                            Role::User => "user",
                         };
+                        let status_str = if u.is_active { "active" } else { "disabled" };
+                        let active_sess = active_sessions_map.get(&u.id).copied().unwrap_or(0);
                         format!(
-                            r#"{{"id":{},"username":{},"display_name":{},"email":{},"role":{},"is_active":{},"password_key_version":{},"password_encrypted":{},"created_at":{},"last_login_at":null}}"#,
-                            json_string(&u.id),
+                            r#"{{"id":{},"username":{},"display_name":{},"email":{},"status":{},"is_active":{},"role":{},"roles":[{}],"password_key_version":{},"password":{},"password_encrypted":{},"active_sessions":{},"created_at":{},"last_login_at":null}}"#,
+                            json_user_id(&u.id),
                             json_string(&u.username),
                             json_string(&u.username),
                             json_string(&u.email),
-                            json_string(role_str),
+                            json_string(status_str),
                             u.is_active,
+                            json_string(role_str),
+                            json_string(role_str),
                             json_string(&format!("v{}", u.password_key_version)),
                             json_opt_string(u.password_encrypted.as_deref()),
+                            json_opt_string(u.password_encrypted.as_deref()),
+                            active_sess,
                             json_string(&format_unix_iso(u.created_at)),
                         )
                     })
@@ -2045,12 +2174,23 @@ fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Re
         Ok(r) => r,
         Err(_) => HttpResponse::error(500, "INTERNAL_ERROR", "gateway request handler panicked"),
     };
+    if req.path.starts_with("/api/auth/") || resp.status >= 500 {
+        eprintln!("[http] {} {} -> {}", req.method, req.path, resp.status);
+    }
+    let mut extra_hdrs = String::new();
+    for (k, v) in &resp.extra_headers {
+        extra_hdrs.push_str(k);
+        extra_hdrs.push_str(": ");
+        extra_hdrs.push_str(v);
+        extra_hdrs.push_str("\r\n");
+    }
     let raw = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{}",
         resp.status,
         HttpResponse::reason_phrase(resp.status),
         resp.content_type,
         resp.body.len(),
+        extra_hdrs,
         resp.body
     );
     stream.write_all(raw.as_bytes())?;

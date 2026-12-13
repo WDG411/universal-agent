@@ -640,17 +640,26 @@ impl GatewayApp {
             .model_catalog
             .list_models(&principal.user_id, false)
             .unwrap_or_default();
-        let asr_rows: Vec<String> = enabled_models
-            .iter()
-            .filter(|m| m.kind == "asr")
-            .map(|m| {
-                format!(
-                    r#"{{"id":{},"label":{},"is_free":false}}"#,
-                    json_string(&m.id),
-                    json_string(&m.display_name),
-                )
-            })
-            .collect();
+        let mut asr_rows: Vec<String> = Vec::new();
+        asr_rows.push(
+            r#"{"id":"local:sensevoice-small","label":"SenseVoiceSmall","is_free":true}"#
+                .to_string(),
+        );
+        for m in enabled_models.iter().filter(|m| m.kind == "asr") {
+            asr_rows.push(format!(
+                r#"{{"id":{},"label":{},"is_free":false}}"#,
+                json_string(&m.id),
+                json_string(&m.display_name),
+            ));
+        }
+        let system_voices_json = concat!(
+            r#"{"id":"local:edge-tts:zh-CN-XiaoxiaoNeural","label":"晓晓","is_free":true},"#,
+            r#"{"id":"local:edge-tts:zh-CN-YunxiNeural","label":"云希","is_free":true},"#,
+            r#"{"id":"local:edge-tts:zh-CN-XiaoyiNeural","label":"晓伊","is_free":true},"#,
+            r#"{"id":"local:edge-tts:zh-CN-YunjianNeural","label":"云健","is_free":true},"#,
+            r#"{"id":"local:edge-tts:zh-CN-YunyangNeural","label":"云扬","is_free":true},"#,
+            r#"{"id":"local:edge-tts:zh-CN-YunxiaNeural","label":"云夏","is_free":true}"#,
+        );
         let tts_rows: Vec<String> = enabled_models
             .iter()
             .filter(|m| m.kind == "tts")
@@ -692,10 +701,11 @@ impl GatewayApp {
                     HttpResponse::json(
                         200,
                         format!(
-                            r#"{{"default_voice":{},"asr_models":[{}],"tts_models":[{}],"system_voices":[],"voices":[{}]}}"#,
+                            r#"{{"default_voice":{},"asr_models":[{}],"tts_models":[{}],"system_voices":[{}],"voices":[{}]}}"#,
                             json_opt_string(default_voice),
                             asr_rows.join(","),
                             tts_rows.join(","),
+                            system_voices_json,
                             rows.join(","),
                         ),
                     )
@@ -706,9 +716,10 @@ impl GatewayApp {
             HttpResponse::json(
                 200,
                 format!(
-                    r#"{{"default_voice":null,"asr_models":[{}],"tts_models":[{}],"system_voices":[],"voices":[]}}"#,
+                    r#"{{"default_voice":null,"asr_models":[{}],"tts_models":[{}],"system_voices":[{}],"voices":[]}}"#,
                     asr_rows.join(","),
                     tts_rows.join(","),
+                    system_voices_json,
                 ),
             )
         }

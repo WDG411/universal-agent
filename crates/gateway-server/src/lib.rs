@@ -2,6 +2,7 @@
 //! Pure Rust standard library (zero external dependencies) with real PostgreSQL Wire Protocol v3,
 //! Redis Streams, MinIO, Milvus, and user-configured upstream LLM streaming adapters.
 
+pub mod aes_gcm;
 pub mod auth;
 pub mod config;
 pub mod console;
