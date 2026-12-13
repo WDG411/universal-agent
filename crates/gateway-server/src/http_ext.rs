@@ -402,17 +402,6 @@ impl GatewayApp {
     // 05-Knowledge: Bases, Documents & Encrypted MinerU Settings
     // ========================================================================
 
-    fn kb_dto_json(kb: &knowledge_pg::KnowledgeBaseRecord) -> String {
-        format!(
-            r#"{{"id":{},"name":{},"description":{},"embedding_model":{},"doc_count":0,"chunk_count":0,"updated_at":{}}}"#,
-            json_string(&kb.id),
-            json_string(&kb.name),
-            json_string(&kb.description),
-            json_string(&kb.embedding_model),
-            json_string(&format_unix_iso(kb.updated_at)),
-        )
-    }
-
     fn doc_dto_json(doc: &knowledge_pg::KnowledgeDocumentRecord) -> String {
         format!(
             r#"{{"id":{},"kb_id":{},"title":{},"file_name":{},"mime_type":{},"size_bytes":{},"page_count":0,"chunk_count":{},"status":{},"created_at":{}}}"#,
@@ -426,63 +415,6 @@ impl GatewayApp {
             json_string(&doc.status),
             json_string(&format_unix_iso(doc.created_at)),
         )
-    }
-
-    pub(crate) fn handle_list_knowledge_bases(
-        &self,
-        req: &HttpRequest,
-        wrapped: bool,
-    ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let items: Vec<String> = if let Some(ref pg) = self.pg {
-            let uid = match parse_pg_uid(&principal.user_id) {
-                Ok(u) => u,
-                Err(resp) => return resp,
-            };
-            match knowledge_pg::list_bases(pg, uid) {
-                Ok(list) => list.iter().map(Self::kb_dto_json).collect(),
-                Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
-            }
-        } else {
-            Vec::new()
-        };
-        if wrapped {
-            HttpResponse::json(200, format!(r#"{{"items":[{}]}}"#, items.join(",")))
-        } else {
-            HttpResponse::json(200, format!("[{}]", items.join(",")))
-        }
-    }
-
-    pub(crate) fn handle_create_knowledge_base(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let name = json.get_str("name").unwrap_or("").trim();
-        let description = json.get_str("description").unwrap_or("").trim();
-        let embedding_model = json.get_str("embedding_model").unwrap_or("").trim();
-        if name.is_empty() {
-            return HttpResponse::error(400, "INVALID_KB", "knowledge base name cannot be empty");
-        }
-        if let Some(ref pg) = self.pg {
-            let uid = match parse_pg_uid(&principal.user_id) {
-                Ok(u) => u,
-                Err(resp) => return resp,
-            };
-            match knowledge_pg::create_base(pg, uid, name, description, embedding_model, "{}") {
-                Ok(kb) => HttpResponse::json(201, Self::kb_dto_json(&kb)),
-                Err(e) => HttpResponse::error(400, "KB_CREATE_FAILED", &e),
-            }
-        } else {
-            HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required for knowledge bases")
-        }
     }
 
     pub(crate) fn handle_delete_knowledge_base(
@@ -1084,27 +1016,6 @@ impl GatewayApp {
             json_opt_string(m.last_error.as_deref()),
             json_string(&format_unix_iso(m.created_at)),
         )
-    }
-
-    pub(crate) fn handle_admin_list_mail_accounts(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        if let Err(resp) = require_admin(&principal) {
-            return resp;
-        }
-        if let Some(ref pg) = self.pg {
-            match console_pg::list_mail_accounts(pg) {
-                Ok(list) => {
-                    let rows: Vec<String> = list.iter().map(Self::mail_account_dto_json).collect();
-                    HttpResponse::json(200, format!("[{}]", rows.join(",")))
-                }
-                Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
-            }
-        } else {
-            HttpResponse::json(200, "[]".to_string())
-        }
     }
 
     pub(crate) fn handle_admin_create_mail_account(&self, req: &HttpRequest) -> HttpResponse {
