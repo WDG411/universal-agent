@@ -63,7 +63,7 @@ impl GatewayApp {
                     200,
                     format!(
                         r#"{{"id":{},"username":{},"display_name":{},"email":{}}}"#,
-                        json_string(&updated.user_id),
+                        crate::http::json_user_id(&updated.user_id),
                         json_string(&updated.username),
                         json_string(&updated.username),
                         json_string(&updated.email),
@@ -636,6 +636,33 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
+        let enabled_models = self
+            .model_catalog
+            .list_models(&principal.user_id, false)
+            .unwrap_or_default();
+        let asr_rows: Vec<String> = enabled_models
+            .iter()
+            .filter(|m| m.kind == "asr")
+            .map(|m| {
+                format!(
+                    r#"{{"id":{},"label":{},"is_free":false}}"#,
+                    json_string(&m.id),
+                    json_string(&m.display_name),
+                )
+            })
+            .collect();
+        let tts_rows: Vec<String> = enabled_models
+            .iter()
+            .filter(|m| m.kind == "tts")
+            .map(|m| {
+                format!(
+                    r#"{{"id":{},"label":{},"is_free":false}}"#,
+                    json_string(&m.id),
+                    json_string(&m.display_name),
+                )
+            })
+            .collect();
+
         if let Some(ref pg) = self.pg {
             let uid = match parse_pg_uid(&principal.user_id) {
                 Ok(u) => u,
@@ -651,19 +678,24 @@ impl GatewayApp {
                     let rows: Vec<String> = profiles
                         .iter()
                         .map(|v| {
+                            let is_local = v.model_id.starts_with("local:");
                             format!(
-                                r#"{{"id":{},"name":{},"status":{},"language":"zh-CN","sample_rate":24000}}"#,
+                                r#"{{"id":{},"model_id":{},"name":{},"status":{},"is_local":{},"language":"zh-CN","sample_rate":24000}}"#,
                                 json_string(&v.id),
+                                json_string(&v.model_id),
                                 json_string(&v.name),
                                 json_string(&v.status),
+                                is_local,
                             )
                         })
                         .collect();
                     HttpResponse::json(
                         200,
                         format!(
-                            r#"{{"default_voice":{},"voices":[{}]}}"#,
+                            r#"{{"default_voice":{},"asr_models":[{}],"tts_models":[{}],"system_voices":[],"voices":[{}]}}"#,
                             json_opt_string(default_voice),
+                            asr_rows.join(","),
+                            tts_rows.join(","),
                             rows.join(","),
                         ),
                     )
@@ -671,7 +703,14 @@ impl GatewayApp {
                 Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
             }
         } else {
-            HttpResponse::json(200, r#"{"default_voice":null,"voices":[]}"#.to_string())
+            HttpResponse::json(
+                200,
+                format!(
+                    r#"{{"default_voice":null,"asr_models":[{}],"tts_models":[{}],"system_voices":[],"voices":[]}}"#,
+                    asr_rows.join(","),
+                    tts_rows.join(","),
+                ),
+            )
         }
     }
 

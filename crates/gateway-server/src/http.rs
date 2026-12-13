@@ -667,7 +667,7 @@ impl GatewayApp {
         };
         format!(
             r#"{{"id":{},"username":{},"display_name":{},"email":{},"role":{},"roles":{},"permissions":{},"is_active":{},"created_at":{}}}"#,
-            json_string(&u.id),
+            json_user_id(&u.id),
             json_string(&u.username),
             json_string(&u.username),
             json_string(&u.email),
@@ -701,7 +701,7 @@ impl GatewayApp {
                     .unwrap_or_else(|| {
                         format!(
                             r#"{{"id":{},"username":{},"display_name":{},"email":"","role":{},"is_active":true,"created_at":"0"}}"#,
-                            json_string(&resp.user_id),
+                            json_user_id(&resp.user_id),
                             json_string(&resp.username),
                             json_string(&resp.username),
                             json_string(resp.role.as_str())
@@ -1938,6 +1938,55 @@ pub fn serve_blocking(app: Arc<GatewayApp>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Format a user ID as a JSON integer when numeric (PostgreSQL BIGSERIAL), falling back to JSON string.
+pub(crate) fn json_user_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if !trimmed.is_empty() && trimmed.parse::<i64>().is_ok() {
+        trimmed.to_string()
+    } else {
+        json_string(trimmed)
+    }
+}
+
+fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let mut size_line = String::new();
+        if reader.read_line(&mut size_line)? == 0 {
+            break;
+        }
+        let hex = size_line
+            .trim()
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let chunk_len = usize::from_str_radix(hex, 16).unwrap_or(0);
+        if chunk_len == 0 {
+            // Drain trailing headers until empty line
+            loop {
+                let mut trailer = String::new();
+                if reader.read_line(&mut trailer)? == 0 {
+                    break;
+                }
+                if trailer.trim_end_matches(&['\r', '\n'][..]).is_empty() {
+                    break;
+                }
+            }
+            break;
+        }
+        if out.len().saturating_add(chunk_len) > max_bytes {
+            break;
+        }
+        let mut chunk = vec![0u8; chunk_len];
+        reader.read_exact(&mut chunk)?;
+        out.extend_from_slice(&chunk);
+        let mut crlf = String::new();
+        let _ = reader.read_line(&mut crlf);
+    }
+    Ok(out)
+}
+
 fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
@@ -1951,6 +2000,8 @@ fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Re
     let mut req = HttpRequest::new(parts[0], parts[1]);
 
     let mut content_length: usize = 0;
+    let mut is_chunked = false;
+    let mut expect_continue = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -1965,18 +2016,35 @@ fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Re
             let val = v.trim().to_string();
             if key_lc == "content-length" {
                 content_length = val.parse().unwrap_or(0);
+            } else if key_lc == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            } else if key_lc == "expect" && val.eq_ignore_ascii_case("100-continue") {
+                expect_continue = true;
             }
             req.headers.insert(key_lc, val);
         }
     }
 
-    if content_length > 0 && content_length <= 2 * 1024 * 1024 {
+    if expect_continue {
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        let _ = stream.flush();
+    }
+
+    if is_chunked {
+        let buf = read_chunked_body(&mut reader, 2 * 1024 * 1024)?;
+        req.body = String::from_utf8_lossy(&buf).to_string();
+    } else if content_length > 0 && content_length <= 2 * 1024 * 1024 {
         let mut buf = vec![0u8; content_length];
         reader.read_exact(&mut buf)?;
         req.body = String::from_utf8_lossy(&buf).to_string();
     }
 
-    let resp = app.handle_request(&req);
+    let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.handle_request(&req)
+    })) {
+        Ok(r) => r,
+        Err(_) => HttpResponse::error(500, "INTERNAL_ERROR", "gateway request handler panicked"),
+    };
     let raw = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         resp.status,
@@ -1986,7 +2054,9 @@ fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Re
         resp.body
     );
     stream.write_all(raw.as_bytes())?;
-    stream.flush()
+    stream.flush()?;
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2253,5 +2323,38 @@ mod tests {
         );
         assert_eq!(renamed.status, 200);
         assert!(renamed.body.contains("New Title"));
+    }
+
+    #[test]
+    fn voice_config_includes_all_web_and_android_arrays_and_numeric_user_id() {
+        let (app, _, _, _, _) = build_test_app();
+        let reg = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/register")
+                .with_body(r#"{"username":"vuser","email":"vuser@a.io","password":"Password123!"}"#),
+        );
+        assert_eq!(reg.status, 201);
+        let token = parse_json(&reg.body)
+            .unwrap()
+            .get_str("access_token")
+            .unwrap()
+            .to_string();
+        let bearer = format!("Bearer {}", token);
+
+        let vcfg = app.handle_request(
+            &HttpRequest::new("GET", "/api/voice/config").with_header("Authorization", &bearer),
+        );
+        assert_eq!(vcfg.status, 200);
+        let vj = parse_json(&vcfg.body).unwrap();
+        assert!(matches!(vj.get("asr_models"), Some(crate::json::JsonValue::Array(_))));
+        assert!(matches!(vj.get("tts_models"), Some(crate::json::JsonValue::Array(_))));
+        assert!(matches!(vj.get("system_voices"), Some(crate::json::JsonValue::Array(_))));
+        assert!(matches!(vj.get("voices"), Some(crate::json::JsonValue::Array(_))));
+
+        assert_eq!(json_user_id("1"), "1");
+        assert_eq!(json_user_id("usr_001"), r#""usr_001""#);
+
+        let mut cursor = std::io::Cursor::new(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".as_slice());
+        let decoded = read_chunked_body(&mut cursor, 1024).unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), "hello world");
     }
 }
