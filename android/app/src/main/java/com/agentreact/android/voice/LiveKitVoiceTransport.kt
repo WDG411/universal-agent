@@ -255,7 +255,7 @@ class LiveKitVoiceTransport(
                     clientTts = false,
                 )
                 val session = transport.postJson<VoiceWebRtcSessionRequest, VoiceWebRtcSessionResponse>(
-                    path = "/voice/webrtc/session",
+                    path = "/voice/sessions",
                     body = request,
                 )
                 if (closedByUser.get()) return@launch

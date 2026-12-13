@@ -18,11 +18,34 @@ data class LoginResponse(
 
 @Serializable
 data class UserInfo(
-    val id: Int,
+    val id: Int = 0,
     val username: String,
+    @SerialName("display_name") val displayName: String = "",
     val email: String = "",
+    val role: String = "",
     val roles: List<String> = emptyList(),
     val permissions: List<String> = emptyList(),
+) {
+    val isAdmin: Boolean
+        get() = role.equals("admin", ignoreCase = true) ||
+            roles.any { it.equals("admin", ignoreCase = true) }
+}
+
+@Serializable
+data class UpdateProfileRequest(
+    @SerialName("display_name") val displayName: String,
+)
+
+@Serializable
+data class ChangePasswordRequest(
+    @SerialName("old_password") val oldPassword: String,
+    @SerialName("new_password") val newPassword: String,
+)
+
+@Serializable
+data class ChangePasswordResponse(
+    val changed: Boolean = true,
+    @SerialName("password_key_version") val passwordKeyVersion: Int = 1,
 )
 
 data class LoginSessionResult(
@@ -33,4 +56,5 @@ data class LoginSessionResult(
 @Serializable
 data class OkResponse(
     val ok: Boolean = true,
+    val deleted: Boolean = false,
 )

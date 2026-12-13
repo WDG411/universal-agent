@@ -7,6 +7,8 @@ import com.agentreact.android.core.network.ModelCreateRequest
 import com.agentreact.android.core.network.ModelDeleteRequest
 import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ModelSaveResponse
+import com.agentreact.android.core.network.ModelTestConnectionRequest
+import com.agentreact.android.core.network.ModelTestConnectionResponse
 import com.agentreact.android.core.network.ModelUpdateRequest
 import com.agentreact.android.core.network.OkResponse
 import com.agentreact.android.core.network.PlatformCreateRequest
@@ -112,4 +114,17 @@ class ModelConsoleRepository(
 
     suspend fun setDefaultModelRole(role: String, modelId: String): OkResponse =
         transport.postJson("/models/set-role", RoleUpdateRequest(role = role, modelId = modelId))
+
+    suspend fun testConnection(
+        platformId: String? = null,
+        baseUrl: String? = null,
+        apiKey: String? = null,
+    ): ModelTestConnectionResponse = transport.postJson(
+        "/models/test-connection",
+        ModelTestConnectionRequest(
+            platformId = platformId?.trim()?.ifBlank { null },
+            baseUrl = baseUrl?.trim()?.ifBlank { null },
+            apiKey = apiKey?.trim()?.ifBlank { null },
+        ),
+    )
 }

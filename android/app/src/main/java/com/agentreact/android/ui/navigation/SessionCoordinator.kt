@@ -36,7 +36,7 @@ data class SessionUiState(
         get() = currentUser?.permissions.orEmpty().toSet()
 
     val canAccessConsole: Boolean
-        get() = "console:access" in userPermissions
+        get() = "console:access" in userPermissions || currentUser?.isAdmin == true
 }
 
 /**

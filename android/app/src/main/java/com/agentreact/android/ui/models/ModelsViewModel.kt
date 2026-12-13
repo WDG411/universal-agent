@@ -140,6 +140,46 @@ class ModelsViewModel(
         }
     }
 
+    fun testPlatformConnection(platform: PlatformViewItem) {
+        scope.launch {
+            _state.update {
+                it.copy(action = it.action.copy(busy = true, errorMessage = null, transientNotice = null))
+            }
+            runCatching { repository.testConnection(platformId = platform.id) }
+                .onSuccess { res ->
+                    if (res.ok) {
+                        _state.update {
+                            it.copy(
+                                action = it.action.copy(
+                                    busy = false,
+                                    transientNotice = "「${platform.name}」连接正常（HTTP ${res.statusCode}, ${res.latencyMs}ms）",
+                                ),
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                action = it.action.copy(
+                                    busy = false,
+                                    errorMessage = "「${platform.name}」连通性测试失败：${res.detail.ifBlank { "HTTP ${res.statusCode}" }}",
+                                ),
+                            )
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            action = it.action.copy(
+                                busy = false,
+                                errorMessage = "「${platform.name}」测试连接失败：${err.message ?: "未知错误"}",
+                            ),
+                        )
+                    }
+                }
+        }
+    }
+
     fun savePlatform(
         editing: PlatformViewItem?,
         name: String,

@@ -259,13 +259,14 @@ jobs:
           PAYLOAD=$(python3 - <<'PY'
           import json, os
           print(json.dumps({
-              "build_number": int(os.environ["GITHUB_RUN_NUMBER"]),
-              "version_name": f"0.1.{os.environ['GITHUB_RUN_NUMBER']}",
+              "version": f"0.1.{os.environ['GITHUB_RUN_NUMBER']}",
+              "version_code": int(os.environ["GITHUB_RUN_NUMBER"]),
+              "download_url": os.environ["APK_URL"],
+              "sha256": os.environ["APK_SHA256"],
+              "release_notes": f"分支: {os.environ['GITHUB_REF_NAME']} | 提交: {os.environ['SHORT_SHA']} | sha256: {os.environ['APK_SHA256']}",
+              "mandatory": False,
               "title": f"Android Release Build #{os.environ['GITHUB_RUN_NUMBER']} ({os.environ['SHORT_SHA']})",
-              "notes": f"分支: {os.environ['GITHUB_REF_NAME']} | 提交: {os.environ['SHORT_SHA']} | sha256: {os.environ['APK_SHA256']}",
-              "apk_url": os.environ["APK_URL"],
               "apk_size_bytes": int(os.environ["APK_BYTES"]),
-              "sha": os.environ["GITHUB_SHA"],
               "published_at": os.environ["PUBLISHED_AT"],
           }, ensure_ascii=False))
           PY

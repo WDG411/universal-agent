@@ -9,8 +9,6 @@ import com.agentreact.android.core.network.ConsoleUserItem
 import com.agentreact.android.core.network.CreateAnnouncementRequest
 import com.agentreact.android.core.network.CreateMailAccountRequest
 import com.agentreact.android.core.network.CreateRoleRequest
-import com.agentreact.android.core.network.DeleteAnnouncementRequest
-import com.agentreact.android.core.network.DeleteMailAccountRequest
 import com.agentreact.android.core.network.DeleteRoleRequest
 import com.agentreact.android.core.network.DeleteUserRequest
 import com.agentreact.android.core.network.MailAccountItem
@@ -22,7 +20,6 @@ import com.agentreact.android.core.network.RevokeUserSessionsRequest
 import com.agentreact.android.core.network.SetUserStatusRequest
 import com.agentreact.android.core.network.SystemPromptItem
 import com.agentreact.android.core.network.TestMailAccountRequest
-import com.agentreact.android.core.network.ToggleAnnouncementRequest
 import com.agentreact.android.core.network.ToggleMailAccountRequest
 import com.agentreact.android.core.network.ToggleManagedApiRequest
 import com.agentreact.android.core.network.UpdateAnnouncementRequest
@@ -30,21 +27,29 @@ import com.agentreact.android.core.network.UpdateMailAccountRequest
 import com.agentreact.android.core.network.UpdateRoleRequest
 import com.agentreact.android.core.network.UpdateSystemPromptRequest
 import com.agentreact.android.core.network.UpdateUserRequest
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.net.URLEncoder
 
 /**
  * 系统管理控制台领域仓储：
- * - 统一承载数据大屏、用户管理、角色管理、接口开关、系统提示词、邮箱发信池与公告管理接口。
+ * - 统一对接 Rust 网关 `/announcements`、`/admin/announcements`、`/admin/users`、`/admin/roles`、
+ *   `/admin/settings` 与 `/admin/mail-accounts` RESTful 路由。
  */
 class AdminConsoleRepository(
     private val transport: AuthorizedHttpTransport,
 ) {
+    private fun encodeSegment(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+
     suspend fun fetchAnalytics(days: Int = 7, forceRefresh: Boolean = false): AnalyticsOverviewResponse {
         val suffix = if (forceRefresh) "&force_refresh=true" else ""
         return transport.getJson("/console/analytics/overview?days=$days$suffix")
     }
 
     suspend fun fetchUsers(): List<ConsoleUserItem> =
-        transport.getJson("/console/users")
+        transport.getJson("/admin/users")
 
     suspend fun updateUser(request: UpdateUserRequest): ConsoleUserItem =
         transport.postJson("/console/users/update", request)
@@ -62,7 +67,7 @@ class AdminConsoleRepository(
         transport.getJson("/console/permissions")
 
     suspend fun fetchRoles(): List<ConsoleRoleItem> =
-        transport.getJson("/console/roles")
+        transport.getJson("/admin/roles")
 
     suspend fun createRole(request: CreateRoleRequest): ConsoleRoleItem =
         transport.postJson("/console/roles/create", request)
@@ -88,11 +93,17 @@ class AdminConsoleRepository(
     suspend fun resetPrompt(key: String): SystemPromptItem =
         transport.postJson("/console/prompts/reset", ResetSystemPromptRequest(key = key))
 
+    suspend fun fetchSystemSettings(): JsonElement =
+        transport.getJson("/admin/settings")
+
+    suspend fun patchSystemSettings(rawJson: String): JsonElement =
+        transport.patchRawJson("/admin/settings", rawJson)
+
     suspend fun fetchMailAccounts(): List<MailAccountItem> =
-        transport.getJson("/console/mail-accounts")
+        transport.getJson("/admin/mail-accounts")
 
     suspend fun createMailAccount(request: CreateMailAccountRequest): MailAccountItem =
-        transport.postJson("/console/mail-accounts/create", request)
+        transport.postJson("/admin/mail-accounts", request)
 
     suspend fun updateMailAccount(request: UpdateMailAccountRequest): MailAccountItem =
         transport.postJson("/console/mail-accounts/update", request)
@@ -104,23 +115,34 @@ class AdminConsoleRepository(
         transport.postJson("/console/mail-accounts/test", TestMailAccountRequest(id = id, toEmail = toEmail))
 
     suspend fun deleteMailAccount(id: String): OkResponse =
-        transport.postJson("/console/mail-accounts/delete", DeleteMailAccountRequest(id = id))
+        transport.deleteJson("/admin/mail-accounts/${encodeSegment(id)}")
 
     suspend fun fetchAnnouncements(): List<AnnouncementItem> =
-        transport.getJson("/console/announcements")
+        transport.getJson("/admin/announcements")
 
     suspend fun fetchActiveAnnouncements(): List<AnnouncementItem> =
-        transport.getJson("/announcements/active")
+        transport.getJson("/announcements")
 
     suspend fun createAnnouncement(request: CreateAnnouncementRequest): AnnouncementItem =
-        transport.postJson("/console/announcements/create", request)
+        transport.postJson("/admin/announcements", request)
 
-    suspend fun updateAnnouncement(request: UpdateAnnouncementRequest): AnnouncementItem =
-        transport.postJson("/console/announcements/update", request)
+    suspend fun updateAnnouncement(request: UpdateAnnouncementRequest): AnnouncementItem {
+        val body = buildJsonObject {
+            put("title", JsonPrimitive(request.title))
+            put("content", JsonPrimitive(request.content))
+            put("level", JsonPrimitive(request.level))
+            put("published", JsonPrimitive(request.published))
+        }.toString()
+        return transport.patchRawJson("/admin/announcements/${encodeSegment(request.id)}", body)
+    }
 
-    suspend fun toggleAnnouncement(id: String, published: Boolean): AnnouncementItem =
-        transport.postJson("/console/announcements/toggle", ToggleAnnouncementRequest(id = id, published = published))
+    suspend fun toggleAnnouncement(id: String, published: Boolean): AnnouncementItem {
+        val body = buildJsonObject {
+            put("published", JsonPrimitive(published))
+        }.toString()
+        return transport.patchRawJson("/admin/announcements/${encodeSegment(id)}", body)
+    }
 
     suspend fun deleteAnnouncement(id: String): OkResponse =
-        transport.postJson("/console/announcements/delete", DeleteAnnouncementRequest(id = id))
+        transport.deleteJson("/admin/announcements/${encodeSegment(id)}")
 }
