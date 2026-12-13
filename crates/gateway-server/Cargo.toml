@@ -1,0 +1,15 @@
+[package]
+name = "gateway-server"
+version = "0.2.0"
+edition = "2021"
+description = "agent-react v2 control-plane gateway server (zero external crate dependencies)"
+
+[lib]
+name = "gateway_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gateway-server"
+path = "src/main.rs"
+
+[dependencies]

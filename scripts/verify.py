@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Read-only local verification CLI for agent-react v2 (stdlib-only).
+"""Read-only local verification CLI for agent-react v2 (All-Rust backend + React Web).
 
 Subcommands:
-  - contracts: validate Protobuf files via protoc and check OpenAPI contract presence
-  - gateway:   run go vet ./... and go test ./...
-  - voice:     run cargo test in voice-media/
-  - ai:        run python3 -m compileall -q app and pytest in ai-engine/
+  - contracts: validate Protobuf files via protoc, OpenAPI contract, and SQL migration presence
+  - rust:      run RUSTFLAGS="-D warnings" cargo test --workspace --offline
   - frontend:  run npx tsc -b, npx eslint src -f json, and npm test -- --run
-  - all:       run all 5 verification suites sequentially
+  - all:       run contracts, rust, and frontend verification suites sequentially
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,15 +22,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS_DIR = REPO_ROOT / "contracts"
 PROTO_ROOT = CONTRACTS_DIR / "proto"
 OPENAPI_FILE = CONTRACTS_DIR / "openapi.yaml"
-GATEWAY_DIR = REPO_ROOT / "gateway"
-VOICE_DIR = REPO_ROOT / "voice-media"
-AI_DIR = REPO_ROOT / "ai-engine"
+MIGRATION_FILE = REPO_ROOT / "deploy" / "migrations" / "001_v2_schema.sql"
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
 
-def run_step(label: str, cmd: list[str], *, cwd: Path) -> int:
+def run_step(
+    label: str,
+    cmd: list[str],
+    *,
+    cwd: Path,
+    extra_env: dict[str, str] | None = None,
+) -> int:
     print(f"==> [{label}] {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=str(cwd), check=False)
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    proc = subprocess.run(cmd, cwd=str(cwd), env=env, check=False)
     if proc.returncode != 0:
         print(f"FAIL [{label}] exit={proc.returncode}", file=sys.stderr, flush=True)
     return proc.returncode
@@ -45,6 +51,9 @@ def verify_contracts() -> int:
     if "openapi:" not in content or "/health:" not in content:
         print("ERROR: contracts/openapi.yaml missing required openapi/health sections", file=sys.stderr)
         return 1
+    if not MIGRATION_FILE.is_file():
+        print(f"ERROR: PostgreSQL migration missing: {MIGRATION_FILE}", file=sys.stderr)
+        return 1
     proto_files = sorted(str(p.relative_to(PROTO_ROOT)) for p in PROTO_ROOT.rglob("*.proto"))
     if not proto_files:
         print(f"ERROR: no .proto files found under {PROTO_ROOT}", file=sys.stderr)
@@ -54,31 +63,13 @@ def verify_contracts() -> int:
         return run_step("contracts:protoc", cmd, cwd=REPO_ROOT)
 
 
-def verify_gateway() -> int:
-    if not GATEWAY_DIR.is_dir():
-        print(f"ERROR: gateway directory not found: {GATEWAY_DIR}", file=sys.stderr)
-        return 1
-    rc = run_step("gateway:vet", ["go", "vet", "./..."], cwd=GATEWAY_DIR)
-    if rc != 0:
-        return rc
-    return run_step("gateway:test", ["go", "test", "-v", "./..."], cwd=GATEWAY_DIR)
-
-
-def verify_voice() -> int:
-    if not VOICE_DIR.is_dir():
-        print(f"ERROR: voice-media directory not found: {VOICE_DIR}", file=sys.stderr)
-        return 1
-    return run_step("voice:cargo-test", ["cargo", "test", "--offline"], cwd=VOICE_DIR)
-
-
-def verify_ai() -> int:
-    if not AI_DIR.is_dir():
-        print(f"ERROR: ai-engine directory not found: {AI_DIR}", file=sys.stderr)
-        return 1
-    rc = run_step("ai:compileall", [sys.executable, "-m", "compileall", "-q", "app"], cwd=AI_DIR)
-    if rc != 0:
-        return rc
-    return run_step("ai:pytest", [sys.executable, "-m", "pytest", "-q"], cwd=AI_DIR)
+def verify_rust() -> int:
+    return run_step(
+        "rust:cargo-test-workspace",
+        ["cargo", "test", "--workspace", "--offline"],
+        cwd=REPO_ROOT,
+        extra_env={"RUSTFLAGS": "-D warnings"},
+    )
 
 
 def run_frontend_eslint() -> int:
@@ -120,17 +111,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="agent-react v2 本地只读验证工具")
     parser.add_argument(
         "target",
-        choices=("contracts", "gateway", "voice", "ai", "frontend", "all"),
+        choices=("contracts", "rust", "frontend", "all"),
         help="要校验的模块",
     )
     args = parser.parse_args()
     steps = {
         "contracts": [verify_contracts],
-        "gateway": [verify_gateway],
-        "voice": [verify_voice],
-        "ai": [verify_ai],
+        "rust": [verify_rust],
         "frontend": [verify_frontend],
-        "all": [verify_contracts, verify_gateway, verify_voice, verify_ai, verify_frontend],
+        "all": [verify_contracts, verify_rust, verify_frontend],
     }[args.target]
     for fn in steps:
         rc = fn()

@@ -99,3 +99,5 @@ deploy/postgres/seed/*.local.json
 # v2 build outputs
 voice-media/target/
 gateway/bin/
+target/
+**/target/
