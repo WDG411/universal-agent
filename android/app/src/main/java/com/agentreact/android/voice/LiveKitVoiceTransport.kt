@@ -53,7 +53,7 @@ import kotlin.math.sqrt
  * - 启用 libwebrtc 原生 3A（AEC3 回声消除 / NS 降噪 / AGC 自动增益）+ Opus SPEECH（dtx = false / RED）全双工音频轨；
  * - 集成 LiveKit [AudioSwitchHandler] 统一管理听筒/扬声器/蓝牙路由；
  * - 通过 [LocalAudioTrack.addSink] 或 [AudioProcessorInterface] 本地实时计算采集 RMS 波形（直接字节索引零临时分配），并支持远端音轨音量压低（ducking）；
- * - 通过单消费者 FIFO [Channel] 严格保序发送可靠 DataChannel 信令，并透传重连与网络质量事件。
+ * - 通过单消费者 FIFO [Channel] 严格保序发送可靠 DataChannel 信令，并透传全部 10 种标准 DataChannel 事件、重连与网络质量事件。
  */
 class LiveKitVoiceTransport(
     private val appContext: Context,
@@ -467,14 +467,34 @@ class LiveKitVoiceTransport(
             defaultErrorMessage = "服务端语音处理失败",
         ) ?: return
 
+        if (msg is VoiceSignalingMessage.SessionReady) {
+            if (turnGate.onTurnStart(msg.turnId) && localSpeaking) {
+                localSpeaking = false
+                eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
+            }
+            eventCallback?.invoke(
+                VoiceTransportEvent.SessionReady(
+                    sessionId = msg.sessionId,
+                    outputSampleRate = msg.outputSampleRate,
+                ),
+            )
+            return
+        }
+
         if (msg is VoiceSignalingMessage.VadState) {
             if (clientAsrActive) return
             if (!isMuted || !msg.speaking) {
                 localSpeaking = msg.speaking
+                val effectiveAmplitude = when {
+                    msg.amplitude > 0f -> msg.amplitude.coerceIn(0f, 1f)
+                    msg.speaking -> maxOf(lastLocalAmplitude, 0.35f)
+                    else -> 0.0f
+                }
                 eventCallback?.invoke(
                     VoiceTransportEvent.LocalAudioState(
                         speaking = msg.speaking,
-                        amplitude = if (msg.speaking) maxOf(lastLocalAmplitude, 0.35f) else 0.0f,
+                        amplitude = effectiveAmplitude,
+                        turnCompleteProb = msg.turnCompleteProb,
                     ),
                 )
             }
@@ -502,14 +522,40 @@ class LiveKitVoiceTransport(
                     eventCallback?.invoke(VoiceTransportEvent.PartialTranscript(msg.text))
                 }
             }
-            is VoiceSignalingMessage.Transcript -> {
+            is VoiceSignalingMessage.TranscriptFinal -> {
                 if (msg.text.isNotBlank()) {
                     eventCallback?.invoke(VoiceTransportEvent.Transcript(msg.text))
                 }
             }
-            is VoiceSignalingMessage.Token -> {
-                if (msg.content.isNotEmpty()) {
-                    eventCallback?.invoke(VoiceTransportEvent.AssistantToken(msg.content))
+            is VoiceSignalingMessage.SoftPause -> {
+                eventCallback?.invoke(
+                    VoiceTransportEvent.SoftPause(
+                        turnId = msg.turnId,
+                        fadeOutMs = msg.fadeOutMs,
+                    ),
+                )
+            }
+            is VoiceSignalingMessage.ResumePlayback -> {
+                eventCallback?.invoke(
+                    VoiceTransportEvent.ResumePlayback(
+                        turnId = msg.turnId,
+                    ),
+                )
+            }
+            is VoiceSignalingMessage.HardCancel -> {
+                turnGate.interrupt()
+                remoteSpeaking = false
+                eventCallback?.invoke(VoiceTransportEvent.RemoteSpeakingChanged(false))
+                eventCallback?.invoke(
+                    VoiceTransportEvent.HardCancel(
+                        turnId = msg.turnId,
+                        reason = msg.reason,
+                    ),
+                )
+            }
+            is VoiceSignalingMessage.AssistantToken -> {
+                if (msg.text.isNotEmpty()) {
+                    eventCallback?.invoke(VoiceTransportEvent.AssistantToken(msg.text))
                 }
             }
             is VoiceSignalingMessage.AudioAbort -> {
@@ -520,15 +566,22 @@ class LiveKitVoiceTransport(
             is VoiceSignalingMessage.Error -> {
                 handleSignalingError(msg)
             }
-            is VoiceSignalingMessage.Done -> {
+            is VoiceSignalingMessage.TurnDone -> {
                 turnGate.onDone(msg.turnId)
                 remoteSpeaking = false
                 eventCallback?.invoke(VoiceTransportEvent.RemoteSpeakingChanged(false))
-                eventCallback?.invoke(VoiceTransportEvent.Done)
+                eventCallback?.invoke(
+                    VoiceTransportEvent.TurnDone(
+                        turnId = msg.turnId,
+                        ttfaMs = msg.ttfaMs,
+                        e2eMs = msg.e2eMs,
+                    ),
+                )
             }
             is VoiceSignalingMessage.AudioMeta,
             is VoiceSignalingMessage.VadState,
             is VoiceSignalingMessage.TurnStart,
+            is VoiceSignalingMessage.SessionReady,
             -> Unit
         }
     }
@@ -764,10 +817,10 @@ class LiveKitVoiceTransport(
             val callback = eventCallback
             close()
             transport.notifySessionExpired()
-            callback?.invoke(VoiceTransportEvent.Error(msg.message))
+            callback?.invoke(VoiceTransportEvent.Error(msg.message, msg.code))
             callback?.invoke(VoiceTransportEvent.Done)
         } else {
-            eventCallback?.invoke(VoiceTransportEvent.Error(msg.message))
+            eventCallback?.invoke(VoiceTransportEvent.Error(msg.message, msg.code))
         }
     }
 

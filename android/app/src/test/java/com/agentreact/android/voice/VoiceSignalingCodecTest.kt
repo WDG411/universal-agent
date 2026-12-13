@@ -72,41 +72,122 @@ class VoiceSignalingCodecTest {
     }
 
     @Test
-    fun `decodeDownstream parses all supported signaling messages and ignores malformed json`() {
+    fun `roundtrip encodes and decodes all 10 standard DataChannel signaling events`() {
+        val events = listOf(
+            VoiceSignalingMessage.SessionReady(
+                sessionId = "sess-01",
+                outputSampleRate = 24_000,
+                seq = 1L,
+                timestampMs = 1_700_000_000_001L,
+            ),
+            VoiceSignalingMessage.VadState(
+                speaking = true,
+                amplitude = 0.42f,
+                turnCompleteProb = 0.15f,
+                seq = 2L,
+                timestampMs = 1_700_000_000_020L,
+            ),
+            VoiceSignalingMessage.TranscriptPartial(
+                turnId = "t-1",
+                text = "今天天气",
+                seq = 3L,
+                timestampMs = 1_700_000_000_120L,
+            ),
+            VoiceSignalingMessage.TranscriptFinal(
+                turnId = "t-1",
+                text = "今天天气怎么样？",
+                seq = 4L,
+                timestampMs = 1_700_000_000_300L,
+            ),
+            VoiceSignalingMessage.SoftPause(
+                turnId = "t-1",
+                fadeOutMs = 30,
+                seq = 5L,
+                timestampMs = 1_700_000_000_500L,
+            ),
+            VoiceSignalingMessage.ResumePlayback(
+                turnId = "t-1",
+                seq = 6L,
+                timestampMs = 1_700_000_000_560L,
+            ),
+            VoiceSignalingMessage.HardCancel(
+                turnId = "t-1",
+                reason = "sustained_user_speech",
+                seq = 7L,
+                timestampMs = 1_700_000_000_700L,
+            ),
+            VoiceSignalingMessage.AssistantToken(
+                turnId = "t-2",
+                text = "今天晴朗微风。",
+                seq = 8L,
+                timestampMs = 1_700_000_000_800L,
+            ),
+            VoiceSignalingMessage.TurnDone(
+                turnId = "t-2",
+                ttfaMs = 340,
+                e2eMs = 1_180,
+                seq = 9L,
+                timestampMs = 1_700_000_000_950L,
+            ),
+            VoiceSignalingMessage.Error(
+                turnId = null,
+                message = "登录会话已失效，请重新登录",
+                code = "SESSION_REVOKED",
+                seq = 10L,
+                timestampMs = 1_700_000_001_000L,
+            ),
+        )
+
+        for (event in events) {
+            val encoded = VoiceSignalingCodec.encodeDownstream(event).toString()
+            val decoded = VoiceSignalingCodec.decodeDownstream(encoded)
+            assertEquals("Roundtrip failed for $encoded", event, decoded)
+        }
+    }
+
+    @Test
+    fun `decodeDownstream supports typed payload envelope and flat json formats`() {
+        assertEquals(
+            VoiceSignalingMessage.SoftPause(
+                turnId = "turn-9",
+                fadeOutMs = 30,
+                seq = 5L,
+                timestampMs = 1120L,
+            ),
+            VoiceSignalingCodec.decodeDownstream(
+                """{"seq":5,"timestamp_ms":1120,"type":"soft_pause","payload":{"turn_id":"turn-9","fade_out_ms":30}}""",
+            ),
+        )
+        assertEquals(
+            VoiceSignalingMessage.TurnDone(
+                turnId = "turn-9",
+                ttfaMs = 280,
+                e2eMs = 960,
+                seq = 8L,
+                timestampMs = 2100L,
+            ),
+            VoiceSignalingCodec.decodeDownstream(
+                """{"seq":8,"timestamp_ms":2100,"type":"turn_done","payload":{"turn_id":"turn-9","ttfa_ms":280,"e2e_ms":960}}""",
+            ),
+        )
         assertEquals(
             VoiceSignalingMessage.VadState(speaking = true, turnId = null),
             VoiceSignalingCodec.decodeDownstream("""{"type":"vad_state","speaking":true}"""),
         )
         assertEquals(
-            VoiceSignalingMessage.TurnStart(turnId = "t-1"),
-            VoiceSignalingCodec.decodeDownstream("""{"type":"turn_start","turn_id":"t-1"}"""),
+            VoiceSignalingMessage.SessionReady(sessionId = "s-1", outputSampleRate = 24_000, turnId = "t-2"),
+            VoiceSignalingCodec.decodeDownstream("""{"type":"session_ready","session_id":"s-1","output_sample_rate":24000,"turn_id":"t-2"}"""),
         )
         assertEquals(
-            VoiceSignalingMessage.TurnStart(turnId = "t-2"),
-            VoiceSignalingCodec.decodeDownstream("""{"type":"session_ready","turn_id":"t-2"}"""),
-        )
-        assertEquals(
-            VoiceSignalingMessage.Transcript(turnId = "t-2", text = "你好"),
+            VoiceSignalingMessage.TranscriptFinal(turnId = "t-2", text = "你好"),
             VoiceSignalingCodec.decodeDownstream("""{"type":"transcript","turn_id":"t-2","text":"你好"}"""),
         )
         assertEquals(
-            VoiceSignalingMessage.Token(turnId = "t-2", content = "世界"),
+            VoiceSignalingMessage.AssistantToken(turnId = "t-2", text = "世界"),
             VoiceSignalingCodec.decodeDownstream("""{"type":"token","turn_id":"t-2","content":"世界"}"""),
         )
         assertEquals(
-            VoiceSignalingMessage.AudioMeta(turnId = "t-2", seq = 3, mediaType = "audio/pcm;rate=24000"),
-            VoiceSignalingCodec.decodeDownstream("""{"type":"audio_meta","turn_id":"t-2","seq":3,"media_type":"audio/pcm;rate=24000"}"""),
-        )
-        assertEquals(
-            VoiceSignalingMessage.AudioAbort(turnId = "t-2"),
-            VoiceSignalingCodec.decodeDownstream("""{"type":"audio_abort","turn_id":"t-2"}"""),
-        )
-        assertEquals(
-            VoiceSignalingMessage.Error(turnId = "t-2", message = "服务端繁忙"),
-            VoiceSignalingCodec.decodeDownstream("""{"type":"error","turn_id":"t-2","message":"服务端繁忙"}"""),
-        )
-        assertEquals(
-            VoiceSignalingMessage.Done(turnId = "t-2"),
+            VoiceSignalingMessage.TurnDone(turnId = "t-2"),
             VoiceSignalingCodec.decodeDownstream("""{"type":"done","turn_id":"t-2"}"""),
         )
         assertNull(VoiceSignalingCodec.decodeDownstream("not-json"))
@@ -141,27 +222,5 @@ class VoiceSignalingCodecTest {
         // 匹配的 done 清零活跃 turn
         gate.onDone("turn-2")
         assertNull(gate.currentTurnId())
-    }
-
-    @Test
-    fun `decodeDownstream supports ready and parses error code including SESSION_REVOKED`() {
-        assertEquals(
-            VoiceSignalingMessage.TurnStart(turnId = null),
-            VoiceSignalingCodec.decodeDownstream("""{"type":"ready"}"""),
-        )
-        assertEquals(
-            VoiceSignalingMessage.TurnStart(turnId = "t-9"),
-            VoiceSignalingCodec.decodeDownstream("""{"type":"ready","turn_id":"t-9"}"""),
-        )
-        assertEquals(
-            VoiceSignalingMessage.Error(
-                turnId = null,
-                message = "登录会话已失效，请重新登录",
-                code = "SESSION_REVOKED",
-            ),
-            VoiceSignalingCodec.decodeDownstream(
-                """{"type":"error","code":"SESSION_REVOKED","message":"登录会话已失效，请重新登录"}""",
-            ),
-        )
     }
 }

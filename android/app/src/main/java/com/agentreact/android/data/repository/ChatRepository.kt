@@ -36,7 +36,8 @@ import java.net.URLEncoder
 
 /**
  * 会话与流式对话领域仓储：
- * - 负责会话 CRUD、历史消息加载、服务端图状态拉取、对话 SSE 流式解码（/chat/stream）、HITL 恢复（/chat/resume）与异步合规事件订阅（/chat/events）。
+ * - 负责会话 CRUD、历史消息加载、服务端图状态拉取、对话 SSE 流式解码（/chat/stream）、HITL 恢复（/chat/resume）与异步合规事件订阅（/chat/events）；
+ * - 对话流式接口默认启用 `Last-Event-ID` 断线续传。
  */
 class ChatRepository(
     private val transport: AuthorizedHttpTransport,
@@ -78,11 +79,13 @@ class ChatRepository(
 
     fun streamChat(
         request: ChatStreamRequest,
+        initialLastEventId: String? = null,
         onCallCreated: ((Call) -> Unit)? = null,
         onRawFrame: ((SseFrame) -> Unit)? = null,
     ): Flow<ChatSseEvent> {
         val payload = json.encodeToString(request)
-        return sseClient.streamOnce(
+        return sseClient.streamResumable(
+            initialLastEventId = initialLastEventId,
             onCallCreated = onCallCreated,
             buildRequest = {
                 transport.buildAuthorizedPostRequest(
@@ -99,11 +102,13 @@ class ChatRepository(
 
     fun resumeChat(
         request: ChatResumeRequest,
+        initialLastEventId: String? = null,
         onCallCreated: ((Call) -> Unit)? = null,
         onRawFrame: ((SseFrame) -> Unit)? = null,
     ): Flow<ChatSseEvent> {
         val payload = json.encodeToString(request)
-        return sseClient.streamOnce(
+        return sseClient.streamResumable(
+            initialLastEventId = initialLastEventId,
             onCallCreated = onCallCreated,
             buildRequest = {
                 transport.buildAuthorizedPostRequest(

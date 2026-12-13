@@ -49,6 +49,7 @@ data class PlatformViewItem(
     val provider: String,
     @SerialName("base_url") val baseUrl: String? = null,
     @SerialName("has_api_key") val hasApiKey: Boolean = false,
+    @SerialName("api_key") val apiKey: String? = null,
 )
 
 @Serializable
