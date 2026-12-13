@@ -19,7 +19,8 @@ import kotlinx.serialization.json.buildJsonObject
 
 /**
  * 模型配置控制台领域仓储：
- * - 负责对话页模型目录（/meta/models）及模型控制台的平台/模型/默认职责/百炼一键导入。
+ * - 负责对话页模型目录（/meta/models）及模型控制台的平台/模型/默认职责/百炼一键导入；
+ * - 敏感凭据拉取接口通过 SEC-02 `X-Client-Pubkey` 与 `enc:v1:...` 混合信封严格 Fail-Closed 解密。
  */
 class ModelConsoleRepository(
     private val transport: AuthorizedHttpTransport,
@@ -29,6 +30,25 @@ class ModelConsoleRepository(
 
     suspend fun fetchModelConsole(): ModelConsoleResponse =
         transport.getJson("/models/list?include_secrets=false")
+
+    /**
+     * 拉取包含加密凭据的模型平台配置，携带 `X-Client-Pubkey` 并在本地按 SEC-02 解密 `enc:v1:...` 密文。
+     */
+    suspend fun fetchModelConsoleWithSecrets(): ModelConsoleResponse {
+        val raw = transport.getJson<ModelConsoleResponse>(
+            path = "/models/list?include_secrets=true",
+            withClientPubkey = true,
+        )
+        val decryptedPlatforms = raw.platforms.map { platform ->
+            val sealedKey = platform.apiKey
+            if (sealedKey.isNullOrBlank()) {
+                platform
+            } else {
+                platform.copy(apiKey = transport.decryptSecretEnvelope(sealedKey))
+            }
+        }
+        return raw.copy(platforms = decryptedPlatforms)
+    }
 
     suspend fun createPlatform(
         name: String,

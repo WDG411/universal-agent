@@ -1,6 +1,7 @@
 package com.agentreact.android.voice
 
 import com.agentreact.android.core.audio.AudioRoute
+import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
 
 /**
@@ -10,15 +11,42 @@ sealed interface VoiceTransportEvent {
     data object Connected : VoiceTransportEvent
     data object Reconnecting : VoiceTransportEvent
     data object Reconnected : VoiceTransportEvent
+    data class SessionReady(
+        val sessionId: String,
+        val outputSampleRate: Int = NativeAudioEngine.DEFAULT_OUTPUT_SAMPLE_RATE,
+    ) : VoiceTransportEvent
     data class ConnectionQualityChanged(val quality: String) : VoiceTransportEvent
     data class PartialTranscript(val text: String) : VoiceTransportEvent
     data class Transcript(val text: String) : VoiceTransportEvent
+    data class SoftPause(
+        val turnId: String? = null,
+        val fadeOutMs: Int = NativeAudioEngine.DEFAULT_FADE_DURATION_MS,
+    ) : VoiceTransportEvent
+    data class HardCancel(
+        val turnId: String? = null,
+        val reason: String = "",
+    ) : VoiceTransportEvent
+    data class ResumePlayback(
+        val turnId: String? = null,
+    ) : VoiceTransportEvent
     data class AssistantToken(val delta: String) : VoiceTransportEvent
+    data class TurnDone(
+        val turnId: String? = null,
+        val ttfaMs: Int? = null,
+        val e2eMs: Int? = null,
+    ) : VoiceTransportEvent
     data object AudioAbort : VoiceTransportEvent
-    data class Error(val message: String) : VoiceTransportEvent
+    data class Error(
+        val message: String,
+        val code: String? = null,
+    ) : VoiceTransportEvent
     data object Done : VoiceTransportEvent
     data class TransportModeChanged(val label: String, val managesNativeAudio: Boolean) : VoiceTransportEvent
-    data class LocalAudioState(val speaking: Boolean, val amplitude: Float) : VoiceTransportEvent
+    data class LocalAudioState(
+        val speaking: Boolean,
+        val amplitude: Float,
+        val turnCompleteProb: Float = 0f,
+    ) : VoiceTransportEvent
     data class RemoteSpeakingChanged(val speaking: Boolean) : VoiceTransportEvent
 }
 

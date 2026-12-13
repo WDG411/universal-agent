@@ -1,0 +1,10 @@
+{
+  "branch": "feat/android-voice-barge-in-and-sse-resume",
+  "base": "android",
+  "title": "feat(android): 升级全量语音信令、双阶段柔和打断、SSE 断线续传与 SEC-02 解密",
+  "deploy": "skip",
+  "message": "feat(android): 落地 10 种语音信令、30ms 柔和打断、Last-Event-ID 续传与 SEC-02 信封解密",
+  "body": "## 变更摘要\n\n- **语音信令与双阶段柔和打断**：升级 `VoiceSignalingCodec` 完整支持 10 种 LiveKit DataChannel 事件及延迟 QoS 指标；新增 `NativeAudioEngine` 实现 `soft_pause` 30ms 本地平滑淡出（保留队列）、`resume_playback` 淡入续播、`hard_cancel` 立即清队列递增 `playbackEpoch`；保持零静默跨音色回退与简洁 `免费` 徽章。\n- **Redis Streams `Last-Event-ID` 断线续传**：升级 `SseStreamClient` 与 `ChatRepository`，重连自动携带 `Last-Event-ID`。\n- **SEC-02 混合信封解密**：新增 `SecretTransport` 实现 RSA-OAEP-2048/SHA-256 + AES-256-GCM Fail-Closed 本地解密，接入 `AuthorizedHttpTransport` 与 `ModelConsoleRepository`。\n\n## 本地离线验证\n\n- `./gradlew testDebugUnitTest --offline --no-daemon`：12 个测试套件 47/47 通过\n- `./gradlew assembleRelease --offline --no-daemon`：R8 混淆 Release APK 构建通过",
+  "push": true,
+  "sync_base": true
+}

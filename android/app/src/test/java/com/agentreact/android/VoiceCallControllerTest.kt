@@ -1,6 +1,8 @@
 package com.agentreact.android
 
 import com.agentreact.android.core.audio.AudioRoute
+import com.agentreact.android.core.audio.NativeAudioEngine
+import com.agentreact.android.core.audio.PlaybackState
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.voice.CallForegroundGuard
 import com.agentreact.android.voice.CallVisualState
@@ -14,6 +16,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -136,5 +139,113 @@ class VoiceCallControllerTest {
         assertEquals(CallVisualState.OFF, controller.state.value.visualState)
         assertEquals(1, guard.stopCount)
         assertEquals(1, transport.closeCount)
+    }
+
+    @Test
+    fun `two-stage soft barge-in transitions soft_pause to resume_playback without clearing PCM queue`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val guard = FakeForegroundGuard()
+        val engine = NativeAudioEngine()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            foregroundGuard = guard,
+            prefsProvider = { AppPreferences() },
+            ensureThreadId = { "thread-soft" },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            audioEngine = engine,
+        )
+
+        controller.startCall("thread-soft")
+        advanceUntilIdle()
+        transport.emit(VoiceTransportEvent.SessionReady(sessionId = "sess-1", outputSampleRate = 24_000))
+        transport.emit(VoiceTransportEvent.Transcript("讲个故事"))
+        transport.emit(VoiceTransportEvent.AssistantToken("从前有座山"))
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        assertTrue(engine.enqueuePcm(ShortArray(960) { 12_000.toShort() }))
+        advanceUntilIdle()
+
+        val epochBefore = engine.playbackEpoch
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+
+        // 第一阶段：soft_pause
+        transport.emit(VoiceTransportEvent.SoftPause(turnId = "turn-1", fadeOutMs = 30))
+        advanceUntilIdle()
+
+        assertTrue(controller.state.value.softPaused)
+        assertEquals(CallVisualState.SOFT_PAUSED, controller.state.value.visualState)
+        assertEquals(PlaybackState.SOFT_PAUSED, engine.currentState())
+        assertEquals(epochBefore, engine.playbackEpoch)
+        assertEquals(1, engine.queuedFrameCount())
+        assertEquals(0f, transport.lastRemoteVolume, 0.001f)
+
+        // 恢复分支：resume_playback
+        transport.emit(VoiceTransportEvent.ResumePlayback(turnId = "turn-1"))
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.softPaused)
+        assertNull(controller.state.value.bargeInHint)
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+        assertEquals(PlaybackState.PLAYING, engine.currentState())
+        assertEquals(epochBefore, engine.playbackEpoch)
+        assertEquals(1, engine.queuedFrameCount())
+        assertEquals(1.0f, transport.lastRemoteVolume, 0.001f)
+
+        // 正常结束并记录延迟 QoS 指标
+        transport.emit(VoiceTransportEvent.TurnDone(turnId = "turn-1", ttfaMs = 310, e2eMs = 1_050))
+        advanceUntilIdle()
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+        assertEquals(310, controller.state.value.lastTtfaMs)
+        assertEquals(1_050, controller.state.value.lastE2eMs)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `two-stage soft barge-in escalates soft_pause to hard_cancel clearing PCM queue and incrementing epoch`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val guard = FakeForegroundGuard()
+        val engine = NativeAudioEngine()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            foregroundGuard = guard,
+            prefsProvider = { AppPreferences() },
+            ensureThreadId = { "thread-hard" },
+            dispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            audioEngine = engine,
+        )
+
+        controller.startCall("thread-hard")
+        advanceUntilIdle()
+        transport.emit(VoiceTransportEvent.SessionReady(sessionId = "sess-2", outputSampleRate = 24_000))
+        transport.emit(VoiceTransportEvent.Transcript("介绍一下北京"))
+        transport.emit(VoiceTransportEvent.AssistantToken("北京是中国的首都"))
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        assertTrue(engine.enqueuePcm(ShortArray(960) { 9_000.toShort() }))
+        advanceUntilIdle()
+
+        val epochBefore = engine.playbackEpoch
+        transport.emit(VoiceTransportEvent.SoftPause(turnId = "turn-2", fadeOutMs = 30))
+        advanceUntilIdle()
+        assertEquals(CallVisualState.SOFT_PAUSED, controller.state.value.visualState)
+        assertEquals(1, engine.queuedFrameCount())
+
+        // 升级分支：hard_cancel 立即清空 PCM 队列、递增 playbackEpoch 并中止当前轮次
+        transport.emit(VoiceTransportEvent.HardCancel(turnId = "turn-2", reason = "sustained_user_speech"))
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.softPaused)
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+        assertEquals(PlaybackState.STOPPED, engine.currentState())
+        assertEquals(0, engine.queuedFrameCount())
+        assertEquals(epochBefore + 1L, engine.playbackEpoch)
+        assertEquals(epochBefore + 1L, controller.state.value.playbackEpoch)
+        assertEquals(1.0f, transport.lastRemoteVolume, 0.001f)
+        assertEquals("已打断", controller.state.value.bargeInHint)
+
+        controller.hangUp()
     }
 }

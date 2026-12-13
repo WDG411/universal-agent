@@ -1,6 +1,7 @@
 package com.agentreact.android.voice
 
 import com.agentreact.android.core.audio.AudioRoute
+import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.voice.OnDeviceSpeechProcessor
 import kotlinx.coroutines.CancellationException
@@ -30,6 +31,7 @@ enum class CallVisualState {
     LISTENING_ACTIVE,
     THINKING,
     SPEAKING,
+    SOFT_PAUSED,
 }
 
 enum class CaptionRole {
@@ -53,10 +55,14 @@ data class VoiceCallUiState(
     val captions: List<CaptionEntry> = emptyList(),
     val transportLabel: String = "",
     val connectionQuality: String = "",
+    val softPaused: Boolean = false,
+    val playbackEpoch: Long = 0L,
+    val lastTtfaMs: Int? = null,
+    val lastE2eMs: Int? = null,
 )
 
 /**
- * 显式不可变通话状态机内核（纯 LiveKit WebRTC 通道，无旧 WS/本地播报残留）。
+ * 显式不可变通话状态机内核（纯 LiveKit WebRTC 通道 + 双阶段柔和打断状态）。
  */
 internal data class CallSessionFsm(
     val active: Boolean = false,
@@ -65,19 +71,21 @@ internal data class CallSessionFsm(
     val muted: Boolean = false,
     val isStreaming: Boolean = false,
     val isRemoteWebRtcSpeaking: Boolean = false,
+    val isSoftPaused: Boolean = false,
     val userSpeaking: Boolean = false,
 ) {
     val isPlaying: Boolean
-        get() = isRemoteWebRtcSpeaking
+        get() = isRemoteWebRtcSpeaking && !isSoftPaused
 
     val isAiActive: Boolean
-        get() = isStreaming || isPlaying
+        get() = isStreaming || isRemoteWebRtcSpeaking || isSoftPaused
 
     fun deriveVisualState(): CallVisualState = when {
         !active -> CallVisualState.OFF
         muted -> CallVisualState.MUTED
         reconnecting -> CallVisualState.RECONNECTING
         !connected -> CallVisualState.CONNECTING
+        isSoftPaused -> CallVisualState.SOFT_PAUSED
         isPlaying -> CallVisualState.SPEAKING
         isStreaming -> CallVisualState.THINKING
         userSpeaking -> CallVisualState.LISTENING_ACTIVE
@@ -86,9 +94,9 @@ internal data class CallSessionFsm(
 }
 
 /**
- * 实时语音通话控制器（纯 LiveKit WebRTC + 静态可插拔 ASR 策略）：
- * - 下行 TTS 固定走服务端 GPU（GPT-SoVITS 流式 → LiveKit 远端音轨）；
- * - 上行 ASR 在每次 `startCall()` 时由 [VoiceAsrStrategyFactory] 在 IO 线程静态选择一次，不做通话中热切换；
+ * 实时语音通话控制器（纯 LiveKit WebRTC + 双阶段柔和打断 + 静态可插拔 ASR 策略）：
+ * - 下行 TTS 固定走服务端指定音色（绝不静默跨音色/跨引擎回退）；
+ * - 支持双阶段柔和打断：`soft_pause`（30ms 平滑淡出暂停但不清队列）→ `resume_playback`（平滑淡入续播）或 `hard_cancel`（清空 PCM 队列、递增 `playbackEpoch` 并中止轮次）；
  * - 实时渲染服务端与端侧的流式字幕（`PartialTranscript` → `Transcript`）。
  */
 class VoiceCallController(
@@ -101,6 +109,7 @@ class VoiceCallController(
     private val asrStrategyFactory: VoiceAsrStrategyFactory = VoiceAsrStrategyFactory(onDeviceProcessor),
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    val audioEngine: NativeAudioEngine = NativeAudioEngine(),
 ) {
     companion object {
         internal const val AMPLITUDE_THROTTLE_MS = 50L
@@ -139,6 +148,7 @@ class VoiceCallController(
         _state.value = VoiceCallUiState(
             active = true,
             visualState = CallVisualState.CONNECTING,
+            playbackEpoch = audioEngine.playbackEpoch,
         )
 
         foregroundGuard.start()
@@ -240,13 +250,18 @@ class VoiceCallController(
         activeAsrStrategy = null
         liveUserCaptionId = null
         scope.coroutineContext.cancelChildren()
+        audioEngine.hardCancel()
         voiceTransport.sendInterrupt()
         voiceTransport.setRemoteAudioVolume(1.0f)
         voiceTransport.close()
         foregroundGuard.stop()
         emitAmplitude(0f, force = true)
         fsm.value = CallSessionFsm(active = false)
-        _state.value = VoiceCallUiState(active = false, visualState = CallVisualState.OFF)
+        _state.value = VoiceCallUiState(
+            active = false,
+            visualState = CallVisualState.OFF,
+            playbackEpoch = audioEngine.playbackEpoch,
+        )
     }
 
     fun release() {
@@ -261,7 +276,7 @@ class VoiceCallController(
             is VoiceAsrEvent.SpeakingChanged -> {
                 emitAmplitude(event.amplitude, force = true)
                 val snapshot = updateFsm { it.copy(userSpeaking = event.speaking) }
-                if (snapshot.isAiActive && !snapshot.muted) {
+                if (snapshot.isAiActive && !snapshot.muted && !snapshot.isSoftPaused) {
                     voiceTransport.setRemoteAudioVolume(if (event.speaking) 0.2f else 1.0f)
                 }
             }
@@ -277,8 +292,8 @@ class VoiceCallController(
                 if (cleaned.isEmpty()) return
                 finalizeLiveUserCaption(cleaned)
                 currentAssistantText = StringBuilder()
-                updateFsm { it.copy(isStreaming = true, userSpeaking = false) }
-                _state.update { it.copy(error = null, bargeInHint = null) }
+                updateFsm { it.copy(isStreaming = true, isSoftPaused = false, userSpeaking = false) }
+                _state.update { it.copy(error = null, bargeInHint = null, softPaused = false) }
                 voiceTransport.sendTextTurn(cleaned)
             }
         }
@@ -291,10 +306,23 @@ class VoiceCallController(
                 updateFsm { it.copy(connected = true, reconnecting = false, userSpeaking = false) }
                 _state.update { it.copy(error = null) }
             }
+            is VoiceTransportEvent.SessionReady -> {
+                audioEngine.configure(event.outputSampleRate)
+                updateFsm { it.copy(connected = true, reconnecting = false) }
+                _state.update { it.copy(error = null) }
+            }
             is VoiceTransportEvent.Reconnecting -> {
                 emitAmplitude(0f, force = true)
                 voiceTransport.setRemoteAudioVolume(1.0f)
-                updateFsm { it.copy(reconnecting = true, isRemoteWebRtcSpeaking = false, userSpeaking = false) }
+                updateFsm {
+                    it.copy(
+                        reconnecting = true,
+                        isRemoteWebRtcSpeaking = false,
+                        isSoftPaused = false,
+                        userSpeaking = false,
+                    )
+                }
+                _state.update { it.copy(softPaused = false) }
             }
             is VoiceTransportEvent.Reconnected -> {
                 updateFsm { it.copy(reconnecting = false, connected = true) }
@@ -308,23 +336,107 @@ class VoiceCallController(
             }
             is VoiceTransportEvent.Transcript -> {
                 currentAssistantText = StringBuilder()
-                updateFsm { it.copy(isStreaming = true, userSpeaking = false) }
+                updateFsm { it.copy(isStreaming = true, isSoftPaused = false, userSpeaking = false) }
+                _state.update { it.copy(softPaused = false) }
                 finalizeLiveUserCaption(event.text)
+            }
+            is VoiceTransportEvent.SoftPause -> {
+                audioEngine.softPause(event.fadeOutMs)
+                voiceTransport.setRemoteAudioVolume(0f)
+                updateFsm { it.copy(isSoftPaused = true) }
+                _state.update {
+                    it.copy(
+                        softPaused = true,
+                        bargeInHint = "已暂停播报",
+                    )
+                }
+            }
+            is VoiceTransportEvent.ResumePlayback -> {
+                audioEngine.resumePlayback()
+                voiceTransport.setRemoteAudioVolume(1.0f)
+                updateFsm { it.copy(isSoftPaused = false, isRemoteWebRtcSpeaking = true) }
+                _state.update {
+                    it.copy(
+                        softPaused = false,
+                        bargeInHint = null,
+                    )
+                }
+            }
+            is VoiceTransportEvent.HardCancel -> {
+                val nextEpoch = audioEngine.hardCancel()
+                activeAsrStrategy?.onInterrupt()
+                liveUserCaptionId = null
+                currentAssistantText = StringBuilder()
+                voiceTransport.setRemoteAudioVolume(1.0f)
+                updateFsm {
+                    it.copy(
+                        isStreaming = false,
+                        isRemoteWebRtcSpeaking = false,
+                        isSoftPaused = false,
+                        userSpeaking = false,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        softPaused = false,
+                        playbackEpoch = nextEpoch,
+                        bargeInHint = "已打断",
+                    )
+                }
             }
             is VoiceTransportEvent.AssistantToken -> {
                 currentAssistantText.append(event.delta)
                 upsertLatestAssistantCaption(currentAssistantText.toString())
             }
             is VoiceTransportEvent.AudioAbort -> {
+                val nextEpoch = audioEngine.hardCancel()
                 voiceTransport.setRemoteAudioVolume(1.0f)
-                updateFsm { it.copy(isRemoteWebRtcSpeaking = false, userSpeaking = false) }
+                updateFsm {
+                    it.copy(
+                        isRemoteWebRtcSpeaking = false,
+                        isSoftPaused = false,
+                        userSpeaking = false,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        softPaused = false,
+                        playbackEpoch = nextEpoch,
+                    )
+                }
             }
             is VoiceTransportEvent.Error -> {
                 _state.update { it.copy(error = event.message) }
             }
+            is VoiceTransportEvent.TurnDone -> {
+                voiceTransport.setRemoteAudioVolume(1.0f)
+                updateFsm {
+                    it.copy(
+                        isStreaming = false,
+                        isRemoteWebRtcSpeaking = false,
+                        isSoftPaused = false,
+                        userSpeaking = false,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        softPaused = false,
+                        lastTtfaMs = event.ttfaMs ?: it.lastTtfaMs,
+                        lastE2eMs = event.e2eMs ?: it.lastE2eMs,
+                    )
+                }
+            }
             is VoiceTransportEvent.Done -> {
                 voiceTransport.setRemoteAudioVolume(1.0f)
-                updateFsm { it.copy(isStreaming = false, isRemoteWebRtcSpeaking = false, userSpeaking = false) }
+                updateFsm {
+                    it.copy(
+                        isStreaming = false,
+                        isRemoteWebRtcSpeaking = false,
+                        isSoftPaused = false,
+                        userSpeaking = false,
+                    )
+                }
+                _state.update { it.copy(softPaused = false) }
             }
             is VoiceTransportEvent.TransportModeChanged -> {
                 val strategyLabel = activeAsrStrategy?.modeLabel
@@ -336,14 +448,14 @@ class VoiceCallController(
                 val strategy = activeAsrStrategy
                 if (strategy == null || !strategy.usesClientAsr) {
                     val snapshot = updateFsm { it.copy(userSpeaking = event.speaking) }
-                    if (snapshot.isAiActive && !snapshot.muted) {
+                    if (snapshot.isAiActive && !snapshot.muted && !snapshot.isSoftPaused) {
                         voiceTransport.setRemoteAudioVolume(if (event.speaking) 0.2f else 1.0f)
                     }
                 }
             }
             is VoiceTransportEvent.RemoteSpeakingChanged -> {
                 val snapshot = updateFsm { it.copy(isRemoteWebRtcSpeaking = event.speaking) }
-                if (!event.speaking && !snapshot.isAiActive) {
+                if (!event.speaking && !snapshot.isAiActive && !snapshot.isSoftPaused) {
                     voiceTransport.setRemoteAudioVolume(1.0f)
                 }
             }
@@ -351,15 +463,24 @@ class VoiceCallController(
     }
 
     private fun cancelCurrentTurnAndAudio() {
+        val nextEpoch = audioEngine.hardCancel()
         activeAsrStrategy?.onInterrupt()
         liveUserCaptionId = null
+        currentAssistantText = StringBuilder()
         voiceTransport.sendInterrupt()
         voiceTransport.setRemoteAudioVolume(1.0f)
         updateFsm {
             it.copy(
                 isStreaming = false,
                 isRemoteWebRtcSpeaking = false,
+                isSoftPaused = false,
                 userSpeaking = false,
+            )
+        }
+        _state.update {
+            it.copy(
+                softPaused = false,
+                playbackEpoch = nextEpoch,
             )
         }
     }

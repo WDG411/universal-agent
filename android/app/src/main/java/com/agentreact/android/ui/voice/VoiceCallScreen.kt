@@ -152,6 +152,7 @@ fun VoiceCallScreen(
         CallVisualState.CONNECTING -> "正在连接…"
         CallVisualState.RECONNECTING -> "网络重连中…"
         CallVisualState.MUTED -> "已静音"
+        CallVisualState.SOFT_PAUSED -> "已暂停播报"
         CallVisualState.SPEAKING -> "正在回答"
         CallVisualState.THINKING -> "思考中…"
         CallVisualState.LISTENING_ACTIVE -> "正在聆听…"
@@ -172,6 +173,7 @@ fun VoiceCallScreen(
     val targetOrbColor = when (uiState.visualState) {
         CallVisualState.MUTED -> MaterialTheme.colorScheme.outline
         CallVisualState.RECONNECTING -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.78f)
+        CallVisualState.SOFT_PAUSED -> MaterialTheme.colorScheme.secondary
         CallVisualState.LISTENING_ACTIVE -> MaterialTheme.colorScheme.secondary
         CallVisualState.SPEAKING -> MaterialTheme.colorScheme.primary
         CallVisualState.THINKING -> MaterialTheme.colorScheme.tertiary
@@ -277,7 +279,6 @@ fun VoiceCallScreen(
             CallStatusSubtitle(
                 active = uiState.active,
                 visualState = uiState.visualState,
-                transportLabel = uiState.transportLabel,
                 connectionQuality = uiState.connectionQuality,
             )
 
@@ -408,7 +409,9 @@ fun VoiceCallScreen(
             }
 
             // 底部悬浮控制舱
-            val canInterrupt = uiState.visualState == CallVisualState.SPEAKING || uiState.visualState == CallVisualState.THINKING
+            val canInterrupt = uiState.visualState == CallVisualState.SPEAKING ||
+                uiState.visualState == CallVisualState.THINKING ||
+                uiState.visualState == CallVisualState.SOFT_PAUSED
             Surface(
                 shape = RoundedCornerShape(30.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -628,7 +631,6 @@ private fun VoiceCallOrb(
 private fun CallStatusSubtitle(
     active: Boolean,
     visualState: CallVisualState,
-    transportLabel: String,
     connectionQuality: String,
 ) {
     var elapsedSeconds by remember(active) { mutableIntStateOf(0) }
@@ -643,16 +645,16 @@ private fun CallStatusSubtitle(
     }
 
     val statusSub = when (visualState) {
-        CallVisualState.CONNECTING -> "启用全双工音频与回声消除"
-        CallVisualState.RECONNECTING -> "正在尝试恢复语音通道，请稍候"
+        CallVisualState.CONNECTING -> "正在准备语音对话"
+        CallVisualState.RECONNECTING -> "正在尝试恢复语音通话，请稍候"
         CallVisualState.MUTED -> "轻点下方麦克风恢复对话"
+        CallVisualState.SOFT_PAUSED -> "继续说话可打断，停顿后恢复回答"
         CallVisualState.SPEAKING -> "直接开口即可打断"
         CallVisualState.THINKING -> "正在生成语音回复"
         CallVisualState.LISTENING_ACTIVE -> "说完停顿自动发送"
         CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> {
             val durationText = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
-            val transportSuffix = transportLabel.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-            "${transportSuffix}通话中 · $durationText"
+            "通话中 · $durationText"
         }
     }
 
@@ -751,7 +753,7 @@ private fun VoicePickerSheetContent(
             .padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
         Text(
-            text = "切换音色模型",
+            text = "切换音色",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
         )
@@ -788,7 +790,7 @@ private fun VoicePickerSheetContent(
                         val selected = !selectedVoiceIsSystem && selectedVoiceId == voice.id
                         VoiceOptionRow(
                             title = voice.name,
-                            badge = if (voice.isLocal) "自定义 ONNX" else "云端音色",
+                            badge = "专属音色",
                             badgeAccent = false,
                             selected = selected,
                             onClick = { onSelect(voice.id, false) },
@@ -808,7 +810,7 @@ private fun VoicePickerSheetContent(
                         val selected = selectedVoiceIsSystem && selectedVoiceId == voice.id
                         VoiceOptionRow(
                             title = voice.label,
-                            badge = if (voice.isFree) "免费云端" else "系统云端",
+                            badge = if (voice.isFree) "免费" else "系统音色",
                             badgeAccent = false,
                             selected = selected,
                             onClick = { onSelect(voice.id, true) },

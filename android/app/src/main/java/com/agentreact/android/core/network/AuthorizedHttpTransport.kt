@@ -42,8 +42,9 @@ enum class RefreshResult {
 
 /**
  * 统一鉴权 HTTP 传输层：
- * - 持有可注入的 OkHttpClient（普通请求 + 长连接流）、Json 编解码器与 IPv6 优先 DNS；
+ * - 持有可注入的 OkHttpClient（普通请求 + 长连接流）、Json 编解码器、SEC-02 混合信封密钥管理器与 IPv6 优先 DNS；
  * - 内置单飞（single-flight）401 双令牌静默刷新锁与一次自动重试；
+ * - 支持在敏感凭据接口按需附带 `X-Client-Pubkey` 请求头并严格 Fail-Closed 解密 `enc:v1:...` 密文；
  * - 仅在服务端明确返回 401/403 时通过 [sessionExpiredEvents] 广播会话过期事件，网络抖动不触发强制登出。
  */
 class AuthorizedHttpTransport(
@@ -58,6 +59,7 @@ class AuthorizedHttpTransport(
     },
     val httpClient: OkHttpClient = defaultHttpClient(),
     val streamClient: OkHttpClient = defaultStreamClient(httpClient),
+    val secretTransport: SecretTransportManager = SecretTransportManager(json),
 ) {
     companion object {
         val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -85,6 +87,9 @@ class AuthorizedHttpTransport(
         return "$base/api$path"
     }
 
+    fun decryptSecretEnvelope(envelope: String): String =
+        secretTransport.decryptEnvelope(envelope)
+
     fun Request.Builder.withAuth(): Request.Builder {
         val token = tokenProvider()
         if (token.isNotBlank()) {
@@ -93,10 +98,22 @@ class AuthorizedHttpTransport(
         return this
     }
 
-    fun buildAuthorizedGetRequest(path: String, accept: String? = null): Request {
+    fun Request.Builder.withClientPubkey(enabled: Boolean): Request.Builder {
+        if (enabled) {
+            header(SecretTransportManager.HEADER_CLIENT_PUBKEY, secretTransport.getClientPubkeyHeader())
+        }
+        return this
+    }
+
+    fun buildAuthorizedGetRequest(
+        path: String,
+        accept: String? = null,
+        withClientPubkey: Boolean = false,
+    ): Request {
         val builder = Request.Builder()
             .url(apiUrl(path))
             .withAuth()
+            .withClientPubkey(withClientPubkey)
             .get()
         if (!accept.isNullOrBlank()) {
             builder.header("Accept", accept)
@@ -108,10 +125,12 @@ class AuthorizedHttpTransport(
         path: String,
         jsonPayload: String,
         accept: String? = null,
+        withClientPubkey: Boolean = false,
     ): Request {
         val builder = Request.Builder()
             .url(apiUrl(path))
             .withAuth()
+            .withClientPubkey(withClientPubkey)
             .post(jsonPayload.toRequestBody(JSON_MEDIA))
         if (!accept.isNullOrBlank()) {
             builder.header("Accept", accept)
@@ -237,9 +256,12 @@ class AuthorizedHttpTransport(
         }
     }
 
-    suspend inline fun <reified Resp> getJson(path: String): Resp =
+    suspend inline fun <reified Resp> getJson(
+        path: String,
+        withClientPubkey: Boolean = false,
+    ): Resp =
         executeAuthorizedCancellable(
-            buildRequest = { buildAuthorizedGetRequest(path) },
+            buildRequest = { buildAuthorizedGetRequest(path, withClientPubkey = withClientPubkey) },
         ) { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
@@ -248,14 +270,22 @@ class AuthorizedHttpTransport(
             json.decodeFromString(raw)
         }
 
-    suspend inline fun <reified Req, reified Resp> postJson(path: String, body: Req): Resp {
+    suspend inline fun <reified Req, reified Resp> postJson(
+        path: String,
+        body: Req,
+        withClientPubkey: Boolean = false,
+    ): Resp {
         val payload = json.encodeToString(body)
-        return postRawJson(path, payload)
+        return postRawJson(path, payload, withClientPubkey = withClientPubkey)
     }
 
-    suspend inline fun <reified Resp> postRawJson(path: String, rawJson: String): Resp =
+    suspend inline fun <reified Resp> postRawJson(
+        path: String,
+        rawJson: String,
+        withClientPubkey: Boolean = false,
+    ): Resp =
         executeAuthorizedCancellable(
-            buildRequest = { buildAuthorizedPostRequest(path, rawJson) },
+            buildRequest = { buildAuthorizedPostRequest(path, rawJson, withClientPubkey = withClientPubkey) },
         ) { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
