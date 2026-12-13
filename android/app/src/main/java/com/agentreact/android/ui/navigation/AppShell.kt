@@ -306,6 +306,23 @@ private fun LoginRoute(
             onLoginRequested()
             viewModel.sessionCoordinator.login(serverUrl, username, password)
         },
+        isSendingCode = sessionState.sendingCode,
+        infoMessage = sessionState.loginInfo,
+        onSendVerificationCode = { serverUrl, email, onSent ->
+            viewModel.sessionCoordinator.sendVerificationCode(serverUrl, email, onSent)
+        },
+        onRegister = { serverUrl, username, displayName, email, password, verificationCode ->
+            onLoginRequested()
+            viewModel.sessionCoordinator.register(
+                serverUrl = serverUrl,
+                username = username,
+                displayName = displayName,
+                email = email,
+                password = password,
+                verificationCode = verificationCode,
+            )
+        },
+        onClearMessages = { viewModel.sessionCoordinator.clearAuthMessages() },
     )
 }
 
