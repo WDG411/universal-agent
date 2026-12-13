@@ -187,6 +187,16 @@ impl ModelService {
         self.store.upsert_model(entry);
     }
 
+    pub fn set_enabled(&self, model_id: &str, enabled: bool) -> Result<ModelCatalogEntry, ModelError> {
+        let mut entry = self
+            .store
+            .get_model(model_id)
+            .ok_or_else(|| ModelError::ModelNotFound(model_id.to_string()))?;
+        entry.enabled = enabled;
+        self.store.upsert_model(entry.clone());
+        Ok(entry)
+    }
+
     pub fn list_models(&self, include_disabled: bool) -> Vec<ModelCatalogEntry> {
         self.store.list_models(include_disabled)
     }

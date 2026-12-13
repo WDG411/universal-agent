@@ -85,6 +85,37 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         streams.clone(),
     ));
     let models = Arc::new(ModelService::new(Arc::new(InMemoryModelStore::new())));
+    for entry in [
+        models::ModelCatalogEntry {
+            id: "deepseek-v3-chat".to_string(),
+            provider: "DeepSeek".to_string(),
+            display_name: "DeepSeek V3".to_string(),
+            context_window: 65_536,
+            enabled: true,
+            daily_token_quota: 200_000,
+            rpm_limit: 60,
+        },
+        models::ModelCatalogEntry {
+            id: "qwen-2.5-72b-instruct".to_string(),
+            provider: "Qwen".to_string(),
+            display_name: "Qwen 2.5 72B".to_string(),
+            context_window: 131_072,
+            enabled: true,
+            daily_token_quota: 200_000,
+            rpm_limit: 60,
+        },
+        models::ModelCatalogEntry {
+            id: "gemini-2.5-pro".to_string(),
+            provider: "Google".to_string(),
+            display_name: "Gemini 2.5 Pro".to_string(),
+            context_window: 1_000_000,
+            enabled: true,
+            daily_token_quota: 200_000,
+            rpm_limit: 60,
+        },
+    ] {
+        models.register_model(entry);
+    }
     let console = Arc::new(ConsoleService::new(
         Arc::new(InMemoryConsoleStore::new()),
         users,

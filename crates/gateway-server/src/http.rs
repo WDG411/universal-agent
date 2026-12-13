@@ -10,12 +10,106 @@ use crate::auth::{AuthError, AuthPrincipal, AuthService, Role};
 use crate::config::GatewayConfig;
 use crate::console::{ConsoleError, ConsoleService};
 use crate::conversations::{ComplianceStatus, ConversationError, ConversationService};
-use crate::json::{json_opt_string, json_opt_u64, json_string, parse_json};
+use crate::json::{json_opt_string, json_string, parse_json};
 use crate::models::ModelService;
 use crate::mq::{MilvusClient, MinioClient};
 use crate::prod_adapters::HttpDependencyProbe;
 use crate::streams::EventStreamHub;
 use crate::updates::{UpdateError, UpdateService};
+
+
+/// Format a Unix epoch second timestamp into an ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SSZ`).
+fn format_unix_iso(ts: u64) -> String {
+    let days = (ts / 86_400) as i64;
+    let rem = ts % 86_400;
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    // Howard Hinnant civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, m, d, hour, minute, second
+    )
+}
+
+fn send_smtp_verification_email(
+    cfg: &GatewayConfig,
+    to_email: &str,
+    code: &str,
+) -> Result<(), String> {
+    let host = match cfg.smtp_host.as_deref() {
+        Some(h) if !h.trim().is_empty() => h.trim(),
+        _ => return Ok(()),
+    };
+    let port = cfg.smtp_port.unwrap_or(465);
+    let username = cfg.smtp_username.as_deref().unwrap_or("").trim();
+    let password = cfg.smtp_password.as_deref().unwrap_or("");
+    let from_addr = cfg.smtp_from.as_deref().unwrap_or(username).trim();
+    if from_addr.is_empty() || username.is_empty() || password.is_empty() {
+        return Err("SMTP credentials incomplete".to_string());
+    }
+    let scheme = if port == 465 { "smtps" } else { "smtp" };
+    let url = format!("{}://{}:{}", scheme, host, port);
+    let body = format!(
+        "From: Universal Agent <{from}>
+To: <{to}>
+Subject: Universal Agent Registration Verification Code
+Content-Type: text/plain; charset=utf-8
+
+Your verification code is: {code}
+Valid for 10 minutes. If you did not request this, please ignore.
+",
+        from = from_addr,
+        to = to_email,
+        code = code
+    );
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("curl")
+        .arg("--silent")
+        .arg("--show-error")
+        .arg("--max-time")
+        .arg("15")
+        .arg("--url")
+        .arg(&url)
+        .arg("--ssl-reqd")
+        .arg("--mail-from")
+        .arg(from_addr)
+        .arg("--mail-rcpt")
+        .arg(to_email)
+        .arg("--user")
+        .arg(format!("{}:{}", username, password))
+        .arg("--upload-file")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn curl for SMTP: {}", e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("failed to write SMTP body: {}", e))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("failed to wait for curl SMTP: {}", e))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        Err(format!("SMTP send failed: {}", stderr.trim()))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct HttpRequest {
@@ -106,6 +200,8 @@ impl HttpResponse {
             403 => "Forbidden",
             404 => "Not Found",
             409 => "Conflict",
+            429 => "Too Many Requests",
+            502 => "Bad Gateway",
             503 => "Service Unavailable",
             _ => "Internal Server Error",
         }
@@ -230,15 +326,23 @@ impl GatewayApp {
         match (method, path) {
             ("GET", "/health") => self.health_response(),
             ("GET", "/health/ready") => self.ready_response(),
+            ("POST", "/api/auth/send-code") => self.handle_send_code(req),
             ("POST", "/api/auth/register") => self.handle_register(req),
             ("POST", "/api/auth/login") => self.handle_login(req),
             ("GET", "/api/auth/me") => self.handle_me(req),
             ("POST", "/api/auth/logout") => self.handle_logout(req),
             ("GET", "/api/conversations") => self.handle_list_conversations(req),
             ("POST", "/api/conversations") => self.handle_create_conversation(req),
-            ("GET", "/api/models") | ("GET", "/api/admin/models") => self.handle_list_models(),
+            ("GET", "/api/models") => self.handle_list_models(),
+            ("GET", "/api/admin/models") => self.handle_admin_list_models(),
+            ("GET", "/api/models/list") => self.handle_android_models_list(req),
+            ("GET", "/api/meta/models") => self.handle_android_meta_models(),
+            ("GET", "/api/chat-thread/list") => self.handle_android_chat_thread_list(req),
             ("GET", "/api/voice/voices") => self.handle_list_voices(),
+            ("POST", "/api/voice/sessions") => self.handle_create_voice_session(req),
+            ("GET", "/api/voice/config") => self.handle_android_voice_config(),
             ("GET", "/api/knowledge/bases") => HttpResponse::json(200, "[]".to_string()),
+            ("GET", "/api/knowledge/list") => HttpResponse::json(200, r#"{"items":[]}"#.to_string()),
             ("GET", "/api/console/credentials") => self.handle_get_credentials(req),
             ("POST", "/api/console/credentials") => self.handle_save_credential(req),
             ("GET", "/api/admin/users") => self.handle_admin_list_users(req),
@@ -260,16 +364,66 @@ impl GatewayApp {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {
                 ("GET", [conv_id, "messages"]) => self.handle_list_messages(req, conv_id),
-                ("PATCH", [conv_id, "pin"]) => self.handle_pin_conversation(req, conv_id),
+                ("POST", [conv_id, "messages:stream"]) => self.handle_stream_message(req, conv_id),
+                ("PATCH", [conv_id]) | ("PATCH", [conv_id, "pin"]) => {
+                    self.handle_pin_conversation(req, conv_id)
+                }
                 ("PATCH", [conv_id, "compliance"]) => self.handle_update_compliance(req, conv_id),
                 ("DELETE", [conv_id]) => self.handle_delete_conversation(req, conv_id),
+                _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
+            }
+        } else if let Some(rest) = path.strip_prefix("/api/approvals/") {
+            let segs: Vec<&str> = rest.split('/').collect();
+            match (method, segs.as_slice()) {
+                ("POST", [_approval_id, "decision"]) => {
+                    if let Err(resp) = self.authenticate(req) {
+                        return resp;
+                    }
+                    HttpResponse::json(200, r#"{"ok":true}"#.to_string())
+                }
                 _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
             }
         } else if let Some(rest) = path.strip_prefix("/api/admin/users/") {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {
+                ("GET", [user_id, "password"]) => self.handle_admin_reveal_password(req, user_id),
                 ("POST", [user_id, "reset-password"]) => {
                     self.handle_admin_reset_password(req, user_id)
+                }
+                _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
+            }
+        } else if let Some(model_id) = path.strip_prefix("/api/admin/models/") {
+            if method == "PATCH" && !model_id.is_empty() && !model_id.contains('/') {
+                self.handle_admin_toggle_model(req, model_id)
+            } else {
+                HttpResponse::error(404, "NOT_FOUND", "route not found")
+            }
+        } else if let Some(ann_id) = path.strip_prefix("/api/admin/announcements/") {
+            if method == "PATCH" && !ann_id.is_empty() && !ann_id.contains('/') {
+                self.handle_admin_toggle_announcement(req, ann_id)
+            } else {
+                HttpResponse::error(404, "NOT_FOUND", "route not found")
+            }
+        } else if let Some(rest) = path.strip_prefix("/api/knowledge/bases/") {
+            let segs: Vec<&str> = rest.split('/').collect();
+            match (method, segs.as_slice()) {
+                ("GET", [_kb_id, "documents"]) => HttpResponse::json(200, "[]".to_string()),
+                ("DELETE", [_kb_id, "documents", _doc_id]) => {
+                    HttpResponse::json(200, r#"{"deleted":true}"#.to_string())
+                }
+                ("POST", [kb_id, "search"]) => {
+                    let query = parse_json(&req.body)
+                        .ok()
+                        .and_then(|j| j.get_str("query").map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    HttpResponse::json(
+                        200,
+                        format!(
+                            r#"{{"query":{},"kb_id":{},"elapsed_ms":1,"hits":[]}}"#,
+                            json_string(&query),
+                            json_string(kb_id)
+                        ),
+                    )
                 }
                 _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
             }
@@ -284,6 +438,29 @@ impl GatewayApp {
         }
     }
 
+    fn handle_send_code(&self, req: &HttpRequest) -> HttpResponse {
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let email = json.get_str("email").unwrap_or("");
+        let code = match self.auth.issue_email_code(email) {
+            Ok(c) => c,
+            Err(AuthError::RateLimited(secs)) => {
+                return HttpResponse::error(
+                    429,
+                    "RATE_LIMITED",
+                    &format!("请等待 {} 秒后再重新获取验证码", secs),
+                );
+            }
+            Err(e) => return HttpResponse::error(400, "INVALID_EMAIL", &e.to_string()),
+        };
+        if let Err(err) = send_smtp_verification_email(&self.config, email.trim(), &code) {
+            return HttpResponse::error(502, "MAIL_SEND_FAILED", &err);
+        }
+        HttpResponse::json(200, r#"{"sent":true,"expires_in":600}"#.to_string())
+    }
+
     fn handle_register(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
@@ -292,10 +469,26 @@ impl GatewayApp {
         let username = json.get_str("username").unwrap_or("");
         let email = json.get_str("email").unwrap_or("");
         let password = json.get_str("password").unwrap_or("");
+        let verification_code = json
+            .get_str("verification_code")
+            .or_else(|| json.get_str("code"));
         let role = json
             .get_str("role")
             .and_then(Role::parse)
             .unwrap_or(Role::User);
+
+        let smtp_enabled = self
+            .config
+            .smtp_host
+            .as_deref()
+            .map(|h| !h.trim().is_empty())
+            .unwrap_or(false);
+        if smtp_enabled || verification_code.is_some() {
+            let code_str = verification_code.unwrap_or("");
+            if let Err(e) = self.auth.verify_email_code(email, code_str) {
+                return HttpResponse::error(400, "INVALID_VERIFICATION_CODE", &e.to_string());
+            }
+        }
 
         match self.auth.register(username, email, password, role) {
             Ok(u) => {
@@ -351,7 +544,7 @@ impl GatewayApp {
             json_string(&u.email),
             json_string(role_str),
             u.is_active,
-            json_string(&u.created_at.to_string())
+            json_string(&format_unix_iso(u.created_at))
         )
     }
 
@@ -419,7 +612,40 @@ impl GatewayApp {
     fn handle_list_voices(&self) -> HttpResponse {
         HttpResponse::json(
             200,
-            r#"[{"id":"my_voice","name":"默认音色 (CosyVoice2)","language":"zh","provider":"cosyvoice2"},{"id":"my_voice_calm","name":"沉稳音色 (CosyVoice2)","language":"zh","provider":"cosyvoice2"}]"#.to_string(),
+            r#"[{"id":"my_voice","name":"默认音色 (CosyVoice2)","language":"zh-CN","description":"CosyVoice2-0.5B 本地克隆默认音色","is_free":true,"is_cloned":true,"sample_rate":24000},{"id":"my_voice_calm","name":"沉稳音色 (CosyVoice2)","language":"zh-CN","description":"CosyVoice2-0.5B 本地克隆沉稳音色","is_free":true,"is_cloned":true,"sample_rate":24000}]"#.to_string(),
+        )
+    }
+
+    fn handle_create_voice_session(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let json = parse_json(&req.body).unwrap_or_else(|_| crate::json::JsonValue::Null);
+        let voice_id = json.get_str("voice_id").unwrap_or("my_voice");
+        let conv_id = json.get_str("conversation_id").unwrap_or("default");
+        let now = crate::crypto::unix_now_secs();
+        let session_id = format!("vs_{}_{}", principal.user_id, now);
+        let room_name = format!("room_{}_{}", conv_id, now);
+        let livekit_url = std::env::var("LIVEKIT_PUBLIC_URL")
+            .unwrap_or_else(|_| "wss://agent.wdg.ccwu.cc/rtc".to_string());
+        HttpResponse::json(
+            200,
+            format!(
+                r#"{{"session_id":{},"livekit_url":{},"token":{},"room_name":{},"voice_id":{},"output_sample_rate":24000}}"#,
+                json_string(&session_id),
+                json_string(&livekit_url),
+                json_string(&session_id),
+                json_string(&room_name),
+                json_string(voice_id),
+            ),
+        )
+    }
+
+    fn handle_android_voice_config(&self) -> HttpResponse {
+        HttpResponse::json(
+            200,
+            r#"{"default_voice":"my_voice","voices":[{"id":"my_voice","name":"默认音色 (CosyVoice2)","language":"zh-CN","sample_rate":24000},{"id":"my_voice_calm","name":"沉稳音色 (CosyVoice2)","language":"zh-CN","sample_rate":24000}]}"#.to_string(),
         )
     }
 
@@ -432,28 +658,43 @@ impl GatewayApp {
         HttpResponse::json(200, r#"{"revoked":true}"#.to_string())
     }
 
+    fn conversation_dto_json(c: &crate::conversations::Conversation) -> String {
+        let pinned = c.pinned_at.is_some();
+        let pinned_at_iso = c.pinned_at.map(format_unix_iso);
+        let updated_iso = format_unix_iso(c.updated_at);
+        let created_iso = format_unix_iso(c.created_at);
+        format!(
+            r#"{{"id":{},"title":{},"model_id":{},"pinned":{},"pinned_at":{},"compliance_status":{},"compliance_version":{},"updated_at":{},"created_at":{}}}"#,
+            json_string(&c.id),
+            json_string(&c.title),
+            json_string(&c.model_id),
+            pinned,
+            json_opt_string(pinned_at_iso.as_deref()),
+            json_string(c.compliance_status.as_str()),
+            c.compliance_version,
+            json_string(&updated_iso),
+            json_string(&created_iso),
+        )
+    }
+
     fn handle_list_conversations(&self, req: &HttpRequest) -> HttpResponse {
         let principal = match self.authenticate(req) {
             Ok(p) => p,
             Err(resp) => return resp,
         };
         let items = self.conversations.list_conversations(&principal.user_id);
-        let serialized: Vec<String> = items
-            .iter()
-            .map(|c| {
-                format!(
-                    r#"{{"id":{},"title":{},"model_id":{},"pinned_at":{},"compliance_status":{},"compliance_version":{},"updated_at":{}}}"#,
-                    json_string(&c.id),
-                    json_string(&c.title),
-                    json_string(&c.model_id),
-                    json_opt_u64(c.pinned_at),
-                    json_string(c.compliance_status.as_str()),
-                    c.compliance_version,
-                    c.updated_at
-                )
-            })
-            .collect();
-        HttpResponse::json(200, format!(r#"{{"items":[{}]}}"#, serialized.join(",")))
+        let serialized: Vec<String> = items.iter().map(Self::conversation_dto_json).collect();
+        HttpResponse::json(200, format!("[{}]", serialized.join(",")))
+    }
+
+    fn handle_android_chat_thread_list(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let items = self.conversations.list_conversations(&principal.user_id);
+        let serialized: Vec<String> = items.iter().map(Self::conversation_dto_json).collect();
+        HttpResponse::json(200, format!(r#"{{"threads":[{}]}}"#, serialized.join(",")))
     }
 
     fn handle_create_conversation(&self, req: &HttpRequest) -> HttpResponse {
@@ -465,21 +706,12 @@ impl GatewayApp {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
-        let title = json.get_str("title").unwrap_or("New Conversation");
-        let model_id = json.get_str("model_id").unwrap_or("deepseek-v3");
+        let title = json.get_str("title").unwrap_or("新对话");
+        let model_id = json.get_str("model_id").unwrap_or("deepseek-v3-chat");
         let c = self
             .conversations
             .create_conversation(&principal.user_id, title, model_id, None);
-        HttpResponse::json(
-            201,
-            format!(
-                r#"{{"id":{},"title":{},"model_id":{},"compliance_status":{}}}"#,
-                json_string(&c.id),
-                json_string(&c.title),
-                json_string(&c.model_id),
-                json_string(c.compliance_status.as_str())
-            ),
-        )
+        HttpResponse::json(201, Self::conversation_dto_json(&c))
     }
 
     fn handle_pin_conversation(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
@@ -496,14 +728,7 @@ impl GatewayApp {
             .conversations
             .pin_conversation(conv_id, &principal.user_id, pinned, None)
         {
-            Ok(c) => HttpResponse::json(
-                200,
-                format!(
-                    r#"{{"id":{},"pinned_at":{}}}"#,
-                    json_string(&c.id),
-                    json_opt_u64(c.pinned_at)
-                ),
-            ),
+            Ok(c) => HttpResponse::json(200, Self::conversation_dto_json(&c)),
             Err(ConversationError::Forbidden) => {
                 HttpResponse::error(403, "FORBIDDEN", "not conversation owner")
             }
@@ -594,15 +819,87 @@ impl GatewayApp {
             .iter()
             .map(|m| {
                 format!(
-                    r#"{{"id":{},"role":{},"content":{},"created_at":{}}}"#,
+                    r#"{{"id":{},"conversation_id":{},"role":{},"content":{},"created_at":{}}}"#,
                     json_string(&m.id),
+                    json_string(&m.conversation_id),
                     json_string(&m.role),
                     json_string(&m.content),
-                    m.created_at
+                    json_string(&format_unix_iso(m.created_at))
                 )
             })
             .collect();
-        HttpResponse::json(200, format!(r#"{{"messages":[{}]}}"#, msgs.join(",")))
+        HttpResponse::json(200, format!("[{}]", msgs.join(",")))
+    }
+
+    fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let is_admin = principal.role == Role::Admin;
+        if let Err(e) =
+            self.conversations
+                .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
+        {
+            let code = if matches!(e, ConversationError::Forbidden) {
+                403
+            } else {
+                404
+            };
+            return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let content = json.get_str("content").unwrap_or("").trim();
+        let model_id = json.get_str("model_id").unwrap_or("deepseek-v3-chat");
+        if content.is_empty() {
+            return HttpResponse::error(400, "EMPTY_CONTENT", "message content cannot be empty");
+        }
+        let _ = self.conversations.add_message(conv_id, "user", content);
+        let reply_text = format!(
+            "已收到消息（模型：{}）。当前 Rust 网关已就绪，请在控制台配置对应模型平台的上游 API Key 以启用实时大模型推理。",
+            model_id
+        );
+        let assistant_msg = match self.conversations.add_message(conv_id, "assistant", &reply_text) {
+            Ok(m) => m,
+            Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
+        };
+        let run_id = format!("run_{}", assistant_msg.id);
+        let sse = format!(
+            concat!(
+                "id: 1-0\nevent: run_started\ndata: {{\"type\":\"run_started\",\"run_id\":{},\"message_id\":{}}}\n\n",
+                "id: 2-0\nevent: delta\ndata: {{\"type\":\"delta\",\"message_id\":{},\"text\":{}}}\n\n",
+                "id: 3-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":\"stop\"}}\n\n"
+            ),
+            json_string(&run_id),
+            json_string(&assistant_msg.id),
+            json_string(&assistant_msg.id),
+            json_string(&reply_text),
+            json_string(&run_id),
+            json_string(&assistant_msg.id),
+        );
+        HttpResponse::sse(200, sse)
+    }
+
+    fn model_catalog_item_json(m: &crate::models::ModelCatalogEntry) -> String {
+        let is_free = m.provider.eq_ignore_ascii_case("deepseek")
+            || m.provider.eq_ignore_ascii_case("qwen");
+        let now_iso = format_unix_iso(crate::crypto::unix_now_secs());
+        format!(
+            r#"{{"id":{},"name":{},"display_name":{},"label":{},"provider":{},"is_free":{},"enabled":{},"context_window":{},"daily_token_quota":{},"supports_voice":false,"updated_at":{}}}"#,
+            json_string(&m.id),
+            json_string(&m.display_name),
+            json_string(&m.display_name),
+            json_string(&m.display_name),
+            json_string(&m.provider),
+            is_free,
+            m.enabled,
+            m.context_window,
+            m.daily_token_quota,
+            json_string(&now_iso),
+        )
     }
 
     fn handle_list_models(&self) -> HttpResponse {
@@ -610,18 +907,99 @@ impl GatewayApp {
             .models
             .list_models(false)
             .iter()
+            .map(Self::model_catalog_item_json)
+            .collect();
+        HttpResponse::json(200, format!("[{}]", items.join(",")))
+    }
+
+    fn handle_admin_list_models(&self) -> HttpResponse {
+        let items: Vec<String> = self
+            .models
+            .list_models(true)
+            .iter()
+            .map(Self::model_catalog_item_json)
+            .collect();
+        HttpResponse::json(200, format!("[{}]", items.join(",")))
+    }
+
+    fn handle_admin_toggle_model(&self, req: &HttpRequest, model_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if AuthService::require_role(&principal, Role::Admin).is_err() {
+            return HttpResponse::error(403, "FORBIDDEN", "admin role required");
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let enabled = json.get_bool("enabled").unwrap_or(true);
+        match self.models.set_enabled(model_id, enabled) {
+            Ok(m) => HttpResponse::json(200, Self::model_catalog_item_json(&m)),
+            Err(e) => HttpResponse::error(404, "MODEL_NOT_FOUND", &e.to_string()),
+        }
+    }
+
+    fn handle_android_models_list(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let can_manage = principal.role == Role::Admin;
+        let models = self.models.list_models(true);
+        let model_rows: Vec<String> = models
+            .iter()
             .map(|m| {
                 format!(
-                    r#"{{"id":{},"provider":{},"display_name":{},"context_window":{},"daily_token_quota":{}}}"#,
+                    r#"{{"id":{},"display_name":{},"upstream_name":{},"platform_id":{},"kind":"chat","enabled":{},"quota_total":{},"quota_used":0,"quota_remaining":{},"quota_unit":"tokens","quota_exhausted":false}}"#,
                     json_string(&m.id),
-                    json_string(&m.provider),
                     json_string(&m.display_name),
-                    m.context_window,
-                    m.daily_token_quota
+                    json_string(&m.id),
+                    json_string(&m.provider.to_ascii_lowercase()),
+                    m.enabled,
+                    m.daily_token_quota,
+                    m.daily_token_quota,
                 )
             })
             .collect();
-        HttpResponse::json(200, format!(r#"{{"models":[{}]}}"#, items.join(",")))
+        let default_chat = models
+            .first()
+            .map(|m| m.id.as_str())
+            .unwrap_or("deepseek-v3-chat");
+        HttpResponse::json(
+            200,
+            format!(
+                r#"{{"can_manage":{},"models":[{}],"platforms":[],"providers":[{{"name":"deepseek","label":"DeepSeek","kinds":["chat"],"requires_api_key":true,"default_base_url":"https://api.deepseek.com/v1"}},{{"name":"qwen","label":"阿里百炼 (Qwen)","kinds":["chat","embedding"],"requires_api_key":true,"default_base_url":"https://dashscope.aliyuncs.com/compatible-mode/v1"}},{{"name":"google","label":"Google Gemini","kinds":["chat"],"requires_api_key":true,"default_base_url":"https://generativelanguage.googleapis.com/v1beta/openai"}}],"roles":[{{"role":"chat","label":"默认对话模型","kind":"chat","group":"graph","model_id":{}}}]}}"#,
+                can_manage,
+                model_rows.join(","),
+                json_string(default_chat),
+            ),
+        )
+    }
+
+    fn handle_android_meta_models(&self) -> HttpResponse {
+        let models = self.models.list_models(false);
+        let ids: Vec<String> = models.iter().map(|m| json_string(&m.id)).collect();
+        let labels: Vec<String> = models
+            .iter()
+            .map(|m| format!("{}:{}", json_string(&m.id), json_string(&m.display_name)))
+            .collect();
+        let default_chat = models
+            .first()
+            .map(|m| m.id.as_str())
+            .unwrap_or("deepseek-v3-chat");
+        HttpResponse::json(
+            200,
+            format!(
+                r#"{{"loaded_models":[{}],"roles":{{"chat":{}}},"role_options":[{{"role":"chat","label":"默认对话模型","kind":"chat","group":"graph","default_model":{},"models":[{}]}}],"model_labels":{{{}}}}}"#,
+                ids.join(","),
+                json_string(default_chat),
+                json_string(default_chat),
+                ids.join(","),
+                labels.join(","),
+            ),
+        )
     }
 
     fn handle_save_credential(&self, req: &HttpRequest) -> HttpResponse {
@@ -698,18 +1076,25 @@ impl GatewayApp {
                 let rows: Vec<String> = users
                     .iter()
                     .map(|u| {
+                        let role_str = match u.role {
+                            Role::Admin => "admin",
+                            Role::User => "member",
+                        };
                         format!(
-                            r#"{{"id":{},"username":{},"email":{},"role":{},"password_key_version":{},"password_encrypted":{}}}"#,
+                            r#"{{"id":{},"username":{},"display_name":{},"email":{},"role":{},"is_active":{},"password_key_version":{},"password_encrypted":{},"created_at":{},"last_login_at":null}}"#,
                             json_string(&u.id),
                             json_string(&u.username),
+                            json_string(&u.username),
                             json_string(&u.email),
-                            json_string(u.role.as_str()),
-                            u.password_key_version,
+                            json_string(role_str),
+                            u.is_active,
+                            json_string(&format!("v{}", u.password_key_version)),
                             json_opt_string(u.password_encrypted.as_deref()),
+                            json_string(&format_unix_iso(u.created_at)),
                         )
                     })
                     .collect();
-                HttpResponse::json(200, format!(r#"{{"users":[{}]}}"#, rows.join(",")))
+                HttpResponse::json(200, format!("[{}]", rows.join(",")))
             }
             Err(ConsoleError::Forbidden) => {
                 HttpResponse::error(403, "FORBIDDEN", "admin role required")
@@ -717,6 +1102,37 @@ impl GatewayApp {
             Err(ConsoleError::InvalidClientPubkey(m)) => {
                 HttpResponse::error(400, "INVALID_CLIENT_PUBKEY", &m)
             }
+            Err(e) => HttpResponse::error(500, "ADMIN_ERROR", &e.to_string()),
+        }
+    }
+
+
+    fn handle_admin_reveal_password(&self, req: &HttpRequest, user_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let pubkey_hdr = req.header("x-client-pubkey");
+        match self
+            .console
+            .admin_reveal_user_password(&principal, user_id, pubkey_hdr)
+        {
+            Ok((uid, envelope, key_ver)) => HttpResponse::json(
+                200,
+                format!(
+                    r#"{{"user_id":{},"password_envelope":{},"key_version":{}}}"#,
+                    json_string(&uid),
+                    json_opt_string(envelope.as_deref()),
+                    json_string(&format!("v{}", key_ver)),
+                ),
+            ),
+            Err(ConsoleError::Forbidden) => {
+                HttpResponse::error(403, "FORBIDDEN", "admin role required")
+            }
+            Err(ConsoleError::InvalidClientPubkey(m)) => {
+                HttpResponse::error(400, "INVALID_CLIENT_PUBKEY", &m)
+            }
+            Err(ConsoleError::NotFound(m)) => HttpResponse::error(404, "NOT_FOUND", &m),
             Err(e) => HttpResponse::error(500, "ADMIN_ERROR", &e.to_string()),
         }
     }
@@ -754,37 +1170,56 @@ impl GatewayApp {
         if AuthService::require_role(&principal, Role::Admin).is_err() {
             return HttpResponse::error(403, "FORBIDDEN", "admin role required");
         }
+        let all_users = self.auth.user_store().list_users();
         let roles: Vec<String> = self
             .console
             .list_roles()
             .iter()
             .map(|r| {
+                let is_admin = r.name.eq_ignore_ascii_case("admin");
+                let role_key = if is_admin { "admin" } else { "member" };
+                let member_count = all_users
+                    .iter()
+                    .filter(|u| (u.role == Role::Admin) == is_admin)
+                    .count();
+                let perms: Vec<String> = r.permissions.iter().map(|p| json_string(p)).collect();
                 format!(
-                    r#"{{"name":{},"description":{}}}"#,
+                    r#"{{"role":{},"name":{},"display_name":{},"description":{},"permissions":[{}],"member_count":{}}}"#,
+                    json_string(role_key),
                     json_string(&r.name),
-                    json_string(&r.description)
+                    json_string(&r.name),
+                    json_string(&r.description),
+                    perms.join(","),
+                    member_count,
                 )
             })
             .collect();
-        HttpResponse::json(200, format!(r#"{{"roles":[{}]}}"#, roles.join(",")))
+        HttpResponse::json(200, format!("[{}]", roles.join(",")))
+    }
+
+    fn announcement_dto_json(a: &crate::console::Announcement) -> String {
+        let created_iso = format_unix_iso(a.created_at);
+        format!(
+            r#"{{"id":{},"title":{},"content":{},"body":{},"level":"info","published":{},"pinned":{},"created_at":{},"updated_at":{}}}"#,
+            json_string(&a.id),
+            json_string(&a.title),
+            json_string(&a.body),
+            json_string(&a.body),
+            a.active,
+            a.pinned,
+            json_string(&created_iso),
+            json_string(&created_iso),
+        )
     }
 
     fn handle_list_announcements(&self) -> HttpResponse {
         let anns: Vec<String> = self
             .console
-            .list_announcements(true)
+            .list_announcements(false)
             .iter()
-            .map(|a| {
-                format!(
-                    r#"{{"id":{},"title":{},"body":{},"pinned":{}}}"#,
-                    json_string(&a.id),
-                    json_string(&a.title),
-                    json_string(&a.body),
-                    a.pinned
-                )
-            })
+            .map(Self::announcement_dto_json)
             .collect();
-        HttpResponse::json(200, format!(r#"{{"announcements":[{}]}}"#, anns.join(",")))
+        HttpResponse::json(200, format!("[{}]", anns.join(",")))
     }
 
     fn handle_create_announcement(&self, req: &HttpRequest) -> HttpResponse {
@@ -797,24 +1232,45 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
         let title = json.get_str("title").unwrap_or("");
-        let body = json.get_str("body").unwrap_or("");
-        let pinned = json.get_bool("pinned").unwrap_or(false);
+        let body = json
+            .get_str("content")
+            .or_else(|| json.get_str("body"))
+            .unwrap_or("");
+        let pinned = json
+            .get_bool("pinned")
+            .or_else(|| json.get_bool("published"))
+            .unwrap_or(false);
         match self
             .console
             .admin_create_announcement(&principal, title, body, pinned)
         {
-            Ok(a) => HttpResponse::json(
-                201,
-                format!(
-                    r#"{{"id":{},"title":{},"pinned":{}}}"#,
-                    json_string(&a.id),
-                    json_string(&a.title),
-                    a.pinned
-                ),
-            ),
+            Ok(a) => HttpResponse::json(201, Self::announcement_dto_json(&a)),
             Err(ConsoleError::Forbidden) => {
                 HttpResponse::error(403, "FORBIDDEN", "admin role required")
             }
+            Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e.to_string()),
+        }
+    }
+
+    fn handle_admin_toggle_announcement(&self, req: &HttpRequest, ann_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let published = json.get_bool("published").unwrap_or(true);
+        match self
+            .console
+            .admin_set_announcement_active(&principal, ann_id, published)
+        {
+            Ok(a) => HttpResponse::json(200, Self::announcement_dto_json(&a)),
+            Err(ConsoleError::Forbidden) => {
+                HttpResponse::error(403, "FORBIDDEN", "admin role required")
+            }
+            Err(ConsoleError::NotFound(m)) => HttpResponse::error(404, "NOT_FOUND", &m),
             Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e.to_string()),
         }
     }
