@@ -93,3 +93,6 @@ Thumbs.db
 
 # 忽略包含真实邮箱授权码与初始管理员密码的私有系统数据种子文件（模板 *.example.json 允许提交）。
 deploy/postgres/seed/*.local.json
+
+# 忽略本地临时发版清单与工作目录。
+.agent-tmp/
