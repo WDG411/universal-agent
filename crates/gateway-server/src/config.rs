@@ -1,7 +1,8 @@
 //! Runtime configuration loaded from environment variables.
 //! Supports `APP_GIT_SHA`, `APP_DEPLOYED_AT`, `APP_SECRET_KEY`, `GATEWAY_LISTEN_ADDR`,
-//! and optional production middleware endpoints (`REDIS_URL`, `POSTGRES_ADDR`,
-//! `MINIO_ENDPOINT`, `MILVUS_ENDPOINT`, `RABBITMQ_ADDR`, `COSYVOICE_ENDPOINT`).
+//! optional production middleware endpoints (`REDIS_URL`, `POSTGRES_ADDR`,
+//! `MINIO_ENDPOINT`, `MILVUS_ENDPOINT`, `RABBITMQ_ADDR`, `COSYVOICE_ENDPOINT`),
+//! and optional baseline system bootstrap (`BOOTSTRAP_ADMIN_*`, `SMTP_*`).
 
 use std::collections::BTreeMap;
 use std::env;
@@ -70,8 +71,26 @@ pub struct GatewayConfig {
     pub milvus_endpoint: Option<String>,
     /// Optional production RabbitMQ TCP address (`RABBITMQ_ADDR`, e.g. `127.0.0.1:5672`).
     pub rabbitmq_addr: Option<String>,
-    /// Optional production CosyVoice HTTP endpoint (`COSYVOICE_ENDPOINT`, e.g. `http://127.0.0.1:50000`).
+    /// Optional production CosyVoice HTTP endpoint (`COSYVOICE_ENDPOINT`, e.g. `http://127.0.0.1:19880`).
     pub cosyvoice_endpoint: Option<String>,
+    /// Optional baseline admin bootstrap credentials (`BOOTSTRAP_ADMIN_USERNAME`).
+    pub bootstrap_admin_username: Option<String>,
+    /// Optional baseline admin email (`BOOTSTRAP_ADMIN_EMAIL`).
+    pub bootstrap_admin_email: Option<String>,
+    /// Optional baseline admin initial password (`BOOTSTRAP_ADMIN_PASSWORD`).
+    pub bootstrap_admin_password: Option<String>,
+    /// Optional baseline SMTP host (`SMTP_HOST`).
+    pub smtp_host: Option<String>,
+    /// Optional baseline SMTP port (`SMTP_PORT`).
+    pub smtp_port: Option<u16>,
+    /// Optional baseline SMTP username (`SMTP_USERNAME`).
+    pub smtp_username: Option<String>,
+    /// Optional baseline SMTP password/auth code (`SMTP_PASSWORD`).
+    pub smtp_password: Option<String>,
+    /// Optional baseline SMTP sender address (`SMTP_FROM`).
+    pub smtp_from: Option<String>,
+    /// Optional baseline SMTP sender display name (`SMTP_FROM_NAME`).
+    pub smtp_from_name: Option<String>,
 }
 
 impl GatewayConfig {
@@ -127,6 +146,23 @@ impl GatewayConfig {
         let rabbitmq_addr = get_non_empty("RABBITMQ_ADDR");
         let cosyvoice_endpoint = get_non_empty("COSYVOICE_ENDPOINT");
 
+        let bootstrap_admin_username = get_non_empty("BOOTSTRAP_ADMIN_USERNAME");
+        let bootstrap_admin_email = get_non_empty("BOOTSTRAP_ADMIN_EMAIL");
+        let bootstrap_admin_password = get_non_empty("BOOTSTRAP_ADMIN_PASSWORD");
+
+        let smtp_host = get_non_empty("SMTP_HOST");
+        let smtp_port = match get_non_empty("SMTP_PORT") {
+            Some(v) => Some(v.parse::<u16>().map_err(|_| ConfigError::InvalidNumericField {
+                field: "SMTP_PORT",
+                value: v,
+            })?),
+            None => None,
+        };
+        let smtp_username = get_non_empty("SMTP_USERNAME");
+        let smtp_password = get_non_empty("SMTP_PASSWORD");
+        let smtp_from = get_non_empty("SMTP_FROM");
+        let smtp_from_name = get_non_empty("SMTP_FROM_NAME");
+
         let cfg = Self {
             app_git_sha,
             app_deployed_at,
@@ -142,6 +178,15 @@ impl GatewayConfig {
             milvus_endpoint,
             rabbitmq_addr,
             cosyvoice_endpoint,
+            bootstrap_admin_username,
+            bootstrap_admin_email,
+            bootstrap_admin_password,
+            smtp_host,
+            smtp_port,
+            smtp_username,
+            smtp_password,
+            smtp_from,
+            smtp_from_name,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -185,6 +230,15 @@ impl GatewayConfig {
             milvus_endpoint: None,
             rabbitmq_addr: None,
             cosyvoice_endpoint: None,
+            bootstrap_admin_username: None,
+            bootstrap_admin_email: None,
+            bootstrap_admin_password: None,
+            smtp_host: None,
+            smtp_port: None,
+            smtp_username: None,
+            smtp_password: None,
+            smtp_from: None,
+            smtp_from_name: None,
         }
     }
 }
@@ -220,10 +274,13 @@ mod tests {
         assert_eq!(cfg.milvus_endpoint, None);
         assert_eq!(cfg.rabbitmq_addr, None);
         assert_eq!(cfg.cosyvoice_endpoint, None);
+        assert_eq!(cfg.bootstrap_admin_username, None);
+        assert_eq!(cfg.smtp_host, None);
+        assert_eq!(cfg.smtp_port, None);
     }
 
     #[test]
-    fn loads_optional_production_middleware_endpoints() {
+    fn loads_optional_production_middleware_and_baseline_fields() {
         let mut vars = BTreeMap::new();
         vars.insert(
             "APP_SECRET_KEY".to_string(),
@@ -245,8 +302,20 @@ mod tests {
         vars.insert("RABBITMQ_ADDR".to_string(), "127.0.0.1:5672".to_string());
         vars.insert(
             "COSYVOICE_ENDPOINT".to_string(),
-            "http://127.0.0.1:50000".to_string(),
+            "http://127.0.0.1:19880".to_string(),
         );
+        vars.insert("BOOTSTRAP_ADMIN_USERNAME".to_string(), "admin".to_string());
+        vars.insert(
+            "BOOTSTRAP_ADMIN_EMAIL".to_string(),
+            "admin@example.com".to_string(),
+        );
+        vars.insert(
+            "BOOTSTRAP_ADMIN_PASSWORD".to_string(),
+            "baseline-admin-pass".to_string(),
+        );
+        vars.insert("SMTP_HOST".to_string(), "smtp.qq.com".to_string());
+        vars.insert("SMTP_PORT".to_string(), "465".to_string());
+        vars.insert("SMTP_FROM".to_string(), "bot@example.com".to_string());
 
         let cfg = GatewayConfig::from_map(&vars).expect("valid config with prod endpoints");
         assert_eq!(
@@ -265,8 +334,16 @@ mod tests {
         assert_eq!(cfg.rabbitmq_addr.as_deref(), Some("127.0.0.1:5672"));
         assert_eq!(
             cfg.cosyvoice_endpoint.as_deref(),
-            Some("http://127.0.0.1:50000")
+            Some("http://127.0.0.1:19880")
         );
+        assert_eq!(cfg.bootstrap_admin_username.as_deref(), Some("admin"));
+        assert_eq!(
+            cfg.bootstrap_admin_email.as_deref(),
+            Some("admin@example.com")
+        );
+        assert_eq!(cfg.smtp_host.as_deref(), Some("smtp.qq.com"));
+        assert_eq!(cfg.smtp_port, Some(465));
+        assert_eq!(cfg.smtp_from.as_deref(), Some("bot@example.com"));
     }
 
     #[test]
