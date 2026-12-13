@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package agent.v2;
+
+option go_package = "agent-react/gateway/gen/agent/v2;agentv2";
+
+import "agent/v2/common.proto";
+
+// RabbitMQ Outbox event envelopes (routing keys: resource.cleanup.requested,
+// knowledge.ingest.requested, chat.compliance.check, memory.extract.requested).
+message ResourceCleanupRequested {
+  TraceContext trace = 1;
+  string event_key = 2;
+  repeated string minio_uris = 3;
+  repeated string minio_prefixes = 4;
+  repeated string milvus_collections = 5;
+  string milvus_expr = 6;
+}
+
+message KnowledgeIngestRequested {
+  TraceContext trace = 1;
+  string event_key = 2;
+  int64 job_id = 3;
+  string kb_id = 4;
+  string doc_id = 5;
+}
+
+message ChatComplianceCheck {
+  TraceContext trace = 1;
+  string event_key = 2;
+  string run_id = 3;
+  string thread_id = 4;
+  string message_id = 5;
+  string user_query = 6;
+  string reply_text = 7;
+}
+
+message MemoryExtractRequested {
+  TraceContext trace = 1;
+  string event_key = 2;
+  string thread_id = 3;
+  string message_id = 4;
+}

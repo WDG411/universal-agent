@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package agent.v2;
+
+option go_package = "agent-react/gateway/gen/agent/v2;agentv2";
+
+// LiveKit DataChannel signaling events exchanged between Rust voice-media and Web/Android clients.
+message VoiceSignalingEvent {
+  uint64 seq = 1;
+  int64 timestamp_ms = 2;
+  oneof payload {
+    SessionReady session_ready = 10;
+    VadState vad_state = 11;
+    TranscriptDelta transcript_partial = 12;
+    TranscriptDelta transcript_final = 13;
+    SoftPause soft_pause = 14;
+    HardCancel hard_cancel = 15;
+    ResumePlayback resume_playback = 16;
+    AssistantToken assistant_token = 17;
+    TurnDone turn_done = 18;
+    VoiceError error = 19;
+  }
+}
+
+message SessionReady {
+  string session_id = 1;
+  uint32 output_sample_rate = 2; // 24000
+}
+
+message VadState {
+  bool speaking = 1;
+  float amplitude = 2;
+  float turn_complete_prob = 3;
+}
+
+message TranscriptDelta {
+  string turn_id = 1;
+  string text = 2;
+}
+
+// Two-stage barge-in: 30ms local fade-out before confirming human speech.
+message SoftPause {
+  string turn_id = 1;
+  uint32 fade_out_ms = 2;
+}
+
+message HardCancel {
+  string turn_id = 1;
+  string reason = 2;
+}
+
+message ResumePlayback {
+  string turn_id = 1;
+}
+
+message AssistantToken {
+  string turn_id = 1;
+  string text = 2;
+}
+
+message TurnDone {
+  string turn_id = 1;
+  uint32 ttfa_ms = 2;
+  uint32 e2e_ms = 3;
+}
+
+message VoiceError {
+  string code = 1;
+  string message = 2;
+}

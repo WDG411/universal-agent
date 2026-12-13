@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package agent.v2;
+
+option go_package = "agent-react/gateway/gen/agent/v2;agentv2";
+
+import "agent/v2/common.proto";
+
+// VoiceChatTurnRequest invokes pure conversational LLM streaming (NO RAG / NO knowledge tools).
+message VoiceChatTurnRequest {
+  TraceContext trace = 1;
+  string session_id = 2;
+  string thread_id = 3;
+  string user_text = 4;
+  string model_id = 5;
+  repeated ChatMessage history = 6;
+}
+
+message ChatMessage {
+  string role = 1;
+  string content = 2;
+}
+
+message TextTokenChunk {
+  string token = 1;
+  bool is_final = 2;
+  string finish_reason = 3;
+}
+
+// StreamTtsRequest feeds incremental 4-6 char text deltas into CosyVoice2-0.5B bidirectional streaming.
+// Strictly NO silent fallback to another voice/engine on failure.
+message StreamTtsRequest {
+  TraceContext trace = 1;
+  string voice_id = 2;
+  string prompt_cache_uri = 3; // MinIO URI of pre-extracted speaker embedding / prompt tokens
+  string text_delta = 4;
+  float speed = 5;
+  bool end_of_turn = 6;
+}
+
+message PcmAudioChunk {
+  bytes pcm_s16le = 1; // Native 24kHz mono 16-bit PCM (zero MP3 transcoding)
+  uint32 sample_rate = 2;
+  bool is_final = 3;
+}
+
+service AiVoiceRuntime {
+  rpc StreamVoiceReply(VoiceChatTurnRequest) returns (stream TextTokenChunk);
+  rpc StreamTts(stream StreamTtsRequest) returns (stream PcmAudioChunk);
+}
