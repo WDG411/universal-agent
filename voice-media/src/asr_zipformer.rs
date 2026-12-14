@@ -38,11 +38,56 @@ pub trait StreamingAsrEngine: Send + Sync {
     fn create_session(&self) -> Result<Box<dyn StreamingAsrSession>, String>;
 }
 
-/// Concrete Streaming Zipformer (int8 ONNX Transducer) engine.
+/// Concrete Streaming ASR engine (supports both Online Paraformer and Online Zipformer Transducer).
 pub struct ZipformerStreamingAsr {
     runtime: Arc<SherpaRuntime>,
     recognizer: *const c_void,
     model_dir: PathBuf,
+    engine_name: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StreamingModelFiles {
+    Transducer {
+        encoder: PathBuf,
+        decoder: PathBuf,
+        joiner: PathBuf,
+        tokens: PathBuf,
+    },
+    Paraformer {
+        encoder: PathBuf,
+        decoder: PathBuf,
+        tokens: PathBuf,
+    },
+}
+
+fn detect_streaming_model_files(model_dir: &Path) -> Result<StreamingModelFiles, String> {
+    let encoder = find_file(model_dir, "encoder", ".int8.onnx")
+        .or_else(|| find_file(model_dir, "encoder", ".onnx"))
+        .ok_or_else(|| format!("encoder*.onnx not found in {}", model_dir.display()))?;
+    let decoder = find_file(model_dir, "decoder", ".int8.onnx")
+        .or_else(|| find_file(model_dir, "decoder", ".onnx"))
+        .ok_or_else(|| format!("decoder*.onnx not found in {}", model_dir.display()))?;
+    let tokens = model_dir.join("tokens.txt");
+    if !tokens.is_file() {
+        return Err(format!("tokens.txt not found in {}", model_dir.display()));
+    }
+    if let Some(joiner) = find_file(model_dir, "joiner", ".int8.onnx")
+        .or_else(|| find_file(model_dir, "joiner", ".onnx"))
+    {
+        Ok(StreamingModelFiles::Transducer {
+            encoder,
+            decoder,
+            joiner,
+            tokens,
+        })
+    } else {
+        Ok(StreamingModelFiles::Paraformer {
+            encoder,
+            decoder,
+            tokens,
+        })
+    }
 }
 
 unsafe impl Send for ZipformerStreamingAsr {}
@@ -62,27 +107,63 @@ impl ZipformerStreamingAsr {
         model_dir: &Path,
         num_threads: i32,
     ) -> Result<Arc<Self>, String> {
-        let encoder = find_file(model_dir, "encoder", ".int8.onnx")
-            .or_else(|| find_file(model_dir, "encoder", ".onnx"))
-            .ok_or_else(|| format!("encoder*.onnx not found in {}", model_dir.display()))?;
-        let decoder = find_file(model_dir, "decoder", ".int8.onnx")
-            .or_else(|| find_file(model_dir, "decoder", ".onnx"))
-            .ok_or_else(|| format!("decoder*.onnx not found in {}", model_dir.display()))?;
-        let joiner = find_file(model_dir, "joiner", ".int8.onnx")
-            .or_else(|| find_file(model_dir, "joiner", ".onnx"))
-            .ok_or_else(|| format!("joiner*.onnx not found in {}", model_dir.display()))?;
-        let tokens = model_dir.join("tokens.txt");
-        if !tokens.is_file() {
-            return Err(format!("tokens.txt not found in {}", model_dir.display()));
-        }
-
-        let enc_c = CString::new(encoder.to_string_lossy().as_bytes()).unwrap();
-        let dec_c = CString::new(decoder.to_string_lossy().as_bytes()).unwrap();
-        let joi_c = CString::new(joiner.to_string_lossy().as_bytes()).unwrap();
-        let tok_c = CString::new(tokens.to_string_lossy().as_bytes()).unwrap();
+        let detected = detect_streaming_model_files(model_dir)?;
+        let (enc_c, dec_c, joi_c, tok_c, is_paraformer, engine_name) = match detected {
+            StreamingModelFiles::Transducer {
+                encoder,
+                decoder,
+                joiner,
+                tokens,
+            } => (
+                CString::new(encoder.to_string_lossy().as_bytes()).unwrap(),
+                CString::new(decoder.to_string_lossy().as_bytes()).unwrap(),
+                Some(CString::new(joiner.to_string_lossy().as_bytes()).unwrap()),
+                CString::new(tokens.to_string_lossy().as_bytes()).unwrap(),
+                false,
+                "zipformer-streaming",
+            ),
+            StreamingModelFiles::Paraformer {
+                encoder,
+                decoder,
+                tokens,
+            } => (
+                CString::new(encoder.to_string_lossy().as_bytes()).unwrap(),
+                CString::new(decoder.to_string_lossy().as_bytes()).unwrap(),
+                None,
+                CString::new(tokens.to_string_lossy().as_bytes()).unwrap(),
+                true,
+                "paraformer-streaming",
+            ),
+        };
         let prov_c = CString::new("cpu").unwrap();
         let method_c = CString::new("greedy_search").unwrap();
         let empty_c = CString::new("").unwrap();
+
+        let (transducer_cfg, paraformer_cfg) = if is_paraformer {
+            (
+                SherpaOnnxOnlineTransducerModelConfig {
+                    encoder: ptr::null(),
+                    decoder: ptr::null(),
+                    joiner: ptr::null(),
+                },
+                SherpaOnnxOnlineParaformerModelConfig {
+                    encoder: enc_c.as_ptr(),
+                    decoder: dec_c.as_ptr(),
+                },
+            )
+        } else {
+            (
+                SherpaOnnxOnlineTransducerModelConfig {
+                    encoder: enc_c.as_ptr(),
+                    decoder: dec_c.as_ptr(),
+                    joiner: joi_c.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                },
+                SherpaOnnxOnlineParaformerModelConfig {
+                    encoder: ptr::null(),
+                    decoder: ptr::null(),
+                },
+            )
+        };
 
         let cfg = SherpaOnnxOnlineRecognizerConfig {
             feat_config: SherpaOnnxFeatureConfig {
@@ -90,15 +171,8 @@ impl ZipformerStreamingAsr {
                 feature_dim: 80,
             },
             model_config: SherpaOnnxOnlineModelConfig {
-                transducer: SherpaOnnxOnlineTransducerModelConfig {
-                    encoder: enc_c.as_ptr(),
-                    decoder: dec_c.as_ptr(),
-                    joiner: joi_c.as_ptr(),
-                },
-                paraformer: SherpaOnnxOnlineParaformerModelConfig {
-                    encoder: ptr::null(),
-                    decoder: ptr::null(),
-                },
+                transducer: transducer_cfg,
+                paraformer: paraformer_cfg,
                 zipformer2_ctc: SherpaOnnxOnlineZipformer2CtcModelConfig { model: ptr::null() },
                 tokens: tok_c.as_ptr(),
                 num_threads: num_threads.max(1) as c_int,
@@ -145,6 +219,7 @@ impl ZipformerStreamingAsr {
             runtime,
             recognizer,
             model_dir: model_dir.to_path_buf(),
+            engine_name,
         }))
     }
 
@@ -155,7 +230,7 @@ impl ZipformerStreamingAsr {
 
 impl StreamingAsrEngine for ZipformerStreamingAsr {
     fn name(&self) -> &'static str {
-        "zipformer-streaming"
+        self.engine_name
     }
 
     fn create_session(&self) -> Result<Box<dyn StreamingAsrSession>, String> {
@@ -293,4 +368,38 @@ fn find_file(dir: &Path, prefix: &str, suffix: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_paraformer_when_joiner_is_absent() {
+        let dir = std::env::temp_dir().join(format!("test_paraformer_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("encoder.int8.onnx"), b"e").unwrap();
+        std::fs::write(dir.join("decoder.int8.onnx"), b"d").unwrap();
+        std::fs::write(dir.join("tokens.txt"), b"t").unwrap();
+
+        let detected = detect_streaming_model_files(&dir).unwrap();
+        assert!(matches!(detected, StreamingModelFiles::Paraformer { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_transducer_when_joiner_is_present() {
+        let dir = std::env::temp_dir().join(format!("test_transducer_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("encoder.int8.onnx"), b"e").unwrap();
+        std::fs::write(dir.join("decoder.int8.onnx"), b"d").unwrap();
+        std::fs::write(dir.join("joiner.int8.onnx"), b"j").unwrap();
+        std::fs::write(dir.join("tokens.txt"), b"t").unwrap();
+
+        let detected = detect_streaming_model_files(&dir).unwrap();
+        assert!(matches!(detected, StreamingModelFiles::Transducer { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
