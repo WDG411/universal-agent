@@ -187,6 +187,8 @@ impl GatewayApp {
             ("GET", "/api/chat-thread/messages") => self.handle_android_chat_thread_messages(req),
             ("GET", "/api/chat-thread/state") => self.handle_chat_thread_state(req),
             ("POST", "/api/chat/stream") => self.handle_chat_stream_alias(req),
+            ("POST", "/api/chat/voice-prepare") => self.handle_voice_prepare(req),
+            ("POST", "/api/chat/voice-commit") => self.handle_voice_commit(req),
             ("GET", "/api/chat/events") => self.handle_chat_events_sse(req),
             ("POST", "/api/chat/resume") => self.handle_chat_resume(req),
             ("GET", "/api/voice/voices") => self.handle_list_voices_real(req),

@@ -87,11 +87,25 @@ impl SemanticTurnDetector for HeuristicSemanticTurnDetector {
             }
         }
 
-        // Neutral utterance gradually rises with silence duration.
-        if silence_ms >= 500 {
+        // Chinese natural sentence-final particles and short greetings allow early commit
+        // even when streaming ASR emits unpunctuated partials.
+        let natural_endings = [
+            "吗", "呢", "啊", "吧", "呀", "啦", "哦", "嗯", "嘛", "么", "你好", "您好", "哈喽",
+            "在吗", "hi", "hello", "hey",
+        ];
+        if silence_ms >= 220 {
+            for ending in &natural_endings {
+                if lower.ends_with(ending) {
+                    return 0.84;
+                }
+            }
+        }
+
+        // Neutral utterance gradually rises with silence duration (tightened for responsiveness).
+        if silence_ms >= 380 {
             0.78
-        } else if silence_ms >= 180 {
-            0.60
+        } else if silence_ms >= 220 {
+            0.58
         } else {
             0.35
         }

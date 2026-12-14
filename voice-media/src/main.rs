@@ -533,10 +533,15 @@ fn main() {
                     .unwrap_or_else(|_| "http://127.0.0.1:18000".to_string());
                 let cosyvoice_base_url = env::var("COSYVOICE_ENDPOINT")
                     .unwrap_or_else(|_| "http://127.0.0.1:19880".to_string());
+                let turn_detector_url = env::var("TURN_DETECTOR_URL")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
 
                 let engine = VoiceEngine::new(VoiceEngineConfig {
                     gateway_base_url,
                     cosyvoice_base_url,
+                    turn_detector_url,
                     app_secret_key: app_secret_key.clone(),
                     asr_factory,
                 });
@@ -618,6 +623,7 @@ mod tests {
             let engine = VoiceEngine::new(VoiceEngineConfig {
                 gateway_base_url: "http://127.0.0.1:18000".to_string(),
                 cosyvoice_base_url: "http://127.0.0.1:19880".to_string(),
+                turn_detector_url: None,
                 app_secret_key: String::new(),
                 asr_factory: AsrPipelineFactory::empty(),
             });

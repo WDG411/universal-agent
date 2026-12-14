@@ -156,23 +156,145 @@ pub fn pop_ready_clause(buf: &mut String, is_first: bool) -> Option<String> {
     }
 }
 
-/// HTTP SSE client for `gateway-server` chat streaming.
+/// Prepared upstream LLM request returned by `gateway-server` `/api/chat/voice-prepare`.
+#[derive(Debug, Clone, serde::Deserialize)]
+struct VoicePrepareResponse {
+    url: String,
+    #[serde(default)]
+    api_key: String,
+    payload_json: String,
+    #[serde(default)]
+    model_id: String,
+}
+
+/// Incremental OpenAI-compatible SSE line parser for direct keep-alive upstream streaming.
+#[derive(Debug, Default)]
+pub struct OpenAiSseParser {
+    line_buf: String,
+    pub total_tokens: u64,
+}
+
+impl OpenAiSseParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseChatEvent> {
+        self.line_buf.push_str(&String::from_utf8_lossy(bytes));
+        let mut events = Vec::new();
+        while let Some(nl_pos) = self.line_buf.find('\n') {
+            let line_end = if nl_pos > 0 && self.line_buf.as_bytes()[nl_pos - 1] == b'\r' {
+                nl_pos - 1
+            } else {
+                nl_pos
+            };
+            let raw_line = self.line_buf[..line_end].trim();
+            if let Some(data_str) = raw_line.strip_prefix("data:") {
+                let data_str = data_str.trim();
+                if !data_str.is_empty() && data_str != "[DONE]" {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(data_str) {
+                        if let Some(toks) = val
+                            .get("usage")
+                            .and_then(|u| u.get("total_tokens"))
+                            .and_then(|n| n.as_u64())
+                        {
+                            self.total_tokens = toks;
+                        }
+                        if let Some(err_msg) = val
+                            .get("error")
+                            .and_then(|e| e.get("message"))
+                            .and_then(|m| m.as_str())
+                        {
+                            events.push(SseChatEvent::Error(err_msg.to_string()));
+                        } else if let Some(delta) = val
+                            .get("choices")
+                            .and_then(|c| c.as_array())
+                            .and_then(|arr| arr.first())
+                            .and_then(|ch| ch.get("delta"))
+                            .and_then(|d| d.get("content"))
+                            .and_then(|s| s.as_str())
+                        {
+                            if !delta.is_empty() {
+                                events.push(SseChatEvent::Delta(delta.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+            self.line_buf.drain(..=nl_pos);
+        }
+        events
+    }
+}
+
+/// HTTP SSE client for `gateway-server` chat streaming (with direct keep-alive upstream streaming).
 #[derive(Clone)]
 pub struct GatewayLlmClient {
     http: reqwest::Client,
     gateway_base_url: String,
+    internal_secret: String,
 }
 
 impl GatewayLlmClient {
-    pub fn new(http: reqwest::Client, gateway_base_url: String) -> Self {
+    pub fn new(http: reqwest::Client, gateway_base_url: String, internal_secret: String) -> Self {
         Self {
             http,
             gateway_base_url,
+            internal_secret,
+        }
+    }
+
+    /// Asynchronously commits a voice turn (assistant reply, optional user greeting, quota) to gateway.
+    pub async fn commit_voice_turn(
+        &self,
+        thread_id: &str,
+        user_jwt: &str,
+        user_text: Option<&str>,
+        assistant_text: &str,
+        model_id: Option<&str>,
+        total_tokens: u64,
+    ) {
+        if self.internal_secret.is_empty() || thread_id.trim().is_empty() {
+            return;
+        }
+        let commit_url = format!(
+            "{}/api/chat/voice-commit",
+            self.gateway_base_url.trim_end_matches('/')
+        );
+        let mut body = serde_json::Map::new();
+        body.insert("thread_id".to_string(), serde_json::Value::String(thread_id.to_string()));
+        body.insert(
+            "assistant_text".to_string(),
+            serde_json::Value::String(assistant_text.to_string()),
+        );
+        if let Some(ut) = user_text.filter(|s| !s.trim().is_empty()) {
+            body.insert("user_text".to_string(), serde_json::Value::String(ut.to_string()));
+        }
+        if let Some(mid) = model_id.filter(|s| !s.trim().is_empty()) {
+            body.insert("model_id".to_string(), serde_json::Value::String(mid.to_string()));
+        }
+        if total_tokens > 0 {
+            body.insert("total_tokens".to_string(), serde_json::Value::from(total_tokens));
+        }
+        let res = self
+            .http
+            .post(&commit_url)
+            .header("Authorization", format!("Bearer {}", user_jwt))
+            .header("x-internal-secret", &self.internal_secret)
+            .json(&serde_json::Value::Object(body))
+            .send()
+            .await;
+        if let Err(err) = res {
+            eprintln!("[voice-media] voice-commit failed (thread={}): {}", thread_id, err);
         }
     }
 
     /// Streams a chat turn, invoking `on_delta` for each text token and pushing
     /// speech clauses into `clause_tx`.
+    ///
+    /// Uses `POST /api/chat/voice-prepare` + direct upstream SSE over persistent HTTP/2
+    /// keep-alive pool (eliminating per-turn `curl` subprocess cold starts), with automatic
+    /// fallback to legacy `/api/chat/stream` if `voice-prepare` is unavailable.
     pub async fn stream_chat_turn<F, Fut>(
         &self,
         req: ChatTurnRequest,
@@ -184,6 +306,43 @@ impl GatewayLlmClient {
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        if !self.internal_secret.is_empty() {
+            let prepare_url = format!(
+                "{}/api/chat/voice-prepare",
+                self.gateway_base_url.trim_end_matches('/')
+            );
+            let mut body = serde_json::Map::new();
+            body.insert("thread_id".to_string(), serde_json::Value::String(req.thread_id.clone()));
+            body.insert("content".to_string(), serde_json::Value::String(req.user_text.clone()));
+            body.insert("voice_mode".to_string(), serde_json::Value::Bool(true));
+            if !req.models.is_empty() {
+                body.insert("models".to_string(), serde_json::Value::Object(req.models.clone()));
+            }
+            let prep_resp = tokio::select! {
+                _ = cancel.cancelled() => return Ok(()),
+                r = self.http
+                    .post(&prepare_url)
+                    .header("Authorization", format!("Bearer {}", req.user_jwt))
+                    .header("x-internal-secret", &self.internal_secret)
+                    .json(&serde_json::Value::Object(body))
+                    .send() => r.map_err(|e| format!("voice-prepare request failed: {}", e))?,
+            };
+            if prep_resp.status().is_success() {
+                let prepared: VoicePrepareResponse = prep_resp
+                    .json()
+                    .await
+                    .map_err(|e| format!("voice-prepare decode failed: {}", e))?;
+                return self
+                    .stream_direct_upstream(req, prepared, clause_tx, cancel, on_delta)
+                    .await;
+            }
+            if prep_resp.status().as_u16() != 404 {
+                let status = prep_resp.status();
+                let err_body = prep_resp.text().await.unwrap_or_default();
+                return Err(format!("voice-prepare HTTP {}: {}", status, err_body));
+            }
+        }
+
         let chat_url = format!(
             "{}/api/chat/stream",
             self.gateway_base_url.trim_end_matches('/')
@@ -242,6 +401,95 @@ impl GatewayLlmClient {
             if let Some(tail) = splitter.finish() {
                 let _ = clause_tx.send(tail).await;
             }
+        }
+        Ok(())
+    }
+
+    async fn stream_direct_upstream<F, Fut>(
+        &self,
+        req: ChatTurnRequest,
+        prepared: VoicePrepareResponse,
+        clause_tx: &mpsc::Sender<String>,
+        cancel: &CancellationToken,
+        mut on_delta: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let mut up_req = self
+            .http
+            .post(&prepared.url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .body(prepared.payload_json);
+        if !prepared.api_key.is_empty() {
+            up_req = up_req.header("Authorization", format!("Bearer {}", prepared.api_key));
+        }
+
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            r = up_req.send() => r.map_err(|e| format!("direct upstream LLM request failed: {}", e))?,
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(format!("direct upstream LLM HTTP {}: {}", status, err_body));
+        }
+
+        let mut sse_stream = resp.bytes_stream();
+        let mut parser = OpenAiSseParser::new();
+        let mut splitter = ClauseSplitter::new();
+        let mut full_reply = String::new();
+
+        while let Some(chunk_res) = tokio::select! {
+            _ = cancel.cancelled() => None,
+            c = sse_stream.next() => c,
+        } {
+            let bytes = chunk_res.map_err(|e| format!("upstream LLM stream read error: {}", e))?;
+            for event in parser.push_bytes(&bytes) {
+                match event {
+                    SseChatEvent::Delta(delta) => {
+                        full_reply.push_str(&delta);
+                        on_delta(delta.clone()).await;
+                        splitter.push_delta(&delta);
+                        while let Some(clause) = splitter.pop_ready() {
+                            if clause_tx.send(clause).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    SseChatEvent::Error(msg) => {
+                        return Err(msg);
+                    }
+                }
+            }
+        }
+
+        if !cancel.is_cancelled() {
+            if let Some(tail) = splitter.finish() {
+                let _ = clause_tx.send(tail).await;
+            }
+        }
+
+        if !full_reply.trim().is_empty() {
+            let client = self.clone();
+            let thread_id = req.thread_id;
+            let user_jwt = req.user_jwt;
+            let model_id = prepared.model_id;
+            let total_tokens = parser.total_tokens;
+            tokio::spawn(async move {
+                client
+                    .commit_voice_turn(
+                        &thread_id,
+                        &user_jwt,
+                        None,
+                        &full_reply,
+                        Some(&model_id),
+                        total_tokens,
+                    )
+                    .await;
+            });
         }
         Ok(())
     }

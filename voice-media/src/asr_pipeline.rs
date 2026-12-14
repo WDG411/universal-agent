@@ -193,6 +193,7 @@ pub struct TurnAsrPipeline {
     in_speech: bool,
     speech_ms: u32,
     silence_ms: u32,
+    silence_ceiling_ms: u32,
     last_streaming_text: String,
 }
 
@@ -213,12 +214,41 @@ impl TurnAsrPipeline {
             in_speech: false,
             speech_ms: 0,
             silence_ms: 0,
+            silence_ceiling_ms: VAD_COMMIT_SILENCE_MS,
             last_streaming_text: String::new(),
         }
     }
 
     pub fn mode(&self) -> AsrMode {
         self.mode
+    }
+
+    pub fn in_speech(&self) -> bool {
+        self.in_speech
+    }
+
+    pub fn speech_ms(&self) -> u32 {
+        self.speech_ms
+    }
+
+    pub fn silence_ms(&self) -> u32 {
+        self.silence_ms
+    }
+
+    pub fn current_partial(&self) -> &str {
+        &self.last_streaming_text
+    }
+
+    pub fn recent_pcm_16k(&self, max_samples: usize) -> &[i16] {
+        if self.utterance_pcm.len() > max_samples {
+            &self.utterance_pcm[self.utterance_pcm.len() - max_samples..]
+        } else {
+            &self.utterance_pcm
+        }
+    }
+
+    pub fn set_silence_ceiling_ms(&mut self, ms: u32) {
+        self.silence_ceiling_ms = ms.max(200);
     }
 
     pub fn reset(&mut self) {
@@ -231,6 +261,7 @@ impl TurnAsrPipeline {
         self.in_speech = false;
         self.speech_ms = 0;
         self.silence_ms = 0;
+        self.silence_ceiling_ms = VAD_COMMIT_SILENCE_MS;
         self.last_streaming_text.clear();
     }
 
@@ -243,29 +274,23 @@ impl TurnAsrPipeline {
         let prob = self.vad.speech_probability(pcm_16k);
         let is_speech = prob >= 0.45;
 
-        // 1. Track speech segment + pre-roll buffer (PCM buffering only needed when offline ASR is active).
-        let capture_pcm = self.offline.is_some();
+        // 1. Always track speech segment + pre-roll PCM so dual-signal neural turn detector
+        //    (Smart Turn v3.2) and SenseVoice refinement both have clean 16kHz audio.
         if is_speech {
             if !self.in_speech {
                 self.in_speech = true;
                 self.speech_ms = 0;
                 self.silence_ms = 0;
-                if capture_pcm {
-                    self.utterance_pcm.clear();
-                    self.preroll.read_into(&mut self.utterance_pcm);
-                }
+                self.utterance_pcm.clear();
+                self.preroll.read_into(&mut self.utterance_pcm);
             }
             self.speech_ms = self.speech_ms.saturating_add(frame_ms);
             self.silence_ms = 0;
-            if capture_pcm {
-                self.append_utterance_pcm(pcm_16k);
-            }
+            self.append_utterance_pcm(pcm_16k);
         } else if self.in_speech {
             self.silence_ms = self.silence_ms.saturating_add(frame_ms);
-            if capture_pcm {
-                self.append_utterance_pcm(pcm_16k);
-            }
-        } else if capture_pcm {
+            self.append_utterance_pcm(pcm_16k);
+        } else {
             self.preroll.push_frame(pcm_16k);
         }
 
@@ -288,9 +313,10 @@ impl TurnAsrPipeline {
             }
         }
 
-        // 3. Commit utterance on either streaming endpoint OR VAD trailing silence.
-        let vad_committed =
-            self.in_speech && self.speech_ms >= MIN_SPEECH_MS && self.silence_ms >= VAD_COMMIT_SILENCE_MS;
+        // 3. Commit utterance on either streaming endpoint OR VAD trailing silence ceiling.
+        let vad_committed = self.in_speech
+            && self.speech_ms >= MIN_SPEECH_MS
+            && self.silence_ms >= self.silence_ceiling_ms;
 
         if let Some(sf) = streaming_final {
             out.final_utterance = self.finalize_utterance(Some(sf));
@@ -300,6 +326,15 @@ impl TurnAsrPipeline {
         }
 
         out
+    }
+
+    /// Commits the current utterance immediately (e.g. triggered by dual-signal neural turn detector).
+    pub fn commit_now(&mut self) -> Option<FinalUtterance> {
+        if !self.in_speech || self.speech_ms < MIN_SPEECH_MS {
+            return None;
+        }
+        let flushed = self.streaming.as_mut().and_then(|s| s.flush_final());
+        self.finalize_utterance(flushed)
     }
 
     /// Explicitly flushes any buffered speech (e.g. on client `speech_end`).

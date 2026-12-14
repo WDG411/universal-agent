@@ -22,12 +22,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::asr_pipeline::{AsrMode, AsrPipelineFactory, FinalUtterance};
 use crate::audio::{compute_rms, OUTPUT_SAMPLE_RATE_HZ};
+use crate::greeting::{is_pure_greeting, GreetingCache};
 use crate::llm_client::{ChatTurnRequest, GatewayLlmClient};
 use crate::playback::{spawn_audio_pacer, PlaybackBuffer};
 use crate::rtc_control::{handle_client_control_frame, MutableSessionState};
 use crate::signaling::{SignalingPayload, VoiceSignalingEvent};
 use crate::tts_client::{clean_text_for_tts, TtsClient};
 use crate::turn::{BargeInAction, BargeInController, TurnConfig};
+use crate::turn_detector::{DualTurnDetectorClient, MAX_TURN_AUDIO_SAMPLES_16K};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JoinSessionRequest {
@@ -68,6 +70,7 @@ pub struct JoinSessionResponse {
 pub struct VoiceEngineConfig {
     pub gateway_base_url: String,
     pub cosyvoice_base_url: String,
+    pub turn_detector_url: Option<String>,
     pub app_secret_key: String,
     pub asr_factory: AsrPipelineFactory,
 }
@@ -78,6 +81,8 @@ pub struct VoiceEngine {
     cfg: VoiceEngineConfig,
     llm_client: GatewayLlmClient,
     tts_client: TtsClient,
+    turn_detector: DualTurnDetectorClient,
+    greeting_cache: GreetingCache,
     sessions: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
@@ -85,18 +90,30 @@ impl VoiceEngine {
     pub fn new(cfg: VoiceEngineConfig) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .expect("reqwest client");
-        let llm_client = GatewayLlmClient::new(http.clone(), cfg.gateway_base_url.clone());
+        let llm_client = GatewayLlmClient::new(
+            http.clone(),
+            cfg.gateway_base_url.clone(),
+            cfg.app_secret_key.clone(),
+        );
         let tts_client = TtsClient::new(
-            http,
+            http.clone(),
             cfg.cosyvoice_base_url.clone(),
             cfg.app_secret_key.clone(),
         );
+        let turn_detector = DualTurnDetectorClient::new(http, cfg.turn_detector_url.clone());
+        let greeting_cache = GreetingCache::new();
+        greeting_cache.spawn_prewarm(tts_client.clone());
         Self {
             cfg,
             llm_client,
             tts_client,
+            turn_detector,
+            greeting_cache,
             sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -409,6 +426,7 @@ impl VoiceEngine {
                         room_name.clone(),
                         audio_stream,
                         self.cfg.asr_factory.clone(),
+                        self.turn_detector.clone(),
                         room.clone(),
                         seq.clone(),
                         playback.clone(),
@@ -479,6 +497,67 @@ impl VoiceEngine {
             },
         )
         .await;
+
+        // First-turn pure greeting fast-path: play pre-synthesized 24kHz PCM from RAM (<10ms TTFA)
+        // and persist the turn asynchronously to gateway conversation history.
+        if turn_id == "t-1" && is_pure_greeting(&user_text) {
+            if let Some(cached) = self.greeting_cache.pick(&voice_id, speed) {
+                let ttfa_ms = turn_start.elapsed().as_millis().max(1) as u32;
+                playback.push_pcm24k(&cached.pcm_24k);
+                send_signaling(
+                    &room,
+                    &seq,
+                    SignalingPayload::AssistantToken {
+                        turn_id: turn_id.clone(),
+                        text: cached.text.clone(),
+                    },
+                )
+                .await;
+
+                let commit_client = self.llm_client.clone();
+                let commit_thread = thread_id.clone();
+                let commit_jwt = user_jwt.clone();
+                let commit_user = user_text.clone();
+                let commit_reply = cached.text.clone();
+                tokio::spawn(async move {
+                    commit_client
+                        .commit_voice_turn(
+                            &commit_thread,
+                            &commit_jwt,
+                            Some(&commit_user),
+                            &commit_reply,
+                            None,
+                            0,
+                        )
+                        .await;
+                });
+
+                while !cancel.is_cancelled() && playback.pending_samples() > 0 {
+                    tokio::select! {
+                        _ = cancel.cancelled() => break,
+                        _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                    }
+                }
+                if !cancel.is_cancelled() {
+                    let e2e_ms = turn_start.elapsed().as_millis() as u32;
+                    eprintln!(
+                        "[voice-media] turn={} GREETING_FAST_PATH done ttfa_ms={} e2e_ms={} reply={:?}",
+                        turn_id, ttfa_ms, e2e_ms, cached.text
+                    );
+                    send_signaling(
+                        &room,
+                        &seq,
+                        SignalingPayload::TurnDone {
+                            turn_id,
+                            ttfa_ms,
+                            e2e_ms,
+                        },
+                    )
+                    .await;
+                }
+                return Ok(());
+            }
+        }
 
         let is_cosyvoice = matches!(
             crate::tts_client::resolve_voice_route(&voice_id),
@@ -639,6 +718,7 @@ fn spawn_uplink_audio_pipeline(
     room_name: String,
     mut stream: NativeAudioStream,
     asr_factory: AsrPipelineFactory,
+    turn_detector: DualTurnDetectorClient,
     room: Arc<Room>,
     seq: Arc<AtomicU64>,
     playback: Arc<PlaybackBuffer>,
@@ -651,18 +731,22 @@ fn spawn_uplink_audio_pipeline(
     tokio::spawn(async move {
         let requested_mode = session_state.lock().ok().and_then(|st| st.asr_mode);
         let mut pipeline = asr_factory.create_session(requested_mode);
+        pipeline.set_silence_ceiling_ms(520);
         eprintln!(
-            "[voice-media] room={} uplink ASR pipeline active (mode={}, vad={}, streaming_asr={}, sensevoice={})",
+            "[voice-media] room={} uplink ASR pipeline active (mode={}, vad={}, streaming_asr={}, sensevoice={}, neural_turn={})",
             room_name,
             pipeline.mode().as_str(),
             asr_factory.vad_name(),
             asr_factory.streaming_asr_ready(),
             asr_factory.sensevoice_ready(),
+            turn_detector.is_neural_configured(),
         );
 
         let mut barge_in = BargeInController::new(TurnConfig::default());
         let mut last_vad_emit = Instant::now();
         let mut active_asr_turn_seq: u64 = 1;
+        let mut turn_check_fired = false;
+        let mut last_turn_prob: f32 = 0.0;
 
         loop {
             let maybe_frame = tokio::select! {
@@ -706,8 +790,46 @@ fn spawn_uplink_audio_pipeline(
                 .unwrap_or(false);
 
             // Run decoupled Silero VAD v5 + Zipformer / SenseVoice pipeline.
-            let pipe_res = pipeline.push_frame(pcm, frame_ms);
+            let mut pipe_res = pipeline.push_frame(pcm, frame_ms);
             let speaking = pipe_res.is_speech;
+            if speaking {
+                turn_check_fired = false;
+                last_turn_prob = 0.0;
+                pipeline.set_silence_ceiling_ms(520);
+            } else if pipe_res.final_utterance.is_some() {
+                turn_check_fired = false;
+                last_turn_prob = 1.0;
+                pipeline.set_silence_ceiling_ms(520);
+            } else if !client_asr
+                && pipeline.in_speech()
+                && pipeline.speech_ms() >= 120
+                && pipeline.silence_ms() >= 200
+                && !turn_check_fired
+            {
+                turn_check_fired = true;
+                let partial_snapshot = pipeline.current_partial().to_string();
+                let pcm_snapshot = pipeline.recent_pcm_16k(MAX_TURN_AUDIO_SAMPLES_16K).to_vec();
+                let silence_ms = pipeline.silence_ms();
+                let pred = turn_detector
+                    .predict(&partial_snapshot, &pcm_snapshot, silence_ms)
+                    .await;
+                last_turn_prob = pred.probability;
+                if pred.complete {
+                    eprintln!(
+                        "[voice-media] room={} dual-turn EARLY COMMIT prob={:.2} (audio={:?} text={:?} mode={} lat={:.1}ms silence={}ms) partial={:?}",
+                        room_name, pred.probability, pred.audio_prob, pred.text_prob, pred.mode, pred.latency_ms, silence_ms, partial_snapshot
+                    );
+                    pipe_res.final_utterance = pipeline.commit_now();
+                    turn_check_fired = false;
+                    pipeline.set_silence_ceiling_ms(520);
+                } else {
+                    eprintln!(
+                        "[voice-media] room={} dual-turn HOLD prob={:.2} (audio={:?} text={:?} mode={} lat={:.1}ms silence={}ms) -> ceiling=1300ms partial={:?}",
+                        room_name, pred.probability, pred.audio_prob, pred.text_prob, pred.mode, pred.latency_ms, silence_ms, partial_snapshot
+                    );
+                    pipeline.set_silence_ceiling_ms(1300);
+                }
+            }
             let asr_token_confirmed = pipe_res
                 .partial
                 .as_deref()
@@ -723,7 +845,7 @@ fn spawn_uplink_audio_pipeline(
                     SignalingPayload::VadState {
                         speaking,
                         amplitude: rms.clamp(0.0, 1.0),
-                        turn_complete_prob: if speaking { 0.0 } else { 1.0 },
+                        turn_complete_prob: if speaking { 0.0 } else { last_turn_prob },
                     },
                 )
                 .await;

@@ -805,4 +805,128 @@ impl GatewayApp {
         Ok(())
     }
 
+    fn verify_internal_secret(&self, req: &HttpRequest) -> Result<(), HttpResponse> {
+        let expected = self.config.app_secret_key.trim();
+        if expected.is_empty() {
+            return Err(HttpResponse::error(
+                503,
+                "INTERNAL_SECRET_UNSET",
+                "internal secret not configured",
+            ));
+        }
+        let provided = req.header("x-internal-secret").unwrap_or("").trim();
+        if !crate::crypto::constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+            return Err(HttpResponse::error(403, "FORBIDDEN", "invalid internal secret"));
+        }
+        Ok(())
+    }
+
+    /// Internal low-latency voice prepare endpoint: runs auth, routing graph (`voice_fast`,
+    /// `force_disable_thinking=true`, `chitchat` role binding), persists user message, and
+    /// returns the resolved upstream URL + OpenAI payload so `voice-media` can stream directly
+    /// over its persistent HTTP/2 keep-alive connection pool without spawning `curl`.
+    pub(crate) fn handle_voice_prepare(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.verify_internal_secret(req) {
+            return resp;
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let conv_id = json
+            .get_str("thread_id")
+            .or_else(|| json.get_str("conversation_id"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if conv_id.is_empty() {
+            return HttpResponse::error(400, "MISSING_THREAD_ID", "thread_id is required");
+        }
+        let (principal, chosen_model_id, user_msg_id, _content, is_first_turn, stream_req, _turn_state, _visited) =
+            match self.prepare_chat_stream_turn(req, &conv_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+        let url = match stream_req.chat_completions_url() {
+            Ok(u) => u,
+            Err(err) => return HttpResponse::error(400, "INVALID_UPSTREAM", &err),
+        };
+        let payload_json = crate::modules::llm_stream::build_stream_request_payload(&stream_req);
+        let api_key = stream_req.api_key.as_deref().unwrap_or("");
+        HttpResponse::json(
+            200,
+            format!(
+                r#"{{"url":{},"api_key":{},"payload_json":{},"model_id":{},"user_message_id":{},"user_id":{},"is_first_turn":{}}}"#,
+                json_string(&url),
+                json_string(api_key),
+                json_string(&payload_json),
+                json_string(&chosen_model_id),
+                json_string(&user_msg_id),
+                json_string(&principal.user_id),
+                is_first_turn,
+            ),
+        )
+    }
+
+    /// Internal voice turn persistence endpoint: commits the final assistant reply (and optional
+    /// user greeting text for greeting fast-path turns) and records token quota usage.
+    pub(crate) fn handle_voice_commit(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.verify_internal_secret(req) {
+            return resp;
+        }
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let conv_id = json
+            .get_str("thread_id")
+            .or_else(|| json.get_str("conversation_id"))
+            .unwrap_or("")
+            .trim();
+        if conv_id.is_empty() {
+            return HttpResponse::error(400, "MISSING_THREAD_ID", "thread_id is required");
+        }
+        let is_admin = principal.role == Role::Admin;
+        let conv = match self
+            .conversations
+            .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let code = if matches!(e, ConversationError::Forbidden) {
+                    403
+                } else {
+                    404
+                };
+                return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
+            }
+        };
+        if let Some(user_text) = json
+            .get_str("user_text")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            let _ = self.conversations.add_message(&conv.id, "user", user_text);
+        }
+        let assistant_text = json.get_str("assistant_text").unwrap_or("").trim();
+        if !assistant_text.is_empty() {
+            let _ = self
+                .conversations
+                .add_message(&conv.id, "assistant", assistant_text);
+        }
+        let total_tokens = json.get_u64("total_tokens").unwrap_or(0);
+        if total_tokens > 0 {
+            if let Some(model_id) = json
+                .get_str("model_id")
+                .filter(|s| !s.trim().is_empty())
+            {
+                self.record_chat_quota_if_needed(&principal.user_id, model_id, total_tokens);
+            }
+        }
+        HttpResponse::json(200, r#"{"ok":true}"#.to_string())
+    }
 }
