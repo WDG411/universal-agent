@@ -265,9 +265,11 @@ class LiveKitVoiceTransport(
                     return@launch
                 }
 
-                lkRoom.localParticipant.setMicrophoneEnabled(!isMuted)
+                // 先切换系统通信音频路由（Speaker / Earpiece / Bluetooth），再开启麦克风采集，
+                // 避免 AudioRecord 已启动后切换路由产生 150-400ms 硬件爆音/重路由丢帧，导致首句误触发或丢字。
                 applyAudioRoute(lkRoom, desiredAudioRoute)
                 applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
+                lkRoom.localParticipant.setMicrophoneEnabled(!isMuted)
                 startOutboundSignalingLoop(lkRoom, signalingChannel)
 
                 eventCallback?.invoke(
