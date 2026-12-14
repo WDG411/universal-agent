@@ -30,12 +30,6 @@ const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
-enum class VoiceAsrMode {
-    SERVER_STREAMING,
-    ON_DEVICE_ZIPFORMER,
-    ON_DEVICE_SENSEVOICE,
-}
-
 enum class ServerAsrMode(val wireValue: String) {
     DUAL("dual"),
     SENSEVOICE("sensevoice"),
@@ -45,7 +39,7 @@ enum class ServerAsrMode(val wireValue: String) {
     companion object {
         fun fromWire(raw: String?): ServerAsrMode = when (raw?.trim()?.lowercase()) {
             "sensevoice" -> SENSEVOICE
-            "zipformer" -> ZIPFORMER
+            "zipformer", "streaming", "paraformer" -> ZIPFORMER
             else -> DUAL
         }
     }
@@ -68,7 +62,6 @@ data class AppPreferences(
     val selectedModels: Map<String, String> = emptyMap(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoDownloadUpdates: Boolean = true,
-    val voiceAsrMode: VoiceAsrMode = VoiceAsrMode.SERVER_STREAMING,
     val serverAsrMode: ServerAsrMode = ServerAsrMode.DUAL,
 )
 
@@ -161,7 +154,6 @@ class PreferencesStore(private val context: Context) {
         val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
-        val VOICE_ASR_MODE = stringPreferencesKey("voice_asr_mode")
         val SERVER_ASR_MODE = stringPreferencesKey("server_asr_mode")
     }
 
@@ -192,7 +184,6 @@ class PreferencesStore(private val context: Context) {
             selectedModels = decodedModels,
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
-            voiceAsrMode = prefs[Keys.VOICE_ASR_MODE]?.let { runCatching { VoiceAsrMode.valueOf(it) }.getOrNull() } ?: VoiceAsrMode.SERVER_STREAMING,
             serverAsrMode = ServerAsrMode.fromWire(prefs[Keys.SERVER_ASR_MODE]),
         )
     }
@@ -315,10 +306,6 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.AUTO_DOWNLOAD_UPDATES] = enabled
         }
-    }
-
-    suspend fun updateVoiceAsrMode(mode: VoiceAsrMode) {
-        context.dataStore.edit { it[Keys.VOICE_ASR_MODE] = mode.name }
     }
 
     suspend fun updateServerAsrMode(mode: ServerAsrMode) {

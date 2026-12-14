@@ -3,7 +3,6 @@ package com.agentreact.android.voice
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
-import com.agentreact.android.core.voice.OnDeviceSpeechProcessor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -18,7 +17,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -105,10 +103,7 @@ class VoiceCallController(
     private val prefsProvider: () -> AppPreferences,
     private val ensureThreadId: suspend () -> String,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
-    onDeviceProcessor: OnDeviceSpeechProcessor? = null,
-    private val asrStrategyFactory: VoiceAsrStrategyFactory = VoiceAsrStrategyFactory(onDeviceProcessor),
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     val audioEngine: NativeAudioEngine = NativeAudioEngine(),
 ) {
     companion object {
@@ -132,9 +127,6 @@ class VoiceCallController(
     private var currentAssistantText = StringBuilder()
     private var liveUserCaptionId: Long? = null
 
-    @Volatile
-    private var activeAsrStrategy: VoiceAsrStrategy? = null
-
     fun startCall(initialThreadId: String?) {
         if (fsm.value.active) return
         activeThreadId = initialThreadId
@@ -148,6 +140,7 @@ class VoiceCallController(
         _state.value = VoiceCallUiState(
             active = true,
             visualState = CallVisualState.CONNECTING,
+            transportLabel = "WebRTC · 服务端语音识别",
             playbackEpoch = audioEngine.playbackEpoch,
         )
 
@@ -156,21 +149,6 @@ class VoiceCallController(
 
         connectJob?.cancel()
         connectJob = scope.launch {
-            val strategy = withContext(ioDispatcher) {
-                asrStrategyFactory.create(prefs)
-            }
-            if (!fsm.value.active) return@launch
-            activeAsrStrategy = strategy
-            _state.update {
-                it.copy(
-                    transportLabel = strategy.modeLabel,
-                    bargeInHint = strategy.fallbackNotice,
-                )
-            }
-            strategy.start(scope) { asrEvent ->
-                scope.launch { handleAsrEvent(asrEvent) }
-            }
-
             val threadId = activeThreadId ?: try {
                 ensureThreadId()
             } catch (err: CancellationException) {
@@ -186,21 +164,8 @@ class VoiceCallController(
             voiceTransport.connect(
                 threadId = threadId,
                 prefs = prefs,
-                clientAsr = strategy.usesClientAsr,
-                onCapturedAudio = if (strategy.usesClientAsr) {
-                    { samples, sampleRate, rms ->
-                        if (fsm.value.active && !fsm.value.muted) {
-                            strategy.onCapturedAudio(
-                                samples = samples,
-                                sampleRate = sampleRate,
-                                rmsAmplitude = rms,
-                                aiActive = fsm.value.isAiActive,
-                            )
-                        }
-                    }
-                } else {
-                    null
-                },
+                clientAsr = false,
+                onCapturedAudio = null,
                 onEvent = { event ->
                     scope.launch { handleTransportEvent(event) }
                 },
@@ -220,7 +185,6 @@ class VoiceCallController(
         val nextMuted = !fsm.value.muted
         voiceTransport.setMuted(nextMuted)
         if (nextMuted) {
-            activeAsrStrategy?.onInterrupt()
             voiceTransport.setRemoteAudioVolume(1.0f)
             emitAmplitude(0f, force = true)
         }
@@ -246,8 +210,6 @@ class VoiceCallController(
     fun hangUp() {
         connectJob?.cancel()
         connectJob = null
-        activeAsrStrategy?.stop()
-        activeAsrStrategy = null
         liveUserCaptionId = null
         scope.coroutineContext.cancelChildren()
         audioEngine.hardCancel()
@@ -268,35 +230,6 @@ class VoiceCallController(
         hangUp()
         voiceTransport.release()
         scope.cancel()
-    }
-
-    private fun handleAsrEvent(event: VoiceAsrEvent) {
-        if (!fsm.value.active) return
-        when (event) {
-            is VoiceAsrEvent.SpeakingChanged -> {
-                emitAmplitude(event.amplitude, force = true)
-                val snapshot = updateFsm { it.copy(userSpeaking = event.speaking) }
-                if (snapshot.isAiActive && !snapshot.muted && !snapshot.isSoftPaused) {
-                    voiceTransport.setRemoteAudioVolume(if (event.speaking) 0.2f else 1.0f)
-                }
-            }
-            is VoiceAsrEvent.BargeIn -> {
-                cancelCurrentTurnAndAudio()
-                _state.update { it.copy(bargeInHint = "已打断") }
-            }
-            is VoiceAsrEvent.PartialTranscript -> {
-                upsertLiveUserCaption(event.text)
-            }
-            is VoiceAsrEvent.FinalTranscript -> {
-                val cleaned = event.text.trim()
-                if (cleaned.isEmpty()) return
-                finalizeLiveUserCaption(cleaned)
-                currentAssistantText = StringBuilder()
-                updateFsm { it.copy(isStreaming = true, isSoftPaused = false, userSpeaking = false) }
-                _state.update { it.copy(error = null, bargeInHint = null, softPaused = false) }
-                voiceTransport.sendTextTurn(cleaned)
-            }
-        }
     }
 
     private fun handleTransportEvent(event: VoiceTransportEvent) {
@@ -364,7 +297,6 @@ class VoiceCallController(
             }
             is VoiceTransportEvent.HardCancel -> {
                 val nextEpoch = audioEngine.hardCancel()
-                activeAsrStrategy?.onInterrupt()
                 liveUserCaptionId = null
                 currentAssistantText = StringBuilder()
                 voiceTransport.setRemoteAudioVolume(1.0f)
@@ -439,18 +371,14 @@ class VoiceCallController(
                 _state.update { it.copy(softPaused = false) }
             }
             is VoiceTransportEvent.TransportModeChanged -> {
-                val strategyLabel = activeAsrStrategy?.modeLabel
-                _state.update { it.copy(transportLabel = strategyLabel ?: event.label) }
+                _state.update { it.copy(transportLabel = event.label) }
                 voiceTransport.setAudioRoute(_state.value.audioRoute)
             }
             is VoiceTransportEvent.LocalAudioState -> {
                 emitAmplitude(event.amplitude, force = true)
-                val strategy = activeAsrStrategy
-                if (strategy == null || !strategy.usesClientAsr) {
-                    val snapshot = updateFsm { it.copy(userSpeaking = event.speaking) }
-                    if (snapshot.isAiActive && !snapshot.muted && !snapshot.isSoftPaused) {
-                        voiceTransport.setRemoteAudioVolume(if (event.speaking) 0.2f else 1.0f)
-                    }
+                val snapshot = updateFsm { it.copy(userSpeaking = event.speaking) }
+                if (snapshot.isAiActive && !snapshot.muted && !snapshot.isSoftPaused) {
+                    voiceTransport.setRemoteAudioVolume(if (event.speaking) 0.2f else 1.0f)
                 }
             }
             is VoiceTransportEvent.RemoteSpeakingChanged -> {
@@ -464,7 +392,6 @@ class VoiceCallController(
 
     private fun cancelCurrentTurnAndAudio() {
         val nextEpoch = audioEngine.hardCancel()
-        activeAsrStrategy?.onInterrupt()
         liveUserCaptionId = null
         currentAssistantText = StringBuilder()
         voiceTransport.sendInterrupt()

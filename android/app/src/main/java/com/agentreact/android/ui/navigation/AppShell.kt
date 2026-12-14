@@ -427,7 +427,6 @@ private fun SettingsRoute(
 ) {
     val sessionState by viewModel.sessionCoordinator.state.collectAsState()
     val updateState by viewModel.updateCoordinator.state.collectAsState()
-    val localVoiceState by viewModel.localVoiceModelManager.state.collectAsState()
     val previewState by viewModel.voicePreviewController.state.collectAsState()
 
     SettingsScreen(
@@ -440,7 +439,6 @@ private fun SettingsRoute(
             preview = previewState,
             updateState = updateState,
             canAccessConsole = sessionState.canAccessConsole,
-            localVoice = localVoiceState,
         ),
         actions = SettingsActions(
             onBack = onBack,
@@ -461,9 +459,7 @@ private fun SettingsRoute(
             onCheckUpdate = viewModel.updateCoordinator::checkManually,
             onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
             onInstallUpdate = viewModel.updateCoordinator::installApk,
-            onSelectVoiceAsrMode = viewModel::updateVoiceAsrMode,
             onSelectServerAsrMode = viewModel::updateServerAsrMode,
-            onClearLocalModels = viewModel.localVoiceModelManager::clearAllModels,
         ),
         modelsViewModel = viewModel.modelsViewModel,
         knowledgeViewModel = viewModel.knowledgeViewModel,

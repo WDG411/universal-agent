@@ -16,9 +16,6 @@
     *** Companion;
 }
 
-# Keep Sherpa-ONNX JNI native bridge classes and members
--keep class com.k2fsa.sherpa.onnx.** { *; }
-
 # Suppress optional OkHttp / Okio platform warnings under R8
 -dontwarn okhttp3.**
 -dontwarn okio.**

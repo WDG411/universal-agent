@@ -9,8 +9,6 @@ import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.PreferencesStore
 import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.update.AppUpdater
-import com.agentreact.android.core.voice.LocalVoiceModelManager
-import com.agentreact.android.core.voice.SherpaOnnxSpeechProcessor
 import com.agentreact.android.data.repository.AdminConsoleRepository
 import com.agentreact.android.data.repository.AuthRepository
 import com.agentreact.android.data.repository.ChatRepository
@@ -90,13 +88,6 @@ class AppContainer(
     val deviceMediaRepository = DeviceMediaRepository(application)
     val appUpdater = AppUpdater(application)
     val previewPlayer = VoicePreviewPlayer(application)
-    val localVoiceModelManager = LocalVoiceModelManager(
-        context = application,
-        transport = httpTransport,
-        scope = appScope,
-    )
-
-    val sherpaSpeechProcessor = SherpaOnnxSpeechProcessor(localVoiceModelManager)
 
     private val voiceTransport = LiveKitVoiceTransport(
         appContext = application.applicationContext,
@@ -111,7 +102,6 @@ class AppContainer(
         foregroundGuard = foregroundGuard,
         prefsProvider = { livePrefs.get() },
         ensureThreadId = ensureThreadId,
-        onDeviceProcessor = sherpaSpeechProcessor,
     )
 
     init {

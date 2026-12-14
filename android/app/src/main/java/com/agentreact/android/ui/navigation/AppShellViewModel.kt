@@ -5,7 +5,6 @@ import androidx.lifecycle.AndroidViewModel
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.ServerAsrMode
 import com.agentreact.android.core.network.ThemeMode
-import com.agentreact.android.core.network.VoiceAsrMode
 import com.agentreact.android.core.update.AppUpdateCoordinator
 import com.agentreact.android.data.repository.VoiceConfigRepository
 import com.agentreact.android.di.AppContainer
@@ -34,7 +33,6 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
     val container = AppContainer(application = application, appScope = scope)
     val prefs: StateFlow<AppPreferences> = container.prefs
     val mediaRepository = container.deviceMediaRepository
-    val localVoiceModelManager = container.localVoiceModelManager
 
     val chatViewModel = ChatViewModel(
         chatRepository = container.chatRepository,
@@ -238,10 +236,6 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun updateVoiceAsrMode(mode: VoiceAsrMode) {
-        scope.launch { container.prefsStore.updateVoiceAsrMode(mode) }
-    }
-
     fun updateServerAsrMode(mode: ServerAsrMode) {
         scope.launch { container.prefsStore.updateServerAsrMode(mode) }
     }
@@ -255,7 +249,6 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         updateCoordinator.cancelAll()
         chatViewModel.clearAll()
         callController.release()
-        container.sherpaSpeechProcessor.release()
         scope.cancel()
         super.onCleared()
     }

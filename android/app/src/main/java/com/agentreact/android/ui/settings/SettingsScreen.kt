@@ -97,12 +97,9 @@ import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ServerAsrMode
 import com.agentreact.android.core.network.ThemeMode
-import com.agentreact.android.core.network.VoiceAsrMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
-import com.agentreact.android.core.voice.LocalVoiceModelManager
-import com.agentreact.android.core.voice.LocalVoiceStorageState
 import com.agentreact.android.data.repository.VoiceConfigRepository
 import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.knowledge.KnowledgeViewModel
@@ -140,7 +137,6 @@ data class SettingsUiState(
     val preview: VoicePreviewUiState,
     val updateState: UpdateState,
     val canAccessConsole: Boolean = false,
-    val localVoice: LocalVoiceStorageState = LocalVoiceStorageState(),
 )
 
 data class SettingsActions(
@@ -162,9 +158,7 @@ data class SettingsActions(
     val onDownloadUpdate: (UpdateInfo) -> Unit,
     val onInstallUpdate: (File) -> Unit,
     val onOpenConsole: () -> Unit = {},
-    val onSelectVoiceAsrMode: (VoiceAsrMode) -> Unit = {},
     val onSelectServerAsrMode: (ServerAsrMode) -> Unit = {},
-    val onClearLocalModels: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -794,7 +788,6 @@ fun SettingsScreen(
                         }
 
                         item {
-                            val localVoice = uiState.localVoice
                             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                                 FlSettingRow(
                                     icon = Icons.Rounded.Memory,
@@ -806,7 +799,7 @@ fun SettingsScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     PickerOptionCard(
                                         title = "双路精修（推荐）",
-                                        subtitle = "Zipformer 边说边出实时字幕 + SenseVoiceSmall 句尾高精度精修",
+                                        subtitle = "服务端流式实时字幕（Paraformer）+ SenseVoiceSmall 句尾高精度精修",
                                         selected = prefs.serverAsrMode == ServerAsrMode.DUAL,
                                         onClick = { actions.onSelectServerAsrMode(ServerAsrMode.DUAL) },
                                     )
@@ -817,43 +810,11 @@ fun SettingsScreen(
                                         onClick = { actions.onSelectServerAsrMode(ServerAsrMode.SENSEVOICE) },
                                     )
                                     PickerOptionCard(
-                                        title = "仅 Streaming Zipformer（极速）",
-                                        subtitle = "纯流式直出，句尾延迟最低（识别准确率略低于 SenseVoice）",
+                                        title = "仅服务端流式（极速）",
+                                        subtitle = "FunASR Streaming Paraformer 纯流式直出，句尾延迟最低",
                                         selected = prefs.serverAsrMode == ServerAsrMode.ZIPFORMER,
                                         onClick = { actions.onSelectServerAsrMode(ServerAsrMode.ZIPFORMER) },
                                     )
-                                }
-
-                                if (prefs.voiceAsrMode != VoiceAsrMode.SERVER_STREAMING) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    OutlinedButton(
-                                        onClick = { actions.onSelectVoiceAsrMode(VoiceAsrMode.SERVER_STREAMING) },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text("切换回服务端双通道（推荐）")
-                                    }
-                                }
-
-                                if (localVoice.totalSizeBytes > 0L) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 10.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                    )
-                                    FlSettingRow(
-                                        icon = Icons.Rounded.DeleteOutline,
-                                        title = "旧版端侧模型缓存",
-                                        subtitle = "当前占用 ${LocalVoiceModelManager.formatByteSize(localVoice.totalSizeBytes)}，已迁移至服务端可安全清理",
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    OutlinedButton(
-                                        onClick = actions.onClearLocalModels,
-                                        enabled = !localVoice.isDownloading,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("清理旧版端侧缓存")
-                                    }
                                 }
                             }
                         }
