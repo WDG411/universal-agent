@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -106,6 +107,7 @@ class VoiceCallController(
     companion object {
         internal const val AMPLITUDE_THROTTLE_MS = 50L
         internal const val AMPLITUDE_CHANGE_THRESHOLD = 0.02f
+        internal const val SESSION_READY_FALLBACK_MS = 3500L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -121,6 +123,7 @@ class VoiceCallController(
 
     private var activeThreadId: String? = null
     private var connectJob: Job? = null
+    private var sessionReadyFallbackJob: Job? = null
     private var currentAssistantText = StringBuilder()
     private var liveUserCaptionId: Long? = null
 
@@ -204,6 +207,8 @@ class VoiceCallController(
     fun hangUp() {
         connectJob?.cancel()
         connectJob = null
+        sessionReadyFallbackJob?.cancel()
+        sessionReadyFallbackJob = null
         liveUserCaptionId = null
         scope.coroutineContext.cancelChildren()
         voiceTransport.sendInterrupt()
@@ -228,10 +233,22 @@ class VoiceCallController(
         if (!fsm.value.active) return
         when (event) {
             is VoiceTransportEvent.Connected -> {
-                updateFsm { it.copy(connected = true, reconnecting = false, userSpeaking = false) }
+                // 等待服务端上行音轨订阅且开麦稳定窗口结束后下发 SessionReady 再切入 LISTENING_IDLE，
+                // 避免用户看到“在听”过早开口导致第一句话被吞；同时保留 3.5s 兜底防止异常卡在连接中。
                 _state.update { it.copy(error = null) }
+                if (!fsm.value.connected) {
+                    sessionReadyFallbackJob?.cancel()
+                    sessionReadyFallbackJob = scope.launch {
+                        delay(SESSION_READY_FALLBACK_MS)
+                        if (fsm.value.active && !fsm.value.connected) {
+                            updateFsm { it.copy(connected = true, reconnecting = false, userSpeaking = false) }
+                        }
+                    }
+                }
             }
             is VoiceTransportEvent.SessionReady -> {
+                sessionReadyFallbackJob?.cancel()
+                sessionReadyFallbackJob = null
                 updateFsm { it.copy(connected = true, reconnecting = false) }
                 _state.update { it.copy(error = null) }
             }
@@ -256,6 +273,8 @@ class VoiceCallController(
             is VoiceTransportEvent.Disconnected -> {
                 connectJob?.cancel()
                 connectJob = null
+                sessionReadyFallbackJob?.cancel()
+                sessionReadyFallbackJob = null
                 liveUserCaptionId = null
                 currentAssistantText = StringBuilder()
                 voiceTransport.setRemoteAudioVolume(1.0f)
