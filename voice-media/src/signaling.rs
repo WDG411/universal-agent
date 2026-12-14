@@ -22,6 +22,9 @@ pub enum SignalingPayload {
         session_id: String,
         output_sample_rate: u32,
     },
+    TurnStart {
+        turn_id: String,
+    },
     VadState {
         speaking: bool,
         amplitude: f32,
@@ -115,6 +118,11 @@ impl VoiceSignalingEvent {
                 push_json_string(&mut out, session_id);
                 out.push_str(",\"output_sample_rate\":");
                 out.push_str(&output_sample_rate.to_string());
+                out.push('}');
+            }
+            SignalingPayload::TurnStart { turn_id } => {
+                out.push_str("\"turn_start\":{\"turn_id\":");
+                push_json_string(&mut out, turn_id);
                 out.push('}');
             }
             SignalingPayload::VadState {
@@ -222,6 +230,11 @@ impl VoiceSignalingEvent {
             SignalingPayload::SessionReady {
                 session_id: req_string(sub, "session_id")?,
                 output_sample_rate: req_u32(sub, "output_sample_rate")?,
+            }
+        } else if let Some(v) = find_field(obj, "turn_start") {
+            let sub = expect_obj(v, "turn_start")?;
+            SignalingPayload::TurnStart {
+                turn_id: req_string(sub, "turn_id")?,
             }
         } else if let Some(v) = find_field(obj, "vad_state") {
             let sub = expect_obj(v, "vad_state")?;

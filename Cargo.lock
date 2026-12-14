@@ -642,6 +642,9 @@ dependencies = [
 [[package]]
 name = "gateway-server"
 version = "0.2.0"
+dependencies = [
+ "ai-runtime",
+]
 
 [[package]]
 name = "generic-array"
@@ -2618,6 +2621,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
 ]
 

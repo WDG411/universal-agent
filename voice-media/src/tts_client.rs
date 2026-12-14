@@ -7,9 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_util::sync::CancellationToken;
 
 use crate::playback::PcmAudioSink;
@@ -216,6 +219,112 @@ impl TtsClient {
                 Ok(())
             }
         }
+    }
+
+    /// Streams raw LLM text deltas directly into CosyVoice2's native bi-directional
+    /// WebSocket generator (`/ws/tts`), eliminating mechanical client-side clause splitting.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_bistream<S: PcmAudioSink>(
+        &self,
+        voice_id: &str,
+        speed: f32,
+        mut text_rx: mpsc::Receiver<String>,
+        sink: &S,
+        cancel: &CancellationToken,
+        turn_start: Instant,
+        first_audio_ms: &Arc<AtomicU64>,
+    ) -> Result<(), String> {
+        let route = resolve_voice_route(voice_id);
+        let speaker = route.speaker_name().to_string();
+        let ws_base = self
+            .base_url
+            .trim_end_matches('/')
+            .replacen("https://", "wss://", 1)
+            .replacen("http://", "ws://", 1);
+        let ws_url = format!("{}/ws/tts", ws_base);
+
+        let mut req = ws_url
+            .into_client_request()
+            .map_err(|e| format!("TTS WS request build failed: {}", e))?;
+        if !self.app_secret.is_empty() {
+            let val = format!("Bearer {}", self.app_secret)
+                .parse()
+                .map_err(|e| format!("TTS WS auth header invalid: {}", e))?;
+            req.headers_mut().insert("Authorization", val);
+        }
+
+        let (ws_stream, _) = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            res = tokio_tungstenite::connect_async(req) => {
+                res.map_err(|e| format!("TTS WS connect failed: {}", e))?
+            }
+        };
+
+        let (mut ws_tx, mut ws_rx) = ws_stream.split();
+        let init = serde_json::json!({
+            "voice": speaker,
+            "speed": speed,
+        });
+        ws_tx
+            .send(WsMessage::Text(init.to_string().into()))
+            .await
+            .map_err(|e| format!("TTS WS init send failed: {}", e))?;
+
+        let send_cancel = cancel.clone();
+        let send_task = tokio::spawn(async move {
+            while let Some(chunk) = tokio::select! {
+                _ = send_cancel.cancelled() => None,
+                c = text_rx.recv() => c,
+            } {
+                let cleaned = clean_text_for_tts(&chunk);
+                if cleaned.is_empty() {
+                    continue;
+                }
+                let frame = serde_json::json!({ "text": cleaned });
+                if ws_tx
+                    .send(WsMessage::Text(frame.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            if !send_cancel.is_cancelled() {
+                let _ = ws_tx.send(WsMessage::Text(r#"{"eof":true}"#.into())).await;
+            }
+            let _ = ws_tx.close().await;
+        });
+
+        let mut decoder = PcmByteDecoder::default();
+        let mut recv_err: Option<String> = None;
+        while let Some(msg_res) = tokio::select! {
+            _ = cancel.cancelled() => None,
+            m = ws_rx.next() => m,
+        } {
+            match msg_res {
+                Ok(WsMessage::Binary(bin)) => {
+                    let samples = decoder.decode_chunk(&bin);
+                    if !samples.is_empty() {
+                        record_first_audio_ms(first_audio_ms, turn_start);
+                        sink.push_pcm24k(samples);
+                    }
+                }
+                Ok(WsMessage::Close(_)) => break,
+                Ok(_) => {}
+                Err(e) => {
+                    recv_err = Some(format!("TTS WS stream error: {}", e));
+                    break;
+                }
+            }
+        }
+
+        send_task.abort();
+        if let Some(err) = recv_err {
+            if !cancel.is_cancelled() {
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 }
 

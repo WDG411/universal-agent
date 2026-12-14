@@ -463,14 +463,36 @@ impl VoiceEngine {
         cancel: CancellationToken,
     ) -> Result<(), String> {
         let turn_start = Instant::now();
+        let first_llm_ms = Arc::new(AtomicU64::new(0));
         let first_audio_ms = Arc::new(AtomicU64::new(0));
         eprintln!(
             "[voice-media] turn={} start thread={} voice={} text={:?}",
             turn_id, thread_id, voice_id, user_text
         );
 
-        // Clause-level TTS worker channel: LLM streams text -> clauses -> TTS -> 24kHz PCM pacer.
+        // Notify clients explicitly that a new assistant turn has started so turn_id gates unlock cleanly.
+        send_signaling(
+            &room,
+            &seq,
+            SignalingPayload::TurnStart {
+                turn_id: turn_id.clone(),
+            },
+        )
+        .await;
+
+        let is_cosyvoice = matches!(
+            crate::tts_client::resolve_voice_route(&voice_id),
+            crate::tts_client::TtsVoiceRoute::CosyVoice2 { .. }
+        );
+
+        // Clause-level channel (used for Edge-TTS HTTP); CosyVoice2 uses native bi-streaming WS.
         let (clause_tx, mut clause_rx) = mpsc::channel::<String>(32);
+        let (bistream_tx, bistream_rx) = if is_cosyvoice {
+            let (tx, rx) = mpsc::channel::<String>(128);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
 
         let tts_client = self.tts_client.clone();
         let tts_voice = voice_id.clone();
@@ -480,6 +502,28 @@ impl VoiceEngine {
         let tts_turn_id = turn_id.clone();
 
         let tts_task = tokio::spawn(async move {
+            if let Some(text_rx) = bistream_rx {
+                if let Err(err) = tts_client
+                    .stream_bistream(
+                        &tts_voice,
+                        speed,
+                        text_rx,
+                        tts_playback.as_ref(),
+                        &tts_cancel,
+                        turn_start,
+                        &tts_ttfa,
+                    )
+                    .await
+                {
+                    if !tts_cancel.is_cancelled() {
+                        eprintln!(
+                            "[voice-media] turn={} cosyvoice bistream failed: {}",
+                            tts_turn_id, err
+                        );
+                    }
+                }
+                return;
+            }
             while let Some(clause) = tokio::select! {
                 _ = tts_cancel.cancelled() => None,
                 c = clause_rx.recv() => c,
@@ -520,13 +564,25 @@ impl VoiceEngine {
         let delta_room = room.clone();
         let delta_seq = seq.clone();
         let delta_turn_id = turn_id.clone();
+        let delta_llm_ttft = first_llm_ms.clone();
+        let delta_bistream_tx = bistream_tx.clone();
 
         self.llm_client
             .stream_chat_turn(llm_req, &clause_tx, &cancel, move |delta| {
+                let _ = delta_llm_ttft.compare_exchange(
+                    0,
+                    turn_start.elapsed().as_millis() as u64,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
                 let r = delta_room.clone();
                 let s = delta_seq.clone();
                 let tid = delta_turn_id.clone();
+                let bs_tx = delta_bistream_tx.clone();
                 async move {
+                    if let Some(tx) = bs_tx {
+                        let _ = tx.send(delta.clone()).await;
+                    }
                     send_signaling(
                         &r,
                         &s,
@@ -540,6 +596,7 @@ impl VoiceEngine {
             })
             .await?;
 
+        drop(bistream_tx);
         drop(clause_tx);
 
         // Wait for TTS synthesis to finish enqueueing all audio frames.
@@ -554,11 +611,13 @@ impl VoiceEngine {
         }
 
         if !cancel.is_cancelled() {
+            let llm_ttft_ms = first_llm_ms.load(Ordering::Relaxed) as u32;
             let ttfa_ms = first_audio_ms.load(Ordering::Relaxed) as u32;
+            let tts_ttfa_ms = ttfa_ms.saturating_sub(llm_ttft_ms);
             let e2e_ms = turn_start.elapsed().as_millis() as u32;
             eprintln!(
-                "[voice-media] turn={} done ttfa_ms={} e2e_ms={}",
-                turn_id, ttfa_ms, e2e_ms
+                "[voice-media] turn={} done llm_ttft_ms={} tts_ttfa_ms={} ttfa_ms={} e2e_ms={}",
+                turn_id, llm_ttft_ms, tts_ttfa_ms, ttfa_ms, e2e_ms
             );
             send_signaling(
                 &room,
