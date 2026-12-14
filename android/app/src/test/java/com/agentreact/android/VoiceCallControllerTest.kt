@@ -89,7 +89,6 @@ class VoiceCallControllerTest {
             prefsProvider = { AppPreferences() },
             ensureThreadId = { "thread-1" },
             dispatcher = dispatcher,
-            ioDispatcher = dispatcher,
         )
 
         controller.startCall("thread-1")
@@ -153,7 +152,6 @@ class VoiceCallControllerTest {
             prefsProvider = { AppPreferences() },
             ensureThreadId = { "thread-soft" },
             dispatcher = dispatcher,
-            ioDispatcher = dispatcher,
             audioEngine = engine,
         )
 
@@ -214,7 +212,6 @@ class VoiceCallControllerTest {
             prefsProvider = { AppPreferences() },
             ensureThreadId = { "thread-hard" },
             dispatcher = dispatcher,
-            ioDispatcher = dispatcher,
             audioEngine = engine,
         )
 
