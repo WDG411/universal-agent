@@ -4,7 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,13 +43,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import com.agentreact.android.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,62 +67,25 @@ val FlPillShape = CircleShape
 fun BrandRhinoIcon(
     size: Dp,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = (size.value * 0.31f).dp,
+    cornerRadius: Dp = (size.value * 0.28f).dp,
     circular: Boolean = false,
 ) {
     val shape = if (circular) CircleShape else RoundedCornerShape(cornerRadius)
-    val bgColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val lineColor = MaterialTheme.colorScheme.primary
     val borderColor = MaterialTheme.colorScheme.outlineVariant
 
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(bgColor)
             .border(1.dp, borderColor, shape),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding((size.value * 0.18f).dp)) {
-            val w = this.size.width
-            val h = this.size.height
-            val strokeW = (w * 0.085f).coerceAtLeast(1.8f)
-
-            val rhinoPath = Path().apply {
-                // 极简犀牛侧影：前角 -> 鼻梁 -> 额头 -> 耳朵 -> 背脊 -> 后背 -> 腹部
-                moveTo(w * 0.14f, h * 0.56f)
-                quadraticTo(w * 0.08f, h * 0.34f, w * 0.22f, h * 0.24f) // 主犀牛角
-                quadraticTo(w * 0.22f, h * 0.42f, w * 0.31f, h * 0.42f) // 角基到鼻梁
-                lineTo(w * 0.37f, h * 0.32f) // 小耳尖
-                lineTo(w * 0.43f, h * 0.39f) // 耳后颈部
-                quadraticTo(w * 0.62f, h * 0.26f, w * 0.80f, h * 0.38f) // 宽厚肩背
-                quadraticTo(w * 0.90f, h * 0.46f, w * 0.86f, h * 0.72f) // 后腿外侧
-                lineTo(w * 0.74f, h * 0.72f)
-                lineTo(w * 0.72f, h * 0.60f) // 腹下弧
-                lineTo(w * 0.44f, h * 0.60f)
-                lineTo(w * 0.42f, h * 0.72f) // 前腿
-                lineTo(w * 0.30f, h * 0.72f)
-                lineTo(w * 0.28f, h * 0.59f)
-                quadraticTo(w * 0.18f, h * 0.61f, w * 0.14f, h * 0.56f)
-                close()
-            }
-
-            drawPath(
-                path = rhinoPath,
-                color = lineColor,
-                style = Stroke(
-                    width = strokeW,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                ),
-            )
-            // 眼睛点睛
-            drawCircle(
-                color = lineColor,
-                radius = (strokeW * 0.6f).coerceAtLeast(1.4f),
-                center = Offset(w * 0.32f, h * 0.48f),
-            )
-        }
+        Image(
+            painter = painterResource(id = R.drawable.ic_brand_rhino),
+            contentDescription = "Universal Agent",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

@@ -303,7 +303,6 @@ fun SettingsScreen(
                                 SettingsListRow(
                                     icon = Icons.AutoMirrored.Rounded.MenuBook,
                                     title = "知识库管理",
-                                    trailingText = "${uiState.knowledgeBases.size} 个",
                                     onClick = { activeSubPage = SettingsSubPage.KNOWLEDGE },
                                 )
                                 if (uiState.canAccessConsole) {
