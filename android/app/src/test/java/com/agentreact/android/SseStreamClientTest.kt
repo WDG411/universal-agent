@@ -158,7 +158,7 @@ class SseStreamClientTest {
             maxBackoffMs = 40L,
         ) {
             Request.Builder()
-                .url(server.url("/api/app/android-release/events"))
+                .url(server.url("/api/streams/updates"))
                 .get()
                 .build()
         }.take(2).toList()

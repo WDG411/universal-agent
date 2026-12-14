@@ -1,11 +1,12 @@
 {
   "base": "android",
-  "head": "chore/androidctl-cli",
-  "title": "chore(android): 新增统一封装脚本 androidctl.py 并忽略 .agent-tmp",
-  "body": "## 变更摘要\n\n- 新增 `scripts/androidctl.py`，统一封装 Android 状态查看、接口扫描、建分支、单测与 APK 本地编译验证（含 JUnit 汇总）、PR 发版镜像同步以及 GitHub Actions 状态/失败步骤查询。\n- 在 `.gitignore` 中新增忽略 `.agent-tmp/`，避免本地发版清单文件污染工作区。",
-  "message": "chore(android): 新增统一封装脚本 androidctl.py 并忽略 .agent-tmp",
+  "head": "test/android-sse-updates-route",
+  "title": "test(android): 同步 SseStreamClientTest 更新流路径为 /api/streams/updates",
+  "body": "## 变更摘要\n\n- 将 `SseStreamClientTest.kt` 中过时的旧路径 `/api/app/android-release/events` 同步更新为现网 Rust 网关与 `AppUpdater.kt` 使用的 `/api/streams/updates`。",
+  "message": "test(android): 同步 SseStreamClientTest 更新流路径为 /api/streams/updates",
   "stage_all": true,
   "push": true,
+  "sync_base": true,
   "deploy": "skip",
   "mirror_github": true
 }
