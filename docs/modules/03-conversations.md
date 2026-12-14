@@ -12,13 +12,12 @@
 会话管理模块（`conversations`）是控制面网关 `crates/gateway-server` 中负责**会话元数据、明文历史投影、关联工具/审批记录与合规状态**的核心领域模块：
 1. **会话生命周期管理**：面向当前登录用户提供会话创建、置顶/取消置顶、用户重命名、首轮 AI 自动命名（原子条件保护）、列表查询（置顶优先 + 活跃时间倒序）与级联删除。
 2. **所有权与多租户隔离**：所有会话读写均在数据访问层以 `(thread_id, user_id)` 联合校验归属权（管理员仅在明确授权的审计/合规接口中越权访问），防止越权读取或跨租户操作。
-3. **明文历史与结构化读模型**：彻底废除 `f5a4fd9` 的 LangGraph `checkpoint.*` 二进制检查点表，直接基于 PostgreSQL 明文表 `conversation.threads`、`conversation.messages`、`conversation.tool_calls`、`conversation.hitl_requests` 提供支持游标分页的历史查询与未决 HITL 状态聚合。
+3. **明文历史与结构化读模型**：直接基于 PostgreSQL 明文表 `conversation.threads`、`conversation.messages`、`conversation.tool_calls`、`conversation.hitl_requests` 提供支持游标分页的历史查询与未决 HITL 状态聚合（纯 Rust 状态图快照可另行持久化至 `checkpoint.checkpoints`）。
 4. **无锁原子合规状态更新**：替代旧版 `RunGate` 检查点写锁，采用单行条件 CAS SQL（`WHERE compliance_status = $expected`）原子更新消息/HITL 合规状态，并在违规时向统一 Redis Streams 推送 `compliance_replaced` / `compliance_violation` 事件。
 5. **双端协议收敛**：统一承接 Web 端 RESTful 风格 `/api/conversations/*` 与 Android 端 RPC 风格 `/api/chat-thread/*` 接口，底层共享同一套 `ConversationService` 与 DTO 映射。
 
 ### 1.2 明确不做什么（边界红线）
 - **不执行 LLM 推理、多角色路由或工具循环**：对话流式执行、工具调用循环与 HITL 恢复编排归属「04 - Agent 运行编排与长期记忆模块」。
-- **不维护任何 LangGraph Checkpoint 表**：严禁创建或读写 `checkpoint.checkpoints` / `checkpoint_blobs` / `checkpoint_writes`；历史恢复完全依赖明文关系表。
 - **不负责模型目录与凭据加解密**：不解析模型 API Key，不维护 `model_catalog.*` 表；仅在 `conversation.messages.model_id` 中记录逻辑外键 ID。
 - **不承载长期记忆抽取与向量召回**：长期记忆归属 `memory.*` 与 `ai-runtime`，会话删除时仅通过 `infra.outbox_events` 发出清理事件，不直接操作 Milvus。
 - **不在无模型或存储失败时伪造本地会话/假数据**：严禁前端或后端在持久化失败时静默降级为内存假会话或返回硬编码假成功。

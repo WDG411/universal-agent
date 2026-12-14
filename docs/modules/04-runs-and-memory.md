@@ -19,8 +19,7 @@
 7. **长期记忆异步提炼与 `<30ms` 召回注入**：每轮文字对话完成后经 Outbox → RabbitMQ `q.memory.extract` 异步抽取用户长期记忆落库 `memory.entries` + `memory.extraction_jobs` + Milvus；新轮次推理前通过 `FastMemoryRecallInjector` 在 `<30ms` 预算内召回相关记忆并注入 System Prompt。
 
 ### 1.2 明确不做什么（边界红线）
-- **长期记忆与 RAG 严禁进入语音链路**：`deploy/migrations/001_schema.sql` 与 `docs/architecture.md` 明确冻结「长期记忆与知识库 RAG 仅用于文字聊天，不进入实时语音通话链路」。
-- **不维护 LangGraph Checkpoint**：禁止引入任何图状态二进制序列化表；HITL 恢复所需上下文仅通过明文 `conversation.messages` + `conversation.hitl_requests.payload` 重建。
+- **长期记忆与 RAG 默认不进入语音链路**：`VOICE_RAG_ENABLED` 默认关闭（运行时可配置），默认语音路径不注入长期记忆与知识库检索。
 - **不持有合规审核写锁**：回复后合规审核通过 RabbitMQ `q.chat.compliance` 异步执行，放行 0 写库，违规时调用 03 模块无锁原子 CAS，不阻塞主对话流。
 - **绝不生成假回复、假模型或假审批成功**：用户未配置模型/API Key、上游返回错误、工具执行失败或 HITL 审批不存在时，必须显式返回结构化错误，严禁兜底硬编码文案或返回假 `{"ok":true}`。
 

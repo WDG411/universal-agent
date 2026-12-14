@@ -33,10 +33,10 @@
 4. **控制面与媒体面解耦**：
    - `agent-react-gateway.service`（`:18000`）与 `agent-react-voice-media.service`（`:18201`）在 systemd 层面刻意不互相绑定，网关升级或重启不中断在线 LiveKit WebRTC 语音通话。
 5. **无锁化会话执行与明文关系存储**：
-   - 废除历史 LangGraph 状态图检查点与全局 `RunGate` 写锁；对话执行采用轻量轮次级 `AgentLoop`，直接落盘 `conversation.{threads,run_attempts,messages,tool_calls,hitl_requests}` 明文关系表；异步合规审核放行 0 写库，仅违规时通过原子 CAS 更新状态并推送 Redis Streams。
+   - 废除历史 Python LangGraph 框架与全局 `RunGate` 写锁；对话执行采用轻量轮次级 `AgentLoop`（并支持纯 Rust `PgCheckpointStore` 持久化图执行快照至 `checkpoint.checkpoints`），业务历史直接落盘 `conversation.{threads,run_attempts,messages,tool_calls,hitl_requests}` 明文关系表；异步合规审核放行 0 写库，仅违规时通过原子 CAS 更新状态并推送 Redis Streams。
 6. **历史 `f5a4fd9` 业务细节继承原则**：
    - 历史基线提交 `f5a4fd9`（共 500 个文件）完整沉淀了业务领域语义与交互细节，包括：`auth`（邮箱验证码冷却、可用性校验、可撤销会话与 Refresh Token 轮换）、`models`（平台连接、百炼目录同步与免费额度追踪、模型引用守卫 `reference_guard`、职责绑定）、`conversations` & `runs`（置顶/自动标题、工具调用卡片、HITL 审批/参数编辑/用户输入三种交互、异步合规拦截卡片、SSE 诊断抽屉）、`knowledge`（MinerU 断点解析、父子切块、文档修复与向量清理、入库租约与 SSE 状态流）、`voice`（LiveKit WebRTC、双阶段柔和打断、声纹克隆与试听）、`console`（用户/角色/权限树、API 开关、系统提示词版本与重置、公告、发信邮箱池与连通测试、日维度运行指标看板）以及 `app_updates`（Android 发版 Webhook 与 SSE 推送）。
-   - Rust 重构必须完整继承上述业务语义与数据约束，但彻底摒弃历史 Python 运行时、LangGraph checkpointer、nginx 容器以及无意义的 `v1`/`v2` 命名噪音。
+   - Rust 重构必须完整继承上述业务语义与数据约束，彻底摒弃历史 Python 运行时、nginx 容器以及无意义的 `v1`/`v2` 命名噪音。
 
 ---
 

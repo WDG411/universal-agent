@@ -37,7 +37,7 @@ agent-react/
   - 对齐 Cargo Workspace 稳定版 Rust 工具链，正常使用标准 Rust 生态 crate（`tokio`、`reqwest`、`serde`/`serde_json`、`r2d2_postgres`、`redis`、`lapin` 等），不设“零外部依赖”或旧版 `rustc` 限制。
   - **单文件行数红线**：单个源码文件严格控制在 `<= 650` 行以内，按领域与职责模块化拆分。
 - **持久化、逻辑外键与 5 大中间件**：
-  - 固定 5 大基础设施中间件：**PostgreSQL 16**（7 个业务 Schema：`identity`、`conversation`、`knowledge`、`model_catalog`、`memory`、`system`、`infra`，基线见 `deploy/migrations/001_schema.sql`；明文关系表落盘，无 LangGraph Checkpoint 表）、**Redis 7**（统一 Redis Streams 断线续传 `Last-Event-ID` + 热缓存 + ZSET 滑动窗口限流 + `Idempotency-Key`）、**MinIO**（原始文档、解析检查点、克隆音色参考音频与声纹特征）、**Milvus**（默认仅服务文字聊天知识库混合检索与长期记忆，不进入默认语音热路径）、**RabbitMQ**（Transactional Outbox + 三级阶梯延迟重试 `10s/60s/300s` + DLQ + 租约幂等消费）。
+  - 固定 5 大基础设施中间件：**PostgreSQL 16**（7 个业务 Schema：`identity`、`conversation`、`knowledge`、`model_catalog`、`memory`、`system`、`infra`，基线见 `deploy/migrations/001_schema.sql`，另支持 Rust 原生 `checkpoint.checkpoints` 状态快照表）、**Redis 7**（统一 Redis Streams 断线续传 `Last-Event-ID` + 热缓存 + ZSET 滑动窗口限流 + `Idempotency-Key`）、**MinIO**（原始文档、解析检查点、克隆音色参考音频与声纹特征）、**Milvus**（默认仅服务文字聊天知识库混合检索与长期记忆，不进入默认语音热路径）、**RabbitMQ**（Transactional Outbox + 三级阶梯延迟重试 `10s/60s/300s` + DLQ + 租约幂等消费）。
   - **全库逻辑外键红线**：全库 SQL 严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束，所有实体关联一致性与级联清理必须通过应用层事务 + PostgreSQL Transactional Outbox + RabbitMQ `q.resource.cleanup` 显式保障。
 - **安全与加密契约（SEC-01 / SEC-02）**：
   - 应用主密钥统一收口为 `APP_SECRET_KEY`（绝不在文档或代码中使用明文密钥或真实宿主机用户名）。
