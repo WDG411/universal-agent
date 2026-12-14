@@ -377,11 +377,13 @@ impl GatewayApp {
         assistant_text: &str,
         base_req: &StreamChatRequest,
     ) {
-        let Some(pg) = self.pg.clone() else {
-            return;
+        let pg = match self.pg.clone() {
+            Some(p) => p,
+            None => return,
         };
-        let Ok(uid) = user_id.parse::<i64>() else {
-            return;
+        let uid = match user_id.parse::<i64>() {
+            Ok(u) => u,
+            Err(_) => return,
         };
         if user_text.trim().is_empty() || assistant_text.trim().is_empty() {
             return;

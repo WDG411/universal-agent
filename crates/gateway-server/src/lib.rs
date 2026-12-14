@@ -15,6 +15,8 @@ pub mod http_models;
 pub mod http_server;
 pub mod http_wire;
 pub mod http_aligned;
+pub mod http_console_admin;
+pub mod http_knowledge;
 pub mod http_ext;
 pub mod infra;
 pub mod json;

@@ -134,8 +134,9 @@ fn curl_request_bytes(
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("curl request failed: {}", stderr.trim()));
     }
-    let Some(nl_pos) = out.stdout.iter().rposition(|&b| b == b'\n') else {
-        return Err("curl output missing status code delimiter".to_string());
+    let nl_pos = match out.stdout.iter().rposition(|&b| b == b'\n') {
+        Some(pos) => pos,
+        None => return Err("curl output missing status code delimiter".to_string()),
     };
     let status_str = String::from_utf8_lossy(&out.stdout[nl_pos + 1..]);
     let status = status_str
