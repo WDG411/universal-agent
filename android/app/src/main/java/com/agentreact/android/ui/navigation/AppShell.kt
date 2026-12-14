@@ -461,7 +461,7 @@ private fun SettingsRoute(
             onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
             onLogout = onLogout,
             onSelectVoice = { id, isSystem -> viewModel.updateVoiceSelection(voiceId = id, isSystem = isSystem) },
-            onPreviewVoice = viewModel.voicePreviewController::startPreview,
+            onPreviewVoice = { id, isSystem, text -> viewModel.voicePreviewController.startPreview(id, isSystem, text) },
             onStopPreview = viewModel.voicePreviewController::stop,
             onSelectSpeed = { spd -> viewModel.updateVoiceSelection(speed = spd) },
             onSelectThemeMode = { mode -> viewModel.updateTheme(mode = mode) },

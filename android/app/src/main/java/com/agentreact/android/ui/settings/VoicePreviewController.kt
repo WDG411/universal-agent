@@ -34,7 +34,7 @@ class VoicePreviewController(
 
     private var previewJob: Job? = null
 
-    fun startPreview(voiceId: String, isSystem: Boolean) {
+    fun startPreview(voiceId: String, isSystem: Boolean, customText: String? = null) {
         stop()
         _state.value = VoicePreviewUiState(loadingVoiceId = voiceId)
         previewJob = scope.launch {
@@ -43,6 +43,7 @@ class VoicePreviewController(
                     voiceId = if (isSystem) null else voiceId,
                     systemModelId = if (isSystem) voiceId else null,
                     speed = prefsProvider().speechSpeed,
+                    text = customText,
                 )
             }.onSuccess { (bytes, mediaType) ->
                 _state.value = VoicePreviewUiState(playingVoiceId = voiceId)
