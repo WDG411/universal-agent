@@ -183,7 +183,7 @@ data class ChatWorkspaceContext(
 )
 
 @Stable
-private class ChatComposerStateHolder {
+internal class ChatComposerStateHolder {
     var inputText by mutableStateOf("")
     var pendingAttachments by mutableStateOf<List<ComposerAttachment>>(emptyList())
     var showAttachmentSheet by mutableStateOf(false)
