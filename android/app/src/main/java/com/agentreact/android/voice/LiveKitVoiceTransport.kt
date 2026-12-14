@@ -587,6 +587,8 @@ class LiveKitVoiceTransport(
             is VoiceSignalingMessage.VadState,
             is VoiceSignalingMessage.TurnStart,
             is VoiceSignalingMessage.SessionReady,
+            is VoiceSignalingMessage.TranscriptPartial,
+            is VoiceSignalingMessage.TranscriptFinal,
             -> Unit
         }
     }
