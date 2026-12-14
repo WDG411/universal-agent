@@ -652,11 +652,11 @@ fn spawn_uplink_audio_pipeline(
         let requested_mode = session_state.lock().ok().and_then(|st| st.asr_mode);
         let mut pipeline = asr_factory.create_session(requested_mode);
         eprintln!(
-            "[voice-media] room={} uplink ASR pipeline active (mode={}, vad={}, zipformer={}, sensevoice={})",
+            "[voice-media] room={} uplink ASR pipeline active (mode={}, vad={}, streaming_asr={}, sensevoice={})",
             room_name,
             pipeline.mode().as_str(),
             asr_factory.vad_name(),
-            asr_factory.zipformer_ready(),
+            asr_factory.streaming_asr_ready(),
             asr_factory.sensevoice_ready(),
         );
 

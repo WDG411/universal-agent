@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use crate::asr_sensevoice::{OfflineAsrEngine, OfflineAsrResult};
-use crate::asr_zipformer::{StreamingAsrEngine, StreamingAsrSession};
+use crate::asr_streaming::{StreamingAsrEngine, StreamingAsrSession};
 use crate::audio::{RingAudioBuffer, DEFAULT_PREROLL_MS, INPUT_SAMPLE_RATE_HZ};
 use crate::vad::{AcousticVad, EnergyAcousticVad};
 use crate::vad_silero::SileroVadFactory;
@@ -102,7 +102,7 @@ impl AsrPipelineFactory {
         }
     }
 
-    pub fn zipformer_ready(&self) -> bool {
+    pub fn streaming_asr_ready(&self) -> bool {
         self.streaming_asr.is_some()
     }
 
@@ -390,7 +390,7 @@ impl TurnAsrPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asr_zipformer::StreamingAsrStep;
+    use crate::asr_streaming::StreamingAsrStep;
 
     struct MockVad {
         threshold: i16,

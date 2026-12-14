@@ -1,7 +1,7 @@
 //! Shared dynamic FFI runtime for `libsherpa-onnx-c-api.so` (v1.13.x).
 //!
 //! Isolates all raw `#[repr(C)]` ABI structures and `dlopen` handle lifetimes in
-//! one module so VAD (`vad_silero`), Streaming ASR (`asr_zipformer`), and
+//! one module so VAD (`vad_silero`), Streaming ASR (`asr_streaming`), and
 //! Offline ASR (`asr_sensevoice`) share a single loaded runtime with zero coupling.
 
 use std::os::raw::{c_char, c_float, c_int, c_void};

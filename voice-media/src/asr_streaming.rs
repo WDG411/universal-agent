@@ -39,7 +39,7 @@ pub trait StreamingAsrEngine: Send + Sync {
 }
 
 /// Concrete Streaming ASR engine (supports both Online Paraformer and Online Zipformer Transducer).
-pub struct ZipformerStreamingAsr {
+pub struct SherpaStreamingAsr {
     runtime: Arc<SherpaRuntime>,
     recognizer: *const c_void,
     model_dir: PathBuf,
@@ -90,10 +90,10 @@ fn detect_streaming_model_files(model_dir: &Path) -> Result<StreamingModelFiles,
     }
 }
 
-unsafe impl Send for ZipformerStreamingAsr {}
-unsafe impl Sync for ZipformerStreamingAsr {}
+unsafe impl Send for SherpaStreamingAsr {}
+unsafe impl Sync for SherpaStreamingAsr {}
 
-impl Drop for ZipformerStreamingAsr {
+impl Drop for SherpaStreamingAsr {
     fn drop(&mut self) {
         if !self.recognizer.is_null() {
             unsafe { (self.runtime.destroy_online_recognizer)(self.recognizer) };
@@ -101,7 +101,7 @@ impl Drop for ZipformerStreamingAsr {
     }
 }
 
-impl ZipformerStreamingAsr {
+impl SherpaStreamingAsr {
     pub fn load(
         runtime: Arc<SherpaRuntime>,
         model_dir: &Path,
@@ -228,7 +228,7 @@ impl ZipformerStreamingAsr {
     }
 }
 
-impl StreamingAsrEngine for ZipformerStreamingAsr {
+impl StreamingAsrEngine for SherpaStreamingAsr {
     fn name(&self) -> &'static str {
         self.engine_name
     }

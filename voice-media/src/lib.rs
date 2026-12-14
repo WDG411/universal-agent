@@ -2,7 +2,7 @@
 
 pub mod asr_pipeline;
 pub mod asr_sensevoice;
-pub mod asr_zipformer;
+pub mod asr_streaming;
 pub mod audio;
 pub mod livekit_bridge;
 pub mod llm_client;

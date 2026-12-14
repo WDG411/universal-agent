@@ -7,7 +7,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use voice_media::asr_pipeline::{AsrMode, AsrPipelineFactory};
 use voice_media::asr_sensevoice::{OfflineAsrEngine, SenseVoiceOfflineAsr};
-use voice_media::asr_zipformer::{StreamingAsrEngine, ZipformerStreamingAsr};
+use voice_media::asr_streaming::{SherpaStreamingAsr, StreamingAsrEngine};
 use voice_media::sherpa_ffi::SherpaRuntime;
 use voice_media::vad_silero::{SileroVadConfig, SileroVadFactory};
 use voice_media::audio::{
@@ -191,21 +191,24 @@ fn init_asr_pipeline_factory() -> AsrPipelineFactory {
         None
     };
 
-    // 2. Streaming Zipformer ASR (always preserved)
-    let zipformer_dir = env::var("VOICE_STREAMING_ASR_MODEL_DIR")
+    // 2. Streaming ASR (Online Paraformer / Zipformer auto-detected)
+    let streaming_asr_dir = env::var("VOICE_STREAMING_ASR_MODEL_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/streaming-zipformer-zh-en"));
-    let streaming_asr: Option<Arc<dyn StreamingAsrEngine>> = if zipformer_dir.is_dir() {
-        match ZipformerStreamingAsr::load(runtime.clone(), &zipformer_dir, 4) {
+        .unwrap_or_else(|_| {
+            PathBuf::from(&home).join("local-asr/models/streaming-paraformer-bilingual-zh-en")
+        });
+    let streaming_asr: Option<Arc<dyn StreamingAsrEngine>> = if streaming_asr_dir.is_dir() {
+        match SherpaStreamingAsr::load(runtime.clone(), &streaming_asr_dir, 4) {
             Ok(rec) => {
                 println!(
-                    "agent-react voice-media loaded Streaming Zipformer from {}",
-                    zipformer_dir.display()
+                    "agent-react voice-media loaded Streaming ASR ({}) from {}",
+                    rec.name(),
+                    streaming_asr_dir.display()
                 );
                 Some(rec)
             }
             Err(err) => {
-                eprintln!("[voice-media] Streaming Zipformer load failed: {}", err);
+                eprintln!("[voice-media] Streaming ASR load failed: {}", err);
                 None
             }
         }
@@ -286,13 +289,13 @@ async fn handle_http_connection(
             {
                 let f = engine.asr_factory();
                 format!(
-                    "{{\"status\":\"ok\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"preroll_ms\":{},\"asr_ready\":{},\"vad_engine\":\"{}\",\"default_asr_mode\":\"{}\",\"zipformer_ready\":{},\"sensevoice_ready\":{},\"active_sessions\":{}}}",
+                    "{{\"status\":\"ok\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"preroll_ms\":{},\"asr_ready\":{},\"vad_engine\":\"{}\",\"default_asr_mode\":\"{}\",\"streaming_asr_ready\":{},\"sensevoice_ready\":{},\"active_sessions\":{}}}",
                     OUTPUT_SAMPLE_RATE_HZ,
                     DEFAULT_PREROLL_MS,
                     engine.asr_ready(),
                     f.vad_name(),
                     f.resolve_mode(None).as_str(),
-                    f.zipformer_ready(),
+                    f.streaming_asr_ready(),
                     f.sensevoice_ready(),
                     engine.active_sessions(),
                 )
