@@ -289,6 +289,71 @@ impl GatewayLlmClient {
         }
     }
 
+    /// Pre-warms the persistent HTTP/2 keep-alive connection and upstream LLM prompt cache
+    /// with a side-effect-free `max_tokens=1` request (no DB message written).
+    pub async fn warmup_voice_llm(
+        &self,
+        thread_id: &str,
+        user_jwt: &str,
+        models: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(String, u64), String> {
+        if self.internal_secret.is_empty() || user_jwt.trim().is_empty() {
+            return Err("warmup skipped: missing credentials".to_string());
+        }
+        let started = std::time::Instant::now();
+        let prepare_url = format!(
+            "{}/api/chat/voice-prepare",
+            self.gateway_base_url.trim_end_matches('/')
+        );
+        let mut body = serde_json::Map::new();
+        body.insert("thread_id".to_string(), serde_json::Value::String(thread_id.to_string()));
+        body.insert("content".to_string(), serde_json::Value::String("hi".to_string()));
+        body.insert("voice_mode".to_string(), serde_json::Value::Bool(true));
+        body.insert("warmup".to_string(), serde_json::Value::Bool(true));
+        if !models.is_empty() {
+            body.insert("models".to_string(), serde_json::Value::Object(models.clone()));
+        }
+        let prep_resp = self
+            .http
+            .post(&prepare_url)
+            .timeout(std::time::Duration::from_secs(10))
+            .header("Authorization", format!("Bearer {}", user_jwt))
+            .header("x-internal-secret", &self.internal_secret)
+            .json(&serde_json::Value::Object(body))
+            .send()
+            .await
+            .map_err(|e| format!("voice-warmup prepare failed: {}", e))?;
+        if !prep_resp.status().is_success() {
+            return Err(format!("voice-warmup prepare HTTP {}", prep_resp.status()));
+        }
+        let prepared: VoicePrepareResponse = prep_resp
+            .json()
+            .await
+            .map_err(|e| format!("voice-warmup decode failed: {}", e))?;
+
+        let mut up_req = self
+            .http
+            .post(&prepared.url)
+            .timeout(std::time::Duration::from_secs(12))
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .body(prepared.payload_json);
+        if !prepared.api_key.is_empty() {
+            up_req = up_req.header("Authorization", format!("Bearer {}", prepared.api_key));
+        }
+        let up_resp = up_req
+            .send()
+            .await
+            .map_err(|e| format!("voice-warmup upstream failed: {}", e))?;
+        let status = up_resp.status();
+        // Drain the tiny max_tokens=1 body so reqwest returns the connection to the HTTP/2 keep-alive pool.
+        let _ = up_resp.bytes().await;
+        if !status.is_success() {
+            return Err(format!("voice-warmup upstream HTTP {}", status));
+        }
+        Ok((prepared.model_id, started.elapsed().as_millis() as u64))
+    }
+
     /// Streams a chat turn, invoking `on_delta` for each text token and pushing
     /// speech clauses into `clause_tx`.
     ///

@@ -84,6 +84,7 @@ pub struct VoiceEngine {
     turn_detector: DualTurnDetectorClient,
     greeting_cache: GreetingCache,
     sessions: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    last_tts_warmup: Arc<Mutex<Option<Instant>>>,
 }
 
 impl VoiceEngine {
@@ -115,7 +116,56 @@ impl VoiceEngine {
             turn_detector,
             greeting_cache,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            last_tts_warmup: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Concurrently warms up the persistent upstream LLM HTTP/2 connection + prompt cache
+    /// and wakes the local CosyVoice2 GPU (debounced by 15s to avoid redundant GPU work).
+    fn spawn_session_warmup(
+        &self,
+        reason: &'static str,
+        thread_id: String,
+        user_jwt: String,
+        voice_id: String,
+        models: serde_json::Map<String, serde_json::Value>,
+    ) {
+        let should_warm_tts = {
+            let mut guard = self.last_tts_warmup.lock().unwrap_or_else(|e| e.into_inner());
+            let due = guard
+                .map(|t| t.elapsed() >= Duration::from_secs(15))
+                .unwrap_or(true);
+            if due {
+                *guard = Some(Instant::now());
+            }
+            due
+        };
+        let llm_client = self.llm_client.clone();
+        let tts_client = self.tts_client.clone();
+        tokio::spawn(async move {
+            let llm_fut = llm_client.warmup_voice_llm(&thread_id, &user_jwt, &models);
+            let tts_fut = async {
+                if should_warm_tts {
+                    Some(tts_client.warmup_cosyvoice(&voice_id).await)
+                } else {
+                    None
+                }
+            };
+            let (llm_res, tts_res) = tokio::join!(llm_fut, tts_fut);
+            let llm_summary = match llm_res {
+                Ok((model, ms)) => format!("ok({} {}ms)", model, ms),
+                Err(err) => format!("err({})", err),
+            };
+            let tts_summary = match tts_res {
+                Some(Ok((spk, ms))) => format!("ok({} {}ms)", spk, ms),
+                Some(Err(err)) => format!("err({})", err),
+                None => "debounced".to_string(),
+            };
+            eprintln!(
+                "[voice-media] warmup({}) done llm={} tts={}",
+                reason, llm_summary, tts_summary
+            );
+        });
     }
 
     pub fn asr_ready(&self) -> bool {
@@ -211,6 +261,16 @@ impl VoiceEngine {
             .publish_track(LocalTrack::Audio(local_track), pub_opts)
             .await
             .map_err(|e| format!("publish_track failed: {}", e))?;
+
+        // Proactively pre-warm upstream LLM HTTP/2 pool + prompt cache and CosyVoice2 GPU
+        // as soon as the voice room is established so Turn 1/2 skip cold-start overhead.
+        self.spawn_session_warmup(
+            "room_join",
+            req.conversation_id.clone(),
+            req.user_jwt.clone(),
+            req.voice_id.clone(),
+            serde_json::Map::new(),
+        );
 
         let playback = Arc::new(PlaybackBuffer::new());
         let pacer_handle =
@@ -514,11 +574,14 @@ impl VoiceEngine {
                 )
                 .await;
 
+                let commit_engine = self.clone();
                 let commit_client = self.llm_client.clone();
                 let commit_thread = thread_id.clone();
                 let commit_jwt = user_jwt.clone();
                 let commit_user = user_text.clone();
                 let commit_reply = cached.text.clone();
+                let commit_voice = voice_id.clone();
+                let commit_models = models.clone();
                 tokio::spawn(async move {
                     commit_client
                         .commit_voice_turn(
@@ -530,6 +593,16 @@ impl VoiceEngine {
                             0,
                         )
                         .await;
+                    // While the cached greeting plays, warm upstream LLM (including this
+                    // committed greeting prefix in Prompt Cache) and keep CosyVoice2 GPU hot
+                    // so Turn 2 starts with minimal TTFT/TTFA.
+                    commit_engine.spawn_session_warmup(
+                        "greeting_fast_path",
+                        commit_thread,
+                        commit_jwt,
+                        commit_voice,
+                        commit_models,
+                    );
                 });
 
                 while !cancel.is_cancelled() && playback.pending_samples() > 0 {

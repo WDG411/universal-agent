@@ -839,6 +839,9 @@ impl GatewayApp {
             .unwrap_or("")
             .trim()
             .to_string();
+        if json.get_bool("warmup").unwrap_or(false) {
+            return self.handle_voice_warmup(req, &json, &conv_id);
+        }
         if conv_id.is_empty() {
             return HttpResponse::error(400, "MISSING_THREAD_ID", "thread_id is required");
         }
@@ -864,6 +867,110 @@ impl GatewayApp {
                 json_string(&user_msg_id),
                 json_string(&principal.user_id),
                 is_first_turn,
+            ),
+        )
+    }
+
+    /// Side-effect-free voice warmup prepare: resolves the exact voice model, upstream URL,
+    /// and system/history prefix with `max_tokens=1` WITHOUT writing any message to the database.
+    fn handle_voice_warmup(
+        &self,
+        req: &HttpRequest,
+        json: &crate::json::JsonValue,
+        conv_id: &str,
+    ) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let is_admin = principal.role == Role::Admin;
+        if !conv_id.is_empty() {
+            if let Err(e) =
+                self.conversations
+                    .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
+            {
+                let code = if matches!(e, ConversationError::Forbidden) {
+                    403
+                } else {
+                    404
+                };
+                return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
+            }
+        }
+        let requested_model = json
+            .get_str("model_id")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                json.get("models").and_then(|m| {
+                    m.get_str("normal")
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| m.get_str("chat").filter(|s| !s.trim().is_empty()))
+                        .or_else(|| m.get_str("chitchat").filter(|s| !s.trim().is_empty()))
+                        .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
+                })
+            });
+        let bindings = self
+            .model_catalog
+            .list_role_bindings(&principal.user_id)
+            .unwrap_or_default();
+        let chitchat_model_id = bindings
+            .iter()
+            .find(|b| b.role == "chitchat")
+            .map(|b| b.model_id.clone());
+        let effective_requested = requested_model.or(chitchat_model_id.as_deref());
+        let (chosen_model, target) = match self
+            .model_catalog
+            .resolve_chat_target(&principal.user_id, effective_requested)
+        {
+            Ok(v) => v,
+            Err(msg) => return HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg),
+        };
+
+        let raw_messages = if conv_id.is_empty() {
+            Vec::new()
+        } else {
+            self.conversations.get_messages(conv_id)
+        };
+        let mut ctx_messages: Vec<ai_runtime::context::ContextMessage> =
+            Vec::with_capacity(raw_messages.len() + 2);
+        let has_leading_system = raw_messages
+            .first()
+            .map(|m| m.role == "system")
+            .unwrap_or(false);
+        if !has_leading_system {
+            let sys_prompt =
+                ai_runtime::context::build_system_prompt(true, json.get_str("system_prompt"));
+            ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
+        }
+        for m in raw_messages {
+            ctx_messages.push(ai_runtime::context::ContextMessage::new(m.role, m.content));
+        }
+        ctx_messages.push(ai_runtime::context::ContextMessage::new("user", "hi"));
+        let history: Vec<StreamChatMessage> = ai_runtime::context::trim_history_by_budget(
+            &ctx_messages,
+            ai_runtime::context::HistoryBudget::voice(),
+        )
+        .into_iter()
+        .map(|m| StreamChatMessage::new(m.role, m.content))
+        .collect();
+
+        let mut stream_req = StreamChatRequest::from_target(&target, history, true);
+        stream_req.max_tokens = Some(1);
+        stream_req.include_usage = false;
+        let url = match stream_req.chat_completions_url() {
+            Ok(u) => u,
+            Err(err) => return HttpResponse::error(400, "INVALID_UPSTREAM", &err),
+        };
+        let payload_json = crate::modules::llm_stream::build_stream_request_payload(&stream_req);
+        let api_key = stream_req.api_key.as_deref().unwrap_or("");
+        HttpResponse::json(
+            200,
+            format!(
+                r#"{{"url":{},"api_key":{},"payload_json":{},"model_id":{},"warmup":true}}"#,
+                json_string(&url),
+                json_string(api_key),
+                json_string(&payload_json),
+                json_string(&chosen_model.id),
             ),
         )
     }

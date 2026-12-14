@@ -150,6 +150,41 @@ impl TtsClient {
         }
     }
 
+    /// Sends a minimal single-character synthesis request to CosyVoice2 and discards the audio
+    /// to wake the GPU from idle power states and keep the speaker prompt warm before Turn 2.
+    pub async fn warmup_cosyvoice(&self, voice_id: &str) -> Result<(String, u64), String> {
+        let route = resolve_voice_route(voice_id);
+        let speaker = match route {
+            TtsVoiceRoute::CosyVoice2 { speaker } => speaker,
+            TtsVoiceRoute::EdgeTts { .. } => return Ok(("edge-skip".to_string(), 0)),
+        };
+        let started = Instant::now();
+        let url = format!("{}/tts", self.base_url.trim_end_matches('/'));
+        let payload = serde_json::json!({
+            "text": "嗯",
+            "voice": speaker,
+            "format": "pcm",
+            "speed": 1.0,
+        });
+        let mut req = self
+            .http
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(12))
+            .json(&payload);
+        if !self.app_secret.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.app_secret));
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("TTS warmup request failed: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("TTS warmup HTTP {}", resp.status()));
+        }
+        let _ = resp.bytes().await;
+        Ok((speaker, started.elapsed().as_millis() as u64))
+    }
+
     /// Synthesizes a single speech clause and streams 24kHz PCM directly into `sink`.
     #[allow(clippy::too_many_arguments)]
     pub async fn stream_clause<S: PcmAudioSink>(
