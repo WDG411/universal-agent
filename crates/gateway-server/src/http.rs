@@ -355,6 +355,9 @@ impl GatewayApp {
                     self.handle_delete_knowledge_document(req, kb_id, doc_id)
                 }
                 ("POST", [kb_id, "search"]) => {
+                    if let Err(resp) = self.authenticate(req) {
+                        return resp;
+                    }
                     let query = parse_json(&req.body)
                         .ok()
                         .and_then(|j| j.get_str("query").map(|s| s.to_string()))
@@ -880,5 +883,90 @@ mod tests {
         let mut cursor = std::io::Cursor::new(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".as_slice());
         let decoded = read_chunked_body(&mut cursor, 1024).unwrap();
         assert_eq!(String::from_utf8(decoded).unwrap(), "hello world");
+    }
+
+    #[test]
+    fn change_password_requires_valid_old_password_and_revokes_sessions() {
+        let (app, _, _, _, _) = build_test_app();
+        let reg = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/register")
+                .with_body(r#"{"username":"pwuser","email":"pw@a.io","password":"OldPassword1!"}"#),
+        );
+        assert_eq!(reg.status, 201);
+        let token = parse_json(&reg.body)
+            .unwrap()
+            .get_str("access_token")
+            .unwrap()
+            .to_string();
+        let bearer = format!("Bearer {}", token);
+
+        // Missing or empty old_password must be rejected with 400
+        let empty_old = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/change-password")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"old_password":"","new_password":"NewPassword123!"}"#),
+        );
+        assert_eq!(empty_old.status, 400);
+
+        let missing_old = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/change-password")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"new_password":"NewPassword123!"}"#),
+        );
+        assert_eq!(missing_old.status, 400);
+
+        // Wrong old_password must be rejected with 401
+        let wrong_old = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/change-password")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"old_password":"WrongPassword1!","new_password":"NewPassword123!"}"#),
+        );
+        assert_eq!(wrong_old.status, 401);
+
+        // Correct old_password succeeds and revokes existing session tokens
+        let ok_change = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/change-password")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"old_password":"OldPassword1!","new_password":"NewPassword123!"}"#),
+        );
+        assert_eq!(ok_change.status, 200);
+
+        // Old token must now be rejected
+        let me_after = app.handle_request(
+            &HttpRequest::new("GET", "/api/auth/me").with_header("Authorization", &bearer),
+        );
+        assert_eq!(me_after.status, 401);
+    }
+
+    #[test]
+    fn knowledge_base_search_requires_auth() {
+        let (app, _, _, _, _) = build_test_app();
+
+        // Unauthenticated search must return 401
+        let unauth = app.handle_request(
+            &HttpRequest::new("POST", "/api/knowledge/bases/kb_1/search")
+                .with_body(r#"{"query":"secret"}"#),
+        );
+        assert_eq!(unauth.status, 401);
+
+        // Authenticated search succeeds
+        let reg = app.handle_request(
+            &HttpRequest::new("POST", "/api/auth/register")
+                .with_body(r#"{"username":"kbuser","email":"kb@a.io","password":"Password123!"}"#),
+        );
+        assert_eq!(reg.status, 201);
+        let token = parse_json(&reg.body)
+            .unwrap()
+            .get_str("access_token")
+            .unwrap()
+            .to_string();
+        let bearer = format!("Bearer {}", token);
+
+        let authed = app.handle_request(
+            &HttpRequest::new("POST", "/api/knowledge/bases/kb_1/search")
+                .with_header("Authorization", &bearer)
+                .with_body(r#"{"query":"hello"}"#),
+        );
+        assert_eq!(authed.status, 200);
     }
 }

@@ -44,7 +44,7 @@ impl GatewayApp {
             .or_else(|| json.get_str("email_code"))
             .or_else(|| json.get_str("code"));
         if let Some(ref pg) = self.pg {
-            if !crate::modules::console_pg::is_registration_enabled(pg).unwrap_or(true) {
+            if !crate::modules::console_pg::is_registration_enabled(pg).unwrap_or(false) {
                 return HttpResponse::error(
                     403,
                     "REGISTRATION_DISABLED",

@@ -3,7 +3,7 @@
 //!
 //! Pure standard library (zero external crates, rustc 1.63.0 compatible).
 
-use crate::auth::{AuthPrincipal, AuthService, Role};
+use crate::auth::{AuthError, AuthPrincipal, AuthService, Role};
 use crate::console::ConsoleError;
 use crate::conversations::ConversationError;
 use crate::crypto::{parse_client_pubkey_header, unix_now_secs, wrap_optional_secret};
@@ -95,6 +95,13 @@ impl GatewayApp {
         };
         let old_password = json.get_str("old_password").unwrap_or("");
         let new_password = json.get_str("new_password").unwrap_or("");
+        if old_password.is_empty() {
+            return HttpResponse::error(
+                400,
+                "OLD_PASSWORD_REQUIRED",
+                "old_password is required",
+            );
+        }
         if new_password.len() < 8 {
             return HttpResponse::error(
                 400,
@@ -102,11 +109,13 @@ impl GatewayApp {
                 "new_password must be at least 8 characters",
             );
         }
-        if !old_password.is_empty() {
-            if let Some(user) = self.auth.user_store().find_by_id(&principal.user_id) {
-                if self.auth.login(&user.username, old_password).is_err() {
-                    return HttpResponse::error(401, "INVALID_CREDENTIALS", "old password mismatch");
-                }
+        match self.auth.verify_user_password(&principal.user_id, old_password) {
+            Ok(()) => {}
+            Err(AuthError::UserDisabled) => {
+                return HttpResponse::error(401, "ACCOUNT_DISABLED", "user account is disabled");
+            }
+            Err(_) => {
+                return HttpResponse::error(401, "INVALID_CREDENTIALS", "old password mismatch");
             }
         }
         if let Some(ref pg) = self.pg {
@@ -118,6 +127,7 @@ impl GatewayApp {
             ) {
                 Ok(key_ver) => {
                     let _ = store.revoke_all_user_sessions(&principal.user_id);
+                    self.auth.revoke_all_user_sessions(&principal.user_id);
                     HttpResponse::json(
                         200,
                         format!(r#"{{"changed":true,"password_key_version":{}}}"#, key_ver),
@@ -139,6 +149,7 @@ impl GatewayApp {
                         ver,
                         unix_now_secs(),
                     );
+                    self.auth.revoke_all_user_sessions(&principal.user_id);
                     HttpResponse::json(
                         200,
                         format!(r#"{{"changed":true,"password_key_version":{}}}"#, ver),

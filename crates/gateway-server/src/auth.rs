@@ -151,6 +151,16 @@ impl InMemoryUserStore {
         let mut guard = self.healthy.write().unwrap_or_else(|e| e.into_inner());
         *guard = status;
     }
+
+    pub fn set_active(&self, user_id: &str, is_active: bool) -> bool {
+        let mut guard = self.users.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(user) = guard.get_mut(user_id) {
+            user.is_active = is_active;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl Default for InMemoryUserStore {
@@ -314,11 +324,14 @@ impl SessionStore for InMemorySessionStore {
     }
 }
 
+const MAX_EMAIL_CODE_ATTEMPTS: u8 = 5;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EmailCodeEntry {
     code: String,
     issued_at: u64,
     expires_at: u64,
+    failed_attempts: u8,
 }
 
 /// Core authentication & RBAC service.
@@ -366,6 +379,27 @@ impl AuthService {
     }
 
 
+    fn generate_random_6digit_code() -> Result<String, AuthError> {
+        use std::io::Read;
+        let mut f = std::fs::File::open("/dev/urandom").map_err(|_| {
+            AuthError::InvalidInput("failed to open /dev/urandom for verification code".to_string())
+        })?;
+        const RANGE: u32 = 900_000;
+        const LIMIT: u32 = u32::MAX - (u32::MAX % RANGE);
+        let mut buf = [0u8; 4];
+        loop {
+            f.read_exact(&mut buf).map_err(|_| {
+                AuthError::InvalidInput(
+                    "failed to read /dev/urandom for verification code".to_string(),
+                )
+            })?;
+            let val = u32::from_le_bytes(buf);
+            if val < LIMIT {
+                return Ok(format!("{:06}", (val % RANGE) + 100_000));
+            }
+        }
+    }
+
     /// Issue a 6-digit email verification code (60s cooldown, 10min TTL).
     pub fn issue_email_code(&self, email: &str) -> Result<String, AuthError> {
         let email_norm = email.trim().to_ascii_lowercase();
@@ -377,24 +411,21 @@ impl AuthService {
             .email_codes
             .write()
             .unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, entry| now <= entry.expires_at);
         if let Some(existing) = guard.get(&email_norm) {
             let elapsed = now.saturating_sub(existing.issued_at);
             if elapsed < 60 {
                 return Err(AuthError::RateLimited(60 - elapsed));
             }
         }
-        let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
-        let entropy = now
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(seq.wrapping_mul(1442695040888963407))
-            ^ (email_norm.len() as u64).wrapping_mul(0x9e3779b97f4a7c15);
-        let code = format!("{:06}", (entropy % 900_000) + 100_000);
+        let code = Self::generate_random_6digit_code()?;
         guard.insert(
             email_norm,
             EmailCodeEntry {
                 code: code.clone(),
                 issued_at: now,
                 expires_at: now + 600,
+                failed_attempts: 0,
             },
         );
         Ok(code)
@@ -414,16 +445,29 @@ impl AuthService {
             .email_codes
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let entry = guard.get(&email_norm).cloned().ok_or_else(|| {
-            AuthError::InvalidVerificationCode("code not found or expired".to_string())
-        })?;
-        if now > entry.expires_at {
-            guard.remove(&email_norm);
-            return Err(AuthError::InvalidVerificationCode(
-                "code has expired".to_string(),
-            ));
-        }
-        if !crate::crypto::constant_time_eq(entry.code.as_bytes(), code_norm.as_bytes()) {
+        guard.retain(|_, entry| now <= entry.expires_at);
+        let matched = {
+            let entry = guard.get_mut(&email_norm).ok_or_else(|| {
+                AuthError::InvalidVerificationCode("code not found or expired".to_string())
+            })?;
+            if crate::crypto::constant_time_eq(entry.code.as_bytes(), code_norm.as_bytes()) {
+                true
+            } else {
+                entry.failed_attempts = entry.failed_attempts.saturating_add(1);
+                false
+            }
+        };
+        if !matched {
+            let locked_out = guard
+                .get(&email_norm)
+                .map(|e| e.failed_attempts >= MAX_EMAIL_CODE_ATTEMPTS)
+                .unwrap_or(false);
+            if locked_out {
+                guard.remove(&email_norm);
+                return Err(AuthError::InvalidVerificationCode(
+                    "too many failed attempts; verification code invalidated".to_string(),
+                ));
+            }
             return Err(AuthError::InvalidVerificationCode(
                 "incorrect verification code".to_string(),
             ));
@@ -529,7 +573,37 @@ impl AuthService {
         })
     }
 
-    /// Verify JWT and ensure its backing session has not been revoked.
+    /// Verify a plaintext password directly against the user's stored SEC-01 ciphertext
+    /// without creating a new session.
+    pub fn verify_user_password(&self, user_id: &str, password: &str) -> Result<(), AuthError> {
+        let user = self
+            .users
+            .find_by_id(user_id)
+            .ok_or(AuthError::InvalidCredentials)?;
+        if !user.is_active {
+            return Err(AuthError::UserDisabled);
+        }
+        let (_, stored_plain) = self.cipher.decrypt_reversible(&user.password_hash)?;
+        if !crate::crypto::constant_time_eq(&stored_plain, password.as_bytes()) {
+            return Err(AuthError::InvalidCredentials);
+        }
+        Ok(())
+    }
+
+    /// Revoke all in-memory access and refresh sessions belonging to `user_id`.
+    pub fn revoke_all_user_sessions(&self, user_id: &str) -> usize {
+        {
+            let mut map = self
+                .mem_refresh_tokens
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, (_, uid, _, _)| uid != user_id);
+        }
+        self.sessions.revoke_all_for_user(user_id, unix_now_secs())
+    }
+
+    /// Verify JWT, ensure its backing session has not been revoked, and confirm
+    /// the user still exists and is active (reflecting their current role).
     pub fn verify_token(&self, token: &str) -> Result<AuthPrincipal, AuthError> {
         let now = unix_now_secs();
         let claims = verify_jwt_hs256(token, &self.jwt_secret, now)
@@ -541,12 +615,17 @@ impl AuthService {
         if sess.revoked_at.is_some() || now >= sess.expires_at {
             return Err(AuthError::SessionRevoked);
         }
-        let role = Role::parse(&claims.role)
-            .ok_or_else(|| AuthError::InvalidToken("unknown role".to_string()))?;
+        let user = self
+            .users
+            .find_by_id(&claims.sub)
+            .ok_or_else(|| AuthError::InvalidToken("user no longer exists".to_string()))?;
+        if !user.is_active {
+            return Err(AuthError::UserDisabled);
+        }
         Ok(AuthPrincipal {
             user_id: claims.sub,
             session_id: claims.jti,
-            role,
+            role: user.role,
         })
     }
 
@@ -744,5 +823,64 @@ mod tests {
         );
         assert!(AuthService::require_role(&admin_p, Role::User).is_ok());
         assert!(AuthService::require_role(&admin_p, Role::Admin).is_ok());
+    }
+
+    #[test]
+    fn disabled_user_jwt_rejected_and_role_changes_reflected() {
+        let users = Arc::new(InMemoryUserStore::new());
+        let sessions = Arc::new(InMemorySessionStore::new());
+        let cipher = Arc::new(StdCipherEngine::new(1, b"sec01-test-master-key-32bytes!!!"));
+        let auth = AuthService::new(
+            users.clone(),
+            sessions,
+            cipher,
+            b"jwt-secret-32bytes-test-key!!!!!".to_vec(),
+            3600,
+        );
+
+        let u = auth
+            .register("bob", "bob@example.com", "Secret123!", Role::Admin)
+            .expect("register");
+        let login = auth.login("bob", "Secret123!").expect("login");
+        let p = auth.verify_token(&login.access_token).expect("active admin");
+        assert_eq!(p.role, Role::Admin);
+
+        // Role demotion is reflected immediately without trusting stale JWT claims.role
+        users
+            .update_role(&u.id, Role::User, unix_now_secs())
+            .expect("demote");
+        let p2 = auth.verify_token(&login.access_token).expect("demoted");
+        assert_eq!(p2.role, Role::User);
+
+        // Disabling the user immediately rejects previously issued JWTs
+        assert!(users.set_active(&u.id, false));
+        assert_eq!(
+            auth.verify_token(&login.access_token),
+            Err(AuthError::UserDisabled)
+        );
+    }
+
+    #[test]
+    fn email_otp_five_attempt_lockout_invalidates_code() {
+        let auth = setup_auth();
+        let code = auth
+            .issue_email_code("otp-user@example.com")
+            .expect("issue code");
+        assert_eq!(code.len(), 6);
+        assert!(code.chars().all(|c| c.is_ascii_digit()));
+
+        let wrong_code = if code == "000000" { "999999" } else { "000000" };
+        for _ in 0..5 {
+            assert!(matches!(
+                auth.verify_email_code("otp-user@example.com", wrong_code),
+                Err(AuthError::InvalidVerificationCode(_))
+            ));
+        }
+
+        // After 5 failed attempts, even the real code must be rejected
+        assert!(matches!(
+            auth.verify_email_code("otp-user@example.com", &code),
+            Err(AuthError::InvalidVerificationCode(_))
+        ));
     }
 }

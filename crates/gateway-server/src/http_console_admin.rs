@@ -368,9 +368,12 @@ impl GatewayApp {
         if let Err(e) = pg.query(&role_sql) {
             return HttpResponse::error(400, "ROLE_ASSIGN_FAILED", &e);
         }
-        if status == "disabled" || raw_password.is_some() {
+        let role_demoted = target_is_admin && role_code != "admin";
+        if status == "disabled" || raw_password.is_some() || role_demoted {
+            let target_uid_str = target_uid.to_string();
             let store = PgRefreshSessionStore::new(pg.clone());
-            let _ = store.revoke_all_user_sessions(&target_uid.to_string());
+            let _ = store.revoke_all_user_sessions(&target_uid_str);
+            self.auth.revoke_all_user_sessions(&target_uid_str);
         }
         match self.fetch_console_user_json(pg, target_uid, req.header("x-client-pubkey")) {
             Ok(body) => HttpResponse::json(200, body),
@@ -438,8 +441,10 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "STATUS_UPDATE_FAILED", &e),
         }
         if status == "disabled" {
+            let target_uid_str = target_uid.to_string();
             let store = PgRefreshSessionStore::new(pg.clone());
-            let _ = store.revoke_all_user_sessions(&target_uid.to_string());
+            let _ = store.revoke_all_user_sessions(&target_uid_str);
+            self.auth.revoke_all_user_sessions(&target_uid_str);
         }
         match self.fetch_console_user_json(pg, target_uid, req.header("x-client-pubkey")) {
             Ok(body) => HttpResponse::json(200, body),
@@ -470,6 +475,7 @@ impl GatewayApp {
                 revoked += n;
             }
         }
+        revoked += self.auth.revoke_all_user_sessions(&target_uid);
         HttpResponse::json(200, format!(r#"{{"ok":true,"revoked_sessions":{}}}"#, revoked))
     }
 
@@ -511,8 +517,10 @@ impl GatewayApp {
         ) {
             return HttpResponse::error(400, e.code(), &e.to_string());
         }
+        let target_uid_str = target_uid.to_string();
         let store = PgRefreshSessionStore::new(pg.clone());
-        let _ = store.revoke_all_user_sessions(&target_uid.to_string());
+        let _ = store.revoke_all_user_sessions(&target_uid_str);
+        self.auth.revoke_all_user_sessions(&target_uid_str);
         let sql = format!("DELETE FROM identity.users WHERE id = {} RETURNING id", target_uid);
         match pg.query(&sql) {
             Ok(rows) if rows.is_empty() => HttpResponse::error(404, "USER_NOT_FOUND", "user not found"),

@@ -440,6 +440,7 @@ impl GatewayApp {
                 arr.iter()
                     .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
                     .filter(|s| !s.is_empty())
+                    .take(50)
                     .collect()
             })
             .unwrap_or_default();
@@ -455,7 +456,13 @@ impl GatewayApp {
             Err(resp) => return resp,
         };
         let quoted_kbs: Vec<String> = kb_ids.iter().map(|id| pg_quote(id)).collect();
-        let like_pattern = format!("%{}%", query.replace('%', "\\%").replace('_', "\\_"));
+        let like_pattern = format!(
+            "%{}%",
+            query
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
         let sql = format!(
             "SELECT pc.id::text AS parent_id, d.kb_id::text AS kb_id, pc.doc_id::text AS doc_id, \
              d.file_name, pc.section_path::text AS section_path, pc.content \

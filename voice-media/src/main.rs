@@ -330,7 +330,9 @@ async fn handle_http_connection(
             }
         }
         ("POST", "/v1/sessions/join") => {
-            if !internal_secret.is_empty() && auth_header != internal_secret {
+            if internal_secret.is_empty()
+                || !constant_time_eq(auth_header.as_bytes(), internal_secret.as_bytes())
+            {
                 (
                     "HTTP/1.1 401 Unauthorized",
                     "{\"status\":\"unauthorized\"}".to_string(),
@@ -355,7 +357,9 @@ async fn handle_http_connection(
             }
         }
         ("POST", "/v1/sessions/leave") => {
-            if !internal_secret.is_empty() && auth_header != internal_secret {
+            if internal_secret.is_empty()
+                || !constant_time_eq(auth_header.as_bytes(), internal_secret.as_bytes())
+            {
                 (
                     "HTTP/1.1 401 Unauthorized",
                     "{\"status\":\"unauthorized\"}".to_string(),
@@ -397,6 +401,17 @@ async fn handle_http_connection(
         .map_err(|e| e.to_string())?;
     write_half.flush().await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 async fn serve_on_listener(
@@ -461,6 +476,14 @@ fn main() {
             bind_addr,
             max_requests,
         } => {
+            let app_secret_key = env::var("APP_SECRET_KEY").unwrap_or_default();
+            if app_secret_key.trim().is_empty() {
+                eprintln!(
+                    "agent-react voice-media FATAL: APP_SECRET_KEY must be set and non-empty in --serve mode"
+                );
+                std::process::exit(1);
+            }
+
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -472,7 +495,6 @@ fn main() {
                     .unwrap_or_else(|_| "http://127.0.0.1:18000".to_string());
                 let cosyvoice_base_url = env::var("COSYVOICE_ENDPOINT")
                     .unwrap_or_else(|_| "http://127.0.0.1:19880".to_string());
-                let app_secret_key = env::var("APP_SECRET_KEY").unwrap_or_default();
 
                 let engine = VoiceEngine::new(VoiceEngineConfig {
                     gateway_base_url,
