@@ -1,7 +1,6 @@
 package com.agentreact.android.voice
 
 import com.agentreact.android.core.audio.AudioRoute
-import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
 
 /**
@@ -14,14 +13,14 @@ sealed interface VoiceTransportEvent {
     data class Disconnected(val reason: String? = null) : VoiceTransportEvent
     data class SessionReady(
         val sessionId: String,
-        val outputSampleRate: Int = NativeAudioEngine.DEFAULT_OUTPUT_SAMPLE_RATE,
+        val outputSampleRate: Int = VoiceSignalingCodec.DEFAULT_OUTPUT_SAMPLE_RATE,
     ) : VoiceTransportEvent
     data class ConnectionQualityChanged(val quality: String) : VoiceTransportEvent
     data class PartialTranscript(val text: String) : VoiceTransportEvent
     data class Transcript(val text: String) : VoiceTransportEvent
     data class SoftPause(
         val turnId: String? = null,
-        val fadeOutMs: Int = NativeAudioEngine.DEFAULT_FADE_DURATION_MS,
+        val fadeOutMs: Int = VoiceSignalingCodec.DEFAULT_FADE_DURATION_MS,
     ) : VoiceTransportEvent
     data class HardCancel(
         val turnId: String? = null,
@@ -36,13 +35,13 @@ sealed interface VoiceTransportEvent {
         val ttfaMs: Int? = null,
         val e2eMs: Int? = null,
     ) : VoiceTransportEvent
-    data object AudioAbort : VoiceTransportEvent
     data class Error(
         val message: String,
         val code: String? = null,
     ) : VoiceTransportEvent
     data object Done : VoiceTransportEvent
     data class TransportModeChanged(val label: String, val managesNativeAudio: Boolean) : VoiceTransportEvent
+    data class LocalAmplitudeChanged(val amplitude: Float) : VoiceTransportEvent
     data class LocalAudioState(
         val speaking: Boolean,
         val amplitude: Float,
@@ -58,8 +57,6 @@ interface VoiceTransport {
     fun connect(
         threadId: String,
         prefs: AppPreferences,
-        clientAsr: Boolean = false,
-        onCapturedAudio: ((samples: FloatArray, sampleRate: Int, rmsAmplitude: Float) -> Unit)? = null,
         onEvent: (VoiceTransportEvent) -> Unit,
     )
 
@@ -67,7 +64,6 @@ interface VoiceTransport {
     fun setMuted(muted: Boolean) {}
     fun setAudioRoute(route: AudioRoute) {}
     fun setRemoteAudioVolume(volume: Float) {}
-    fun sendTextTurn(text: String)
     fun sendInterrupt()
     fun close()
     fun release() {

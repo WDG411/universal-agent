@@ -1,6 +1,5 @@
 package com.agentreact.android.voice
 
-import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -18,8 +17,8 @@ import kotlinx.serialization.json.longOrNull
 
 /**
  * 语音全双工下行 DataChannel 信令事件模型（纯 JVM）：
- * 完整覆盖 10 种标准事件：
- * `session_ready`、`vad_state`、`transcript_partial`、`transcript_final`、
+ * 完整覆盖 11 种标准事件：
+ * `session_ready`、`vad_state`、`turn_start`、`transcript_partial`、`transcript_final`、
  * `soft_pause`、`hard_cancel`、`resume_playback`、`assistant_token`、`turn_done`、`error`。
  */
 sealed interface VoiceSignalingMessage {
@@ -29,7 +28,7 @@ sealed interface VoiceSignalingMessage {
 
     data class SessionReady(
         val sessionId: String = "",
-        val outputSampleRate: Int = NativeAudioEngine.DEFAULT_OUTPUT_SAMPLE_RATE,
+        val outputSampleRate: Int = VoiceSignalingCodec.DEFAULT_OUTPUT_SAMPLE_RATE,
         override val turnId: String? = null,
         override val seq: Long = 0L,
         override val timestampMs: Long = 0L,
@@ -66,7 +65,7 @@ sealed interface VoiceSignalingMessage {
 
     data class SoftPause(
         override val turnId: String?,
-        val fadeOutMs: Int = NativeAudioEngine.DEFAULT_FADE_DURATION_MS,
+        val fadeOutMs: Int = VoiceSignalingCodec.DEFAULT_FADE_DURATION_MS,
         override val seq: Long = 0L,
         override val timestampMs: Long = 0L,
     ) : VoiceSignalingMessage
@@ -99,20 +98,6 @@ sealed interface VoiceSignalingMessage {
         override val timestampMs: Long = 0L,
     ) : VoiceSignalingMessage
 
-    data class AudioMeta(
-        override val turnId: String?,
-        val seqNum: Int,
-        val mediaType: String,
-        override val seq: Long = 0L,
-        override val timestampMs: Long = 0L,
-    ) : VoiceSignalingMessage
-
-    data class AudioAbort(
-        override val turnId: String?,
-        override val seq: Long = 0L,
-        override val timestampMs: Long = 0L,
-    ) : VoiceSignalingMessage
-
     data class Error(
         override val turnId: String?,
         val message: String,
@@ -124,7 +109,7 @@ sealed interface VoiceSignalingMessage {
 
 /**
  * 统一 `turn_id` 串帧门控（线程安全）：
- * - 在打断后开启 `suppressStaleUntilNextTurn`，丢弃旧轮次残余文本与音频帧，直到下一轮开始；
+ * - 在打断后开启 `suppressStaleUntilNextTurn`，丢弃旧轮次残余文本与事件，直到下一轮 `turn_start` 到来；
  * - 统一 `turn_done` 帧的 `activeTurnId` 清零语义。
  */
 class VoiceTurnGate {
@@ -159,7 +144,7 @@ class VoiceTurnGate {
     }
 
     /**
-     * 判断指定 `incomingTurnId` 的帧是否应被丢弃（不修改状态，适用于二进制音频帧过滤）。
+     * 判断指定 `incomingTurnId` 的帧是否应被丢弃（不修改状态）。
      */
     fun shouldDrop(incomingTurnId: String?): Boolean = synchronized(lock) {
         if (suppressStaleUntilNextTurn) return@synchronized true
@@ -198,15 +183,19 @@ class VoiceTurnGate {
 
 /**
  * 纯 JVM 语音信令编解码器：
- * - 支持上行控制帧构造（`session_start` / `speech_end` / `text_turn` / `interrupt`）；
- * - 支持全部 10 种标准 DataChannel 事件的规范编码与多形态 JSON 解码（Proto3 oneof、`{type, payload}`、扁平 JSON）。
+ * - 支持上行控制帧构造（`session_start` / `interrupt`）；
+ * - 支持全部 11 种标准 DataChannel 事件的规范编码与多形态 JSON 解码（Proto3 oneof、`{type, payload}`、扁平 JSON）。
  */
 object VoiceSignalingCodec {
+    const val DEFAULT_OUTPUT_SAMPLE_RATE = 24_000
+    const val DEFAULT_FADE_DURATION_MS = 30
+
     private val defaultJson = Json { ignoreUnknownKeys = true }
 
     private val ONEOF_EVENT_KEYS = listOf(
         "session_ready",
         "vad_state",
+        "turn_start",
         "transcript_partial",
         "transcript_final",
         "soft_pause",
@@ -220,13 +209,10 @@ object VoiceSignalingCodec {
     fun encodeSessionStart(
         threadId: String,
         prefs: AppPreferences,
-        clientTts: Boolean,
-        streamPcm: Boolean = true,
     ): JsonObject = buildJsonObject {
         put("type", JsonPrimitive("session_start"))
         put("thread_id", JsonPrimitive(threadId))
         put("asr_model_id", JsonPrimitive(prefs.selectedAsrId))
-        put("asr_mode", JsonPrimitive(prefs.serverAsrMode.wireValue))
         if (prefs.selectedVoiceIsSystem) {
             put("system_model_id", JsonPrimitive(prefs.selectedVoiceId))
             put("voice_id", JsonNull)
@@ -235,10 +221,6 @@ object VoiceSignalingCodec {
             put("system_model_id", JsonNull)
         }
         put("speed", JsonPrimitive(prefs.speechSpeed.toDouble()))
-        if (streamPcm) {
-            put("stream_pcm", JsonPrimitive(true))
-        }
-        put("client_tts", JsonPrimitive(clientTts))
         put(
             "kb_ids",
             buildJsonArray {
@@ -246,25 +228,14 @@ object VoiceSignalingCodec {
             },
         )
         val filteredModels = prefs.selectedModels.filterValues { it.isNotBlank() }
-        if (filteredModels.isNotEmpty() || !streamPcm) {
-            put(
-                "models",
-                buildJsonObject {
-                    filteredModels.forEach { (role, modelId) ->
-                        put(role, JsonPrimitive(modelId))
-                    }
-                },
-            )
-        }
-    }
-
-    fun encodeSpeechEnd(): JsonObject = buildJsonObject {
-        put("type", JsonPrimitive("speech_end"))
-    }
-
-    fun encodeTextTurn(text: String): JsonObject = buildJsonObject {
-        put("type", JsonPrimitive("text_turn"))
-        put("text", JsonPrimitive(text))
+        put(
+            "models",
+            buildJsonObject {
+                filteredModels.forEach { (role, modelId) ->
+                    put(role, JsonPrimitive(modelId))
+                }
+            },
+        )
     }
 
     fun encodeInterrupt(): JsonObject = buildJsonObject {
@@ -272,7 +243,7 @@ object VoiceSignalingCodec {
     }
 
     /**
-     * 将 10 种标准 DataChannel 事件编码为规范 Proto3 JSON oneof 格式。
+     * 将 11 种标准 DataChannel 事件编码为规范 Proto3 JSON oneof 格式。
      */
     fun encodeDownstream(event: VoiceSignalingMessage): JsonObject = buildJsonObject {
         put("seq", JsonPrimitive(event.seq))
@@ -295,6 +266,14 @@ object VoiceSignalingCodec {
                         put("speaking", JsonPrimitive(event.speaking))
                         put("amplitude", JsonPrimitive(event.amplitude))
                         put("turn_complete_prob", JsonPrimitive(event.turnCompleteProb))
+                    },
+                )
+            }
+            is VoiceSignalingMessage.TurnStart -> {
+                put(
+                    "turn_start",
+                    buildJsonObject {
+                        put("turn_id", JsonPrimitive(event.turnId.orEmpty()))
                     },
                 )
             }
@@ -371,20 +350,6 @@ object VoiceSignalingCodec {
                     },
                 )
             }
-            is VoiceSignalingMessage.TurnStart -> {
-                put("type", JsonPrimitive("turn_start"))
-                event.turnId?.let { put("turn_id", JsonPrimitive(it)) }
-            }
-            is VoiceSignalingMessage.AudioMeta -> {
-                put("type", JsonPrimitive("audio_meta"))
-                event.turnId?.let { put("turn_id", JsonPrimitive(it)) }
-                put("seq", JsonPrimitive(event.seqNum))
-                put("media_type", JsonPrimitive(event.mediaType))
-            }
-            is VoiceSignalingMessage.AudioAbort -> {
-                put("type", JsonPrimitive("audio_abort"))
-                event.turnId?.let { put("turn_id", JsonPrimitive(it)) }
-            }
         }
     }
 
@@ -405,7 +370,7 @@ object VoiceSignalingCodec {
             "session_ready" -> {
                 val sessionId = payload["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val sampleRate = payload["output_sample_rate"]?.jsonPrimitive?.intOrNull
-                    ?: NativeAudioEngine.DEFAULT_OUTPUT_SAMPLE_RATE
+                    ?: DEFAULT_OUTPUT_SAMPLE_RATE
                 VoiceSignalingMessage.SessionReady(
                     sessionId = sessionId,
                     outputSampleRate = sampleRate,
@@ -454,7 +419,7 @@ object VoiceSignalingCodec {
             }
             "soft_pause" -> {
                 val fadeOutMs = payload["fade_out_ms"]?.jsonPrimitive?.intOrNull
-                    ?: NativeAudioEngine.DEFAULT_FADE_DURATION_MS
+                    ?: DEFAULT_FADE_DURATION_MS
                 VoiceSignalingMessage.SoftPause(
                     turnId = turnId,
                     fadeOutMs = fadeOutMs,
@@ -498,22 +463,6 @@ object VoiceSignalingCodec {
                     timestampMs = timestampMs,
                 )
             }
-            "audio_meta" -> {
-                val seqNum = payload["seq"]?.jsonPrimitive?.intOrNull ?: 0
-                val mediaType = payload["media_type"]?.jsonPrimitive?.contentOrNull ?: "audio/mpeg"
-                VoiceSignalingMessage.AudioMeta(
-                    turnId = turnId,
-                    seqNum = seqNum,
-                    mediaType = mediaType,
-                    seq = seq,
-                    timestampMs = timestampMs,
-                )
-            }
-            "audio_abort" -> VoiceSignalingMessage.AudioAbort(
-                turnId = turnId,
-                seq = seq,
-                timestampMs = timestampMs,
-            )
             "error" -> {
                 val msg = payload["message"]?.jsonPrimitive?.contentOrNull ?: defaultErrorMessage
                 val code = payload["code"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }

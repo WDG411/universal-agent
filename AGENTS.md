@@ -1,106 +1,53 @@
-# AGENTS.md — `agent-react`（Universal Agent 全栈一体化仓库）
+# AGENTS.md — `agent-react-android`（Android 客户端 `android` 分支）
 
-本文件用于指导任意 AI 编码代理（不依赖特定账号记忆或个人技能）在 `agent-react` 仓库中遵循既定架构、工程规范、UI 规范与 Gitee MCP 发版流程。
-在修改架构、接口或核心模块前，请先阅读 [docs/architecture.md](./docs/architecture.md) 与 [docs/protocol.md](./docs/protocol.md)。
+本文件用于指导 AI 编码代理在 `agent-react-android` 仓库（`android` 分支）中开展 Android 客户端开发、单测校验与 CI 发版协作。
 
----
+> **跨仓职责边界**：本分支仅维护 `android/` 客户端代码、`.github/workflows/android-build.yml` 及对应文档。全 Rust 后端网关、Web 前端、数据库架构与实时语音服务端全链路设计统一归档于 `agent-react` 主仓（语音全链路规范见主仓 `docs/voice/*`）；Dell G15 运维编排与语音排障归档于 `agent-react-ops` 仓（见 `docs/voice-runbook.md`）。
 
-## 1. 仓库布局
+## 1. 仓库焦点与分层约束
+
+核心代码全部位于 `android/app/src/main/java/com/agentreact/android/`：
 
 ```text
-agent-react/
-├── backend/    # FastAPI + LangChain / LangGraph + PostgreSQL + Milvus 3.0 + Redis + RAG + 语音 + RBAC + 邮箱池 + 数据大屏
-├── frontend/   # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts
-├── deploy/     # Docker Compose（Postgres 容器 learn-agent-postgres / 库与用户 learn_agent）、初始化基线 SQL 与增量迁移目录
-├── docs/       # 架构蓝图（architecture.md）、数据库字典（database.md）、契约（protocol.md、deploy-contract.md）与代理规范（agents/）
-└── scripts/    # 跨账号复用的自动化脚本：gitee_mcp.py（发版）、db_migrate.py（PostgreSQL 增量迁移）
+android/app/src/main/java/com/agentreact/android/
+├── di/             # AppContainer：统一装配存储、网络、Repository、媒体与 LiveKit 语音工厂
+├── core/           # network（AuthorizedHttpTransport/SseStreamClient/PreferencesStore）、media、audio、update
+├── data/repository/ # 6 个领域 Repository（Auth / Chat / Knowledge / ModelConsole / AdminConsole / VoiceConfig）
+├── voice/          # VoiceTransport、VoiceSignalingCodec、LiveKitVoiceTransport、VoiceCallController
+└── ui/             # Jetpack Compose + Material 3 页面、ViewModel 与主题组件
 ```
 
----
+### 架构与语音红线
 
-## 2. 后端约束（`backend/`）
+1. **单向依赖**：`ui -> (data/repository, voice) -> core`；`di/AppContainer.kt` 作为唯一手写装配点。
+2. **纯 LiveKit WebRTC + DataChannel Proto3 oneof JSON**：
+   - 仅支持 LiveKit WebRTC 音轨与可靠 DataChannel 信令（完整覆盖 11 种下行事件：`session_ready`、`vad_state`、`turn_start`、`transcript_partial`、`transcript_final`、`soft_pause`、`hard_cancel`、`resume_playback`、`assistant_token`、`turn_done`、`error`）。
+   - **禁止回引入**已删除的旧 WebSocket 语音帧（`AudioMeta` / `AudioAbort`）、端侧 Sherpa-ONNX 推理（`core/voice/*`、`VoiceAsrStrategy.kt`、`ServerAsrMode`、`clientAsr`）或 `NativeAudioEngine`。
+3. **服务端权威状态机**：
+   - `CallSessionFsm` 保持 9 态不可变模型（`OFF` / `CONNECTING` / `RECONNECTING` / `MUTED` / `LISTENING_IDLE` / `LISTENING_ACTIVE` / `THINKING` / `SPEAKING` / `SOFT_PAUSED`），配合 `VoiceTurnGate` 以 `turn_start` / `turn_done` 串帧门控。
+   - `LocalAmplitudeProcessor` 仅负责光球振幅显示；`userSpeaking` 的唯一真相源必须是服务端 `VadState`。
+   - 服务端双路精修（Silero VAD v5 + 后台流式 Paraformer + SenseVoiceSmall）不推草稿字幕；下行 TTS 严禁静默跨音色/跨引擎回退。
+4. **纯 JVM 可测性**：信令编解码（`VoiceSignalingCodec`）、状态机（`VoiceCallController`）、聊天归约器（`ChatStreamReducer`）、附件编排等核心逻辑保持无 Android 框架强依赖，确保 `./gradlew testDebugUnitTest` 快速稳定运行。
+5. **敏感信息保护**：严禁在代码、日志或文档中写入真实服务器用户名、明文密码、签名口令或 Token（统一使用 `$HOME` 与环境变量 / CI Secrets 名称）。
 
-- **环境管理**：使用 **Conda**（`environment.yml` + `requirements.txt`），**禁止**引入 `uv` 或生成 `uv.lock`。
-- **持久化、逻辑外键与异步**：
-  - 使用 Docker PostgreSQL（业务 Schema 为 `identity`、`conversation`、`knowledge`、`model_catalog`、`system`，LangGraph 使用 `checkpoint`）、Milvus 3.0 与 Redis；全异步 I/O；Windows 下 `uvicorn` 与 Worker 必须保留 `SelectorEventLoop`。
-  - **全库逻辑外键红线**：全库 SQL（`deploy/postgres/init/01-schema.sql`）与全部 SQLAlchemy ORM 模型**严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束**（由 `backend/tests/test_db_orm_alignment.py` 自动化门禁校验）。所有实体关联一致性与级联清理必须在后端仓储/服务层的数据库事务中显式完成（如 `ConsoleRepository.delete_user`、`delete_role`、`ChatThreadRepository.delete`、`KnowledgeRepository.delete_kb/delete_document`、`cleanup_expired_sessions`）。
-  - **Redis 基础设施（全部遵循可重建 + 故障静默降级原则）**：
-    - 两层解耦 RBAC 热点缓存：`rbac:user_roles:{user_id}` + `rbac:role_perms:{role_code}`（$O(1)$ 精准失效）；
-    - 控制台列表与配置缓存（`console:mail_accounts` 仅存密文、`console:roles`、`console:permissions`、`console:apis`、`console:announcements`、`sys:announcements:active`、`sys:setting:{key}`）与百炼配额缓存（`bailian:quotas:{platform_id}`，支持 `force_refresh`）；
-    - ZSET 原子滑动窗口限流（`enforce_rate_limit`）与关键创建接口 `Idempotency-Key` 幂等防重（`app/infra/idempotency.py`）；
-    - 对话 SSE 断线续传缓冲（Redis Streams `run:stream:{run_id}` + `GET /api/chat/runs/{run_id}/events` 按 `Last-Event-ID` 补拉）；
-    - 实时运行指标采集（HyperLogLog DAU + 5 分钟在线 ZSET + 日维度 HASH），由后台 `daily_metrics_flush` 定时幂等刷盘至 `system.daily_metrics`。
-- **RBAC、凭证加密与数据库迁移**：
-  - `identity` 下维护标准 RBAC 四表（`roles`、`permissions`、`role_permissions`、`user_roles`），每名用户单一主角色，后端接口统一通过 `Depends(require_permission("..."))` 鉴权。
-  - `identity.users.email` 为必填唯一字段，注册提供实时查重（`GET /api/auth/check-availability`）并强制校验 6 位 Redis 邮箱验证码；用户密码采用 `AES-256-GCM`（`aesgcm$`）可逆加密存库（兼容历史 Argon2 并在登录时自动升级）。
-  - 系统级治理表统一放在独立 `system` schema 下（`settings`、`announcements`、`mail_accounts`、`daily_metrics`、`schema_migrations`）；跨模块共享的 Fernet 凭据加解密原语统一位于 `app/core/crypto.py`（模型平台 API Key、SMTP 发信密码、个人 MinerU Token 共用）。
-  - **基线 + 增量迁移**：`deploy/postgres/init/01-schema.sql` 作为 v1.0 空库初始化基线；后续表结构演进统一向 `deploy/postgres/migrations/NNN_desc.sql` 追加只增不改的编号 SQL，通过 `python3 scripts/db_migrate.py up` 事务执行。
-- **分层与设计模式铁律**（由 `backend/tests/test_internal_imports.py` 自动化 AST 门禁强制校验）：
-  1. 模块内部遵循 `router -> service -> repository`。复杂模块按单一职责（SRP）拆分并对外提供 Facade（如 `modules/console/service.py` 组合 6 个子域服务，`modules/models/service.py` 组合百炼与语音子域服务，`modules/knowledge/service.py` 组合文档与向量清理协作者，`infra/speech/dashscope.py` 组合 `audio_codec.py` 与 `ws_protocol.py`）。
-  2. 禁止 `core` / `common` / `infra` 反向依赖 `modules`，禁止 `auth` 反向依赖 `console`；`modules/runs/engine/` 不导入 FastAPI、HTTP 路由或其他业务模块，所有业务仓储（`modules/**/*repository*.py`）禁止导入 FastAPI，运行时依赖由装配层通过上下文注入。
-  3. `app/main.py` 负责应用工厂和路由挂载，`app/bootstrap.py` 装配依赖与后台维护任务，`app/worker.py` 为独立入库 Worker 入口。统一执行图由 `build_main_graph(checkpointer)` 构建。
-- **模型、凭证与编排约束**：
-  - `app/infra/llm/` 获取模型必须显式传参，禁止隐式默认模型；启动期预热加载并输出结构化日志。
-  - **严格多租户凭证隔离**：服务端禁止提供云端模型 API Key 或 `MINERU_TOKEN` 的环境变量兜底；平台密钥加密保存在 `model_catalog.platforms`，个人 MinerU Token 加密保存在 `knowledge.user_settings`。
-  - 统一主图 `START → route_node → [chitchat | normal] → END`（`orchestrator-4`），回复实时逐 Token 直出前端，合规审核由 `StreamingComplianceMonitor` 在流式输出期间并行旁路执行并在命中违规时中断替换。
-  - 富版式文档（PDF / Office / 图片）严格使用 `mineru-open-sdk` 解析，未配置个人 MinerU Token 时明确报错。
-- **防腐层（ACL）**：严禁向前端透传 LangChain / LangGraph 原始对象。
+## 2. 本地校验与云端优先构建
 
----
+在 `android/` 目录下执行（建议将重型 Release 打包交给 GitHub Actions CI，本地按需执行单测与 Kotlin 编译校验）：
 
-## 3. 前端约束（`frontend/`）
+```bash
+./gradlew testDebugUnitTest --stacktrace
+./gradlew :app:compileDebugKotlin --stacktrace
+```
 
-- **品牌名称**：前端可见品牌统一为 **Universal Agent**。
-- **分层铁律**（由 `frontend/eslint.config.js` 的 `no-restricted-imports` 门禁强制校验）：
-  1. 依赖方向：`app -> features -> (protocol, shared)`。
-  2. 禁止 `shared` 反向依赖 `features` 或 `app`，禁止 `protocol` 反向依赖 `features`/`app`/`shared`；禁止 `features` 之间直接互相读写内部 Zustand store。
-- **状态、性能与通信**：
-  - 服务端持久数据走 TanStack Query（会话删除采用乐观更新即时切离）；实时流态与中断态走 Zustand，并由 `features/conversations/runtime/reducer.ts` 纯函数归约。
-  - 对话历史采用记忆化单轮组件（`ConversationTurnItem`）与稳定 `kbNameMap`，流式输出期间不重绘已完成的历史轮次。
-  - `src/protocol/` 按领域拆分（`api.ts`、`console.ts`、`events.ts`、`voice.ts`），**严禁使用 `any`**，字段与后端保持 `snake_case`。
-  - POST-SSE 统一通过 `shared/api/sse.ts` 解析 `id` / `event` / `data`，`useChatStream.ts` 自动基于 `Last-Event-ID` 做最多 3 次弱网断线续传；401 自动尝试刷新会话，公开鉴权路径除外。
-- **界面、字体、文案、统一表格与表单交互规范**：
-  - 遵循亮色控制台矩阵视觉令牌（主色 `#1D4ED8`，画布 `#F8FAFC`），图表统一使用 **Recharts**，不引入重型 UI 组件库。
-  - **字体与文案规范**：全站统一使用 `globals.css` 定义的 `--font-sans` / `--font-mono` 本地字体栈（等宽字体含中文回退，`font-mono` 输入框加 `placeholder:font-sans`）；不添加冗余说明文案、无意义标题/字数/更新时间徽章，界面可见文案句尾不加中文句号。
-  - 控制台菜单包含 7 大模块：数据大屏（`/console/analytics`，顶部采用「数据概览 / 运行明细」Tab）、用户管理、角色管理、接口管理（检查按钮并行核验后端 `/health` 与线上前端构建版本）、提示词管理（`/console/prompts`）、邮箱管理、公告管理，均按 RBAC 权限表驱动动态过滤。
-  - 下拉选择统一使用 `@/shared/components/ui/Select`，弹窗统一使用 `@/shared/components/ui/Dialog`，全局 Toast（Sonner）自适应宽度居中展示。
-  - **统一表格规范 (`DataTable`)**：全站列表统一复用 `@/shared/components/ui/DataTable` + `ColumnFilter`（基于 `@tanstack/react-table`），默认限制最大视口高度（`max-h-[calc(100dvh-13.5rem)]`）、表头粘性固定、分页栏常驻且默认 10 条/页；搜索框按需开启，启用时仅搜索单一最常用主字段（如用户名、角色、发件邮箱、公告标题、模型名、平台名）。
-  - **表单校验规范**：字段级校验错误与服务端字段冲突错误统一渲染在对应输入框下方小字（含红框与 `aria-invalid`），不堆叠在顶部横幅。
-  - **响应式与移动端优先适配**：
-    - 桌面端（`>= md`）右侧工作面板（`InspectorDrawer`）与聊天区共用容器、支持拖拽调节宽度并持久化，顶部为类内置浏览器多标签栏（固定不可关闭的 `SseInspectorView` + 动态可关闭的 `SourceTabView`，所有引用溯源统一在此打开）；
-    - 移动端（`< md`）会话列表与右侧面板走侧滑抽屉（会话列表无冗余关闭 `×`），顶部导航右侧仅保留侧边栏图标，输入框收敛为紧凑单行自适应增高；
-    - `shared/lib/visualViewport.ts` 统一适配 Chrome / Safari / Firefox 软键盘视口收缩与偏移，`useConversationScroll` 通过 `ResizeObserver` 联动消息区同步上移；控制台与设置页 `< sm` 走顶部横向滑动菜单，知识库 `< md` 走上下布局。
-- **交付门禁**：每次修改前端代码后，必须确保 `tsc -b` 与 `eslint` 0 errors。
+## 3. GitHub Actions CI 与发版规范
 
----
+- **工作流文件**：`.github/workflows/android-build.yml`
+- **PR 门禁**：触发 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug`，全部通过后方可合入。
+- **正式发版**：推送至 `android` 分支自动执行固定签名 `:app:assembleRelease`（消费 CI Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`APP_SECRET_KEY`、`DEPLOY_SECRET`），产物发布至 `android-dev` Pre-release 并触发服务端 Webhook 同步版本信息。
+- **混淆规则**：修改网络模型或序列化类时同步核查 `android/app/proguard-rules.pro`（已移除 `sherpa-onnx` 规则，保留 `kotlinx.serialization` 与 OkHttp/Okio 规则）。
 
-## 4. 前后端通信契约铁律
+## 4. 协作与交付原则
 
-- **RPC 风格**：所有接口统一 `/api/<模块>/<动作>`（**无 `/v1`**），**仅允许 `GET` 和 `POST`**，禁止 `PUT` / `PATCH` / `DELETE`。
-- **鉴权与归属校验**：业务接口强制 JWT，注册/查重/发码/登录/健康检查公开，刷新与登出使用受保护的会话 Cookie，涉及 `thread_id` / `run_id` / `kb_id` / `doc_id` 的操作必须校验归属权。
-- **契约同步**：修改接口或 SSE 事件时，按 `docs/protocol.md` → `backend/app/modules/*/schemas.py` → `frontend/src/protocol/` 顺序同步更新。
-
----
-
-## 5. AI 代理零弹窗执行与发版红线
-
-为最大限度避免终端审核弹窗并防止重复发版，所有 AI 代理在本仓库作业时必须遵守以下 5 条硬红线：
-
-1. **仓库放持久化工作区**：克隆在会话持久化目录（如 `repo/`），禁止放 `/tmp`。
-2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码、文档或 PR 正文。
-3. **严格分离“本地校验”与“远端发版”**：
-   - **第 1 步（纯本地校验，0 弹窗）**：先单独跑完 `pytest`（含 `backend/tests/test_internal_imports.py` 导包与分层边界门禁）+ `compileall` + `tsc -b` + `eslint`，**确认 100% 全绿**；绝不把未验证的测试和 `pr-ship` 拼在同一条命令里。
-   - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：先用文件工具写 `/tmp/ship.json`（使用 `"message"`、`"base": "main"`、`"deploy": "auto"` 或指定动作、`"push": true`、`"sync_base": true`），再执行唯一一句 `python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json` 完成切分支、暂存、提交、推送、提 PR、合并至 `main`、删远端分支与同步本地 `main`。
-4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件（`TOKEN=$(cat ...)`）、禁止把 token 拼入 URL、禁止使用 `git reset --hard`、`git branch -D`、`git push --force` 或 `rm -rf`。
-5. **单一主干 `main` 提 PR 合并**：不再维护 `dev` 分支；所有改动基于 `origin/main` 切特性分支开发，最终单次 `pr-ship` 提 PR 合并到 `main`（自动附带 `[deploy: ...]` 标签触发 Webhook 部署）。
-
----
-
-## Agent skills & 领域文档
-
-- **对外发布契约**：[docs/deploy-contract.md](docs/deploy-contract.md)（最小脱敏发布接口与验收契约）
-- **Gitee MCP 全流程**：[docs/agents/gitee-mcp-workflow.md](docs/agents/gitee-mcp-workflow.md)（配套脚本 `scripts/gitee_mcp.py`）
-- **数据库迁移规范**：[deploy/postgres/migrations/README.md](deploy/postgres/migrations/README.md)（配套脚本 `scripts/db_migrate.py`）
-- **Issue 追踪**：[docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)
-- **分流标签**：[docs/agents/triage-labels.md](docs/agents/triage-labels.md)
-- **单一领域文档布局**：[docs/agents/domain.md](docs/agents/domain.md)
+- 优先使用内置文件工具修改代码与文档，避免在 Shell 中拼接复杂内联脚本。
+- 提交信息清晰聚焦变更域；保持单次 PR 聚焦、校验全绿后再合并。
+- 详细客户端模块与协议说明见 [android/README.md](./android/README.md)。

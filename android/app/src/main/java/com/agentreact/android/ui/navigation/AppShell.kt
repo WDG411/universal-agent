@@ -459,7 +459,6 @@ private fun SettingsRoute(
             onCheckUpdate = viewModel.updateCoordinator::checkManually,
             onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
             onInstallUpdate = viewModel.updateCoordinator::installApk,
-            onSelectServerAsrMode = viewModel::updateServerAsrMode,
         ),
         modelsViewModel = viewModel.modelsViewModel,
         knowledgeViewModel = viewModel.knowledgeViewModel,

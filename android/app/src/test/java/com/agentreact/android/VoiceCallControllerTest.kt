@@ -1,8 +1,6 @@
 package com.agentreact.android
 
 import com.agentreact.android.core.audio.AudioRoute
-import com.agentreact.android.core.audio.NativeAudioEngine
-import com.agentreact.android.core.audio.PlaybackState
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.voice.CallForegroundGuard
 import com.agentreact.android.voice.CallVisualState
@@ -30,13 +28,10 @@ class VoiceCallControllerTest {
         var lastRemoteVolume = 1.0f
         var interruptCount = 0
         var closeCount = 0
-        val sentTextTurns = mutableListOf<String>()
 
         override fun connect(
             threadId: String,
             prefs: AppPreferences,
-            clientAsr: Boolean,
-            onCapturedAudio: ((FloatArray, Int, Float) -> Unit)?,
             onEvent: (VoiceTransportEvent) -> Unit,
         ) {
             onEventCallback = onEvent
@@ -52,10 +47,6 @@ class VoiceCallControllerTest {
 
         override fun setRemoteAudioVolume(volume: Float) {
             lastRemoteVolume = volume
-        }
-
-        override fun sendTextTurn(text: String) {
-            sentTextTurns += text
         }
 
         override fun sendInterrupt() {
@@ -141,18 +132,16 @@ class VoiceCallControllerTest {
     }
 
     @Test
-    fun `two-stage soft barge-in transitions soft_pause to resume_playback without clearing PCM queue`() = runTest {
+    fun `two-stage soft barge-in transitions soft_pause to resume_playback and records QoS metrics`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val transport = FakeVoiceTransport()
         val guard = FakeForegroundGuard()
-        val engine = NativeAudioEngine()
         val controller = VoiceCallController(
             voiceTransport = transport,
             foregroundGuard = guard,
             prefsProvider = { AppPreferences() },
             ensureThreadId = { "thread-soft" },
             dispatcher = dispatcher,
-            audioEngine = engine,
         )
 
         controller.startCall("thread-soft")
@@ -161,10 +150,8 @@ class VoiceCallControllerTest {
         transport.emit(VoiceTransportEvent.Transcript("讲个故事"))
         transport.emit(VoiceTransportEvent.AssistantToken("从前有座山"))
         transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
-        assertTrue(engine.enqueuePcm(ShortArray(960) { 12_000.toShort() }))
         advanceUntilIdle()
 
-        val epochBefore = engine.playbackEpoch
         assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
 
         // 第一阶段：soft_pause
@@ -173,9 +160,6 @@ class VoiceCallControllerTest {
 
         assertTrue(controller.state.value.softPaused)
         assertEquals(CallVisualState.SOFT_PAUSED, controller.state.value.visualState)
-        assertEquals(PlaybackState.SOFT_PAUSED, engine.currentState())
-        assertEquals(epochBefore, engine.playbackEpoch)
-        assertEquals(1, engine.queuedFrameCount())
         assertEquals(0f, transport.lastRemoteVolume, 0.001f)
 
         // 恢复分支：resume_playback
@@ -185,9 +169,6 @@ class VoiceCallControllerTest {
         assertFalse(controller.state.value.softPaused)
         assertNull(controller.state.value.bargeInHint)
         assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
-        assertEquals(PlaybackState.PLAYING, engine.currentState())
-        assertEquals(epochBefore, engine.playbackEpoch)
-        assertEquals(1, engine.queuedFrameCount())
         assertEquals(1.0f, transport.lastRemoteVolume, 0.001f)
 
         // 正常结束并记录延迟 QoS 指标
@@ -201,18 +182,16 @@ class VoiceCallControllerTest {
     }
 
     @Test
-    fun `two-stage soft barge-in escalates soft_pause to hard_cancel clearing PCM queue and incrementing epoch`() = runTest {
+    fun `two-stage soft barge-in escalates soft_pause to hard_cancel`() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val transport = FakeVoiceTransport()
         val guard = FakeForegroundGuard()
-        val engine = NativeAudioEngine()
         val controller = VoiceCallController(
             voiceTransport = transport,
             foregroundGuard = guard,
             prefsProvider = { AppPreferences() },
             ensureThreadId = { "thread-hard" },
             dispatcher = dispatcher,
-            audioEngine = engine,
         )
 
         controller.startCall("thread-hard")
@@ -221,27 +200,143 @@ class VoiceCallControllerTest {
         transport.emit(VoiceTransportEvent.Transcript("介绍一下北京"))
         transport.emit(VoiceTransportEvent.AssistantToken("北京是中国的首都"))
         transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
-        assertTrue(engine.enqueuePcm(ShortArray(960) { 9_000.toShort() }))
         advanceUntilIdle()
 
-        val epochBefore = engine.playbackEpoch
         transport.emit(VoiceTransportEvent.SoftPause(turnId = "turn-2", fadeOutMs = 30))
         advanceUntilIdle()
         assertEquals(CallVisualState.SOFT_PAUSED, controller.state.value.visualState)
-        assertEquals(1, engine.queuedFrameCount())
 
-        // 升级分支：hard_cancel 立即清空 PCM 队列、递增 playbackEpoch 并中止当前轮次
+        // 升级分支：hard_cancel 立即中止当前轮次并恢复远端音量基线
         transport.emit(VoiceTransportEvent.HardCancel(turnId = "turn-2", reason = "sustained_user_speech"))
         advanceUntilIdle()
 
         assertFalse(controller.state.value.softPaused)
         assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
-        assertEquals(PlaybackState.STOPPED, engine.currentState())
-        assertEquals(0, engine.queuedFrameCount())
-        assertEquals(epochBefore + 1L, engine.playbackEpoch)
-        assertEquals(epochBefore + 1L, controller.state.value.playbackEpoch)
         assertEquals(1.0f, transport.lastRemoteVolume, 0.001f)
         assertEquals("已打断", controller.state.value.bargeInHint)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `9-state priority keeps CONNECTING and RECONNECTING above MUTED and clears streaming on Reconnecting`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val guard = FakeForegroundGuard()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            foregroundGuard = guard,
+            prefsProvider = { AppPreferences() },
+            ensureThreadId = { "thread-priority" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("thread-priority")
+        advanceUntilIdle()
+        assertEquals(CallVisualState.CONNECTING, controller.state.value.visualState)
+
+        // 连接中静音：CONNECTING 优先级高于 MUTED
+        controller.toggleMute()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.muted)
+        assertEquals(CallVisualState.CONNECTING, controller.state.value.visualState)
+
+        // 连接建立后落入 MUTED
+        transport.emit(VoiceTransportEvent.Connected)
+        advanceUntilIdle()
+        assertEquals(CallVisualState.MUTED, controller.state.value.visualState)
+
+        // 取消静音后进入 THINKING，再遇 Reconnecting 时清空 isStreaming
+        controller.toggleMute()
+        transport.emit(VoiceTransportEvent.Transcript("重连测试"))
+        advanceUntilIdle()
+        assertEquals(CallVisualState.THINKING, controller.state.value.visualState)
+
+        controller.toggleMute()
+        transport.emit(VoiceTransportEvent.Reconnecting)
+        advanceUntilIdle()
+        assertEquals(CallVisualState.RECONNECTING, controller.state.value.visualState)
+
+        transport.emit(VoiceTransportEvent.Reconnected)
+        advanceUntilIdle()
+        assertEquals(CallVisualState.MUTED, controller.state.value.visualState)
+
+        // 取消静音后应回到 LISTENING_IDLE（而非卡在 THINKING）
+        controller.toggleMute()
+        advanceUntilIdle()
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `SoftPause and ResumePlayback guards ignore out-of-order events`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val guard = FakeForegroundGuard()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            foregroundGuard = guard,
+            prefsProvider = { AppPreferences() },
+            ensureThreadId = { "thread-guards" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("thread-guards")
+        advanceUntilIdle()
+        transport.emit(VoiceTransportEvent.Connected)
+        advanceUntilIdle()
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+
+        // AI 未活跃时收到 SoftPause：应直接忽略
+        transport.emit(VoiceTransportEvent.SoftPause(turnId = "stale-1", fadeOutMs = 30))
+        advanceUntilIdle()
+        assertFalse(controller.state.value.softPaused)
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+        assertEquals(1.0f, transport.lastRemoteVolume, 0.001f)
+
+        // 未处于 SoftPaused 时收到乱序 ResumePlayback：不应卡死在 SPEAKING
+        transport.emit(VoiceTransportEvent.ResumePlayback(turnId = "stale-1"))
+        advanceUntilIdle()
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+
+        controller.hangUp()
+    }
+
+    @Test
+    fun `LocalAmplitudeChanged updates amplitude only without flipping userSpeaking or ducking`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val guard = FakeForegroundGuard()
+        var nowMs = 1_000L
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            foregroundGuard = guard,
+            prefsProvider = { AppPreferences() },
+            ensureThreadId = { "thread-amp" },
+            dispatcher = dispatcher,
+            nowMsProvider = { nowMs },
+        )
+
+        controller.startCall("thread-amp")
+        advanceUntilIdle()
+        transport.emit(VoiceTransportEvent.Connected)
+        advanceUntilIdle()
+
+        nowMs += 100L
+        transport.emit(VoiceTransportEvent.LocalAmplitudeChanged(0.65f))
+        advanceUntilIdle()
+        assertEquals(0.65f, controller.amplitude.value, 0.001f)
+        assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
+
+        // AI 播报时本地采集振幅变化不应触发远端 Ducking
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        nowMs += 100L
+        transport.emit(VoiceTransportEvent.LocalAmplitudeChanged(0.85f))
+        advanceUntilIdle()
+        assertEquals(0.85f, controller.amplitude.value, 0.001f)
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+        assertEquals(1.0f, transport.lastRemoteVolume, 0.001f)
 
         controller.hangUp()
     }
@@ -251,14 +346,12 @@ class VoiceCallControllerTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val transport = FakeVoiceTransport()
         val guard = FakeForegroundGuard()
-        val engine = NativeAudioEngine()
         val controller = VoiceCallController(
             voiceTransport = transport,
             foregroundGuard = guard,
             prefsProvider = { AppPreferences() },
             ensureThreadId = { "thread-disconnect" },
             dispatcher = dispatcher,
-            audioEngine = engine,
         )
 
         controller.startCall("thread-disconnect")

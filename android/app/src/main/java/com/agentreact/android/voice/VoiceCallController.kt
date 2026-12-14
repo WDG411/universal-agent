@@ -1,7 +1,6 @@
 package com.agentreact.android.voice
 
 import com.agentreact.android.core.audio.AudioRoute
-import com.agentreact.android.core.audio.NativeAudioEngine
 import com.agentreact.android.core.network.AppPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -54,7 +53,6 @@ data class VoiceCallUiState(
     val transportLabel: String = "",
     val connectionQuality: String = "",
     val softPaused: Boolean = false,
-    val playbackEpoch: Long = 0L,
     val lastTtfaMs: Int? = null,
     val lastE2eMs: Int? = null,
 )
@@ -80,9 +78,9 @@ internal data class CallSessionFsm(
 
     fun deriveVisualState(): CallVisualState = when {
         !active -> CallVisualState.OFF
-        muted -> CallVisualState.MUTED
-        reconnecting -> CallVisualState.RECONNECTING
         !connected -> CallVisualState.CONNECTING
+        reconnecting -> CallVisualState.RECONNECTING
+        muted -> CallVisualState.MUTED
         isSoftPaused -> CallVisualState.SOFT_PAUSED
         isPlaying -> CallVisualState.SPEAKING
         isStreaming -> CallVisualState.THINKING
@@ -92,10 +90,10 @@ internal data class CallSessionFsm(
 }
 
 /**
- * 实时语音通话控制器（纯 LiveKit WebRTC + 双阶段柔和打断 + 静态可插拔 ASR 策略）：
+ * 实时语音通话控制器（纯 LiveKit WebRTC + 双阶段柔和打断）：
  * - 下行 TTS 固定走服务端指定音色（绝不静默跨音色/跨引擎回退）；
- * - 支持双阶段柔和打断：`soft_pause`（30ms 平滑淡出暂停但不清队列）→ `resume_playback`（平滑淡入续播）或 `hard_cancel`（清空 PCM 队列、递增 `playbackEpoch` 并中止轮次）；
- * - 实时渲染服务端与端侧的流式字幕（`PartialTranscript` → `Transcript`）。
+ * - 支持双阶段柔和打断：`soft_pause`（静音暂停远端播放）→ `resume_playback`（恢复远端播放）或 `hard_cancel`（中止当前轮次）；
+ * - 实时渲染服务端的流式字幕（`PartialTranscript` → `Transcript`）。
  */
 class VoiceCallController(
     private val voiceTransport: VoiceTransport,
@@ -104,7 +102,6 @@ class VoiceCallController(
     private val ensureThreadId: suspend () -> String,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
-    val audioEngine: NativeAudioEngine = NativeAudioEngine(),
 ) {
     companion object {
         internal const val AMPLITUDE_THROTTLE_MS = 50L
@@ -141,7 +138,6 @@ class VoiceCallController(
             active = true,
             visualState = CallVisualState.CONNECTING,
             transportLabel = "WebRTC · 服务端语音识别",
-            playbackEpoch = audioEngine.playbackEpoch,
         )
 
         foregroundGuard.start()
@@ -164,8 +160,6 @@ class VoiceCallController(
             voiceTransport.connect(
                 threadId = threadId,
                 prefs = prefs,
-                clientAsr = false,
-                onCapturedAudio = null,
                 onEvent = { event ->
                     scope.launch { handleTransportEvent(event) }
                 },
@@ -174,7 +168,7 @@ class VoiceCallController(
     }
 
     /**
-     * 通话中仅同步音色/语速/知识库到服务端；ASR 策略不做热切换，下次通话生效。
+     * 通话中同步音色/语速/知识库到服务端。
      */
     fun onPreferencesChanged(prefs: AppPreferences) {
         if (!fsm.value.active) return
@@ -212,7 +206,6 @@ class VoiceCallController(
         connectJob = null
         liveUserCaptionId = null
         scope.coroutineContext.cancelChildren()
-        audioEngine.hardCancel()
         voiceTransport.sendInterrupt()
         voiceTransport.setRemoteAudioVolume(1.0f)
         voiceTransport.close()
@@ -222,7 +215,6 @@ class VoiceCallController(
         _state.value = VoiceCallUiState(
             active = false,
             visualState = CallVisualState.OFF,
-            playbackEpoch = audioEngine.playbackEpoch,
         )
     }
 
@@ -240,7 +232,6 @@ class VoiceCallController(
                 _state.update { it.copy(error = null) }
             }
             is VoiceTransportEvent.SessionReady -> {
-                audioEngine.configure(event.outputSampleRate)
                 updateFsm { it.copy(connected = true, reconnecting = false) }
                 _state.update { it.copy(error = null) }
             }
@@ -250,6 +241,7 @@ class VoiceCallController(
                 updateFsm {
                     it.copy(
                         reconnecting = true,
+                        isStreaming = false,
                         isRemoteWebRtcSpeaking = false,
                         isSoftPaused = false,
                         userSpeaking = false,
@@ -266,7 +258,6 @@ class VoiceCallController(
                 connectJob = null
                 liveUserCaptionId = null
                 currentAssistantText = StringBuilder()
-                val nextEpoch = audioEngine.hardCancel()
                 voiceTransport.setRemoteAudioVolume(1.0f)
                 voiceTransport.close()
                 foregroundGuard.stop()
@@ -287,7 +278,6 @@ class VoiceCallController(
                         active = false,
                         visualState = latest.deriveVisualState(),
                         softPaused = false,
-                        playbackEpoch = nextEpoch,
                         error = event.reason?.takeIf { msg -> msg.isNotBlank() } ?: it.error,
                     )
                 }
@@ -305,7 +295,7 @@ class VoiceCallController(
                 finalizeLiveUserCaption(event.text)
             }
             is VoiceTransportEvent.SoftPause -> {
-                audioEngine.softPause(event.fadeOutMs)
+                if (!fsm.value.isAiActive) return
                 voiceTransport.setRemoteAudioVolume(0f)
                 updateFsm { it.copy(isSoftPaused = true) }
                 _state.update {
@@ -316,7 +306,7 @@ class VoiceCallController(
                 }
             }
             is VoiceTransportEvent.ResumePlayback -> {
-                audioEngine.resumePlayback()
+                if (!fsm.value.isSoftPaused) return
                 voiceTransport.setRemoteAudioVolume(1.0f)
                 updateFsm { it.copy(isSoftPaused = false, isRemoteWebRtcSpeaking = true) }
                 _state.update {
@@ -327,7 +317,6 @@ class VoiceCallController(
                 }
             }
             is VoiceTransportEvent.HardCancel -> {
-                val nextEpoch = audioEngine.hardCancel()
                 liveUserCaptionId = null
                 currentAssistantText = StringBuilder()
                 voiceTransport.setRemoteAudioVolume(1.0f)
@@ -342,7 +331,6 @@ class VoiceCallController(
                 _state.update {
                     it.copy(
                         softPaused = false,
-                        playbackEpoch = nextEpoch,
                         bargeInHint = "已打断",
                     )
                 }
@@ -350,23 +338,6 @@ class VoiceCallController(
             is VoiceTransportEvent.AssistantToken -> {
                 currentAssistantText.append(event.delta)
                 upsertLatestAssistantCaption(currentAssistantText.toString())
-            }
-            is VoiceTransportEvent.AudioAbort -> {
-                val nextEpoch = audioEngine.hardCancel()
-                voiceTransport.setRemoteAudioVolume(1.0f)
-                updateFsm {
-                    it.copy(
-                        isRemoteWebRtcSpeaking = false,
-                        isSoftPaused = false,
-                        userSpeaking = false,
-                    )
-                }
-                _state.update {
-                    it.copy(
-                        softPaused = false,
-                        playbackEpoch = nextEpoch,
-                    )
-                }
             }
             is VoiceTransportEvent.Error -> {
                 _state.update { it.copy(error = event.message) }
@@ -405,6 +376,9 @@ class VoiceCallController(
                 _state.update { it.copy(transportLabel = event.label) }
                 voiceTransport.setAudioRoute(_state.value.audioRoute)
             }
+            is VoiceTransportEvent.LocalAmplitudeChanged -> {
+                emitAmplitude(event.amplitude)
+            }
             is VoiceTransportEvent.LocalAudioState -> {
                 emitAmplitude(event.amplitude, force = true)
                 val snapshot = updateFsm { it.copy(userSpeaking = event.speaking) }
@@ -422,7 +396,6 @@ class VoiceCallController(
     }
 
     private fun cancelCurrentTurnAndAudio() {
-        val nextEpoch = audioEngine.hardCancel()
         liveUserCaptionId = null
         currentAssistantText = StringBuilder()
         voiceTransport.sendInterrupt()
@@ -438,7 +411,6 @@ class VoiceCallController(
         _state.update {
             it.copy(
                 softPaused = false,
-                playbackEpoch = nextEpoch,
             )
         }
     }

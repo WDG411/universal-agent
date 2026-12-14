@@ -2,12 +2,12 @@ package com.agentreact.android.voice
 
 import com.agentreact.android.core.network.AppPreferences
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,7 +17,7 @@ import org.junit.Test
 class VoiceSignalingCodecTest {
 
     @Test
-    fun `encodeSessionStart serializes custom voice, streamPcm, clientTts, kbIds and non-blank models`() {
+    fun `encodeSessionStart serializes custom voice, kbIds and non-blank models without legacy ws fields`() {
         val prefs = AppPreferences(
             selectedAsrId = "asr-sensevoice",
             selectedVoiceId = "voice-custom-1",
@@ -30,8 +30,6 @@ class VoiceSignalingCodecTest {
         val payload = VoiceSignalingCodec.encodeSessionStart(
             threadId = "thread-42",
             prefs = prefs,
-            clientTts = true,
-            streamPcm = true,
         )
 
         assertEquals("session_start", payload["type"]?.jsonPrimitive?.contentOrNull)
@@ -40,8 +38,9 @@ class VoiceSignalingCodecTest {
         assertEquals("voice-custom-1", payload["voice_id"]?.jsonPrimitive?.contentOrNull)
         assertEquals(JsonNull, payload["system_model_id"])
         assertEquals(1.15, payload["speed"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.01)
-        assertEquals(true, payload["stream_pcm"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(true, payload["client_tts"]?.jsonPrimitive?.booleanOrNull)
+        assertFalse(payload.containsKey("asr_mode"))
+        assertFalse(payload.containsKey("stream_pcm"))
+        assertFalse(payload.containsKey("client_tts"))
         assertEquals(
             setOf("kb-1", "kb-2"),
             payload["kb_ids"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet(),
@@ -52,7 +51,7 @@ class VoiceSignalingCodecTest {
     }
 
     @Test
-    fun `encodeSessionStart for system voice omits stream_pcm when disabled`() {
+    fun `encodeSessionStart serializes system voice with null voice_id`() {
         val prefs = AppPreferences(
             selectedVoiceId = "sys-zh-xiaoxiao",
             selectedVoiceIsSystem = true,
@@ -61,18 +60,17 @@ class VoiceSignalingCodecTest {
         val payload = VoiceSignalingCodec.encodeSessionStart(
             threadId = "thread-9",
             prefs = prefs,
-            clientTts = false,
-            streamPcm = false,
         )
 
         assertEquals("sys-zh-xiaoxiao", payload["system_model_id"]?.jsonPrimitive?.contentOrNull)
         assertEquals(JsonNull, payload["voice_id"])
+        assertFalse(payload.containsKey("asr_mode"))
         assertFalse(payload.containsKey("stream_pcm"))
-        assertEquals(false, payload["client_tts"]?.jsonPrimitive?.booleanOrNull)
+        assertFalse(payload.containsKey("client_tts"))
     }
 
     @Test
-    fun `roundtrip encodes and decodes all 10 standard DataChannel signaling events`() {
+    fun `roundtrip encodes and decodes all 11 standard DataChannel signaling events`() {
         val events = listOf(
             VoiceSignalingMessage.SessionReady(
                 sessionId = "sess-01",
@@ -87,53 +85,58 @@ class VoiceSignalingCodecTest {
                 seq = 2L,
                 timestampMs = 1_700_000_000_020L,
             ),
+            VoiceSignalingMessage.TurnStart(
+                turnId = "t-1",
+                seq = 3L,
+                timestampMs = 1_700_000_000_080L,
+            ),
             VoiceSignalingMessage.TranscriptPartial(
                 turnId = "t-1",
                 text = "今天天气",
-                seq = 3L,
+                seq = 4L,
                 timestampMs = 1_700_000_000_120L,
             ),
             VoiceSignalingMessage.TranscriptFinal(
                 turnId = "t-1",
                 text = "今天天气怎么样？",
-                seq = 4L,
+                seq = 5L,
                 timestampMs = 1_700_000_000_300L,
             ),
             VoiceSignalingMessage.SoftPause(
                 turnId = "t-1",
                 fadeOutMs = 30,
-                seq = 5L,
+                seq = 6L,
                 timestampMs = 1_700_000_000_500L,
             ),
             VoiceSignalingMessage.ResumePlayback(
                 turnId = "t-1",
-                seq = 6L,
+                seq = 7L,
                 timestampMs = 1_700_000_000_560L,
             ),
             VoiceSignalingMessage.HardCancel(
                 turnId = "t-1",
                 reason = "sustained_user_speech",
-                seq = 7L,
+                seq = 8L,
                 timestampMs = 1_700_000_000_700L,
             ),
             VoiceSignalingMessage.AssistantToken(
                 turnId = "t-2",
                 text = "今天晴朗微风。",
-                seq = 8L,
+                seq = 9L,
                 timestampMs = 1_700_000_000_800L,
             ),
             VoiceSignalingMessage.TurnDone(
                 turnId = "t-2",
                 ttfaMs = 340,
                 e2eMs = 1_180,
-                seq = 9L,
+                seq = 10L,
                 timestampMs = 1_700_000_000_950L,
             ),
             VoiceSignalingMessage.Error(
                 turnId = null,
                 message = "登录会话已失效，请重新登录",
                 code = "SESSION_REVOKED",
-                seq = 10L,
+                seq = 11L,
                 timestampMs = 1_700_000_001_000L,
             ),
         )
@@ -143,6 +146,36 @@ class VoiceSignalingCodecTest {
             val decoded = VoiceSignalingCodec.decodeDownstream(encoded)
             assertEquals("Roundtrip failed for $encoded", event, decoded)
         }
+    }
+
+    @Test
+    fun `turn_start encodes as Proto3 oneof JSON and unlocks VoiceTurnGate after interrupt`() {
+        val event = VoiceSignalingMessage.TurnStart(
+            turnId = "t-2",
+            seq = 12L,
+            timestampMs = 1_700_000_001_200L,
+        )
+        val encoded = VoiceSignalingCodec.encodeDownstream(event)
+        assertFalse(encoded.containsKey("type"))
+        assertEquals(12L, encoded["seq"]?.jsonPrimitive?.longOrNull)
+        assertEquals(1_700_000_001_200L, encoded["timestamp_ms"]?.jsonPrimitive?.longOrNull)
+        assertEquals("t-2", encoded["turn_start"]?.jsonObject?.get("turn_id")?.jsonPrimitive?.contentOrNull)
+
+        val gate = VoiceTurnGate()
+        assertTrue(gate.onTurnStart("t-1"))
+        gate.interrupt()
+        assertFalse(gate.acceptIncoming("t-1"))
+        assertTrue(gate.shouldDrop("t-1"))
+
+        val decoded = VoiceSignalingCodec.decodeDownstream(
+            """{"seq":12,"timestamp_ms":1700000001200,"turn_start":{"turn_id":"t-2"}}""",
+        )
+        assertEquals(event, decoded)
+        val turnStart = decoded as VoiceSignalingMessage.TurnStart
+        assertTrue(gate.onTurnStart(turnStart.turnId))
+        assertEquals("t-2", gate.currentTurnId())
+        assertTrue(gate.acceptIncoming("t-2"))
+        assertFalse(gate.shouldDrop("t-2"))
     }
 
     @Test
@@ -190,6 +223,8 @@ class VoiceSignalingCodecTest {
             VoiceSignalingMessage.TurnDone(turnId = "t-2"),
             VoiceSignalingCodec.decodeDownstream("""{"type":"done","turn_id":"t-2"}"""),
         )
+        assertNull(VoiceSignalingCodec.decodeDownstream("""{"type":"audio_meta","turn_id":"t-2","seq":1}"""))
+        assertNull(VoiceSignalingCodec.decodeDownstream("""{"type":"audio_abort","turn_id":"t-2"}"""))
         assertNull(VoiceSignalingCodec.decodeDownstream("not-json"))
         assertNull(VoiceSignalingCodec.decodeDownstream("""{"type":"unknown_event"}"""))
     }

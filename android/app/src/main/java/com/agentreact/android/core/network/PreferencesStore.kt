@@ -34,17 +34,6 @@ const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
-enum class ServerAsrMode(val wireValue: String) {
-    DUAL("dual"),
-    SENSEVOICE("sensevoice"),
-    ZIPFORMER("zipformer"),
-    ;
-
-    companion object {
-        fun fromWire(raw: String?): ServerAsrMode = DUAL
-    }
-}
-
 data class AppPreferences(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val accessToken: String = "",
@@ -62,7 +51,6 @@ data class AppPreferences(
     val selectedModels: Map<String, String> = emptyMap(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoDownloadUpdates: Boolean = true,
-    val serverAsrMode: ServerAsrMode = ServerAsrMode.DUAL,
 )
 
 /**
@@ -202,7 +190,6 @@ class PreferencesStore(private val context: Context) {
         val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
-        val SERVER_ASR_MODE = stringPreferencesKey("server_asr_mode")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -232,7 +219,6 @@ class PreferencesStore(private val context: Context) {
             selectedModels = decodedModels,
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
-            serverAsrMode = ServerAsrMode.fromWire(prefs[Keys.SERVER_ASR_MODE]),
         )
     }
 
@@ -365,9 +351,5 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.AUTO_DOWNLOAD_UPDATES] = enabled
         }
-    }
-
-    suspend fun updateServerAsrMode(mode: ServerAsrMode) {
-        context.dataStore.edit { it[Keys.SERVER_ASR_MODE] = mode.wireValue }
     }
 }

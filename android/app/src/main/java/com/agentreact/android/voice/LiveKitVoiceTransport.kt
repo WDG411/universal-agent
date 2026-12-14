@@ -22,10 +22,8 @@ import io.livekit.android.room.participant.AudioPresets
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.track.DataPublishReliability
-import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
-import io.livekit.android.room.track.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +37,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
-import livekit.org.webrtc.AudioTrackSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
@@ -52,8 +49,9 @@ import kotlin.math.sqrt
  * - 通过 `POST /api/voice/sessions` 获取房间令牌并加入自托管 LiveKit SFU；
  * - 启用 libwebrtc 原生 3A（AEC3 回声消除 / NS 降噪 / AGC 自动增益）+ Opus SPEECH（dtx = false / RED）全双工音频轨；
  * - 集成 LiveKit [AudioSwitchHandler] 统一管理听筒/扬声器/蓝牙路由；
- * - 通过 [LocalAudioTrack.addSink] 或 [AudioProcessorInterface] 本地实时计算采集 RMS 波形（直接字节索引零临时分配），并支持远端音轨音量压低（ducking）；
- * - 通过单消费者 FIFO [Channel] 严格保序发送可靠 DataChannel 信令，并透传全部 10 种标准 DataChannel 事件、重连与网络质量事件。
+ * - 通过 [AudioProcessorInterface] 纯粹采集本地麦克风振幅供光球动效渲染，不写 `userSpeaking`、不触发远端 Ducking；
+ * - 以服务端权威 `VadState` 作为 `userSpeaking` 唯一真相源；
+ * - 通过单消费者 FIFO [Channel] 严格保序发送可靠 DataChannel 信令，并透传全部 11 种标准 DataChannel 事件、重连与网络质量事件。
  */
 class LiveKitVoiceTransport(
     private val appContext: Context,
@@ -65,7 +63,6 @@ class LiveKitVoiceTransport(
         private const val AMPLITUDE_EMIT_INTERVAL_MS = 50L
         private const val AMPLITUDE_SMOOTHING_ALPHA = 0.35f
         private const val AMPLITUDE_NOISE_FLOOR = 0.015f
-        private const val LOCAL_SPEAKING_AMPLITUDE_THRESHOLD = 0.12f
         private const val SPEECH_RMS_NORM_INT16 = 8_000f
         private const val SPEECH_RMS_NORM_FLOAT = 0.25f
         private const val VOLUME_EPSILON = 0.001f
@@ -80,17 +77,10 @@ class LiveKitVoiceTransport(
 
     private val lifecycleLock = Any()
     private val roomRef = AtomicReference<Room?>(null)
-    private val attachedLocalAudioTrackRef = AtomicReference<LocalAudioTrack?>(null)
     private val pendingCleanupJob = AtomicReference<Job?>(null)
 
     @Volatile
     private var eventCallback: ((VoiceTransportEvent) -> Unit)? = null
-
-    @Volatile
-    private var capturedAudioCallback: ((FloatArray, Int, Float) -> Unit)? = null
-
-    @Volatile
-    private var clientAsrActive: Boolean = false
 
     @Volatile
     private var lastThreadId: String? = null
@@ -126,8 +116,8 @@ class LiveKitVoiceTransport(
     private var eventsJob: Job? = null
     private var outboundJob: Job? = null
     private var outboundChannel: Channel<JsonObject>? = null
-    private var localAudioJob: Job? = null
-    private var localAudioChannel: Channel<VoiceTransportEvent.LocalAudioState>? = null
+    private var localAmplitudeJob: Job? = null
+    private var localAmplitudeChannel: Channel<Float>? = null
     private var muteJob: Job? = null
 
     private fun publishSmoothedLocalAmplitude(rawAmplitude: Float) {
@@ -141,44 +131,12 @@ class LiveKitVoiceTransport(
         if (nowMs - lastAmplitudeEmitMs < AMPLITUDE_EMIT_INTERVAL_MS) return
         lastAmplitudeEmitMs = nowMs
 
-        val speakingNow = cleanAmplitude >= LOCAL_SPEAKING_AMPLITUDE_THRESHOLD
-        localAudioChannel?.trySend(
-            VoiceTransportEvent.LocalAudioState(
-                speaking = speakingNow,
-                amplitude = cleanAmplitude,
-            ),
-        )
+        localAmplitudeChannel?.trySend(cleanAmplitude)
     }
 
-    private val localAudioCaptureSink = AudioTrackSink { audioData, bitsPerSample, sampleRate, numberOfChannels, numberOfFrames, _ ->
-        if (closedByUser.get() || isMuted || !clientAsrActive) return@AudioTrackSink
-        val audioConsumer = capturedAudioCallback ?: return@AudioTrackSink
-        if (bitsPerSample != 16 || sampleRate <= 0 || numberOfFrames <= 0 || numberOfChannels <= 0) return@AudioTrackSink
-        extractPcm16MonoAndRms(audioData, numberOfFrames, numberOfChannels) { samples, amp ->
-            publishSmoothedLocalAmplitude(amp)
-            audioConsumer.invoke(samples, sampleRate, amp)
-        }
-    }
-
-    private fun attachLocalAudioSink(targetRoom: Room?) {
-        if (!clientAsrActive || targetRoom == null) return
-        val localTrack = targetRoom.localParticipant
-            .getTrackPublication(Track.Source.MICROPHONE)
-            ?.track as? LocalAudioTrack ?: return
-        val prev = attachedLocalAudioTrackRef.getAndSet(localTrack)
-        if (prev === localTrack) return
-        if (prev != null) {
-            runCatching { prev.removeSink(localAudioCaptureSink) }
-        }
-        runCatching { localTrack.addSink(localAudioCaptureSink) }
-            .onFailure { err -> Log.w(TAG, "Failed to attach LocalAudioTrack sink: ${err.message}", err) }
-    }
-
-    private fun detachLocalAudioSink() {
-        val prev = attachedLocalAudioTrackRef.getAndSet(null) ?: return
-        runCatching { prev.removeSink(localAudioCaptureSink) }
-    }
-
+    /**
+     * 纯振幅采集器：仅计算麦克风 RMS 并推送给 UI 光球动效，绝不写入 `userSpeaking` 或触发远端 Ducking。
+     */
     private inner class LocalAmplitudeProcessor : AudioProcessorInterface {
         override fun isEnabled(): Boolean = true
 
@@ -195,8 +153,7 @@ class LiveKitVoiceTransport(
         }
 
         override fun processAudio(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
-            // 端侧 ASR 模式下由 localAudioCaptureSink 单次计算 PCM 与 RMS，跳过此处避免 100Hz 重复计算
-            if (closedByUser.get() || isMuted || clientAsrActive || numFrames <= 0) return
+            if (closedByUser.get() || isMuted || numFrames <= 0) return
             val rawAmplitude = computeNormalizedRms(buffer, numFrames)
             publishSmoothedLocalAmplitude(rawAmplitude)
         }
@@ -205,16 +162,12 @@ class LiveKitVoiceTransport(
     override fun connect(
         threadId: String,
         prefs: AppPreferences,
-        clientAsr: Boolean,
-        onCapturedAudio: ((samples: FloatArray, sampleRate: Int, rmsAmplitude: Float) -> Unit)?,
         onEvent: (VoiceTransportEvent) -> Unit,
     ) {
         closeInternal()
         closedByUser.set(false)
         lastThreadId = threadId
         lastPrefs = prefs
-        clientAsrActive = clientAsr
-        capturedAudioCallback = onCapturedAudio
         eventCallback = onEvent
         turnGate.reset()
         isMuted = false
@@ -229,12 +182,12 @@ class LiveKitVoiceTransport(
         val signalingChannel = Channel<JsonObject>(Channel.BUFFERED)
         outboundChannel = signalingChannel
 
-        val audioStateChannel = Channel<VoiceTransportEvent.LocalAudioState>(Channel.CONFLATED)
-        localAudioChannel = audioStateChannel
-        localAudioJob = scope.launch {
-            for (audioState in audioStateChannel) {
+        val amplitudeChannel = Channel<Float>(Channel.CONFLATED)
+        localAmplitudeChannel = amplitudeChannel
+        localAmplitudeJob = scope.launch {
+            for (amplitude in amplitudeChannel) {
                 if (closedByUser.get()) break
-                eventCallback?.invoke(audioState)
+                eventCallback?.invoke(VoiceTransportEvent.LocalAmplitudeChanged(amplitude))
             }
         }
 
@@ -246,14 +199,11 @@ class LiveKitVoiceTransport(
                 val request = VoiceWebRtcSessionRequest(
                     threadId = threadId,
                     asrModelId = prefs.selectedAsrId,
-                    asrMode = prefs.serverAsrMode.wireValue,
                     voiceId = if (prefs.selectedVoiceIsSystem) null else prefs.selectedVoiceId,
                     systemModelId = if (prefs.selectedVoiceIsSystem) prefs.selectedVoiceId else null,
                     speed = prefs.speechSpeed,
                     kbIds = prefs.mountedKbIds.toList(),
                     models = prefs.selectedModels.filterValues { it.isNotBlank() },
-                    clientAsr = clientAsr,
-                    clientTts = false,
                 )
                 val session = transport.postJson<VoiceWebRtcSessionRequest, VoiceWebRtcSessionResponse>(
                     path = "/voice/sessions",
@@ -316,7 +266,6 @@ class LiveKitVoiceTransport(
                 }
 
                 lkRoom.localParticipant.setMicrophoneEnabled(!isMuted)
-                attachLocalAudioSink(lkRoom)
                 applyAudioRoute(lkRoom, desiredAudioRoute)
                 applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
                 startOutboundSignalingLoop(lkRoom, signalingChannel)
@@ -337,8 +286,7 @@ class LiveKitVoiceTransport(
                 cleanupRoom(createdRoom)
                 if (closedByUser.get()) return@launch
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: "连接 LiveKit WebRTC 失败"
-                eventCallback?.invoke(VoiceTransportEvent.Error(msg))
-                eventCallback?.invoke(VoiceTransportEvent.Done)
+                eventCallback?.invoke(VoiceTransportEvent.Disconnected(msg))
             }
         }
     }
@@ -387,44 +335,17 @@ class LiveKitVoiceTransport(
             }
             is RoomEvent.ActiveSpeakersChanged -> {
                 val localId = lkRoom.localParticipant.identity?.value
-                val nowLocalSpeaking = !isMuted && event.speakers.any { it.identity?.value == localId }
                 val nowRemoteSpeaking = event.speakers.any { it.identity?.value != localId }
 
                 if (nowRemoteSpeaking != remoteSpeaking) {
                     remoteSpeaking = nowRemoteSpeaking
                     eventCallback?.invoke(VoiceTransportEvent.RemoteSpeakingChanged(nowRemoteSpeaking))
                 }
-
-                // 语音切分与打断已由服务端实时 PCM VAD 直接驱动（零 SFU ActiveSpeakers 滞后），
-                // 此处始终同步 localSpeaking 状态，避免停播后状态卡死为 true。
-                if (nowLocalSpeaking != localSpeaking) {
-                    localSpeaking = nowLocalSpeaking
-                    eventCallback?.invoke(
-                        VoiceTransportEvent.LocalAudioState(
-                            speaking = nowLocalSpeaking,
-                            amplitude = if (nowLocalSpeaking) maxOf(lastLocalAmplitude, 0.35f) else 0f,
-                        ),
-                    )
-                }
             }
             is RoomEvent.Reconnecting -> {
                 eventCallback?.invoke(VoiceTransportEvent.Reconnecting)
             }
-            is RoomEvent.TrackPublished -> {
-                if (event.participant === lkRoom.localParticipant) {
-                    attachLocalAudioSink(lkRoom)
-                }
-            }
-            is RoomEvent.TrackUnpublished -> {
-                if (event.participant === lkRoom.localParticipant &&
-                    (event.publication.source == Track.Source.MICROPHONE ||
-                        event.publication.track === attachedLocalAudioTrackRef.get())
-                ) {
-                    detachLocalAudioSink()
-                }
-            }
             is RoomEvent.Reconnected -> {
-                attachLocalAudioSink(lkRoom)
                 applyAudioRoute(lkRoom, desiredAudioRoute)
                 applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
                 eventCallback?.invoke(VoiceTransportEvent.Reconnected)
@@ -483,7 +404,6 @@ class LiveKitVoiceTransport(
         }
 
         if (msg is VoiceSignalingMessage.VadState) {
-            if (clientAsrActive) return
             if (!isMuted || !msg.speaking) {
                 localSpeaking = msg.speaking
                 val effectiveAmplitude = when {
@@ -512,7 +432,7 @@ class LiveKitVoiceTransport(
 
         // 用户上行语音转写字幕（asr-N）独立于助手下行播报轮次门控（t-N），绝不被 VoiceTurnGate 锁死或吞掉。
         if (msg is VoiceSignalingMessage.TranscriptPartial) {
-            if (!clientAsrActive && msg.text.isNotBlank()) {
+            if (msg.text.isNotBlank()) {
                 eventCallback?.invoke(VoiceTransportEvent.PartialTranscript(msg.text))
             }
             return
@@ -563,11 +483,6 @@ class LiveKitVoiceTransport(
                     eventCallback?.invoke(VoiceTransportEvent.AssistantToken(msg.text))
                 }
             }
-            is VoiceSignalingMessage.AudioAbort -> {
-                remoteSpeaking = false
-                eventCallback?.invoke(VoiceTransportEvent.RemoteSpeakingChanged(false))
-                eventCallback?.invoke(VoiceTransportEvent.AudioAbort)
-            }
             is VoiceSignalingMessage.Error -> {
                 handleSignalingError(msg)
             }
@@ -583,7 +498,6 @@ class LiveKitVoiceTransport(
                     ),
                 )
             }
-            is VoiceSignalingMessage.AudioMeta,
             is VoiceSignalingMessage.VadState,
             is VoiceSignalingMessage.TurnStart,
             is VoiceSignalingMessage.SessionReady,
@@ -681,49 +595,6 @@ class LiveKitVoiceTransport(
         return java.lang.Float.intBitsToFloat(bits)
     }
 
-    private inline fun extractPcm16MonoAndRms(
-        buffer: ByteBuffer,
-        numberOfFrames: Int,
-        numberOfChannels: Int,
-        onExtracted: (samples: FloatArray, rmsAmplitude: Float) -> Unit,
-    ) {
-        val basePos = buffer.position()
-        val remainingBytes = buffer.remaining()
-        val availableShorts = remainingBytes / Short.SIZE_BYTES
-        val availableFrames = availableShorts / numberOfChannels
-        val count = minOf(numberOfFrames, availableFrames)
-        if (count <= 0) return
-
-        val out = FloatArray(count)
-        var sumSq = 0.0
-        if (numberOfChannels == 1) {
-            var byteOffset = basePos
-            for (i in 0 until count) {
-                val sample = readNativeShort(buffer, byteOffset).toFloat()
-                byteOffset += Short.SIZE_BYTES
-                out[i] = (sample / 32768f).coerceIn(-1f, 1f)
-                sumSq += sample * sample
-            }
-        } else {
-            val frameStrideBytes = numberOfChannels * Short.SIZE_BYTES
-            var frameByteOffset = basePos
-            for (i in 0 until count) {
-                var acc = 0f
-                var chByteOffset = frameByteOffset
-                for (ch in 0 until numberOfChannels) {
-                    acc += readNativeShort(buffer, chByteOffset).toFloat()
-                    chByteOffset += Short.SIZE_BYTES
-                }
-                frameByteOffset += frameStrideBytes
-                val avg = acc / numberOfChannels
-                out[i] = (avg / 32768f).coerceIn(-1f, 1f)
-                sumSq += avg * avg
-            }
-        }
-        val rms = sqrt(sumSq / count).toFloat()
-        onExtracted(out, (rms / SPEECH_RMS_NORM_INT16).coerceIn(0f, 1f))
-    }
-
     private fun computeNormalizedRms(buffer: ByteBuffer, numFrames: Int): Float {
         val basePos = buffer.position()
         val remaining = buffer.remaining()
@@ -770,8 +641,6 @@ class LiveKitVoiceTransport(
         val payload = VoiceSignalingCodec.encodeSessionStart(
             threadId = tid,
             prefs = prefs,
-            clientTts = false,
-            streamPcm = false,
         )
         publishJson(payload)
     }
@@ -807,13 +676,6 @@ class LiveKitVoiceTransport(
         applyRemoteAudioVolume(roomRef.get(), clamped)
     }
 
-    override fun sendTextTurn(text: String) {
-        val cleaned = text.trim()
-        if (cleaned.isEmpty()) return
-        turnGate.beginNewTurn()
-        publishJson(VoiceSignalingCodec.encodeTextTurn(cleaned))
-    }
-
     override fun sendInterrupt() {
         turnGate.interrupt()
         publishJson(VoiceSignalingCodec.encodeInterrupt())
@@ -824,15 +686,13 @@ class LiveKitVoiceTransport(
             val callback = eventCallback
             close()
             transport.notifySessionExpired()
-            callback?.invoke(VoiceTransportEvent.Error(msg.message, msg.code))
-            callback?.invoke(VoiceTransportEvent.Done)
+            callback?.invoke(VoiceTransportEvent.Disconnected(msg.message))
         } else {
             eventCallback?.invoke(VoiceTransportEvent.Error(msg.message, msg.code))
         }
     }
 
     private fun cleanupRoom(target: Room? = null) {
-        detachLocalAudioSink()
         val toRelease = if (target != null) {
             if (roomRef.compareAndSet(target, null)) target else null
         } else {
@@ -859,10 +719,10 @@ class LiveKitVoiceTransport(
 
     private fun closeInternal() = synchronized(lifecycleLock) {
         closedByUser.set(true)
-        localAudioChannel?.close()
-        localAudioChannel = null
-        localAudioJob?.cancel()
-        localAudioJob = null
+        localAmplitudeChannel?.close()
+        localAmplitudeChannel = null
+        localAmplitudeJob?.cancel()
+        localAmplitudeJob = null
         outboundChannel?.close()
         outboundChannel = null
         outboundJob?.cancel()
@@ -875,12 +735,9 @@ class LiveKitVoiceTransport(
         eventsJob?.cancel()
         eventsJob = null
         scope.coroutineContext.cancelChildren()
-        detachLocalAudioSink()
         val roomToRelease = roomRef.getAndSet(null)
         scheduleRoomRelease(prevConnect = prevConnect, roomToRelease = roomToRelease)
         eventCallback = null
-        capturedAudioCallback = null
-        clientAsrActive = false
         turnGate.reset()
         localSpeaking = false
         remoteSpeaking = false

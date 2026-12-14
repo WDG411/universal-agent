@@ -94,7 +94,6 @@ import androidx.compose.ui.unit.sp
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
-import com.agentreact.android.core.network.ServerAsrMode
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
@@ -157,7 +156,6 @@ data class SettingsActions(
     val onDownloadUpdate: (UpdateInfo) -> Unit,
     val onInstallUpdate: (File) -> Unit,
     val onOpenConsole: () -> Unit = {},
-    val onSelectServerAsrMode: (ServerAsrMode) -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

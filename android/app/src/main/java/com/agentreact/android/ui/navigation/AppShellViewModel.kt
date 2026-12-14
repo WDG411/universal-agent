@@ -3,7 +3,6 @@ package com.agentreact.android.ui.navigation
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.agentreact.android.core.network.AppPreferences
-import com.agentreact.android.core.network.ServerAsrMode
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.update.AppUpdateCoordinator
 import com.agentreact.android.data.repository.VoiceConfigRepository
@@ -234,10 +233,6 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
                 accentKey = accentKey,
             )
         }
-    }
-
-    fun updateServerAsrMode(mode: ServerAsrMode) {
-        scope.launch { container.prefsStore.updateServerAsrMode(mode) }
     }
 
     fun updateAutoDownloadUpdates(enabled: Boolean) {
