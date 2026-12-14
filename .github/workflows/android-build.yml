@@ -25,8 +25,35 @@ permissions:
   contents: read
 
 jobs:
+  sync-from-gitee:
+    name: Sync android branch from Gitee
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      commit_sha: ${{ steps.sync.outputs.commit_sha }}
+
+    steps:
+      - name: Checkout GitHub android branch
+        uses: actions/checkout@v4
+        with:
+          ref: android
+          fetch-depth: 0
+
+      - name: Fetch and mirror Gitee android branch
+        id: sync
+        run: |
+          git fetch https://gitee.com/WDG411/agent-react.git android
+          TARGET_SHA=$(git rev-parse FETCH_HEAD)
+          git push origin "${TARGET_SHA}:refs/heads/android" --force-with-lease
+          echo "commit_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Synced android -> ${TARGET_SHA}"
+
   build-release-apk:
     name: Build Android APK
+    needs: [sync-from-gitee]
+    if: always() && (needs.sync-from-gitee.result == 'success' || needs.sync-from-gitee.result == 'skipped')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -35,6 +62,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -113,7 +142,7 @@ jobs:
         env:
           RUN_NUMBER: ${{ github.run_number }}
           REF_NAME: ${{ github.ref_name }}
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           APK_PATH="app/build/outputs/apk/release/universal-agent-android-dev.apk"
@@ -140,7 +169,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_NUMBER: ${{ github.run_number }}
           REF_NAME: ${{ github.ref_name }}
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           if [ -z "$SMTP_HOST" ] || [ -z "$SMTP_USER" ] || [ -z "$SMTP_PASS" ] || [ -z "$TO_EMAIL" ]; then
@@ -192,8 +221,8 @@ jobs:
 
   publish-release:
     name: Publish Android Pre-release
-    needs: build-release-apk
-    if: github.event_name != 'pull_request'
+    needs: [sync-from-gitee, build-release-apk]
+    if: always() && needs.build-release-apk.result == 'success' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     concurrency:
       group: android-dev-release
@@ -204,6 +233,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
 
       - name: Download Release APK artifact
         uses: actions/download-artifact@v4
@@ -214,25 +245,26 @@ jobs:
       - name: Update fixed Pre-release (android-dev)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: |
           TAG="android-dev"
           APK_FILE="dist/universal-agent-android-dev.apk"
           APK_SHA256=$(cat dist/universal-agent-android-dev.apk.sha256)
           APK_SIZE=$(du -h "$APK_FILE" | cut -f1)
-          SHORT_SHA="${GITHUB_SHA::7}"
+          SHORT_SHA="${TARGET_SHA::7}"
           TITLE="Android Release Build #${GITHUB_RUN_NUMBER} (${SHORT_SHA})"
           NOTES=$(printf '%s\n' \
             "- **versionCode**: ${GITHUB_RUN_NUMBER}" \
             "- **versionName**: 0.1.${GITHUB_RUN_NUMBER}" \
             "- **分支**: \`${GITHUB_REF_NAME}\`" \
-            "- **提交**: \`${GITHUB_SHA}\`" \
+            "- **提交**: \`${TARGET_SHA}\`" \
             "- **APK 大小**: \`${APK_SIZE}\`" \
             "- **SHA256**: \`${APK_SHA256}\`" \
             "- **签名**: 固定签名 Release 包（支持直接覆盖安装，保留登录态与配置）")
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -f "$TAG" "$GITHUB_SHA"
+          git tag -f "$TAG" "$TARGET_SHA"
           git push origin -f "refs/tags/${TAG}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -245,6 +277,7 @@ jobs:
       - name: Notify Android release webhooks
         env:
           WEBHOOK_SECRET: ${{ secrets.DEPLOY_SECRET }}
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: |
           if [ -z "$WEBHOOK_SECRET" ]; then
             echo "DEPLOY_SECRET not configured; skipping Android release webhooks."
@@ -253,7 +286,7 @@ jobs:
           APK_FILE="dist/universal-agent-android-dev.apk"
           export APK_SHA256=$(cat dist/universal-agent-android-dev.apk.sha256)
           export APK_BYTES=$(stat -c%s "$APK_FILE")
-          export SHORT_SHA="${GITHUB_SHA::7}"
+          export SHORT_SHA="${TARGET_SHA::7}"
           export PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           export APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/android-dev/universal-agent-android-dev.apk"
           PAYLOAD=$(python3 - <<'PY'
