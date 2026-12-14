@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::asr_sensevoice::{OfflineAsrEngine, OfflineAsrResult};
 use crate::asr_streaming::{StreamingAsrEngine, StreamingAsrSession};
-use crate::audio::{RingAudioBuffer, DEFAULT_PREROLL_MS, INPUT_SAMPLE_RATE_HZ};
+use crate::audio::{RingAudioBuffer, INPUT_SAMPLE_RATE_HZ};
 use crate::vad::{AcousticVad, EnergyAcousticVad};
 use crate::vad_silero::SileroVadFactory;
 
@@ -209,7 +209,7 @@ impl TurnAsrPipeline {
             vad,
             streaming,
             offline,
-            preroll: RingAudioBuffer::with_duration_ms(INPUT_SAMPLE_RATE_HZ, DEFAULT_PREROLL_MS),
+            preroll: RingAudioBuffer::with_duration_ms(INPUT_SAMPLE_RATE_HZ, 400),
             utterance_pcm: Vec::with_capacity(16_000 * 4),
             in_speech: false,
             speech_ms: 0,
@@ -272,7 +272,7 @@ impl TurnAsrPipeline {
         }
 
         let prob = self.vad.speech_probability(pcm_16k);
-        let is_speech = prob >= 0.45;
+        let is_speech = prob >= 0.35;
 
         // 1. Always track speech segment + pre-roll PCM so dual-signal neural turn detector
         //    (Smart Turn v3.2) and SenseVoice refinement both have clean 16kHz audio.
@@ -313,14 +313,28 @@ impl TurnAsrPipeline {
             }
         }
 
-        // 3. Commit utterance on either streaming endpoint OR VAD trailing silence ceiling.
+        // 3. Commit utterance:
+        //    - In Dual mode, Silero VAD + Dual-Signal Neural Turn Detector exclusively owns
+        //      utterance boundaries so streaming ASR micro-endpoints never prematurely chop
+        //      short greetings or bypass SenseVoiceSmall refinement.
+        //    - In pure Zipformer mode, streaming_final or VAD silence commits.
         let vad_committed = self.in_speech
             && self.speech_ms >= MIN_SPEECH_MS
             && self.silence_ms >= self.silence_ceiling_ms;
 
-        if let Some(sf) = streaming_final {
-            out.final_utterance = self.finalize_utterance(Some(sf));
-        } else if vad_committed {
+        if self.mode != AsrMode::Dual {
+            if let Some(sf) = streaming_final {
+                out.final_utterance = self.finalize_utterance(Some(sf));
+                return out;
+            }
+        } else if let Some(sf) = streaming_final {
+            if !sf.trim().is_empty() {
+                self.last_streaming_text = sf.clone();
+                out.partial = Some(sf);
+            }
+        }
+
+        if vad_committed {
             let flushed = self.streaming.as_mut().and_then(|s| s.flush_final());
             out.final_utterance = self.finalize_utterance(flushed);
         }

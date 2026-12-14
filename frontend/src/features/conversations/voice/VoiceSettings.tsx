@@ -114,37 +114,6 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
         <div className="divide-y divide-slate-100">
           <div className={rowClass}>
             <div>
-              <span className={titleClass}>实时语音识别引擎</span>
-              <p className={helpClass}>服务端纯 Rust 双轨引擎，实时语音通话统一走 LiveKit WebRTC</p>
-            </div>
-            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs leading-5 text-slate-700">
-              LiveKit WebRTC · Silero VAD v5 + Streaming Zipformer 实时字幕 + SenseVoiceSmall 句尾精修
-            </div>
-          </div>
-
-          {config.asr_models.length > 1 && (
-            <div className={rowClass}>
-              <div>
-                <label htmlFor="voice-recognition-model" className={titleClass}>语音识别模型</label>
-                <p id="voice-recognition-help" className={helpClass}>用于转写聊天中的语音输入</p>
-              </div>
-              <Select
-                id="voice-recognition-model"
-                ariaDescribedBy="voice-recognition-help"
-                value={asrId ?? ''}
-                placeholder="请选择识别模型"
-                options={config.asr_models.map(({ id, label, is_free }) => ({
-                  value: id,
-                  label,
-                  badge: is_free ? '免费' : undefined,
-                }))}
-                onValueChange={(value) => select(accountId, { asrId: value })}
-              />
-            </div>
-          )}
-
-          <div className={rowClass}>
-            <div>
               <label htmlFor="voice-playback-speed" className={titleClass}>播报语速</label>
               <p id="voice-playback-speed-help" className={helpClass}>调整语音播报快慢</p>
             </div>

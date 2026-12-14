@@ -796,7 +796,7 @@ impl GatewayApp {
             Some(crate::json::JsonValue::Number(n)) if n.is_finite() && *n > 0.25 && *n <= 3.0 => *n,
             _ => 1.0,
         };
-        let asr_mode = json.get_str("asr_mode").unwrap_or("").trim();
+        let asr_mode = "dual";
         let user_jwt = req
             .header("authorization")
             .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
