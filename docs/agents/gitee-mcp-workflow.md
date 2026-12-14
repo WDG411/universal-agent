@@ -83,7 +83,7 @@ python3 scripts/gitee_mcp.py mirror-github
 
 ## 5. 验证与安全红线
 
-- **先本地全绿、再远端发版**：先运行 `make verify`（或 `make verify-rust` / `make verify-frontend`）确保本地全绿，再推送并合并 PR。
+- **沙箱全绿、禁止在 Dell 宿主机编译**：严禁在 Dell 生产宿主机执行编译；须在独立沙箱环境运行 `make verify`（或 `make verify-rust` / `make verify-frontend`）确保全绿后，再推送、合并 PR 并由 GitHub Actions 构建发版。
 - **凭据与破坏性操作防护**：禁止在命令行中读取 token 文件或把 token 拼入 URL；避免未经确认执行 `git reset --hard`、`git branch -D`、`git push --force`。
 - **链接展示**：面向用户展示 Gitee PR / Issue 链接时，放入纯文本 `text` 代码块，防止聊天界面改写链接。
 

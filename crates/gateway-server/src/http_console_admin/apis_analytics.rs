@@ -217,10 +217,10 @@ impl GatewayApp {
             let au = pg_count(pg, "SELECT COUNT(*) AS cnt FROM identity.users WHERE status = 'active'").await;
             let asess = pg_count(
                 pg,
-                "SELECT COUNT(*) AS cnt FROM identity.refresh_sessions WHERE revoked_at IS NULL AND expires_at > NOW()",
+                "SELECT COUNT(*) AS cnt FROM identity.sessions WHERE revoked_at IS NULL AND expires_at > NOW()",
             ).await;
-            let tth = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.threads").await;
-            let truns = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs").await;
+            let tth = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.threads").await;
+            let truns = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts").await;
             let tkbs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.bases").await;
             let tdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents").await;
             let rdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'ready'").await;
@@ -232,16 +232,16 @@ impl GatewayApp {
             let pchunks = pg_count(pg, "SELECT COALESCE(SUM(parent_chunks), 0)::bigint AS cnt FROM knowledge.documents").await;
             let cchunks = pg_count(pg, "SELECT COALESCE(SUM(child_chunks), 0)::bigint AS cnt FROM knowledge.documents").await;
             let sbytes = pg_count(pg, "SELECT COALESCE(SUM(size_bytes), 0)::bigint AS cnt FROM knowledge.documents").await;
-            let tmodels = pg_count(pg, "SELECT COUNT(*) AS cnt FROM llm.models").await;
-            let tplats = pg_count(pg, "SELECT COUNT(*) AS cnt FROM llm.platforms").await;
-            let rcomp = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'completed'").await;
-            let rint = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'interrupted'").await;
-            let rcan = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'cancelled'").await;
-            let rerr = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'error'").await;
-            let rrun = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'running'").await;
+            let tmodels = pg_count(pg, "SELECT COUNT(*) AS cnt FROM model_catalog.models").await;
+            let tplats = pg_count(pg, "SELECT COUNT(*) AS cnt FROM model_catalog.platforms").await;
+            let rcomp = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'completed'").await;
+            let rint = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'interrupted'").await;
+            let rcan = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'cancelled'").await;
+            let rerr = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'error'").await;
+            let rrun = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'running'").await;
 
             let mk_rows = pg
-                .query_params("SELECT kind AS key, COUNT(*) AS cnt FROM llm.models GROUP BY kind ORDER BY cnt DESC", &[])
+                .query_params("SELECT kind AS key, COUNT(*) AS cnt FROM model_catalog.models GROUP BY kind ORDER BY cnt DESC", &[])
                 .await
                 .unwrap_or_default();
             let mk_json: Vec<String> = mk_rows
@@ -256,7 +256,7 @@ impl GatewayApp {
                 .collect();
 
             let pr_rows = pg
-                .query_params("SELECT provider AS key, COUNT(*) AS cnt FROM llm.platforms GROUP BY provider ORDER BY cnt DESC", &[])
+                .query_params("SELECT provider AS key, COUNT(*) AS cnt FROM model_catalog.platforms GROUP BY provider ORDER BY cnt DESC", &[])
                 .await
                 .unwrap_or_default();
             let pr_json: Vec<String> = pr_rows
@@ -273,8 +273,8 @@ impl GatewayApp {
             let top_rows = pg
                 .query_params(
                     "SELECT u.id AS user_id, u.username, \
-                     (SELECT COUNT(*) FROM chat.runs r WHERE r.user_id = u.id) AS run_count, \
-                     (SELECT COUNT(*) FROM chat.threads t WHERE t.user_id = u.id) AS thread_count, \
+                     (SELECT COUNT(*) FROM conversation.run_attempts r WHERE r.user_id = u.id) AS run_count, \
+                     (SELECT COUNT(*) FROM conversation.threads t WHERE t.user_id = u.id) AS thread_count, \
                      (SELECT COUNT(*) FROM knowledge.bases kb WHERE kb.user_id = u.id) AS kb_count \
                      FROM identity.users u ORDER BY run_count DESC, thread_count DESC LIMIT 10",
                     &[],
