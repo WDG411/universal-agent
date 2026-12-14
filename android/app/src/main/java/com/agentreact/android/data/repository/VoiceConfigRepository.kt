@@ -49,12 +49,14 @@ class VoiceConfigRepository(
         voiceId: String? = null,
         systemModelId: String? = null,
         speed: Float = 1.0f,
+        text: String? = null,
     ): Pair<ByteArray, String> = transport.postForBytes(
         path = "/voice/preview",
         body = VoicePreviewRequest(
             voiceId = voiceId,
             systemModelId = systemModelId,
             speed = speed.coerceIn(0.8f, 1.4f),
+            text = text?.trim()?.ifBlank { null },
         ),
         serializer = VoicePreviewRequest.serializer(),
         defaultMediaType = "audio/mpeg",
