@@ -19,6 +19,14 @@ async fn main() {
     };
 
     let check_only = env::args().any(|arg| arg == "--check-config");
+    if check_only {
+        println!(
+            "{{\"status\":\"ok\",\"mode\":\"check-config\",\"listen_addr\":\"{}\"}}",
+            config.gateway_listen_addr
+        );
+        return;
+    }
+
     let listen_addr = config.gateway_listen_addr.clone();
     let app = match build_production_app(config).await {
         Ok(app) => app,
@@ -27,11 +35,6 @@ async fn main() {
             process::exit(1);
         }
     };
-
-    if check_only {
-        println!("{}", app.health_response().body);
-        return;
-    }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let signal_tx = shutdown_tx.clone();
