@@ -7,14 +7,26 @@
 //! - SSRF-guarded upstream connection probe (`test_platform_connection`).
 //! Pure std, rustc 1.63.0 compatible, aligned with `deploy/migrations/001_schema.sql`.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use crate::infra::ssrf::validate_outbound_url;
 use crate::json::{json_string, parse_json};
 use crate::pg::{pg_quote, PgClient, PgRow};
 use crate::pg_stores::{UserModel, ALLOWED_MODEL_KINDS};
+
+fn probe_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to initialize probe reqwest blocking client")
+    })
+}
 
 // ============================================================================
 // 1. ModelReferenceGuard
@@ -388,77 +400,51 @@ pub fn test_platform_connection_with_options(
     };
 
     let started = Instant::now();
-    let mut cmd = Command::new("curl");
-    cmd.arg("--silent")
-        .arg("--show-error")
-        .arg("--max-time")
-        .arg("15")
-        .arg("--proto")
-        .arg("=http,https")
-        .arg("--max-redirs")
-        .arg("0")
-        .arg("-w")
-        .arg("\n%{http_code}");
+    let mut req_builder = if post_body.is_some() {
+        probe_http_client()
+            .post(&probed_url)
+            .header("Content-Type", "application/json")
+    } else {
+        probe_http_client().get(&probed_url)
+    }
+    .timeout(Duration::from_secs(15));
 
     if let Some(key) = api_key.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {}", key));
+        req_builder = req_builder.header("Authorization", format!("Bearer {}", key));
     }
 
-    if post_body.is_some() {
-        cmd.arg("-X")
-            .arg("POST")
-            .arg("-H")
-            .arg("Content-Type: application/json")
-            .arg("--data-binary")
-            .arg("@-");
-    } else {
-        cmd.arg("-X").arg("GET");
+    if let Some(body) = post_body {
+        req_builder = req_builder.body(body);
     }
 
-    cmd.arg(&probed_url)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn curl for connection probe: {}", e))?;
-
-    if let Some(ref body) = post_body {
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(body.as_bytes())
-                .map_err(|e| format!("failed to write probe payload: {}", e))?;
+    let resp = match req_builder.send() {
+        Ok(r) => r,
+        Err(e) => {
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let err_msg = e.to_string();
+            return Ok(ConnectionProbeResult {
+                ok: false,
+                latency_ms,
+                upstream_status: 0,
+                message: if err_msg.trim().is_empty() {
+                    "连接上游失败".to_string()
+                } else {
+                    err_msg
+                },
+                probed_url,
+            });
         }
-    }
+    };
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("failed to wait for curl probe: {}", e))?;
+    let status_code = resp.status().as_u16();
+    let body_part = resp.text().unwrap_or_default();
     let latency_ms = started.elapsed().as_millis() as u64;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Ok(ConnectionProbeResult {
-            ok: false,
-            latency_ms,
-            upstream_status: 0,
-            message: if stderr.is_empty() {
-                "连接上游失败".to_string()
-            } else {
-                stderr
-            },
-            probed_url,
-        });
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let (body_part, status_code) = split_curl_body_and_status(&stdout);
     let ok = (200..300).contains(&status_code);
     let message = if ok {
         "连接正常".to_string()
     } else {
-        extract_upstream_error_message(body_part, status_code)
+        extract_upstream_error_message(&body_part, status_code)
     };
 
     Ok(ConnectionProbeResult {
@@ -470,6 +456,7 @@ pub fn test_platform_connection_with_options(
     })
 }
 
+#[cfg(test)]
 fn split_curl_body_and_status(stdout: &str) -> (&str, u16) {
     let trimmed = stdout.trim_end_matches(&['\r', '\n'][..]);
     match trimmed.rsplit_once('\n') {

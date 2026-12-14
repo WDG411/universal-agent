@@ -4,7 +4,8 @@
 //! Pure standard library (zero external crates, rustc 1.63.0 compatible).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::infra::ssrf::validate_outbound_url;
@@ -258,22 +259,26 @@ struct RemoteLimitInfo {
     workspace_usage_limit: Option<u64>,
 }
 
-fn curl_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static str, String)> {
-    let output = Command::new("curl")
-        .arg("--silent")
-        .arg("--show-error")
-        .arg("--max-time")
-        .arg("20")
-        .arg("--connect-timeout")
-        .arg("8")
-        .arg("-H")
-        .arg(format!("Authorization: Bearer {}", api_key.trim()))
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-w")
-        .arg("\n%{http_code}")
-        .arg(url)
-        .output()
+fn bailian_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(8))
+            .build()
+            .expect("failed to initialize bailian reqwest blocking client")
+    })
+}
+
+fn http_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static str, String)> {
+    let resp = bailian_http_client()
+        .get(url)
+        .timeout(Duration::from_secs(20))
+        .header("Authorization", format!("Bearer {}", api_key.trim()))
+        .header("Content-Type", "application/json")
+        .send()
         .map_err(|e| {
             (
                 502,
@@ -282,20 +287,7 @@ fn curl_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static s
             )
         })?;
 
-    if !output.status.success() {
-        return Err((
-            502,
-            "BAILIAN_CATALOG_UNREACHABLE",
-            "无法连接百炼模型管理接口，请检查平台地址与网络".to_string(),
-        ));
-    }
-
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let (body, status_str) = match raw.rsplit_once('\n') {
-        Some((b, s)) => (b, s.trim()),
-        None => ("", raw.trim()),
-    };
-    let status: u16 = status_str.parse().unwrap_or(0);
+    let status = resp.status().as_u16();
     if status == 401 || status == 403 {
         return Err((
             502,
@@ -303,7 +295,7 @@ fn curl_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static s
             "百炼拒绝模型目录请求，请检查平台 API Key 与权限".to_string(),
         ));
     }
-    if status < 200 || status >= 300 {
+    if !(200..300).contains(&status) {
         return Err((
             502,
             "BAILIAN_CATALOG_ERROR",
@@ -311,7 +303,15 @@ fn curl_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static s
         ));
     }
 
-    let parsed = parse_json(body).map_err(|_| {
+    let body = resp.text().map_err(|e| {
+        (
+            502,
+            "BAILIAN_CATALOG_UNREACHABLE",
+            format!("读取百炼模型管理接口响应失败: {}", e),
+        )
+    })?;
+
+    let parsed = parse_json(&body).map_err(|_| {
         (
             502,
             "BAILIAN_CATALOG_ERROR",
@@ -372,7 +372,7 @@ fn fetch_remote_models(
             "{}/api/v1/models?page_no={}&page_size=100&language=zh-CN",
             root, page
         );
-        let data = curl_get_json(&url, api_key)?;
+        let data = http_get_json(&url, api_key)?;
         let output = match data.get("output") {
             Some(o) => o,
             None => break,
@@ -422,7 +422,7 @@ fn fetch_remote_limits(
             "{}/api/v1/models/limits?page_no={}&page_size=100",
             root, page
         );
-        let data = curl_get_json(&url, api_key)?;
+        let data = http_get_json(&url, api_key)?;
         let output = match data.get("output") {
             Some(o) => o,
             None => break,

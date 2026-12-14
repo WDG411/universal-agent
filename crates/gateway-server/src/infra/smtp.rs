@@ -1,11 +1,14 @@
-//! Unified SMTP delivery adapter (pure-std `curl` transport behind [`SmtpTransport`]).
+//! Unified SMTP delivery adapter (native `lettre` transport behind [`SmtpTransport`]).
 //!
 //! Centralizes RFC 5322 message formatting, CRLF header-injection sanitization,
 //! and TLS/SMTPS transport selection for both registration verification codes and
 //! console SMTP connectivity tests.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use lettre::message::{header::ContentType, Mailbox};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::{Address, Message, Transport as _};
 
 /// SMTP server and authentication parameters.
 #[derive(Debug, Clone)]
@@ -46,7 +49,7 @@ pub trait SmtpTransport {
     fn send(&self, cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String>;
 }
 
-/// Production SMTP transport backed by the system `curl` binary.
+/// Production SMTP transport backed by native `lettre` (`rustls-tls`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CurlSmtpTransport;
 
@@ -81,7 +84,8 @@ impl SmtpTransport for CurlSmtpTransport {
     fn send(&self, cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String> {
         let from_email = sanitize_header_value(msg.from_email);
         let to_email = sanitize_header_value(msg.to_email);
-        if cfg.host.trim().is_empty()
+        let host = cfg.host.trim();
+        if host.is_empty()
             || from_email.is_empty()
             || to_email.is_empty()
             || cfg.username.trim().is_empty()
@@ -90,47 +94,60 @@ impl SmtpTransport for CurlSmtpTransport {
             return Err("SMTP credentials or recipients incomplete".to_string());
         }
 
-        let url = cfg.url();
-        let rfc5322 = format_rfc5322_message(msg);
-        let mut cmd = Command::new("curl");
-        cmd.arg("--silent")
-            .arg("--show-error")
-            .arg("--max-time")
-            .arg("15")
-            .arg("--url")
-            .arg(&url)
-            .arg("--mail-from")
-            .arg(&from_email)
-            .arg("--mail-rcpt")
-            .arg(&to_email)
-            .arg("--user")
-            .arg(format!("{}:{}", cfg.username.trim(), cfg.password))
-            .arg("--upload-file")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        if cfg.use_tls {
-            cmd.arg("--ssl-reqd");
-        }
+        let from_name = sanitize_header_value(msg.from_name);
+        let subject = sanitize_header_value(msg.subject);
+        let normalized_body = msg.body.replace("\r\n", "\n");
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("failed to spawn curl for SMTP: {}", e))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(rfc5322.as_bytes())
-                .map_err(|e| format!("failed to write SMTP body: {}", e))?;
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("failed to wait for curl SMTP: {}", e))?;
-        if output.status.success() {
-            Ok(())
+        let from_addr: Address = from_email
+            .parse()
+            .map_err(|e| format!("invalid SMTP from address: {}", e))?;
+        let to_addr: Address = to_email
+            .parse()
+            .map_err(|e| format!("invalid SMTP to address: {}", e))?;
+
+        let from_mailbox = Mailbox::new(
+            if from_name.is_empty() {
+                None
+            } else {
+                Some(from_name)
+            },
+            from_addr,
+        );
+        let to_mailbox = Mailbox::new(None, to_addr);
+
+        let email = Message::builder()
+            .from(from_mailbox)
+            .to(to_mailbox)
+            .subject(subject)
+            .header(ContentType::TEXT_PLAIN)
+            .body(normalized_body)
+            .map_err(|e| format!("failed to build SMTP message: {}", e))?;
+
+        let builder = if cfg.use_tls {
+            if cfg.scheme() == "smtps" {
+                lettre::SmtpTransport::relay(host)
+                    .map_err(|e| format!("failed to configure SMTPS transport: {}", e))?
+            } else {
+                lettre::SmtpTransport::starttls_relay(host)
+                    .map_err(|e| format!("failed to configure STARTTLS transport: {}", e))?
+            }
         } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            Err(format!("SMTP send failed: {}", stderr.trim()))
-        }
+            lettre::SmtpTransport::builder_dangerous(host)
+        };
+
+        let transport = builder
+            .port(cfg.port)
+            .credentials(Credentials::new(
+                cfg.username.trim().to_string(),
+                cfg.password.to_string(),
+            ))
+            .timeout(Some(Duration::from_secs(15)))
+            .build();
+
+        transport
+            .send(&email)
+            .map(|_| ())
+            .map_err(|e| format!("SMTP send failed: {}", e))
     }
 }
 

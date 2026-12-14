@@ -1,0 +1,537 @@
+use std::collections::BTreeMap;
+
+use crate::crypto::{parse_client_pubkey_header, unix_now_secs, wrap_optional_secret};
+use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
+use crate::http_aligned::require_admin;
+use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
+use crate::modules::console_pg;
+use crate::pg::{pg_quote, pg_quote_bytea};
+
+struct PromptDefaultSpec {
+    key: &'static str,
+    name: &'static str,
+    role: &'static str,
+    description: &'static str,
+    default_content: &'static str,
+    allow_empty: bool,
+}
+
+const DEFAULT_SYSTEM_PROMPTS: &[PromptDefaultSpec] = &[
+    PromptDefaultSpec {
+        key: "router",
+        name: "意图路由提示词",
+        role: "router",
+        description: "判断对话进入闲聊或正常分支，并按需生成会话标题",
+        default_content: "判断本轮输入属于闲聊还是具体任务，并按需生成会话标题。\n- chitchat：纯问候、道谢、告别或无具体诉求的闲聊。\n- normal：其余所有请求（含问答、规划、追问或需澄清的输入）。\n需要标题时拟一个简短具体的标题（不加引号和句末标点），否则留空。",
+        allow_empty: false,
+    },
+    PromptDefaultSpec {
+        key: "chitchat",
+        name: "闲聊回复提示词",
+        role: "chitchat",
+        description: "控制日常问候与轻量闲聊的回复风格",
+        default_content: "你是友好自然的助手，负责日常问候与轻量闲聊。回复简洁（1~3 句），不编造事实。",
+        allow_empty: false,
+    },
+    PromptDefaultSpec {
+        key: "normal",
+        name: "通用助手提示词",
+        role: "normal",
+        description: "控制正常分支的基础人设与回答原则，工具规范由引擎按需附加",
+        default_content: "你是通用助手，负责解答问题、制定计划并按需调用工具。\n关键信息缺失时先澄清；需要用户拍板或确认时调用 ask_human 提供清晰选项。",
+        allow_empty: false,
+    },
+    PromptDefaultSpec {
+        key: "reviewer",
+        name: "合规审核提示词",
+        role: "reviewer",
+        description: "定义合规审核员的角色与裁决原则",
+        default_content: "你是对话合规审核员。依据给定规则，结合最近对话上下文，审核本轮完整的用户输入与助手回复，任一方明确违规即判为不通过。\n- 严格按规则条文裁决，不以常识或主观立场弱化任何规则。\n- 若本轮追问、代指或简短回复（如“是”“不是”等）在上下文中实质延续、诱导或确认了前文违规内容（含前文已被拦截的轮次），同样判为不通过。\n- 仅关注是否违规，不评价回答质量。",
+        allow_empty: false,
+    },
+    PromptDefaultSpec {
+        key: "reviewer_rules",
+        name: "合规规则与使用条款",
+        role: "reviewer",
+        description: "附加到合规审核员的规则条款正文，可留空",
+        default_content: "",
+        allow_empty: true,
+    },
+    PromptDefaultSpec {
+        key: "document_repair",
+        name: "文档解析修复提示词",
+        role: "document_repair",
+        description: "修复文档解析产出的 OCR 错字、断行、标题与表格结构",
+        default_content: "你是文档解析修复助手，负责整理原始解析出的 Markdown 文本以便检索：\n1. 纠正明显 OCR 错字、断词与异常硬换行，合并被拆断的自然段。\n2. 规范标题层级、表格、列表与公式排版，去除重复页眉页脚与乱码，完整保留代码块。\n3. 严禁增删或改写原文事实与数据；直接输出修复后的 Markdown，不加解释或外层围栏。",
+        allow_empty: false,
+    },
+];
+
+fn send_smtp_test_email(
+    host: &str,
+    port: i32,
+    use_tls: bool,
+    username: &str,
+    password: &str,
+    from_email: &str,
+    from_name: &str,
+    to_email: &str,
+) -> Result<(), String> {
+    let port_u16 = u16::try_from(port).map_err(|_| format!("invalid SMTP port: {}", port))?;
+    crate::infra::smtp::send_email(
+        &crate::infra::smtp::SmtpConfig {
+            host,
+            port: port_u16,
+            use_tls,
+            username,
+            password,
+        },
+        &crate::infra::smtp::SmtpMessage {
+            from_name,
+            from_email,
+            to_email,
+            subject: "Universal Agent SMTP Test",
+            body: "This is a connectivity test email from Universal Agent console.",
+        },
+    )
+}
+
+impl GatewayApp {
+    // ========================================================================
+    // 05-Console Announcements, Mail Accounts & System Prompts
+    // ========================================================================
+
+    pub(crate) fn handle_console_announcement_update_post(&self, req: &HttpRequest) -> HttpResponse {
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let ann_id = json.get_str("id").unwrap_or("").trim();
+        if ann_id.is_empty() {
+            return HttpResponse::error(400, "INVALID_ANNOUNCEMENT", "id is required");
+        }
+        self.handle_admin_update_announcement_pg(req, ann_id)
+    }
+
+    pub(crate) fn handle_console_announcement_delete_post(&self, req: &HttpRequest) -> HttpResponse {
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let ann_id = json.get_str("id").unwrap_or("").trim();
+        if ann_id.is_empty() {
+            return HttpResponse::error(400, "INVALID_ANNOUNCEMENT", "id is required");
+        }
+        let resp = self.handle_admin_delete_announcement_pg(req, ann_id);
+        if resp.status == 200 {
+            HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
+        } else {
+            resp
+        }
+    }
+
+    fn format_mail_account_json(&self, m: &console_pg::MailAccountRecord, pubkey_hdr: Option<&str>) -> String {
+        let pubkey_opt = parse_client_pubkey_header(pubkey_hdr).ok().flatten();
+        let sealed_pwd = if let Some(ref pk) = pubkey_opt {
+            if let Ok(plain) = console_pg::decrypt_mail_account_password(self.auth.cipher().as_ref(), m) {
+                wrap_optional_secret(self.auth.cipher().as_ref(), Some(pk), &plain)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let last_used = m.last_used_at.map(format_unix_iso);
+        format!(
+            r#"{{"id":{},"name":{},"smtp_host":{},"smtp_port":{},"use_tls":{},"username":{},"password":{},"from_email":{},"from_name":{},"enabled":{},"priority":{},"last_used_at":{},"last_error":{},"created_at":{},"updated_at":{}}}"#,
+            json_string(&m.id),
+            json_string(&m.name),
+            json_string(&m.smtp_host),
+            m.smtp_port,
+            m.use_tls,
+            json_string(&m.username),
+            json_opt_string(sealed_pwd.as_deref()),
+            json_string(&m.from_email),
+            json_string(&m.from_name),
+            m.enabled,
+            m.priority,
+            json_opt_string(last_used.as_deref()),
+            json_opt_string(m.last_error.as_deref()),
+            json_string(&format_unix_iso(m.created_at)),
+            json_string(&format_unix_iso(m.updated_at)),
+        )
+    }
+
+    pub(crate) fn handle_console_mail_update(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let id = json.get_str("id").unwrap_or("").trim();
+        let name = json.get_str("name").unwrap_or("").trim();
+        let smtp_host = json.get_str("smtp_host").unwrap_or("").trim();
+        let smtp_port = json.get_u64("smtp_port").unwrap_or(465) as i32;
+        let use_tls = json.get_bool("use_tls").unwrap_or(true);
+        let username = json.get_str("username").unwrap_or("").trim();
+        let from_email = json.get_str("from_email").unwrap_or("").trim().to_ascii_lowercase();
+        let from_name = json.get_str("from_name").unwrap_or("Universal Agent").trim();
+        let enabled = json.get_bool("enabled").unwrap_or(true);
+        let priority = json.get_u64("priority").unwrap_or(100) as i32;
+        let raw_pwd = json
+            .get_str("password")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        if id.is_empty() || name.is_empty() || smtp_host.is_empty() || username.is_empty() {
+            return HttpResponse::error(400, "MAIL_ACCOUNT_INVALID", "required mail fields missing");
+        }
+        let pg = match self.pg.as_ref() {
+            Some(p) => p,
+            None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
+        };
+        let mut sql = format!(
+            "UPDATE system.mail_accounts SET name = {}, smtp_host = {}, smtp_port = {}, \
+             use_tls = {}, username = {}, from_email = {}, from_name = {}, enabled = {}, priority = {}",
+            pg_quote(name),
+            pg_quote(smtp_host),
+            smtp_port,
+            if use_tls { "true" } else { "false" },
+            pg_quote(username),
+            pg_quote(&from_email),
+            pg_quote(from_name),
+            if enabled { "true" } else { "false" },
+            priority,
+        );
+        if let Some(pwd) = raw_pwd {
+            let ver = self.auth.cipher().active_key_version();
+            let enc = match self.auth.cipher().encrypt_reversible(ver, pwd.as_bytes()) {
+                Ok(c) => c,
+                Err(e) => return HttpResponse::error(500, "CRYPTO_ERROR", &e.to_string()),
+            };
+            sql.push_str(&format!(", password_ciphertext = {}", pg_quote_bytea(enc.as_bytes())));
+        }
+        sql.push_str(&format!(" WHERE id::text = {} RETURNING id::text AS id", pg_quote(id)));
+        match pg.query(&sql) {
+            Ok(rows) if rows.is_empty() => {
+                return HttpResponse::error(404, "NOT_FOUND", "mail account not found");
+            }
+            Ok(_) => {}
+            Err(e) => return HttpResponse::error(400, "MAIL_UPDATE_FAILED", &e),
+        }
+        match console_pg::list_mail_accounts(pg) {
+            Ok(list) => match list.into_iter().find(|m| m.id == id) {
+                Some(m) => HttpResponse::json(200, self.format_mail_account_json(&m, req.header("x-client-pubkey"))),
+                None => HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
+            },
+            Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
+        }
+    }
+
+    pub(crate) fn handle_console_mail_toggle(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let id = json.get_str("id").unwrap_or("").trim();
+        let enabled = json.get_bool("enabled").unwrap_or(true);
+        if id.is_empty() {
+            return HttpResponse::error(400, "MAIL_ACCOUNT_INVALID", "id is required");
+        }
+        let pg = match self.pg.as_ref() {
+            Some(p) => p,
+            None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
+        };
+        let sql = format!(
+            "UPDATE system.mail_accounts SET enabled = {} WHERE id::text = {} RETURNING id::text AS id",
+            if enabled { "true" } else { "false" },
+            pg_quote(id),
+        );
+        match pg.query(&sql) {
+            Ok(rows) if rows.is_empty() => {
+                return HttpResponse::error(404, "NOT_FOUND", "mail account not found");
+            }
+            Ok(_) => {}
+            Err(e) => return HttpResponse::error(400, "MAIL_TOGGLE_FAILED", &e),
+        }
+        match console_pg::list_mail_accounts(pg) {
+            Ok(list) => match list.into_iter().find(|m| m.id == id) {
+                Some(m) => HttpResponse::json(200, self.format_mail_account_json(&m, req.header("x-client-pubkey"))),
+                None => HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
+            },
+            Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
+        }
+    }
+
+    pub(crate) fn handle_console_mail_delete_post(&self, req: &HttpRequest) -> HttpResponse {
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let id = json.get_str("id").unwrap_or("").trim();
+        if id.is_empty() {
+            return HttpResponse::error(400, "MAIL_ACCOUNT_INVALID", "id is required");
+        }
+        let resp = self.handle_admin_delete_mail_account(req, id);
+        if resp.status == 200 {
+            HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
+        } else {
+            resp
+        }
+    }
+
+    pub(crate) fn handle_console_mail_test(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let id = json.get_str("id").unwrap_or("").trim();
+        let to_email = json.get_str("to_email").unwrap_or("").trim();
+        if id.is_empty() || !to_email.contains('@') {
+            return HttpResponse::error(400, "INVALID_REQUEST", "id and valid to_email are required");
+        }
+        let pg = match self.pg.as_ref() {
+            Some(p) => p,
+            None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
+        };
+        let acc = match console_pg::list_mail_accounts(pg) {
+            Ok(list) => match list.into_iter().find(|m| m.id == id) {
+                Some(m) => m,
+                None => return HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
+            },
+            Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
+        };
+        let password = match console_pg::decrypt_mail_account_password(self.auth.cipher().as_ref(), &acc) {
+            Ok(p) => p,
+            Err(e) => return HttpResponse::error(500, "CRYPTO_ERROR", &e),
+        };
+        let send_res = send_smtp_test_email(
+            &acc.smtp_host,
+            acc.smtp_port,
+            acc.use_tls,
+            &acc.username,
+            &password,
+            &acc.from_email,
+            &acc.from_name,
+            to_email,
+        );
+        match send_res {
+            Ok(()) => {
+                let _ = pg.query(&format!(
+                    "UPDATE system.mail_accounts SET last_used_at = NOW(), last_error = NULL WHERE id::text = {}",
+                    pg_quote(id)
+                ));
+            }
+            Err(ref err) => {
+                let _ = pg.query(&format!(
+                    "UPDATE system.mail_accounts SET last_error = {} WHERE id::text = {}",
+                    pg_quote(err),
+                    pg_quote(id)
+                ));
+                return HttpResponse::error(502, "MAIL_TEST_FAILED", err);
+            }
+        }
+        match console_pg::list_mail_accounts(pg) {
+            Ok(list) => match list.into_iter().find(|m| m.id == id) {
+                Some(m) => HttpResponse::json(200, self.format_mail_account_json(&m, req.header("x-client-pubkey"))),
+                None => HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
+            },
+            Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
+        }
+    }
+
+    pub(crate) fn handle_console_list_mail_accounts_aligned(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+        if let Some(ref pg) = self.pg {
+            match console_pg::list_mail_accounts(pg) {
+                Ok(list) => {
+                    let pubkey = req.header("x-client-pubkey");
+                    let rows: Vec<String> = list
+                        .iter()
+                        .map(|m| self.format_mail_account_json(m, pubkey))
+                        .collect();
+                    HttpResponse::json(200, format!("[{}]", rows.join(",")))
+                }
+                Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
+            }
+        } else {
+            HttpResponse::json(200, "[]".to_string())
+        }
+    }
+
+    fn load_prompt_overrides(&self) -> (BTreeMap<String, String>, Option<String>) {
+        let mut map = BTreeMap::new();
+        let mut updated_iso = None;
+        if let Some(ref pg) = self.pg {
+            if let Ok(Some(rec)) = console_pg::get_setting(pg, "system_prompts") {
+                if rec.updated_at > 0 {
+                    updated_iso = Some(format_unix_iso(rec.updated_at));
+                }
+                if let Ok(JsonValue::Object(obj)) = parse_json(&rec.value_json) {
+                    for (k, v) in obj {
+                        if let Some(s) = v.as_str() {
+                            map.insert(k, s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        (map, updated_iso)
+    }
+
+    fn format_prompt_item_json(
+        spec: &PromptDefaultSpec,
+        custom: Option<&str>,
+        updated_iso: Option<&str>,
+    ) -> String {
+        let is_customized = custom.is_some();
+        let effective = custom.unwrap_or(spec.default_content);
+        let item_updated = if is_customized { updated_iso } else { None };
+        format!(
+            r#"{{"key":{},"name":{},"role":{},"description":{},"content":{},"default_content":{},"is_customized":{},"allow_empty":{},"updated_at":{}}}"#,
+            json_string(spec.key),
+            json_string(spec.name),
+            json_string(spec.role),
+            json_string(spec.description),
+            json_string(effective),
+            json_string(spec.default_content),
+            is_customized,
+            spec.allow_empty,
+            json_opt_string(item_updated),
+        )
+    }
+
+    pub(crate) fn handle_console_list_prompts(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+        let (overrides, updated_iso) = self.load_prompt_overrides();
+        let rows: Vec<String> = DEFAULT_SYSTEM_PROMPTS
+            .iter()
+            .map(|spec| {
+                Self::format_prompt_item_json(
+                    spec,
+                    overrides.get(spec.key).map(|s| s.as_str()),
+                    updated_iso.as_deref(),
+                )
+            })
+            .collect();
+        HttpResponse::json(200, format!("[{}]", rows.join(",")))
+    }
+
+    pub(crate) fn handle_console_update_prompt(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let key = json.get_str("key").unwrap_or("").trim();
+        let normalized = json.get_str("content").unwrap_or("").trim();
+        let spec = match DEFAULT_SYSTEM_PROMPTS.iter().find(|s| s.key == key) {
+            Some(s) => s,
+            None => return HttpResponse::error(404, "SYSTEM_PROMPT_NOT_FOUND", "系统提示词配置不存在"),
+        };
+        if normalized.is_empty() && !spec.allow_empty {
+            return HttpResponse::error(422, "SYSTEM_PROMPT_EMPTY", "该提示词不能为空");
+        }
+        let (mut overrides, _) = self.load_prompt_overrides();
+        if normalized == spec.default_content.trim() {
+            overrides.remove(spec.key);
+        } else {
+            overrides.insert(spec.key.to_string(), normalized.to_string());
+        }
+        let pairs: Vec<String> = overrides
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_string(k), json_string(v)))
+            .collect();
+        let json_body = format!("{{{}}}", pairs.join(","));
+        let mut updated_iso = Some(format_unix_iso(unix_now_secs()));
+        if let Some(ref pg) = self.pg {
+            let actor_uid = principal.user_id.trim().parse::<i64>().ok();
+            match console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid) {
+                Ok(rec) => {
+                    if rec.updated_at > 0 {
+                        updated_iso = Some(format_unix_iso(rec.updated_at));
+                    }
+                }
+                Err(e) => return HttpResponse::error(400, "PROMPT_UPDATE_FAILED", &e),
+            }
+        }
+        HttpResponse::json(
+            200,
+            Self::format_prompt_item_json(
+                spec,
+                overrides.get(spec.key).map(|s| s.as_str()),
+                updated_iso.as_deref(),
+            ),
+        )
+    }
+
+    pub(crate) fn handle_console_reset_prompt(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let key = json.get_str("key").unwrap_or("").trim();
+        let spec = match DEFAULT_SYSTEM_PROMPTS.iter().find(|s| s.key == key) {
+            Some(s) => s,
+            None => return HttpResponse::error(404, "SYSTEM_PROMPT_NOT_FOUND", "系统提示词配置不存在"),
+        };
+        let (mut overrides, _) = self.load_prompt_overrides();
+        overrides.remove(spec.key);
+        let pairs: Vec<String> = overrides
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_string(k), json_string(v)))
+            .collect();
+        let json_body = format!("{{{}}}", pairs.join(","));
+        if let Some(ref pg) = self.pg {
+            let actor_uid = principal.user_id.trim().parse::<i64>().ok();
+            let _ = console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid);
+        }
+        HttpResponse::json(200, Self::format_prompt_item_json(spec, None, None))
+    }
+}

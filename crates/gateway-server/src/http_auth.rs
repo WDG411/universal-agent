@@ -11,6 +11,19 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
         let email = json.get_str("email").unwrap_or("");
+        let email_norm = email.trim().to_ascii_lowercase();
+        if !email_norm.is_empty() {
+            if let Err(wait_secs) =
+                self.redis_cache
+                    .check_rate_limit(&format!("send_code:{}", email_norm), 10, 3600)
+            {
+                return HttpResponse::error(
+                    429,
+                    "RATE_LIMITED",
+                    &format!("验证码发送过于频繁，请 {} 秒后再试", wait_secs),
+                );
+            }
+        }
         let code = match self.auth.issue_email_code(email) {
             Ok(c) => c,
             Err(AuthError::RateLimited(secs)) => {
@@ -22,6 +35,39 @@ impl GatewayApp {
             }
             Err(e) => return HttpResponse::error(400, "INVALID_EMAIL", &e.to_string()),
         };
+        if let Err(cooldown) = self.redis_cache.set_email_code(email, &code, 60, 600) {
+            return HttpResponse::error(
+                429,
+                "RATE_LIMITED",
+                &format!("请等待 {} 秒后再重新获取验证码", cooldown),
+            );
+        }
+        // Prefer async RabbitMQ Outbox mail dispatch when broker + outbox are active;
+        // fall back to synchronous SMTP otherwise.
+        if let (Some(ref outbox), Some(_)) = (self.outbox.as_ref(), self.config.rabbitmq_url.as_ref()) {
+            let event_key = format!("mail:{}:{}", email_norm, crate::crypto::unix_now_secs());
+            let payload = crate::infra::rabbitmq_worker::MailSendPayload {
+                event_key: event_key.clone(),
+                email: email.trim().to_string(),
+                code: code.clone(),
+            };
+            if let Ok(json_str) = serde_json::to_string(&payload) {
+                if outbox
+                    .enqueue_event(
+                        &event_key,
+                        crate::infra::rabbitmq_worker::QUEUE_MAIL_SEND,
+                        &json_str,
+                    )
+                    .is_ok()
+                {
+                    return HttpResponse::json(
+                        200,
+                        r#"{"ok":true,"cooldown_seconds":60,"sent":true,"queued":true,"expires_in":600}"#
+                            .to_string(),
+                    );
+                }
+            }
+        }
         if let Err(err) = send_smtp_verification_email(&self.config, email.trim(), &code) {
             return HttpResponse::error(502, "MAIL_SEND_FAILED", &err);
         }
@@ -62,8 +108,14 @@ impl GatewayApp {
             .unwrap_or(false);
         if smtp_enabled || verification_code.is_some() {
             let code_str = verification_code.unwrap_or("");
-            if let Err(e) = self.auth.verify_email_code(email, code_str) {
-                return HttpResponse::error(400, "INVALID_VERIFICATION_CODE", &e.to_string());
+            let redis_verified = matches!(
+                self.redis_cache.verify_email_code(email, code_str),
+                Ok(true)
+            );
+            if !redis_verified {
+                if let Err(e) = self.auth.verify_email_code(email, code_str) {
+                    return HttpResponse::error(400, "INVALID_VERIFICATION_CODE", &e.to_string());
+                }
             }
         }
 

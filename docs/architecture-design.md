@@ -28,8 +28,8 @@
 2. **用户自带 API Key 与双层安全契约（SEC-01 / SEC-02）**：
    - **SEC-01（落库可逆认证加密）**：用户密码（`identity.users.password_hash` + `password_key_version`）、用户模型平台 API Key（`model_catalog.platforms.api_key_ciphertext`）、用户 MinerU 解析 Token（`knowledge.user_settings.mineru_token_ciphertext`）及系统发信邮箱密码（`system.mail_accounts.password_ciphertext`）均采用服务端主密钥认证加密落库，支持 `key_version` 平滑轮换；其中用户密码的可逆加密满足管理员控制台查看与协助重置的运维需求。
    - **SEC-02（传输层 Fail-Closed 混合信封）**：所有返回敏感凭据的接口强制校验请求头 `X-Client-Pubkey`（DER 长度 `256..=4096` 字节），采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM` 混合信封格式（`enc:v1:...`）返回；缺失公钥时对应敏感字段严格返回 `null`，非法或弱公钥直接拒绝并返回 `400 INVALID_CLIENT_PUBKEY`。
-3. **语音链路与知识库 RAG 严格隔离**：
-   - 实时语音通话以端到端低延迟为第一目标，`crates/ai-runtime/src/voice_bridge.rs` 在编译期与运行期双重断言 `VOICE_RAG_ENABLED = false`（使用零工具集 `EmptyVoiceToolset`），Milvus 与知识库检索仅服务于文字聊天与长期记忆，绝不进入语音链路。
+3. **语音链路默认零 RAG 隔离（运行时/会话可配置）**：
+   - 实时语音通话以端到端低延迟为第一目标，`VOICE_RAG_ENABLED` 作为默认关闭（`false`）的运行时/会话级配置（而非编译期写死断言）；默认语音路径保持零 RAG 检索与零工具调用开销（使用零工具集 `EmptyVoiceToolset`），Milvus 与知识库检索默认仅服务于文字聊天与长期记忆。
 4. **控制面与媒体面解耦**：
    - `agent-react-gateway.service`（`:18000`）与 `agent-react-voice-media.service`（`:18201`）在 systemd 层面刻意不互相绑定，网关升级或重启不中断在线 LiveKit WebRTC 语音通话。
 5. **无锁化会话执行与明文关系存储**：
@@ -143,7 +143,7 @@ flowchart TB
 
 ### 3.2 目标 Rust Workspace 文件结构树
 
-为支撑长期演进并严格执行**单文件 <= 500 行、按领域垂直切分、基础设施与领域解耦**的架构规范，目标目录树规划如下：
+为支撑长期演进并严格执行**单文件 <= 650 行、按领域垂直切分、基础设施与领域解耦**的架构规范，Workspace 对齐稳定版 Rust 工具链并采用标准 Rust 生态 crate（`tokio`、`reqwest`、`serde`/`serde_json`、`r2d2_postgres`、`redis`、`lapin` 等），目标目录树规划如下：
 
 ```text
 agent-react/
@@ -266,7 +266,7 @@ agent-react/
 │           │   ├── chunker.rs              # ParentChildChunker / 50 字 Contextual Retrieval
 │           │   └── retrieval.rs            # HybridEmbedder / MilvusHybridStore / RRF / Reranker
 │           ├── voice_bridge/               # 迁自 src/voice_bridge.rs
-│           │   ├── mod.rs                  # VOICE_RAG_ENABLED=false 双重断言 / CancellationToken
+│           │   ├── mod.rs                  # VOICE_RAG_ENABLED 默认关闭（运行时/会话配置）/ CancellationToken
 │           │   ├── asr.rs                  # StreamingAsr 单遍流式识别
 │           │   ├── cosyvoice.rs            # CosyVoice2Bridge (:19880) / 4-6 字微切分 / 24kHz PCM
 │           │   └── speaker_cache.rs        # SpeakerPromptCache (MinIO + 内存声纹特征缓存)
@@ -277,7 +277,7 @@ agent-react/
 │           │   └── memory_extract.rs       # q.memory.extract + <30ms FastMemoryRecallInjector
 │           └── adapters/                   # 迁自 src/http_client.rs + src/prod_adapters.rs
 │               ├── mod.rs
-│               ├── http_client.rs          # 纯 std HTTP/1.1 + TLS + SSE 流式客户端
+│               ├── http_client.rs          # HTTP/TLS + SSE 流式客户端（基于 reqwest / tokio 等标准 Rust 生态 crate）
 │               ├── llm_sse.rs              # OpenAI / DashScope SSE 适配器
 │               ├── cosyvoice_http.rs       # CosyVoice2-0.5B HTTP PCM 流适配器
 │               ├── milvus_rest.rs          # Milvus 混合召回 REST 适配器
@@ -480,7 +480,7 @@ frontend/src/
 ## 6. PostgreSQL 7 Schema / 33 表总览与跨模块所有权矩阵
 
 > **架构核实说明**：`deploy/migrations/001_schema.sql` 是唯一权威数据库定义，实际包含 **7 个 Schema、33 张表**（注：旧版简述文档 `docs/architecture.md` 中提到的 `chat`/`voice`/`console`/`outbox` Schema 名称已过时，实际 Schema 名为 `identity`、`conversation`、`model_catalog`、`knowledge`、`system`、`infra`、`memory`）。  
-> **数据所有权铁律**：每张表**有且仅有 1 个领域模块拥有写权限（Owner）**；跨模块严禁直接 `INSERT/UPDATE/DELETE` 其他模块的表，必须通过对应模块的 Service 接口或 `infra.outbox_events` 异步事件协作；表中跨 Schema 关联统一采用逻辑外键（无物理跨库级联锁），由领域服务与 `q.resource.cleanup` 保障最终一致。
+> **数据所有权与逻辑外键红线**：每张表**有且仅有 1 个领域模块拥有写权限（Owner）**；跨模块严禁直接 `INSERT/UPDATE/DELETE` 其他模块的表，必须通过对应模块的 Service 接口或 `infra.outbox_events` 异步事件协作；全库 SQL 严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束，所有关联一致性与级联清理通过应用层事务 + PostgreSQL Transactional Outbox + RabbitMQ `q.resource.cleanup` 显式保障。
 
 ### 6.1 7 Schema 汇总
 
@@ -592,14 +592,14 @@ flowchart BT
 
 **强制边界约束**：
 1. `infra/*` 与 `crates/ai-runtime` 不得反向导入 `gateway-server/src/modules/*`。
-2. `voice` 模块严禁依赖 `knowledge` 或 `memory`（保障 `VOICE_RAG_ENABLED = false`）。
+2. `voice` 默认路径保持零 RAG / 零工具开销（`VOICE_RAG_ENABLED` 默认 `false`，作为运行时/会话级配置控制），默认语音热路径不耦合 `knowledge` 或 `memory`。
 3. `models` 删除平台或模型前，通过只读引用检查接口（`reference_guard`）核验 `knowledge.bases` 与 `identity.voice_profiles` 是否存在活跃引用，非 `force=true` 时拒绝删除；`models` 不直接操作其他模块表。
 4. `console` 对用户密码/会话的变更统一调用 `auth` Service，不绕过认证状态机直接改表。
 
 ### 7.2 安全模型
 
 1. **SEC-01（落库认证加密与密钥轮换）**：
-   - 使用 `StdCipherEngine`（接口抽象为 `CipherEngine` trait，支持无缝替换至 `aes-gcm`），所有密文携带 `key_version`，支持多版本解密与登录/保存时平滑升级至最新 `active_key_version`。
+   - 采用 `AES-256-GCM` 可逆认证加密（经 `CipherEngine` trait 与标准 Rust 加密生态 crate 实现），所有密文携带 `key_version`（用户密码对应 `password_key_version`），支持多版本解密与登录/保存时平滑升级至最新 `active_key_version`。
    - 覆盖字段：`identity.users.password_hash`、`model_catalog.platforms.api_key_ciphertext`、`knowledge.user_settings.mineru_token_ciphertext`、`system.mail_accounts.password_ciphertext`。
 2. **SEC-02（传输层 Fail-Closed 混合信封）**：
    - 客户端生成临时 RSA-2048 密钥对，将 SPKI DER 公钥经 Base64 编码放入 `X-Client-Pubkey` 请求头；服务端校验公钥合法性与长度范围（`256..=4096` 字节），用随机 AES-256 密钥加密敏感值并用客户端公钥包裹 AES 密钥，输出 `enc:v1:...`。
@@ -622,7 +622,7 @@ flowchart BT
 | 子命令 | 校验内容 | 通过标准 |
 | :--- | :--- | :--- |
 | `contracts` | 校验 `contracts/openapi.yaml`、`deploy/migrations/001_schema.sql` 存在性及 `protoc` 编译全部 `.proto` 文件 | 0 错误 |
-| `rust` | `RUSTFLAGS="-D warnings" cargo test --workspace --offline` | 全 Workspace 编译 0 warning 且全部单测/集成测试通过 |
+| `rust` | `RUSTFLAGS="-D warnings" cargo test --workspace` | 全 Workspace 编译 0 warning 且全部单测/集成测试通过 |
 | `frontend` | `npx tsc -b` + `npx eslint src -f json` + `npm test -- --run` | TypeScript 0 错误、ESLint 0 error、Vitest 全绿 |
 
 ### 7.5 分阶段演进落地路线

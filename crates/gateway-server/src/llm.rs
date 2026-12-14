@@ -1,10 +1,24 @@
 //! Real OpenAI-compatible upstream LLM streaming client using user-configured
 //! platform `base_url` + decrypted `api_key`. Zero hardcoded/fake models or replies.
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::json::{json_string, parse_json};
+
+fn llm_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .expect("failed to initialize llm reqwest blocking client")
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct LlmChatMessage {
@@ -87,47 +101,44 @@ where
     }
     payload.push('}');
 
-    let mut cmd = Command::new("curl");
-    cmd.arg("--silent")
-        .arg("--show-error")
-        .arg("--no-buffer")
-        .arg("--max-time")
-        .arg("120")
-        .arg("-X")
-        .arg("POST")
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-H")
-        .arg("Accept: text/event-stream");
+    let mut req_builder = llm_http_client()
+        .post(&url)
+        .timeout(Duration::from_secs(120))
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream");
 
     if let Some(ref key) = target.api_key {
         let k = key.trim();
         if !k.is_empty() {
-            cmd.arg("-H").arg(format!("Authorization: Bearer {}", k));
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", k));
         }
     }
-    cmd.arg("--data-binary")
-        .arg("@-")
-        .arg(&url)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("无法启动上游推理请求 (curl): {}", e))?;
+    let resp = req_builder
+        .body(payload)
+        .send()
+        .map_err(|e| format!("上游模型请求失败: {}", e))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(payload.as_bytes())
-            .map_err(|e| format!("写入上游请求体失败: {}", e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().unwrap_or_default();
+        if let Ok(val) = parse_json(body.trim()) {
+            if let Some(err_obj) = val.get("error") {
+                let msg = err_obj
+                    .get_str("message")
+                    .unwrap_or("上游模型服务返回错误");
+                return Err(format!("上游模型报错: {}", msg));
+            }
+        }
+        let snippet: String = body.trim().chars().take(240).collect();
+        return Err(if snippet.is_empty() {
+            format!("上游模型请求失败: HTTP {}", status.as_u16())
+        } else {
+            format!("上游模型请求失败 (HTTP {}): {}", status.as_u16(), snippet)
+        });
     }
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "无法读取上游响应流".to_string())?;
-    let reader = BufReader::new(stdout);
+    let reader = BufReader::new(resp);
     let mut full_text = String::new();
     let mut raw_non_sse = String::new();
 
@@ -163,15 +174,6 @@ where
             raw_non_sse.push_str(trimmed);
             raw_non_sse.push('\n');
         }
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("等待上游请求结束失败: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("上游模型请求失败: {}", stderr.trim()));
     }
 
     // Handle non-streaming JSON fallback or upstream JSON error envelope

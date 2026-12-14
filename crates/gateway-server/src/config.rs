@@ -144,10 +144,24 @@ pub struct GatewayConfig {
     pub database_url: Option<String>,
     /// Optional production MinIO HTTP endpoint (`MINIO_ENDPOINT`, e.g. `http://127.0.0.1:9000`).
     pub minio_endpoint: Option<String>,
-    /// Optional production Milvus HTTP endpoint (`MILVUS_ENDPOINT`, e.g. `http://127.0.0.1:9091`).
+    /// MinIO S3 access key (`MINIO_ACCESS_KEY` / `MINIO_ROOT_USER` / `INFRA_USER`).
+    pub minio_access_key: Option<String>,
+    /// MinIO S3 secret key (`MINIO_SECRET_KEY` / `MINIO_ROOT_PASSWORD` / `INFRA_PASSWORD`).
+    pub minio_secret_key: Option<String>,
+    /// MinIO bucket for knowledge documents (`MINIO_KNOWLEDGE_BUCKET`).
+    pub minio_knowledge_bucket: String,
+    /// MinIO bucket for voice reference prompts (`MINIO_VOICE_BUCKET`).
+    pub minio_voice_bucket: String,
+    /// Optional production Milvus health HTTP endpoint (`MILVUS_ENDPOINT`, e.g. `http://127.0.0.1:9091`).
     pub milvus_endpoint: Option<String>,
+    /// Optional production Milvus v2 REST API endpoint (`MILVUS_API_ENDPOINT` or `MILVUS_HOST:MILVUS_PORT`, e.g. `http://127.0.0.1:19530`).
+    pub milvus_api_endpoint: Option<String>,
+    /// Optional Milvus bearer token (`MILVUS_TOKEN`).
+    pub milvus_token: Option<String>,
     /// Optional production RabbitMQ TCP address (`RABBITMQ_ADDR`, e.g. `127.0.0.1:5672`).
     pub rabbitmq_addr: Option<String>,
+    /// Optional production RabbitMQ AMQP URL (`RABBITMQ_URL` or derived from `INFRA_USER`/`INFRA_PASSWORD` + `RABBITMQ_ADDR`).
+    pub rabbitmq_url: Option<String>,
     /// Optional production CosyVoice HTTP endpoint (`COSYVOICE_ENDPOINT`, e.g. `http://127.0.0.1:19880`).
     pub cosyvoice_endpoint: Option<String>,
     /// Optional baseline admin bootstrap credentials (`BOOTSTRAP_ADMIN_USERNAME`).
@@ -170,6 +184,8 @@ pub struct GatewayConfig {
     pub smtp_from_name: Option<String>,
     /// Voice, LiveKit, and `voice-media` configuration (`LIVEKIT_*`, `VOICE_MEDIA_*`).
     pub voice: VoiceConfig,
+    /// Whether knowledge-base RAG injection is enabled in voice mode (`VOICE_RAG_ENABLED`, default `false`).
+    pub voice_rag_enabled: bool,
 }
 
 impl GatewayConfig {
@@ -222,8 +238,51 @@ impl GatewayConfig {
         let postgres_addr = get_non_empty("POSTGRES_ADDR");
         let database_url = get_non_empty("DATABASE_URL");
         let minio_endpoint = get_non_empty("MINIO_ENDPOINT");
+        let minio_access_key = get_non_empty("MINIO_ACCESS_KEY")
+            .or_else(|| get_non_empty("MINIO_ROOT_USER"))
+            .or_else(|| get_non_empty("INFRA_USER"));
+        let minio_secret_key = get_non_empty("MINIO_SECRET_KEY")
+            .or_else(|| get_non_empty("MINIO_ROOT_PASSWORD"))
+            .or_else(|| get_non_empty("INFRA_PASSWORD"));
+        let minio_knowledge_bucket = get_non_empty("MINIO_KNOWLEDGE_BUCKET")
+            .unwrap_or_else(|| "knowledge-documents".to_string());
+        let minio_voice_bucket = get_non_empty("MINIO_VOICE_BUCKET")
+            .unwrap_or_else(|| "voice-prompts".to_string());
         let milvus_endpoint = get_non_empty("MILVUS_ENDPOINT");
+        let milvus_api_endpoint = get_non_empty("MILVUS_API_ENDPOINT").or_else(|| {
+            if let Some(host) = get_non_empty("MILVUS_HOST") {
+                let port = get_non_empty("MILVUS_PORT").unwrap_or_else(|| "19530".to_string());
+                Some(format!("http://{}:{}", host, port))
+            } else {
+                milvus_endpoint.as_ref().map(|ep| {
+                    if let Some(prefix) = ep.strip_suffix(":9091") {
+                        format!("{}:19530", prefix)
+                    } else {
+                        ep.clone()
+                    }
+                })
+            }
+        });
+        let milvus_token = get_non_empty("MILVUS_TOKEN");
         let rabbitmq_addr = get_non_empty("RABBITMQ_ADDR");
+        let rabbitmq_enabled = get_non_empty("RABBITMQ_ENABLED")
+            .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+            .unwrap_or(true);
+        let rabbitmq_url = if !rabbitmq_enabled {
+            None
+        } else {
+            get_non_empty("RABBITMQ_URL").or_else(|| {
+                rabbitmq_addr.as_ref().map(|addr| {
+                    let user = get_non_empty("RABBITMQ_DEFAULT_USER")
+                        .or_else(|| get_non_empty("INFRA_USER"))
+                        .unwrap_or_else(|| "guest".to_string());
+                    let pass = get_non_empty("RABBITMQ_DEFAULT_PASS")
+                        .or_else(|| get_non_empty("INFRA_PASSWORD"))
+                        .unwrap_or_else(|| "guest".to_string());
+                    format!("amqp://{}:{}@{}/%2f", user, pass, addr)
+                })
+            })
+        };
         let cosyvoice_endpoint = get_non_empty("COSYVOICE_ENDPOINT");
 
         let bootstrap_admin_username = get_non_empty("BOOTSTRAP_ADMIN_USERNAME");
@@ -243,6 +302,14 @@ impl GatewayConfig {
         let smtp_from = get_non_empty("SMTP_FROM");
         let smtp_from_name = get_non_empty("SMTP_FROM_NAME");
         let voice = VoiceConfig::from_map(vars);
+        let voice_rag_enabled = get_non_empty("VOICE_RAG_ENABLED")
+            .map(|v| {
+                v.eq_ignore_ascii_case("true")
+                    || v == "1"
+                    || v.eq_ignore_ascii_case("yes")
+                    || v.eq_ignore_ascii_case("on")
+            })
+            .unwrap_or(false);
 
         let cfg = Self {
             app_git_sha,
@@ -257,8 +324,15 @@ impl GatewayConfig {
             postgres_addr,
             database_url,
             minio_endpoint,
+            minio_access_key,
+            minio_secret_key,
+            minio_knowledge_bucket,
+            minio_voice_bucket,
             milvus_endpoint,
+            milvus_api_endpoint,
+            milvus_token,
             rabbitmq_addr,
+            rabbitmq_url,
             cosyvoice_endpoint,
             bootstrap_admin_username,
             bootstrap_admin_email,
@@ -270,6 +344,7 @@ impl GatewayConfig {
             smtp_from,
             smtp_from_name,
             voice,
+            voice_rag_enabled,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -311,8 +386,15 @@ impl GatewayConfig {
             postgres_addr: None,
             database_url: None,
             minio_endpoint: None,
+            minio_access_key: None,
+            minio_secret_key: None,
+            minio_knowledge_bucket: "knowledge-documents".to_string(),
+            minio_voice_bucket: "voice-prompts".to_string(),
             milvus_endpoint: None,
+            milvus_api_endpoint: None,
+            milvus_token: None,
             rabbitmq_addr: None,
+            rabbitmq_url: None,
             cosyvoice_endpoint: None,
             bootstrap_admin_username: None,
             bootstrap_admin_email: None,
@@ -324,6 +406,7 @@ impl GatewayConfig {
             smtp_from: None,
             smtp_from_name: None,
             voice: VoiceConfig::default(),
+            voice_rag_enabled: false,
         }
     }
 }
@@ -362,6 +445,7 @@ mod tests {
         assert_eq!(cfg.bootstrap_admin_username, None);
         assert_eq!(cfg.smtp_host, None);
         assert_eq!(cfg.smtp_port, None);
+        assert!(!cfg.voice_rag_enabled);
     }
 
     #[test]
@@ -498,5 +582,14 @@ mod tests {
         );
         let cfg_http = GatewayConfig::from_map(&vars).expect("valid config with http url");
         assert_eq!(cfg_http.voice.voice_media_http_url, "http://10.0.0.2:18201");
+        assert!(!cfg_http.voice_rag_enabled);
+
+        vars.insert("VOICE_RAG_ENABLED".to_string(), "true".to_string());
+        let cfg_rag_on = GatewayConfig::from_map(&vars).expect("valid config with voice rag on");
+        assert!(cfg_rag_on.voice_rag_enabled);
+
+        vars.insert("VOICE_RAG_ENABLED".to_string(), "false".to_string());
+        let cfg_rag_off = GatewayConfig::from_map(&vars).expect("valid config with voice rag off");
+        assert!(!cfg_rag_off.voice_rag_enabled);
     }
 }

@@ -14,7 +14,7 @@ agent-react/
 ├── Cargo.toml           # 全 Rust Cargo Workspace（crates/gateway-server, crates/ai-runtime, voice-media）
 ├── crates/
 │   ├── gateway-server/  # Rust 控制面网关（:18000，MemoryMax=1536M）：Auth/RBAC、SEC-01/SEC-02、会话、模型目录、混合 RAG、控制台、Android 发版 Webhook、Redis Streams、Outbox Relay、MQ 消费者、/api/voice/* 与 /api/chat/voice-{prepare,commit}
-│   └── ai-runtime/      # Rust 共享核心库：无锁 Agent Loop、语音纯对话桥接、混合 RAG（MinerU + 父子切块 + Milvus Dense/Sparse + RRF + Reranker）、RabbitMQ Workers 与纯 std 生产协议适配器
+│   └── ai-runtime/      # Rust 共享核心库：无锁 Agent Loop、语音纯对话桥接、混合 RAG（MinerU + 父子切块 + Milvus Dense/Sparse + RRF + Reranker）、RabbitMQ Workers 与标准 Rust 生态生产协议适配器
 ├── voice-media/         # Rust 独立 LiveKit WebRTC 语音媒体引擎（:18201，MemoryMax=3G）：src/rtc/* + SignalingBus、Silero VAD v5 + 后台流式 Paraformer + 双信号神经判停 + SenseVoiceSmall + 两阶段打断 + 持久 HTTP/2 直连 LLM + CosyVoice2 /ws/tts 双向流
 ├── contracts/           # OpenAPI 3.1 与 Protobuf（含 agent/v2/voice_signaling.proto）单一契约真相源
 ├── frontend/            # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts + LiveKit Client（按需动态加载）
@@ -33,17 +33,20 @@ agent-react/
 
 ## 2. 后端约束（Rust Workspace：`crates/` + `voice-media/`）
 
+- **Rust 工具链、生态依赖与单文件行数红线**：
+  - 对齐 Cargo Workspace 稳定版 Rust 工具链，正常使用标准 Rust 生态 crate（`tokio`、`reqwest`、`serde`/`serde_json`、`r2d2_postgres`、`redis`、`lapin` 等），不设“零外部依赖”或旧版 `rustc` 限制。
+  - **单文件行数红线**：单个源码文件严格控制在 `<= 650` 行以内，按领域与职责模块化拆分。
 - **持久化、逻辑外键与 5 大中间件**：
-  - 固定 5 大基础设施中间件：**PostgreSQL 16**（7 个业务 Schema：`identity`、`conversation`、`knowledge`、`model_catalog`、`memory`、`system`、`infra`，基线见 `deploy/migrations/001_schema.sql`；明文关系表落盘，无 LangGraph Checkpoint 表）、**Redis 7**（统一 Redis Streams 断线续传 `Last-Event-ID` + 热缓存 + ZSET 滑动窗口限流 + `Idempotency-Key`）、**MinIO**（原始文档、解析检查点、克隆音色参考音频与声纹特征）、**Milvus**（仅服务文字聊天知识库混合检索与长期记忆，严禁进入语音热路径）、**RabbitMQ**（Transactional Outbox + 三级阶梯延迟重试 `10s/60s/300s` + DLQ + 租约幂等消费）。
-  - **全库逻辑外键红线**：全库 SQL 严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束，所有实体关联一致性与级联清理必须在业务事务与 Outbox 清理任务中显式完成。
+  - 固定 5 大基础设施中间件：**PostgreSQL 16**（7 个业务 Schema：`identity`、`conversation`、`knowledge`、`model_catalog`、`memory`、`system`、`infra`，基线见 `deploy/migrations/001_schema.sql`；明文关系表落盘，无 LangGraph Checkpoint 表）、**Redis 7**（统一 Redis Streams 断线续传 `Last-Event-ID` + 热缓存 + ZSET 滑动窗口限流 + `Idempotency-Key`）、**MinIO**（原始文档、解析检查点、克隆音色参考音频与声纹特征）、**Milvus**（默认仅服务文字聊天知识库混合检索与长期记忆，不进入默认语音热路径）、**RabbitMQ**（Transactional Outbox + 三级阶梯延迟重试 `10s/60s/300s` + DLQ + 租约幂等消费）。
+  - **全库逻辑外键红线**：全库 SQL 严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束，所有实体关联一致性与级联清理必须通过应用层事务 + PostgreSQL Transactional Outbox + RabbitMQ `q.resource.cleanup` 显式保障。
 - **安全与加密契约（SEC-01 / SEC-02）**：
   - 应用主密钥统一收口为 `APP_SECRET_KEY`（绝不在文档或代码中使用明文密钥或真实宿主机用户名）。
-  - **SEC-01**：用户密码采用可逆认证加密（`AES-256-GCM`）落库，支持管理员控制台查看与协助重置。
-  - **SEC-02**：敏感凭据接口一律强制 Fail-Closed `X-Client-Pubkey` 混合信封加密（`RSA-OAEP-2048/SHA-256 + AES-256-GCM`，`enc:v1:`），前端 `shared/lib/secretTransport.ts` 本地解密展示；严禁在服务端提供云端模型 API Key 或 `MINERU_TOKEN` 的环境变量兜底。
+  - **SEC-01**：用户密码采用 `AES-256-GCM` 可逆认证加密落库并记录 `password_key_version`，支持密钥平滑轮换以及管理员控制台查看与协助重置。
+  - **SEC-02**：敏感凭据与管理员密码查看接口一律强制 Fail-Closed `X-Client-Pubkey` 混合信封加密（`RSA-OAEP-2048/SHA-256 + AES-256-GCM`，`enc:v1:`），客户端本地解密展示；严禁在服务端提供云端模型 API Key 或 `MINERU_TOKEN` 的环境变量兜底。
   - 出站用户自定义地址强制经 `gateway-server/src/infra/ssrf` 防 SSRF 校验。
 - **实时语音红线（`voice-media` + `gateway-server`）**：
   - `agent-react-gateway.service`（`:18000`）与 `agent-react-voice-media.service`（`:18201`）在 systemd 层面不互相绑定，网关发版不中断在线通话。
-  - **语音禁 RAG 与记忆隔离**：`VOICE_RAG_ENABLED = false`，走 `voice_fast`（`force_disable_thinking=true`，`chitchat` 角色绑定），禁止知识库检索、长期记忆注入与工具调用。
+  - **语音 RAG 默认关闭（运行时/会话配置）**：`VOICE_RAG_ENABLED` 默认为 `false`（运行时/会话级配置，非编译期写死断言），默认语音路径走 `voice_fast`（`force_disable_thinking=true`，`chitchat` 角色绑定），保持零 RAG 检索、零长期记忆注入与零工具调用开销。
   - **ASR 与判停**：Silero VAD v5 + 后台流式 **Paraformer**（仅辅助判停与打断确认，**不向前端推送 `transcript_partial`**）+ `agent-turn-detector.service`（`:18202`，160ms 超时回退启发式）+ SenseVoiceSmall 句尾精修 + `UtteranceFilter` 滤噪。
   - **TTS 与零静默回退**：CosyVoice2（`:19880`，2 个本地克隆音色 `/ws/tts` 双向流）+ 3 个 Edge-TTS 音色；所选音色或后端失败必须显式报错，**严禁静默跨音色/跨引擎回退**。
   - **协议同步**：修改语音信令或控制面接口时，同步更新 `contracts/proto/agent/v2/voice_signaling.proto`、`voice-media/src/signaling.rs`、`frontend/src/protocol/voice.ts` 与 `docs/voice/protocol.md`。
@@ -62,31 +65,26 @@ agent-react/
   - 重型依赖按需拆包：`livekit-client` 动态加载，`InspectorDrawer`、`VoiceCallOverlay`、`SettingsLayout`、`ConsolePage` 下的 `AnalyticsDashboard`（含 `recharts`）与 `KnowledgeWorkspace` 均使用 `React.lazy` + `Suspense` 懒加载。
   - `src/protocol/` 按领域拆分，**严禁使用 `any`**，字段与后端保持 `snake_case`。
   - POST-SSE 统一通过 `shared/api/sse.ts` 解析，支持 `Last-Event-ID` 弱网断线续传。
-- **界面、字体、文案、表格与表单规范**：
-  - 亮色控制台矩阵视觉令牌（主色 `#1D4ED8`，画布 `#F8FAFC`），图表统一使用 **Recharts**。
-  - 全站统一 `globals.css` 本地字体栈，界面可见文案句尾不加中文句号；列表统一复用 `@/shared/components/ui/DataTable` + `ColumnFilter`（默认 10 条/页、粘性表头）；字段级错误渲染在对应输入框下方小字（红框 + `aria-invalid`）。
-  - 桌面端右侧工作面板与聊天区共用容器支持拖拽调宽；移动端 `< md` 走侧滑抽屉，软键盘视口适配 `shared/lib/visualViewport.ts`。
+- **客户端样式与交互规范**：
+  - 视觉令牌、配色、排版、标点与组件细节归属各客户端自身文档（Web 端见 `frontend/` 文档，Android 端见移动端仓库文档），不在根级 `AGENTS.md` 中硬编码 Web 专属样式细则。
 - **交付门禁**：每次修改前端代码后，必须确保 `tsc -b`、`eslint src` 与 `vitest run` 0 errors。
 
 ---
 
 ## 4. 前后端通信契约铁律
 
-- **RPC 风格**：对外业务接口统一 `/api/<模块>/<动作>`（**无 `/v1`**），**仅允许 `GET` 和 `POST`**，禁止 `PUT` / `PATCH` / `DELETE`。
+- **API 风格**：对外业务接口统一 `/api/...`（**无 `/v1`**），允许使用标准 REST HTTP 方法（`GET`、`POST`、`PUT`、`PATCH`、`DELETE`），同时保留既有移动端兼容路由（详见 `docs/architecture-design.md` 第 5.2 节）。
 - **鉴权与归属校验**：业务接口强制 JWT，注册/查重/发码/登录/健康检查公开，涉及 `thread_id` / `run_id` / `kb_id` / `doc_id` 的操作必须校验归属权；内部服务接口（`:18201`、`/api/chat/voice-{prepare,commit}`）强制 `X-Internal-Secret`。
 
 ---
 
-## 5. AI 代理零弹窗执行与发版红线
+## 5. 开发校验与发版规范
 
-1. **仓库放持久化工作区**：禁止放 `/tmp`。
-2. **改文件 100% 走内置文件工具**：严禁在 Shell 里用 `python3 << 'EOF'`、`sed -i` 或重定向改写代码或文档。
-3. **严格分离“本地校验”与“远端发版”**：
-   - **第 1 步（纯本地只读校验）**：执行 `make verify`（底层调用 `python3 scripts/verify.py all`，涵盖契约校验、`cargo test` 与前端 `tsc -b` + `eslint` + `vitest run`），确认 100% 全绿。
-   - **第 2 步（JSON 清单协议发版，命令行零 `git` 关键字）**：使用文件工具写入已忽略的 `.agent-tmp/ship.json`，再执行 `python3 scripts/gitee_mcp.py pr-ship` 完成切分支、提交、推送、提 PR、合并至 `main` 与同步。
-4. **禁用高敏 Shell 写法**：禁止在命令行中读取 token 文件或把 token 拼入 URL；禁止 `git reset --hard`、`git branch -D`、`git push --force`、`rm -rf`；查看状态使用 `python3 scripts/gitee_mcp.py repo-status`。
-5. **单一主干 `main` 提 PR 合并**：所有改动基于 `origin/main` 切特性分支开发，最终单次 `pr-ship` 提 PR 合并到 `main`。
-6. **拉取外部资源一律优先国内镜像源**：容器镜像、PyPI/PyTorch、HuggingFace（`HF_ENDPOINT=https://hf-mirror.com`）、Debian APT、npm 与 Rust crates.io 均优先国内镜像源并保留上游回落。
+1. **仓库放持久化工作区**：禁止放在 `/tmp` 等临时目录。
+2. **先本地验证、再提 PR 发版**：变更合并前先运行 `make verify`（底层调用 `python3 scripts/verify.py all`，涵盖契约校验、`cargo test --workspace` 与前端 `tsc -b` + `eslint` + `vitest run`），确保全绿后再推送与合入。
+3. **单一主干 `main` 提 PR 合并**：所有改动基于 `origin/main` 切特性分支开发，通过 PR 审核后合并至 `main`；可使用标准 `git` 命令配合 Gitee MCP，或按需使用 `scripts/gitee_mcp.py` 辅助发版。
+4. **凭据与破坏性操作防护**：禁止在命令行或 URL 中拼接/回显明文 token；避免未经确认执行 `git reset --hard`、`git branch -D`、`git push --force`、`rm -rf` 等破坏性操作。
+5. **拉取外部资源优先国内镜像源**：容器镜像、PyPI/PyTorch、HuggingFace（`HF_ENDPOINT=https://hf-mirror.com`）、Debian APT、npm 与 Rust crates.io 均优先国内镜像源并保留上游回落。
 
 ---
 

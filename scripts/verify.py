@@ -3,7 +3,7 @@
 
 Subcommands:
   - contracts: validate Protobuf files via protoc, OpenAPI contract, and SQL migration presence
-  - rust:      run RUSTFLAGS="-D warnings" cargo test --workspace --offline
+  - rust:      run RUSTFLAGS="-D warnings" cargo test --workspace
   - frontend:  run npx tsc -b, npx eslint src -f json, and npm test -- --run
   - all:       run contracts, rust, and frontend verification suites sequentially
 """
@@ -66,7 +66,7 @@ def verify_contracts() -> int:
 def verify_rust() -> int:
     return run_step(
         "rust:cargo-test-workspace",
-        ["cargo", "test", "--workspace", "--offline"],
+        ["cargo", "test", "--workspace"],
         cwd=REPO_ROOT,
         extra_env={"RUSTFLAGS": "-D warnings"},
     )

@@ -2,11 +2,10 @@
 //! voice inference bridge, RabbitMQ worker library, and production HTTP/SSE/PCM adapters.
 //!
 //! Design invariants:
-//! - Zero external crate dependencies (pure Rust `std`, compatible with `rustc 1.63.0`).
 //! - No LangGraph state-graph runtime and no global `RunGate` write lock:
 //!   lightweight turn-scoped `AgentLoop` with plaintext relational persistence callbacks.
-//! - Voice pipeline strictly disables knowledge-base RAG (`VOICE_RAG_ENABLED = false`),
-//!   enforcing an empty toolset at both compile time and runtime.
+//! - Voice pipeline disables knowledge-base RAG by default (`DEFAULT_VOICE_RAG_ENABLED = false`),
+//!   preserving an empty toolset on voice LLM calls while allowing runtime opt-in via config.
 //! - CosyVoice2-0.5B TTS forbids silent cross-voice or cross-engine fallback,
 //!   returning `Err(TtsError::Unavailable(_))` on inference failure and enforcing
 //!   native 24 kHz mono s16le PCM output.

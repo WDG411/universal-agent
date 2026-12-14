@@ -186,6 +186,7 @@ impl HttpResponse {
         )
     }
 
+    #[allow(dead_code)]
     pub(crate) fn reason_phrase(status: u16) -> &'static str {
         match status {
             200 => "OK",
