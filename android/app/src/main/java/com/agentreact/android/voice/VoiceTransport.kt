@@ -11,6 +11,7 @@ sealed interface VoiceTransportEvent {
     data object Connected : VoiceTransportEvent
     data object Reconnecting : VoiceTransportEvent
     data object Reconnected : VoiceTransportEvent
+    data class Disconnected(val reason: String? = null) : VoiceTransportEvent
     data class SessionReady(
         val sessionId: String,
         val outputSampleRate: Int = NativeAudioEngine.DEFAULT_OUTPUT_SAMPLE_RATE,

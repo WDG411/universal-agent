@@ -245,4 +245,41 @@ class VoiceCallControllerTest {
 
         controller.hangUp()
     }
+
+    @Test
+    fun `terminal Disconnected event terminates call, stops foreground guard, and surfaces error`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val guard = FakeForegroundGuard()
+        val engine = NativeAudioEngine()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            foregroundGuard = guard,
+            prefsProvider = { AppPreferences() },
+            ensureThreadId = { "thread-disconnect" },
+            dispatcher = dispatcher,
+            audioEngine = engine,
+        )
+
+        controller.startCall("thread-disconnect")
+        advanceUntilIdle()
+        transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.Transcript("测试断连"))
+        transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
+        advanceUntilIdle()
+
+        assertTrue(controller.state.value.active)
+        assertEquals(CallVisualState.SPEAKING, controller.state.value.visualState)
+        assertEquals(1, guard.startCount)
+        assertEquals(0, guard.stopCount)
+
+        transport.emit(VoiceTransportEvent.Disconnected("LiveKit WebRTC 连接已断开"))
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.active)
+        assertEquals(CallVisualState.OFF, controller.state.value.visualState)
+        assertEquals(1, guard.stopCount)
+        assertEquals(1, transport.closeCount)
+        assertEquals("LiveKit WebRTC 连接已断开", controller.state.value.error)
+    }
 }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.Call
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface ChatIntent {
     data object RefreshThreads : ChatIntent
@@ -63,6 +64,8 @@ class ChatViewModel(
 
     @Volatile
     private var activeChatCall: Call? = null
+    @Volatile
+    private var activeStreamCanceled: AtomicBoolean? = null
     private var streamJob: Job? = null
     private var complianceSubscriptionJob: Job? = null
 
@@ -275,12 +278,16 @@ class ChatViewModel(
         attachments: List<ComposerAttachment> = emptyList(),
     ) {
         if (_state.value.isStreaming) return
+        activeStreamCanceled?.set(true)
+        val streamCanceled = AtomicBoolean(false)
+        activeStreamCanceled = streamCanceled
         streamJob?.cancel()
         streamJob = scope.launch {
             _state.update {
                 it.copy(isStreaming = true, streamError = null, pendingInterrupt = null)
             }
 
+            var localCall: Call? = null
             try {
                 val outgoingText = if (attachments.isEmpty() || mediaRepository == null) {
                     text.trim()
@@ -346,7 +353,14 @@ class ChatViewModel(
                 runCatchingCancellable {
                     chatRepository.streamChat(
                         request = req,
-                        onCallCreated = { call -> activeChatCall = call },
+                        onCallCreated = { call ->
+                            localCall = call
+                            if (streamCanceled.get()) {
+                                call.cancel()
+                            } else {
+                                activeChatCall = call
+                            }
+                        },
                         onRawFrame = { frame ->
                             recordDiagnosticFrame(threadId = targetThreadId, frame = frame, prompt = outgoingText)
                         },
@@ -354,7 +368,7 @@ class ChatViewModel(
                         _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
                     }
                 }.onFailure { err ->
-                    if (activeChatCall?.isCanceled() != true) {
+                    if (!streamCanceled.get() && localCall?.isCanceled() != true) {
                         _state.update { it.copy(streamError = "发送失败：${err.message}") }
                     }
                 }
@@ -362,7 +376,12 @@ class ChatViewModel(
                 refreshThreads()
                 syncThreadMessagesIfActive(targetThreadId)
             } finally {
-                activeChatCall = null
+                if (activeStreamCanceled === streamCanceled) {
+                    activeStreamCanceled = null
+                }
+                if (activeChatCall === localCall) {
+                    activeChatCall = null
+                }
                 _state.update { it.copy(isStreaming = false) }
             }
         }
@@ -373,6 +392,9 @@ class ChatViewModel(
         val interrupt = _state.value.pendingInterrupt ?: return
         if (_state.value.isStreaming) return
 
+        activeStreamCanceled?.set(true)
+        val streamCanceled = AtomicBoolean(false)
+        activeStreamCanceled = streamCanceled
         streamJob?.cancel()
         streamJob = scope.launch {
             _state.update {
@@ -390,6 +412,7 @@ class ChatViewModel(
                 reason = if (action == "reject") "用户在移动端拒绝执行" else null,
             )
 
+            var localCall: Call? = null
             try {
                 runCatchingCancellable {
                     chatRepository.resumeChat(
@@ -398,7 +421,14 @@ class ChatViewModel(
                             interruptId = interrupt.interruptId,
                             decision = decision,
                         ),
-                        onCallCreated = { call -> activeChatCall = call },
+                        onCallCreated = { call ->
+                            localCall = call
+                            if (streamCanceled.get()) {
+                                call.cancel()
+                            } else {
+                                activeChatCall = call
+                            }
+                        },
                         onRawFrame = { frame ->
                             recordDiagnosticFrame(
                                 threadId = currentThreadId,
@@ -410,14 +440,19 @@ class ChatViewModel(
                         _state.update { cur -> ChatStreamReducer.reduce(cur, assistantId, ev) }
                     }
                 }.onFailure { err ->
-                    if (activeChatCall?.isCanceled() != true) {
+                    if (!streamCanceled.get() && localCall?.isCanceled() != true) {
                         _state.update { it.copy(streamError = "恢复执行失败：${err.message}") }
                     }
                 }
                 finishDiagnosticStream(currentThreadId)
                 syncThreadMessagesIfActive(currentThreadId)
             } finally {
-                activeChatCall = null
+                if (activeStreamCanceled === streamCanceled) {
+                    activeStreamCanceled = null
+                }
+                if (activeChatCall === localCall) {
+                    activeChatCall = null
+                }
                 _state.update { it.copy(isStreaming = false) }
             }
         }
@@ -437,6 +472,8 @@ class ChatViewModel(
     }
 
     private fun stopStreaming() {
+        activeStreamCanceled?.set(true)
+        activeStreamCanceled = null
         activeChatCall?.cancel()
         activeChatCall = null
         streamJob?.cancel()

@@ -2,8 +2,10 @@ package com.agentreact.android.core.network
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -16,7 +18,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -70,6 +74,7 @@ data class AppPreferences(
  * 密文统一带 `ks:v1:` 前缀；不接受或回退明文；进程内缓存 SecretKey 避免频繁 Keystore IPC。
  */
 private object TokenCipher {
+    private const val TAG = "TokenCipher"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "agent_react_token_aes_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -80,15 +85,28 @@ private object TokenCipher {
     @Volatile
     private var cachedKey: SecretKey? = null
 
-    private fun getOrCreateKey(): SecretKey {
-        cachedKey?.let { return it }
-        synchronized(this) {
+    private fun getOrCreateKey(forceRegenerate: Boolean = false): SecretKey {
+        if (!forceRegenerate) {
             cachedKey?.let { return it }
+        }
+        synchronized(this) {
+            if (!forceRegenerate) {
+                cachedKey?.let { return it }
+            }
             val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-            if (existing != null) {
-                cachedKey = existing
-                return existing
+            if (forceRegenerate) {
+                cachedKey = null
+                runCatching {
+                    if (keyStore.containsAlias(KEY_ALIAS)) {
+                        keyStore.deleteEntry(KEY_ALIAS)
+                    }
+                }
+            } else {
+                val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+                if (existing != null) {
+                    cachedKey = existing
+                    return existing
+                }
             }
 
             val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
@@ -105,18 +123,48 @@ private object TokenCipher {
         }
     }
 
-    fun encrypt(plain: String): String {
+    private fun encryptWithKey(plain: String, key: SecretKey): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + encrypted.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+        return PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun isKeyInvalidationError(err: Throwable): Boolean =
+        err is KeyPermanentlyInvalidatedException ||
+            err is InvalidKeyException ||
+            err is UnrecoverableKeyException ||
+            err.cause?.let(::isKeyInvalidationError) == true
+
+    /**
+     * 加密明文令牌；空字符串返回 `""`；若 Keystore 密钥失效则清缓存并重建别名重试一次；
+     * 仍失败时返回 `null`，避免调用方将已保存的令牌静默覆盖为空字符串。
+     */
+    fun encrypt(plain: String): String? {
         if (plain.isBlank()) return ""
-        return runCatching {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-            val iv = cipher.iv
-            val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-            val combined = ByteArray(iv.size + encrypted.size)
-            System.arraycopy(iv, 0, combined, 0, iv.size)
-            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-            PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrDefault("")
+        val firstAttempt = runCatching {
+            encryptWithKey(plain, getOrCreateKey(forceRegenerate = false))
+        }
+        firstAttempt.getOrNull()?.let { return it }
+
+        val err = firstAttempt.exceptionOrNull()
+        cachedKey = null
+        if (err != null && isKeyInvalidationError(err)) {
+            Log.w(TAG, "Keystore key invalidated during encrypt; regenerating alias once", err)
+            return runCatching {
+                encryptWithKey(plain, getOrCreateKey(forceRegenerate = true))
+            }.onFailure { retryErr ->
+                cachedKey = null
+                Log.e(TAG, "Token encryption failed after key regeneration", retryErr)
+            }.getOrNull()
+        }
+
+        Log.e(TAG, "Token encryption failed; preserving existing stored tokens", err)
+        return null
     }
 
     fun decrypt(stored: String): String {
@@ -129,6 +177,10 @@ private object TokenCipher {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.onFailure { err ->
+            if (isKeyInvalidationError(err)) {
+                cachedKey = null
+            }
         }.getOrDefault("")
     }
 }
@@ -193,18 +245,29 @@ class PreferencesStore(private val context: Context) {
     }
 
     suspend fun saveSession(token: String, username: String, refreshToken: String = "") {
+        val encryptedAccess = TokenCipher.encrypt(token)
+        val encryptedRefresh = TokenCipher.encrypt(refreshToken)
         context.dataStore.edit {
-            it[Keys.ACCESS_TOKEN] = TokenCipher.encrypt(token)
-            it[Keys.REFRESH_TOKEN] = TokenCipher.encrypt(refreshToken)
+            if (encryptedAccess != null) {
+                it[Keys.ACCESS_TOKEN] = encryptedAccess
+            }
+            if (encryptedRefresh != null) {
+                it[Keys.REFRESH_TOKEN] = encryptedRefresh
+            }
             it[Keys.USERNAME] = username
         }
     }
 
     suspend fun updateTokens(accessToken: String, refreshToken: String) {
+        val encryptedAccess = TokenCipher.encrypt(accessToken)
+        val encryptedRefresh = if (refreshToken.isNotBlank()) TokenCipher.encrypt(refreshToken) else null
+        if (encryptedAccess == null && encryptedRefresh == null) return
         context.dataStore.edit {
-            it[Keys.ACCESS_TOKEN] = TokenCipher.encrypt(accessToken)
-            if (refreshToken.isNotBlank()) {
-                it[Keys.REFRESH_TOKEN] = TokenCipher.encrypt(refreshToken)
+            if (encryptedAccess != null) {
+                it[Keys.ACCESS_TOKEN] = encryptedAccess
+            }
+            if (encryptedRefresh != null) {
+                it[Keys.REFRESH_TOKEN] = encryptedRefresh
             }
         }
     }

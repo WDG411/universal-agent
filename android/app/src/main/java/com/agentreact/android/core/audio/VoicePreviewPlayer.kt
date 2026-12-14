@@ -58,17 +58,29 @@ class VoicePreviewPlayer(private val context: Context) {
                     )
                     setDataSource(tempFile.absolutePath)
                     setOnCompletionListener {
-                        // 先判断代际再递增 playGen 并切回 IO 线程释放，避免主线程阻塞与代际误判。
-                        val isCurrent = playGen.get() == gen
-                        playGen.incrementAndGet()
-                        scope.launch { synchronized(lock) { releaseLocked() } }
-                        if (isCurrent) onFinished()
+                        // 仅当代际仍匹配时原子推进代际并切回 IO 线程释放，防止旧回调误杀新播放。
+                        if (playGen.compareAndSet(gen, gen + 1)) {
+                            scope.launch {
+                                synchronized(lock) {
+                                    if (playGen.get() == gen + 1) {
+                                        releaseLocked()
+                                    }
+                                }
+                            }
+                            onFinished()
+                        }
                     }
                     setOnErrorListener { _, what, extra ->
-                        val isCurrent = playGen.get() == gen
-                        playGen.incrementAndGet()
-                        scope.launch { synchronized(lock) { releaseLocked() } }
-                        if (isCurrent) onError("试听播放失败（$what/$extra）")
+                        if (playGen.compareAndSet(gen, gen + 1)) {
+                            scope.launch {
+                                synchronized(lock) {
+                                    if (playGen.get() == gen + 1) {
+                                        releaseLocked()
+                                    }
+                                }
+                            }
+                            onError("试听播放失败（$what/$extra）")
+                        }
                         true
                     }
                     prepare()
@@ -91,26 +103,34 @@ class VoicePreviewPlayer(private val context: Context) {
                 }
             }.onFailure { err ->
                 runCatching { createdPlayer?.release() }
-                val isCurrent = playGen.get() == gen
                 tempFile.delete()
-                playGen.incrementAndGet()
-                synchronized(lock) { releaseLocked() }
-                if (isCurrent) onError("试听启动失败：${err.message}")
+                if (playGen.compareAndSet(gen, gen + 1)) {
+                    synchronized(lock) {
+                        if (playGen.get() == gen + 1) {
+                            releaseLocked()
+                        }
+                    }
+                    onError("试听启动失败：${err.message}")
+                }
             }
         }
     }
 
     fun stop() {
-        playGen.incrementAndGet()
-        scope.launch { synchronized(lock) { releaseLocked() } }
+        val stopGen = playGen.incrementAndGet()
+        scope.launch {
+            synchronized(lock) {
+                if (playGen.get() == stopGen) {
+                    releaseLocked()
+                }
+            }
+        }
     }
 
     fun release() {
         playGen.incrementAndGet()
         scope.cancel()
-        CoroutineScope(Dispatchers.IO).launch {
-            synchronized(lock) { releaseLocked() }
-        }
+        synchronized(lock) { releaseLocked() }
     }
 
     private fun releaseLocked() {

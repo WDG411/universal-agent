@@ -261,6 +261,37 @@ class VoiceCallController(
                 updateFsm { it.copy(reconnecting = false, connected = true) }
                 _state.update { it.copy(error = null) }
             }
+            is VoiceTransportEvent.Disconnected -> {
+                connectJob?.cancel()
+                connectJob = null
+                liveUserCaptionId = null
+                currentAssistantText = StringBuilder()
+                val nextEpoch = audioEngine.hardCancel()
+                voiceTransport.setRemoteAudioVolume(1.0f)
+                voiceTransport.close()
+                foregroundGuard.stop()
+                emitAmplitude(0f, force = true)
+                val latest = fsm.updateAndGet {
+                    it.copy(
+                        active = false,
+                        connected = false,
+                        reconnecting = false,
+                        isStreaming = false,
+                        isRemoteWebRtcSpeaking = false,
+                        isSoftPaused = false,
+                        userSpeaking = false,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        active = false,
+                        visualState = latest.deriveVisualState(),
+                        softPaused = false,
+                        playbackEpoch = nextEpoch,
+                        error = event.reason?.takeIf { msg -> msg.isNotBlank() } ?: it.error,
+                    )
+                }
+            }
             is VoiceTransportEvent.ConnectionQualityChanged -> {
                 _state.update { it.copy(connectionQuality = event.quality) }
             }

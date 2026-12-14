@@ -445,8 +445,8 @@ class LiveKitVoiceTransport(
                 if (!closedByUser.get()) {
                     val reason = event.error?.message?.takeIf { it.isNotBlank() }
                         ?: "LiveKit WebRTC 连接已断开"
-                    eventCallback?.invoke(VoiceTransportEvent.Error(reason))
-                    eventCallback?.invoke(VoiceTransportEvent.Done)
+                    cleanupRoom(lkRoom)
+                    eventCallback?.invoke(VoiceTransportEvent.Disconnected(reason))
                 }
             }
             else -> Unit
@@ -897,5 +897,11 @@ class LiveKitVoiceTransport(
     override fun release() {
         closeInternal()
         scope.cancel()
+        val pending = synchronized(lifecycleLock) { pendingCleanupJob.get() }
+        if (pending == null || pending.isCompleted) {
+            cleanupScope.cancel()
+        } else {
+            pending.invokeOnCompletion { cleanupScope.cancel() }
+        }
     }
 }
