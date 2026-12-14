@@ -522,10 +522,11 @@ impl MilvusClient for MilvusV2Client {
 /// and embed `texts`, returning `(vectors, dimension)` with deterministic fallback.
 pub async fn embed_texts_with_fallback(
     pg: Option<&crate::pg::PgClient>,
+    user_id: i64,
     model_hint: &str,
     texts: &[String],
 ) -> (Vec<Vec<f32>>, usize) {
-    crate::http_knowledge::embed_texts_with_fallback(pg, model_hint, texts).await
+    crate::http_knowledge::embed_texts_with_fallback(pg, user_id, model_hint, texts).await
 }
 
 /// Deterministic L2-normalized hashed n-gram text embedding fallback.

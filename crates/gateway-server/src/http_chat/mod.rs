@@ -113,7 +113,28 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn save_turn_checkpoint(
+    pub(crate) fn format_sse_tool_call_delta(
+        seq: usize,
+        message_id: &str,
+        index: usize,
+        id: Option<&str>,
+        name: Option<&str>,
+        arguments_delta: &str,
+    ) -> String {
+        let id_json = id.map(json_string).unwrap_or_else(|| "null".to_string());
+        let name_json = name.map(json_string).unwrap_or_else(|| "null".to_string());
+        format!(
+            "id: {}-0\nevent: tool_call\ndata: {{\"type\":\"tool_call\",\"message_id\":{},\"index\":{},\"id\":{},\"name\":{},\"arguments_delta\":{}}}\n\n",
+            seq,
+            json_string(message_id),
+            index,
+            id_json,
+            name_json,
+            json_string(arguments_delta),
+        )
+    }
+
+    pub(crate) async fn save_turn_checkpoint(
         &self,
         thread_id: &str,
         run_id: &str,
@@ -128,7 +149,7 @@ impl GatewayApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        ai_runtime::graph::GraphCheckpointStore::save_snapshot(
+        if let Err(err) = ai_runtime::graph::GraphCheckpointStore::save_snapshot(
             self.graph_checkpoints.as_ref(),
             ai_runtime::graph::ThreadGraphSnapshot {
                 thread_id: thread_id.to_string(),
@@ -141,7 +162,11 @@ impl GatewayApp {
                 values_json,
                 updated_at_epoch: now_secs,
             },
-        );
+        )
+        .await
+        {
+            eprintln!("[checkpoint] save_turn_checkpoint failed thread={} step={}: {}", thread_id, step_tag, err);
+        }
     }
 
     pub(crate) async fn record_chat_quota_if_needed(

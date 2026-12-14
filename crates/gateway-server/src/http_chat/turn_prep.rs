@@ -169,7 +169,6 @@ impl GatewayApp {
                 "routing",
                 &mut turn_state,
                 &cancel,
-                None,
                 |s, visited, status| s.to_values_json(visited, status),
                 |_| {},
             )
@@ -295,6 +294,7 @@ impl GatewayApp {
                 ) {
                     match GatewayApp::embed_texts_real(
                         self.pg.as_ref(),
+                        uid,
                         "",
                         &[content.to_string()],
                     )

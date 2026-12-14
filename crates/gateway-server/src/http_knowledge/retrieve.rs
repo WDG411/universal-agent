@@ -117,16 +117,20 @@ fn env_non_empty(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-async fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<ResolvedEmbeddingEndpoint> {
+async fn resolve_embedding_from_pg(
+    pg: &PgClient,
+    user_id: i64,
+    model_hint: &str,
+) -> Option<ResolvedEmbeddingEndpoint> {
     let hint = model_hint.trim();
     let rows = if hint.is_empty() {
         pg.query_params(
             "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
              FROM model_catalog.models m \
              JOIN model_catalog.platforms p ON p.id = m.platform_id \
-             WHERE m.enabled = true AND m.kind = 'embedding' \
+             WHERE m.enabled = true AND m.user_id = $1 AND p.user_id = $1 AND m.kind = 'embedding' \
              ORDER BY m.updated_at DESC LIMIT 5",
-            &[],
+            &[&user_id],
         )
         .await
         .ok()?
@@ -135,9 +139,10 @@ async fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<Re
             "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
              FROM model_catalog.models m \
              JOIN model_catalog.platforms p ON p.id = m.platform_id \
-             WHERE m.enabled = true AND (m.kind = 'embedding' OR m.id = $1 OR m.upstream_name = $1) \
-             ORDER BY CASE WHEN m.id = $1 OR m.upstream_name = $1 THEN 0 ELSE 1 END ASC, m.updated_at DESC LIMIT 5",
-            &[&hint],
+             WHERE m.enabled = true AND m.user_id = $1 AND p.user_id = $1 \
+               AND (m.kind = 'embedding' OR m.id = $2 OR m.upstream_name = $2) \
+             ORDER BY CASE WHEN m.id = $2 OR m.upstream_name = $2 THEN 0 ELSE 1 END ASC, m.updated_at DESC LIMIT 5",
+            &[&user_id, &hint],
         )
         .await
         .ok()?
@@ -194,6 +199,7 @@ async fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<Re
 
 async fn resolve_embedding_endpoint(
     pg: Option<&PgClient>,
+    user_id: i64,
     model_hint: &str,
 ) -> Option<ResolvedEmbeddingEndpoint> {
     let hint = model_hint.trim();
@@ -213,7 +219,7 @@ async fn resolve_embedding_endpoint(
     }
 
     if let Some(pg_client) = pg {
-        if let Some(ep) = resolve_embedding_from_pg(pg_client, hint).await {
+        if let Some(ep) = resolve_embedding_from_pg(pg_client, user_id, hint).await {
             return Some(ep);
         }
     }
@@ -248,6 +254,7 @@ async fn resolve_embedding_endpoint(
 /// is configured or the upstream call fails — never falls back to deterministic hash fake vectors.
 pub async fn embed_texts_real(
     pg: Option<&PgClient>,
+    user_id: i64,
     model_hint: &str,
     texts: &[String],
 ) -> Result<(Vec<Vec<f32>>, usize), String> {
@@ -255,7 +262,7 @@ pub async fn embed_texts_real(
         return Ok((Vec::new(), 0));
     }
 
-    let ep = resolve_embedding_endpoint(pg, model_hint).await.ok_or_else(|| {
+    let ep = resolve_embedding_endpoint(pg, user_id, model_hint).await.ok_or_else(|| {
         format!(
             "未配置可用的 Embedding 模型或向量化端点 (hint='{}')",
             model_hint.trim()
@@ -290,10 +297,11 @@ pub async fn embed_texts_real(
 /// Delegates strictly to [`embed_texts_real`] and returns empty vectors on error (zero fake vectors).
 pub async fn embed_texts_with_fallback(
     pg: Option<&PgClient>,
+    user_id: i64,
     model_hint: &str,
     texts: &[String],
 ) -> (Vec<Vec<f32>>, usize) {
-    match embed_texts_real(pg, model_hint, texts).await {
+    match embed_texts_real(pg, user_id, model_hint, texts).await {
         Ok(res) => res,
         Err(err) => {
             eprintln!("[embedding] real embedding failed (no fake fallback): {err}");
@@ -331,10 +339,11 @@ pub(crate) fn format_knowledge_sse_data(fields: &[(String, String)]) -> String {
 impl GatewayApp {
     pub(crate) async fn embed_texts_real(
         pg: Option<&PgClient>,
+        user_id: i64,
         model_hint: &str,
         texts: &[String],
     ) -> Result<(Vec<Vec<f32>>, usize), String> {
-        embed_texts_real(pg, model_hint, texts).await
+        embed_texts_real(pg, user_id, model_hint, texts).await
     }
 
     async fn search_knowledge_hits(
@@ -357,7 +366,7 @@ impl GatewayApp {
                         .map(|b| b.embedding_model)
                 })
                 .unwrap_or_default();
-            match embed_texts_real(Some(pg), &model_hint, &[query.to_string()]).await {
+            match embed_texts_real(Some(pg), uid, &model_hint, &[query.to_string()]).await {
                 Ok((vecs, _dim)) => {
                     if let Some(query_vec) = vecs.first().filter(|v| !v.is_empty()) {
                         if let Ok(milvus_hits) = milvus

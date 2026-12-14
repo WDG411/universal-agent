@@ -196,7 +196,8 @@ async fn live_verify_all_five_components() {
         minio: Some(minio.clone()),
         milvus: Some(milvus.clone()),
     };
-    spawn_rabbitmq_workers(amqp_url, deps);
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let _worker_handles = spawn_rabbitmq_workers(amqp_url, deps, shutdown_rx);
 
     let cleanup_key = format!("live_smoke_cleanup_{ts}");
     let cleanup_payload = ResourceCleanupPayload {
