@@ -1,6 +1,6 @@
 // 实时语音通话统一控制器 Hook：
 // 基于纯 LiveKit WebRTC（LiveKitTransportAdapter）驱动单一数据源 voiceCallReducer，
-// 编排连接生命周期、静音/打断与配置变更自动挂断。
+// 编排连接生命周期、重入防抖锁、静音/打断与配置变更自动挂断。
 
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -62,6 +62,7 @@ export function useVoiceCallController({
 }: UseVoiceCallControllerOptions): UseVoiceCallControllerResult {
   const [state, dispatch] = useReducer(voiceCallReducer, initialVoiceCallState);
   const mutedRef = useRef(false);
+  const startingRef = useRef(false);
   const activeSelectionRef = useRef<VoiceSelection | null>(null);
   const activeAdapterRef = useRef<VoiceTransportAdapter | null>(null);
   const callSessionAbortRef = useRef<AbortController | null>(null);
@@ -77,13 +78,24 @@ export function useVoiceCallController({
   );
   const speed = normalizeVoiceSpeed(resolvedSpeed);
 
-  const liveKitControls = useLiveKitVoiceCall(dispatch);
+  const handleTransportDisconnected = useCallback(() => {
+    startingRef.current = false;
+    activeAdapterRef.current = null;
+    activeSelectionRef.current = null;
+    mutedRef.current = false;
+    callSessionAbortRef.current = null;
+  }, []);
+
+  const liveKitControls = useLiveKitVoiceCall(dispatch, {
+    onDisconnected: handleTransportDisconnected,
+  });
 
   useEffect(() => {
     if (threadId) callThreadIdRef.current = threadId;
   }, [threadId]);
 
   useEffect(() => () => {
+    startingRef.current = false;
     callSessionAbortRef.current?.abort();
     callSessionAbortRef.current = null;
   }, []);
@@ -122,6 +134,7 @@ export function useVoiceCallController({
 
   const stop = useCallback(
     (message?: string) => {
+      startingRef.current = false;
       activeSelectionRef.current = null;
       callSessionAbortRef.current?.abort();
       callSessionAbortRef.current = null;
@@ -177,6 +190,9 @@ export function useVoiceCallController({
   }, [asrId, selectionIsCurrent, state.connectionPhase, stop, voiceId]);
 
   const start = useCallback(async () => {
+    if (startingRef.current || activeAdapterRef.current) {
+      return;
+    }
     if (!asrId || !voiceId) {
       stop();
       onOpenSettings();
@@ -198,6 +214,7 @@ export function useVoiceCallController({
       return;
     }
 
+    startingRef.current = true;
     callSessionAbortRef.current?.abort();
     const callAbort = new AbortController();
     callSessionAbortRef.current = callAbort;
@@ -229,6 +246,7 @@ export function useVoiceCallController({
         if (callAbort.signal.aborted) return;
         activeAdapterRef.current = null;
         activeSelectionRef.current = null;
+        mutedRef.current = false;
         dispatch({ type: 'HANG_UP' });
         toast.error(result.message);
       }
@@ -237,8 +255,11 @@ export function useVoiceCallController({
       const message = err instanceof Error ? err.message : '连接 LiveKit WebRTC 失败';
       activeAdapterRef.current = null;
       activeSelectionRef.current = null;
+      mutedRef.current = false;
       dispatch({ type: 'HANG_UP' });
       toast.error(message);
+    } finally {
+      startingRef.current = false;
     }
   }, [
     accountId,

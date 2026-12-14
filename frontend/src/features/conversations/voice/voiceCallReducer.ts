@@ -1,19 +1,22 @@
 // 实时语音通话纯状态机 Reducer：
-// 统一表达连接阶段、活动传输通道、静音/聆听/思考/播报/插话检测状态、实时字幕与错误信息，
+// 统一表达 9 态连接与交互阶段（off > connecting > reconnecting > muted > checking_barge_in >
+// speaking > thinking > listening_active > listening_idle）、实时字幕与错误信息，
 // 零 DOM / LiveKit 副作用，支持独立单元测试。
 
-export type ActiveVoiceTransport = 'webrtc' | 'ws';
+export type ActiveVoiceTransport = 'webrtc';
 
-export type VoiceCallConnectionPhase = 'off' | 'connecting' | 'active';
+export type VoiceCallConnectionPhase = 'off' | 'connecting' | 'reconnecting' | 'active';
 
 export type VoiceCallPhaseState =
   | 'off'
   | 'connecting'
-  | 'listening'
-  | 'thinking'
-  | 'speaking'
+  | 'reconnecting'
+  | 'muted'
   | 'checking_barge_in'
-  | 'muted';
+  | 'speaking'
+  | 'thinking'
+  | 'listening_active'
+  | 'listening_idle';
 
 export interface VoiceCallState {
   phase: VoiceCallPhaseState;
@@ -32,15 +35,15 @@ export interface VoiceCallState {
 
 export type VoiceCallAction =
   | { type: 'START_CONNECTING'; transport: ActiveVoiceTransport }
-  | { type: 'SET_TRANSPORT'; transport: ActiveVoiceTransport }
   | { type: 'SET_CONNECTION_PHASE'; connectionPhase: VoiceCallConnectionPhase }
+  | { type: 'RECONNECTING' }
+  | { type: 'RECONNECTED' }
   | { type: 'SET_MUTED'; muted: boolean }
-  | { type: 'TOGGLE_MUTE' }
   | { type: 'SET_USER_SPEAKING'; speaking: boolean }
   | { type: 'SET_AI_STREAMING'; streaming: boolean }
   | { type: 'SET_AI_PLAYING'; playing: boolean }
-  | { type: 'SET_CHECKING_BARGE_IN'; checking: boolean }
-  | { type: 'SET_BARGE_IN_HINT'; hint?: string }
+  | { type: 'SOFT_PAUSE'; hint?: string }
+  | { type: 'RESUME_PLAYBACK' }
   | { type: 'SET_TRANSCRIPT'; text: string }
   | { type: 'SET_ASSISTANT_CAPTION'; text: string }
   | { type: 'APPEND_ASSISTANT_CAPTION'; chunk: string }
@@ -52,16 +55,18 @@ export type VoiceCallAction =
 export function deriveVoiceCallPhase(
   state: Pick<
     VoiceCallState,
-    'connectionPhase' | 'muted' | 'checkingBargeIn' | 'aiPlaying' | 'aiStreaming'
+    'connectionPhase' | 'muted' | 'checkingBargeIn' | 'aiPlaying' | 'aiStreaming' | 'userSpeaking'
   >,
 ): VoiceCallPhaseState {
   if (state.connectionPhase === 'off') return 'off';
   if (state.connectionPhase === 'connecting') return 'connecting';
+  if (state.connectionPhase === 'reconnecting') return 'reconnecting';
   if (state.muted) return 'muted';
   if (state.checkingBargeIn) return 'checking_barge_in';
   if (state.aiPlaying) return 'speaking';
   if (state.aiStreaming) return 'thinking';
-  return 'listening';
+  if (state.userSpeaking) return 'listening_active';
+  return 'listening_idle';
 }
 
 function withDerivedPhase(next: Omit<VoiceCallState, 'phase'>): VoiceCallState {
@@ -73,7 +78,7 @@ function withDerivedPhase(next: Omit<VoiceCallState, 'phase'>): VoiceCallState {
 
 export const initialVoiceCallState: VoiceCallState = withDerivedPhase({
   connectionPhase: 'off',
-  transport: 'ws',
+  transport: 'webrtc',
   muted: false,
   userSpeaking: false,
   aiStreaming: false,
@@ -105,13 +110,6 @@ export function voiceCallReducer(
         error: undefined,
       });
 
-    case 'SET_TRANSPORT':
-      if (state.transport === action.transport) return state;
-      return withDerivedPhase({
-        ...state,
-        transport: action.transport,
-      });
-
     case 'SET_CONNECTION_PHASE':
       if (state.connectionPhase === action.connectionPhase) return state;
       if (action.connectionPhase === 'off') {
@@ -126,9 +124,40 @@ export function voiceCallReducer(
           bargeInHint: undefined,
         });
       }
+      if (action.connectionPhase === 'reconnecting') {
+        return withDerivedPhase({
+          ...state,
+          connectionPhase: 'reconnecting',
+          userSpeaking: false,
+          aiStreaming: false,
+          aiPlaying: false,
+          checkingBargeIn: false,
+          bargeInHint: undefined,
+        });
+      }
       return withDerivedPhase({
         ...state,
         connectionPhase: action.connectionPhase,
+      });
+
+    case 'RECONNECTING':
+      if (state.connectionPhase === 'off') return state;
+      return withDerivedPhase({
+        ...state,
+        connectionPhase: 'reconnecting',
+        userSpeaking: false,
+        aiStreaming: false,
+        aiPlaying: false,
+        checkingBargeIn: false,
+        bargeInHint: undefined,
+      });
+
+    case 'RECONNECTED':
+      if (state.connectionPhase !== 'reconnecting') return state;
+      return withDerivedPhase({
+        ...state,
+        connectionPhase: 'active',
+        error: undefined,
       });
 
     case 'SET_MUTED':
@@ -139,17 +168,9 @@ export function voiceCallReducer(
         userSpeaking: action.muted ? false : state.userSpeaking,
       });
 
-    case 'TOGGLE_MUTE': {
-      const nextMuted = !state.muted;
-      return withDerivedPhase({
-        ...state,
-        muted: nextMuted,
-        userSpeaking: nextMuted ? false : state.userSpeaking,
-      });
-    }
-
     case 'SET_USER_SPEAKING': {
-      const nextSpeaking = state.muted ? false : action.speaking;
+      const nextSpeaking =
+        state.connectionPhase !== 'active' || state.muted ? false : action.speaking;
       if (state.userSpeaking === nextSpeaking) return state;
       return withDerivedPhase({
         ...state,
@@ -157,36 +178,44 @@ export function voiceCallReducer(
       });
     }
 
-    case 'SET_AI_STREAMING':
+    case 'SET_AI_STREAMING': {
       if (state.aiStreaming === action.streaming) return state;
+      const aiActive = action.streaming || state.aiPlaying;
       return withDerivedPhase({
         ...state,
         aiStreaming: action.streaming,
-        checkingBargeIn: action.streaming || state.aiPlaying ? state.checkingBargeIn : false,
-      });
-
-    case 'SET_AI_PLAYING':
-      if (state.aiPlaying === action.playing) return state;
-      return withDerivedPhase({
-        ...state,
-        aiPlaying: action.playing,
-        checkingBargeIn: state.aiStreaming || action.playing ? state.checkingBargeIn : false,
-      });
-
-    case 'SET_CHECKING_BARGE_IN': {
-      const nextChecking = state.aiStreaming || state.aiPlaying ? action.checking : false;
-      if (state.checkingBargeIn === nextChecking) return state;
-      return withDerivedPhase({
-        ...state,
-        checkingBargeIn: nextChecking,
+        checkingBargeIn: aiActive ? state.checkingBargeIn : false,
+        bargeInHint: aiActive ? state.bargeInHint : undefined,
       });
     }
 
-    case 'SET_BARGE_IN_HINT':
-      if (state.bargeInHint === action.hint) return state;
+    case 'SET_AI_PLAYING': {
+      if (state.aiPlaying === action.playing) return state;
+      const aiActive = state.aiStreaming || action.playing;
       return withDerivedPhase({
         ...state,
+        aiPlaying: action.playing,
+        checkingBargeIn: aiActive ? state.checkingBargeIn : false,
+        bargeInHint: aiActive ? state.bargeInHint : undefined,
+      });
+    }
+
+    case 'SOFT_PAUSE': {
+      const aiActive = state.aiStreaming || state.aiPlaying;
+      if (state.connectionPhase !== 'active' || !aiActive) return state;
+      return withDerivedPhase({
+        ...state,
+        checkingBargeIn: true,
         bargeInHint: action.hint,
+      });
+    }
+
+    case 'RESUME_PLAYBACK':
+      if (state.phase !== 'checking_barge_in') return state;
+      return withDerivedPhase({
+        ...state,
+        checkingBargeIn: false,
+        bargeInHint: undefined,
       });
 
     case 'SET_TRANSCRIPT':
@@ -224,6 +253,7 @@ export function voiceCallReducer(
         aiStreaming: false,
         aiPlaying: false,
         checkingBargeIn: false,
+        bargeInHint: undefined,
       });
 
     case 'SET_ERROR':

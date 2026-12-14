@@ -13,6 +13,35 @@ use crate::modules::llm_stream::{
 };
 use crate::modules::models_ext;
 
+/// Controls whether turn preparation persists a user message or runs as a side-effect-free warmup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnPersistMode {
+    /// Validate content, persist the user message, and trim real conversation history.
+    PersistUserMessage,
+    /// Side-effect-free warmup: do not persist any message, append synthetic `"hi"`, and cap
+    /// completion at `max_tokens = Some(1)` with `include_usage = false`.
+    DryRunWarmup,
+}
+
+/// Named context for preparing a chat or voice LLM turn.
+pub(crate) struct TurnPrepareContext<'a> {
+    pub conv_id: &'a str,
+    pub persist_mode: TurnPersistMode,
+    pub force_voice_mode: bool,
+}
+
+/// Named result of preparing a chat or voice turn (replaces legacy 8-tuple).
+pub(crate) struct PreparedChatTurn {
+    pub principal: AuthPrincipal,
+    pub chosen_model_id: String,
+    pub user_msg_id: Option<String>,
+    pub user_text: String,
+    pub is_first_turn: bool,
+    pub stream_req: StreamChatRequest,
+    pub turn_state: ai_runtime::graph::TurnGraphState,
+    pub visited_nodes: Vec<String>,
+}
+
 impl GatewayApp {
     pub(crate) fn conversation_dto_json(c: &crate::conversations::Conversation) -> String {
         let pinned = c.pinned_at.is_some();
@@ -209,50 +238,70 @@ impl GatewayApp {
         &self,
         req: &HttpRequest,
         conv_id: &str,
-    ) -> Result<
-        (
-            AuthPrincipal,
-            String,
-            String,
-            String,
-            bool,
-            StreamChatRequest,
-            ai_runtime::graph::TurnGraphState,
-            Vec<String>,
-        ),
-        HttpResponse,
-    > {
-        let principal = self.authenticate(req)?;
-        let is_admin = principal.role == Role::Admin;
-        if let Err(e) =
-            self.conversations
-                .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
-        {
-            let code = if matches!(e, ConversationError::Forbidden) {
-                403
-            } else {
-                404
-            };
-            return Err(HttpResponse::error(
-                code,
-                "CONVERSATION_ACCESS_ERROR",
-                &e.to_string(),
-            ));
-        }
+    ) -> Result<PreparedChatTurn, HttpResponse> {
         let json = parse_json(&req.body)
             .map_err(|e| HttpResponse::error(400, "INVALID_JSON", &e.to_string()))?;
-        let content = json
-            .get_str("content")
-            .or_else(|| json.get_str("message"))
-            .unwrap_or("")
-            .trim();
-        if content.is_empty() {
-            return Err(HttpResponse::error(
-                400,
-                "EMPTY_CONTENT",
-                "消息内容不能为空",
-            ));
+        self.prepare_chat_turn_from_json(
+            req,
+            &json,
+            TurnPrepareContext {
+                conv_id,
+                persist_mode: TurnPersistMode::PersistUserMessage,
+                force_voice_mode: false,
+            },
+        )
+    }
+
+    pub(crate) fn prepare_chat_turn_from_json(
+        &self,
+        req: &HttpRequest,
+        json: &crate::json::JsonValue,
+        ctx: TurnPrepareContext<'_>,
+    ) -> Result<PreparedChatTurn, HttpResponse> {
+        let principal = self.authenticate(req)?;
+        let is_admin = principal.role == Role::Admin;
+        let check_conv = match ctx.persist_mode {
+            TurnPersistMode::PersistUserMessage => true,
+            TurnPersistMode::DryRunWarmup => !ctx.conv_id.is_empty(),
+        };
+        if check_conv {
+            if let Err(e) = self.conversations.get_conversation_for_user(
+                ctx.conv_id,
+                &principal.user_id,
+                is_admin,
+            ) {
+                let code = if matches!(e, ConversationError::Forbidden) {
+                    403
+                } else {
+                    404
+                };
+                return Err(HttpResponse::error(
+                    code,
+                    "CONVERSATION_ACCESS_ERROR",
+                    &e.to_string(),
+                ));
+            }
         }
+
+        let content = match ctx.persist_mode {
+            TurnPersistMode::PersistUserMessage => {
+                let text = json
+                    .get_str("content")
+                    .or_else(|| json.get_str("message"))
+                    .unwrap_or("")
+                    .trim();
+                if text.is_empty() {
+                    return Err(HttpResponse::error(
+                        400,
+                        "EMPTY_CONTENT",
+                        "消息内容不能为空",
+                    ));
+                }
+                text
+            }
+            TurnPersistMode::DryRunWarmup => "hi",
+        };
+
         let requested_model = json
             .get_str("model_id")
             .filter(|s| !s.trim().is_empty())
@@ -266,7 +315,7 @@ impl GatewayApp {
                 })
             });
 
-        let voice_mode = json.get_bool("voice_mode").unwrap_or(false);
+        let voice_mode = ctx.force_voice_mode || json.get_bool("voice_mode").unwrap_or(false);
         let custom_system_prompt = json.get_str("system_prompt");
         let kb_count = json
             .get("kb_ids")
@@ -291,9 +340,14 @@ impl GatewayApp {
         );
         let routing_graph = ai_runtime::graph::build_turn_routing_graph();
         let cancel = std::sync::atomic::AtomicBool::new(false);
+        let graph_thread_id = if ctx.conv_id.is_empty() {
+            "warmup"
+        } else {
+            ctx.conv_id
+        };
         let routing_outcome = routing_graph
             .execute(
-                conv_id,
+                graph_thread_id,
                 "routing",
                 &mut turn_state,
                 &cancel,
@@ -317,23 +371,43 @@ impl GatewayApp {
             .resolve_chat_target(&principal.user_id, effective_requested)
             .map_err(|msg| HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg))?;
 
-        let user_msg = self
-            .conversations
-            .add_message(conv_id, "user", content)
-            .map_err(|e| HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()))?;
-
-        let raw_messages = self.conversations.get_messages(conv_id);
-        let is_first_turn = raw_messages.len() <= 2;
+        let (user_msg_id, raw_messages, is_first_turn) = match ctx.persist_mode {
+            TurnPersistMode::PersistUserMessage => {
+                let user_msg = self
+                    .conversations
+                    .add_message(ctx.conv_id, "user", content)
+                    .map_err(|e| HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()))?;
+                let raw = self.conversations.get_messages(ctx.conv_id);
+                let first = raw.len() <= 2;
+                (Some(user_msg.id), raw, first)
+            }
+            TurnPersistMode::DryRunWarmup => {
+                let raw = if ctx.conv_id.is_empty() {
+                    Vec::new()
+                } else {
+                    self.conversations.get_messages(ctx.conv_id)
+                };
+                (None, raw, false)
+            }
+        };
 
         // Layered system/voice prompt injection + context window budget trimming
-        let mut ctx_messages: Vec<ai_runtime::context::ContextMessage> = Vec::with_capacity(raw_messages.len() + 1);
-        let has_leading_system = raw_messages.first().map(|m| m.role == "system").unwrap_or(false);
+        let mut ctx_messages: Vec<ai_runtime::context::ContextMessage> =
+            Vec::with_capacity(raw_messages.len() + 2);
+        let has_leading_system = raw_messages
+            .first()
+            .map(|m| m.role == "system")
+            .unwrap_or(false);
         if !has_leading_system {
-            let sys_prompt = ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt);
+            let sys_prompt =
+                ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt);
             ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
         }
         for m in raw_messages {
             ctx_messages.push(ai_runtime::context::ContextMessage::new(m.role, m.content));
+        }
+        if matches!(ctx.persist_mode, TurnPersistMode::DryRunWarmup) {
+            ctx_messages.push(ai_runtime::context::ContextMessage::new("user", content));
         }
         let budget = if voice_mode {
             ai_runtime::context::HistoryBudget::voice()
@@ -353,18 +427,22 @@ impl GatewayApp {
         turn_state.effective_disable_thinking = effective_disable_thinking;
         turn_state.message_count = history.len();
 
-        let stream_req =
+        let mut stream_req =
             StreamChatRequest::from_target(&target, history, effective_disable_thinking);
-        Ok((
+        if matches!(ctx.persist_mode, TurnPersistMode::DryRunWarmup) {
+            stream_req.max_tokens = Some(1);
+            stream_req.include_usage = false;
+        }
+        Ok(PreparedChatTurn {
             principal,
-            chosen_model.id,
-            user_msg.id,
-            content.to_string(),
+            chosen_model_id: chosen_model.id,
+            user_msg_id,
+            user_text: content.to_string(),
             is_first_turn,
             stream_req,
             turn_state,
-            routing_outcome.visited_nodes,
-        ))
+            visited_nodes: routing_outcome.visited_nodes,
+        })
     }
 
     /// Spawns a detached background thread on the first turn to auto-generate a short Chinese
@@ -532,16 +610,16 @@ impl GatewayApp {
     }
 
     pub(crate) fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let (
+        let PreparedChatTurn {
             principal,
             chosen_model_id,
-            _user_msg_id,
             user_text,
             is_first_turn,
             stream_req,
             mut turn_state,
             mut visited_nodes,
-        ) = match self.prepare_chat_stream_turn(req, conv_id) {
+            ..
+        } = match self.prepare_chat_stream_turn(req, conv_id) {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -657,7 +735,7 @@ impl GatewayApp {
         conv_id: &str,
         stream: &mut TcpStream,
     ) -> Result<(), HttpResponse> {
-        let (
+        let PreparedChatTurn {
             principal,
             chosen_model_id,
             user_msg_id,
@@ -666,9 +744,9 @@ impl GatewayApp {
             stream_req,
             mut turn_state,
             mut visited_nodes,
-        ) = self.prepare_chat_stream_turn(req, conv_id)?;
+        } = self.prepare_chat_stream_turn(req, conv_id)?;
 
-        let stream_msg_id = format!("msg_live_{}", user_msg_id);
+        let stream_msg_id = format!("msg_live_{}", user_msg_id.as_deref().unwrap_or("0"));
         let run_id = format!("run_{}", stream_msg_id);
         let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
         if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
@@ -845,17 +923,26 @@ impl GatewayApp {
         if conv_id.is_empty() {
             return HttpResponse::error(400, "MISSING_THREAD_ID", "thread_id is required");
         }
-        let (principal, chosen_model_id, user_msg_id, _content, is_first_turn, stream_req, _turn_state, _visited) =
-            match self.prepare_chat_stream_turn(req, &conv_id) {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-        let url = match stream_req.chat_completions_url() {
+        let prepared = match self.prepare_chat_turn_from_json(
+            req,
+            &json,
+            TurnPrepareContext {
+                conv_id: &conv_id,
+                persist_mode: TurnPersistMode::PersistUserMessage,
+                force_voice_mode: false,
+            },
+        ) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let url = match prepared.stream_req.chat_completions_url() {
             Ok(u) => u,
             Err(err) => return HttpResponse::error(400, "INVALID_UPSTREAM", &err),
         };
-        let payload_json = crate::modules::llm_stream::build_stream_request_payload(&stream_req);
-        let api_key = stream_req.api_key.as_deref().unwrap_or("");
+        let payload_json =
+            crate::modules::llm_stream::build_stream_request_payload(&prepared.stream_req);
+        let api_key = prepared.stream_req.api_key.as_deref().unwrap_or("");
+        let user_msg_id = prepared.user_msg_id.as_deref().unwrap_or("");
         HttpResponse::json(
             200,
             format!(
@@ -863,106 +950,41 @@ impl GatewayApp {
                 json_string(&url),
                 json_string(api_key),
                 json_string(&payload_json),
-                json_string(&chosen_model_id),
-                json_string(&user_msg_id),
-                json_string(&principal.user_id),
-                is_first_turn,
+                json_string(&prepared.chosen_model_id),
+                json_string(user_msg_id),
+                json_string(&prepared.principal.user_id),
+                prepared.is_first_turn,
             ),
         )
     }
 
-    /// Side-effect-free voice warmup prepare: resolves the exact voice model, upstream URL,
-    /// and system/history prefix with `max_tokens=1` WITHOUT writing any message to the database.
+    /// Side-effect-free voice warmup prepare: shares the unified turn builder (auth, routing graph,
+    /// model resolution, and voice history trimming) with `TurnPersistMode::DryRunWarmup`.
     fn handle_voice_warmup(
         &self,
         req: &HttpRequest,
         json: &crate::json::JsonValue,
         conv_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
+        let prepared = match self.prepare_chat_turn_from_json(
+            req,
+            json,
+            TurnPrepareContext {
+                conv_id,
+                persist_mode: TurnPersistMode::DryRunWarmup,
+                force_voice_mode: true,
+            },
+        ) {
+            Ok(v) => v,
             Err(resp) => return resp,
         };
-        let is_admin = principal.role == Role::Admin;
-        if !conv_id.is_empty() {
-            if let Err(e) =
-                self.conversations
-                    .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
-            {
-                let code = if matches!(e, ConversationError::Forbidden) {
-                    403
-                } else {
-                    404
-                };
-                return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
-            }
-        }
-        let requested_model = json
-            .get_str("model_id")
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                json.get("models").and_then(|m| {
-                    m.get_str("normal")
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| m.get_str("chat").filter(|s| !s.trim().is_empty()))
-                        .or_else(|| m.get_str("chitchat").filter(|s| !s.trim().is_empty()))
-                        .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
-                })
-            });
-        let bindings = self
-            .model_catalog
-            .list_role_bindings(&principal.user_id)
-            .unwrap_or_default();
-        let chitchat_model_id = bindings
-            .iter()
-            .find(|b| b.role == "chitchat")
-            .map(|b| b.model_id.clone());
-        let effective_requested = requested_model.or(chitchat_model_id.as_deref());
-        let (chosen_model, target) = match self
-            .model_catalog
-            .resolve_chat_target(&principal.user_id, effective_requested)
-        {
-            Ok(v) => v,
-            Err(msg) => return HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg),
-        };
-
-        let raw_messages = if conv_id.is_empty() {
-            Vec::new()
-        } else {
-            self.conversations.get_messages(conv_id)
-        };
-        let mut ctx_messages: Vec<ai_runtime::context::ContextMessage> =
-            Vec::with_capacity(raw_messages.len() + 2);
-        let has_leading_system = raw_messages
-            .first()
-            .map(|m| m.role == "system")
-            .unwrap_or(false);
-        if !has_leading_system {
-            let sys_prompt =
-                ai_runtime::context::build_system_prompt(true, json.get_str("system_prompt"));
-            ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
-        }
-        for m in raw_messages {
-            ctx_messages.push(ai_runtime::context::ContextMessage::new(m.role, m.content));
-        }
-        ctx_messages.push(ai_runtime::context::ContextMessage::new("user", "hi"));
-        let history: Vec<StreamChatMessage> = ai_runtime::context::trim_history_by_budget(
-            &ctx_messages,
-            ai_runtime::context::HistoryBudget::voice(),
-        )
-        .into_iter()
-        .map(|m| StreamChatMessage::new(m.role, m.content))
-        .collect();
-
-        let mut stream_req = StreamChatRequest::from_target(&target, history, true);
-        stream_req.max_tokens = Some(1);
-        stream_req.include_usage = false;
-        let url = match stream_req.chat_completions_url() {
+        let url = match prepared.stream_req.chat_completions_url() {
             Ok(u) => u,
             Err(err) => return HttpResponse::error(400, "INVALID_UPSTREAM", &err),
         };
-        let payload_json = crate::modules::llm_stream::build_stream_request_payload(&stream_req);
-        let api_key = stream_req.api_key.as_deref().unwrap_or("");
+        let payload_json =
+            crate::modules::llm_stream::build_stream_request_payload(&prepared.stream_req);
+        let api_key = prepared.stream_req.api_key.as_deref().unwrap_or("");
         HttpResponse::json(
             200,
             format!(
@@ -970,13 +992,14 @@ impl GatewayApp {
                 json_string(&url),
                 json_string(api_key),
                 json_string(&payload_json),
-                json_string(&chosen_model.id),
+                json_string(&prepared.chosen_model_id),
             ),
         )
     }
 
     /// Internal voice turn persistence endpoint: commits the final assistant reply (and optional
-    /// user greeting text for greeting fast-path turns) and records token quota usage.
+    /// user greeting text for greeting fast-path turns), records token quota usage, and triggers
+    /// auto-title generation on the first voice turn when the conversation still has a default title.
     pub(crate) fn handle_voice_commit(&self, req: &HttpRequest) -> HttpResponse {
         if let Err(resp) = self.verify_internal_secret(req) {
             return resp;
@@ -1012,26 +1035,67 @@ impl GatewayApp {
                 return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
             }
         };
-        if let Some(user_text) = json
+        let user_text_opt = json
             .get_str("user_text")
             .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-        {
-            let _ = self.conversations.add_message(&conv.id, "user", user_text);
+            .filter(|s| !s.is_empty());
+        if let Some(user_text) = user_text_opt {
+            if let Err(e) = self.conversations.add_message(&conv.id, "user", user_text) {
+                return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string());
+            }
         }
         let assistant_text = json.get_str("assistant_text").unwrap_or("").trim();
         if !assistant_text.is_empty() {
-            let _ = self
+            if let Err(e) = self
                 .conversations
-                .add_message(&conv.id, "assistant", assistant_text);
+                .add_message(&conv.id, "assistant", assistant_text)
+            {
+                return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string());
+            }
         }
+        let model_id_opt = json
+            .get_str("model_id")
+            .filter(|s| !s.trim().is_empty());
         let total_tokens = json.get_u64("total_tokens").unwrap_or(0);
         if total_tokens > 0 {
-            if let Some(model_id) = json
-                .get_str("model_id")
-                .filter(|s| !s.trim().is_empty())
-            {
+            if let Some(model_id) = model_id_opt {
                 self.record_chat_quota_if_needed(&principal.user_id, model_id, total_tokens);
+            }
+        }
+
+        let is_default_title = conv.title.trim().is_empty()
+            || matches!(
+                conv.title.trim(),
+                "新对话" | "新语音对话" | "语音对话" | "New Chat" | "New Conversation" | "Untitled"
+            );
+        if !assistant_text.is_empty() && is_default_title {
+            let msgs = self.conversations.get_messages(&conv.id);
+            let non_system_count = msgs.iter().filter(|m| m.role != "system").count();
+            let is_first_turn = json
+                .get_bool("is_first_turn")
+                .unwrap_or(non_system_count <= 2);
+            if is_first_turn {
+                let effective_user_text = user_text_opt.or_else(|| {
+                    msgs.iter()
+                        .rev()
+                        .find(|m| m.role == "user")
+                        .map(|m| m.content.as_str())
+                });
+                if let Some(u_text) = effective_user_text.filter(|s| !s.trim().is_empty()) {
+                    if let Ok((_chosen, target)) = self
+                        .model_catalog
+                        .resolve_chat_target(&principal.user_id, model_id_opt)
+                    {
+                        let base_req = StreamChatRequest::from_target(&target, Vec::new(), true);
+                        self.maybe_spawn_auto_title(
+                            &principal.user_id,
+                            &conv.id,
+                            u_text,
+                            assistant_text,
+                            &base_req,
+                        );
+                    }
+                }
             }
         }
         HttpResponse::json(200, r#"{"ok":true}"#.to_string())

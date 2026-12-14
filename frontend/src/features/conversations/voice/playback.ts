@@ -93,27 +93,3 @@ export async function playVoiceStream(
     URL.revokeObjectURL(url);
   }
 }
-
-export async function playVoiceBlob(
-  audio: HTMLAudioElement,
-  blob: Blob,
-  signal: AbortSignal,
-  speed = 1,
-) {
-  signal.throwIfAborted();
-  const url = URL.createObjectURL(blob);
-  try {
-    audio.src = url;
-    const rate = Number.isFinite(speed) && speed > 0 ? speed : 1;
-    audio.defaultPlaybackRate = rate;
-    audio.playbackRate = rate;
-    await audio.play();
-    if (audio.error) throw new Error('浏览器无法解码语音');
-    if (!audio.ended) await waitForEvent(audio, 'ended', signal);
-  } finally {
-    if (audio.getAttribute('src') === url) {
-      audio.pause();
-    }
-    URL.revokeObjectURL(url);
-  }
-}

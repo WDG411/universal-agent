@@ -5,12 +5,10 @@ pub mod asr_sensevoice;
 pub mod asr_streaming;
 pub mod audio;
 pub mod greeting;
-pub mod livekit_bridge;
 pub mod llm_client;
 pub mod playback;
+pub mod rtc;
 pub mod rtc_control;
-pub mod rtc_engine;
-pub mod session;
 pub mod sherpa_ffi;
 pub mod signaling;
 pub mod tts_client;
@@ -18,3 +16,6 @@ pub mod turn;
 pub mod turn_detector;
 pub mod vad;
 pub mod vad_silero;
+
+/// Backward-compatible alias for the modularized `rtc` engine.
+pub use rtc as rtc_engine;

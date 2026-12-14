@@ -1,12 +1,12 @@
-//! Two-stage barge-in, semantic turn-end state machine, and per-turn voice QoS metrics.
+//! Two-stage barge-in state machine (`Idle` -> `Speaking` -> `SoftPaused` -> `HardCancel`/`Speaking`).
 //!
 //! Design invariants:
 //! - Suspected user speech while assistant is speaking triggers an immediate local `SoftPause`
 //!   (30ms fade-out, zero popping) instead of prematurely cancelling generation.
+//! - `start_speaking()` ONLY transitions `Idle -> Speaking` and NEVER overwrites `SoftPaused`,
+//!   preventing 50Hz `SoftPause` floods and cough-resume deadlocks.
 //! - Sustained speech (>= `hard_cancel_confirm_ms`) or an ASR token escalates to `HardCancel`.
 //! - Brief noise / coughs (< `hard_cancel_confirm_ms`) emit `ResumePlayback` without losing the current reply.
-//! - End-of-turn combines short acoustic silence (180ms) with semantic turn-complete probability
-//!   so the assistant neither interrupts mid-thought nor waits 750ms after a finished sentence.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackState {
@@ -21,13 +21,6 @@ pub enum BargeInAction {
     SoftPause { fade_out_ms: u32 },
     HardCancel,
     ResumePlayback,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnEndDecision {
-    ContinueListening,
-    CommitSemantic,
-    CommitHardTimeout,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -48,91 +41,6 @@ impl Default for TurnConfig {
             hard_silence_ms: 750,
             semantic_complete_threshold: 0.72,
         }
-    }
-}
-
-/// Per-turn voice QoS latency metrics (all values in milliseconds).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TurnLatencyMetrics {
-    /// Acoustic + semantic VAD boundary detection latency from user speech end to turn commit.
-    pub vad_ms: u32,
-    /// Streaming ASR finalization latency from turn commit to final transcript.
-    pub asr_ms: u32,
-    /// LLM time-to-first-token latency from final transcript to first assistant token.
-    pub ttft_ms: u32,
-    /// Time-to-first-audio latency from turn commit to first 24kHz PCM audio chunk published.
-    pub ttfa_ms: u32,
-    /// End-to-end turn latency from user speech end to turn completion.
-    pub e2e_ms: u32,
-}
-
-/// Deterministic timestamp-based QoS tracker for a single voice turn.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TurnLatencyTracker {
-    speech_end_ts_ms: Option<i64>,
-    vad_commit_ts_ms: Option<i64>,
-    asr_final_ts_ms: Option<i64>,
-    first_token_ts_ms: Option<i64>,
-    first_audio_ts_ms: Option<i64>,
-    turn_done_ts_ms: Option<i64>,
-}
-
-impl TurnLatencyTracker {
-    pub fn new(speech_end_ts_ms: i64) -> Self {
-        Self {
-            speech_end_ts_ms: Some(speech_end_ts_ms),
-            ..Self::default()
-        }
-    }
-
-    pub fn mark_vad_commit(&mut self, ts_ms: i64) {
-        if self.speech_end_ts_ms.is_none() {
-            self.speech_end_ts_ms = Some(ts_ms);
-        }
-        self.vad_commit_ts_ms = Some(ts_ms);
-    }
-
-    pub fn mark_asr_final(&mut self, ts_ms: i64) {
-        self.asr_final_ts_ms = Some(ts_ms);
-    }
-
-    pub fn mark_first_llm_token(&mut self, ts_ms: i64) {
-        if self.first_token_ts_ms.is_none() {
-            self.first_token_ts_ms = Some(ts_ms);
-        }
-    }
-
-    pub fn mark_first_tts_audio(&mut self, ts_ms: i64) {
-        if self.first_audio_ts_ms.is_none() {
-            self.first_audio_ts_ms = Some(ts_ms);
-        }
-    }
-
-    pub fn mark_turn_done(&mut self, ts_ms: i64) {
-        self.turn_done_ts_ms = Some(ts_ms);
-    }
-
-    pub fn snapshot(&self) -> TurnLatencyMetrics {
-        let vad_ms = diff_ms(self.speech_end_ts_ms, self.vad_commit_ts_ms);
-        let asr_ms = diff_ms(self.vad_commit_ts_ms, self.asr_final_ts_ms);
-        let ttft_ms = diff_ms(self.asr_final_ts_ms, self.first_token_ts_ms);
-        let ttfa_ms = diff_ms(self.vad_commit_ts_ms, self.first_audio_ts_ms);
-        let e2e_ms = diff_ms(self.speech_end_ts_ms, self.turn_done_ts_ms);
-        TurnLatencyMetrics {
-            vad_ms,
-            asr_ms,
-            ttft_ms,
-            ttfa_ms,
-            e2e_ms,
-        }
-    }
-}
-
-#[inline]
-fn diff_ms(start: Option<i64>, end: Option<i64>) -> u32 {
-    match (start, end) {
-        (Some(s), Some(e)) if e >= s => (e - s).min(u32::MAX as i64) as u32,
-        _ => 0,
     }
 }
 
@@ -186,8 +94,11 @@ impl BargeInController {
         self.resume_count
     }
 
+    /// Transitions `Idle -> Speaking`. Never overwrites `SoftPaused` back to `Speaking`.
     pub fn start_speaking(&mut self) {
-        self.state = PlaybackState::Speaking;
+        if matches!(self.state, PlaybackState::Idle) {
+            self.state = PlaybackState::Speaking;
+        }
     }
 
     pub fn finish_speaking(&mut self) {
@@ -246,31 +157,6 @@ impl BargeInController {
             }
         }
     }
-
-    /// Returns a detailed semantic turn-end decision.
-    pub fn evaluate_turn_end(
-        &self,
-        silence_ms: u32,
-        turn_complete_prob: f32,
-    ) -> TurnEndDecision {
-        if silence_ms >= self.cfg.hard_silence_ms {
-            TurnEndDecision::CommitHardTimeout
-        } else if silence_ms >= self.cfg.short_silence_ms
-            && turn_complete_prob >= self.cfg.semantic_complete_threshold
-        {
-            TurnEndDecision::CommitSemantic
-        } else {
-            TurnEndDecision::ContinueListening
-        }
-    }
-
-    /// Decides whether the user has finished their turn based on silence duration and semantic completeness.
-    pub fn should_commit_turn(&self, silence_ms: u32, turn_complete_prob: f32) -> bool {
-        !matches!(
-            self.evaluate_turn_end(silence_ms, turn_complete_prob),
-            TurnEndDecision::ContinueListening
-        )
-    }
 }
 
 #[cfg(test)]
@@ -278,7 +164,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brief_cough_triggers_soft_pause_then_resumes() {
+    fn brief_cough_triggers_soft_pause_then_resumes_even_when_start_speaking_polled_every_frame() {
         let mut ctrl = BargeInController::new(TurnConfig::default());
         ctrl.start_speaking();
 
@@ -286,7 +172,13 @@ mod tests {
             ctrl.on_frame(20, true, false),
             BargeInAction::SoftPause { fade_out_ms: 30 }
         );
+        // Simulate 50Hz uplink loop polling `playback.is_speaking() == true` every frame
+        ctrl.start_speaking();
+        assert_eq!(ctrl.state(), PlaybackState::SoftPaused { elapsed_ms: 20 });
         assert_eq!(ctrl.on_frame(20, true, false), BargeInAction::None);
+
+        ctrl.start_speaking();
+        assert_eq!(ctrl.state(), PlaybackState::SoftPaused { elapsed_ms: 40 });
         assert_eq!(
             ctrl.on_frame(20, false, false),
             BargeInAction::ResumePlayback
@@ -298,17 +190,22 @@ mod tests {
     }
 
     #[test]
-    fn sustained_speech_escalates_to_hard_cancel() {
+    fn sustained_150ms_speech_escalates_to_hard_cancel_without_soft_pause_flood() {
         let mut ctrl = BargeInController::new(TurnConfig::default());
-        ctrl.start_speaking();
 
-        assert_eq!(
-            ctrl.on_frame(60, true, false),
-            BargeInAction::SoftPause { fade_out_ms: 30 }
-        );
-        assert_eq!(ctrl.on_frame(60, true, false), BargeInAction::None);
-        assert_eq!(ctrl.on_frame(40, true, false), BargeInAction::HardCancel);
+        // 8 x 20ms frames = 160ms (>= 150ms confirm threshold)
+        let mut actions = Vec::new();
+        for _ in 0..8 {
+            ctrl.start_speaking();
+            actions.push(ctrl.on_frame(20, true, false));
+        }
+        assert_eq!(actions[0], BargeInAction::SoftPause { fade_out_ms: 30 });
+        for a in &actions[1..7] {
+            assert_eq!(*a, BargeInAction::None);
+        }
+        assert_eq!(actions[7], BargeInAction::HardCancel);
         assert_eq!(ctrl.state(), PlaybackState::Idle);
+        assert_eq!(ctrl.soft_pause_count(), 1);
         assert_eq!(ctrl.hard_cancel_count(), 1);
     }
 
@@ -321,51 +218,8 @@ mod tests {
             ctrl.on_frame(20, true, false),
             BargeInAction::SoftPause { fade_out_ms: 30 }
         );
+        ctrl.start_speaking();
         assert_eq!(ctrl.on_frame(20, true, true), BargeInAction::HardCancel);
         assert_eq!(ctrl.state(), PlaybackState::Idle);
-    }
-
-    #[test]
-    fn semantic_turn_end_commits_fast_when_complete_and_waits_when_incomplete() {
-        let ctrl = BargeInController::new(TurnConfig::default());
-        assert_eq!(
-            ctrl.evaluate_turn_end(180, 0.85),
-            TurnEndDecision::CommitSemantic
-        );
-        assert!(ctrl.should_commit_turn(180, 0.85));
-
-        assert_eq!(
-            ctrl.evaluate_turn_end(220, 0.30),
-            TurnEndDecision::ContinueListening
-        );
-        assert!(!ctrl.should_commit_turn(220, 0.30));
-
-        assert_eq!(
-            ctrl.evaluate_turn_end(750, 0.10),
-            TurnEndDecision::CommitHardTimeout
-        );
-        assert!(ctrl.should_commit_turn(750, 0.10));
-    }
-
-    #[test]
-    fn latency_tracker_computes_all_qos_metrics() {
-        let mut tracker = TurnLatencyTracker::new(1_000);
-        tracker.mark_vad_commit(1_180);
-        tracker.mark_asr_final(1_240);
-        tracker.mark_first_llm_token(1_390);
-        tracker.mark_first_tts_audio(1_470);
-        tracker.mark_turn_done(1_920);
-
-        let m = tracker.snapshot();
-        assert_eq!(
-            m,
-            TurnLatencyMetrics {
-                vad_ms: 180,
-                asr_ms: 60,
-                ttft_ms: 150,
-                ttfa_ms: 290,
-                e2e_ms: 920,
-            }
-        );
     }
 }

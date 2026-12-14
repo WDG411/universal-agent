@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
@@ -16,6 +16,9 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_util::sync::CancellationToken;
 
 use crate::playback::PcmAudioSink;
+
+/// Maximum wait time for a single CosyVoice2 WebSocket frame before failing the turn.
+const WS_READ_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Resolved TTS backend route for a normalized voice identifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +74,14 @@ pub fn resolve_voice_route(voice_id: &str) -> TtsVoiceRoute {
     }
 }
 
-/// Strips Markdown formatting symbols that should not be spoken aloud by TTS.
+/// Strips Markdown formatting symbols that should not be spoken aloud by TTS (clause-level, trimmed).
 pub fn clean_text_for_tts(raw: &str) -> String {
+    clean_token_for_tts(raw).trim().to_string()
+}
+
+/// Strips Markdown formatting symbols from a streaming LLM token WITHOUT trimming whitespace,
+/// preserving inter-word spaces in English/bilingual bistream TTS.
+pub fn clean_token_for_tts(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if matches!(ch, '*' | '`' | '#' | '~' | '>' | '|') {
@@ -80,7 +89,7 @@ pub fn clean_text_for_tts(raw: &str) -> String {
         }
         out.push(ch);
     }
-    out.trim().to_string()
+    out
 }
 
 /// Stateful s16le byte-stream decoder that reuses a single `Vec<i16>` scratch buffer.
@@ -227,7 +236,10 @@ impl TtsClient {
                     _ = cancel.cancelled() => return Ok(()),
                     b = resp.bytes() => b.map_err(|e| format!("Edge TTS read error: {}", e))?,
                 };
-                let pcm_bytes = decode_mp3_to_pcm24k(&mp3_bytes).await?;
+                let pcm_bytes = decode_mp3_to_pcm24k(&mp3_bytes, cancel).await?;
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
                 let mut decoder = PcmByteDecoder::with_capacity(pcm_bytes.len() / 2);
                 let samples = decoder.decode_chunk(&pcm_bytes);
                 if !samples.is_empty() {
@@ -311,7 +323,7 @@ impl TtsClient {
                 _ = send_cancel.cancelled() => None,
                 c = text_rx.recv() => c,
             } {
-                let cleaned = clean_text_for_tts(&chunk);
+                let cleaned = clean_token_for_tts(&chunk);
                 if cleaned.is_empty() {
                     continue;
                 }
@@ -339,10 +351,19 @@ impl TtsClient {
 
         let mut decoder = PcmByteDecoder::default();
         let mut recv_err: Option<String> = None;
-        while let Some(msg_res) = tokio::select! {
-            _ = cancel.cancelled() => None,
-            m = ws_rx.next() => m,
-        } {
+        loop {
+            let next_msg = tokio::select! {
+                _ = cancel.cancelled() => break,
+                r = tokio::time::timeout(WS_READ_TIMEOUT, ws_rx.next()) => r,
+            };
+            let msg_res = match next_msg {
+                Ok(Some(m)) => m,
+                Ok(None) => break,
+                Err(_) => {
+                    recv_err = Some("TTS WS read timeout".to_string());
+                    break;
+                }
+            };
             match msg_res {
                 Ok(WsMessage::Binary(bin)) => {
                     let samples = decoder.decode_chunk(&bin);
@@ -380,7 +401,7 @@ fn record_first_audio_ms(first_audio_ms: &Arc<AtomicU64>, turn_start: Instant) {
     );
 }
 
-async fn decode_mp3_to_pcm24k(mp3: &[u8]) -> Result<Vec<u8>, String> {
+async fn decode_mp3_to_pcm24k(mp3: &[u8], cancel: &CancellationToken) -> Result<Vec<u8>, String> {
     let mut child = Command::new("ffmpeg")
         .args([
             "-hide_banner",
@@ -399,19 +420,24 @@ async fn decode_mp3_to_pcm24k(mp3: &[u8]) -> Result<Vec<u8>, String> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("ffmpeg spawn failed: {}", e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(mp3)
-            .await
-            .map_err(|e| format!("ffmpeg stdin error: {}", e))?;
+        tokio::select! {
+            _ = cancel.cancelled() => return Ok(Vec::new()),
+            res = stdin.write_all(mp3) => {
+                res.map_err(|e| format!("ffmpeg stdin error: {}", e))?;
+            }
+        }
     }
-    let output = child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("ffmpeg wait failed: {}", e))?;
+    let output = tokio::select! {
+        _ = cancel.cancelled() => return Ok(Vec::new()),
+        res = child.wait_with_output() => {
+            res.map_err(|e| format!("ffmpeg wait failed: {}", e))?
+        }
+    };
     if !output.status.success() {
         return Err(format!(
             "ffmpeg decode failed: {}",
@@ -466,6 +492,14 @@ mod tests {
             "你好，世界测试"
         );
         assert_eq!(clean_text_for_tts("***```###"), "");
+    }
+
+    #[test]
+    fn clean_token_for_tts_preserves_interword_spaces_for_bistream() {
+        assert_eq!(clean_token_for_tts(" world"), " world");
+        assert_eq!(clean_token_for_tts(" **hello** "), " hello ");
+        assert_eq!(clean_token_for_tts(" "), " ");
+        assert_eq!(clean_token_for_tts("***"), "");
     }
 
     #[test]

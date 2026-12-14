@@ -31,7 +31,7 @@ impl SileroVadConfig {
         Self {
             model_path,
             threshold: 0.45,
-            min_silence_duration: 0.45,
+            min_silence_duration: 0.10,
             min_speech_duration: 0.12,
             max_speech_duration: 20.0,
             window_size: 512,

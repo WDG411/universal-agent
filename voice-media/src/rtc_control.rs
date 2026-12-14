@@ -1,24 +1,22 @@
 //! Client DataChannel control frame parsing and session state mutations.
 //!
 //! Handles incoming JSON control frames from LiveKit participants:
-//! - `session_start`: updates thread/voice/speed/asr_mode/models and replies `session_ready`
+//! - `session_start`: updates thread/voice/speed/asr_mode/models/kb_ids and replies `session_ready`
 //! - `text_turn`: enqueues a client-driven text turn (bypassing server ASR)
 //! - `interrupt`: immediately cancels playback & active turn and emits `hard_cancel`
 //! - `speech_end`: triggers an immediate `TurnAsrPipeline::flush()` via `Notify`
 
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use livekit::prelude::Room;
 use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
 use crate::asr_pipeline::AsrMode;
 use crate::audio::OUTPUT_SAMPLE_RATE_HZ;
 use crate::playback::PlaybackBuffer;
-use crate::rtc_engine::send_signaling;
-use crate::signaling::SignalingPayload;
+use crate::rtc::SignalingBus;
+use crate::signaling::{ClientControlCommand, SignalingPayload};
 use crate::tts_client::normalize_voice_id;
 
 /// Mutable per-room session parameters shared across uplink, control, and turn tasks.
@@ -28,6 +26,7 @@ pub struct MutableSessionState {
     pub speed: f32,
     pub asr_mode: Option<AsrMode>,
     pub models: serde_json::Map<String, serde_json::Value>,
+    pub kb_ids: Vec<String>,
     pub client_asr_active: bool,
     pub last_turn_text: String,
     pub last_turn_at: Instant,
@@ -46,6 +45,7 @@ impl MutableSessionState {
             speed: speed.clamp(0.5, 2.0),
             asr_mode,
             models: serde_json::Map::new(),
+            kb_ids: Vec::new(),
             client_asr_active: false,
             last_turn_text: String::new(),
             last_turn_at: Instant::now() - Duration::from_secs(60),
@@ -68,6 +68,9 @@ impl MutableSessionState {
         if let Some(models) = update.models {
             self.models = models;
         }
+        if let Some(kb_ids) = update.kb_ids {
+            self.kb_ids = kb_ids;
+        }
     }
 }
 
@@ -78,6 +81,7 @@ pub struct SessionStartUpdate {
     pub speed: Option<f32>,
     pub asr_mode: Option<AsrMode>,
     pub models: Option<serde_json::Map<String, serde_json::Value>>,
+    pub kb_ids: Option<Vec<String>>,
 }
 
 /// Typed client control event parsed from a DataChannel JSON payload.
@@ -91,43 +95,41 @@ pub enum ClientControlEvent {
 
 /// Pure parser for incoming client DataChannel JSON control frames.
 pub fn parse_client_control_frame(raw: &str) -> Option<ClientControlEvent> {
-    let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-    let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    match msg_type {
-        "session_start" => {
-            let thread_id = val
-                .get("thread_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned);
+    let cmd = ClientControlCommand::from_json(raw).ok()?;
+    match cmd {
+        ClientControlCommand::SessionStart {
+            thread_id,
+            system_model_id,
+            voice_id,
+            speed,
+            asr_mode,
+            models,
+            kb_ids,
+        } => {
+            let thread_id = thread_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
 
-            let voice_id = val
-                .get("system_model_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
+            let voice_id = system_model_id
+                .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .or_else(|| {
-                    val.get("voice_id")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
+                    voice_id
+                        .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
-                })
-                .map(ToOwned::to_owned);
+                });
 
-            let speed = val.get("speed").and_then(|v| v.as_f64()).map(|v| v as f32);
-
-            let asr_mode = val
-                .get("asr_mode")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
+            let asr_mode = asr_mode
+                .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .map(AsrMode::parse);
+                .map(|s| AsrMode::parse(&s));
 
-            let models = val
-                .get("models")
-                .and_then(|v| v.as_object())
-                .cloned();
+            let kb_ids = kb_ids.map(|list| {
+                list.into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            });
 
             Some(ClientControlEvent::SessionStart(SessionStartUpdate {
                 thread_id,
@@ -135,20 +137,19 @@ pub fn parse_client_control_frame(raw: &str) -> Option<ClientControlEvent> {
                 speed,
                 asr_mode,
                 models,
+                kb_ids,
             }))
         }
-        "text_turn" => {
-            let cleaned = val
-                .get("text")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            Some(ClientControlEvent::TextTurn(cleaned))
+        ClientControlCommand::TextTurn { text } => {
+            let cleaned = text.trim().to_string();
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(ClientControlEvent::TextTurn(cleaned))
+            }
         }
-        "interrupt" => Some(ClientControlEvent::Interrupt),
-        "speech_end" => Some(ClientControlEvent::SpeechEnd),
-        _ => None,
+        ClientControlCommand::Interrupt => Some(ClientControlEvent::Interrupt),
+        ClientControlCommand::SpeechEnd => Some(ClientControlEvent::SpeechEnd),
     }
 }
 
@@ -156,8 +157,7 @@ pub fn parse_client_control_frame(raw: &str) -> Option<ClientControlEvent> {
 pub async fn handle_client_control_frame(
     raw: &str,
     session_id: &str,
-    room: &Arc<Room>,
-    seq: &Arc<AtomicU64>,
+    signaling: &SignalingBus,
     playback: &Arc<PlaybackBuffer>,
     session_state: &Arc<Mutex<MutableSessionState>>,
     active_turn_cancel: &Arc<Mutex<Option<(String, CancellationToken)>>>,
@@ -174,15 +174,12 @@ pub async fn handle_client_control_frame(
                 let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
                 st.apply_session_start(update);
             }
-            send_signaling(
-                room,
-                seq,
-                SignalingPayload::SessionReady {
+            signaling
+                .publish(SignalingPayload::SessionReady {
                     session_id: session_id.to_string(),
                     output_sample_rate: OUTPUT_SAMPLE_RATE_HZ,
-                },
-            )
-            .await;
+                })
+                .await;
         }
         ClientControlEvent::TextTurn(cleaned) => {
             let _ = turn_tx.send((cleaned, true)).await;
@@ -200,15 +197,12 @@ pub async fn handle_client_control_frame(
                     String::new()
                 }
             };
-            send_signaling(
-                room,
-                seq,
-                SignalingPayload::HardCancel {
+            signaling
+                .publish(SignalingPayload::HardCancel {
                     turn_id: tid,
                     reason: "client_interrupt".to_string(),
-                },
-            )
-            .await;
+                })
+                .await;
         }
         ClientControlEvent::SpeechEnd => {
             speech_end_notify.notify_one();
@@ -221,7 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_session_start_with_system_model_id_precedence_and_speed_clamp() {
+    fn parses_session_start_with_system_model_id_precedence_kb_ids_and_speed_clamp() {
         let raw = r#"{
             "type": "session_start",
             "thread_id": " th-123 ",
@@ -229,7 +223,8 @@ mod tests {
             "voice_id": "ignored_voice",
             "speed": 3.5,
             "asr_mode": "sensevoice",
-            "models": {"chat": "deepseek"}
+            "models": {"chat": "deepseek"},
+            "kb_ids": [" kb-1 ", "", "kb-2"]
         }"#;
         let ev = parse_client_control_frame(raw).expect("valid session_start");
         let ClientControlEvent::SessionStart(update) = ev else {
@@ -238,6 +233,10 @@ mod tests {
         assert_eq!(update.thread_id.as_deref(), Some("th-123"));
         assert_eq!(update.voice_id.as_deref(), Some("local:cosyvoice2:custom"));
         assert_eq!(update.asr_mode, Some(AsrMode::SenseVoice));
+        assert_eq!(
+            update.kb_ids,
+            Some(vec!["kb-1".to_string(), "kb-2".to_string()])
+        );
 
         let mut st = MutableSessionState::new(String::new(), "", 1.0, None);
         st.apply_session_start(update);
@@ -245,6 +244,7 @@ mod tests {
         assert_eq!(st.voice_id, "local:cosyvoice2:custom");
         assert!((st.speed - 2.0).abs() < f32::EPSILON);
         assert_eq!(st.asr_mode, Some(AsrMode::SenseVoice));
+        assert_eq!(st.kb_ids, vec!["kb-1".to_string(), "kb-2".to_string()]);
         assert_eq!(
             st.models.get("chat").and_then(|v| v.as_str()),
             Some("deepseek")

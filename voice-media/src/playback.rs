@@ -31,6 +31,7 @@ struct PlaybackInner {
 pub struct PlaybackBuffer {
     inner: Mutex<PlaybackInner>,
     is_speaking: AtomicBool,
+    soft_paused: AtomicBool,
 }
 
 impl Default for PlaybackBuffer {
@@ -48,6 +49,7 @@ impl PlaybackBuffer {
                 fade: FadeEnvelope::default_output_24k(),
             }),
             is_speaking: AtomicBool::new(false),
+            soft_paused: AtomicBool::new(false),
         }
     }
 
@@ -71,22 +73,37 @@ impl PlaybackBuffer {
         self.is_speaking.load(Ordering::Relaxed)
     }
 
+    pub fn is_soft_paused(&self) -> bool {
+        self.soft_paused.load(Ordering::Relaxed)
+    }
+
+    /// Triggers a click-free fade-out pause. Idempotent if already soft-paused.
     pub fn soft_pause(&self, fade_out_ms: u32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.soft_paused {
+            return;
+        }
         g.soft_paused = true;
+        self.soft_paused.store(true, Ordering::Relaxed);
         g.fade.trigger_fade_out(fade_out_ms);
     }
 
+    /// Resumes playback immediately after a brief noise / cough soft-pause.
     pub fn resume(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.soft_paused = false;
+        self.soft_paused.store(false, Ordering::Relaxed);
         g.fade.reset_normal();
+        if !g.samples.is_empty() {
+            self.is_speaking.store(true, Ordering::Relaxed);
+        }
     }
 
     pub fn clear_and_resume(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.samples.clear();
         g.soft_paused = false;
+        self.soft_paused.store(false, Ordering::Relaxed);
         g.fade.reset_normal();
         self.is_speaking.store(false, Ordering::Relaxed);
     }
@@ -266,5 +283,81 @@ mod tests {
                 prev = Some(s);
             }
         }
+    }
+
+    #[test]
+    fn barge_in_cough_resume_and_150ms_hard_cancel_with_playback_buffer_never_deadlock() {
+        use crate::turn::{BargeInAction, BargeInController, TurnConfig};
+
+        let pb = PlaybackBuffer::new();
+        let mut ctrl = BargeInController::new(TurnConfig::default());
+        let mut frame = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+
+        // 1. Brief 40ms cough while speaking -> SoftPause -> ResumePlayback -> drains to 0
+        pb.push_pcm24k(&vec![9_000i16; DEFAULT_FRAME_SAMPLES_24K * 6]);
+        let cough_frames = [true, true, false];
+        let mut actions = Vec::new();
+        for &speaking in &cough_frames {
+            if pb.is_speaking() {
+                ctrl.start_speaking();
+            } else if !pb.is_soft_paused() {
+                ctrl.finish_speaking();
+            }
+            let act = ctrl.on_frame(20, speaking, false);
+            match act {
+                BargeInAction::SoftPause { fade_out_ms } => pb.soft_pause(fade_out_ms),
+                BargeInAction::ResumePlayback => pb.resume(),
+                BargeInAction::HardCancel => pb.clear_and_resume(),
+                BargeInAction::None => {}
+            }
+            let _ = pb.pop_frame_20ms(&mut frame);
+            actions.push(act);
+        }
+        assert_eq!(
+            actions,
+            vec![
+                BargeInAction::SoftPause { fade_out_ms: 30 },
+                BargeInAction::None,
+                BargeInAction::ResumePlayback,
+            ]
+        );
+        assert!(!pb.is_soft_paused());
+        // Remaining audio must drain cleanly to 0 (no pending_samples() > 0 deadlock)
+        let mut drained = 0;
+        while pb.pop_frame_20ms(&mut frame) {
+            drained += 1;
+            assert!(drained < 20);
+        }
+        assert_eq!(pb.pending_samples(), 0);
+        assert!(!pb.is_speaking());
+
+        // 2. Sustained 160ms (>= 150ms) speech -> single SoftPause then HardCancel
+        pb.push_pcm24k(&vec![9_000i16; DEFAULT_FRAME_SAMPLES_24K * 10]);
+        let mut soft_pauses = 0;
+        let mut hard_cancels = 0;
+        for _ in 0..8 {
+            if pb.is_speaking() {
+                ctrl.start_speaking();
+            } else if !pb.is_soft_paused() {
+                ctrl.finish_speaking();
+            }
+            match ctrl.on_frame(20, true, false) {
+                BargeInAction::SoftPause { fade_out_ms } => {
+                    soft_pauses += 1;
+                    pb.soft_pause(fade_out_ms);
+                }
+                BargeInAction::HardCancel => {
+                    hard_cancels += 1;
+                    pb.clear_and_resume();
+                }
+                _ => {}
+            }
+            let _ = pb.pop_frame_20ms(&mut frame);
+        }
+        assert_eq!(soft_pauses, 1);
+        assert_eq!(hard_cancels, 1);
+        assert_eq!(pb.pending_samples(), 0);
+        assert!(!pb.is_speaking());
+        assert!(!pb.is_soft_paused());
     }
 }

@@ -8,7 +8,7 @@ import {
 function activeCallState(overrides?: Partial<VoiceCallState>): VoiceCallState {
   let state = voiceCallReducer(initialVoiceCallState, {
     type: 'START_CONNECTING',
-    transport: 'ws',
+    transport: 'webrtc',
   });
   state = voiceCallReducer(state, {
     type: 'SET_CONNECTION_PHASE',
@@ -18,18 +18,24 @@ function activeCallState(overrides?: Partial<VoiceCallState>): VoiceCallState {
 }
 
 describe('voiceCallReducer', () => {
-  it('transitions from off -> connecting -> listening -> thinking -> speaking -> listening', () => {
+  it('defaults to webrtc transport and transitions across all 9 FSM phases', () => {
     expect(initialVoiceCallState.phase).toBe('off');
+    expect(initialVoiceCallState.transport).toBe('webrtc');
 
     let state = voiceCallReducer(initialVoiceCallState, {
       type: 'START_CONNECTING',
       transport: 'webrtc',
     });
     expect(state.phase).toBe('connecting');
-    expect(state.transport).toBe('webrtc');
 
     state = voiceCallReducer(state, { type: 'SET_CONNECTION_PHASE', connectionPhase: 'active' });
-    expect(state.phase).toBe('listening');
+    expect(state.phase).toBe('listening_idle');
+
+    state = voiceCallReducer(state, { type: 'SET_USER_SPEAKING', speaking: true });
+    expect(state.phase).toBe('listening_active');
+
+    state = voiceCallReducer(state, { type: 'SET_USER_SPEAKING', speaking: false });
+    expect(state.phase).toBe('listening_idle');
 
     state = voiceCallReducer(state, { type: 'SET_AI_STREAMING', streaming: true });
     expect(state.phase).toBe('thinking');
@@ -37,39 +43,85 @@ describe('voiceCallReducer', () => {
     state = voiceCallReducer(state, { type: 'SET_AI_PLAYING', playing: true });
     expect(state.phase).toBe('speaking');
 
+    state = voiceCallReducer(state, { type: 'SOFT_PAUSE', hint: '语义检测中' });
+    expect(state.phase).toBe('checking_barge_in');
+    expect(state.bargeInHint).toBe('语义检测中');
+
+    state = voiceCallReducer(state, { type: 'RESUME_PLAYBACK' });
+    expect(state.phase).toBe('speaking');
+    expect(state.bargeInHint).toBeUndefined();
+
     state = voiceCallReducer(state, { type: 'SET_AI_STREAMING', streaming: false });
     expect(state.phase).toBe('speaking');
 
     state = voiceCallReducer(state, { type: 'SET_AI_PLAYING', playing: false });
-    expect(state.phase).toBe('listening');
+    expect(state.phase).toBe('listening_idle');
   });
 
-  it('handles barge-in checking only while AI is active and resets on interrupt', () => {
+  it('guards SOFT_PAUSE to active AI and RESUME_PLAYBACK to checking_barge_in', () => {
     let state = activeCallState();
     // Ignored when AI is idle
-    state = voiceCallReducer(state, { type: 'SET_CHECKING_BARGE_IN', checking: true });
-    expect(state.checkingBargeIn).toBe(false);
-    expect(state.phase).toBe('listening');
+    const afterIdleSoftPause = voiceCallReducer(state, { type: 'SOFT_PAUSE', hint: 'ignored' });
+    expect(afterIdleSoftPause).toBe(state);
+    expect(afterIdleSoftPause.phase).toBe('listening_idle');
 
-    // Active when AI is speaking
+    // RESUME_PLAYBACK ignored outside checking_barge_in
+    const afterIdleResume = voiceCallReducer(state, { type: 'RESUME_PLAYBACK' });
+    expect(afterIdleResume).toBe(state);
+
+    // Allowed while AI is speaking
     state = voiceCallReducer(state, { type: 'SET_AI_PLAYING', playing: true });
-    state = voiceCallReducer(state, { type: 'SET_CHECKING_BARGE_IN', checking: true });
+    state = voiceCallReducer(state, { type: 'SOFT_PAUSE', hint: '检测到人声' });
     expect(state.phase).toBe('checking_barge_in');
 
-    // Interrupt clears streaming, playing, and barge-in check
+    // Interrupt clears streaming, playing, barge-in check, and hint
     state = voiceCallReducer(state, { type: 'INTERRUPT' });
     expect(state.aiStreaming).toBe(false);
     expect(state.aiPlaying).toBe(false);
     expect(state.checkingBargeIn).toBe(false);
-    expect(state.phase).toBe('listening');
+    expect(state.bargeInHint).toBeUndefined();
+    expect(state.phase).toBe('listening_idle');
+  });
+
+  it('handles RECONNECTING and RECONNECTED guards and clears active media flags', () => {
+    // Ignored when off
+    expect(voiceCallReducer(initialVoiceCallState, { type: 'RECONNECTING' })).toBe(
+      initialVoiceCallState,
+    );
+
+    let state = activeCallState();
+    state = voiceCallReducer(state, { type: 'SET_USER_SPEAKING', speaking: true });
+    state = voiceCallReducer(state, { type: 'SET_AI_STREAMING', streaming: true });
+    state = voiceCallReducer(state, { type: 'SET_AI_PLAYING', playing: true });
+    state = voiceCallReducer(state, { type: 'SOFT_PAUSE', hint: '检测中' });
+    expect(state.phase).toBe('checking_barge_in');
+
+    // RECONNECTED ignored when not reconnecting
+    expect(voiceCallReducer(state, { type: 'RECONNECTED' })).toBe(state);
+
+    // RECONNECTING clears aiStreaming, aiPlaying, checkingBargeIn, userSpeaking
+    state = voiceCallReducer(state, { type: 'RECONNECTING' });
+    expect(state.phase).toBe('reconnecting');
+    expect(state.connectionPhase).toBe('reconnecting');
+    expect(state.aiStreaming).toBe(false);
+    expect(state.aiPlaying).toBe(false);
+    expect(state.checkingBargeIn).toBe(false);
+    expect(state.userSpeaking).toBe(false);
+    expect(state.bargeInHint).toBeUndefined();
+
+    // RECONNECTED restores active listening_idle
+    state = voiceCallReducer(state, { type: 'RECONNECTED' });
+    expect(state.phase).toBe('listening_idle');
+    expect(state.connectionPhase).toBe('active');
   });
 
   it('handles mute/unmute precedence and suppresses userSpeaking while muted', () => {
     let state = activeCallState();
     state = voiceCallReducer(state, { type: 'SET_USER_SPEAKING', speaking: true });
     expect(state.userSpeaking).toBe(true);
+    expect(state.phase).toBe('listening_active');
 
-    state = voiceCallReducer(state, { type: 'TOGGLE_MUTE' });
+    state = voiceCallReducer(state, { type: 'SET_MUTED', muted: true });
     expect(state.muted).toBe(true);
     expect(state.userSpeaking).toBe(false);
     expect(state.phase).toBe('muted');
@@ -77,11 +129,12 @@ describe('voiceCallReducer', () => {
     // Speaking updates are ignored while muted
     state = voiceCallReducer(state, { type: 'SET_USER_SPEAKING', speaking: true });
     expect(state.userSpeaking).toBe(false);
+    expect(state.phase).toBe('muted');
 
-    // Unmute returns to listening
+    // Unmute returns to listening_idle
     state = voiceCallReducer(state, { type: 'SET_MUTED', muted: false });
     expect(state.muted).toBe(false);
-    expect(state.phase).toBe('listening');
+    expect(state.phase).toBe('listening_idle');
   });
 
   it('manages captions, errors, and full reset on HANG_UP / START_CONNECTING', () => {
@@ -101,7 +154,7 @@ describe('voiceCallReducer', () => {
     expect(state.muted).toBe(false);
     expect(state.error).toBe('语音设置已变化');
 
-    // Reconnecting clears previous error and captions
+    // Restarting clears previous error and captions
     state = voiceCallReducer(state, { type: 'START_CONNECTING', transport: 'webrtc' });
     expect(state.phase).toBe('connecting');
     expect(state.error).toBeUndefined();

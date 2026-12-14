@@ -12,6 +12,82 @@ pub const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:8080";
 pub const DEFAULT_JWT_TTL_SECS: u64 = 86_400;
 pub const DEFAULT_GRACEFUL_SHUTDOWN_SECS: u64 = 5;
 pub const MIN_SECRET_KEY_LEN: usize = 16;
+pub const DEFAULT_LIVEKIT_PUBLIC_URL: &str = "wss://agent.wdg.ccwu.cc/livekit";
+pub const DEFAULT_LIVEKIT_INTERNAL_URL: &str = "ws://127.0.0.1:7880";
+pub const DEFAULT_VOICE_MEDIA_HTTP_URL: &str = "http://127.0.0.1:18201";
+
+/// Voice, LiveKit, and `voice-media` runtime configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceConfig {
+    /// Public LiveKit WebSocket URL returned to clients (`LIVEKIT_PUBLIC_URL`).
+    pub livekit_public_url: String,
+    /// Internal LiveKit WebSocket URL passed to `voice-media` (`LIVEKIT_URL`).
+    pub livekit_internal_url: String,
+    /// LiveKit API key (`LIVEKIT_API_KEY`).
+    pub livekit_api_key: Option<String>,
+    /// LiveKit API secret (`LIVEKIT_API_SECRET`).
+    pub livekit_api_secret: Option<String>,
+    /// Base HTTP URL of local `voice-media` service (`VOICE_MEDIA_HTTP_URL`,
+    /// falling back to `VOICE_MEDIA_GRPC_ADDR` / `VOICE_MEDIA_BIND`).
+    pub voice_media_http_url: String,
+}
+
+impl VoiceConfig {
+    fn from_map(vars: &BTreeMap<String, String>) -> Self {
+        let get_non_empty = |k: &str| -> Option<String> {
+            vars.get(k)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+
+        let livekit_public_url = get_non_empty("LIVEKIT_PUBLIC_URL")
+            .unwrap_or_else(|| DEFAULT_LIVEKIT_PUBLIC_URL.to_string());
+        let internal_lk_raw = get_non_empty("LIVEKIT_URL")
+            .unwrap_or_else(|| DEFAULT_LIVEKIT_INTERNAL_URL.to_string());
+        let livekit_internal_url = if let Some(rest) = internal_lk_raw.strip_prefix("http://") {
+            format!("ws://{}", rest)
+        } else if let Some(rest) = internal_lk_raw.strip_prefix("https://") {
+            format!("wss://{}", rest)
+        } else {
+            internal_lk_raw
+        };
+        let livekit_api_key = get_non_empty("LIVEKIT_API_KEY");
+        let livekit_api_secret = get_non_empty("LIVEKIT_API_SECRET");
+
+        let raw_media = get_non_empty("VOICE_MEDIA_HTTP_URL")
+            .or_else(|| get_non_empty("VOICE_MEDIA_GRPC_ADDR"))
+            .or_else(|| get_non_empty("VOICE_MEDIA_BIND"))
+            .unwrap_or_else(|| DEFAULT_VOICE_MEDIA_HTTP_URL.to_string());
+        let trimmed_media = raw_media.trim().trim_end_matches('/');
+        let voice_media_http_url = if trimmed_media.starts_with("http://")
+            || trimmed_media.starts_with("https://")
+        {
+            trimmed_media.to_string()
+        } else {
+            format!("http://{}", trimmed_media)
+        };
+
+        Self {
+            livekit_public_url,
+            livekit_internal_url,
+            livekit_api_key,
+            livekit_api_secret,
+            voice_media_http_url,
+        }
+    }
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            livekit_public_url: DEFAULT_LIVEKIT_PUBLIC_URL.to_string(),
+            livekit_internal_url: DEFAULT_LIVEKIT_INTERNAL_URL.to_string(),
+            livekit_api_key: None,
+            livekit_api_secret: None,
+            voice_media_http_url: DEFAULT_VOICE_MEDIA_HTTP_URL.to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -92,6 +168,8 @@ pub struct GatewayConfig {
     pub smtp_from: Option<String>,
     /// Optional baseline SMTP sender display name (`SMTP_FROM_NAME`).
     pub smtp_from_name: Option<String>,
+    /// Voice, LiveKit, and `voice-media` configuration (`LIVEKIT_*`, `VOICE_MEDIA_*`).
+    pub voice: VoiceConfig,
 }
 
 impl GatewayConfig {
@@ -164,6 +242,7 @@ impl GatewayConfig {
         let smtp_password = get_non_empty("SMTP_PASSWORD");
         let smtp_from = get_non_empty("SMTP_FROM");
         let smtp_from_name = get_non_empty("SMTP_FROM_NAME");
+        let voice = VoiceConfig::from_map(vars);
 
         let cfg = Self {
             app_git_sha,
@@ -190,6 +269,7 @@ impl GatewayConfig {
             smtp_password,
             smtp_from,
             smtp_from_name,
+            voice,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -243,6 +323,7 @@ impl GatewayConfig {
             smtp_password: None,
             smtp_from: None,
             smtp_from_name: None,
+            voice: VoiceConfig::default(),
         }
     }
 }
@@ -375,5 +456,47 @@ mod tests {
             GatewayConfig::from_map(&bad_addr),
             Err(ConfigError::InvalidListenAddr(_))
         ));
+    }
+
+    #[test]
+    fn loads_and_normalizes_voice_config_with_fallbacks() {
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            "APP_SECRET_KEY".to_string(),
+            "super-secret-production-key-01".to_string(),
+        );
+        vars.insert(
+            "LIVEKIT_PUBLIC_URL".to_string(),
+            "wss://voice.example.com/lk".to_string(),
+        );
+        vars.insert(
+            "LIVEKIT_URL".to_string(),
+            "http://127.0.0.1:7880".to_string(),
+        );
+        vars.insert("LIVEKIT_API_KEY".to_string(), "lk-key".to_string());
+        vars.insert("LIVEKIT_API_SECRET".to_string(), "lk-secret".to_string());
+        vars.insert("VOICE_MEDIA_BIND".to_string(), "127.0.0.1:18201/".to_string());
+
+        let cfg = GatewayConfig::from_map(&vars).expect("valid voice config");
+        assert_eq!(cfg.voice.livekit_public_url, "wss://voice.example.com/lk");
+        assert_eq!(cfg.voice.livekit_internal_url, "ws://127.0.0.1:7880");
+        assert_eq!(cfg.voice.livekit_api_key.as_deref(), Some("lk-key"));
+        assert_eq!(cfg.voice.livekit_api_secret.as_deref(), Some("lk-secret"));
+        assert_eq!(cfg.voice.voice_media_http_url, "http://127.0.0.1:18201");
+
+        // VOICE_MEDIA_HTTP_URL takes precedence over VOICE_MEDIA_GRPC_ADDR and VOICE_MEDIA_BIND.
+        vars.insert(
+            "VOICE_MEDIA_GRPC_ADDR".to_string(),
+            "127.0.0.1:18209".to_string(),
+        );
+        let cfg_grpc = GatewayConfig::from_map(&vars).expect("valid config with grpc fallback");
+        assert_eq!(cfg_grpc.voice.voice_media_http_url, "http://127.0.0.1:18209");
+
+        vars.insert(
+            "VOICE_MEDIA_HTTP_URL".to_string(),
+            "http://10.0.0.2:18201/".to_string(),
+        );
+        let cfg_http = GatewayConfig::from_map(&vars).expect("valid config with http url");
+        assert_eq!(cfg_http.voice.voice_media_http_url, "http://10.0.0.2:18201");
     }
 }

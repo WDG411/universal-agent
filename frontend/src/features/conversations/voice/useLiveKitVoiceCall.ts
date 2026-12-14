@@ -1,7 +1,7 @@
 // LiveKit WebRTC 实时语音通话 Hook：
 // 通过自托管 LiveKit SFU 建立全双工 Opus 音频通道与可靠 DataChannel 信令，
 // 复用浏览器原生 WebRTC AEC/NS/AGC，由服务端 Silero VAD + Two-Pass ASR 统一驱动实时预览字幕与句尾高精度精修，
-// 并将全部状态事件直接派发至统一的 voiceCallReducer。
+// 通过 VoiceTurnGate 屏蔽打断后的旧轮次残帧，并将全部状态事件直接派发至统一的 voiceCallReducer。
 
 import { useCallback, useEffect, useMemo, useRef, type Dispatch } from 'react';
 import type { RemoteTrack, Room } from 'livekit-client';
@@ -11,8 +11,13 @@ import { useThreadSyncFacade } from '../runtime/threadSyncFacade';
 import { createVoiceWebRtcSession } from './api';
 import type { VoiceTransportStartParams, VoiceTransportStartResult } from './transportAdapter';
 import type { VoiceCallAction } from './voiceCallReducer';
+import { VoiceTurnGate } from './voiceTurnGate';
 
 export type LiveKitVoiceStartParams = VoiceTransportStartParams;
+
+export interface UseLiveKitVoiceCallOptions {
+  onDisconnected?: () => void;
+}
 
 const PLAYOUT_TAIL_MS = 350;
 
@@ -24,12 +29,16 @@ const MIC_CAPTURE_OPTIONS = {
 
 const textEncoder = new TextEncoder();
 
-export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
+export function useLiveKitVoiceCall(
+  dispatch: Dispatch<VoiceCallAction>,
+  options?: UseLiveKitVoiceCallOptions,
+) {
   const threadSync = useThreadSyncFacade();
 
   const roomRef = useRef<Room | null>(null);
   const threadIdRef = useRef<string | undefined>(undefined);
-  const activeTurnIdRef = useRef<string | undefined>(undefined);
+  const turnGateRef = useRef<VoiceTurnGate>(new VoiceTurnGate());
+  const prevUserSpeakingRef = useRef(false);
   const mutedRef = useRef(false);
   const aiActiveRef = useRef(false);
   const remoteTrackRef = useRef<RemoteTrack | null>(null);
@@ -37,6 +46,11 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
   const playoutTailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const onDisconnectedRef = useRef<(() => void) | undefined>(options?.onDisconnected);
+
+  useEffect(() => {
+    onDisconnectedRef.current = options?.onDisconnected;
+  }, [options?.onDisconnected]);
 
   const clearPlayoutTailTimer = useCallback(() => {
     if (playoutTailTimerRef.current !== null) {
@@ -76,7 +90,8 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
   const stop = useCallback(() => {
     startSeqRef.current += 1;
     mutedRef.current = false;
-    activeTurnIdRef.current = undefined;
+    prevUserSpeakingRef.current = false;
+    turnGateRef.current.reset();
     clearPlayoutTailTimer();
     detachRemoteAudio();
     const room = roomRef.current;
@@ -99,6 +114,9 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
 
   const setMuted = useCallback((muted: boolean) => {
     mutedRef.current = muted;
+    if (muted) {
+      prevUserSpeakingRef.current = false;
+    }
     const room = roomRef.current;
     if (room) {
       void room.localParticipant.setMicrophoneEnabled(!muted, MIC_CAPTURE_OPTIONS).catch(() => {});
@@ -107,6 +125,7 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
 
   const interrupt = useCallback(() => {
     clearPlayoutTailTimer();
+    turnGateRef.current.interrupt();
     sendDataJson({ type: 'interrupt' });
     aiActiveRef.current = false;
   }, [clearPlayoutTailTimer, sendDataJson]);
@@ -117,7 +136,8 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
   ): Promise<VoiceTransportStartResult> => {
     stop();
     mutedRef.current = false;
-    activeTurnIdRef.current = undefined;
+    prevUserSpeakingRef.current = false;
+    turnGateRef.current.reset();
     const seq = ++startSeqRef.current;
     const isStale = () => !mountedRef.current || seq !== startSeqRef.current || Boolean(signal?.aborted);
 
@@ -194,6 +214,7 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
         remoteTrackRef.current = track;
         const element = track.attach() as HTMLAudioElement;
         element.autoplay = true;
+        element.muted = false;
         element.style.display = 'none';
         document.body.appendChild(element);
         remoteAudioElRef.current = element;
@@ -217,14 +238,48 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
       if (!event) return;
 
       const activeThreadId = threadIdRef.current;
-      const turnId = 'turn_id' in event ? event.turn_id : undefined;
-      const isStaleTurn = Boolean(turnId && activeTurnIdRef.current && turnId !== activeTurnIdRef.current);
+      const turnGate = turnGateRef.current;
 
       switch (event.type) {
+        case 'session_ready': {
+          if (event.thread_id && !threadIdRef.current) {
+            threadIdRef.current = event.thread_id;
+          }
+          break;
+        }
+        case 'vad_state': {
+          if (mutedRef.current) {
+            prevUserSpeakingRef.current = false;
+            break;
+          }
+          const wasSpeaking = prevUserSpeakingRef.current;
+          prevUserSpeakingRef.current = event.speaking;
+          dispatch({ type: 'SET_USER_SPEAKING', speaking: event.speaking });
+          // 仅在 false -> true 上升沿清空上一轮字幕，避免持续说话期间每 100ms 误清空实时字幕
+          if (!wasSpeaking && event.speaking) {
+            dispatch({ type: 'SET_TRANSCRIPT', text: '' });
+          }
+          break;
+        }
+        case 'transcript_partial': {
+          dispatch({ type: 'SET_TRANSCRIPT', text: event.text });
+          break;
+        }
+        case 'transcript_final': {
+          dispatch({ type: 'SET_TRANSCRIPT', text: event.text });
+          if (activeThreadId) {
+            threadSync.pushUserMessage(activeThreadId, event.text);
+          }
+          break;
+        }
         case 'turn_start': {
-          const resolvedTurnId = turnId ?? `livekit-turn-${Date.now()}`;
-          activeTurnIdRef.current = resolvedTurnId;
+          const resolvedTurnId =
+            turnGate.onTurnStart(event.turn_id ?? `livekit-turn-${Date.now()}`) ??
+            `livekit-turn-${Date.now()}`;
           clearPlayoutTailTimer();
+          if (remoteAudioElRef.current) {
+            remoteAudioElRef.current.muted = false;
+          }
           dispatch({ type: 'SET_ASSISTANT_CAPTION', text: '' });
           dispatch({ type: 'SET_AI_STREAMING', streaming: true });
           aiActiveRef.current = true;
@@ -236,37 +291,20 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
           }
           break;
         }
-        case 'vad_state': {
-          if (!mutedRef.current) {
-            dispatch({ type: 'SET_USER_SPEAKING', speaking: event.speaking });
-            if (event.speaking) {
-              dispatch({ type: 'SET_TRANSCRIPT', text: '' });
-            }
-          }
-          break;
-        }
-        case 'transcript_partial': {
-          dispatch({ type: 'SET_TRANSCRIPT', text: event.text });
-          break;
-        }
-        case 'transcript': {
-          if (isStaleTurn) break;
-          dispatch({ type: 'SET_TRANSCRIPT', text: event.text });
-          if (activeThreadId) {
-            threadSync.pushUserMessage(activeThreadId, event.text);
-          }
-          break;
-        }
-        case 'token': {
-          if (isStaleTurn) break;
+        case 'assistant_token': {
+          if (!turnGate.shouldAccept('assistant_token', event.turn_id)) break;
           clearPlayoutTailTimer();
+          if (remoteAudioElRef.current) {
+            remoteAudioElRef.current.muted = false;
+          }
           dispatch({ type: 'APPEND_ASSISTANT_CAPTION', chunk: event.content });
           dispatch({ type: 'SET_AI_PLAYING', playing: true });
           aiActiveRef.current = true;
           if (activeThreadId) {
-            const runId = turnId ?? activeTurnIdRef.current ?? `livekit-turn-${Date.now()}`;
-            if (!activeTurnIdRef.current) {
-              activeTurnIdRef.current = runId;
+            const runId =
+              event.turn_id ?? turnGate.getCurrentTurnId() ?? `livekit-turn-${Date.now()}`;
+            if (!turnGate.getCurrentTurnId()) {
+              turnGate.onTurnStart(runId);
             }
             const messageId = event.message_id ?? `livekit-msg-${runId}`;
             threadSync.dispatchEvent(activeThreadId, {
@@ -276,21 +314,37 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
           }
           break;
         }
-        case 'audio_abort':
-          if (isStaleTurn) break;
-          activeTurnIdRef.current = undefined;
+        case 'soft_pause': {
+          if (!turnGate.shouldAccept('soft_pause', event.turn_id)) break;
+          if (remoteAudioElRef.current) {
+            remoteAudioElRef.current.muted = true;
+          }
+          dispatch({ type: 'SOFT_PAUSE', hint: event.reason });
+          break;
+        }
+        case 'resume_playback': {
+          if (!turnGate.shouldAccept('resume_playback', event.turn_id)) break;
+          if (remoteAudioElRef.current) {
+            remoteAudioElRef.current.muted = false;
+          }
+          dispatch({ type: 'RESUME_PLAYBACK' });
+          break;
+        }
+        case 'hard_cancel': {
+          if (!turnGate.hardCancel(event.turn_id)) break;
           clearPlayoutTailTimer();
           aiActiveRef.current = false;
           dispatch({ type: 'INTERRUPT' });
           threadSync.markCancelled(activeThreadId);
           break;
-        case 'done': {
-          if (isStaleTurn) break;
-          const completedRunId = turnId ?? activeTurnIdRef.current;
-          activeTurnIdRef.current = undefined;
+        }
+        case 'turn_done': {
+          const doneResult = turnGate.onDone(event.turn_id);
+          if (!doneResult.accepted) break;
+          const completedRunId = doneResult.completedTurnId;
           dispatch({ type: 'SET_AI_STREAMING', streaming: false });
           clearPlayoutTailTimer();
-          // 服务端发送 done 时音频帧刚推入 LiveKit 队列，延迟释放 isPlaying 以覆盖客户端缓冲播完尾音。
+          // 服务端发送 turn_done 时音频帧刚推入 LiveKit 队列，延迟释放 isPlaying 以覆盖客户端缓冲播完尾音。
           if (aiActiveRef.current) {
             playoutTailTimerRef.current = setTimeout(() => {
               playoutTailTimerRef.current = null;
@@ -316,7 +370,7 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
           if (event.message) {
             dispatch({ type: 'SET_ERROR', error: event.message });
           }
-          activeTurnIdRef.current = undefined;
+          turnGate.interrupt(event.turn_id);
           clearPlayoutTailTimer();
           aiActiveRef.current = false;
           dispatch({ type: 'INTERRUPT' });
@@ -324,14 +378,29 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
           if (event.code === 'SESSION_REVOKED') {
             stop();
             dispatch({ type: 'HANG_UP' });
+            onDisconnectedRef.current?.();
             notifyUnauthorized();
           }
           break;
         }
-        case 'session_ready':
-        case 'pong':
-          break;
       }
+    });
+
+    room.on(RoomEvent.Reconnecting, () => {
+      if (roomRef.current !== room || !mountedRef.current) return;
+      clearPlayoutTailTimer();
+      prevUserSpeakingRef.current = false;
+      aiActiveRef.current = false;
+      turnGateRef.current.reset();
+      dispatch({ type: 'RECONNECTING' });
+    });
+
+    room.on(RoomEvent.Reconnected, () => {
+      if (roomRef.current !== room || !mountedRef.current) return;
+      dispatch({ type: 'RECONNECTED' });
+      void room.localParticipant
+        .setMicrophoneEnabled(!mutedRef.current, MIC_CAPTURE_OPTIONS)
+        .catch(() => {});
     });
 
     room.on(RoomEvent.Disconnected, () => {
@@ -339,6 +408,7 @@ export function useLiveKitVoiceCall(dispatch: Dispatch<VoiceCallAction>) {
         stop();
         if (mountedRef.current) {
           dispatch({ type: 'HANG_UP' });
+          onDisconnectedRef.current?.();
         }
       }
     });

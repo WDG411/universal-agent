@@ -76,7 +76,7 @@ export const VoiceControls = memo(function VoiceControls({
           className="size-8 shrink-0"
           title="开启实时语音通话"
           aria-label="开启实时语音通话"
-          disabled={!isActive && busy}
+          disabled={isActive || busy}
           onClick={() => void start()}
         >
           <PhoneCall className="size-4" />

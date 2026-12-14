@@ -386,11 +386,10 @@ impl GatewayApp {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .unwrap_or(default_text);
-        let speed = json
-            .get("speed")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1.0)
-            .clamp(0.5, 2.0);
+        let speed = match Self::parse_voice_speed(&json) {
+            Ok(s) => s,
+            Err(resp) => return resp,
+        };
         let tts_format = if raw_voice.starts_with("local:edge-tts:") {
             "mp3"
         } else {
@@ -418,11 +417,57 @@ impl GatewayApp {
             Ok(r) if r.is_success() && !r.body.is_empty() => {
                 HttpResponse::bytes(200, content_type, r.body)
             }
-            _ => HttpResponse::error(
-                503,
-                "SPEECH_MODEL_UNAVAILABLE",
-                "语音试听合成服务暂不可用，请检查本地 CosyVoice 服务状态",
-            ),
+            Ok(r) if r.status == 404 => {
+                let snippet: String = r.text_lossy().chars().take(200).collect();
+                eprintln!(
+                    "[gateway] voice_preview upstream_not_found voice={} url={} status=404 body={:?}",
+                    raw_voice, url, snippet
+                );
+                HttpResponse::error(404, "VOICE_NOT_FOUND", "音色不存在或未在本地语音服务中注册")
+            }
+            Ok(r) if r.status == 401 || r.status == 403 => {
+                let snippet: String = r.text_lossy().chars().take(200).collect();
+                eprintln!(
+                    "[gateway] voice_preview upstream_auth_error voice={} url={} status={} body={:?}",
+                    raw_voice, url, r.status, snippet
+                );
+                HttpResponse::error(502, "UPSTREAM_TTS_AUTH_ERROR", "本地语音合成服务鉴权失败")
+            }
+            Ok(r) if (400..500).contains(&r.status) => {
+                let snippet: String = r.text_lossy().chars().take(200).collect();
+                eprintln!(
+                    "[gateway] voice_preview upstream_client_error voice={} url={} status={} body={:?}",
+                    raw_voice, url, r.status, snippet
+                );
+                HttpResponse::error(400, "VOICE_PREVIEW_INVALID", "语音试听请求参数无效")
+            }
+            Ok(r) => {
+                let snippet: String = r.text_lossy().chars().take(200).collect();
+                eprintln!(
+                    "[gateway] voice_preview upstream_server_error voice={} url={} status={} body_len={} body={:?}",
+                    raw_voice,
+                    url,
+                    r.status,
+                    r.body.len(),
+                    snippet
+                );
+                HttpResponse::error(
+                    502,
+                    "SPEECH_MODEL_UNAVAILABLE",
+                    "本地语音合成服务异常，请检查 CosyVoice 服务日志",
+                )
+            }
+            Err(err) => {
+                eprintln!(
+                    "[gateway] voice_preview transport_error voice={} url={} err={}",
+                    raw_voice, url, err
+                );
+                HttpResponse::error(
+                    503,
+                    "SPEECH_MODEL_UNAVAILABLE",
+                    "语音试听合成服务暂不可用，请检查本地 CosyVoice 服务状态",
+                )
+            }
         }
     }
 
@@ -450,22 +495,71 @@ impl GatewayApp {
             return resp;
         }
         let path = req.path.split('?').next().unwrap_or(&req.path);
-        let sensevoice_ready = std::env::var("VOICE_ASR_MODEL_DIR")
-            .ok()
-            .map(|p| std::path::Path::new(&p).is_dir())
-            .unwrap_or(false);
-        let zipformer_ready = std::env::var("VOICE_STREAMING_ASR_MODEL_DIR")
-            .ok()
-            .map(|p| std::path::Path::new(&p).is_dir())
-            .unwrap_or(false);
         if path == "/api/voice/asr-model/info" {
-            return HttpResponse::json(
-                200,
-                format!(
-                    r#"{{"sensevoice_ready":{},"zipformer_ready":{}}}"#,
-                    sensevoice_ready, zipformer_ready
-                ),
+            let health_url = format!(
+                "{}/health",
+                self.config.voice.voice_media_http_url.trim_end_matches('/')
             );
+            match crate::infra::internal_http::get_bytes(
+                &health_url,
+                &[],
+                std::time::Duration::from_secs(3),
+            ) {
+                Ok(r) if r.is_success() => match parse_json(&r.text_lossy()) {
+                    Ok(health_json) => {
+                        let sensevoice_ready =
+                            health_json.get_bool("sensevoice_ready").unwrap_or(false);
+                        let streaming_asr_ready =
+                            health_json.get_bool("streaming_asr_ready").unwrap_or(false);
+                        return HttpResponse::json(
+                            200,
+                            format!(
+                                r#"{{"status":"ok","voice_media_reachable":true,"sensevoice_ready":{},"streaming_asr_ready":{},"zipformer_ready":{}}}"#,
+                                sensevoice_ready, streaming_asr_ready, streaming_asr_ready
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[gateway] asr_model_info invalid_json url={} err={}",
+                            health_url, e
+                        );
+                        return HttpResponse::json(
+                            502,
+                            format!(
+                                r#"{{"status":"invalid_response","voice_media_reachable":false,"sensevoice_ready":false,"streaming_asr_ready":false,"zipformer_ready":false,"error":{}}}"#,
+                                json_string(&format!("invalid voice-media /health JSON: {}", e))
+                            ),
+                        );
+                    }
+                },
+                Ok(r) => {
+                    eprintln!(
+                        "[gateway] asr_model_info upstream_error url={} status={}",
+                        health_url, r.status
+                    );
+                    return HttpResponse::json(
+                        502,
+                        format!(
+                            r#"{{"status":"upstream_error","voice_media_reachable":false,"sensevoice_ready":false,"streaming_asr_ready":false,"zipformer_ready":false,"error":{}}}"#,
+                            json_string(&format!("voice-media /health returned HTTP {}", r.status))
+                        ),
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[gateway] asr_model_info transport_error url={} err={}",
+                        health_url, err
+                    );
+                    return HttpResponse::json(
+                        503,
+                        format!(
+                            r#"{{"status":"unavailable","voice_media_reachable":false,"sensevoice_ready":false,"streaming_asr_ready":false,"zipformer_ready":false,"error":{}}}"#,
+                            json_string(&err)
+                        ),
+                    );
+                }
+            }
         }
         HttpResponse::error(
             503,

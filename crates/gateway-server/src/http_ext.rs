@@ -776,6 +776,20 @@ impl GatewayApp {
         }
     }
 
+    pub(crate) fn parse_voice_speed(json: &crate::json::JsonValue) -> Result<f64, HttpResponse> {
+        match json.get("speed") {
+            None | Some(crate::json::JsonValue::Null) => Ok(1.0),
+            Some(v) => match v.as_f64() {
+                Some(n) if n.is_finite() && (0.5..=2.0).contains(&n) => Ok(n),
+                _ => Err(HttpResponse::error(
+                    400,
+                    "INVALID_SPEED",
+                    "语速 speed 必须在 0.5 到 2.0 之间",
+                )),
+            },
+        }
+    }
+
     pub(crate) fn handle_create_voice_session_real(&self, req: &HttpRequest) -> HttpResponse {
         let principal = match self.authenticate(req) {
             Ok(p) => p,
@@ -792,9 +806,9 @@ impl GatewayApp {
             .or_else(|| json.get_str("thread_id"))
             .unwrap_or("default")
             .trim();
-        let speed = match json.get("speed") {
-            Some(crate::json::JsonValue::Number(n)) if n.is_finite() && *n > 0.25 && *n <= 3.0 => *n,
-            _ => 1.0,
+        let speed = match Self::parse_voice_speed(&json) {
+            Ok(s) => s,
+            Err(resp) => return resp,
         };
         let asr_mode = "dual";
         let user_jwt = req
@@ -804,70 +818,65 @@ impl GatewayApp {
             .trim()
             .to_string();
 
+        let voice_cfg = &self.config.voice;
+        let (api_key, api_secret) = match (
+            voice_cfg.livekit_api_key.as_deref(),
+            voice_cfg.livekit_api_secret.as_deref(),
+        ) {
+            (Some(k), Some(s)) if !k.trim().is_empty() && !s.trim().is_empty() => (k, s),
+            _ => {
+                return HttpResponse::error(
+                    503,
+                    "VOICE_NOT_CONFIGURED",
+                    "LIVEKIT_API_KEY / LIVEKIT_API_SECRET not configured on server",
+                );
+            }
+        };
+
         let now = unix_now_secs();
         let session_id = format!("vs_{}_{}", principal.user_id, now);
         let room_name = format!("room_{}_{}", conv_id, now);
-        let livekit_url = std::env::var("LIVEKIT_PUBLIC_URL")
-            .unwrap_or_else(|_| "wss://agent.wdg.ccwu.cc/livekit".to_string());
-        let api_key = std::env::var("LIVEKIT_API_KEY").unwrap_or_default();
-        let api_secret = std::env::var("LIVEKIT_API_SECRET").unwrap_or_default();
-
-        if api_key.trim().is_empty() || api_secret.trim().is_empty() {
-            return HttpResponse::error(
-                503,
-                "VOICE_NOT_CONFIGURED",
-                "LIVEKIT_API_KEY / LIVEKIT_API_SECRET not configured on server",
-            );
-        }
-
         let identity = format!("user_{}", principal.user_id);
-        let token = match voice_pg::mint_livekit_jwt(&api_key, &api_secret, &room_name, &identity, 3600)
-        {
-            Ok(t) => t,
-            Err(e) => return HttpResponse::error(500, "LIVEKIT_TOKEN_ERROR", &e),
-        };
 
-        // Dispatch pure-Rust voice-media agent into the LiveKit room
-        if let Ok(agent_token) =
-            voice_pg::mint_livekit_jwt(&api_key, &api_secret, &room_name, "agent_voice", 3600)
-        {
-            let internal_lk_raw = std::env::var("LIVEKIT_URL")
-                .unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
-            let internal_lk_url = if let Some(rest) = internal_lk_raw.strip_prefix("http://") {
-                format!("ws://{}", rest)
-            } else if let Some(rest) = internal_lk_raw.strip_prefix("https://") {
-                format!("wss://{}", rest)
-            } else {
-                internal_lk_raw
+        let token =
+            match voice_pg::mint_livekit_jwt(api_key, api_secret, &room_name, &identity, 3600) {
+                Ok(t) => t,
+                Err(e) => return HttpResponse::error(500, "LIVEKIT_TOKEN_ERROR", &e),
             };
-            let media_bind = std::env::var("VOICE_MEDIA_GRPC_ADDR")
-                .or_else(|_| std::env::var("VOICE_MEDIA_BIND"))
-                .unwrap_or_else(|_| "127.0.0.1:18201".to_string());
-            let media_host = media_bind
-                .trim()
-                .trim_start_matches("http://")
-                .trim_start_matches("https://")
-                .trim_end_matches('/')
-                .to_string();
-            let app_secret = std::env::var("APP_SECRET_KEY").unwrap_or_default();
-            let join_payload = format!(
-                r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{},"asr_mode":{}}}"#,
-                json_string(&session_id),
-                json_string(&room_name),
-                json_string(&internal_lk_url),
-                json_string(&agent_token),
-                json_string(&user_jwt),
-                json_string(conv_id),
-                json_string(voice_id),
-                speed,
-                json_string(asr_mode),
+        let agent_token =
+            match voice_pg::mint_livekit_jwt(api_key, api_secret, &room_name, "agent_voice", 3600) {
+                Ok(t) => t,
+                Err(e) => return HttpResponse::error(500, "LIVEKIT_TOKEN_ERROR", &e),
+            };
+
+        // Dispatch pure-Rust voice-media agent into the LiveKit room BEFORE issuing the client token
+        // so clients never join a ghost room when voice-media is unreachable.
+        let join_payload = format!(
+            r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{},"asr_mode":{}}}"#,
+            json_string(&session_id),
+            json_string(&room_name),
+            json_string(&voice_cfg.livekit_internal_url),
+            json_string(&agent_token),
+            json_string(&user_jwt),
+            json_string(conv_id),
+            json_string(voice_id),
+            speed,
+            json_string(asr_mode),
+        );
+        if let Err(err) = dispatch_voice_media_join(
+            &voice_cfg.voice_media_http_url,
+            &self.config.app_secret_key,
+            &join_payload,
+        ) {
+            eprintln!(
+                "[gateway] failed to dispatch voice-media join for room={} url={}: {}",
+                room_name, voice_cfg.voice_media_http_url, err
             );
-            if let Err(err) = dispatch_voice_media_join(&media_host, &app_secret, &join_payload) {
-                eprintln!(
-                    "[gateway] failed to dispatch voice-media join for room={}: {}",
-                    room_name, err
-                );
-            }
+            return HttpResponse::error(
+                502,
+                "VOICE_MEDIA_UNAVAILABLE",
+                "语音媒体服务暂不可用，无法创建实时语音会话",
+            );
         }
 
         HttpResponse::json(
@@ -875,7 +884,7 @@ impl GatewayApp {
             format!(
                 r#"{{"session_id":{},"livekit_url":{},"token":{},"room_name":{},"voice_id":{},"output_sample_rate":24000}}"#,
                 json_string(&session_id),
-                json_string(&livekit_url),
+                json_string(&voice_cfg.livekit_public_url),
                 json_string(&token),
                 json_string(&room_name),
                 json_string(voice_id),
@@ -1425,8 +1434,13 @@ impl GatewayApp {
     }
 }
 
-fn dispatch_voice_media_join(host: &str, secret: &str, body: &str) -> Result<(), String> {
-    let url = format!("http://{}/v1/sessions/join", host.trim_end_matches('/'));
+fn dispatch_voice_media_join(base_url: &str, secret: &str, body: &str) -> Result<(), String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        format!("{}/v1/sessions/join", trimmed)
+    } else {
+        format!("http://{}/v1/sessions/join", trimmed)
+    };
     let resp = crate::infra::internal_http::post_bytes(
         &url,
         &[

@@ -1,62 +1,266 @@
 import { describe, expect, it } from 'vitest';
-import { decodeVoiceSseEvent } from './voice';
+import { decodeVoiceDataChannelEvent } from './voice';
 
-describe('decodeVoiceSseEvent', () => {
-  it('decodes transcript events and rejects blank text', () => {
-    expect(decodeVoiceSseEvent('transcript', JSON.stringify({ text: '你好世界' }))).toEqual({
-      event: 'transcript',
-      data: { text: '你好世界' },
-    });
-    expect(decodeVoiceSseEvent('transcript', JSON.stringify({ text: '   ' }))).toBeNull();
-    expect(decodeVoiceSseEvent('transcript', JSON.stringify({ text: 123 }))).toBeNull();
-  });
+const encoder = new TextEncoder();
 
-  it('decodes audio_chunk with explicit or default media_type and optional seq', () => {
+describe('decodeVoiceDataChannelEvent', () => {
+  it('decodes all 11 Proto3 oneof JSON events with seq and timestamp_ms', () => {
     expect(
-      decodeVoiceSseEvent(
-        'audio_chunk',
-        JSON.stringify({ seq: 2, media_type: 'audio/wav', audio_b64: 'UklGRg==' }),
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 1,
+          timestamp_ms: '1734150000100',
+          session_ready: { thread_id: 'th-1', session_id: 'sess-1' },
+        }),
       ),
     ).toEqual({
-      event: 'audio_chunk',
-      data: { seq: 2, media_type: 'audio/wav', audio_b64: 'UklGRg==' },
+      seq: 1,
+      timestamp_ms: 1734150000100,
+      type: 'session_ready',
+      thread_id: 'th-1',
+      session_id: 'sess-1',
     });
 
     expect(
-      decodeVoiceSseEvent('audio_chunk', JSON.stringify({ audio_b64: 'AAAA' })),
+      decodeVoiceDataChannelEvent(
+        encoder.encode(
+          JSON.stringify({
+            seq: 2,
+            timestamp_ms: 1734150000200,
+            vad_state: { speaking: true, amplitude: 0.72 },
+          }),
+        ),
+      ),
     ).toEqual({
-      event: 'audio_chunk',
-      data: { seq: undefined, media_type: 'audio/mpeg', audio_b64: 'AAAA' },
+      seq: 2,
+      timestamp_ms: 1734150000200,
+      type: 'vad_state',
+      speaking: true,
+      amplitude: 0.72,
     });
 
-    expect(decodeVoiceSseEvent('audio_chunk', JSON.stringify({ media_type: 'audio/mpeg' }))).toBeNull();
-  });
-
-  it('decodes audio_abort with empty payload or reason', () => {
-    expect(decodeVoiceSseEvent('audio_abort', '{}')).toEqual({
-      event: 'audio_abort',
-      data: { reason: undefined },
-    });
-    expect(decodeVoiceSseEvent('audio_abort', JSON.stringify({ reason: 'compliance_violation' }))).toEqual({
-      event: 'audio_abort',
-      data: { reason: 'compliance_violation' },
-    });
-  });
-
-  it('decodes audio_error and rejects missing message', () => {
+    // Proto3 JSON omits false boolean defaults: empty vad_state decodes as speaking: false
     expect(
-      decodeVoiceSseEvent('audio_error', JSON.stringify({ seq: 1, message: '语音合成失败' })),
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 3,
+          timestamp_ms: 1734150000300,
+          vad_state: {},
+        }),
+      ),
     ).toEqual({
-      event: 'audio_error',
-      data: { seq: 1, message: '语音合成失败' },
+      seq: 3,
+      timestamp_ms: 1734150000300,
+      type: 'vad_state',
+      speaking: false,
+      amplitude: undefined,
     });
-    expect(decodeVoiceSseEvent('audio_error', JSON.stringify({ seq: 1 }))).toBeNull();
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 4,
+          timestamp_ms: 1734150000400,
+          turn_start: { turn_id: 'turn-1' },
+        }),
+      ),
+    ).toEqual({
+      seq: 4,
+      timestamp_ms: 1734150000400,
+      type: 'turn_start',
+      turn_id: 'turn-1',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 5,
+          timestamp_ms: 1734150000500,
+          transcript_partial: { turn_id: 'turn-1', text: '  你好 ' },
+        }),
+      ),
+    ).toEqual({
+      seq: 5,
+      timestamp_ms: 1734150000500,
+      type: 'transcript_partial',
+      turn_id: 'turn-1',
+      text: '你好',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 6,
+          timestamp_ms: 1734150000600,
+          transcript_final: { turn_id: 'turn-1', text: '你好世界' },
+        }),
+      ),
+    ).toEqual({
+      seq: 6,
+      timestamp_ms: 1734150000600,
+      type: 'transcript_final',
+      turn_id: 'turn-1',
+      text: '你好世界',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 7,
+          timestamp_ms: 1734150000700,
+          assistant_token: { turn_id: 'turn-1', message_id: 'msg-1', content: '你好，' },
+        }),
+      ),
+    ).toEqual({
+      seq: 7,
+      timestamp_ms: 1734150000700,
+      type: 'assistant_token',
+      turn_id: 'turn-1',
+      message_id: 'msg-1',
+      content: '你好，',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 8,
+          timestamp_ms: 1734150000800,
+          soft_pause: { turn_id: 'turn-1', reason: '检测到插话' },
+        }),
+      ),
+    ).toEqual({
+      seq: 8,
+      timestamp_ms: 1734150000800,
+      type: 'soft_pause',
+      turn_id: 'turn-1',
+      reason: '检测到插话',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 9,
+          timestamp_ms: 1734150000900,
+          resume_playback: { turn_id: 'turn-1', reason: 'backchannel' },
+        }),
+      ),
+    ).toEqual({
+      seq: 9,
+      timestamp_ms: 1734150000900,
+      type: 'resume_playback',
+      turn_id: 'turn-1',
+      reason: 'backchannel',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 10,
+          timestamp_ms: 1734150001000,
+          hard_cancel: { turn_id: 'turn-1', reason: 'user_interrupt' },
+        }),
+      ),
+    ).toEqual({
+      seq: 10,
+      timestamp_ms: 1734150001000,
+      type: 'hard_cancel',
+      turn_id: 'turn-1',
+      reason: 'user_interrupt',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 11,
+          timestamp_ms: 1734150001100,
+          turn_done: { turn_id: 'turn-1', status: 'completed' },
+        }),
+      ),
+    ).toEqual({
+      seq: 11,
+      timestamp_ms: 1734150001100,
+      type: 'turn_done',
+      turn_id: 'turn-1',
+      status: 'completed',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 12,
+          timestamp_ms: 1734150001200,
+          error: { turn_id: 'turn-1', code: 'TTS_FAILED', message: '合成失败' },
+        }),
+      ),
+    ).toEqual({
+      seq: 12,
+      timestamp_ms: 1734150001200,
+      type: 'error',
+      turn_id: 'turn-1',
+      code: 'TTS_FAILED',
+      message: '合成失败',
+    });
   });
 
-  it('returns null for unknown events, malformed JSON, or non-object payloads', () => {
-    expect(decodeVoiceSseEvent('token', JSON.stringify({ content: 'hi' }))).toBeNull();
-    expect(decodeVoiceSseEvent('transcript', '{bad json')).toBeNull();
-    expect(decodeVoiceSseEvent('transcript', '[]')).toBeNull();
-    expect(decodeVoiceSseEvent('audio_abort', 'null')).toBeNull();
+  it('remains compatible with flat { type } payloads and prefers oneof when present', () => {
+    expect(
+      decodeVoiceDataChannelEvent(JSON.stringify({ type: 'transcript', turn_id: 't1', text: '测试' })),
+    ).toEqual({
+      type: 'transcript_final',
+      turn_id: 't1',
+      text: '测试',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({ type: 'token', turn_id: 't1', message_id: 'm1', content: 'hi' }),
+      ),
+    ).toEqual({
+      type: 'assistant_token',
+      turn_id: 't1',
+      message_id: 'm1',
+      content: 'hi',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(JSON.stringify({ type: 'audio_abort', turn_id: 't1', reason: 'barge_in' })),
+    ).toEqual({
+      type: 'hard_cancel',
+      turn_id: 't1',
+      reason: 'barge_in',
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(JSON.stringify({ type: 'done', turn_id: 't1', status: 'ok' })),
+    ).toEqual({
+      type: 'turn_done',
+      turn_id: 't1',
+      status: 'ok',
+    });
+
+    // Oneof key takes precedence over flat type
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          type: 'done',
+          soft_pause: { turn_id: 't2', reason: 'vad' },
+        }),
+      ),
+    ).toEqual({
+      type: 'soft_pause',
+      turn_id: 't2',
+      reason: 'vad',
+    });
+  });
+
+  it('returns null for malformed JSON, unknown types, or invalid field values', () => {
+    expect(decodeVoiceDataChannelEvent('{bad json')).toBeNull();
+    expect(decodeVoiceDataChannelEvent('[]')).toBeNull();
+    expect(decodeVoiceDataChannelEvent('null')).toBeNull();
+    expect(decodeVoiceDataChannelEvent(JSON.stringify({ type: 'unknown_event' }))).toBeNull();
+    expect(decodeVoiceDataChannelEvent(JSON.stringify({ transcript_final: { text: '   ' } }))).toBeNull();
+    expect(decodeVoiceDataChannelEvent(JSON.stringify({ assistant_token: { content: '' } }))).toBeNull();
+    expect(decodeVoiceDataChannelEvent(JSON.stringify({ type: 'vad_state', speaking: 'yes' }))).toBeNull();
+    expect(decodeVoiceDataChannelEvent(JSON.stringify({ vad_state: { speaking: 1 } }))).toBeNull();
   });
 });

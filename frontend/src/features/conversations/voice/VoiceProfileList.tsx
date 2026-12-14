@@ -148,7 +148,7 @@ export function VoiceProfileList({
 
       {currentVoice && remoteFailure && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-950">
-          <p role="alert">百炼未确认删除，仅移除本地记录后音色可能仍保留在百炼</p>
+          <p role="alert">远端语音服务未确认删除，仅移除本地记录后音色可能仍保留在远端</p>
           <Button
             variant="outline"
             size="sm"

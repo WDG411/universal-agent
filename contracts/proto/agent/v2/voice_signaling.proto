@@ -19,12 +19,17 @@ message VoiceSignalingEvent {
     AssistantToken assistant_token = 17;
     TurnDone turn_done = 18;
     VoiceError error = 19;
+    TurnStart turn_start = 20;
   }
 }
 
 message SessionReady {
   string session_id = 1;
   uint32 output_sample_rate = 2; // 24000
+}
+
+message TurnStart {
+  string turn_id = 1;
 }
 
 message VadState {

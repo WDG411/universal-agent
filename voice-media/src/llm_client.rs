@@ -4,9 +4,14 @@
 //! forwards raw deltas to a caller-provided callback (for live subtitles), and
 //! splits text into natural speech clauses optimized for minimal TTFA.
 
+use std::time::Duration;
+
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// Maximum wait time for a single SSE chunk before aborting a hung upstream stream.
+const SSE_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Request payload for a single LLM chat turn.
 #[derive(Debug, Clone)]
@@ -14,6 +19,7 @@ pub struct ChatTurnRequest {
     pub thread_id: String,
     pub user_text: String,
     pub models: serde_json::Map<String, serde_json::Value>,
+    pub kb_ids: Vec<String>,
     pub user_jwt: String,
 }
 
@@ -25,9 +31,12 @@ pub enum SseChatEvent {
 }
 
 /// Incremental SSE line buffer parser for `/api/chat/stream`.
+///
+/// Buffers raw bytes and slices on `\n` BEFORE UTF-8 decoding so multi-byte
+/// UTF-8 characters split across TCP/HTTP chunks are never corrupted into U+FFFD.
 #[derive(Debug, Default)]
 pub struct SseLineParser {
-    line_buf: String,
+    line_buf: Vec<u8>,
     cur_event: String,
 }
 
@@ -38,16 +47,17 @@ impl SseLineParser {
 
     /// Feeds raw UTF-8 bytes and returns any complete parsed events.
     pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseChatEvent> {
-        self.line_buf.push_str(&String::from_utf8_lossy(bytes));
+        self.line_buf.extend_from_slice(bytes);
         let mut events = Vec::new();
 
-        while let Some(nl_pos) = self.line_buf.find('\n') {
-            let line_end = if nl_pos > 0 && self.line_buf.as_bytes()[nl_pos - 1] == b'\r' {
+        while let Some(nl_pos) = self.line_buf.iter().position(|&b| b == b'\n') {
+            let line_end = if nl_pos > 0 && self.line_buf[nl_pos - 1] == b'\r' {
                 nl_pos - 1
             } else {
                 nl_pos
             };
-            let raw_line = &self.line_buf[..line_end];
+            let line_cow = String::from_utf8_lossy(&self.line_buf[..line_end]);
+            let raw_line = line_cow.as_ref();
 
             if raw_line.is_empty() {
                 self.cur_event.clear();
@@ -168,9 +178,12 @@ struct VoicePrepareResponse {
 }
 
 /// Incremental OpenAI-compatible SSE line parser for direct keep-alive upstream streaming.
+///
+/// Buffers raw bytes and slices on `\n` BEFORE UTF-8 decoding so multi-byte
+/// UTF-8 characters split across TCP/HTTP chunks are never corrupted into U+FFFD.
 #[derive(Debug, Default)]
 pub struct OpenAiSseParser {
-    line_buf: String,
+    line_buf: Vec<u8>,
     pub total_tokens: u64,
 }
 
@@ -180,15 +193,16 @@ impl OpenAiSseParser {
     }
 
     pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseChatEvent> {
-        self.line_buf.push_str(&String::from_utf8_lossy(bytes));
+        self.line_buf.extend_from_slice(bytes);
         let mut events = Vec::new();
-        while let Some(nl_pos) = self.line_buf.find('\n') {
-            let line_end = if nl_pos > 0 && self.line_buf.as_bytes()[nl_pos - 1] == b'\r' {
+        while let Some(nl_pos) = self.line_buf.iter().position(|&b| b == b'\n') {
+            let line_end = if nl_pos > 0 && self.line_buf[nl_pos - 1] == b'\r' {
                 nl_pos - 1
             } else {
                 nl_pos
             };
-            let raw_line = self.line_buf[..line_end].trim();
+            let line_cow = String::from_utf8_lossy(&self.line_buf[..line_end]);
+            let raw_line = line_cow.trim();
             if let Some(data_str) = raw_line.strip_prefix("data:") {
                 let data_str = data_str.trim();
                 if !data_str.is_empty() && data_str != "[DONE]" {
@@ -363,7 +377,7 @@ impl GatewayLlmClient {
     pub async fn stream_chat_turn<F, Fut>(
         &self,
         req: ChatTurnRequest,
-        clause_tx: &mpsc::Sender<String>,
+        clause_tx: Option<&mpsc::Sender<String>>,
         cancel: &CancellationToken,
         mut on_delta: F,
     ) -> Result<(), String>
@@ -383,10 +397,14 @@ impl GatewayLlmClient {
             if !req.models.is_empty() {
                 body.insert("models".to_string(), serde_json::Value::Object(req.models.clone()));
             }
+            if !req.kb_ids.is_empty() {
+                body.insert("kb_ids".to_string(), serde_json::json!(req.kb_ids));
+            }
             let prep_resp = tokio::select! {
                 _ = cancel.cancelled() => return Ok(()),
                 r = self.http
                     .post(&prepare_url)
+                    .timeout(SSE_FRAME_READ_TIMEOUT)
                     .header("Authorization", format!("Bearer {}", req.user_jwt))
                     .header("x-internal-secret", &self.internal_secret)
                     .json(&serde_json::Value::Object(body))
@@ -419,6 +437,9 @@ impl GatewayLlmClient {
         if !req.models.is_empty() {
             body.insert("models".to_string(), serde_json::Value::Object(req.models));
         }
+        if !req.kb_ids.is_empty() {
+            body.insert("kb_ids".to_string(), serde_json::json!(req.kb_ids));
+        }
 
         let resp = tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
@@ -437,21 +458,29 @@ impl GatewayLlmClient {
 
         let mut sse_stream = resp.bytes_stream();
         let mut parser = SseLineParser::new();
-        let mut splitter = ClauseSplitter::new();
+        let mut splitter = clause_tx.map(|_| ClauseSplitter::new());
 
-        while let Some(chunk_res) = tokio::select! {
-            _ = cancel.cancelled() => None,
-            c = sse_stream.next() => c,
-        } {
+        loop {
+            let next_chunk = tokio::select! {
+                _ = cancel.cancelled() => break,
+                r = tokio::time::timeout(SSE_FRAME_READ_TIMEOUT, sse_stream.next()) => r,
+            };
+            let chunk_res = match next_chunk {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => return Err("chat stream read timeout".to_string()),
+            };
             let bytes = chunk_res.map_err(|e| format!("chat stream read error: {}", e))?;
             for event in parser.push_bytes(&bytes) {
                 match event {
                     SseChatEvent::Delta(delta) => {
                         on_delta(delta.clone()).await;
-                        splitter.push_delta(&delta);
-                        while let Some(clause) = splitter.pop_ready() {
-                            if clause_tx.send(clause).await.is_err() {
-                                break;
+                        if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
+                            sp.push_delta(&delta);
+                            while let Some(clause) = sp.pop_ready() {
+                                if tx.send(clause).await.is_err() {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -463,8 +492,10 @@ impl GatewayLlmClient {
         }
 
         if !cancel.is_cancelled() {
-            if let Some(tail) = splitter.finish() {
-                let _ = clause_tx.send(tail).await;
+            if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
+                if let Some(tail) = sp.finish() {
+                    let _ = tx.send(tail).await;
+                }
             }
         }
         Ok(())
@@ -474,7 +505,7 @@ impl GatewayLlmClient {
         &self,
         req: ChatTurnRequest,
         prepared: VoicePrepareResponse,
-        clause_tx: &mpsc::Sender<String>,
+        clause_tx: Option<&mpsc::Sender<String>>,
         cancel: &CancellationToken,
         mut on_delta: F,
     ) -> Result<(), String>
@@ -504,23 +535,31 @@ impl GatewayLlmClient {
 
         let mut sse_stream = resp.bytes_stream();
         let mut parser = OpenAiSseParser::new();
-        let mut splitter = ClauseSplitter::new();
+        let mut splitter = clause_tx.map(|_| ClauseSplitter::new());
         let mut full_reply = String::new();
 
-        while let Some(chunk_res) = tokio::select! {
-            _ = cancel.cancelled() => None,
-            c = sse_stream.next() => c,
-        } {
+        loop {
+            let next_chunk = tokio::select! {
+                _ = cancel.cancelled() => break,
+                r = tokio::time::timeout(SSE_FRAME_READ_TIMEOUT, sse_stream.next()) => r,
+            };
+            let chunk_res = match next_chunk {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => return Err("upstream LLM stream read timeout".to_string()),
+            };
             let bytes = chunk_res.map_err(|e| format!("upstream LLM stream read error: {}", e))?;
             for event in parser.push_bytes(&bytes) {
                 match event {
                     SseChatEvent::Delta(delta) => {
                         full_reply.push_str(&delta);
                         on_delta(delta.clone()).await;
-                        splitter.push_delta(&delta);
-                        while let Some(clause) = splitter.pop_ready() {
-                            if clause_tx.send(clause).await.is_err() {
-                                break;
+                        if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
+                            sp.push_delta(&delta);
+                            while let Some(clause) = sp.pop_ready() {
+                                if tx.send(clause).await.is_err() {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -532,12 +571,15 @@ impl GatewayLlmClient {
         }
 
         if !cancel.is_cancelled() {
-            if let Some(tail) = splitter.finish() {
-                let _ = clause_tx.send(tail).await;
+            if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
+                if let Some(tail) = sp.finish() {
+                    let _ = tx.send(tail).await;
+                }
             }
         }
 
-        if !full_reply.trim().is_empty() {
+        // Only persist the assistant turn if it was NOT cancelled by barge-in or disconnect.
+        if !cancel.is_cancelled() && !full_reply.trim().is_empty() {
             let client = self.clone();
             let thread_id = req.thread_id;
             let user_jwt = req.user_jwt;
@@ -619,5 +661,22 @@ mod tests {
                 SseChatEvent::Error("rate limit".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn sse_parsers_preserve_split_multibyte_utf8_characters_across_packets() {
+        // '你' = [0xE4, 0xBD, 0xA0], '好' = [0xE5, 0xA5, 0xBD]
+        // Split right in the middle of the 3-byte UTF-8 sequence for '你'
+        let mut gw = SseLineParser::new();
+        assert!(gw.push_bytes(b"event: delta\ndata: {\"text\":\"\xE4\xBD").is_empty());
+        let gw_ev = gw.push_bytes(b"\xA0\xE5\xA5\xBD\"}\n\n");
+        assert_eq!(gw_ev, vec![SseChatEvent::Delta("你好".to_string())]);
+
+        let mut oa = OpenAiSseParser::new();
+        assert!(oa
+            .push_bytes(b"data: {\"choices\":[{\"delta\":{\"content\":\"\xE4\xBD")
+            .is_empty());
+        let oa_ev = oa.push_bytes(b"\xA0\xE5\xA5\xBD\"}}]}\n\n");
+        assert_eq!(oa_ev, vec![SseChatEvent::Delta("你好".to_string())]);
     }
 }

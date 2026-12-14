@@ -12,8 +12,10 @@
 
 `agent-react` 是面向自托管单节点 GPU 生产环境（Dell G15 `debian-g15`，公网域名 `agent.wdg.ccwu.cc`）的全栈 AI 智能体与实时语音通话平台：
 
-- **全 Rust 后端（零 Python 业务运行时）**：后端收口为单一 Cargo Workspace（`Cargo.toml`），编译产出 **2 个独立常驻二进制**（`gateway-server`、`voice-media`）并共享 **1 个核心推理与后台库 Crate**（`ai-runtime`）。当前 3 个 Crate 均采用纯 Rust 标准库实现（零外部 crate 依赖，支持 `--offline` 确定性构建）。
-- **独立 GPU 语音推理进程**：宿主机仅保留 1 个独立的本地 GPU 推理进程 `cosyvoice-tts.service`（CosyVoice2-0.5B，监听 `127.0.0.1:19880`），通过 HTTP 音频流与 Rust 服务解耦，不承载任何业务状态或数据库访问。
+- **全 Rust 后端（零 Python 业务运行时）**：后端收口为单一 Cargo Workspace（`Cargo.toml`），编译产出 **2 个独立常驻二进制**（`gateway-server`、`voice-media`）并共享 **1 个核心推理与后台库 Crate**（`ai-runtime`）。实时语音专题设计详见 [`docs/voice/architecture.md`](./voice/architecture.md)、[`docs/voice/state-machine.md`](./voice/state-machine.md) 与 [`docs/voice/protocol.md`](./voice/protocol.md)。
+- **独立语音推理进程**：宿主机独立运行两个本地推理进程，均仅绑定 `127.0.0.1` 且不承载任何业务状态或数据库访问：
+  - `cosyvoice-tts.service`（CosyVoice2-0.5B GPU，监听 `127.0.0.1:19880`，`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`），提供 `/ws/tts` 双向 WebSocket 流式合成与 `/tts` 试听/预热；
+  - `agent-turn-detector.service`（CPU ONNX 双信号神经判停，监听 `127.0.0.1:18202`，`MemoryMax=1536M`），融合 Smart Turn v3.2 与 LiveKit turn-detector v0.4.1-intl。
 - **React 19 Web 客户端（Host Caddy 直出，无 nginx）**：基于 React 19 + TypeScript + Vite + Tailwind CSS v4 构建，静态产物直接发布至宿主机 `/srv/agent-react-web`，由宿主机 `caddy.service` 直出（传统容器化 nginx `agent-react-web.service` 已退役）。
 - **Android 原生客户端**：基于 Kotlin + Jetpack Compose + OkHttp + LiveKit SDK（位于 `repo-android/android/`），与 Web 共享同一套 `gateway-server` HTTP/SSE/WebRTC 控制面契约，并保留历史移动端路径兼容。
 
@@ -57,9 +59,10 @@ flowchart TB
 
     subgraph HostUser["Dell G15 宿主机 · systemd (--user)"]
         Gateway["agent-react-gateway.service<br/>Rust gateway-server · 127.0.0.1:18000<br/>HTTP/SSE API · Outbox Relay · MQ Workers"]
-        VoiceMedia["agent-react-voice-media.service<br/>Rust voice-media · 127.0.0.1:18201<br/>WebRTC 媒体 · VAD · Turn · 柔和打断"]
+        VoiceMedia["agent-react-voice-media.service<br/>Rust voice-media · 127.0.0.1:18201 (MemoryMax=3G)<br/>Silero VAD v5 · Paraformer · SenseVoice · 两阶段打断"]
+        TurnDetector["agent-turn-detector.service<br/>双信号神经判停 · 127.0.0.1:18202 (MemoryMax=1536M)<br/>Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl"]
         LiveKit["agent-react-livekit.service<br/>livekit-server (宿主二进制优先)<br/>127.0.0.1:7880 信令 · 7881 TCP · 50000-50100 UDP"]
-        CosyVoice["cosyvoice-tts.service<br/>CosyVoice2-0.5B GPU TTS (RTX 3060)<br/>127.0.0.1:19880 (/health, /v1/tts)"]
+        CosyVoice["cosyvoice-tts.service<br/>CosyVoice2-0.5B GPU TTS (MemoryMax=8G)<br/>127.0.0.1:19880 (/health, /tts, WS /ws/tts)"]
         OpsSvcs["运维辅助服务<br/>agent-ops-agent :19101 · deploy-receiver :19100<br/>deploy-worker · cf-ipv6-ddns · agent-pg-backup.timer"]
     end
 
@@ -88,10 +91,12 @@ flowchart TB
     Caddy -->|"反代 /livekit/*"| LiveKit
     Caddy -->|"反代 :19100 / :19101"| OpsSvcs
 
-    Gateway <-->|"gRPC/控制信令 :18201"| VoiceMedia
+    Gateway <-->|"HTTP /v1/sessions/* :18201 & voice-{prepare,commit}"| VoiceMedia
     VoiceMedia <-->|"Room/Track/DataChannel :7880"| LiveKit
-    VoiceMedia -->|"24kHz PCM 流式 TTS :19880"| CosyVoice
-    Gateway -->|"试听/声纹编码 :19880"| CosyVoice
+    VoiceMedia -->|"POST /v1/turn-predict :18202 (160ms)"| TurnDetector
+    VoiceMedia <-->|"WS /ws/tts 双向流 & /tts :19880"| CosyVoice
+    VoiceMedia -->|"持久 HTTP/2 SSE 直连"| LLM
+    Gateway -->|"试听/探活 :19880"| CosyVoice
 
     Gateway --> PG
     Gateway --> Redis
@@ -111,9 +116,10 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | **Caddy** | `:443`（公网 HTTPS）<br/>`10.77.44.3:19000`（WireGuard 内网） | 宿主机 `systemd (system)`：`caddy.service` | 唯一公网 TLS 入口；直出 `/srv/agent-react-web`；反代 `/api/*` 与 `/health*` 至 `:18000`、`/livekit/*` 至 `:7880`；内网 `:19000` 转发 Android Webhook 至 `:18000` 及部署 Hook 至 `:19100`/`:19101`。 |
 | **gateway-server** | `127.0.0.1:18000` | 宿主机 `systemd (--user)`：`agent-react-gateway.service` | Rust 控制面网关、SSE 推送、Outbox Relay 与后台 MQ Worker；启动前执行 `--check-config`，`MemoryMax=1536M`，不绑定 `voice-media`。 |
-| **voice-media** | `127.0.0.1:18201` | 宿主机 `systemd (--user)`：`agent-react-voice-media.service` | Rust 实时语音媒体引擎（LiveKit WebRTC / VAD / Turn / 柔和打断）；启动前执行 `--check`，`MemoryMax=2G`，依赖 `livekit` 与 `cosyvoice-tts`。 |
+| **voice-media** | `127.0.0.1:18201` | 宿主机 `systemd (--user)`：`agent-react-voice-media.service` | Rust 实时语音媒体引擎（LiveKit WebRTC / Silero VAD v5 / 后台流式 Paraformer / SenseVoiceSmall / 两阶段打断 / 持久 HTTP/2 直连 LLM）；启动前执行 `--check`，`MemoryMax=3G`，依赖 `livekit` 与 `cosyvoice-tts`。 |
+| **agent-turn-detector** | `127.0.0.1:18202` | 宿主机 `systemd (--user)`：`agent-turn-detector.service` | 纯 CPU ONNX 双信号神经判停服务（Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl，`MemoryMax=1536M`），提供 `POST /v1/turn-predict`（160ms 超时自动回退启发式）。 |
 | **LiveKit SFU** | `127.0.0.1:7880`（HTTP/WS）<br/>`7881`（RTC TCP）<br/>`50000-50100/udp`（RTC UDP） | 宿主机 `systemd (--user)`：`agent-react-livekit.service`（经 `start-livekit`） | 生产优先运行官方静态二进制 `livekit-server`（宿主机网络，`livekit.yaml` 禁用 IPv4 STUN）；下载失败时自动回退至锁定版本 Podman 容器。本地开发亦可通过 `deploy/docker-compose.yml` 容器启动（`7880/7881/7882`）。 |
-| **CosyVoice2-0.5B** | `127.0.0.1:19880` | 宿主机 `systemd (--user)`：`cosyvoice-tts.service` | 独立本地 GPU 克隆音色流式 TTS 推理进程（RTX 3060 6GB VRAM，`MemoryMax=5G`），提供 `GET /health` 与 `POST /v1/tts`（24kHz mono s16le PCM 流）。 |
+| **CosyVoice2-0.5B** | `127.0.0.1:19880` | 宿主机 `systemd (--user)`：`cosyvoice-tts.service` | 独立本地 GPU 克隆音色流式 TTS 推理进程（`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`），提供 `GET /health`、`POST /tts`（试听/预热）与 `WS /ws/tts`（双向流 24kHz mono s16le PCM），含 2 个本地克隆音色并叠加 3 个 Edge-TTS 音色。 |
 | **PostgreSQL 16** | `127.0.0.1:5432` | Podman 容器：`agent-react-postgres`（由 `agent-react-infra.service` 编排） | 主关系数据库（7 Schema / 33 表），每日由宿主机 `agent-pg-backup.timer` 逻辑备份。 |
 | **Redis 7** | `127.0.0.1:6379` | Podman 容器：`agent-react-redis`（`agent-react-infra.service`） | 开启 AOF；统一承载 Redis Streams（`Last-Event-ID` 断线续传）、邮箱验证码/限流与热缓存。 |
 | **RabbitMQ 3** | `127.0.0.1:5672`（AMQP）<br/>`127.0.0.1:15672`（管理 UI） | Podman 容器：`agent-react-rabbitmq`（`agent-react-infra.service`） | 异步任务队列（`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`）+ 三级延迟重试 + DLQ。 |
@@ -133,7 +139,7 @@ flowchart TB
 | :--- | :--- | :--- |
 | `gateway-server` | `crates/gateway-server/`（14,931 行含测试） | `src/http.rs` 已达 **2,076 行**（集路由分发、鉴权中间件、所有领域 Handler、TCP HTTP 监听与单测于一体）；`src/pg_stores.rs` 达 **1,313 行**（将 User、Conversation、ModelCatalog 的 PG 与内存仓储及业务逻辑混在单文件）；`src/prod_adapters.rs` 达 **1,144 行**（混杂 Redis/MinIO/Milvus/探活）；`src/crypto.rs` 达 **985 行**。此外 `knowledge`、`console`、`updates`、`sessions` 目前仍部分使用内存 Stub，尚未全部接通 PG。 |
 | `ai-runtime` | `crates/ai-runtime/`（7,953 行） | `src/prod_adapters.rs` 达 **1,855 行**（混杂 LLM SSE、CosyVoice2、Milvus、MinIO 适配器）；`src/voice_bridge.rs`（1,090 行）、`src/agent.rs`（1,077 行）、`src/rag.rs`（1,005 行）、`src/http_client.rs`（975 行）、`src/workers.rs`（932 行）均接近或超过千行，需按子职责拆目录。 |
-| `voice-media` | `voice-media/`（4,268 行） | 位于仓库根目录（`Cargo.toml` 成员为 `"voice-media"`），内部 `session.rs`（983 行）、`signaling.rs`（849 行）、`livekit_bridge.rs`（747 行）结构较清晰，长期可保持独立二进制边界并按需迁入 `crates/voice-media/`（迁入时同步更新 `Cargo.toml` 与运维构建脚本）。 |
+| `voice-media` | `voice-media/` | 位于仓库根目录（`Cargo.toml` 成员为 `"voice-media"`），已完成模块化重构：删除旧 `session.rs`、`livekit_bridge.rs` 与单体 `rtc_engine.rs`，拆分为 `src/rtc/{mod,registry,room_session,uplink,turn_executor}.rs` + `SignalingBus`，`signaling.rs` 改用 `serde_json` 标准 Proto3 oneof JSON（11 下行含 `turn_start` + 4 上行含 `kb_ids`）。 |
 
 ### 3.2 目标 Rust Workspace 文件结构树
 
@@ -277,17 +283,31 @@ agent-react/
 │               ├── milvus_rest.rs          # Milvus 混合召回 REST 适配器
 │               └── minio_s3.rs             # MinIO S3 声纹与文档读写适配器
 │
-└── voice-media/                            # [二进制] 独立 LiveKit WebRTC 实时语音媒体引擎
-    ├── Cargo.toml                          # （平滑演进期保持当前路径，避免破坏运维脚本；后续可迁至 crates/voice-media）
+└── voice-media/                            # [二进制] 独立 LiveKit WebRTC 实时语音媒体引擎 (:18201, MemoryMax=3G)
+    ├── Cargo.toml                          # 独立二进制 Crate
     └── src/
         ├── main.rs                         # --check 与 --serve --bind 127.0.0.1:18201
         ├── lib.rs
-        ├── audio.rs                        # 280ms 预滚环形缓冲、零堆分配 RMS/重采样、24kHz PCM
-        ├── vad.rs                          # ONNX Silero VAD 抽象与帧状态机
-        ├── turn.rs                         # <20ms 语义 Turn Detection
-        ├── signaling.rs                    # LiveKit DataChannel 信令编解码
-        ├── livekit_bridge.rs               # LiveKit Room/Track 桥接
-        └── session.rs                      # 双阶段柔和打断 (SoftPause 30ms 淡出 -> 150ms HardCancel/Resume)
+        ├── rtc/
+        │   ├── mod.rs                      # SignalingBus (Arc<Room> + AtomicU64 单调序号发布总线)
+        │   ├── registry.rs                 # VoiceEngine / RAII 会话注册表 / 进房与首句并发预热
+        │   ├── room_session.rs             # LiveKit 房间生命周期 / 600s 空闲超时 / 24kHz 下行音轨
+        │   ├── uplink.rs                   # 16kHz 上行主循环 (Silero VAD v5 + Paraformer + 双信号判停 + 打断)
+        │   └── turn_executor.rs            # 严格串行回合执行器 (问候快路径 / HTTP2 直连 LLM -> 双向流 TTS)
+        ├── rtc_control.rs                  # 客户端 4 种 DataChannel 控制指令分发
+        ├── signaling.rs                    # serde_json 标准 Proto3 oneof JSON (11 下行 + 4 上行)
+        ├── asr_pipeline.rs                 # TurnAsrPipeline + 280ms 预滚 + UtteranceFilter 滤噪
+        ├── vad_silero.rs                   # Silero VAD v5 (min_silence_duration=0.10)
+        ├── asr_streaming.rs                # 后台流式 Paraformer (仅辅助判停与打断，不推 transcript_partial)
+        ├── asr_sensevoice.rs               # SenseVoiceSmall 句尾精修
+        ├── turn.rs                         # BargeInController (30ms SoftPause -> 150ms HardCancel / Resume)
+        ├── turn_detector.rs                # DualTurnDetectorClient (:18202, 160ms 超时回退启发式)
+        ├── greeting.rs                     # GreetingCache (首轮纯问候 RAM <10ms TTFA)
+        ├── llm_client.rs                   # voice-prepare (含 warmup) -> HTTP/2 SSE 直连 -> voice-commit
+        ├── tts_client.rs                   # CosyVoice2 (/ws/tts 双向流 + /tts) / Edge-TTS 客户端
+        ├── playback.rs                     # 24kHz PCM 队列 + 20ms WebRTC Pacer
+        ├── audio.rs                        # 280ms 预滚环形缓冲、零堆分配 RMS/重采样、30ms 淡入淡出
+        └── sherpa_ffi.rs                   # libloading 动态加载 sherpa-onnx C-API
 ```
 
 ### 3.3 现有文件向目标结构树的平滑迁移映射

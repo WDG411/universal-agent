@@ -5,25 +5,22 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use voice_media::asr_pipeline::{AsrMode, AsrPipelineFactory};
+use voice_media::asr_pipeline::{AsrMode, AsrPipelineFactory, TurnAsrPipeline};
 use voice_media::asr_sensevoice::{OfflineAsrEngine, SenseVoiceOfflineAsr};
 use voice_media::asr_streaming::{SherpaStreamingAsr, StreamingAsrEngine};
-use voice_media::sherpa_ffi::SherpaRuntime;
-use voice_media::vad_silero::{SileroVadConfig, SileroVadFactory};
 use voice_media::audio::{
     compute_rms, resample_16k_to_24k, FadeEnvelope, RingAudioBuffer, DEFAULT_FRAME_SAMPLES_16K,
     DEFAULT_FRAME_SAMPLES_24K, DEFAULT_PREROLL_MS, OUTPUT_SAMPLE_RATE_HZ,
 };
-use voice_media::livekit_bridge::{AudioFramePump, LiveKitRoomConfig};
-use voice_media::rtc_engine::{
+use voice_media::playback::PlaybackBuffer;
+use voice_media::rtc::{
     JoinSessionRequest, LeaveSessionRequest, VoiceEngine, VoiceEngineConfig,
 };
+use voice_media::sherpa_ffi::SherpaRuntime;
 use voice_media::signaling::{SignalingPayload, VoiceSignalingEvent};
 use voice_media::turn::{BargeInAction, BargeInController, TurnConfig};
-use voice_media::vad::{
-    EnergyAcousticVad, HeuristicSemanticTurnDetector, TurnBoundaryConfig, TurnBoundaryEvent,
-    TurnBoundaryTracker,
-};
+use voice_media::vad::EnergyAcousticVad;
+use voice_media::vad_silero::{SileroVadConfig, SileroVadFactory};
 
 const DEFAULT_SERVE_BIND: &str = "127.0.0.1:19890";
 
@@ -102,13 +99,14 @@ fn run_startup_self_check() -> Result<(), String> {
     env.trigger_fade_out(30);
     env.apply_in_place(&mut frame_24k);
 
-    let mut tracker = TurnBoundaryTracker::new(
-        TurnBoundaryConfig::default(),
-        EnergyAcousticVad::default(),
-        HeuristicSemanticTurnDetector,
+    let mut pipeline = TurnAsrPipeline::from_parts(
+        AsrMode::Dual,
+        Box::new(EnergyAcousticVad::default()),
+        None,
+        None,
     );
-    if tracker.process_frame(&frame_16k, 20, "你好。") != TurnBoundaryEvent::Speaking {
-        return Err("VAD boundary tracker self-check failed".to_string());
+    if !pipeline.push_frame(&frame_16k, 20).is_speech {
+        return Err("TurnAsrPipeline VAD self-check failed".to_string());
     }
 
     let cfg = TurnConfig::default();
@@ -116,6 +114,10 @@ fn run_startup_self_check() -> Result<(), String> {
     ctrl.start_speaking();
     if ctrl.on_frame(20, true, false) != (BargeInAction::SoftPause { fade_out_ms: 30 }) {
         return Err("barge-in SoftPause self-check failed".to_string());
+    }
+    ctrl.start_speaking();
+    if ctrl.on_frame(20, false, false) != BargeInAction::ResumePlayback {
+        return Err("barge-in ResumePlayback self-check failed".to_string());
     }
 
     let ready = VoiceSignalingEvent::new(
@@ -132,13 +134,11 @@ fn run_startup_self_check() -> Result<(), String> {
         return Err("signaling JSON round-trip self-check failed".to_string());
     }
 
-    LiveKitRoomConfig::default()
-        .validate()
-        .map_err(|e| e.to_string())?;
-    let mut pump = AudioFramePump::default_24k();
-    pump.enqueue_pcm_24k(&frame_24k);
-    if pump.pending_frames() != 1 {
-        return Err("LiveKit AudioFramePump self-check failed".to_string());
+    let pb = PlaybackBuffer::new();
+    pb.push_pcm24k(&frame_24k);
+    let mut out_24k = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+    if !pb.pop_frame_20ms(&mut out_24k) || pb.pending_samples() != 0 {
+        return Err("PlaybackBuffer self-check failed".to_string());
     }
 
     Ok(())

@@ -67,6 +67,70 @@ pub struct PipelineFrameResult {
     pub final_utterance: Option<FinalUtterance>,
 }
 
+/// Filters hallucinated punctuation, single-char noise bursts, and SenseVoice non-speech events
+/// before they can trigger LLM turns or consume the first-turn greeting fast-path.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UtteranceFilter;
+
+impl UtteranceFilter {
+    /// Returns `true` when SenseVoice tagged the segment as a non-speech acoustic event
+    /// (e.g. `BGM`, `Laughter`, `Applause`, `Cough`, `Sneeze`, `Noise`).
+    pub fn is_non_speech_event(event: &str) -> bool {
+        let normalized = event
+            .trim()
+            .trim_matches(|c| matches!(c, '<' | '>' | '|'))
+            .trim();
+        !normalized.is_empty() && !normalized.eq_ignore_ascii_case("speech")
+    }
+
+    /// Returns `true` when the utterance carries meaningful speech worth sending to the LLM.
+    pub fn is_valid(text: &str, event: &str) -> bool {
+        if Self::is_non_speech_event(event) {
+            return false;
+        }
+        let core: String = text
+            .chars()
+            .filter(|ch| ch.is_alphanumeric())
+            .collect();
+        if core.is_empty() {
+            return false;
+        }
+        let mut chars = core.chars();
+        let first = chars.next().unwrap();
+        if chars.next().is_none() {
+            // Single-character utterance: reject single ASCII letters/digits (e.g. "W.", "a")
+            // and meaningless Chinese filler/cough/breath particles.
+            if first.is_ascii() {
+                return false;
+            }
+            if matches!(
+                first,
+                '啊' | '呃'
+                    | '额'
+                    | '嗯'
+                    | '哦'
+                    | '唉'
+                    | '哎'
+                    | '诶'
+                    | '呵'
+                    | '哈'
+                    | '嘿'
+                    | '哼'
+                    | '唔'
+                    | '噢'
+                    | '呀'
+                    | '哇'
+                    | '咦'
+                    | '嘶'
+                    | '咳'
+            ) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Shared factory holding loaded VAD / Streaming ASR / Offline ASR engines.
 #[derive(Clone)]
 pub struct AsrPipelineFactory {
@@ -174,9 +238,10 @@ impl AsrPipelineFactory {
         };
 
         let streaming = match mode {
-            AsrMode::Dual | AsrMode::Zipformer => {
-                self.streaming_asr.as_ref().and_then(|e| e.create_session().ok())
-            }
+            AsrMode::Dual | AsrMode::Zipformer => self
+                .streaming_asr
+                .as_ref()
+                .and_then(|e| Arc::clone(e).create_session().ok()),
             AsrMode::SenseVoice => None,
         };
         let offline = match mode {
@@ -405,13 +470,24 @@ impl TurnAsrPipeline {
                 if s.is_empty() { None } else { Some(s) }
             });
 
+        self.vad.reset();
         self.in_speech = false;
         self.speech_ms = 0;
         self.silence_ms = 0;
         self.last_streaming_text.clear();
         self.preroll.clear();
 
+        let streaming_engine_name = self
+            .streaming
+            .as_ref()
+            .map(|s| s.engine_name())
+            .unwrap_or("streaming-asr");
+        let streaming_short = streaming_engine_name
+            .strip_suffix("-streaming")
+            .unwrap_or(streaming_engine_name);
+
         // Try offline SenseVoice refinement when configured (Dual or SenseVoice mode).
+        let mut rejected_non_speech = false;
         let offline_hit = if let Some(ref offline) = self.offline {
             if self.utterance_pcm.len() >= 1600 {
                 match offline.transcribe_pcm_16k(&self.utterance_pcm) {
@@ -420,20 +496,26 @@ impl TurnAsrPipeline {
                         lang,
                         emotion,
                         event,
-                    }) if !text.trim().is_empty() => {
-                        let engine = match self.mode {
-                            AsrMode::Dual => "dual(zipformer+sensevoice)".to_string(),
-                            _ => offline.name().to_string(),
-                        };
-                        Some(FinalUtterance {
-                            text: text.trim().to_string(),
-                            lang,
-                            emotion,
-                            event,
-                            engine,
-                        })
+                    }) => {
+                        if UtteranceFilter::is_non_speech_event(&event) {
+                            rejected_non_speech = true;
+                            None
+                        } else if UtteranceFilter::is_valid(&text, &event) {
+                            let engine = match self.mode {
+                                AsrMode::Dual => format!("dual({}+sensevoice)", streaming_short),
+                                _ => offline.name().to_string(),
+                            };
+                            Some(FinalUtterance {
+                                text: text.trim().to_string(),
+                                lang,
+                                emotion,
+                                event,
+                                engine,
+                            })
+                        } else {
+                            None
+                        }
                     }
-                    Ok(_) => None,
                     Err(err) => {
                         eprintln!("[voice-media] SenseVoice refinement error: {}", err);
                         None
@@ -449,19 +531,24 @@ impl TurnAsrPipeline {
         // Preserve backing allocation across utterances (zero reallocation on next turn).
         self.utterance_pcm.clear();
 
+        if rejected_non_speech {
+            return None;
+        }
         if offline_hit.is_some() {
             return offline_hit;
         }
 
-        // Fallback to Streaming Zipformer result (always used in Zipformer mode,
+        // Fallback to Streaming ASR result (always used in Zipformer/Paraformer mode,
         // and as zero-loss safety net in Dual mode).
-        fallback_text.map(|text| FinalUtterance {
-            text,
-            lang: String::new(),
-            emotion: String::new(),
-            event: String::new(),
-            engine: "zipformer-streaming".to_string(),
-        })
+        fallback_text
+            .filter(|text| UtteranceFilter::is_valid(text, ""))
+            .map(|text| FinalUtterance {
+                text,
+                lang: String::new(),
+                emotion: String::new(),
+                event: String::new(),
+                engine: streaming_engine_name.to_string(),
+            })
     }
 }
 
@@ -484,6 +571,9 @@ mod tests {
         calls: usize,
     }
     impl StreamingAsrSession for MockZipformerSession {
+        fn engine_name(&self) -> &'static str {
+            "zipformer-streaming"
+        }
         fn accept_pcm_16k(&mut self, _pcm_16k: &[i16]) -> StreamingAsrStep {
             self.calls += 1;
             if self.calls == 2 {
@@ -649,5 +739,58 @@ mod tests {
             pipe.push_frame(&silence, 20);
             assert!(pipe.is_turn_active());
         }
+    }
+
+    #[test]
+    fn utterance_filter_rejects_punctuation_single_char_noise_and_non_speech_events() {
+        assert!(!UtteranceFilter::is_valid(".", "Speech"));
+        assert!(!UtteranceFilter::is_valid("。", "Speech"));
+        assert!(!UtteranceFilter::is_valid("...？！", ""));
+        assert!(!UtteranceFilter::is_valid("W。", "Speech"));
+        assert!(!UtteranceFilter::is_valid("a", ""));
+        assert!(!UtteranceFilter::is_valid("啊", "Speech"));
+        assert!(!UtteranceFilter::is_valid("嗯。", "Speech"));
+        assert!(!UtteranceFilter::is_valid("你好", "BGM"));
+        assert!(!UtteranceFilter::is_valid("你好", "<|Cough|>"));
+        assert!(!UtteranceFilter::is_valid("哈哈哈", "Laughter"));
+
+        assert!(UtteranceFilter::is_valid("你好", "Speech"));
+        assert!(UtteranceFilter::is_valid("你好", "<|Speech|>"));
+        assert!(UtteranceFilter::is_valid("你好", ""));
+        assert!(UtteranceFilter::is_valid("今天天气怎么样？", "Speech"));
+        assert!(UtteranceFilter::is_valid("hi", "Speech"));
+    }
+
+    #[test]
+    fn sensevoice_non_speech_event_blocks_streaming_fallback() {
+        let mut pipe = TurnAsrPipeline::from_parts(
+            AsrMode::Dual,
+            Box::new(MockVad { threshold: 500 }),
+            Some(Box::new(MockZipformerSession { calls: 0 })),
+            Some(Arc::new(MockSenseVoice {
+                out: OfflineAsrResult {
+                    text: "咳".to_string(),
+                    lang: "zh".to_string(),
+                    emotion: "NEUTRAL".to_string(),
+                    event: "Cough".to_string(),
+                },
+            })),
+        );
+        let speech = vec![1200i16; 320];
+        let silence = vec![0i16; 320];
+        for _ in 0..8 {
+            pipe.push_frame(&speech, 20);
+        }
+        let mut final_utt = None;
+        for _ in 0..30 {
+            if let Some(f) = pipe.push_frame(&silence, 20).final_utterance {
+                final_utt = Some(f);
+                break;
+            }
+        }
+        assert!(
+            final_utt.is_none(),
+            "non-speech event from SenseVoice must suppress noisy streaming fallback"
+        );
     }
 }

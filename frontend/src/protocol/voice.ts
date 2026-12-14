@@ -1,4 +1,4 @@
-// 语音能力 HTTP DTO、流式语音对话 SSE 事件协议与 LiveKit DataChannel 协议解码（复用 events.ts 的校验原语）。
+// 语音能力 HTTP DTO 与 LiveKit DataChannel 协议解码（复用 events.ts 的校验原语）。
 
 import { asOptionalNumber, asOptionalString, asString, isRecord } from './events';
 
@@ -48,108 +48,181 @@ export type VoicePlaybackRequest =
   | { voice_id: string; system_model_id?: never; speed?: number; text?: string }
   | { system_model_id: string; voice_id?: never; speed?: number; text?: string };
 
-export interface VoiceBargeInResponse {
-  action: 'interrupt' | 'ignore';
-  text: string;
-  reason: string;
+interface VoiceDataChannelEnvelopeMeta {
+  seq?: number;
+  timestamp_ms?: number;
 }
 
-export type VoiceSseEvent =
-  | {
-      event: 'transcript';
-      data: {
-        text: string;
-      };
-    }
-  | {
-      event: 'audio_chunk';
-      data: {
-        seq?: number;
-        media_type: string;
-        audio_b64: string;
-      };
-    }
-  | {
-      event: 'audio_abort';
-      data: {
-        reason?: string;
-      };
-    }
-  | {
-      event: 'audio_error';
-      data: {
-        seq?: number;
-        message: string;
-      };
-    };
-
-type VoiceSseEventMap = {
-  [K in VoiceSseEvent['event']]: Extract<VoiceSseEvent, { event: K }>['data'];
-};
-
-const VOICE_EVENT_DECODERS: {
-  [K in VoiceSseEvent['event']]: (raw: Record<string, unknown>) => VoiceSseEventMap[K] | null;
-} = {
-  transcript: (raw) => {
-    const text = asString(raw.text);
-    return text && text.trim() ? { text } : null;
-  },
-  audio_chunk: (raw) => {
-    const audio_b64 = asString(raw.audio_b64);
-    if (!audio_b64) return null;
-    return {
-      seq: asOptionalNumber(raw.seq),
-      media_type: asOptionalString(raw.media_type) ?? 'audio/mpeg',
-      audio_b64,
-    };
-  },
-  audio_abort: (raw) => ({
-    reason: asOptionalString(raw.reason),
-  }),
-  audio_error: (raw) => {
-    const message = asString(raw.message);
-    if (!message) return null;
-    return {
-      seq: asOptionalNumber(raw.seq),
-      message,
-    };
-  },
-};
-
-function isKnownVoiceEventName(name: string): name is VoiceSseEvent['event'] {
-  return Object.prototype.hasOwnProperty.call(VOICE_EVENT_DECODERS, name);
-}
-
-/** 解码并校验语音 SSE 专用帧；非语音事件或畸形载荷返回 null。 */
-export function decodeVoiceSseEvent(event: string, rawData: string): VoiceSseEvent | null {
-  if (!isKnownVoiceEventName(event)) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawData);
-  } catch {
-    return null;
-  }
-  if (!isRecord(parsed)) return null;
-  const data = VOICE_EVENT_DECODERS[event](parsed);
-  if (!data) return null;
-  return { event, data } as VoiceSseEvent;
-}
-
-export type VoiceDataChannelEvent =
-  | { type: 'session_ready'; thread_id?: string }
-  | { type: 'turn_start'; turn_id?: string }
-  | { type: 'vad_state'; speaking: boolean; amplitude?: number }
-  | { type: 'transcript_partial'; turn_id?: string; text: string }
-  | { type: 'transcript'; turn_id?: string; text: string }
-  | { type: 'token'; turn_id?: string; message_id?: string; content: string }
-  | { type: 'audio_abort'; turn_id?: string; reason?: string }
-  | { type: 'done'; turn_id?: string; status?: string }
-  | { type: 'error'; code?: string; message?: string }
-  | { type: 'pong' };
+export type VoiceDataChannelEvent = VoiceDataChannelEnvelopeMeta &
+  (
+    | { type: 'session_ready'; thread_id?: string; session_id?: string }
+    | { type: 'turn_start'; turn_id?: string }
+    | { type: 'vad_state'; speaking: boolean; amplitude?: number }
+    | { type: 'transcript_partial'; turn_id?: string; text: string }
+    | { type: 'transcript_final'; turn_id?: string; text: string }
+    | { type: 'assistant_token'; turn_id?: string; message_id?: string; content: string }
+    | { type: 'turn_done'; turn_id?: string; status?: string }
+    | { type: 'soft_pause'; turn_id?: string; reason?: string }
+    | { type: 'hard_cancel'; turn_id?: string; reason?: string }
+    | { type: 'resume_playback'; turn_id?: string; reason?: string }
+    | { type: 'error'; turn_id?: string; code?: string; message?: string }
+  );
 
 const dataChannelTextDecoder = new TextDecoder();
 
-/** 解码并校验 LiveKit DataChannel 下行 JSON 帧；未知类型或畸形载荷返回 null。 */
+function asOptionalInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function decodeOneofPayload(
+  kind: VoiceDataChannelEvent['type'],
+  payload: Record<string, unknown>,
+  rootTurnId: string | undefined,
+  meta: VoiceDataChannelEnvelopeMeta,
+  strictBooleanSpeaking: boolean,
+): VoiceDataChannelEvent | null {
+  const turn_id = asOptionalString(payload.turn_id) ?? rootTurnId;
+
+  switch (kind) {
+    case 'session_ready':
+      return {
+        ...meta,
+        type: 'session_ready',
+        thread_id: asOptionalString(payload.thread_id),
+        session_id: asOptionalString(payload.session_id),
+      };
+    case 'turn_start':
+      return {
+        ...meta,
+        type: 'turn_start',
+        turn_id,
+      };
+    case 'vad_state': {
+      if (strictBooleanSpeaking) {
+        if (typeof payload.speaking !== 'boolean') return null;
+      } else if (payload.speaking !== undefined && typeof payload.speaking !== 'boolean') {
+        return null;
+      }
+      return {
+        ...meta,
+        type: 'vad_state',
+        speaking: payload.speaking === true,
+        amplitude: asOptionalNumber(payload.amplitude) ?? asOptionalNumber(payload.energy),
+      };
+    }
+    case 'transcript_partial': {
+      const text = asString(payload.text)?.trim();
+      if (!text) return null;
+      return {
+        ...meta,
+        type: 'transcript_partial',
+        turn_id,
+        text,
+      };
+    }
+    case 'transcript_final': {
+      const text = asString(payload.text)?.trim();
+      if (!text) return null;
+      return {
+        ...meta,
+        type: 'transcript_final',
+        turn_id,
+        text,
+      };
+    }
+    case 'assistant_token': {
+      const content =
+        asString(payload.content) ?? asString(payload.text) ?? asString(payload.delta);
+      if (!content) return null;
+      return {
+        ...meta,
+        type: 'assistant_token',
+        turn_id,
+        message_id: asOptionalString(payload.message_id),
+        content,
+      };
+    }
+    case 'turn_done':
+      return {
+        ...meta,
+        type: 'turn_done',
+        turn_id,
+        status: asOptionalString(payload.status) ?? asOptionalString(payload.reason),
+      };
+    case 'soft_pause':
+      return {
+        ...meta,
+        type: 'soft_pause',
+        turn_id,
+        reason: asOptionalString(payload.reason) ?? asOptionalString(payload.hint),
+      };
+    case 'hard_cancel':
+      return {
+        ...meta,
+        type: 'hard_cancel',
+        turn_id,
+        reason: asOptionalString(payload.reason),
+      };
+    case 'resume_playback':
+      return {
+        ...meta,
+        type: 'resume_playback',
+        turn_id,
+        reason: asOptionalString(payload.reason),
+      };
+    case 'error':
+      return {
+        ...meta,
+        type: 'error',
+        turn_id,
+        code: asOptionalString(payload.code),
+        message: asOptionalString(payload.message),
+      };
+  }
+}
+
+const PROTO3_ONEOF_KEYS: readonly VoiceDataChannelEvent['type'][] = [
+  'vad_state',
+  'turn_start',
+  'transcript_partial',
+  'transcript_final',
+  'assistant_token',
+  'turn_done',
+  'soft_pause',
+  'hard_cancel',
+  'resume_playback',
+  'session_ready',
+  'error',
+];
+
+const FLAT_TYPE_ALIASES: Readonly<Record<string, VoiceDataChannelEvent['type']>> = {
+  vad_state: 'vad_state',
+  turn_start: 'turn_start',
+  transcript_partial: 'transcript_partial',
+  transcript_final: 'transcript_final',
+  transcript: 'transcript_final',
+  assistant_token: 'assistant_token',
+  token: 'assistant_token',
+  turn_done: 'turn_done',
+  done: 'turn_done',
+  soft_pause: 'soft_pause',
+  hard_cancel: 'hard_cancel',
+  audio_abort: 'hard_cancel',
+  resume_playback: 'resume_playback',
+  session_ready: 'session_ready',
+  error: 'error',
+};
+
+/**
+ * 解码并校验 LiveKit DataChannel 下行 JSON 帧。
+ * 优先解析 voice-media 下发的 Proto3 oneof JSON（根对象含 seq/timestamp_ms 及 11 个 oneof 键之一），
+ * 同时兼容扁平 `{ type: ... }` 格式；未知类型或畸形载荷返回 null。
+ */
 export function decodeVoiceDataChannelEvent(
   payload: Uint8Array | string,
 ): VoiceDataChannelEvent | null {
@@ -162,69 +235,32 @@ export function decodeVoiceDataChannelEvent(
   }
   if (!isRecord(parsed)) return null;
 
-  const type = asString(parsed.type);
-  if (!type) return null;
-  const turn_id = asOptionalString(parsed.turn_id);
+  const meta: VoiceDataChannelEnvelopeMeta = {};
+  const seq = asOptionalInt(parsed.seq);
+  const timestampMs = asOptionalInt(parsed.timestamp_ms);
+  if (seq !== undefined) meta.seq = seq;
+  if (timestampMs !== undefined) meta.timestamp_ms = timestampMs;
 
-  switch (type) {
-    case 'session_ready':
-      return { type: 'session_ready', thread_id: asOptionalString(parsed.thread_id) };
-    case 'turn_start':
-      return { type: 'turn_start', turn_id };
-    case 'vad_state': {
-      if (typeof parsed.speaking !== 'boolean') return null;
-      return {
-        type: 'vad_state',
-        speaking: parsed.speaking,
-        amplitude: asOptionalNumber(parsed.amplitude),
-      };
+  const rootTurnId = asOptionalString(parsed.turn_id);
+
+  // 1. 优先解析 Proto3 oneof 键
+  for (const key of PROTO3_ONEOF_KEYS) {
+    const inner = parsed[key];
+    if (isRecord(inner)) {
+      return decodeOneofPayload(key, inner, rootTurnId, meta, false);
     }
-    case 'transcript_partial': {
-      const text = asString(parsed.text)?.trim();
-      if (!text) return null;
-      return { type: 'transcript_partial', turn_id, text };
-    }
-    case 'transcript': {
-      const text = asString(parsed.text)?.trim();
-      if (!text) return null;
-      return { type: 'transcript', turn_id, text };
-    }
-    case 'token': {
-      const content = asString(parsed.content);
-      if (!content) return null;
-      return {
-        type: 'token',
-        turn_id,
-        message_id: asOptionalString(parsed.message_id),
-        content,
-      };
-    }
-    case 'audio_abort':
-      return {
-        type: 'audio_abort',
-        turn_id,
-        reason: asOptionalString(parsed.reason),
-      };
-    case 'done':
-      return {
-        type: 'done',
-        turn_id,
-        status: asOptionalString(parsed.status),
-      };
-    case 'error':
-      return {
-        type: 'error',
-        code: asOptionalString(parsed.code),
-        message: asOptionalString(parsed.message),
-      };
-    case 'pong':
-      return { type: 'pong' };
-    default:
-      return null;
   }
-}
 
-export type VoiceTransportMode = 'auto' | 'webrtc' | 'ws';
+  // 2. 兼容扁平 { type: ... } 格式
+  const rawType = asString(parsed.type);
+  if (!rawType) return null;
+  const normalizedType = Object.prototype.hasOwnProperty.call(FLAT_TYPE_ALIASES, rawType)
+    ? FLAT_TYPE_ALIASES[rawType]
+    : undefined;
+  if (!normalizedType) return null;
+
+  return decodeOneofPayload(normalizedType, parsed, rootTurnId, meta, true);
+}
 
 export interface VoiceWebRtcSessionRequest {
   thread_id?: string | null;
@@ -234,8 +270,6 @@ export interface VoiceWebRtcSessionRequest {
   speed?: number;
   kb_ids?: string[];
   models?: Record<string, string>;
-  client_tts?: boolean;
-  client_asr?: boolean;
 }
 
 export interface VoiceWebRtcSessionResponse {

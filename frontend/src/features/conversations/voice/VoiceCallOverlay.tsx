@@ -1,16 +1,9 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { Captions, CaptionsOff, Mic, MicOff, PhoneOff, Settings2, Square } from 'lucide-react';
-import type { VoiceCallState } from './voiceCallReducer';
+import type { VoiceCallPhaseState, VoiceCallState } from './voiceCallReducer';
 
-type ActiveVoiceVisualState =
-  | 'connecting'
-  | 'muted'
-  | 'checking_barge_in'
-  | 'speaking'
-  | 'thinking'
-  | 'listening_active'
-  | 'listening_idle';
+type ActiveVoiceVisualState = Exclude<VoiceCallPhaseState, 'off'>;
 
 interface VoiceCallOverlayProps {
   state: VoiceCallState;
@@ -24,12 +17,21 @@ interface VoiceCallOverlayProps {
   onHangUp: () => void;
 }
 
-const STATE_META: Record<ActiveVoiceVisualState, { label: string; sublabel: string; orbClass: string; ringClass: string }> = {
+const STATE_META: Record<
+  ActiveVoiceVisualState,
+  { label: string; sublabel: string; orbClass: string; ringClass: string }
+> = {
   connecting: {
     label: '正在连接麦克风…',
     sublabel: '请允许浏览器麦克风权限',
     orbClass: 'from-slate-500 via-slate-600 to-slate-700',
     ringClass: 'border-slate-400/30',
+  },
+  reconnecting: {
+    label: '正在重连…',
+    sublabel: '网络波动，正在恢复实时语音通话',
+    orbClass: 'from-amber-500 via-orange-500 to-amber-600',
+    ringClass: 'border-amber-300/45',
   },
   muted: {
     label: '麦克风已静音',
@@ -82,13 +84,12 @@ export function VoiceCallOverlay({
 }: VoiceCallOverlayProps) {
   const [showCaptions, setShowCaptions] = useState(true);
   const visualState: ActiveVoiceVisualState =
-    state.phase === 'listening' || state.phase === 'off'
-      ? state.userSpeaking
-        ? 'listening_active'
-        : 'listening_idle'
-      : state.phase;
+    state.phase === 'off' ? 'listening_idle' : state.phase;
   const meta = STATE_META[visualState];
-  const canInterrupt = state.aiPlaying || state.aiStreaming;
+  const canInterrupt =
+    visualState === 'speaking' ||
+    visualState === 'thinking' ||
+    visualState === 'checking_barge_in';
 
   const orbScale =
     visualState === 'listening_active'
@@ -97,9 +98,11 @@ export function VoiceCallOverlay({
         ? [1, 1.09, 0.98, 1.07, 1]
         : visualState === 'thinking' || visualState === 'checking_barge_in'
           ? [1, 1.06, 1]
-          : visualState === 'listening_idle'
-            ? [1, 1.03, 1]
-            : 1;
+          : visualState === 'reconnecting'
+            ? [1, 1.05, 1]
+            : visualState === 'listening_idle'
+              ? [1, 1.03, 1]
+              : 1;
 
   const orbDuration =
     visualState === 'listening_active'
@@ -108,7 +111,15 @@ export function VoiceCallOverlay({
         ? 1.8
         : visualState === 'thinking' || visualState === 'checking_barge_in'
           ? 1.5
-          : 3.2;
+          : visualState === 'reconnecting'
+            ? 1.6
+            : 3.2;
+
+  const showPulseRings =
+    visualState === 'listening_active' ||
+    visualState === 'speaking' ||
+    visualState === 'checking_barge_in' ||
+    visualState === 'reconnecting';
 
   return (
     <motion.div
@@ -125,7 +136,11 @@ export function VoiceCallOverlay({
       <header className="flex items-center justify-between px-4 py-4 sm:px-8">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-xs font-medium text-slate-100">
-            <span className="size-2 rounded-full bg-emerald-400" />
+            <span
+              className={`size-2 rounded-full ${
+                visualState === 'reconnecting' ? 'animate-pulse bg-amber-400' : 'bg-emerald-400'
+              }`}
+            />
             {voiceLabel}
           </span>
           <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300">
@@ -169,7 +184,7 @@ export function VoiceCallOverlay({
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-8 px-6">
         <div className="relative flex size-52 items-center justify-center sm:size-60">
           {/* 外圈扩散波纹 */}
-          {(visualState === 'listening_active' || visualState === 'speaking' || visualState === 'checking_barge_in') && (
+          {showPulseRings && (
             <>
               <motion.span
                 className={`absolute inset-0 rounded-full border ${meta.ringClass}`}

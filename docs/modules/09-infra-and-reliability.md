@@ -98,7 +98,11 @@
 - MinIO：`127.0.0.1:9000`（S3 API）/ `127.0.0.1:9001`（Console）
 - Milvus v3.0.0：`127.0.0.1:19530`（gRPC/REST）/ `127.0.0.1:9091`（`/healthz`）
 - RabbitMQ 3：`127.0.0.1:5672`（AMQP）/ `127.0.0.1:15672`（Management）
-- LiveKit SFU：`127.0.0.1:7880`（HTTP/WS）/ `7881`（TCP）/ `7882/udp`
+- LiveKit SFU：`127.0.0.1:7880`（HTTP/WS）/ `7881`（TCP）/ `50000-50100/udp`（WebRTC 媒体）
+- `gateway-server`：`127.0.0.1:18000`（`MemoryMax=1536M`）
+- `voice-media`：`127.0.0.1:18201`（`MemoryMax=3G`）
+- `agent-turn-detector.service`：`127.0.0.1:18202`（`MemoryMax=1536M`，Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl）
+- `cosyvoice-tts.service`：`127.0.0.1:19880`（`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`，`/ws/tts` 双向流 + `/tts` 试听/预热）
 
 ---
 
@@ -123,10 +127,10 @@
 
 | 公网路径匹配 | 上游目标 | 代理与流式传输契约 |
 | :--- | :--- | :--- |
-| `/health`、`/health/ready` | `127.0.0.1:8080`（`gateway-server`） | 直接透传，用于公网发布门禁与探活验收 |
-| `/api/conversations/*/messages:stream`、`/api/streams/*` | `127.0.0.1:8080`（`gateway-server`） | **强制禁用响应缓冲**（Caddy `flush_interval -1`），透传 `Last-Event-ID` 与 `X-Client-Pubkey` |
-| `/api/*` | `127.0.0.1:8080`（`gateway-server`） | 透传 `Authorization`、`X-Client-Pubkey`、`Idempotency-Key`、`X-Webhook-Signature-256`、`X-Webhook-Timestamp`、`X-Webhook-Secret`、`X-Forwarded-For` |
-| `/rtc`、`/rtc/*` | `127.0.0.1:7880`（LiveKit SFU） | 透传 WebSocket Upgrade 握手头，保持长连接 |
+| `/health`、`/health/ready` | `127.0.0.1:18000`（`gateway-server`） | 直接透传，用于公网发布门禁与探活验收 |
+| `/api/conversations/*/messages:stream`、`/api/streams/*` | `127.0.0.1:18000`（`gateway-server`） | **强制禁用响应缓冲**（Caddy `flush_interval -1`），透传 `Last-Event-ID` 与 `X-Client-Pubkey` |
+| `/api/*` | `127.0.0.1:18000`（`gateway-server`） | 透传 `Authorization`、`X-Client-Pubkey`、`Idempotency-Key`、`X-Webhook-Signature-256`、`X-Webhook-Timestamp`、`X-Webhook-Secret`、`X-Forwarded-For` |
+| `/livekit/*` | `127.0.0.1:7880`（LiveKit SFU） | 透传 WebSocket Upgrade 握手头，保持长连接（配合宿主机 `7881` TCP 与 `50000-50100/udp` 媒体端口） |
 | 其余路径 `/*` | 前端静态产物目录 `frontend/dist` | SPA `try_files {path} /index.html`；`index.html` 设 `Cache-Control: no-cache`（确保 `<meta name="app-git-sha">` 原子生效），带哈希静态资源设长缓存 |
 
 ---

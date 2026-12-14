@@ -27,6 +27,9 @@ pub struct StreamingAsrStep {
 
 /// Per-session streaming ASR interface.
 pub trait StreamingAsrSession: Send {
+    fn engine_name(&self) -> &'static str {
+        "streaming-asr"
+    }
     fn accept_pcm_16k(&mut self, pcm_16k: &[i16]) -> StreamingAsrStep;
     fn flush_final(&mut self) -> Option<String>;
     fn reset(&mut self);
@@ -35,7 +38,7 @@ pub trait StreamingAsrSession: Send {
 /// Thread-safe streaming ASR factory interface.
 pub trait StreamingAsrEngine: Send + Sync {
     fn name(&self) -> &'static str;
-    fn create_session(&self) -> Result<Box<dyn StreamingAsrSession>, String>;
+    fn create_session(self: Arc<Self>) -> Result<Box<dyn StreamingAsrSession>, String>;
 }
 
 /// Concrete Streaming ASR engine (supports both Online Paraformer and Online Zipformer Transducer).
@@ -233,14 +236,13 @@ impl StreamingAsrEngine for SherpaStreamingAsr {
         self.engine_name
     }
 
-    fn create_session(&self) -> Result<Box<dyn StreamingAsrSession>, String> {
+    fn create_session(self: Arc<Self>) -> Result<Box<dyn StreamingAsrSession>, String> {
         let stream = unsafe { (self.runtime.create_online_stream)(self.recognizer) };
         if stream.is_null() {
             return Err("SherpaOnnxCreateOnlineStream returned NULL".to_string());
         }
         Ok(Box::new(ZipformerStreamSession {
-            runtime: self.runtime.clone(),
-            recognizer: self.recognizer,
+            engine: self,
             stream,
             last_partial: String::new(),
             scratch_f32: Vec::with_capacity(640),
@@ -251,8 +253,7 @@ impl StreamingAsrEngine for SherpaStreamingAsr {
 const INV_I16_SCALE: f32 = 1.0 / 32768.0;
 
 struct ZipformerStreamSession {
-    runtime: Arc<SherpaRuntime>,
-    recognizer: *const c_void,
+    engine: Arc<SherpaStreamingAsr>,
     stream: *const c_void,
     last_partial: String,
     scratch_f32: Vec<f32>,
@@ -263,7 +264,7 @@ unsafe impl Send for ZipformerStreamSession {}
 impl Drop for ZipformerStreamSession {
     fn drop(&mut self) {
         if !self.stream.is_null() {
-            unsafe { (self.runtime.destroy_online_stream)(self.stream) };
+            unsafe { (self.engine.runtime.destroy_online_stream)(self.stream) };
         }
     }
 }
@@ -271,7 +272,8 @@ impl Drop for ZipformerStreamSession {
 impl ZipformerStreamSession {
     fn read_text(&self) -> String {
         unsafe {
-            let res = (self.runtime.get_online_result)(self.recognizer, self.stream);
+            let res =
+                (self.engine.runtime.get_online_result)(self.engine.recognizer, self.stream);
             if res.is_null() {
                 return String::new();
             }
@@ -283,13 +285,17 @@ impl ZipformerStreamSession {
                     .trim()
                     .to_string()
             };
-            (self.runtime.destroy_online_result)(res);
+            (self.engine.runtime.destroy_online_result)(res);
             text
         }
     }
 }
 
 impl StreamingAsrSession for ZipformerStreamSession {
+    fn engine_name(&self) -> &'static str {
+        self.engine.engine_name
+    }
+
     fn accept_pcm_16k(&mut self, pcm_16k: &[i16]) -> StreamingAsrStep {
         if pcm_16k.is_empty() {
             return StreamingAsrStep::default();
@@ -298,22 +304,26 @@ impl StreamingAsrSession for ZipformerStreamSession {
         self.scratch_f32
             .extend(pcm_16k.iter().map(|&s| (s as f32) * INV_I16_SCALE));
         unsafe {
-            (self.runtime.online_accept_waveform)(
+            (self.engine.runtime.online_accept_waveform)(
                 self.stream,
                 16_000,
                 self.scratch_f32.as_ptr(),
                 self.scratch_f32.len() as c_int,
             );
-            while (self.runtime.is_online_ready)(self.recognizer, self.stream) != 0 {
-                (self.runtime.decode_online_stream)(self.recognizer, self.stream);
+            while (self.engine.runtime.is_online_ready)(self.engine.recognizer, self.stream) != 0 {
+                (self.engine.runtime.decode_online_stream)(self.engine.recognizer, self.stream);
             }
         }
 
         let text = self.read_text();
-        let is_ep = unsafe { (self.runtime.is_online_endpoint)(self.recognizer, self.stream) != 0 };
+        let is_ep = unsafe {
+            (self.engine.runtime.is_online_endpoint)(self.engine.recognizer, self.stream) != 0
+        };
 
         if is_ep {
-            unsafe { (self.runtime.reset_online_stream)(self.recognizer, self.stream) };
+            unsafe {
+                (self.engine.runtime.reset_online_stream)(self.engine.recognizer, self.stream)
+            };
             self.last_partial.clear();
             if !text.is_empty() {
                 return StreamingAsrStep {
@@ -337,15 +347,15 @@ impl StreamingAsrSession for ZipformerStreamSession {
     fn flush_final(&mut self) -> Option<String> {
         let tail = [0.0f32; 4800];
         unsafe {
-            (self.runtime.online_accept_waveform)(
+            (self.engine.runtime.online_accept_waveform)(
                 self.stream,
                 16_000,
                 tail.as_ptr(),
                 tail.len() as c_int,
             );
-            (self.runtime.online_input_finished)(self.stream);
-            while (self.runtime.is_online_ready)(self.recognizer, self.stream) != 0 {
-                (self.runtime.decode_online_stream)(self.recognizer, self.stream);
+            (self.engine.runtime.online_input_finished)(self.stream);
+            while (self.engine.runtime.is_online_ready)(self.engine.recognizer, self.stream) != 0 {
+                (self.engine.runtime.decode_online_stream)(self.engine.recognizer, self.stream);
             }
         }
         let text = self.read_text();
@@ -354,7 +364,9 @@ impl StreamingAsrSession for ZipformerStreamSession {
     }
 
     fn reset(&mut self) {
-        unsafe { (self.runtime.reset_online_stream)(self.recognizer, self.stream) };
+        unsafe {
+            (self.engine.runtime.reset_online_stream)(self.engine.recognizer, self.stream)
+        };
         self.last_partial.clear();
     }
 }
