@@ -433,7 +433,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(self
             .platforms
             .read()
-            .expect("platforms lock")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|p| p.user_id == user_id)
             .cloned()
@@ -463,7 +463,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         };
         self.platforms
             .write()
-            .expect("platforms lock")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, p.clone());
         Ok(p)
     }
@@ -477,7 +477,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         base_url: Option<&str>,
         api_key_update: Option<Option<&str>>,
     ) -> Result<ModelPlatform, String> {
-        let mut guard = self.platforms.write().expect("platforms lock");
+        let mut guard = self.platforms.write().unwrap_or_else(|e| e.into_inner());
         let p = guard
             .get_mut(platform_id)
             .filter(|p| p.user_id == user_id)
@@ -494,7 +494,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
     }
 
     fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String> {
-        let mut guard = self.platforms.write().expect("platforms lock");
+        let mut guard = self.platforms.write().unwrap_or_else(|e| e.into_inner());
         if guard
             .get(platform_id)
             .map(|p| p.user_id == user_id)
@@ -503,7 +503,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
             guard.remove(platform_id);
             self.models
                 .write()
-                .expect("models lock")
+                .unwrap_or_else(|e| e.into_inner())
                 .retain(|_, m| !(m.user_id == user_id && m.platform_id == platform_id));
             Ok(())
         } else {
@@ -515,7 +515,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(self
             .models
             .read()
-            .expect("models lock")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|m| m.user_id == user_id && (include_disabled || m.enabled))
             .cloned()
@@ -528,13 +528,13 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         }
         self.models
             .write()
-            .expect("models lock")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(model.id.clone(), model.clone());
         Ok(model)
     }
 
     fn update_model(&self, model: UserModel) -> Result<UserModel, String> {
-        let mut guard = self.models.write().expect("models lock");
+        let mut guard = self.models.write().unwrap_or_else(|e| e.into_inner());
         if !guard
             .get(&model.id)
             .map(|m| m.user_id == model.user_id)
@@ -552,7 +552,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         model_id: &str,
         enabled: bool,
     ) -> Result<UserModel, String> {
-        let mut guard = self.models.write().expect("models lock");
+        let mut guard = self.models.write().unwrap_or_else(|e| e.into_inner());
         let m = guard
             .get_mut(model_id)
             .filter(|m| m.user_id == user_id)
@@ -563,7 +563,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
     }
 
     fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String> {
-        let mut guard = self.models.write().expect("models lock");
+        let mut guard = self.models.write().unwrap_or_else(|e| e.into_inner());
         if guard
             .get(model_id)
             .map(|m| m.user_id == user_id)
@@ -580,7 +580,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(self
             .roles
             .read()
-            .expect("roles lock")
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|((uid, _), _)| uid == user_id)
             .map(|((_, role), model_id)| RoleBinding {
@@ -591,7 +591,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
     }
 
     fn set_role_binding(&self, user_id: &str, role: &str, model_id: &str) -> Result<(), String> {
-        let mut guard = self.roles.write().expect("roles lock");
+        let mut guard = self.roles.write().unwrap_or_else(|e| e.into_inner());
         if model_id.trim().is_empty() {
             guard.remove(&(user_id.to_string(), role.to_string()));
         } else {

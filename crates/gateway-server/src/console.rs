@@ -178,14 +178,14 @@ impl ConsoleStore for InMemoryConsoleStore {
     fn upsert_credential(&self, cred: StoredCredential) {
         self.credentials
             .write()
-            .expect("credentials lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(cred.id.clone(), cred);
     }
 
     fn list_credentials(&self, user_id: &str) -> Vec<StoredCredential> {
         self.credentials
             .read()
-            .expect("credentials lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|c| c.user_id == user_id)
             .cloned()
@@ -193,7 +193,7 @@ impl ConsoleStore for InMemoryConsoleStore {
     }
 
     fn delete_credential(&self, user_id: &str, cred_id: &str) -> bool {
-        let mut guard = self.credentials.write().expect("credentials lock poisoned");
+        let mut guard = self.credentials.write().unwrap_or_else(|e| e.into_inner());
         match guard.get(cred_id) {
             Some(c) if c.user_id == user_id => {
                 guard.remove(cred_id);
@@ -206,14 +206,14 @@ impl ConsoleStore for InMemoryConsoleStore {
     fn upsert_role(&self, role_def: RoleDefinition) {
         self.roles
             .write()
-            .expect("roles lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(role_def.name.clone(), role_def);
     }
 
     fn list_roles(&self) -> Vec<RoleDefinition> {
         self.roles
             .read()
-            .expect("roles lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect()
@@ -222,7 +222,7 @@ impl ConsoleStore for InMemoryConsoleStore {
     fn save_announcement(&self, ann: Announcement) {
         self.announcements
             .write()
-            .expect("announcements lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(ann.id.clone(), ann);
     }
 
@@ -230,7 +230,7 @@ impl ConsoleStore for InMemoryConsoleStore {
         let mut list: Vec<Announcement> = self
             .announcements
             .read()
-            .expect("announcements lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|a| !only_active || a.active)
             .cloned()

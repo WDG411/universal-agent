@@ -105,7 +105,7 @@ impl Default for InMemoryReleaseStore {
 
 impl ReleaseStore for InMemoryReleaseStore {
     fn save_release(&self, release: AndroidRelease) {
-        let mut guard = self.releases.write().expect("releases lock poisoned");
+        let mut guard = self.releases.write().unwrap_or_else(|e| e.into_inner());
         guard.retain(|r| r.version != release.version);
         guard.push(release);
         guard.sort_by(|a, b| {
@@ -118,7 +118,7 @@ impl ReleaseStore for InMemoryReleaseStore {
     fn latest_release(&self) -> Option<AndroidRelease> {
         self.releases
             .read()
-            .expect("releases lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .first()
             .cloned()
     }
@@ -126,7 +126,7 @@ impl ReleaseStore for InMemoryReleaseStore {
     fn list_releases(&self) -> Vec<AndroidRelease> {
         self.releases
             .read()
-            .expect("releases lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 }

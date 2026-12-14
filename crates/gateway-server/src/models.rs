@@ -103,14 +103,14 @@ impl ModelStore for InMemoryModelStore {
     fn upsert_model(&self, entry: ModelCatalogEntry) {
         self.catalog
             .write()
-            .expect("catalog lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(entry.id.clone(), entry);
     }
 
     fn get_model(&self, model_id: &str) -> Option<ModelCatalogEntry> {
         self.catalog
             .read()
-            .expect("catalog lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(model_id)
             .cloned()
     }
@@ -118,7 +118,7 @@ impl ModelStore for InMemoryModelStore {
     fn list_models(&self, include_disabled: bool) -> Vec<ModelCatalogEntry> {
         self.catalog
             .read()
-            .expect("catalog lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|m| include_disabled || m.enabled)
             .cloned()
@@ -133,7 +133,7 @@ impl ModelStore for InMemoryModelStore {
         tokens: u64,
         limit: u64,
     ) -> Result<QuotaUsage, ModelError> {
-        let mut guard = self.usage.write().expect("usage lock poisoned");
+        let mut guard = self.usage.write().unwrap_or_else(|e| e.into_inner());
         let key = (
             user_id.to_string(),
             model_id.to_string(),
@@ -164,7 +164,7 @@ impl ModelStore for InMemoryModelStore {
     fn get_usage(&self, user_id: &str, model_id: &str, day_key: &str) -> Option<QuotaUsage> {
         self.usage
             .read()
-            .expect("usage lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&(
                 user_id.to_string(),
                 model_id.to_string(),

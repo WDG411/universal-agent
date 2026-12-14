@@ -2315,6 +2315,148 @@ impl GatewayApp {
         HttpResponse::sse(200, "event: ready\ndata: {\"status\":\"connected\"}\n\n".to_string())
     }
 
+    pub(crate) fn handle_chat_events_sse(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req) {
+            return resp;
+        }
+        HttpResponse::sse(200, "event: ready\ndata: {\"status\":\"connected\"}\n\n".to_string())
+    }
+
+    pub(crate) fn handle_chat_resume(&self, req: &HttpRequest) -> HttpResponse {
+        let _principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let interrupt_id = json
+            .get_str("interrupt_id")
+            .or_else(|| json.get_str("approval_id"))
+            .unwrap_or("")
+            .trim();
+        if interrupt_id.is_empty() {
+            return HttpResponse::error(400, "INVALID_INTERRUPT_ID", "interrupt_id is required");
+        }
+        let resp = self.handle_approval_decision(req, interrupt_id);
+        if resp.status >= 400 {
+            return resp;
+        }
+        let run_id = format!("resume_{}", interrupt_id);
+        let sse = format!(
+            "id: 1-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"finish_reason\":\"stop\"}}\n\n",
+            json_string(&run_id),
+        );
+        HttpResponse::sse(200, sse)
+    }
+
+    pub(crate) fn handle_voice_preview(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req) {
+            return resp;
+        }
+        let endpoint = self
+            .config
+            .cosyvoice_endpoint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+        let Some(base) = endpoint else {
+            return HttpResponse::error(
+                503,
+                "SPEECH_MODEL_UNAVAILABLE",
+                "本地语音合成服务未配置，无法生成音色试听",
+            );
+        };
+        let url = format!("{}/tts", base.trim_end_matches('/'));
+        let payload = if req.body.trim().is_empty() {
+            r#"{"text":"你好，这是语音试听测试。"}"#.to_string()
+        } else {
+            req.body.clone()
+        };
+        let out = std::process::Command::new("curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "15",
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "--data-binary",
+                "@-",
+                &url,
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                if let Some(mut stdin) = child.stdin.take() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(payload.as_bytes());
+                }
+                child.wait_with_output()
+            });
+        match out {
+            Ok(o) if o.status.success() && !o.stdout.is_empty() => {
+                HttpResponse::bytes(200, "audio/wav", o.stdout)
+            }
+            _ => HttpResponse::error(
+                503,
+                "SPEECH_MODEL_UNAVAILABLE",
+                "语音试听合成服务暂不可用，请检查本地 CosyVoice 服务状态",
+            ),
+        }
+    }
+
+    pub(crate) fn handle_voice_compat_endpoint(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req) {
+            return resp;
+        }
+        let path = req.path.split('?').next().unwrap_or(&req.path);
+        if path == "/api/voice/barge-in" {
+            return HttpResponse::json(
+                200,
+                r#"{"should_barge_in":false,"transcript":"","reason":"webrtc_vad_preferred"}"#
+                    .to_string(),
+            );
+        }
+        HttpResponse::error(
+            501,
+            "SPEECH_MODEL_UNAVAILABLE",
+            "该语音接口尚未在 Rust 网关开放，请使用 LiveKit WebRTC 实时语音通话",
+        )
+    }
+
+    pub(crate) fn handle_voice_asr_model(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req) {
+            return resp;
+        }
+        let path = req.path.split('?').next().unwrap_or(&req.path);
+        let sensevoice_ready = std::env::var("VOICE_ASR_MODEL_DIR")
+            .ok()
+            .map(|p| std::path::Path::new(&p).is_dir())
+            .unwrap_or(false);
+        let zipformer_ready = std::env::var("VOICE_STREAMING_ASR_MODEL_DIR")
+            .ok()
+            .map(|p| std::path::Path::new(&p).is_dir())
+            .unwrap_or(false);
+        if path == "/api/voice/asr-model/info" {
+            return HttpResponse::json(
+                200,
+                format!(
+                    r#"{{"sensevoice_ready":{},"zipformer_ready":{}}}"#,
+                    sensevoice_ready, zipformer_ready
+                ),
+            );
+        }
+        HttpResponse::error(
+            503,
+            "ASR_MODEL_NOT_PACKAGED",
+            "离线 ASR 模型压缩包尚未在当前 Rust 网关提供直链下载，请使用服务端流式识别模式",
+        )
+    }
+
     // ========================================================================
     // 08-Voice Alignment: Delete Profile & WebRTC Session Alias
     // ========================================================================

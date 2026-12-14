@@ -254,7 +254,7 @@ impl InMemoryConversationStore {
         if let Some(slot) = self
             .compliance_slots
             .read()
-            .expect("slots lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&conv.id)
         {
             let (st, ver) = slot.load();
@@ -264,7 +264,7 @@ impl InMemoryConversationStore {
         if let Some(reason) = self
             .compliance_reasons
             .read()
-            .expect("reasons lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&conv.id)
         {
             conv.compliance_reason = reason.clone();
@@ -285,15 +285,15 @@ impl ConversationStore for InMemoryConversationStore {
         let initial_status = conv.compliance_status;
         self.compliance_slots
             .write()
-            .expect("slots lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id.clone(), Arc::new(AtomicComplianceSlot::new(initial_status)));
         self.compliance_reasons
             .write()
-            .expect("reasons lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id.clone(), conv.compliance_reason.clone());
         self.conversations
             .write()
-            .expect("conversations lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, conv.clone());
         conv
     }
@@ -302,7 +302,7 @@ impl ConversationStore for InMemoryConversationStore {
         let conv = self
             .conversations
             .read()
-            .expect("conversations lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(id)
             .cloned()?;
         Some(self.hydrate_compliance(conv))
@@ -312,7 +312,7 @@ impl ConversationStore for InMemoryConversationStore {
         let mut items: Vec<Conversation> = self
             .conversations
             .read()
-            .expect("conversations lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|c| c.user_id == user_id)
             .cloned()
@@ -336,7 +336,7 @@ impl ConversationStore for InMemoryConversationStore {
         let mut guard = self
             .conversations
             .write()
-            .expect("conversations lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         let conv = guard.get_mut(id)?;
         conv.title = title;
         conv.updated_at = updated_at;
@@ -349,7 +349,7 @@ impl ConversationStore for InMemoryConversationStore {
         let mut guard = self
             .conversations
             .write()
-            .expect("conversations lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         let conv = guard.get_mut(id)?;
         conv.pinned_at = pinned_at;
         conv.updated_at = updated_at;
@@ -362,29 +362,29 @@ impl ConversationStore for InMemoryConversationStore {
         let removed = self
             .conversations
             .write()
-            .expect("conversations lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .remove(id)
             .is_some();
         if removed {
             self.compliance_slots
                 .write()
-                .expect("slots lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
             self.compliance_reasons
                 .write()
-                .expect("reasons lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
             self.messages
                 .write()
-                .expect("messages lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
             self.tool_calls
                 .write()
-                .expect("tool_calls lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
             self.hitl_records
                 .write()
-                .expect("hitl lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(id);
         }
         removed
@@ -401,7 +401,7 @@ impl ConversationStore for InMemoryConversationStore {
         let slot = {
             self.compliance_slots
                 .read()
-                .expect("slots lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .get(id)
                 .cloned()
                 .ok_or_else(|| ConversationError::NotFound(id.to_string()))?
@@ -415,7 +415,7 @@ impl ConversationStore for InMemoryConversationStore {
         if let Some(r) = reason {
             self.compliance_reasons
                 .write()
-                .expect("reasons lock poisoned")
+                .unwrap_or_else(|e| e.into_inner())
                 .insert(id.to_string(), Some(r));
         }
         self.get(id)
@@ -425,7 +425,7 @@ impl ConversationStore for InMemoryConversationStore {
     fn append_message(&self, msg: MessageRecord) {
         self.messages
             .write()
-            .expect("messages lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .entry(msg.conversation_id.clone())
             .or_insert_with(Vec::new)
             .push(msg);
@@ -434,7 +434,7 @@ impl ConversationStore for InMemoryConversationStore {
     fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {
         self.messages
             .read()
-            .expect("messages lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(conversation_id)
             .cloned()
             .unwrap_or_default()
@@ -443,7 +443,7 @@ impl ConversationStore for InMemoryConversationStore {
     fn append_tool_call(&self, call: ToolCallRecord) {
         self.tool_calls
             .write()
-            .expect("tool_calls lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .entry(call.conversation_id.clone())
             .or_insert_with(Vec::new)
             .push(call);
@@ -452,7 +452,7 @@ impl ConversationStore for InMemoryConversationStore {
     fn list_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord> {
         self.tool_calls
             .read()
-            .expect("tool_calls lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(conversation_id)
             .cloned()
             .unwrap_or_default()
@@ -461,7 +461,7 @@ impl ConversationStore for InMemoryConversationStore {
     fn append_hitl(&self, hitl: HitlRecord) {
         self.hitl_records
             .write()
-            .expect("hitl lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .entry(hitl.conversation_id.clone())
             .or_insert_with(Vec::new)
             .push(hitl);
@@ -475,7 +475,7 @@ impl ConversationStore for InMemoryConversationStore {
         decided_by: String,
         decided_at: u64,
     ) -> Option<HitlRecord> {
-        let mut guard = self.hitl_records.write().expect("hitl lock poisoned");
+        let mut guard = self.hitl_records.write().unwrap_or_else(|e| e.into_inner());
         let list = guard.get_mut(conversation_id)?;
         let item = list.iter_mut().find(|h| h.id == hitl_id)?;
         item.decision = decision;
@@ -487,7 +487,7 @@ impl ConversationStore for InMemoryConversationStore {
     fn list_hitl(&self, conversation_id: &str) -> Vec<HitlRecord> {
         self.hitl_records
             .read()
-            .expect("hitl lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(conversation_id)
             .cloned()
             .unwrap_or_default()

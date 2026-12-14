@@ -632,7 +632,7 @@ impl StdCipherEngine {
 
     /// Register a new key version and optionally switch it to active (key rotation).
     pub fn register_key_version(&self, version: u16, key: &[u8], make_active: bool) {
-        let mut guard = self.keys.write().expect("cipher key ring poisoned");
+        let mut guard = self.keys.write().unwrap_or_else(|e| e.into_inner());
         guard.insert(version, key.to_vec());
         if make_active {
             self.active_version.store(version, Ordering::SeqCst);
@@ -738,7 +738,7 @@ impl CipherEngine for StdCipherEngine {
 
     fn encrypt_reversible(&self, key_version: u16, plaintext: &[u8]) -> Result<String, CryptoError> {
         let master_key = {
-            let guard = self.keys.read().expect("cipher key ring poisoned");
+            let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
             guard
                 .get(&key_version)
                 .cloned()
@@ -777,7 +777,7 @@ impl CipherEngine for StdCipherEngine {
         let tag = base64url_decode(parts[4])?;
 
         let master_key = {
-            let guard = self.keys.read().expect("cipher key ring poisoned");
+            let guard = self.keys.read().unwrap_or_else(|e| e.into_inner());
             guard
                 .get(&key_version)
                 .cloned()

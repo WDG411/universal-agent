@@ -148,7 +148,7 @@ impl InMemoryUserStore {
     }
 
     pub fn set_health(&self, status: Result<(), String>) {
-        let mut guard = self.healthy.write().expect("user store health poisoned");
+        let mut guard = self.healthy.write().unwrap_or_else(|e| e.into_inner());
         *guard = status;
     }
 }
@@ -161,7 +161,7 @@ impl Default for InMemoryUserStore {
 
 impl UserStore for InMemoryUserStore {
     fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
-        let mut guard = self.users.write().expect("users lock poisoned");
+        let mut guard = self.users.write().unwrap_or_else(|e| e.into_inner());
         let uname_lc = user.username.to_ascii_lowercase();
         let email_lc = user.email.to_ascii_lowercase();
         for existing in guard.values() {
@@ -179,7 +179,7 @@ impl UserStore for InMemoryUserStore {
     fn find_by_id(&self, user_id: &str) -> Option<UserRecord> {
         self.users
             .read()
-            .expect("users lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(user_id)
             .cloned()
     }
@@ -188,7 +188,7 @@ impl UserStore for InMemoryUserStore {
         let needle = username_or_email.trim().to_ascii_lowercase();
         self.users
             .read()
-            .expect("users lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .find(|u| {
                 u.username.to_ascii_lowercase() == needle || u.email.to_ascii_lowercase() == needle
@@ -200,7 +200,7 @@ impl UserStore for InMemoryUserStore {
         let mut list: Vec<UserRecord> = self
             .users
             .read()
-            .expect("users lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
@@ -215,7 +215,7 @@ impl UserStore for InMemoryUserStore {
         key_version: u16,
         updated_at: u64,
     ) -> Result<UserRecord, AuthError> {
-        let mut guard = self.users.write().expect("users lock poisoned");
+        let mut guard = self.users.write().unwrap_or_else(|e| e.into_inner());
         let user = guard
             .get_mut(user_id)
             .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))?;
@@ -231,7 +231,7 @@ impl UserStore for InMemoryUserStore {
         role: Role,
         updated_at: u64,
     ) -> Result<UserRecord, AuthError> {
-        let mut guard = self.users.write().expect("users lock poisoned");
+        let mut guard = self.users.write().unwrap_or_else(|e| e.into_inner());
         let user = guard
             .get_mut(user_id)
             .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))?;
@@ -243,7 +243,7 @@ impl UserStore for InMemoryUserStore {
     fn ping(&self) -> Result<(), String> {
         self.healthy
             .read()
-            .expect("user store health poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 }
@@ -277,20 +277,20 @@ impl Default for InMemorySessionStore {
 
 impl SessionStore for InMemorySessionStore {
     fn save_session(&self, session: SessionRecord) {
-        let mut guard = self.sessions.write().expect("sessions lock poisoned");
+        let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         guard.insert(session.session_id.clone(), session);
     }
 
     fn get_session(&self, session_id: &str) -> Option<SessionRecord> {
         self.sessions
             .read()
-            .expect("sessions lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(session_id)
             .cloned()
     }
 
     fn revoke_session(&self, session_id: &str, revoked_at: u64) -> bool {
-        let mut guard = self.sessions.write().expect("sessions lock poisoned");
+        let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         if let Some(sess) = guard.get_mut(session_id) {
             if sess.revoked_at.is_none() {
                 sess.revoked_at = Some(revoked_at);
@@ -302,7 +302,7 @@ impl SessionStore for InMemorySessionStore {
     }
 
     fn revoke_all_for_user(&self, user_id: &str, revoked_at: u64) -> usize {
-        let mut guard = self.sessions.write().expect("sessions lock poisoned");
+        let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         let mut count = 0usize;
         for sess in guard.values_mut() {
             if sess.user_id == user_id && sess.revoked_at.is_none() {
@@ -376,7 +376,7 @@ impl AuthService {
         let mut guard = self
             .email_codes
             .write()
-            .expect("email_codes lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = guard.get(&email_norm) {
             let elapsed = now.saturating_sub(existing.issued_at);
             if elapsed < 60 {
@@ -413,7 +413,7 @@ impl AuthService {
         let mut guard = self
             .email_codes
             .write()
-            .expect("email_codes lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         let entry = guard.get(&email_norm).cloned().ok_or_else(|| {
             AuthError::InvalidVerificationCode("code not found or expired".to_string())
         })?;
@@ -617,7 +617,7 @@ impl AuthService {
         ttl_secs: u64,
     ) {
         let exp = unix_now_secs() + ttl_secs;
-        let mut map = self.mem_refresh_tokens.write().expect("refresh lock poisoned");
+        let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
         map.insert(
             token_hash.to_string(),
             (session_id.to_string(), user_id.to_string(), exp, false),
@@ -631,7 +631,7 @@ impl AuthService {
         ttl_secs: u64,
     ) -> Result<(String, String), String> {
         let now = unix_now_secs();
-        let mut map = self.mem_refresh_tokens.write().expect("refresh lock poisoned");
+        let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
         let (sid, uid, exp, used) = match map.get(old_hash).cloned() {
             Some(v) => v,
             None => return Err("INVALID_REFRESH_TOKEN".to_string()),
@@ -656,7 +656,7 @@ impl AuthService {
     }
 
     pub fn revoke_mem_refresh_token(&self, token_hash: &str) {
-        let mut map = self.mem_refresh_tokens.write().expect("refresh lock poisoned");
+        let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
         if let Some((sid, _, _, _)) = map.remove(token_hash) {
             map.retain(|_, (s, _, _, _)| s != &sid);
             self.sessions.revoke_session(&sid, unix_now_secs());

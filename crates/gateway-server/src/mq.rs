@@ -144,7 +144,7 @@ impl OutboxStore for InMemoryOutboxStore {
         };
         self.events
             .write()
-            .expect("outbox lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(id, ev.clone());
         ev
     }
@@ -156,7 +156,7 @@ impl OutboxStore for InMemoryOutboxStore {
         lease_ttl_secs: u64,
         now: u64,
     ) -> Vec<OutboxEvent> {
-        let mut guard = self.events.write().expect("outbox lock poisoned");
+        let mut guard = self.events.write().unwrap_or_else(|e| e.into_inner());
         let mut claimed = Vec::new();
         for ev in guard.values_mut() {
             if claimed.len() >= batch_size {
@@ -178,7 +178,7 @@ impl OutboxStore for InMemoryOutboxStore {
     }
 
     fn apply_write_backs(&self, updates: &[OutboxWriteBack]) {
-        let mut guard = self.events.write().expect("outbox lock poisoned");
+        let mut guard = self.events.write().unwrap_or_else(|e| e.into_inner());
         for upd in updates {
             match upd {
                 OutboxWriteBack::MarkPublished { id, published_at } => {
@@ -219,7 +219,7 @@ impl OutboxStore for InMemoryOutboxStore {
     fn get(&self, id: u64) -> Option<OutboxEvent> {
         self.events
             .read()
-            .expect("outbox lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&id)
             .cloned()
     }
@@ -400,7 +400,7 @@ impl InMemoryMilvusClient {
     }
 
     pub fn seed_entities(&self, collection: &str, ids: &[&str]) {
-        let mut guard = self.collections.write().expect("milvus lock poisoned");
+        let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
         let set = guard
             .entry(collection.to_string())
             .or_insert_with(BTreeSet::new);
@@ -410,7 +410,7 @@ impl InMemoryMilvusClient {
     }
 
     pub fn set_health(&self, status: Result<(), String>) {
-        *self.healthy.write().expect("milvus health poisoned") = status;
+        *self.healthy.write().unwrap_or_else(|e| e.into_inner()) = status;
     }
 
     pub fn delete_call_count(&self) -> u64 {
@@ -420,7 +420,7 @@ impl InMemoryMilvusClient {
     pub fn remaining_count(&self, collection: &str) -> usize {
         self.collections
             .read()
-            .expect("milvus lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(collection)
             .map(|s| s.len())
             .unwrap_or(0)
@@ -437,7 +437,7 @@ impl MilvusClient for InMemoryMilvusClient {
     fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
         self.health_check()?;
         self.delete_calls.fetch_add(1, Ordering::Relaxed);
-        let mut guard = self.collections.write().expect("milvus lock poisoned");
+        let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
         let mut removed = 0usize;
         if let Some(set) = guard.get_mut(collection) {
             for id in ids {
@@ -452,7 +452,7 @@ impl MilvusClient for InMemoryMilvusClient {
     fn health_check(&self) -> Result<(), String> {
         self.healthy
             .read()
-            .expect("milvus health poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 }
@@ -474,7 +474,7 @@ impl InMemoryMinioClient {
     }
 
     pub fn seed_objects(&self, bucket: &str, keys: &[&str]) {
-        let mut guard = self.buckets.write().expect("minio lock poisoned");
+        let mut guard = self.buckets.write().unwrap_or_else(|e| e.into_inner());
         let set = guard.entry(bucket.to_string()).or_insert_with(BTreeSet::new);
         for k in keys {
             set.insert((*k).to_string());
@@ -482,7 +482,7 @@ impl InMemoryMinioClient {
     }
 
     pub fn set_health(&self, status: Result<(), String>) {
-        *self.healthy.write().expect("minio health poisoned") = status;
+        *self.healthy.write().unwrap_or_else(|e| e.into_inner()) = status;
     }
 
     pub fn delete_call_count(&self) -> u64 {
@@ -492,7 +492,7 @@ impl InMemoryMinioClient {
     pub fn remaining_count(&self, bucket: &str) -> usize {
         self.buckets
             .read()
-            .expect("minio lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(bucket)
             .map(|s| s.len())
             .unwrap_or(0)
@@ -509,7 +509,7 @@ impl MinioClient for InMemoryMinioClient {
     fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
         self.health_check()?;
         self.delete_calls.fetch_add(1, Ordering::Relaxed);
-        let mut guard = self.buckets.write().expect("minio lock poisoned");
+        let mut guard = self.buckets.write().unwrap_or_else(|e| e.into_inner());
         let mut removed = 0usize;
         if let Some(set) = guard.get_mut(bucket) {
             for k in keys {
@@ -522,7 +522,7 @@ impl MinioClient for InMemoryMinioClient {
     }
 
     fn health_check(&self) -> Result<(), String> {
-        self.healthy.read().expect("minio health poisoned").clone()
+        self.healthy.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -548,14 +548,14 @@ impl IdempotencyStore for InMemoryIdempotencyStore {
     fn is_processed(&self, event_id: &str) -> bool {
         self.done
             .read()
-            .expect("idempotency lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .contains(event_id)
     }
 
     fn mark_processed(&self, event_id: &str) {
         self.done
             .write()
-            .expect("idempotency lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .insert(event_id.to_string());
     }
 }

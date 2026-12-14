@@ -145,7 +145,7 @@ impl InMemoryRedisStreamBackend {
     }
 
     pub fn set_health(&self, status: Result<(), String>) {
-        let mut guard = self.healthy.write().expect("redis health lock poisoned");
+        let mut guard = self.healthy.write().unwrap_or_else(|e| e.into_inner());
         *guard = status;
     }
 
@@ -179,7 +179,7 @@ impl RedisStreamBackend for InMemoryRedisStreamBackend {
         event: EventKind,
         data_json: String,
     ) -> Result<StreamEvent, StreamError> {
-        let mut streams = self.streams.write().expect("redis streams lock poisoned");
+        let mut streams = self.streams.write().unwrap_or_else(|e| e.into_inner());
         let id = self.next_id();
         let entry = StreamEvent {
             id,
@@ -200,7 +200,7 @@ impl RedisStreamBackend for InMemoryRedisStreamBackend {
         after_id: Option<StreamId>,
         limit: usize,
     ) -> Result<Vec<StreamEvent>, StreamError> {
-        let streams = self.streams.read().expect("redis streams lock poisoned");
+        let streams = self.streams.read().unwrap_or_else(|e| e.into_inner());
         let entries = match streams.get(stream_key) {
             Some(v) => v,
             None => return Ok(Vec::new()),
@@ -222,7 +222,7 @@ impl RedisStreamBackend for InMemoryRedisStreamBackend {
     }
 
     fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
-        let mut streams = self.streams.write().expect("redis streams lock poisoned");
+        let mut streams = self.streams.write().unwrap_or_else(|e| e.into_inner());
         if let Some(entries) = streams.get_mut(stream_key) {
             if entries.len() > max_len {
                 let drop_count = entries.len() - max_len;
@@ -236,7 +236,7 @@ impl RedisStreamBackend for InMemoryRedisStreamBackend {
     fn ping(&self) -> Result<(), String> {
         self.healthy
             .read()
-            .expect("redis health lock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 }

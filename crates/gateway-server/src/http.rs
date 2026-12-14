@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::auth::{AuthError, AuthPrincipal, AuthService, Role};
 use crate::config::GatewayConfig;
@@ -183,6 +185,7 @@ pub struct HttpResponse {
     pub content_type: String,
     pub extra_headers: Vec<(String, String)>,
     pub body: String,
+    pub raw_body: Option<Vec<u8>>,
 }
 
 impl HttpResponse {
@@ -192,6 +195,7 @@ impl HttpResponse {
             content_type: "application/json; charset=utf-8".to_string(),
             extra_headers: Vec::new(),
             body,
+            raw_body: None,
         }
     }
 
@@ -201,6 +205,17 @@ impl HttpResponse {
             content_type: "text/event-stream; charset=utf-8".to_string(),
             extra_headers: Vec::new(),
             body,
+            raw_body: None,
+        }
+    }
+
+    pub fn bytes(status: u16, content_type: &str, bytes: Vec<u8>) -> Self {
+        Self {
+            status,
+            content_type: content_type.to_string(),
+            extra_headers: Vec::new(),
+            body: String::new(),
+            raw_body: Some(bytes),
         }
     }
 
@@ -235,7 +250,9 @@ impl HttpResponse {
             403 => "Forbidden",
             404 => "Not Found",
             409 => "Conflict",
+            413 => "Payload Too Large",
             429 => "Too Many Requests",
+            501 => "Not Implemented",
             502 => "Bad Gateway",
             503 => "Service Unavailable",
             _ => "Internal Server Error",
@@ -407,12 +424,24 @@ impl GatewayApp {
             ("GET", "/api/chat-thread/messages") => self.handle_android_chat_thread_messages(req),
             ("GET", "/api/chat-thread/state") => self.handle_chat_thread_state(req),
             ("POST", "/api/chat/stream") => self.handle_chat_stream_alias(req),
+            ("GET", "/api/chat/events") => self.handle_chat_events_sse(req),
+            ("POST", "/api/chat/resume") => self.handle_chat_resume(req),
             ("GET", "/api/voice/voices") => self.handle_list_voices_real(req),
             ("POST", "/api/voice/sessions") | ("POST", "/api/voice/webrtc/session") => {
                 self.handle_create_voice_session_real(req)
             }
             ("POST", "/api/voice/delete") => self.handle_voice_delete(req),
             ("GET", "/api/voice/config") => self.handle_android_voice_config_real(req),
+            ("POST", "/api/voice/preview") => self.handle_voice_preview(req),
+            ("POST", "/api/voice/barge-in")
+            | ("POST", "/api/voice/enroll")
+            | ("POST", "/api/voice/import-onnx")
+            | ("POST", "/api/voice/chat/stream") => self.handle_voice_compat_endpoint(req),
+            ("GET", "/api/voice/asr-model/info")
+            | ("GET", "/api/voice/asr-model/download")
+            | ("GET", "/api/voice/asr-model/streaming-zipformer/download") => {
+                self.handle_voice_asr_model(req)
+            }
             ("GET", "/api/knowledge/bases") => self.handle_knowledge_list_aligned(req),
             ("POST", "/api/knowledge/bases") | ("POST", "/api/knowledge/create") => {
                 self.handle_knowledge_create_aligned(req)
@@ -1187,6 +1216,176 @@ impl GatewayApp {
             json_string(finish_reason),
         ));
         HttpResponse::sse(200, sse)
+    }
+
+    /// True incremental HTTP/1.1 chunked SSE streaming for live TCP connections.
+    /// Returns `Ok(())` once the chunked SSE response has been written to `stream`,
+    /// or `Err(HttpResponse)` if validation/auth failed before headers were sent.
+    pub(crate) fn handle_stream_message_live(
+        &self,
+        req: &HttpRequest,
+        conv_id: &str,
+        stream: &mut TcpStream,
+    ) -> Result<(), HttpResponse> {
+        let principal = self.authenticate(req)?;
+        let is_admin = principal.role == Role::Admin;
+        if let Err(e) =
+            self.conversations
+                .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
+        {
+            let code = if matches!(e, ConversationError::Forbidden) {
+                403
+            } else {
+                404
+            };
+            return Err(HttpResponse::error(
+                code,
+                "CONVERSATION_ACCESS_ERROR",
+                &e.to_string(),
+            ));
+        }
+        let json = parse_json(&req.body)
+            .map_err(|e| HttpResponse::error(400, "INVALID_JSON", &e.to_string()))?;
+        let content = json
+            .get_str("content")
+            .or_else(|| json.get_str("message"))
+            .unwrap_or("")
+            .trim();
+        let requested_model = json
+            .get_str("model_id")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                json.get("models").and_then(|m| {
+                    m.get_str("normal")
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| m.get_str("chat").filter(|s| !s.trim().is_empty()))
+                        .or_else(|| m.get_str("chitchat").filter(|s| !s.trim().is_empty()))
+                        .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
+                })
+            });
+        if content.is_empty() {
+            return Err(HttpResponse::error(400, "EMPTY_CONTENT", "消息内容不能为空"));
+        }
+
+        let (chosen_model, target) = self
+            .model_catalog
+            .resolve_chat_target(&principal.user_id, requested_model)
+            .map_err(|msg| HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg))?;
+
+        let user_msg = self
+            .conversations
+            .add_message(conv_id, "user", content)
+            .map_err(|e| HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()))?;
+
+        let history: Vec<StreamChatMessage> = self
+            .conversations
+            .get_messages(conv_id)
+            .into_iter()
+            .map(|m| StreamChatMessage::new(m.role, m.content))
+            .collect();
+
+        let stream_req = StreamChatRequest::from_target(
+            &target,
+            history,
+            chosen_model.disable_thinking,
+        );
+
+        let stream_msg_id = format!("msg_live_{}", user_msg.id);
+        let run_id = format!("run_{}", stream_msg_id);
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
+            return Ok(());
+        }
+
+        let start_frame = format!(
+            "id: 1-0\nevent: run_started\ndata: {{\"type\":\"run_started\",\"run_id\":{},\"message_id\":{}}}\n\n",
+            json_string(&run_id),
+            json_string(&stream_msg_id),
+        );
+        if write_http_chunk(stream, &start_frame).is_err() {
+            return Ok(());
+        }
+
+        let mut seq: usize = 2;
+        let mut client_alive = true;
+        let stream_result = stream_chat_completion_incremental(&stream_req, |ev| {
+            let maybe_frame = match ev {
+                LlmStreamEvent::ReasoningDelta(r) if !r.is_empty() => Some(("reasoning", r)),
+                LlmStreamEvent::ContentDelta(c) if !c.is_empty() => Some(("delta", c)),
+                _ => None,
+            };
+            if let Some((ev_type, text)) = maybe_frame {
+                let frame = format!(
+                    "id: {}-0\nevent: {}\ndata: {{\"type\":{},\"message_id\":{},\"text\":{}}}\n\n",
+                    seq,
+                    ev_type,
+                    json_string(ev_type),
+                    json_string(&stream_msg_id),
+                    json_string(&text),
+                );
+                seq += 1;
+                if write_http_chunk(stream, &frame).is_err() {
+                    client_alive = false;
+                    return false;
+                }
+            }
+            true
+        });
+
+        match stream_result {
+            Ok(summary) => {
+                if let Some(ref pg) = self.pg {
+                    if summary.total_tokens > 0 {
+                        let _ = models_ext::record_model_quota_usage(
+                            pg,
+                            &principal.user_id,
+                            &chosen_model.id,
+                            summary.total_tokens,
+                        );
+                    }
+                }
+                let final_msg_id = if !summary.content.is_empty() {
+                    self.conversations
+                        .add_message(conv_id, "assistant", &summary.content)
+                        .map(|m| m.id)
+                        .unwrap_or_else(|_| stream_msg_id.clone())
+                } else {
+                    stream_msg_id.clone()
+                };
+                if client_alive {
+                    let finish_reason = if summary.finish_reason.is_empty() {
+                        "stop"
+                    } else {
+                        summary.finish_reason.as_str()
+                    };
+                    let done_frame = format!(
+                        "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}}}\n\n",
+                        seq,
+                        json_string(&run_id),
+                        json_string(&final_msg_id),
+                        json_string(finish_reason),
+                    );
+                    let _ = write_http_chunk(stream, &done_frame);
+                    let _ = stream.write_all(b"0\r\n\r\n");
+                    let _ = stream.flush();
+                }
+            }
+            Err(err) => {
+                if client_alive {
+                    let err_frame = format!(
+                        "id: {}-0\nevent: error\ndata: {{\"type\":\"error\",\"run_id\":{},\"message\":{}}}\n\n",
+                        seq,
+                        json_string(&run_id),
+                        json_string(&err),
+                    );
+                    let _ = write_http_chunk(stream, &err_frame);
+                    let _ = stream.write_all(b"0\r\n\r\n");
+                    let _ = stream.flush();
+                }
+            }
+        }
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        Ok(())
     }
 
     fn user_model_web_json(
@@ -2053,13 +2252,106 @@ impl GatewayApp {
     }
 }
 
+const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+const HTTP_READ_TIMEOUT_SECS: u64 = 30;
+const HTTP_WRITE_TIMEOUT_SECS: u64 = 600;
+
+struct ConnectionGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn write_http_chunk(stream: &mut TcpStream, data: &str) -> std::io::Result<()> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    let header = format!("{:x}\r\n", data.len());
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(data.as_bytes())?;
+    stream.write_all(b"\r\n")?;
+    stream.flush()
+}
+
+fn resolve_live_chat_stream_conv_id(req: &HttpRequest) -> Option<String> {
+    if req.method != "POST" {
+        return None;
+    }
+    let path = req.path.split('?').next().unwrap_or(&req.path);
+    if path == "/api/chat/stream" {
+        let json = parse_json(&req.body).ok()?;
+        let conv_id = json
+            .get_str("thread_id")
+            .or_else(|| json.get_str("conversation_id"))
+            .unwrap_or("")
+            .trim();
+        if conv_id.is_empty() {
+            return None;
+        }
+        return Some(conv_id.to_string());
+    }
+    if let Some(rest) = path.strip_prefix("/api/conversations/") {
+        let segs: Vec<&str> = rest.split('/').collect();
+        if matches!(segs.as_slice(), [conv_id, "messages" | "messages:stream"] if !conv_id.is_empty())
+        {
+            return Some(segs[0].to_string());
+        }
+    }
+    None
+}
+
+fn write_http_response(stream: &mut TcpStream, resp: &HttpResponse) -> std::io::Result<()> {
+    let mut extra_hdrs = String::new();
+    for (k, v) in &resp.extra_headers {
+        extra_hdrs.push_str(k);
+        extra_hdrs.push_str(": ");
+        extra_hdrs.push_str(v);
+        extra_hdrs.push_str("\r\n");
+    }
+    let body_bytes: &[u8] = match resp.raw_body.as_deref() {
+        Some(b) => b,
+        None => resp.body.as_bytes(),
+    };
+    let head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
+        resp.status,
+        HttpResponse::reason_phrase(resp.status),
+        resp.content_type,
+        body_bytes.len(),
+        extra_hdrs,
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body_bytes)?;
+    stream.flush()?;
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    Ok(())
+}
+
 /// Minimal pure-std HTTP/1.1 blocking server loop for the standalone binary entry point.
 pub fn serve_blocking(app: Arc<GatewayApp>) -> std::io::Result<()> {
     let listener = TcpListener::bind(&app.config.gateway_listen_addr)?;
+    let active_conns = Arc::new(AtomicUsize::new(0));
     for incoming in listener.incoming() {
-        if let Ok(stream) = incoming {
+        if let Ok(mut stream) = incoming {
+            let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+            if prev >= MAX_CONCURRENT_CONNECTIONS {
+                active_conns.fetch_sub(1, Ordering::AcqRel);
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                let resp = HttpResponse::error(
+                    503,
+                    "SERVER_BUSY",
+                    "gateway concurrent connection limit reached",
+                );
+                let _ = write_http_response(&mut stream, &resp);
+                continue;
+            }
             let app_ref = app.clone();
+            let guard = ConnectionGuard(active_conns.clone());
             std::thread::spawn(move || {
+                let _guard = guard;
                 let _ = handle_tcp_connection(stream, &app_ref);
             });
         }
@@ -2105,7 +2397,10 @@ fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::R
             break;
         }
         if out.len().saturating_add(chunk_len) > max_bytes {
-            break;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "PAYLOAD_TOO_LARGE",
+            ));
         }
         let mut chunk = vec![0u8; chunk_len];
         reader.read_exact(&mut chunk)?;
@@ -2117,6 +2412,8 @@ fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> std::io::R
 }
 
 fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(HTTP_READ_TIMEOUT_SECS)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(HTTP_WRITE_TIMEOUT_SECS)));
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
@@ -2160,12 +2457,46 @@ fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Re
     }
 
     if is_chunked {
-        let buf = read_chunked_body(&mut reader, 2 * 1024 * 1024)?;
-        req.body = String::from_utf8_lossy(&buf).to_string();
-    } else if content_length > 0 && content_length <= 2 * 1024 * 1024 {
+        match read_chunked_body(&mut reader, MAX_HTTP_BODY_BYTES) {
+            Ok(buf) => {
+                req.body = String::from_utf8_lossy(&buf).to_string();
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                let resp = HttpResponse::error(
+                    413,
+                    "PAYLOAD_TOO_LARGE",
+                    "request body exceeds gateway limit",
+                );
+                return write_http_response(&mut stream, &resp);
+            }
+            Err(err) => return Err(err),
+        }
+    } else if content_length > MAX_HTTP_BODY_BYTES {
+        let resp = HttpResponse::error(
+            413,
+            "PAYLOAD_TOO_LARGE",
+            "request body exceeds gateway limit",
+        );
+        return write_http_response(&mut stream, &resp);
+    } else if content_length > 0 {
         let mut buf = vec![0u8; content_length];
         reader.read_exact(&mut buf)?;
         req.body = String::from_utf8_lossy(&buf).to_string();
+    }
+
+    if let Some(conv_id) = resolve_live_chat_stream_conv_id(&req) {
+        let live_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.handle_stream_message_live(&req, &conv_id, &mut stream)
+        }));
+        match live_res {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(resp)) => return write_http_response(&mut stream, &resp),
+            Err(_) => {
+                let resp =
+                    HttpResponse::error(500, "INTERNAL_ERROR", "gateway stream handler panicked");
+                return write_http_response(&mut stream, &resp);
+            }
+        }
     }
 
     let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2177,26 +2508,7 @@ fn handle_tcp_connection(mut stream: TcpStream, app: &GatewayApp) -> std::io::Re
     if req.path.starts_with("/api/auth/") || resp.status >= 500 {
         eprintln!("[http] {} {} -> {}", req.method, req.path, resp.status);
     }
-    let mut extra_hdrs = String::new();
-    for (k, v) in &resp.extra_headers {
-        extra_hdrs.push_str(k);
-        extra_hdrs.push_str(": ");
-        extra_hdrs.push_str(v);
-        extra_hdrs.push_str("\r\n");
-    }
-    let raw = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{}",
-        resp.status,
-        HttpResponse::reason_phrase(resp.status),
-        resp.content_type,
-        resp.body.len(),
-        extra_hdrs,
-        resp.body
-    );
-    stream.write_all(raw.as_bytes())?;
-    stream.flush()?;
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    Ok(())
+    write_http_response(&mut stream, &resp)
 }
 
 #[cfg(test)]
