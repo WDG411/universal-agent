@@ -493,7 +493,11 @@ mod tests {
             ws.close(None).await.unwrap();
         });
 
-        let client = TtsClient::new(format!("http://{}", addr), String::new());
+        let client = TtsClient::new(
+            reqwest::Client::new(),
+            format!("http://{}", addr),
+            String::new(),
+        );
         let (tx, rx) = mpsc::channel(8);
         tx.send("你好世界".to_string()).await.unwrap();
         drop(tx);
