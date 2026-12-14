@@ -1,0 +1,337 @@
+//! Streaming TTS client supporting CosyVoice2 (native 24kHz PCM) and Edge-TTS (MP3 -> ffmpeg).
+//!
+//! Uses a reusable `PcmByteDecoder` scratch buffer to decode odd/arbitrary HTTP chunk
+//! boundaries into 24kHz `i16` PCM with zero per-chunk heap allocations.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use futures_util::StreamExt;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
+
+use crate::playback::PcmAudioSink;
+
+/// Resolved TTS backend route for a normalized voice identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TtsVoiceRoute {
+    CosyVoice2 { speaker: String },
+    EdgeTts { voice: String },
+}
+
+impl TtsVoiceRoute {
+    pub fn format(&self) -> &'static str {
+        match self {
+            Self::CosyVoice2 { .. } => "pcm",
+            Self::EdgeTts { .. } => "mp3",
+        }
+    }
+
+    pub fn speaker_name(&self) -> &str {
+        match self {
+            Self::CosyVoice2 { speaker } => speaker,
+            Self::EdgeTts { voice } => voice,
+        }
+    }
+}
+
+/// Normalizes an optional voice ID, defaulting to `local:cosyvoice2:my_voice`.
+pub fn normalize_voice_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "local:cosyvoice2:my_voice".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Maps a voice identifier to either `CosyVoice2` or `EdgeTts`.
+pub fn resolve_voice_route(voice_id: &str) -> TtsVoiceRoute {
+    let is_edge = voice_id.starts_with("zh-") || voice_id.starts_with("local:edge-tts:");
+    let spk = voice_id
+        .strip_prefix("local:cosyvoice2:")
+        .or_else(|| voice_id.strip_prefix("local:edge-tts:"))
+        .unwrap_or(voice_id)
+        .trim();
+    let spk = if spk.is_empty() { "my_voice" } else { spk };
+
+    if is_edge {
+        TtsVoiceRoute::EdgeTts {
+            voice: spk.to_string(),
+        }
+    } else {
+        TtsVoiceRoute::CosyVoice2 {
+            speaker: spk.to_string(),
+        }
+    }
+}
+
+/// Strips Markdown formatting symbols that should not be spoken aloud by TTS.
+pub fn clean_text_for_tts(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '*' | '`' | '#' | '~' | '>' | '|') {
+            continue;
+        }
+        out.push(ch);
+    }
+    out.trim().to_string()
+}
+
+/// Stateful s16le byte-stream decoder that reuses a single `Vec<i16>` scratch buffer.
+#[derive(Debug)]
+pub struct PcmByteDecoder {
+    carry: Option<u8>,
+    scratch: Vec<i16>,
+}
+
+impl Default for PcmByteDecoder {
+    fn default() -> Self {
+        Self::with_capacity(4096)
+    }
+}
+
+impl PcmByteDecoder {
+    pub fn with_capacity(sample_capacity: usize) -> Self {
+        Self {
+            carry: None,
+            scratch: Vec::with_capacity(sample_capacity),
+        }
+    }
+
+    /// Decodes `chunk` (combining any trailing odd byte from the previous chunk)
+    /// into the internal reusable buffer and returns a slice of decoded `i16` samples.
+    pub fn decode_chunk(&mut self, chunk: &[u8]) -> &[i16] {
+        self.scratch.clear();
+        if chunk.is_empty() {
+            return &self.scratch;
+        }
+        let needed = (chunk.len() + usize::from(self.carry.is_some())) / 2;
+        if self.scratch.capacity() < needed {
+            self.scratch.reserve(needed - self.scratch.capacity());
+        }
+
+        let mut idx = 0usize;
+        if let Some(prev) = self.carry.take() {
+            self.scratch.push(i16::from_le_bytes([prev, chunk[0]]));
+            idx = 1;
+        }
+        while idx + 1 < chunk.len() {
+            self.scratch
+                .push(i16::from_le_bytes([chunk[idx], chunk[idx + 1]]));
+            idx += 2;
+        }
+        if idx < chunk.len() {
+            self.carry = Some(chunk[idx]);
+        }
+        &self.scratch
+    }
+}
+
+/// HTTP streaming TTS client targeting the local TTS gateway (`cosyvoice-tts`).
+#[derive(Clone)]
+pub struct TtsClient {
+    http: reqwest::Client,
+    base_url: String,
+    app_secret: String,
+}
+
+impl TtsClient {
+    pub fn new(http: reqwest::Client, base_url: String, app_secret: String) -> Self {
+        Self {
+            http,
+            base_url,
+            app_secret,
+        }
+    }
+
+    /// Synthesizes a single speech clause and streams 24kHz PCM directly into `sink`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stream_clause<S: PcmAudioSink>(
+        &self,
+        voice_id: &str,
+        speed: f32,
+        text: &str,
+        sink: &S,
+        cancel: &CancellationToken,
+        turn_start: Instant,
+        first_audio_ms: &Arc<AtomicU64>,
+    ) -> Result<(), String> {
+        let route = resolve_voice_route(voice_id);
+        let url = format!("{}/tts", self.base_url.trim_end_matches('/'));
+        let payload = serde_json::json!({
+            "text": text,
+            "voice": route.speaker_name(),
+            "format": route.format(),
+            "speed": speed,
+        });
+
+        let mut req = self.http.post(&url).json(&payload);
+        if !self.app_secret.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.app_secret));
+        }
+
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            r = req.send() => r.map_err(|e| format!("TTS request failed: {}", e))?,
+        };
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("TTS HTTP {}: {}", status, body));
+        }
+
+        match route {
+            TtsVoiceRoute::EdgeTts { .. } => {
+                let mp3_bytes = tokio::select! {
+                    _ = cancel.cancelled() => return Ok(()),
+                    b = resp.bytes() => b.map_err(|e| format!("Edge TTS read error: {}", e))?,
+                };
+                let pcm_bytes = decode_mp3_to_pcm24k(&mp3_bytes).await?;
+                let mut decoder = PcmByteDecoder::with_capacity(pcm_bytes.len() / 2);
+                let samples = decoder.decode_chunk(&pcm_bytes);
+                if !samples.is_empty() {
+                    record_first_audio_ms(first_audio_ms, turn_start);
+                    sink.push_pcm24k(samples);
+                }
+                Ok(())
+            }
+            TtsVoiceRoute::CosyVoice2 { .. } => {
+                let mut byte_stream = resp.bytes_stream();
+                let mut decoder = PcmByteDecoder::default();
+
+                while let Some(chunk_res) = tokio::select! {
+                    _ = cancel.cancelled() => None,
+                    c = byte_stream.next() => c,
+                } {
+                    let chunk = chunk_res.map_err(|e| format!("CosyVoice2 stream error: {}", e))?;
+                    let samples = decoder.decode_chunk(&chunk);
+                    if !samples.is_empty() {
+                        record_first_audio_ms(first_audio_ms, turn_start);
+                        sink.push_pcm24k(samples);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[inline]
+fn record_first_audio_ms(first_audio_ms: &Arc<AtomicU64>, turn_start: Instant) {
+    let _ = first_audio_ms.compare_exchange(
+        0,
+        turn_start.elapsed().as_millis() as u64,
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
+}
+
+async fn decode_mp3_to_pcm24k(mp3: &[u8]) -> Result<Vec<u8>, String> {
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-f",
+            "s16le",
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            "pipe:1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ffmpeg spawn failed: {}", e))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(mp3)
+            .await
+            .map_err(|e| format!("ffmpeg stdin error: {}", e))?;
+    }
+    let output = child
+        .wait_with_output()
+        .await
+        .map_err(|e| format!("ffmpeg wait failed: {}", e))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ffmpeg decode failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(output.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_voice_id_defaults_to_cosyvoice_my_voice() {
+        assert_eq!(normalize_voice_id(""), "local:cosyvoice2:my_voice");
+        assert_eq!(normalize_voice_id("   "), "local:cosyvoice2:my_voice");
+        assert_eq!(
+            normalize_voice_id(" local:cosyvoice2:speaker_a "),
+            "local:cosyvoice2:speaker_a"
+        );
+    }
+
+    #[test]
+    fn resolve_voice_route_distinguishes_cosyvoice2_and_edge_tts() {
+        assert_eq!(
+            resolve_voice_route("local:cosyvoice2:my_voice"),
+            TtsVoiceRoute::CosyVoice2 {
+                speaker: "my_voice".to_string()
+            }
+        );
+        assert_eq!(
+            resolve_voice_route("local:edge-tts:zh-CN-XiaoxiaoNeural"),
+            TtsVoiceRoute::EdgeTts {
+                voice: "zh-CN-XiaoxiaoNeural".to_string()
+            }
+        );
+        assert_eq!(
+            resolve_voice_route("zh-CN-YunxiNeural"),
+            TtsVoiceRoute::EdgeTts {
+                voice: "zh-CN-YunxiNeural".to_string()
+            }
+        );
+        assert_eq!(resolve_voice_route("local:cosyvoice2:my_voice").format(), "pcm");
+        assert_eq!(resolve_voice_route("zh-CN-YunxiNeural").format(), "mp3");
+    }
+
+    #[test]
+    fn clean_text_for_tts_strips_markdown_symbols_and_trims() {
+        assert_eq!(
+            clean_text_for_tts("  ### **你好**，`世界`~>|测试|  "),
+            "你好，世界测试"
+        );
+        assert_eq!(clean_text_for_tts("***```###"), "");
+    }
+
+    #[test]
+    fn pcm_byte_decoder_handles_odd_chunk_boundaries_without_dropping_bytes() {
+        let samples = [0x0102i16, -12345i16, 32767i16, -32768i16];
+        let mut raw = Vec::new();
+        for s in samples {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let mut dec = PcmByteDecoder::with_capacity(4);
+        let mut out = Vec::new();
+        // Split across odd byte lengths: 1, 2, 3, 2
+        out.extend_from_slice(dec.decode_chunk(&raw[0..1]));
+        out.extend_from_slice(dec.decode_chunk(&raw[1..3]));
+        out.extend_from_slice(dec.decode_chunk(&raw[3..6]));
+        out.extend_from_slice(dec.decode_chunk(&raw[6..8]));
+        assert_eq!(out, samples);
+    }
+}

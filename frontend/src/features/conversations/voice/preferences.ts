@@ -1,24 +1,12 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { pickBestModel } from '@/features/models/autoSelect';
-import type { VoiceConfiguration, VoicePlaybackRequest, VoiceProfile, VoiceTransportMode } from '@/protocol/voice';
+import type { VoiceConfiguration, VoicePlaybackRequest, VoiceProfile } from '@/protocol/voice';
 
 export interface VoiceSelection {
   asrId?: string;
   voiceId?: string;
   speed?: number;
-  transportMode?: VoiceTransportMode;
-}
-
-export const VOICE_TRANSPORT_OPTIONS = [
-  { value: 'auto', label: '自动（优先 WebRTC，不可用自动回退）' },
-  { value: 'webrtc', label: '仅 WebRTC（LiveKit 低延迟）' },
-  { value: 'ws', label: '经典通道（兼容模式）' },
-] as const;
-
-export function normalizeVoiceTransportMode(mode?: string): VoiceTransportMode {
-  if (mode === 'webrtc' || mode === 'ws' || mode === 'auto') return mode;
-  return 'auto';
 }
 
 export const VOICE_SPEED_OPTIONS = [
@@ -72,7 +60,6 @@ export function resolveVoiceSelection(config?: VoiceConfiguration, selection?: V
       ? (voicePlaybackTarget(config, voiceId) ? voiceId : undefined)
       : config.voices.find((voice) => isVoiceAvailable(voice, config))?.id ?? pickBestModel(config.system_voices)?.id,
     speed: normalizeVoiceSpeed(selection?.speed),
-    transportMode: normalizeVoiceTransportMode(selection?.transportMode),
   };
 }
 

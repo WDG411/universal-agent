@@ -326,7 +326,7 @@ enum JsonValue {
     Bool(bool),
     Number(String),
     String(String),
-    Array(Vec<JsonValue>),
+    Array,
     Object(Vec<(String, JsonValue)>),
 }
 
@@ -462,15 +462,13 @@ impl<'a> JsonParser<'a> {
 
     fn parse_array(&mut self) -> Result<JsonValue, SignalingError> {
         self.next_byte(); // '['
-        let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.next_byte();
-            return Ok(JsonValue::Array(items));
+            return Ok(JsonValue::Array);
         }
         loop {
-            let val = self.parse_value()?;
-            items.push(val);
+            let _val = self.parse_value()?;
             self.skip_ws();
             match self.next_byte() {
                 Some(b',') => continue,
@@ -483,7 +481,7 @@ impl<'a> JsonParser<'a> {
                 }
             }
         }
-        Ok(JsonValue::Array(items))
+        Ok(JsonValue::Array)
     }
 
     fn parse_string(&mut self) -> Result<String, SignalingError> {

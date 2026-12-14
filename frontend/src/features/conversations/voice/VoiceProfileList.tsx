@@ -1,7 +1,7 @@
-// 个人音色下拉选择子组件：以统一 Select 下拉框呈现多个上传/复刻音色，并收敛试听、导出与删除确认交互。
+// 个人音色下拉选择子组件：以统一 Select 下拉框呈现多个已存个人音色，并收敛试听与删除确认交互。
 
 import { useState } from 'react';
-import { Download, Square, Trash2, Volume2 } from 'lucide-react';
+import { Square, Trash2, Volume2 } from 'lucide-react';
 import type { VoiceConfiguration } from '@/protocol/voice';
 import { Button } from '@/shared/components/ui/Button';
 import { Select, type SelectOption } from '@/shared/components/ui/Select';
@@ -18,7 +18,6 @@ export interface VoiceProfileListProps {
   deletingVoiceId?: string;
   onSelect: (voiceId: string) => void;
   onTogglePreview: (voiceId: string) => void;
-  onDownload: (voiceId: string, name: string) => void;
   onRequestDelete: (voiceId: string) => void;
   onCancelDelete: () => void;
   onConfirmDelete: (voiceId: string, options?: { localOnly?: boolean }) => void;
@@ -35,7 +34,6 @@ export function VoiceProfileList({
   deletingVoiceId,
   onSelect,
   onTogglePreview,
-  onDownload,
   onRequestDelete,
   onCancelDelete,
   onConfirmDelete,
@@ -46,7 +44,7 @@ export function VoiceProfileList({
     if (config.system_voices.length) return null;
     return (
       <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-center text-xs text-slate-500">
-        尚未创建个人音色，可在下方导入模型或录制样本创建
+        暂无个人音色，请先启用系统播报音色
       </p>
     );
   }
@@ -110,16 +108,6 @@ export function VoiceProfileList({
             onClick={() => onTogglePreview(currentVoice.id)}
           >
             {previewing ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
-          </Button>
-        )}
-        {currentVoice && currentVoice.is_local && (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={'下载模型包 ' + currentVoice.name}
-            onClick={() => onDownload(currentVoice.id, currentVoice.name)}
-          >
-            <Download className="size-4" />
           </Button>
         )}
         {currentVoice && !deleting && (

@@ -1,0 +1,270 @@
+//! Real-time 24kHz PCM playback queue and 20ms WebRTC audio pacer.
+//!
+//! Decouples TTS audio ingestion from the 20ms LiveKit `NativeAudioSource` tick loop,
+//! supporting click-free `SoftPause` fade-out, instant `ResumePlayback`, and `HardCancel`
+//! queue clearing with zero per-sample ring-popping overhead.
+
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use livekit::webrtc::audio_frame::AudioFrame;
+use livekit::webrtc::audio_source::native::NativeAudioSource;
+use tokio_util::sync::CancellationToken;
+
+use crate::audio::{EnvelopeState, FadeEnvelope, DEFAULT_FRAME_SAMPLES_24K, OUTPUT_SAMPLE_RATE_HZ};
+
+/// Sink abstraction allowing TTS clients to push 24kHz PCM without depending on LiveKit.
+pub trait PcmAudioSink: Send + Sync {
+    fn push_pcm24k(&self, pcm: &[i16]);
+}
+
+struct PlaybackInner {
+    samples: VecDeque<i16>,
+    soft_paused: bool,
+    fade: FadeEnvelope,
+}
+
+/// Thread-safe 24kHz mono PCM playback buffer with fade-out/mute envelope support.
+pub struct PlaybackBuffer {
+    inner: Mutex<PlaybackInner>,
+    is_speaking: AtomicBool,
+}
+
+impl Default for PlaybackBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PlaybackBuffer {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(PlaybackInner {
+                samples: VecDeque::with_capacity(OUTPUT_SAMPLE_RATE_HZ as usize * 8),
+                soft_paused: false,
+                fade: FadeEnvelope::default_output_24k(),
+            }),
+            is_speaking: AtomicBool::new(false),
+        }
+    }
+
+    pub fn push_pcm24k(&self, pcm: &[i16]) {
+        if pcm.is_empty() {
+            return;
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.samples.extend(pcm.iter().copied());
+        self.is_speaking.store(true, Ordering::Relaxed);
+    }
+
+    pub fn pending_samples(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|g| g.samples.len())
+            .unwrap_or(0)
+    }
+
+    pub fn is_speaking(&self) -> bool {
+        self.is_speaking.load(Ordering::Relaxed)
+    }
+
+    pub fn soft_pause(&self, fade_out_ms: u32) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.soft_paused = true;
+        g.fade.trigger_fade_out(fade_out_ms);
+    }
+
+    pub fn resume(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.soft_paused = false;
+        g.fade.reset_normal();
+    }
+
+    pub fn clear_and_resume(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.samples.clear();
+        g.soft_paused = false;
+        g.fade.reset_normal();
+        self.is_speaking.store(false, Ordering::Relaxed);
+    }
+
+    /// Pops one 20ms frame (`out.len()` samples) using bulk slice copies from `VecDeque`.
+    ///
+    /// Returns `false` when the queue is empty or muted during `SoftPause`.
+    pub fn pop_frame_20ms(&self, out: &mut [i16]) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.samples.is_empty() {
+            self.is_speaking.store(false, Ordering::Relaxed);
+            return false;
+        }
+        if g.soft_paused && matches!(g.fade.state(), EnvelopeState::Muted) {
+            return false;
+        }
+
+        let n = out.len().min(g.samples.len());
+        let (front, back) = g.samples.as_slices();
+        let first = n.min(front.len());
+        out[..first].copy_from_slice(&front[..first]);
+        if n > first {
+            let second = n - first;
+            out[first..n].copy_from_slice(&back[..second]);
+        }
+        g.samples.drain(..n);
+
+        if n < out.len() {
+            out[n..].fill(0);
+        }
+
+        g.fade.apply_in_place(out);
+        if g.samples.is_empty() {
+            self.is_speaking.store(false, Ordering::Relaxed);
+        }
+        true
+    }
+}
+
+impl PcmAudioSink for PlaybackBuffer {
+    fn push_pcm24k(&self, pcm: &[i16]) {
+        PlaybackBuffer::push_pcm24k(self, pcm);
+    }
+}
+
+/// Spawns the 20ms cadence audio pacer feeding `NativeAudioSource`.
+pub fn spawn_audio_pacer(
+    source: NativeAudioSource,
+    playback: Arc<PlaybackBuffer>,
+    cancel: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(20));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut buf = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    if playback.pop_frame_20ms(&mut buf) {
+                        let frame = AudioFrame {
+                            data: Cow::Borrowed(&buf),
+                            sample_rate: OUTPUT_SAMPLE_RATE_HZ,
+                            num_channels: 1,
+                            samples_per_channel: DEFAULT_FRAME_SAMPLES_24K as u32,
+                        };
+                        let _ = source.capture_frame(&frame).await;
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_and_pop_20ms_frames_preserves_order_and_zero_pads_tail() {
+        let pb = PlaybackBuffer::new();
+        assert!(!pb.is_speaking());
+        assert_eq!(pb.pending_samples(), 0);
+
+        let input: Vec<i16> = (1..=600).collect();
+        pb.push_pcm24k(&input);
+        assert!(pb.is_speaking());
+        assert_eq!(pb.pending_samples(), 600);
+
+        let mut frame1 = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+        assert!(pb.pop_frame_20ms(&mut frame1));
+        assert_eq!(frame1[0], 1);
+        assert_eq!(frame1[479], 480);
+        assert!(pb.is_speaking());
+        assert_eq!(pb.pending_samples(), 120);
+
+        let mut frame2 = vec![99i16; DEFAULT_FRAME_SAMPLES_24K];
+        assert!(pb.pop_frame_20ms(&mut frame2));
+        assert_eq!(frame2[0], 481);
+        assert_eq!(frame2[119], 600);
+        assert!(frame2[120..].iter().all(|&s| s == 0));
+        assert!(!pb.is_speaking());
+        assert_eq!(pb.pending_samples(), 0);
+
+        assert!(!pb.pop_frame_20ms(&mut frame2));
+    }
+
+    #[test]
+    fn soft_pause_fades_out_to_muted_and_resume_restores_playback() {
+        let pb = PlaybackBuffer::new();
+        // 30ms fade-out at 24kHz = 720 samples (< 2 frames of 480 samples).
+        pb.push_pcm24k(&vec![10_000i16; DEFAULT_FRAME_SAMPLES_24K * 4]);
+        pb.soft_pause(30);
+
+        let mut frame = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+        assert!(pb.pop_frame_20ms(&mut frame));
+        assert!(frame[0] > frame[479]);
+
+        // Second frame finishes fade-out and enters Muted.
+        assert!(pb.pop_frame_20ms(&mut frame));
+        assert_eq!(frame[479], 0);
+
+        // Once muted under soft_pause, further pops yield false without draining remaining audio.
+        let remaining_before = pb.pending_samples();
+        assert!(!pb.pop_frame_20ms(&mut frame));
+        assert_eq!(pb.pending_samples(), remaining_before);
+
+        // Resume restores normal playback from where it paused.
+        pb.resume();
+        assert!(pb.pop_frame_20ms(&mut frame));
+        assert_eq!(frame[0], 10_000);
+    }
+
+    #[test]
+    fn clear_and_resume_drops_buffered_audio_and_clears_speaking_flag() {
+        let pb = PlaybackBuffer::new();
+        pb.push_pcm24k(&vec![5_000i16; 1000]);
+        pb.soft_pause(30);
+        assert!(pb.is_speaking());
+
+        pb.clear_and_resume();
+        assert!(!pb.is_speaking());
+        assert_eq!(pb.pending_samples(), 0);
+
+        let mut frame = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+        assert!(!pb.pop_frame_20ms(&mut frame));
+    }
+
+    #[test]
+    fn pop_frame_across_ring_wraparound_copies_both_slices_accurately() {
+        let pb = PlaybackBuffer::new();
+        // Push and drain repeatedly to force VecDeque internal wraparound across two slices.
+        let mut frame = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+        let mut next_val: i16 = 1;
+        for _ in 0..450 {
+            let chunk: Vec<i16> = (0..500)
+                .map(|_| {
+                    let v = next_val;
+                    next_val = next_val.wrapping_add(1);
+                    v
+                })
+                .collect();
+            pb.push_pcm24k(&chunk);
+            assert!(pb.pop_frame_20ms(&mut frame));
+        }
+
+        // Verify monotonicity of remaining buffered samples across potential split slices.
+        let mut prev: Option<i16> = None;
+        while pb.pop_frame_20ms(&mut frame) {
+            for &s in &frame {
+                if s == 0 && pb.pending_samples() == 0 {
+                    break;
+                }
+                if let Some(p) = prev {
+                    assert_eq!(s, p.wrapping_add(1));
+                }
+                prev = Some(s);
+            }
+        }
+    }
+}

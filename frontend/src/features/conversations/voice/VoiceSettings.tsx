@@ -1,4 +1,4 @@
-// 语音对话配置页：管理 ASR 模型、播报音色、语速、自定义试听台词，以及自有音色导入/导出。
+// 语音对话配置页：管理播报音色、语速、自定义试听台词与服务端纯 Rust 双轨语音引擎状态。
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -7,15 +7,12 @@ import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
 import { Select } from '@/shared/components/ui/Select';
 import {
-  deleteVoice, downloadOnnxVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
+  deleteVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
 } from './api';
 import {
-  normalizeVoiceSpeed, normalizeVoiceTransportMode, resolveVoiceSelection, useVoicePreferences, VOICE_SPEED_OPTIONS, VOICE_TRANSPORT_OPTIONS, voicePlaybackTarget,
+  normalizeVoiceSpeed, resolveVoiceSelection, useVoicePreferences, VOICE_SPEED_OPTIONS, voicePlaybackTarget,
 } from './preferences';
 import { useVoicePlayback } from './useVoicePlayback';
-import { useVoiceSample } from './useVoiceSample';
-import { VoiceEnrollmentSection } from './VoiceEnrollmentSection';
-import { VoiceOnnxImportSection } from './VoiceOnnxImportSection';
 import { VoiceProfileList } from './VoiceProfileList';
 
 const cardClass = 'overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]';
@@ -30,16 +27,11 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   const config = query.data;
   const preference = useVoicePreferences((state) => state.byAccount[accountId]);
   const select = useVoicePreferences((state) => state.select);
-  const { asrId, voiceId, speed: resolvedSpeed, transportMode: resolvedTransport } = resolveVoiceSelection(config, preference);
+  const { asrId, voiceId, speed: resolvedSpeed } = resolveVoiceSelection(config, preference);
   const speed = normalizeVoiceSpeed(resolvedSpeed);
-  const transportMode = normalizeVoiceTransportMode(resolvedTransport);
   const { playingKey, error: playbackError, play, stopPlayback, unlockPlayback } = useVoicePlayback();
-  const audio = useVoiceSample();
   const [deleteId, setDeleteId] = useState<string>();
-  const [downloadError, setDownloadError] = useState<string>();
   const [previewText, setPreviewText] = useState('');
-  const recording = audio.phase === 'recording';
-  const previewDisabled = recording || audio.phase === 'opening';
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: voiceConfigurationKey(accountId) });
   const removeProfile = useMutation({
@@ -86,15 +78,6 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
     }, speed);
   }
 
-  async function handleDownload(id: string, name: string) {
-    setDownloadError(undefined);
-    try {
-      await downloadOnnxVoice(id, name);
-    } catch (error) {
-      setDownloadError(error instanceof Error ? error.message : '下载音色包失败');
-    }
-  }
-
   if (query.isPending) {
     return (
       <p role="status" className="rounded-xl border border-slate-200/80 bg-white px-5 py-8 text-center text-sm text-slate-500">
@@ -131,23 +114,34 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
         <div className="divide-y divide-slate-100">
           <div className={rowClass}>
             <div>
-              <label htmlFor="voice-recognition-model" className={titleClass}>语音识别模型</label>
-              <p id="voice-recognition-help" className={helpClass}>用于转写聊天中的语音输入</p>
+              <span className={titleClass}>实时语音识别引擎</span>
+              <p className={helpClass}>服务端纯 Rust 双轨引擎，实时语音通话统一走 LiveKit WebRTC</p>
             </div>
-            <Select
-              id="voice-recognition-model"
-              ariaDescribedBy="voice-recognition-help"
-              value={asrId ?? ''}
-              placeholder={config.asr_models.length ? '请选择识别模型' : '尚未配置'}
-              options={config.asr_models.map(({ id, label, is_free }) => ({
-                value: id,
-                label,
-                badge: is_free ? '免费' : undefined,
-              }))}
-              onValueChange={(value) => select(accountId, { asrId: value })}
-              disabled={!config.asr_models.length}
-            />
+            <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs leading-5 text-slate-700">
+              LiveKit WebRTC · Silero VAD v5 + Streaming Zipformer 实时字幕 + SenseVoiceSmall 句尾精修
+            </div>
           </div>
+
+          {config.asr_models.length > 1 && (
+            <div className={rowClass}>
+              <div>
+                <label htmlFor="voice-recognition-model" className={titleClass}>语音识别模型</label>
+                <p id="voice-recognition-help" className={helpClass}>用于转写聊天中的语音输入</p>
+              </div>
+              <Select
+                id="voice-recognition-model"
+                ariaDescribedBy="voice-recognition-help"
+                value={asrId ?? ''}
+                placeholder="请选择识别模型"
+                options={config.asr_models.map(({ id, label, is_free }) => ({
+                  value: id,
+                  label,
+                  badge: is_free ? '免费' : undefined,
+                }))}
+                onValueChange={(value) => select(accountId, { asrId: value })}
+              />
+            </div>
+          )}
 
           <div className={rowClass}>
             <div>
@@ -160,20 +154,6 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               value={String(speed)}
               options={VOICE_SPEED_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
               onValueChange={(value) => select(accountId, { speed: normalizeVoiceSpeed(Number(value)) })}
-            />
-          </div>
-
-          <div className={rowClass}>
-            <div>
-              <label htmlFor="voice-transport-mode" className={titleClass}>通话传输通道</label>
-              <p id="voice-transport-mode-help" className={helpClass}>WebRTC 提供更低延迟与更好回声消除，异常时自动回退兼容通道</p>
-            </div>
-            <Select
-              id="voice-transport-mode"
-              ariaDescribedBy="voice-transport-mode-help"
-              value={transportMode}
-              options={VOICE_TRANSPORT_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
-              onValueChange={(value) => select(accountId, { transportMode: normalizeVoiceTransportMode(value) })}
             />
           </div>
 
@@ -217,7 +197,6 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                     <Button
                       variant="ghost" size="icon"
                       aria-label={playingKey === systemVoiceId ? '停止试听系统音色' : '试听系统音色'}
-                      disabled={previewDisabled}
                       onClick={() => togglePreview(systemVoiceId)}
                     >
                       {playingKey === systemVoiceId ? <Square className="size-3.5" /> : <Volume2 className="size-4" />}
@@ -229,14 +208,13 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                 config={config}
                 selectedVoiceId={voiceId}
                 playingKey={playingKey}
-                previewDisabled={previewDisabled}
+                previewDisabled={false}
                 deleteId={deleteId}
                 isDeleting={removeProfile.isPending}
                 remoteDeleteFailed={remoteDeleteFailed}
                 deletingVoiceId={removeProfile.variables?.voice_id}
                 onSelect={(id) => select(accountId, { voiceId: id })}
                 onTogglePreview={togglePreview}
-                onDownload={(id, name) => void handleDownload(id, name)}
                 onRequestDelete={(id) => { removeProfile.reset(); setDeleteId(id); }}
                 onCancelDelete={() => { setDeleteId(undefined); removeProfile.reset(); }}
                 onConfirmDelete={(id, options) => {
@@ -245,31 +223,11 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                 }}
               />
               {playbackError && <p role="alert" className="mt-2 text-xs text-red-700">{playbackError}</p>}
-              {downloadError && <p role="alert" className="mt-2 text-xs text-red-700">{downloadError}</p>}
               {removeProfile.error && !remoteDeleteFailed && <p role="alert" className="mt-2 text-xs text-red-700">{removeProfile.error.message}</p>}
             </div>
           </div>
         </div>
       </section>
-
-      <VoiceOnnxImportSection
-        onImported={(voice) => {
-          select(accountId, { voiceId: voice.id });
-          void refresh();
-        }}
-      />
-
-      {config.tts_models.length > 0 && (
-        <VoiceEnrollmentSection
-          ttsModels={config.tts_models}
-          audio={audio}
-          onStopPlayback={stopPlayback}
-          onEnrolled={(voice) => {
-            select(accountId, { voiceId: voice.id });
-            void refresh();
-          }}
-        />
-      )}
     </div>
   );
 }

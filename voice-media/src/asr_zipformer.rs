@@ -168,15 +168,19 @@ impl StreamingAsrEngine for ZipformerStreamingAsr {
             recognizer: self.recognizer,
             stream,
             last_partial: String::new(),
+            scratch_f32: Vec::with_capacity(640),
         }))
     }
 }
+
+const INV_I16_SCALE: f32 = 1.0 / 32768.0;
 
 struct ZipformerStreamSession {
     runtime: Arc<SherpaRuntime>,
     recognizer: *const c_void,
     stream: *const c_void,
     last_partial: String,
+    scratch_f32: Vec<f32>,
 }
 
 unsafe impl Send for ZipformerStreamSession {}
@@ -215,13 +219,15 @@ impl StreamingAsrSession for ZipformerStreamSession {
         if pcm_16k.is_empty() {
             return StreamingAsrStep::default();
         }
-        let samples: Vec<f32> = pcm_16k.iter().map(|&s| (s as f32) / 32768.0).collect();
+        self.scratch_f32.clear();
+        self.scratch_f32
+            .extend(pcm_16k.iter().map(|&s| (s as f32) * INV_I16_SCALE));
         unsafe {
             (self.runtime.online_accept_waveform)(
                 self.stream,
                 16_000,
-                samples.as_ptr(),
-                samples.len() as c_int,
+                self.scratch_f32.as_ptr(),
+                self.scratch_f32.len() as c_int,
             );
             while (self.runtime.is_online_ready)(self.recognizer, self.stream) != 0 {
                 (self.runtime.decode_online_stream)(self.recognizer, self.stream);

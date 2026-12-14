@@ -660,12 +660,13 @@ impl GatewayApp {
             .filter(|s| !s.trim().is_empty())
         {
             let health_url = format!("{}/health", base.trim_end_matches('/'));
-            if let Ok(out) = std::process::Command::new("curl")
-                .args(["-sS", "--max-time", "2", &health_url])
-                .output()
-            {
-                if out.status.success() {
-                    if let Ok(val) = parse_json(&String::from_utf8_lossy(&out.stdout)) {
+            if let Ok(resp) = crate::infra::internal_http::get_bytes(
+                &health_url,
+                &[],
+                std::time::Duration::from_secs(2),
+            ) {
+                if resp.is_success() {
+                    if let Ok(val) = parse_json(&resp.text_lossy()) {
                         if let Some(crate::json::JsonValue::Array(speakers)) = val.get("speakers") {
                             for item in speakers {
                                 if let Some(spk) = item.as_str() {
@@ -1414,38 +1415,18 @@ impl GatewayApp {
 }
 
 fn dispatch_voice_media_join(host: &str, secret: &str, body: &str) -> Result<(), String> {
-    use std::io::{Read, Write};
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Duration;
-
-    let addr = host
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {} failed: {}", host, e))?
-        .next()
-        .ok_or_else(|| format!("no address resolved for {}", host))?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-        .map_err(|e| format!("connect {} failed: {}", host, e))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-
-    let req_bytes = format!(
-        "POST /v1/sessions/join HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nX-Internal-Secret: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        host,
-        secret,
-        body.len(),
-        body,
-    );
-    stream
-        .write_all(req_bytes.as_bytes())
-        .map_err(|e| format!("write failed: {}", e))?;
-    let _ = stream.flush();
-
-    let mut resp = Vec::new();
-    let _ = stream.read_to_end(&mut resp);
-    let head = String::from_utf8_lossy(&resp);
-    let status_line = head.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") && !status_line.contains(" 202 ") {
-        return Err(format!("voice-media returned: {}", status_line));
+    let url = format!("http://{}/v1/sessions/join", host.trim_end_matches('/'));
+    let resp = crate::infra::internal_http::post_bytes(
+        &url,
+        &[
+            ("Content-Type", "application/json"),
+            ("X-Internal-Secret", secret),
+        ],
+        body.as_bytes(),
+        std::time::Duration::from_secs(3),
+    )?;
+    if resp.status != 200 && resp.status != 202 {
+        return Err(format!("voice-media returned HTTP {}", resp.status));
     }
     Ok(())
 }

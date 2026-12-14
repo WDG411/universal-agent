@@ -1,0 +1,309 @@
+//! Gateway LLM SSE streaming client and low-latency clause splitter.
+//!
+//! Streams assistant delta tokens from `gateway-server` (`/api/chat/stream`),
+//! forwards raw deltas to a caller-provided callback (for live subtitles), and
+//! splits text into natural speech clauses optimized for minimal TTFA.
+
+use futures_util::StreamExt;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// Request payload for a single LLM chat turn.
+#[derive(Debug, Clone)]
+pub struct ChatTurnRequest {
+    pub thread_id: String,
+    pub user_text: String,
+    pub models: serde_json::Map<String, serde_json::Value>,
+    pub user_jwt: String,
+}
+
+/// Parsed SSE event emitted by `gateway-server` `/api/chat/stream`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SseChatEvent {
+    Delta(String),
+    Error(String),
+}
+
+/// Incremental SSE line buffer parser for `/api/chat/stream`.
+#[derive(Debug, Default)]
+pub struct SseLineParser {
+    line_buf: String,
+    cur_event: String,
+}
+
+impl SseLineParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feeds raw UTF-8 bytes and returns any complete parsed events.
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseChatEvent> {
+        self.line_buf.push_str(&String::from_utf8_lossy(bytes));
+        let mut events = Vec::new();
+
+        while let Some(nl_pos) = self.line_buf.find('\n') {
+            let line_end = if nl_pos > 0 && self.line_buf.as_bytes()[nl_pos - 1] == b'\r' {
+                nl_pos - 1
+            } else {
+                nl_pos
+            };
+            let raw_line = &self.line_buf[..line_end];
+
+            if raw_line.is_empty() {
+                self.cur_event.clear();
+            } else if let Some(ev_name) = raw_line.strip_prefix("event:") {
+                self.cur_event.clear();
+                self.cur_event.push_str(ev_name.trim());
+            } else if let Some(data_str) = raw_line.strip_prefix("data:") {
+                let data_str = data_str.trim();
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(data_str) {
+                    let ev_type = val
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(self.cur_event.as_str());
+                    if ev_type == "delta" {
+                        if let Some(delta) = val.get("text").and_then(|v| v.as_str()) {
+                            if !delta.is_empty() {
+                                events.push(SseChatEvent::Delta(delta.to_string()));
+                            }
+                        }
+                    } else if ev_type == "error" {
+                        let msg = val
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("模型回复异常")
+                            .to_string();
+                        events.push(SseChatEvent::Error(msg));
+                    }
+                }
+            }
+
+            self.line_buf.drain(..=nl_pos);
+        }
+
+        events
+    }
+}
+
+/// Low-latency clause splitter with an aggressive first-clause threshold for fast TTFA.
+#[derive(Debug, Default)]
+pub struct ClauseSplitter {
+    buf: String,
+    first_clause_sent: bool,
+}
+
+impl ClauseSplitter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_delta(&mut self, delta: &str) {
+        self.buf.push_str(delta);
+    }
+
+    /// Pops the next ready clause if a punctuation or length boundary has been reached.
+    pub fn pop_ready(&mut self) -> Option<String> {
+        let clause = pop_ready_clause(&mut self.buf, !self.first_clause_sent)?;
+        self.first_clause_sent = true;
+        Some(clause)
+    }
+
+    /// Flushes any trailing non-empty text remaining at the end of the LLM stream.
+    pub fn finish(&mut self) -> Option<String> {
+        let trimmed = self.buf.trim().to_string();
+        self.buf.clear();
+        if trimmed.is_empty() {
+            None
+        } else {
+            self.first_clause_sent = true;
+            Some(trimmed)
+        }
+    }
+}
+
+/// Pops one ready speech clause from `buf` according to first-clause vs steady-state thresholds.
+pub fn pop_ready_clause(buf: &mut String, is_first: bool) -> Option<String> {
+    let min_chars = if is_first { 6 } else { 14 };
+    let max_chars = if is_first { 24 } else { 42 };
+    let mut char_count = 0usize;
+    let mut split_byte = None;
+
+    for (idx, ch) in buf.char_indices() {
+        char_count += 1;
+        let is_hard_punct = matches!(ch, '。' | '！' | '？' | '；' | '\n' | '!' | '?');
+        let is_soft_punct = matches!(ch, '，' | '、' | ',' | ':' | '：' | ';');
+        if is_hard_punct && char_count >= 2 {
+            split_byte = Some(idx + ch.len_utf8());
+            break;
+        }
+        if is_soft_punct && char_count >= min_chars {
+            split_byte = Some(idx + ch.len_utf8());
+            break;
+        }
+        if char_count >= max_chars {
+            split_byte = Some(idx + ch.len_utf8());
+            break;
+        }
+    }
+
+    let end = split_byte?;
+    let clause = buf[..end].trim().to_string();
+    buf.drain(..end);
+    if clause.is_empty() {
+        None
+    } else {
+        Some(clause)
+    }
+}
+
+/// HTTP SSE client for `gateway-server` chat streaming.
+#[derive(Clone)]
+pub struct GatewayLlmClient {
+    http: reqwest::Client,
+    gateway_base_url: String,
+}
+
+impl GatewayLlmClient {
+    pub fn new(http: reqwest::Client, gateway_base_url: String) -> Self {
+        Self {
+            http,
+            gateway_base_url,
+        }
+    }
+
+    /// Streams a chat turn, invoking `on_delta` for each text token and pushing
+    /// speech clauses into `clause_tx`.
+    pub async fn stream_chat_turn<F, Fut>(
+        &self,
+        req: ChatTurnRequest,
+        clause_tx: &mpsc::Sender<String>,
+        cancel: &CancellationToken,
+        mut on_delta: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(String) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let chat_url = format!(
+            "{}/api/chat/stream",
+            self.gateway_base_url.trim_end_matches('/')
+        );
+        let mut body = serde_json::Map::new();
+        body.insert("thread_id".to_string(), serde_json::Value::String(req.thread_id));
+        body.insert("content".to_string(), serde_json::Value::String(req.user_text));
+        if !req.models.is_empty() {
+            body.insert("models".to_string(), serde_json::Value::Object(req.models));
+        }
+
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Ok(()),
+            r = self.http
+                .post(&chat_url)
+                .header("Authorization", format!("Bearer {}", req.user_jwt))
+                .json(&serde_json::Value::Object(body))
+                .send() => r.map_err(|e| format!("gateway chat request failed: {}", e))?,
+        };
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(format!("gateway chat HTTP {}: {}", status, err_body));
+        }
+
+        let mut sse_stream = resp.bytes_stream();
+        let mut parser = SseLineParser::new();
+        let mut splitter = ClauseSplitter::new();
+
+        while let Some(chunk_res) = tokio::select! {
+            _ = cancel.cancelled() => None,
+            c = sse_stream.next() => c,
+        } {
+            let bytes = chunk_res.map_err(|e| format!("chat stream read error: {}", e))?;
+            for event in parser.push_bytes(&bytes) {
+                match event {
+                    SseChatEvent::Delta(delta) => {
+                        on_delta(delta.clone()).await;
+                        splitter.push_delta(&delta);
+                        while let Some(clause) = splitter.pop_ready() {
+                            if clause_tx.send(clause).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    SseChatEvent::Error(msg) => {
+                        return Err(msg);
+                    }
+                }
+            }
+        }
+
+        if !cancel.is_cancelled() {
+            if let Some(tail) = splitter.finish() {
+                let _ = clause_tx.send(tail).await;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clause_splitter_splits_first_clause_early_on_soft_and_hard_punctuation() {
+        let mut splitter = ClauseSplitter::new();
+        splitter.push_delta("好的，马上帮你查一下今天的天气情况。然后告诉你");
+
+        // First clause uses min_chars=6, so "好的，" (3 chars) doesn't split yet,
+        // wait: "好的，马上帮你查一下今天的天气情况。" hits '。' hard punct.
+        let c1 = splitter.pop_ready().expect("first clause");
+        assert_eq!(c1, "好的，马上帮你查一下今天的天气情况。");
+        assert!(splitter.pop_ready().is_none());
+
+        let tail = splitter.finish().expect("remaining tail");
+        assert_eq!(tail, "然后告诉你");
+        assert!(splitter.finish().is_none());
+    }
+
+    #[test]
+    fn clause_splitter_splits_first_clause_at_soft_punct_when_at_least_6_chars() {
+        let mut splitter = ClauseSplitter::new();
+        splitter.push_delta("今天北京晴天，最高气温二十五度。");
+
+        // 7 chars including '，' triggers early first-clause flush for low TTFA.
+        let c1 = splitter.pop_ready().expect("early soft-punct first clause");
+        assert_eq!(c1, "今天北京晴天，");
+
+        let c2 = splitter.pop_ready().expect("second hard-punct clause");
+        assert_eq!(c2, "最高气温二十五度。");
+    }
+
+    #[test]
+    fn clause_splitter_respects_max_chars_without_punctuation() {
+        let mut splitter = ClauseSplitter::new();
+        splitter.push_delta("一二三四五六七八九十一二三四五六七八九十一二三四五六");
+
+        // First clause max_chars = 24
+        let c1 = splitter.pop_ready().expect("max_chars split");
+        assert_eq!(c1.chars().count(), 24);
+        assert_eq!(splitter.finish().as_deref(), Some("五六"));
+    }
+
+    #[test]
+    fn sse_line_parser_extracts_delta_and_error_events_across_chunks() {
+        let mut parser = SseLineParser::new();
+        let part1 = b"event: delta\ndata: {\"text\":\"\xE4\xBD\xA0";
+        let part2 = b"\xE5\xA5\xBD\"}\n\nevent: error\r\ndata: {\"type\":\"error\",\"message\":\"rate limit\"}\r\n\r\n";
+
+        assert!(parser.push_bytes(part1).is_empty());
+        let events = parser.push_bytes(part2);
+        assert_eq!(
+            events,
+            vec![
+                SseChatEvent::Delta("你好".to_string()),
+                SseChatEvent::Error("rate limit".to_string()),
+            ]
+        );
+    }
+}

@@ -13,6 +13,7 @@
 
 pub mod agent;
 pub mod http_client;
+pub mod json_lite;
 pub mod prod_adapters;
 pub mod rag;
 pub mod voice_bridge;

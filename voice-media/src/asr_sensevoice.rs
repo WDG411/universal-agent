@@ -132,6 +132,8 @@ impl SenseVoiceOfflineAsr {
     }
 }
 
+const INV_I16_SCALE: f32 = 1.0 / 32768.0;
+
 impl OfflineAsrEngine for SenseVoiceOfflineAsr {
     fn name(&self) -> &'static str {
         "sensevoice-small"
@@ -142,7 +144,8 @@ impl OfflineAsrEngine for SenseVoiceOfflineAsr {
             // Ignore ultra-short (<100ms) glitches.
             return Ok(OfflineAsrResult::default());
         }
-        let samples: Vec<f32> = pcm_16k.iter().map(|&s| (s as f32) / 32768.0).collect();
+        let mut samples = Vec::with_capacity(pcm_16k.len());
+        samples.extend(pcm_16k.iter().map(|&s| (s as f32) * INV_I16_SCALE));
 
         let stream = unsafe { (self.runtime.create_offline_stream)(self.recognizer) };
         if stream.is_null() {

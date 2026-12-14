@@ -543,12 +543,12 @@ fn write_http_request(
     request: &HttpRequest,
 ) -> Result<(), HttpError> {
     let mut raw = Vec::with_capacity(256 + request.body.len());
-    let head_line = format!(
+    let _ = write!(
+        raw,
         "{} {} HTTP/1.1\r\n",
         request.method.as_str(),
         parsed.path_and_query
     );
-    raw.extend_from_slice(head_line.as_bytes());
 
     let mut has_host = false;
     let mut has_connection = false;
@@ -569,13 +569,13 @@ fn write_http_request(
     }
 
     if !has_host {
-        raw.extend_from_slice(format!("Host: {}\r\n", parsed.host_header()).as_bytes());
+        let _ = write!(raw, "Host: {}\r\n", parsed.host_header());
     }
     if !has_connection {
         raw.extend_from_slice(b"Connection: close\r\n");
     }
     if !has_content_length && (!request.body.is_empty() || request.method != HttpMethod::Get) {
-        raw.extend_from_slice(format!("Content-Length: {}\r\n", request.body.len()).as_bytes());
+        let _ = write!(raw, "Content-Length: {}\r\n", request.body.len());
     }
     raw.extend_from_slice(b"\r\n");
     raw.extend_from_slice(&request.body);

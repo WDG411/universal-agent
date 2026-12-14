@@ -7,8 +7,8 @@
 ```text
 Cargo.toml                # 全 Rust 后端 Cargo Workspace（产出 gateway-server 与 voice-media 两个独立二进制）
 crates/
-  gateway-server/         # Rust 控制面网关二进制（Auth/RBAC、SEC-01/SEC-02、会话、控制台、Redis Streams、Outbox Relay、MQ 清理、生产网络适配器）
-  ai-runtime/             # Rust 共享核心库（轻量无锁 Agent Loop、纯对话语音桥接、CosyVoice2-0.5B 克隆微切分、文字混合检索 RAG、RabbitMQ Workers）
+  gateway-server/         # Rust 控制面网关二进制（Auth/RBAC、SEC-01/SEC-02、会话、控制台、Redis Streams、Outbox Relay、MQ 清理、infra/{ssrf,internal_http,smtp} 与生产网络适配器）
+  ai-runtime/             # Rust 共享核心库（轻量无锁 Agent Loop、纯对话语音桥接、CosyVoice2-0.5B 克隆微切分、文字混合检索 RAG、RabbitMQ Workers、json_lite 与生产 HTTP/SSE 适配器）
 voice-media/              # Rust 独立 LiveKit WebRTC 语音媒体引擎二进制（280ms 预滚、Silero VAD + 语义 Turn Detection、双阶段柔和打断、24kHz PCM）
 contracts/                # OpenAPI 3.1 + Protobuf 单一契约真相源
 frontend/                 # React 19 + TypeScript + Tailwind v4 Web 客户端（SEC-02 WebCrypto 信封解密与 LiveKit 语音覆盖层）

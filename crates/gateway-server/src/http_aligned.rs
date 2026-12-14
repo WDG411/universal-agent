@@ -4,7 +4,6 @@
 //! Pure standard library (zero external crates, rustc 1.63.0 compatible).
 
 use std::collections::BTreeMap;
-use std::io::Write;
 
 use crate::auth::{AuthPrincipal, AuthService, Role};
 use crate::crypto::{parse_client_pubkey_header, unix_now_secs, wrap_optional_secret};
@@ -313,55 +312,23 @@ fn send_smtp_test_email(
     from_name: &str,
     to_email: &str,
 ) -> Result<(), String> {
-    let scheme = if use_tls && port == 465 {
-        "smtps"
-    } else {
-        "smtp"
-    };
-    let url = format!("{}://{}:{}", scheme, host.trim(), port);
-    let body = format!(
-        "From: {} <{}>\r\nTo: <{}>\r\nSubject: Universal Agent SMTP Test\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThis is a connectivity test email from Universal Agent console.\r\n",
-        from_name, from_email, to_email
-    );
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new("curl");
-    cmd.arg("--silent")
-        .arg("--show-error")
-        .arg("--max-time")
-        .arg("15")
-        .arg("--url")
-        .arg(&url)
-        .arg("--mail-from")
-        .arg(from_email)
-        .arg("--mail-rcpt")
-        .arg(to_email)
-        .arg("--user")
-        .arg(format!("{}:{}", username, password))
-        .arg("--upload-file")
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    if use_tls {
-        cmd.arg("--ssl-reqd");
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("failed to spawn curl for SMTP test: {}", e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(body.as_bytes())
-            .map_err(|e| format!("failed to write SMTP test body: {}", e))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("failed to wait for curl SMTP test: {}", e))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!("SMTP test failed: {}", stderr.trim()))
-    }
+    let port_u16 = u16::try_from(port).map_err(|_| format!("invalid SMTP port: {}", port))?;
+    crate::infra::smtp::send_email(
+        &crate::infra::smtp::SmtpConfig {
+            host,
+            port: port_u16,
+            use_tls,
+            username,
+            password,
+        },
+        &crate::infra::smtp::SmtpMessage {
+            from_name,
+            from_email,
+            to_email,
+            subject: "Universal Agent SMTP Test",
+            body: "This is a connectivity test email from Universal Agent console.",
+        },
+    )
 }
 
 impl GatewayApp {
@@ -2429,37 +2396,19 @@ impl GatewayApp {
             speed,
         );
         let url = format!("{}/tts", base.trim_end_matches('/'));
-        let auth_hdr = format!("Authorization: Bearer {}", self.config.app_secret_key);
-        let out = std::process::Command::new("curl")
-            .args([
-                "-sS",
-                "-f",
-                "--max-time",
-                "90",
-                "-X",
-                "POST",
-                "-H",
-                "Content-Type: application/json",
-                "-H",
-                &auth_hdr,
-                "--data-binary",
-                "@-",
-                &url,
-            ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                if let Some(mut stdin) = child.stdin.take() {
-                    use std::io::Write;
-                    let _ = stdin.write_all(payload.as_bytes());
-                }
-                child.wait_with_output()
-            });
-        match out {
-            Ok(o) if o.status.success() && !o.stdout.is_empty() => {
-                HttpResponse::bytes(200, content_type, o.stdout)
+        let bearer = format!("Bearer {}", self.config.app_secret_key);
+        let resp = crate::infra::internal_http::post_bytes(
+            &url,
+            &[
+                ("Content-Type", "application/json"),
+                ("Authorization", &bearer),
+            ],
+            payload.as_bytes(),
+            std::time::Duration::from_secs(90),
+        );
+        match resp {
+            Ok(r) if r.is_success() && !r.body.is_empty() => {
+                HttpResponse::bytes(200, content_type, r.body)
             }
             _ => HttpResponse::error(
                 503,

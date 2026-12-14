@@ -52,6 +52,14 @@ pub fn connect_with_timeout(addr: &str, timeout: Duration) -> Result<TcpStream, 
     Err(last_err.unwrap_or_else(|| format!("no socket addresses resolved for '{}'", addr)))
 }
 
+/// Minimal binary-safe HTTP/1.1 response returned by the pure-std client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleHttpBytesResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
 /// Minimal HTTP/1.1 response returned by the pure-std client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleHttpResponse {
@@ -89,8 +97,9 @@ pub fn parse_http_endpoint(raw: &str, default_port: u16) -> Result<(String, Stri
     Ok((socket_addr, authority.to_string(), base_path.to_string()))
 }
 
-/// Execute a single HTTP/1.1 request over a fresh TCP connection with timeouts.
-pub fn http_request(
+/// Execute a single HTTP/1.1 request over a fresh TCP connection with timeouts,
+/// returning raw response bytes without UTF-8 lossy conversion.
+pub fn http_request_bytes(
     endpoint: &str,
     default_port: u16,
     method: &str,
@@ -98,7 +107,9 @@ pub fn http_request(
     extra_headers: &[(&str, &str)],
     body: Option<&[u8]>,
     timeout: Duration,
-) -> Result<SimpleHttpResponse, String> {
+) -> Result<SimpleHttpBytesResponse, String> {
+    use std::fmt::Write as _;
+
     let (socket_addr, host_header, base_path) = parse_http_endpoint(endpoint, default_port)?;
     let full_path = if path.starts_with('/') {
         format!("{}{}", base_path, path)
@@ -108,15 +119,17 @@ pub fn http_request(
 
     let mut stream = connect_with_timeout(&socket_addr, timeout)?;
 
-    let mut req_buf = String::new();
-    req_buf.push_str(&format!("{} {} HTTP/1.1\r\n", method, full_path));
-    req_buf.push_str(&format!("Host: {}\r\n", host_header));
-    req_buf.push_str("Connection: close\r\n");
+    let mut req_buf = String::with_capacity(256);
+    let _ = write!(
+        req_buf,
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        method, full_path, host_header
+    );
     for (k, v) in extra_headers {
-        req_buf.push_str(&format!("{}: {}\r\n", k, v));
+        let _ = write!(req_buf, "{}: {}\r\n", k, v);
     }
     if let Some(payload) = body {
-        req_buf.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        let _ = write!(req_buf, "Content-Length: {}\r\n", payload.len());
     }
     req_buf.push_str("\r\n");
 
@@ -194,10 +207,36 @@ pub fn http_request(
         buf
     };
 
-    Ok(SimpleHttpResponse {
+    Ok(SimpleHttpBytesResponse {
         status,
         headers,
-        body: String::from_utf8_lossy(&body_bytes).to_string(),
+        body: body_bytes,
+    })
+}
+
+/// Execute a single HTTP/1.1 request over a fresh TCP connection with timeouts.
+pub fn http_request(
+    endpoint: &str,
+    default_port: u16,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<SimpleHttpResponse, String> {
+    let resp = http_request_bytes(
+        endpoint,
+        default_port,
+        method,
+        path,
+        extra_headers,
+        body,
+        timeout,
+    )?;
+    Ok(SimpleHttpResponse {
+        status: resp.status,
+        headers: resp.headers,
+        body: String::from_utf8_lossy(&resp.body).into_owned(),
     })
 }
 

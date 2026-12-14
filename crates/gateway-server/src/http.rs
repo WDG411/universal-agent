@@ -67,57 +67,25 @@ fn send_smtp_verification_email(
     if from_addr.is_empty() || username.is_empty() || password.is_empty() {
         return Err("SMTP credentials incomplete".to_string());
     }
-    let scheme = if port == 465 { "smtps" } else { "smtp" };
-    let url = format!("{}://{}:{}", scheme, host, port);
     let body = format!(
-        "From: Universal Agent <{from}>
-To: <{to}>
-Subject: Universal Agent Registration Verification Code
-Content-Type: text/plain; charset=utf-8
-
-Your verification code is: {code}
-Valid for 10 minutes. If you did not request this, please ignore.
-",
-        from = from_addr,
-        to = to_email,
-        code = code
+        "Your verification code is: {code}\nValid for 10 minutes. If you did not request this, please ignore."
     );
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("curl")
-        .arg("--silent")
-        .arg("--show-error")
-        .arg("--max-time")
-        .arg("15")
-        .arg("--url")
-        .arg(&url)
-        .arg("--ssl-reqd")
-        .arg("--mail-from")
-        .arg(from_addr)
-        .arg("--mail-rcpt")
-        .arg(to_email)
-        .arg("--user")
-        .arg(format!("{}:{}", username, password))
-        .arg("--upload-file")
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to spawn curl for SMTP: {}", e))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(body.as_bytes())
-            .map_err(|e| format!("failed to write SMTP body: {}", e))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("failed to wait for curl SMTP: {}", e))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!("SMTP send failed: {}", stderr.trim()))
-    }
+    crate::infra::smtp::send_email(
+        &crate::infra::smtp::SmtpConfig {
+            host,
+            port,
+            use_tls: true,
+            username,
+            password,
+        },
+        &crate::infra::smtp::SmtpMessage {
+            from_name: "Universal Agent",
+            from_email: from_addr,
+            to_email,
+            subject: "Universal Agent Registration Verification Code",
+            body: &body,
+        },
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1084,149 +1052,11 @@ impl GatewayApp {
         self.handle_list_messages(req, conv_id)
     }
 
-    pub(crate) fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let is_admin = principal.role == Role::Admin;
-        if let Err(e) =
-            self.conversations
-                .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
-        {
-            let code = if matches!(e, ConversationError::Forbidden) {
-                403
-            } else {
-                404
-            };
-            return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
-        }
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let content = json
-            .get_str("content")
-            .or_else(|| json.get_str("message"))
-            .unwrap_or("")
-            .trim();
-        let requested_model = json
-            .get_str("model_id")
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                json.get("models").and_then(|m| {
-                    m.get_str("normal")
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| m.get_str("chat").filter(|s| !s.trim().is_empty()))
-                        .or_else(|| m.get_str("chitchat").filter(|s| !s.trim().is_empty()))
-                        .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
-                })
-            });
-        if content.is_empty() {
-            return HttpResponse::error(400, "EMPTY_CONTENT", "消息内容不能为空");
-        }
-
-        // Resolve user's real configured model & platform API key (ZERO fake models)
-        let (chosen_model, target) =
-            match self
-                .model_catalog
-                .resolve_chat_target(&principal.user_id, requested_model)
-            {
-                Ok(v) => v,
-                Err(msg) => return HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg),
-            };
-
-        if let Err(e) = self.conversations.add_message(conv_id, "user", content) {
-            return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string());
-        }
-
-        let history: Vec<StreamChatMessage> = self
-            .conversations
-            .get_messages(conv_id)
-            .into_iter()
-            .map(|m| StreamChatMessage::new(m.role, m.content))
-            .collect();
-
-        let stream_req = StreamChatRequest::from_target(
-            &target,
-            history,
-            chosen_model.disable_thinking,
-        );
-
-        let mut events: Vec<(bool, String)> = Vec::new();
-        let summary = match stream_chat_completion_incremental(&stream_req, |ev| {
-            match ev {
-                LlmStreamEvent::ReasoningDelta(r) => events.push((true, r)),
-                LlmStreamEvent::ContentDelta(c) => events.push((false, c)),
-                _ => {}
-            }
-            true
-        }) {
-            Ok(s) => s,
-            Err(err) => {
-                return HttpResponse::error(502, "UPSTREAM_LLM_ERROR", &err);
-            }
-        };
-
-        if let Some(ref pg) = self.pg {
-            if summary.total_tokens > 0 {
-                let _ = models_ext::record_model_quota_usage(
-                    pg,
-                    &principal.user_id,
-                    &chosen_model.id,
-                    summary.total_tokens,
-                );
-            }
-        }
-
-        let assistant_msg = match self
-            .conversations
-            .add_message(conv_id, "assistant", &summary.content)
-        {
-            Ok(m) => m,
-            Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
-        };
-        let run_id = format!("run_{}", assistant_msg.id);
-        let mut sse = format!(
-            "id: 1-0\nevent: run_started\ndata: {{\"type\":\"run_started\",\"run_id\":{},\"message_id\":{}}}\n\n",
-            json_string(&run_id),
-            json_string(&assistant_msg.id),
-        );
-        for (idx, (is_reasoning, text)) in events.iter().enumerate() {
-            let ev_type = if *is_reasoning { "reasoning" } else { "delta" };
-            sse.push_str(&format!(
-                "id: {}-0\nevent: {}\ndata: {{\"type\":{},\"message_id\":{},\"text\":{}}}\n\n",
-                idx + 2,
-                ev_type,
-                json_string(ev_type),
-                json_string(&assistant_msg.id),
-                json_string(text),
-            ));
-        }
-        let finish_reason = if summary.finish_reason.is_empty() {
-            "stop"
-        } else {
-            summary.finish_reason.as_str()
-        };
-        sse.push_str(&format!(
-            "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}}}\n\n",
-            events.len() + 2,
-            json_string(&run_id),
-            json_string(&assistant_msg.id),
-            json_string(finish_reason),
-        ));
-        HttpResponse::sse(200, sse)
-    }
-
-    /// True incremental HTTP/1.1 chunked SSE streaming for live TCP connections.
-    /// Returns `Ok(())` once the chunked SSE response has been written to `stream`,
-    /// or `Err(HttpResponse)` if validation/auth failed before headers were sent.
-    pub(crate) fn handle_stream_message_live(
+    fn prepare_chat_stream_turn(
         &self,
         req: &HttpRequest,
         conv_id: &str,
-        stream: &mut TcpStream,
-    ) -> Result<(), HttpResponse> {
+    ) -> Result<(AuthPrincipal, String, String, StreamChatRequest), HttpResponse> {
         let principal = self.authenticate(req)?;
         let is_admin = principal.role == Role::Admin;
         if let Err(e) =
@@ -1251,6 +1081,13 @@ impl GatewayApp {
             .or_else(|| json.get_str("message"))
             .unwrap_or("")
             .trim();
+        if content.is_empty() {
+            return Err(HttpResponse::error(
+                400,
+                "EMPTY_CONTENT",
+                "消息内容不能为空",
+            ));
+        }
         let requested_model = json
             .get_str("model_id")
             .filter(|s| !s.trim().is_empty())
@@ -1263,10 +1100,8 @@ impl GatewayApp {
                         .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
                 })
             });
-        if content.is_empty() {
-            return Err(HttpResponse::error(400, "EMPTY_CONTENT", "消息内容不能为空"));
-        }
 
+        // Resolve user's real configured model & platform API key (ZERO fake models)
         let (chosen_model, target) = self
             .model_catalog
             .resolve_chat_target(&principal.user_id, requested_model)
@@ -1284,24 +1119,127 @@ impl GatewayApp {
             .map(|m| StreamChatMessage::new(m.role, m.content))
             .collect();
 
-        let stream_req = StreamChatRequest::from_target(
-            &target,
-            history,
-            chosen_model.disable_thinking,
-        );
+        let stream_req =
+            StreamChatRequest::from_target(&target, history, chosen_model.disable_thinking);
+        Ok((principal, chosen_model.id, user_msg.id, stream_req))
+    }
 
-        let stream_msg_id = format!("msg_live_{}", user_msg.id);
+    fn record_chat_quota_if_needed(&self, user_id: &str, model_id: &str, total_tokens: u64) {
+        if let Some(ref pg) = self.pg {
+            if total_tokens > 0 {
+                let _ = models_ext::record_model_quota_usage(pg, user_id, model_id, total_tokens);
+            }
+        }
+    }
+
+    fn format_sse_run_started(run_id: &str, message_id: &str) -> String {
+        format!(
+            "id: 1-0\nevent: run_started\ndata: {{\"type\":\"run_started\",\"run_id\":{},\"message_id\":{}}}\n\n",
+            json_string(run_id),
+            json_string(message_id),
+        )
+    }
+
+    fn format_sse_delta(seq: usize, ev_type: &str, message_id: &str, text: &str) -> String {
+        format!(
+            "id: {}-0\nevent: {}\ndata: {{\"type\":{},\"message_id\":{},\"text\":{}}}\n\n",
+            seq,
+            ev_type,
+            json_string(ev_type),
+            json_string(message_id),
+            json_string(text),
+        )
+    }
+
+    fn format_sse_run_completed(
+        seq: usize,
+        run_id: &str,
+        message_id: &str,
+        finish_reason: &str,
+    ) -> String {
+        let reason = if finish_reason.is_empty() {
+            "stop"
+        } else {
+            finish_reason
+        };
+        format!(
+            "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}}}\n\n",
+            seq,
+            json_string(run_id),
+            json_string(message_id),
+            json_string(reason),
+        )
+    }
+
+    pub(crate) fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
+        let (principal, chosen_model_id, _user_msg_id, stream_req) =
+            match self.prepare_chat_stream_turn(req, conv_id) {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+
+        let mut events: Vec<(bool, String)> = Vec::new();
+        let summary = match stream_chat_completion_incremental(&stream_req, |ev| {
+            match ev {
+                LlmStreamEvent::ReasoningDelta(r) => events.push((true, r)),
+                LlmStreamEvent::ContentDelta(c) => events.push((false, c)),
+                _ => {}
+            }
+            true
+        }) {
+            Ok(s) => s,
+            Err(err) => return HttpResponse::error(502, "UPSTREAM_LLM_ERROR", &err),
+        };
+
+        self.record_chat_quota_if_needed(&principal.user_id, &chosen_model_id, summary.total_tokens);
+
+        let assistant_msg = match self
+            .conversations
+            .add_message(conv_id, "assistant", &summary.content)
+        {
+            Ok(m) => m,
+            Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
+        };
+        let run_id = format!("run_{}", assistant_msg.id);
+        let mut sse = Self::format_sse_run_started(&run_id, &assistant_msg.id);
+        for (idx, (is_reasoning, text)) in events.iter().enumerate() {
+            let ev_type = if *is_reasoning { "reasoning" } else { "delta" };
+            sse.push_str(&Self::format_sse_delta(
+                idx + 2,
+                ev_type,
+                &assistant_msg.id,
+                text,
+            ));
+        }
+        sse.push_str(&Self::format_sse_run_completed(
+            events.len() + 2,
+            &run_id,
+            &assistant_msg.id,
+            &summary.finish_reason,
+        ));
+        HttpResponse::sse(200, sse)
+    }
+
+    /// True incremental HTTP/1.1 chunked SSE streaming for live TCP connections.
+    /// Returns `Ok(())` once the chunked SSE response has been written to `stream`,
+    /// or `Err(HttpResponse)` if validation/auth failed before headers were sent.
+    pub(crate) fn handle_stream_message_live(
+        &self,
+        req: &HttpRequest,
+        conv_id: &str,
+        stream: &mut TcpStream,
+    ) -> Result<(), HttpResponse> {
+        let (principal, chosen_model_id, user_msg_id, stream_req) =
+            self.prepare_chat_stream_turn(req, conv_id)?;
+
+        let stream_msg_id = format!("msg_live_{}", user_msg_id);
         let run_id = format!("run_{}", stream_msg_id);
         let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
         if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
             return Ok(());
         }
 
-        let start_frame = format!(
-            "id: 1-0\nevent: run_started\ndata: {{\"type\":\"run_started\",\"run_id\":{},\"message_id\":{}}}\n\n",
-            json_string(&run_id),
-            json_string(&stream_msg_id),
-        );
+        let start_frame = Self::format_sse_run_started(&run_id, &stream_msg_id);
         if write_http_chunk(stream, &start_frame).is_err() {
             return Ok(());
         }
@@ -1315,14 +1253,7 @@ impl GatewayApp {
                 _ => None,
             };
             if let Some((ev_type, text)) = maybe_frame {
-                let frame = format!(
-                    "id: {}-0\nevent: {}\ndata: {{\"type\":{},\"message_id\":{},\"text\":{}}}\n\n",
-                    seq,
-                    ev_type,
-                    json_string(ev_type),
-                    json_string(&stream_msg_id),
-                    json_string(&text),
-                );
+                let frame = Self::format_sse_delta(seq, ev_type, &stream_msg_id, &text);
                 seq += 1;
                 if write_http_chunk(stream, &frame).is_err() {
                     client_alive = false;
@@ -1334,16 +1265,11 @@ impl GatewayApp {
 
         match stream_result {
             Ok(summary) => {
-                if let Some(ref pg) = self.pg {
-                    if summary.total_tokens > 0 {
-                        let _ = models_ext::record_model_quota_usage(
-                            pg,
-                            &principal.user_id,
-                            &chosen_model.id,
-                            summary.total_tokens,
-                        );
-                    }
-                }
+                self.record_chat_quota_if_needed(
+                    &principal.user_id,
+                    &chosen_model_id,
+                    summary.total_tokens,
+                );
                 let final_msg_id = if !summary.content.is_empty() {
                     self.conversations
                         .add_message(conv_id, "assistant", &summary.content)
@@ -1353,17 +1279,11 @@ impl GatewayApp {
                     stream_msg_id.clone()
                 };
                 if client_alive {
-                    let finish_reason = if summary.finish_reason.is_empty() {
-                        "stop"
-                    } else {
-                        summary.finish_reason.as_str()
-                    };
-                    let done_frame = format!(
-                        "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}}}\n\n",
+                    let done_frame = Self::format_sse_run_completed(
                         seq,
-                        json_string(&run_id),
-                        json_string(&final_msg_id),
-                        json_string(finish_reason),
+                        &run_id,
+                        &final_msg_id,
+                        &summary.finish_reason,
                     );
                     let _ = write_http_chunk(stream, &done_frame);
                     let _ = stream.write_all(b"0\r\n\r\n");

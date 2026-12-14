@@ -243,22 +243,29 @@ impl TurnAsrPipeline {
         let prob = self.vad.speech_probability(pcm_16k);
         let is_speech = prob >= 0.45;
 
-        // 1. Track speech segment + pre-roll buffer for offline SenseVoice refinement.
+        // 1. Track speech segment + pre-roll buffer (PCM buffering only needed when offline ASR is active).
+        let capture_pcm = self.offline.is_some();
         if is_speech {
             if !self.in_speech {
                 self.in_speech = true;
                 self.speech_ms = 0;
                 self.silence_ms = 0;
-                self.utterance_pcm.clear();
-                self.utterance_pcm.extend_from_slice(&self.preroll.to_vec());
+                if capture_pcm {
+                    self.utterance_pcm.clear();
+                    self.preroll.read_into(&mut self.utterance_pcm);
+                }
             }
             self.speech_ms = self.speech_ms.saturating_add(frame_ms);
             self.silence_ms = 0;
-            self.append_utterance_pcm(pcm_16k);
+            if capture_pcm {
+                self.append_utterance_pcm(pcm_16k);
+            }
         } else if self.in_speech {
             self.silence_ms = self.silence_ms.saturating_add(frame_ms);
-            self.append_utterance_pcm(pcm_16k);
-        } else {
+            if capture_pcm {
+                self.append_utterance_pcm(pcm_16k);
+            }
+        } else if capture_pcm {
             self.preroll.push_frame(pcm_16k);
         }
 
@@ -313,7 +320,6 @@ impl TurnAsrPipeline {
     }
 
     fn finalize_utterance(&mut self, streaming_text: Option<String>) -> Option<FinalUtterance> {
-        let pcm = std::mem::take(&mut self.utterance_pcm);
         let fallback_text = streaming_text
             .filter(|t| !t.trim().is_empty())
             .or_else(|| {
@@ -328,9 +334,9 @@ impl TurnAsrPipeline {
         self.preroll.clear();
 
         // Try offline SenseVoice refinement when configured (Dual or SenseVoice mode).
-        if let Some(ref offline) = self.offline {
-            if pcm.len() >= 1600 {
-                match offline.transcribe_pcm_16k(&pcm) {
+        let offline_hit = if let Some(ref offline) = self.offline {
+            if self.utterance_pcm.len() >= 1600 {
+                match offline.transcribe_pcm_16k(&self.utterance_pcm) {
                     Ok(OfflineAsrResult {
                         text,
                         lang,
@@ -341,20 +347,32 @@ impl TurnAsrPipeline {
                             AsrMode::Dual => "dual(zipformer+sensevoice)".to_string(),
                             _ => offline.name().to_string(),
                         };
-                        return Some(FinalUtterance {
+                        Some(FinalUtterance {
                             text: text.trim().to_string(),
                             lang,
                             emotion,
                             event,
                             engine,
-                        });
+                        })
                     }
-                    Ok(_) => {}
+                    Ok(_) => None,
                     Err(err) => {
                         eprintln!("[voice-media] SenseVoice refinement error: {}", err);
+                        None
                     }
                 }
+            } else {
+                None
             }
+        } else {
+            None
+        };
+
+        // Preserve backing allocation across utterances (zero reallocation on next turn).
+        self.utterance_pcm.clear();
+
+        if offline_hit.is_some() {
+            return offline_hit;
         }
 
         // Fallback to Streaming Zipformer result (always used in Zipformer mode,

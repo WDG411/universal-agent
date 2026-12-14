@@ -12,6 +12,8 @@ use crate::sherpa_ffi::{
 };
 use crate::vad::AcousticVad;
 
+const INV_I16_SCALE: f32 = 1.0 / 32768.0;
+
 #[derive(Debug, Clone)]
 pub struct SileroVadConfig {
     pub model_path: PathBuf,
@@ -102,11 +104,13 @@ impl SileroVadFactory {
             ));
         }
 
+        let window_size = self.cfg.window_size.max(512) as usize;
         Ok(SileroVadV5 {
             runtime: self.runtime.clone(),
             handle: ptr,
-            window_size: self.cfg.window_size.max(512) as usize,
-            pending: Vec::with_capacity(1024),
+            window_size,
+            pending: Vec::with_capacity(window_size * 4),
+            pending_offset: 0,
             last_detected: false,
         })
     }
@@ -118,6 +122,7 @@ pub struct SileroVadV5 {
     handle: *const c_void,
     window_size: usize,
     pending: Vec<f32>,
+    pending_offset: usize,
     last_detected: bool,
 }
 
@@ -137,10 +142,10 @@ impl AcousticVad for SileroVadV5 {
             return if self.last_detected { 1.0 } else { 0.0 };
         }
         self.pending
-            .extend(pcm_16k.iter().map(|&s| (s as f32) / 32768.0));
+            .extend(pcm_16k.iter().map(|&s| (s as f32) * INV_I16_SCALE));
 
-        while self.pending.len() >= self.window_size {
-            let chunk: Vec<f32> = self.pending.drain(..self.window_size).collect();
+        while self.pending.len() - self.pending_offset >= self.window_size {
+            let chunk = &self.pending[self.pending_offset..self.pending_offset + self.window_size];
             unsafe {
                 (self.runtime.vad_accept_waveform)(
                     self.handle,
@@ -154,6 +159,15 @@ impl AcousticVad for SileroVadV5 {
                     (self.runtime.vad_pop)(self.handle);
                 }
             }
+            self.pending_offset += self.window_size;
+        }
+
+        if self.pending_offset == self.pending.len() {
+            self.pending.clear();
+            self.pending_offset = 0;
+        } else if self.pending_offset >= self.window_size * 4 {
+            self.pending.drain(..self.pending_offset);
+            self.pending_offset = 0;
         }
 
         if self.last_detected { 1.0 } else { 0.0 }
@@ -161,6 +175,7 @@ impl AcousticVad for SileroVadV5 {
 
     fn reset(&mut self) {
         self.pending.clear();
+        self.pending_offset = 0;
         self.last_detected = false;
         unsafe {
             (self.runtime.vad_clear)(self.handle);
