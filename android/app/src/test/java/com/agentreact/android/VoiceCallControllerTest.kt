@@ -89,6 +89,9 @@ class VoiceCallControllerTest {
         assertEquals(1, guard.startCount)
 
         transport.emit(VoiceTransportEvent.Connected)
+        assertEquals(CallVisualState.CONNECTING, controller.state.value.visualState)
+
+        transport.emit(VoiceTransportEvent.SessionReady(sessionId = "sess-ready", outputSampleRate = 24_000))
         advanceUntilIdle()
         assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
 

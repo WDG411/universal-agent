@@ -34,6 +34,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -269,6 +270,12 @@ class LiveKitVoiceTransport(
                 // 避免 AudioRecord 已启动后切换路由产生 150-400ms 硬件爆音/重路由丢帧，导致首句误触发或丢字。
                 applyAudioRoute(lkRoom, desiredAudioRoute)
                 applyRemoteAudioVolume(lkRoom, remoteAudioVolume)
+                // 等待 Android 音频 HAL 完成 MODE_IN_COMMUNICATION 与路由切换后再开麦，避免首句开麦瞬间静音或爆音。
+                delay(120)
+                if (closedByUser.get()) {
+                    cleanupRoom(lkRoom)
+                    return@launch
+                }
                 lkRoom.localParticipant.setMicrophoneEnabled(!isMuted)
                 startOutboundSignalingLoop(lkRoom, signalingChannel)
 
