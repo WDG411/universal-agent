@@ -291,6 +291,13 @@ impl TtsClient {
             }
             if !send_cancel.is_cancelled() {
                 let _ = ws_tx.send(WsMessage::Text(r#"{"eof":true}"#.into())).await;
+                let _ = ws_tx.flush().await;
+                // Do NOT send a WebSocket Close frame immediately after eof:
+                // RFC 6455 peers tear down the socket upon receiving Close, which would
+                // drop all PCM chunks decoded by CosyVoice2 after the LLM finishes.
+                // Keep ws_tx alive until either the server closes ws_rx (aborting this
+                // task) or the turn is cancelled.
+                send_cancel.cancelled().await;
             }
             let _ = ws_tx.close().await;
         });
@@ -442,5 +449,75 @@ mod tests {
         out.extend_from_slice(dec.decode_chunk(&raw[3..6]));
         out.extend_from_slice(dec.decode_chunk(&raw[6..8]));
         assert_eq!(out, samples);
+    }
+
+    struct VecSink(std::sync::Mutex<Vec<i16>>);
+    impl PcmAudioSink for VecSink {
+        fn push_pcm24k(&self, samples: &[i16]) {
+            self.0.lock().unwrap().extend_from_slice(samples);
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_bistream_receives_audio_produced_after_eof_without_premature_close() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            // 1. Read init
+            let init = ws.next().await.unwrap().unwrap();
+            assert!(init.is_text());
+            // 2. Read text + eof
+            let mut saw_eof = false;
+            while let Some(Ok(msg)) = ws.next().await {
+                if let WsMessage::Text(t) = msg {
+                    if t.contains("\"eof\":true") {
+                        saw_eof = true;
+                        break;
+                    }
+                } else if let WsMessage::Close(_) = msg {
+                    panic!("client sent premature WebSocket Close before receiving audio");
+                }
+            }
+            assert!(saw_eof);
+            // 3. Simulate CosyVoice2 decoding audio AFTER LLM eof
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            let samples: [i16; 4] = [100, -200, 300, -400];
+            let mut pcm = Vec::new();
+            for s in samples {
+                pcm.extend_from_slice(&s.to_le_bytes());
+            }
+            ws.send(WsMessage::Binary(pcm.into())).await.unwrap();
+            ws.close(None).await.unwrap();
+        });
+
+        let client = TtsClient::new(format!("http://{}", addr), String::new());
+        let (tx, rx) = mpsc::channel(8);
+        tx.send("你好世界".to_string()).await.unwrap();
+        drop(tx);
+
+        let sink = VecSink(std::sync::Mutex::new(Vec::new()));
+        let cancel = CancellationToken::new();
+        let first_audio_ms = Arc::new(AtomicU64::new(0));
+        let turn_start = Instant::now();
+
+        client
+            .stream_bistream(
+                "local:cosyvoice2:my_voice",
+                1.0,
+                rx,
+                &sink,
+                &cancel,
+                turn_start,
+                &first_audio_ms,
+            )
+            .await
+            .unwrap();
+
+        server.await.unwrap();
+        assert_eq!(*sink.0.lock().unwrap(), vec![100, -200, 300, -400]);
+        assert!(first_audio_ms.load(Ordering::Relaxed) >= 50);
     }
 }
