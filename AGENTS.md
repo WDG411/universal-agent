@@ -43,7 +43,7 @@ android/app/src/main/java/com/agentreact/android/
 
 - **工作流文件**：`.github/workflows/android-build.yml`
 - **PR 门禁**：触发 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug`，全部通过后方可合入。
-- **正式发版**：推送至 `android` 分支自动执行固定签名 `:app:assembleRelease`（消费 CI Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`APP_SECRET_KEY`、`DEPLOY_SECRET`），产物发布至 `android-dev` Pre-release 并触发服务端 Webhook 同步版本信息。
+- **正式发版（单源反推为拉）**：只需推送至 Gitee `origin/android`（不再依赖国内直连推 `github/android`）；Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，先由 `sync-from-gitee` Job 主动从 Gitee 拉取并同步 GitHub `android` 分支，再执行 `./gradlew testDebugUnitTest` 与固定签名 `:app:assembleRelease`（消费 CI Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`APP_SECRET_KEY`、`DEPLOY_SECRET`），产物发布至 `android-dev` Pre-release 并回调服务端 Webhook 同步版本信息。
 - **混淆规则**：修改网络模型或序列化类时同步核查 `android/app/proguard-rules.pro`（已移除 `sherpa-onnx` 规则，保留 `kotlinx.serialization` 与 OkHttp/Okio 规则）。
 
 ## 4. 协作与交付原则

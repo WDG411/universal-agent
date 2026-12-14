@@ -48,7 +48,7 @@
 ## CI 与发版流水线
 
 - **PR 门禁（`.github/workflows/android-build.yml`）**：自动运行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug`。
-- **发版推送**：推送至 `android` 分支触发固定签名 `:app:assembleRelease`（使用仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_ALIAS` / `APP_SECRET_KEY`），自动发布至 GitHub `android-dev` Pre-release 并通过 Webhook（`DEPLOY_SECRET`）回传上线通知。
+- **单源自动发版**：只需推送 Gitee `origin/android`（无需国内直连推 GitHub），Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，由 `sync-from-gitee` Job 主动拉取 Gitee `android` 同步至 GitHub 镜像仓，随后执行固定签名 `:app:assembleRelease`（使用仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_ALIAS` / `APP_SECRET_KEY`），自动发布至 GitHub `android-dev` Pre-release 并通过 Webhook（`DEPLOY_SECRET`）回传上线通知。
 
 ## 文档索引
 
