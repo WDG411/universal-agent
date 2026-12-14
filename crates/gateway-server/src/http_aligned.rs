@@ -2367,21 +2367,75 @@ impl GatewayApp {
                 "本地语音合成服务未配置，无法生成音色试听",
             );
         };
-        let url = format!("{}/tts", base.trim_end_matches('/'));
-        let payload = if req.body.trim().is_empty() {
-            r#"{"text":"你好，这是语音试听测试。"}"#.to_string()
-        } else {
-            req.body.clone()
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
+        let raw_voice = json
+            .get_str("system_model_id")
+            .or_else(|| json.get_str("voice_id"))
+            .or_else(|| json.get_str("voice"))
+            .unwrap_or("")
+            .trim();
+        if raw_voice.is_empty() {
+            return HttpResponse::error(400, "VOICE_NOT_FOUND", "必须指定试听音色");
+        }
+        let (tts_voice, default_text, content_type) =
+            if let Some(spk) = raw_voice.strip_prefix("local:cosyvoice2:") {
+                let text = match spk {
+                    "my_voice_calm" => {
+                        "你好，这是一段舒缓自然的音色试听，希望能带来更轻松的对话体验。"
+                    }
+                    _ => "你好，我是你的专属语音助手，现在已经切换到 CosyVoice2 实时流式合成。",
+                };
+                (spk, text, "audio/wav")
+            } else if let Some(edge_name) = raw_voice.strip_prefix("local:edge-tts:") {
+                let text = match edge_name {
+                    "zh-HK-HiuMaanNeural" => "你好，我系晓曼，你可以直接同我倾计。",
+                    "zh-CN-YunxiNeural" => "你好，我是云希，你可以直接跟我说话。",
+                    "zh-CN-XiaoxiaoNeural" => "你好，我是晓晓，你可以直接跟我说话。",
+                    _ => {
+                        return HttpResponse::error(
+                            404,
+                            "VOICE_NOT_FOUND",
+                            "不支持的系统 Edge 音色",
+                        );
+                    }
+                };
+                (edge_name, text, "audio/mpeg")
+            } else {
+                return HttpResponse::error(404, "VOICE_NOT_FOUND", "不支持的音色标识");
+            };
+        let text = json
+            .get_str("text")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_text);
+        let speed = json
+            .get("speed")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0)
+            .clamp(0.5, 2.0);
+        let payload = format!(
+            r#"{{"text":{},"voice":{},"format":"wav","speed":{:.2}}}"#,
+            json_string(text),
+            json_string(tts_voice),
+            speed,
+        );
+        let url = format!("{}/tts", base.trim_end_matches('/'));
+        let auth_hdr = format!("Authorization: Bearer {}", self.config.app_secret_key);
         let out = std::process::Command::new("curl")
             .args([
                 "-sS",
+                "-f",
                 "--max-time",
-                "15",
+                "25",
                 "-X",
                 "POST",
                 "-H",
                 "Content-Type: application/json",
+                "-H",
+                &auth_hdr,
                 "--data-binary",
                 "@-",
                 &url,
@@ -2399,7 +2453,7 @@ impl GatewayApp {
             });
         match out {
             Ok(o) if o.status.success() && !o.stdout.is_empty() => {
-                HttpResponse::bytes(200, "audio/wav", o.stdout)
+                HttpResponse::bytes(200, content_type, o.stdout)
             }
             _ => HttpResponse::error(
                 503,
@@ -2803,7 +2857,7 @@ mod tests {
         let bearer2 = format!("Bearer {}", tok2);
         let _ = bearer;
 
-        // 3 & 4: Voice config includes SenseVoiceSmall and 6 Edge-TTS system_voices
+        // 3 & 4: Voice config includes SenseVoiceSmall and 3 Edge-TTS system_voices (incl. Cantonese HiuMaan)
         let vcfg = app.handle_request(
             &HttpRequest::new("GET", "/api/voice/config")
                 .with_header("Authorization", &bearer2),
@@ -2812,7 +2866,8 @@ mod tests {
         assert!(vcfg.body.contains("local:sensevoice-small"));
         assert!(vcfg.body.contains("SenseVoiceSmall"));
         assert!(vcfg.body.contains("local:edge-tts:zh-CN-XiaoxiaoNeural"));
-        assert!(vcfg.body.contains("local:edge-tts:zh-CN-YunxiaNeural"));
+        assert!(vcfg.body.contains("local:edge-tts:zh-HK-HiuMaanNeural"));
+        assert!(!vcfg.body.contains("local:edge-tts:zh-CN-YunxiaNeural"));
 
         // 5: Console users returns SEC-02 wrapped "password" field when X-Client-Pubkey provided
         let pk = crate::crypto::make_test_spki_pubkey_b64(b"admin-ui");

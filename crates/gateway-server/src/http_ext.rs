@@ -652,14 +652,53 @@ impl GatewayApp {
                 json_string(&m.display_name),
             ));
         }
-        let system_voices_json = concat!(
-            r#"{"id":"local:edge-tts:zh-CN-XiaoxiaoNeural","label":"晓晓","is_free":true},"#,
-            r#"{"id":"local:edge-tts:zh-CN-YunxiNeural","label":"云希","is_free":true},"#,
-            r#"{"id":"local:edge-tts:zh-CN-XiaoyiNeural","label":"晓伊","is_free":true},"#,
-            r#"{"id":"local:edge-tts:zh-CN-YunjianNeural","label":"云健","is_free":true},"#,
-            r#"{"id":"local:edge-tts:zh-CN-YunyangNeural","label":"云扬","is_free":true},"#,
-            r#"{"id":"local:edge-tts:zh-CN-YunxiaNeural","label":"云夏","is_free":true}"#,
+        let mut system_voice_rows: Vec<String> = Vec::new();
+        if let Some(base) = self
+            .config
+            .cosyvoice_endpoint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let health_url = format!("{}/health", base.trim_end_matches('/'));
+            if let Ok(out) = std::process::Command::new("curl")
+                .args(["-sS", "--max-time", "2", &health_url])
+                .output()
+            {
+                if out.status.success() {
+                    if let Ok(val) = parse_json(&String::from_utf8_lossy(&out.stdout)) {
+                        if let Some(crate::json::JsonValue::Array(speakers)) = val.get("speakers") {
+                            for item in speakers {
+                                if let Some(spk) = item.as_str() {
+                                    let label = match spk {
+                                        "my_voice" => "专属音色 · 自然对话（CosyVoice2 GPU）",
+                                        "my_voice_calm" => "专属音色 · 舒缓讲述（CosyVoice2 GPU）",
+                                        other => other,
+                                    };
+                                    system_voice_rows.push(format!(
+                                        r#"{{"id":{},"label":{},"is_free":true}}"#,
+                                        json_string(&format!("local:cosyvoice2:{}", spk)),
+                                        json_string(label),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        system_voice_rows.push(
+            r#"{"id":"local:edge-tts:zh-CN-XiaoxiaoNeural","label":"晓晓","is_free":true}"#
+                .to_string(),
         );
+        system_voice_rows.push(
+            r#"{"id":"local:edge-tts:zh-CN-YunxiNeural","label":"云希","is_free":true}"#
+                .to_string(),
+        );
+        system_voice_rows.push(
+            r#"{"id":"local:edge-tts:zh-HK-HiuMaanNeural","label":"晓曼（粤语）","is_free":true}"#
+                .to_string(),
+        );
+        let system_voices_json = system_voice_rows.join(",");
         let tts_rows: Vec<String> = enabled_models
             .iter()
             .filter(|m| m.kind == "tts")

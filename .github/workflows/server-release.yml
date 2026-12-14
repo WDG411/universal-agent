@@ -1,0 +1,156 @@
+name: Server & Web Cloud Build
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'voice-media/**'
+      - 'frontend/**'
+      - '.github/workflows/server-release.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'voice-media/**'
+      - 'frontend/**'
+      - '.github/workflows/server-release.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: server-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: write
+
+jobs:
+  build-rust:
+    name: Test & Build Rust Services (linux-x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Build release binaries
+        run: cargo build --release --bin gateway-server --bin voice-media
+
+      - name: Package Rust release tarball
+        run: |
+          mkdir -p dist/bin
+          cp target/release/gateway-server dist/bin/
+          cp target/release/voice-media dist/bin/
+          strip dist/bin/gateway-server dist/bin/voice-media
+          printf '%s\n' "${GITHUB_SHA}" > dist/GIT_SHA
+          tar -C dist -czf agent-react-rust-linux-x86_64.tar.gz bin GIT_SHA
+          sha256sum agent-react-rust-linux-x86_64.tar.gz > agent-react-rust-linux-x86_64.tar.gz.sha256
+
+      - name: Upload Rust artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-linux-x86_64
+          path: |
+            agent-react-rust-linux-x86_64.tar.gz
+            agent-react-rust-linux-x86_64.tar.gz.sha256
+          retention-days: 14
+
+  build-frontend:
+    name: Build Web Frontend (React 19)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Package Web dist tarball
+        run: |
+          tar -C dist -czf ../agent-react-web-dist.tar.gz .
+          cd ..
+          sha256sum agent-react-web-dist.tar.gz > agent-react-web-dist.tar.gz.sha256
+
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: |
+            agent-react-web-dist.tar.gz
+            agent-react-web-dist.tar.gz.sha256
+          retention-days: 14
+
+  publish-release:
+    name: Publish Cloud Release Assets
+    if: github.event_name != 'pull_request'
+    needs: [build-rust, build-frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Rust artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-linux-x86_64
+          path: release-assets
+
+      - name: Download Web artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: release-assets
+
+      - name: Combine SHA256SUMS
+        run: |
+          cd release-assets
+          cat agent-react-rust-linux-x86_64.tar.gz.sha256 agent-react-web-dist.tar.gz.sha256 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish server-latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="server-latest"
+          TITLE="Server & Web Build (${GITHUB_SHA::7})"
+          NOTES="Cloud-built release from commit \`${GITHUB_SHA}\` (run #${GITHUB_RUN_NUMBER})."
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "${TITLE}" --notes "${NOTES}" --target "${GITHUB_SHA}"
+            gh release upload "${TAG}" \
+              release-assets/agent-react-rust-linux-x86_64.tar.gz \
+              release-assets/agent-react-web-dist.tar.gz \
+              release-assets/SHA256SUMS \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              release-assets/agent-react-rust-linux-x86_64.tar.gz \
+              release-assets/agent-react-web-dist.tar.gz \
+              release-assets/SHA256SUMS \
+              --title "${TITLE}" \
+              --notes "${NOTES}" \
+              --target "${GITHUB_SHA}"
+          fi

@@ -314,7 +314,7 @@ impl Default for CosyVoice2HttpConfig {
     fn default() -> Self {
         Self {
             endpoint: String::from(COSYVOICE2_DEFAULT_ENDPOINT),
-            synthesize_path: String::from("/v1/tts/stream"),
+            synthesize_path: String::from("/tts"),
             pcm_chunk_bytes: 960,
             http_config: HttpClientConfig::default(),
         }
@@ -1586,7 +1586,7 @@ mod tests {
             let (mut sock, _) = listener.accept().unwrap();
             let req = read_http_request(&mut sock);
             assert_eq!(req.method, "POST");
-            assert_eq!(req.path, "/v1/tts/stream");
+            assert_eq!(req.path, "/tts");
             let req_body = String::from_utf8_lossy(&req.body);
             assert!(req_body.contains("\"voice_id\":\"chen-clone\""));
             assert!(req_body.contains("\"sample_rate\":24000"));

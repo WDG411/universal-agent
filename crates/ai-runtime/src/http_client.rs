@@ -801,10 +801,10 @@ mod tests {
 
     #[test]
     fn parses_http_urls_and_rejects_https() {
-        let u = ParsedUrl::parse("http://127.0.0.1:19880/v1/tts/stream?voice=a").unwrap();
+        let u = ParsedUrl::parse("http://127.0.0.1:19880/tts?voice=a").unwrap();
         assert_eq!(u.host, "127.0.0.1");
         assert_eq!(u.port, 19880);
-        assert_eq!(u.path_and_query, "/v1/tts/stream?voice=a");
+        assert_eq!(u.path_and_query, "/tts?voice=a");
 
         let default_port = ParsedUrl::parse("http://localhost/healthz").unwrap();
         assert_eq!(default_port.port, 80);
