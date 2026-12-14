@@ -13,3 +13,4 @@ name = "gateway-server"
 path = "src/main.rs"
 
 [dependencies]
+ai-runtime = { path = "../ai-runtime" }

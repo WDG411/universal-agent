@@ -12,6 +12,7 @@
 //!   native 24 kHz mono s16le PCM output.
 
 pub mod agent;
+pub mod graph;
 pub mod http_client;
 pub mod json_lite;
 pub mod prod_adapters;

@@ -1,4 +1,4 @@
-// SSE 调试标签页正文：承接实时事件流（按轮次分组折叠）与服务端 LangGraph 图状态查看。
+// SSE 调试标签页正文：承接实时事件流（按轮次分组折叠）与服务端状态图运行状态查看。
 
 import { useId, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
@@ -16,6 +16,7 @@ interface SseInspectorViewProps {
 function eventPillClass(eventName: RecordedSseEvent['event']['event']) {
   if (eventName === 'error') return 'bg-[#FEE2E2] text-[#991B1B]';
   if (eventName === 'interrupt') return 'bg-[#DBEAFE] text-[#1D4ED8]';
+  if (eventName === 'state_update') return 'bg-[#EEF2FF] text-[#3730A3]';
   if (eventName === 'tool_call' || eventName === 'tool_result' || eventName === 'done') {
     return 'bg-[#CCFBF1] text-[#115E59]';
   }
@@ -168,7 +169,19 @@ export function SseInspectorView({
   const [sseSubTab, setSseSubTab] = useState<'events' | 'state'>('events');
   const turns = useInspectorStore((state) => (threadId ? state.turnsByThread[threadId] : undefined));
   const liveState = useInspectorStore((state) => (threadId ? state.liveStateByThread[threadId] : undefined));
-  const displayState = serverState ?? liveState;
+  const clearThreadEvents = useInspectorStore((state) => state.clearThreadEvents);
+  const serverHasValues =
+    serverState !== undefined && Object.keys(serverState.values ?? {}).length > 0;
+  const displayState = liveState
+    ? {
+        thread_id: threadId ?? serverState?.thread_id ?? '',
+        checkpoint_id: serverState?.checkpoint_id ?? null,
+        next_nodes: liveState.next_nodes,
+        values: liveState.values,
+      }
+    : serverHasValues
+      ? serverState
+      : undefined;
 
   return (
     <Tabs.Root
@@ -176,7 +189,7 @@ export function SseInspectorView({
       onValueChange={(value) => setSseSubTab(value as 'events' | 'state')}
       className="flex min-h-0 flex-1 flex-col"
     >
-      <div className="flex shrink-0 items-center px-3 py-2.5">
+      <div className="flex shrink-0 items-center gap-2 px-3 py-2.5">
         <Tabs.List className="relative grid flex-1 grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1">
           <span
             aria-hidden="true"
@@ -204,6 +217,15 @@ export function SseInspectorView({
             图状态
           </Tabs.Trigger>
         </Tabs.List>
+        {threadId && Boolean(turns?.length) && sseSubTab === 'events' && (
+          <button
+            type="button"
+            onClick={() => clearThreadEvents(threadId)}
+            className="shrink-0 cursor-pointer rounded-full border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+          >
+            清空
+          </button>
+        )}
       </div>
 
       <Tabs.Content

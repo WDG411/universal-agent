@@ -165,6 +165,7 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         minio,
         milvus,
         dependency_probe,
+        graph_checkpoints: Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
     })
 }
 

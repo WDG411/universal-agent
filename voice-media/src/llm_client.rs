@@ -191,6 +191,7 @@ impl GatewayLlmClient {
         let mut body = serde_json::Map::new();
         body.insert("thread_id".to_string(), serde_json::Value::String(req.thread_id));
         body.insert("content".to_string(), serde_json::Value::String(req.user_text));
+        body.insert("voice_mode".to_string(), serde_json::Value::Bool(true));
         if !req.models.is_empty() {
             body.insert("models".to_string(), serde_json::Value::Object(req.models));
         }

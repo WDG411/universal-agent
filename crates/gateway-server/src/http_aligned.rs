@@ -496,11 +496,21 @@ impl GatewayApp {
             };
             return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
         }
+        if let Some(snap) = ai_runtime::graph::GraphCheckpointStore::get_latest(
+            self.graph_checkpoints.as_ref(),
+            &thread_id,
+        ) {
+            return HttpResponse::json(200, snap.to_state_response_json());
+        }
+        let messages = self.conversations.get_messages(&thread_id);
+        let last_role = messages.last().map(|m| m.role.as_str()).unwrap_or("none");
         HttpResponse::json(
             200,
             format!(
-                r#"{{"thread_id":{},"next_nodes":[],"checkpoint_id":null,"values":{{}}}}"#,
+                r#"{{"thread_id":{},"next_nodes":[],"checkpoint_id":null,"values":{{"status":"idle","message_count":{},"last_role":{},"visited_nodes":[]}}}}"#,
                 json_string(&thread_id),
+                messages.len(),
+                json_string(last_role),
             ),
         )
     }
@@ -2628,6 +2638,7 @@ mod tests {
             minio: Arc::new(InMemoryMinioClient::new()),
             milvus: Arc::new(InMemoryMilvusClient::new()),
             dependency_probe: None,
+            graph_checkpoints: Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
         };
         (app, token)
     }

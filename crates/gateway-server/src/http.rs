@@ -242,6 +242,7 @@ pub struct GatewayApp {
     pub minio: Arc<dyn MinioClient>,
     pub milvus: Arc<dyn MilvusClient>,
     pub dependency_probe: Option<Arc<HttpDependencyProbe>>,
+    pub graph_checkpoints: Arc<ai_runtime::graph::InMemoryCheckpointStore>,
 }
 
 impl GatewayApp {
@@ -1056,7 +1057,17 @@ impl GatewayApp {
         &self,
         req: &HttpRequest,
         conv_id: &str,
-    ) -> Result<(AuthPrincipal, String, String, StreamChatRequest), HttpResponse> {
+    ) -> Result<
+        (
+            AuthPrincipal,
+            String,
+            String,
+            StreamChatRequest,
+            ai_runtime::graph::TurnGraphState,
+            Vec<String>,
+        ),
+        HttpResponse,
+    > {
         let principal = self.authenticate(req)?;
         let is_admin = principal.role == Role::Admin;
         if let Err(e) =
@@ -1101,10 +1112,54 @@ impl GatewayApp {
                 })
             });
 
+        let voice_mode = json.get_bool("voice_mode").unwrap_or(false);
+        let kb_count = json
+            .get("kb_ids")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let bindings = self
+            .model_catalog
+            .list_role_bindings(&principal.user_id)
+            .unwrap_or_default();
+        let chitchat_model_id = bindings
+            .iter()
+            .find(|b| b.role == "chitchat")
+            .map(|b| b.model_id.clone());
+
+        let mut turn_state = ai_runtime::graph::TurnGraphState::new(
+            content,
+            voice_mode,
+            kb_count,
+            requested_model.is_some(),
+            chitchat_model_id.is_some(),
+        );
+        let routing_graph = ai_runtime::graph::build_turn_routing_graph();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let routing_outcome = routing_graph
+            .execute(
+                conv_id,
+                "routing",
+                &mut turn_state,
+                &cancel,
+                None,
+                |s, visited, status| s.to_values_json(visited, status),
+                |_| {},
+            )
+            .map_err(|e| HttpResponse::error(500, "GRAPH_ERROR", &e.to_string()))?;
+
+        let effective_requested = requested_model.or_else(|| {
+            if turn_state.preferred_role == "chitchat" {
+                chitchat_model_id.as_deref()
+            } else {
+                None
+            }
+        });
+
         // Resolve user's real configured model & platform API key (ZERO fake models)
         let (chosen_model, target) = self
             .model_catalog
-            .resolve_chat_target(&principal.user_id, requested_model)
+            .resolve_chat_target(&principal.user_id, effective_requested)
             .map_err(|msg| HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg))?;
 
         let user_msg = self
@@ -1119,9 +1174,77 @@ impl GatewayApp {
             .map(|m| StreamChatMessage::new(m.role, m.content))
             .collect();
 
+        let effective_disable_thinking =
+            chosen_model.disable_thinking || turn_state.force_disable_thinking;
+        turn_state.model_id = Some(chosen_model.id.clone());
+        turn_state.upstream_model = Some(chosen_model.upstream_name.clone());
+        turn_state.effective_disable_thinking = effective_disable_thinking;
+        turn_state.message_count = history.len();
+
         let stream_req =
-            StreamChatRequest::from_target(&target, history, chosen_model.disable_thinking);
-        Ok((principal, chosen_model.id, user_msg.id, stream_req))
+            StreamChatRequest::from_target(&target, history, effective_disable_thinking);
+        Ok((
+            principal,
+            chosen_model.id,
+            user_msg.id,
+            stream_req,
+            turn_state,
+            routing_outcome.visited_nodes,
+        ))
+    }
+
+    fn format_sse_state_update(
+        seq: usize,
+        run_id: &str,
+        next_nodes: &[&str],
+        values_json: &str,
+    ) -> String {
+        let mut nodes_json = String::from("[");
+        for (i, n) in next_nodes.iter().enumerate() {
+            if i > 0 {
+                nodes_json.push(',');
+            }
+            nodes_json.push_str(&json_string(n));
+        }
+        nodes_json.push(']');
+        format!(
+            "id: {}-0\nevent: state_update\ndata: {{\"run_id\":{},\"next_nodes\":{},\"values\":{}}}\n\n",
+            seq,
+            json_string(run_id),
+            nodes_json,
+            values_json,
+        )
+    }
+
+    fn save_turn_checkpoint(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        step_tag: &str,
+        status: ai_runtime::graph::GraphRunStatus,
+        current_node: &str,
+        next_nodes: Vec<String>,
+        visited_nodes: &[String],
+        values_json: String,
+    ) {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        ai_runtime::graph::GraphCheckpointStore::save_snapshot(
+            self.graph_checkpoints.as_ref(),
+            ai_runtime::graph::ThreadGraphSnapshot {
+                thread_id: thread_id.to_string(),
+                run_id: run_id.to_string(),
+                checkpoint_id: format!("ckpt_{}_{}", run_id, step_tag),
+                status,
+                current_node: current_node.to_string(),
+                next_nodes,
+                visited_nodes: visited_nodes.to_vec(),
+                values_json,
+                updated_at_epoch: now_secs,
+            },
+        );
     }
 
     fn record_chat_quota_if_needed(&self, user_id: &str, model_id: &str, total_tokens: u64) {
@@ -1172,7 +1295,7 @@ impl GatewayApp {
     }
 
     pub(crate) fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let (principal, chosen_model_id, _user_msg_id, stream_req) =
+        let (principal, chosen_model_id, _user_msg_id, stream_req, mut turn_state, mut visited_nodes) =
             match self.prepare_chat_stream_turn(req, conv_id) {
                 Ok(v) => v,
                 Err(resp) => return resp,
@@ -1201,18 +1324,52 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
         };
         let run_id = format!("run_{}", assistant_msg.id);
+        let start_values = turn_state.to_values_json(
+            &visited_nodes,
+            ai_runtime::graph::GraphRunStatus::Running,
+        );
         let mut sse = Self::format_sse_run_started(&run_id, &assistant_msg.id);
+        sse.push_str(&Self::format_sse_state_update(
+            2,
+            &run_id,
+            &["llm_stream"],
+            &start_values,
+        ));
         for (idx, (is_reasoning, text)) in events.iter().enumerate() {
             let ev_type = if *is_reasoning { "reasoning" } else { "delta" };
             sse.push_str(&Self::format_sse_delta(
-                idx + 2,
+                idx + 3,
                 ev_type,
                 &assistant_msg.id,
                 text,
             ));
         }
+        visited_nodes.push("llm_stream".to_string());
+        turn_state.total_tokens = summary.total_tokens;
+        turn_state.finish_reason = Some(summary.finish_reason.clone());
+        turn_state.message_count += 1;
+        let done_values = turn_state.to_values_json(
+            &visited_nodes,
+            ai_runtime::graph::GraphRunStatus::Completed,
+        );
+        self.save_turn_checkpoint(
+            conv_id,
+            &run_id,
+            "done",
+            ai_runtime::graph::GraphRunStatus::Completed,
+            "llm_stream",
+            Vec::new(),
+            &visited_nodes,
+            done_values.clone(),
+        );
+        sse.push_str(&Self::format_sse_state_update(
+            events.len() + 3,
+            &run_id,
+            &[],
+            &done_values,
+        ));
         sse.push_str(&Self::format_sse_run_completed(
-            events.len() + 2,
+            events.len() + 4,
             &run_id,
             &assistant_msg.id,
             &summary.finish_reason,
@@ -1229,7 +1386,7 @@ impl GatewayApp {
         conv_id: &str,
         stream: &mut TcpStream,
     ) -> Result<(), HttpResponse> {
-        let (principal, chosen_model_id, user_msg_id, stream_req) =
+        let (principal, chosen_model_id, user_msg_id, stream_req, mut turn_state, mut visited_nodes) =
             self.prepare_chat_stream_turn(req, conv_id)?;
 
         let stream_msg_id = format!("msg_live_{}", user_msg_id);
@@ -1244,7 +1401,27 @@ impl GatewayApp {
             return Ok(());
         }
 
-        let mut seq: usize = 2;
+        let start_values = turn_state.to_values_json(
+            &visited_nodes,
+            ai_runtime::graph::GraphRunStatus::Running,
+        );
+        self.save_turn_checkpoint(
+            conv_id,
+            &run_id,
+            "start",
+            ai_runtime::graph::GraphRunStatus::Running,
+            visited_nodes.last().map(|s| s.as_str()).unwrap_or("router"),
+            vec!["llm_stream".to_string()],
+            &visited_nodes,
+            start_values.clone(),
+        );
+        let state_start_frame =
+            Self::format_sse_state_update(2, &run_id, &["llm_stream"], &start_values);
+        if write_http_chunk(stream, &state_start_frame).is_err() {
+            return Ok(());
+        }
+
+        let mut seq: usize = 3;
         let mut client_alive = true;
         let stream_result = stream_chat_completion_incremental(&stream_req, |ev| {
             let maybe_frame = match ev {
@@ -1278,7 +1455,29 @@ impl GatewayApp {
                 } else {
                     stream_msg_id.clone()
                 };
+                visited_nodes.push("llm_stream".to_string());
+                turn_state.total_tokens = summary.total_tokens;
+                turn_state.finish_reason = Some(summary.finish_reason.clone());
+                turn_state.message_count += 1;
+                let done_values = turn_state.to_values_json(
+                    &visited_nodes,
+                    ai_runtime::graph::GraphRunStatus::Completed,
+                );
+                self.save_turn_checkpoint(
+                    conv_id,
+                    &run_id,
+                    "done",
+                    ai_runtime::graph::GraphRunStatus::Completed,
+                    "llm_stream",
+                    Vec::new(),
+                    &visited_nodes,
+                    done_values.clone(),
+                );
                 if client_alive {
+                    let state_done_frame =
+                        Self::format_sse_state_update(seq, &run_id, &[], &done_values);
+                    seq += 1;
+                    let _ = write_http_chunk(stream, &state_done_frame);
                     let done_frame = Self::format_sse_run_completed(
                         seq,
                         &run_id,
@@ -2504,6 +2703,7 @@ mod tests {
             minio: minio.clone(),
             milvus: milvus.clone(),
             dependency_probe: None,
+            graph_checkpoints: Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
         };
         (app, users, redis_backend, minio, milvus)
     }
