@@ -49,7 +49,7 @@ import kotlin.math.sqrt
 
 /**
  * 基于 LiveKit Android SDK（libwebrtc）的全双工实时语音传输层：
- * - 通过 `POST /api/voice/webrtc/session` 获取房间令牌并加入自托管 LiveKit SFU；
+ * - 通过 `POST /api/voice/sessions` 获取房间令牌并加入自托管 LiveKit SFU；
  * - 启用 libwebrtc 原生 3A（AEC3 回声消除 / NS 降噪 / AGC 自动增益）+ Opus SPEECH（dtx = false / RED）全双工音频轨；
  * - 集成 LiveKit [AudioSwitchHandler] 统一管理听筒/扬声器/蓝牙路由；
  * - 通过 [LocalAudioTrack.addSink] 或 [AudioProcessorInterface] 本地实时计算采集 RMS 波形（直接字节索引零临时分配），并支持远端音轨音量压低（ducking）；
@@ -836,16 +836,18 @@ class LiveKitVoiceTransport(
 
     private fun scheduleRoomRelease(prevConnect: Job?, roomToRelease: Room?) {
         if (prevConnect == null && roomToRelease == null) return
-        val prevPending = pendingCleanupJob.getAndSet(null)
-        val job = cleanupScope.launch {
-            prevPending?.join()
-            prevConnect?.join()
-            if (roomToRelease != null) {
-                runCatching { roomToRelease.disconnect() }
-                runCatching { roomToRelease.release() }
+        synchronized(lifecycleLock) {
+            val prevPending = pendingCleanupJob.getAndSet(null)
+            val job = cleanupScope.launch {
+                prevPending?.join()
+                prevConnect?.join()
+                if (roomToRelease != null) {
+                    runCatching { roomToRelease.disconnect() }
+                    runCatching { roomToRelease.release() }
+                }
             }
+            pendingCleanupJob.set(job)
         }
-        pendingCleanupJob.set(job)
     }
 
     private fun closeInternal() = synchronized(lifecycleLock) {

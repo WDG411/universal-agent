@@ -126,7 +126,6 @@ private enum class SettingsSubPage(val title: String) {
 
 private enum class VoicePickerSheet {
     NONE,
-    ASR,
     SYSTEM_VOICE,
     CUSTOM_VOICE,
 }
@@ -149,7 +148,6 @@ data class SettingsActions(
     val onRefreshAll: () -> Unit,
     val onSaveServerUrl: (String) -> Unit,
     val onLogout: () -> Unit,
-    val onSelectAsr: (asrId: String) -> Unit,
     val onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
     val onPreviewVoice: (voiceId: String, isSystem: Boolean) -> Unit,
     val onStopPreview: () -> Unit,
@@ -164,11 +162,6 @@ data class SettingsActions(
     val onInstallUpdate: (File) -> Unit,
     val onOpenConsole: () -> Unit = {},
     val onSelectVoiceAsrMode: (VoiceAsrMode) -> Unit = {},
-    val onDownloadZipformerModel: () -> Unit = {},
-    val onDeleteZipformerModel: () -> Unit = {},
-    val onDownloadSenseVoiceModel: () -> Unit = {},
-    val onDeleteSenseVoiceModel: () -> Unit = {},
-    val onCancelModelDownload: () -> Unit = {},
     val onClearLocalModels: () -> Unit = {},
 )
 
@@ -192,13 +185,9 @@ fun SettingsScreen(
     var activeSheet by remember { mutableStateOf(VoicePickerSheet.NONE) }
     var showLogoutDialog by remember { mutableStateOf(false) }
 
-    val asrModels = voiceConfig?.asrModels.orEmpty()
     val systemVoices = voiceConfig?.systemVoices.orEmpty()
     val allCustomVoices = voiceConfig?.voices.orEmpty()
 
-    val activeAsr = remember(prefs.selectedAsrId, asrModels) {
-        asrModels.find { it.id == prefs.selectedAsrId }
-    }
     val activeSystemVoice = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, systemVoices) {
         if (prefs.selectedVoiceIsSystem) systemVoices.find { it.id == prefs.selectedVoiceId } else null
     }
@@ -926,16 +915,12 @@ fun SettingsScreen(
                     .padding(bottom = 20.dp),
             ) {
                 val sheetTitle = when (activeSheet) {
-                    VoicePickerSheet.ASR -> "选择语音识别模型"
                     VoicePickerSheet.SYSTEM_VOICE -> "选择系统播报音色"
                     VoicePickerSheet.CUSTOM_VOICE -> "选择我的专属音色"
                     VoicePickerSheet.NONE -> ""
                 }
                 var sheetQuery by remember(activeSheet) { mutableStateOf("") }
                 val q = sheetQuery.trim().lowercase()
-                val filteredAsr = remember(asrModels, q) {
-                    if (q.isEmpty()) asrModels else asrModels.filter { it.label.lowercase().contains(q) || it.id.lowercase().contains(q) }
-                }
                 val filteredSystemVoices = remember(systemVoices, q) {
                     if (q.isEmpty()) systemVoices else systemVoices.filter { it.label.lowercase().contains(q) || it.id.lowercase().contains(q) }
                 }
@@ -962,20 +947,6 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     when (activeSheet) {
-                        VoicePickerSheet.ASR -> {
-                            items(filteredAsr, key = { it.id }) { asr ->
-                                PickerOptionCard(
-                                    title = asr.label,
-                                    subtitle = if (asr.isFree) "免费额度可用" else null,
-                                    selected = prefs.selectedAsrId == asr.id,
-                                    onClick = {
-                                        actions.onSelectAsr(asr.id)
-                                        activeSheet = VoicePickerSheet.NONE
-                                    },
-                                )
-                            }
-                        }
-
                         VoicePickerSheet.SYSTEM_VOICE -> {
                             items(filteredSystemVoices, key = { it.id }) { voice ->
                                 val isLoading = preview.loadingVoiceId == voice.id
