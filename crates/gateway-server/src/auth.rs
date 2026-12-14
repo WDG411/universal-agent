@@ -344,7 +344,11 @@ pub struct AuthService {
     id_seq: AtomicU64,
     email_codes: RwLock<BTreeMap<String, EmailCodeEntry>>,
     mem_refresh_tokens: RwLock<BTreeMap<String, (String, String, u64, bool)>>,
+    login_failures: RwLock<BTreeMap<String, (u32, u64)>>,
 }
+
+const LOGIN_MAX_FAILURES: u32 = 8;
+const LOGIN_LOCKOUT_SECS: u64 = 300;
 
 impl AuthService {
     pub fn new(
@@ -363,6 +367,7 @@ impl AuthService {
             id_seq: AtomicU64::new(1),
             email_codes: RwLock::new(BTreeMap::new()),
             mem_refresh_tokens: RwLock::new(BTreeMap::new()),
+            login_failures: RwLock::new(BTreeMap::new()),
         }
     }
 
@@ -522,23 +527,75 @@ impl AuthService {
     }
 
     /// Authenticate by username or email, issuing an HS256 JWT backed by a revocable session.
+    fn check_login_lockout(&self, key: &str, now: u64) -> Result<(), AuthError> {
+        let mut guard = self
+            .login_failures
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, locked_until)) = guard.get(key) {
+            if now < *locked_until {
+                return Err(AuthError::RateLimited(*locked_until - now));
+            }
+            if *locked_until > 0 {
+                guard.remove(key);
+            }
+        }
+        Ok(())
+    }
+
+    fn record_login_failure(&self, key: &str, now: u64) {
+        let mut guard = self
+            .login_failures
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() > 4096 {
+            guard.retain(|_, (_, locked_until)| *locked_until > now);
+        }
+        let entry = guard.entry(key.to_string()).or_insert((0, 0));
+        if entry.1 > 0 && now >= entry.1 {
+            entry.0 = 0;
+            entry.1 = 0;
+        }
+        entry.0 = entry.0.saturating_add(1);
+        if entry.0 >= LOGIN_MAX_FAILURES {
+            entry.1 = now + LOGIN_LOCKOUT_SECS;
+        }
+    }
+
+    fn clear_login_failures(&self, key: &str) {
+        let mut guard = self
+            .login_failures
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.remove(key);
+    }
+
     pub fn login(
         &self,
         username_or_email: &str,
         password: &str,
     ) -> Result<LoginResponse, AuthError> {
-        let user = self
-            .users
-            .find_by_identifier(username_or_email)
-            .ok_or(AuthError::InvalidCredentials)?;
+        let now_check = unix_now_secs();
+        let lock_key = username_or_email.trim().to_ascii_lowercase();
+        self.check_login_lockout(&lock_key, now_check)?;
+
+        let user = match self.users.find_by_identifier(username_or_email) {
+            Some(u) => u,
+            None => {
+                self.record_login_failure(&lock_key, now_check);
+                return Err(AuthError::InvalidCredentials);
+            }
+        };
         if !user.is_active {
             return Err(AuthError::UserDisabled);
         }
 
         let (_, stored_plain) = self.cipher.decrypt_reversible(&user.password_hash)?;
         if !crate::crypto::constant_time_eq(&stored_plain, password.as_bytes()) {
+            self.record_login_failure(&lock_key, now_check);
             return Err(AuthError::InvalidCredentials);
         }
+        self.clear_login_failures(&lock_key);
 
         let now = unix_now_secs();
         let exp = now + self.jwt_ttl_secs;
@@ -882,5 +939,18 @@ mod tests {
             auth.verify_email_code("otp-user@example.com", &code),
             Err(AuthError::InvalidVerificationCode(_))
         ));
+    }
+
+    #[test]
+    fn login_locks_out_after_repeated_failures() {
+        let svc = setup_auth();
+        svc.register("bob", "bob@example.com", "correct123", Role::User).unwrap();
+        for _ in 0..LOGIN_MAX_FAILURES {
+            assert_eq!(svc.login("bob", "wrongpass").unwrap_err(), AuthError::InvalidCredentials);
+        }
+        match svc.login("bob", "correct123") {
+            Err(AuthError::RateLimited(secs)) => assert!(secs > 0 && secs <= LOGIN_LOCKOUT_SECS),
+            other => panic!("expected RateLimited, got {:?}", other),
+        }
     }
 }

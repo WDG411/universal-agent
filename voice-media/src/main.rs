@@ -249,8 +249,15 @@ async fn handle_http_connection(
     let (read_half, mut write_half) = stream.split();
     let mut reader = BufReader::new(read_half);
 
+    const MAX_HEADER_LINES: usize = 64;
+    const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
+    const HTTP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
     let mut req_line = String::new();
-    let n = reader.read_line(&mut req_line).await.map_err(|e| e.to_string())?;
+    let n = tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_line(&mut req_line))
+        .await
+        .map_err(|_| "request line read timeout".to_string())?
+        .map_err(|e| e.to_string())?;
     if n == 0 {
         return Ok(());
     }
@@ -262,11 +269,27 @@ async fn handle_http_connection(
 
     let mut content_len: usize = 0;
     let mut auth_header = String::new();
+    let mut header_count: usize = 0;
     loop {
         let mut line = String::new();
-        let read_len = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
+        let read_len = tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .map_err(|_| "request header read timeout".to_string())?
+            .map_err(|e| e.to_string())?;
         if read_len == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_LINES {
+            let err_body = r#"{"status":"error","error":"too many headers"}"#;
+            let resp = format!(
+                "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                err_body.len(),
+                err_body
+            );
+            let _ = write_half.write_all(resp.as_bytes()).await;
+            let _ = write_half.flush().await;
+            return Ok(());
         }
         let lower = line.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("content-length:") {
@@ -278,9 +301,24 @@ async fn handle_http_connection(
         }
     }
 
-    let mut body = vec![0u8; content_len.min(1024 * 1024)];
+    if content_len > MAX_HTTP_BODY_BYTES {
+        let err_body = r#"{"status":"error","error":"payload too large"}"#;
+        let resp = format!(
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            err_body.len(),
+            err_body
+        );
+        let _ = write_half.write_all(resp.as_bytes()).await;
+        let _ = write_half.flush().await;
+        return Ok(());
+    }
+
+    let mut body = vec![0u8; content_len];
     if !body.is_empty() {
-        reader.read_exact(&mut body).await.map_err(|e| e.to_string())?;
+        tokio::time::timeout(HTTP_IO_TIMEOUT, reader.read_exact(&mut body))
+            .await
+            .map_err(|_| "request body read timeout".to_string())?
+            .map_err(|e| e.to_string())?;
     }
 
     let (status_line, resp_body) = match (method, path) {

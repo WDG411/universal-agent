@@ -928,7 +928,8 @@ mod tests {
         assert_eq!(plain, b"P@ssw0rd!2026");
 
         // Tampering with ciphertext must fail authentication
-        let tampered = format!("{}A", &ct_v1[..ct_v1.len() - 1]);
+        let flip = if ct_v1.ends_with('A') { 'B' } else { 'A' };
+        let tampered = format!("{}{}", &ct_v1[..ct_v1.len() - 1], flip);
         assert!(engine.decrypt_reversible(&tampered).is_err());
 
         // Rotate to key version 2; old v1 still decrypts and can re-encrypt to v2

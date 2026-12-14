@@ -235,6 +235,11 @@ impl GatewayApp {
             Err(AuthError::InvalidCredentials) => {
                 HttpResponse::error(401, "INVALID_CREDENTIALS", "invalid credentials")
             }
+            Err(AuthError::RateLimited(secs)) => HttpResponse::error(
+                429,
+                "RATE_LIMITED",
+                &format!("登录失败次数过多，请等待 {} 秒后再试", secs),
+            ),
             Err(e) => HttpResponse::error(403, "LOGIN_DENIED", &e.to_string()),
         }
     }
