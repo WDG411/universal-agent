@@ -1,6 +1,7 @@
 //! `gateway-server`: agent-react Rust control-plane gateway crate.
-//! Pure Rust standard library (zero external dependencies) with real PostgreSQL Wire Protocol v3,
-//! Redis Streams, MinIO, Milvus, and user-configured upstream LLM streaming adapters.
+//! Backed by pooled PostgreSQL (`r2d2_postgres`), pooled Redis (`r2d2` + `redis`),
+//! RabbitMQ AMQP (`lapin` + `tokio`), MinIO S3 (AWS SigV4), Milvus v2 REST API,
+//! and user-configured upstream LLM streaming adapters.
 
 pub mod aes_gcm;
 pub mod auth;
@@ -32,12 +33,17 @@ pub mod updates;
 
 use std::sync::Arc;
 
-use auth::{AuthService, InMemorySessionStore, InMemoryUserStore, Role, UserStore};
+use auth::{AuthService, InMemorySessionStore, InMemoryUserStore, Role, SessionStore, UserStore};
 use config::GatewayConfig;
 use console::{ConsoleService, InMemoryConsoleStore};
 use conversations::{ConversationService, ConversationStore, InMemoryConversationStore};
 use crypto::{unix_now_secs, CipherEngine, StdCipherEngine};
 use http::GatewayApp;
+use infra::milvus_v2::MilvusV2Client;
+use infra::minio_s3::MinioS3Client;
+use infra::pg_checkpoint::PgCheckpointStore;
+use infra::pg_outbox::PgOutboxStore;
+use infra::redis_pool::{RedisCache, RedisPool, RedisSessionStore};
 use models::{InMemoryModelStore, ModelService};
 use mq::{InMemoryMilvusClient, InMemoryMinioClient, MilvusClient, MinioClient};
 use pg::PgClient;
@@ -45,9 +51,7 @@ use pg_stores::{
     InMemoryModelCatalogStore, ModelCatalogStore, PgConversationStore, PgModelCatalogStore,
     PgUserStore, UserModelCatalogService,
 };
-use prod_adapters::{
-    HttpDependencyProbe, HttpMilvusClient, HttpMinioClient, TcpRedisStreamBackend,
-};
+use prod_adapters::HttpDependencyProbe;
 use streams::{EventStreamHub, InMemoryRedisStreamBackend, RedisStreamBackend};
 use updates::{InMemoryReleaseStore, UpdateService};
 
@@ -75,32 +79,80 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
             }
         });
 
+    let outbox = pg_client.clone().map(PgOutboxStore::new);
+    let graph_checkpoints: Arc<dyn ai_runtime::graph::GraphCheckpointStore> =
+        match pg_client.clone() {
+            Some(pg) => Arc::new(PgCheckpointStore::new(pg)),
+            None => Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
+        };
+
     let users: Arc<dyn UserStore> = match pg_client.clone() {
         Some(pg) => Arc::new(PgUserStore::new(pg)),
         None => Arc::new(InMemoryUserStore::new()),
     };
-    let sessions = Arc::new(InMemorySessionStore::new());
+
+    let redis_pool = config
+        .redis_url
+        .as_deref()
+        .and_then(|url| match RedisPool::from_url(url) {
+            Ok(pool) => match pool.ping() {
+                Ok(()) => {
+                    eprintln!("gateway-server connected to Redis (r2d2 pool)");
+                    Some(pool)
+                }
+                Err(err) => {
+                    eprintln!("gateway-server Redis ping failed (falling back): {}", err);
+                    None
+                }
+            },
+            Err(err) => {
+                eprintln!("gateway-server invalid REDIS_URL: {}", err);
+                None
+            }
+        });
+    let redis_cache = Arc::new(RedisCache::new(redis_pool.clone()));
+
+    let sessions: Arc<dyn SessionStore> = match redis_pool.clone() {
+        Some(pool) => Arc::new(RedisSessionStore::new(pool)),
+        None => Arc::new(InMemorySessionStore::new()),
+    };
     let cipher = Arc::new(StdCipherEngine::new(
         config.active_key_version,
         config.app_secret_key.as_bytes(),
     ));
 
-    let redis_backend: Arc<dyn RedisStreamBackend> = match config
-        .redis_url
-        .as_deref()
-        .and_then(|url| TcpRedisStreamBackend::from_url(url).ok())
-    {
-        Some(backend) => Arc::new(backend),
+    let redis_backend: Arc<dyn RedisStreamBackend> = match redis_pool.clone() {
+        Some(pool) => Arc::new(pool),
         None => Arc::new(InMemoryRedisStreamBackend::new()),
     };
     let streams = Arc::new(EventStreamHub::new(redis_backend, 1000));
 
-    let minio: Arc<dyn MinioClient> = match config.minio_endpoint.as_deref() {
-        Some(endpoint) => Arc::new(HttpMinioClient::new(endpoint)),
+    let minio_s3 = config.minio_endpoint.as_deref().map(|endpoint| {
+        MinioS3Client::new(
+            endpoint,
+            config.minio_access_key.as_deref().unwrap_or(""),
+            config.minio_secret_key.as_deref().unwrap_or(""),
+            "us-east-1",
+        )
+    });
+    let minio: Arc<dyn MinioClient> = match minio_s3.clone() {
+        Some(client) => Arc::new(client),
         None => Arc::new(InMemoryMinioClient::new()),
     };
-    let milvus: Arc<dyn MilvusClient> = match config.milvus_endpoint.as_deref() {
-        Some(endpoint) => Arc::new(HttpMilvusClient::new(endpoint)),
+
+    let milvus_v2 = config
+        .milvus_api_endpoint
+        .as_deref()
+        .or(config.milvus_endpoint.as_deref())
+        .map(|endpoint| {
+            MilvusV2Client::new(
+                endpoint,
+                config.milvus_endpoint.clone(),
+                config.milvus_token.clone(),
+            )
+        });
+    let milvus: Arc<dyn MilvusClient> = match milvus_v2.clone() {
+        Some(client) => Arc::new(client),
         None => Arc::new(InMemoryMilvusClient::new()),
     };
     let dependency_probe = HttpDependencyProbe::from_config(&config).map(Arc::new);
@@ -162,6 +214,11 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
     Arc::new(GatewayApp {
         config,
         pg: pg_client,
+        outbox,
+        redis_pool,
+        redis_cache,
+        minio_s3,
+        milvus_v2,
         auth,
         conversations,
         models,
@@ -172,7 +229,7 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         minio,
         milvus,
         dependency_probe,
-        graph_checkpoints: Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
+        graph_checkpoints,
     })
 }
 

@@ -25,6 +25,24 @@ fn main() {
         return;
     }
 
+    if let (Some(amqp_url), Some(pg), Some(outbox)) = (
+        app.config.rabbitmq_url.clone(),
+        app.pg.clone(),
+        app.outbox.clone(),
+    ) {
+        let deps = gateway_server::infra::rabbitmq_worker::WorkerDeps {
+            config: app.config.clone(),
+            pg,
+            outbox,
+            redis_pool: app.redis_pool.clone(),
+            redis_cache: app.redis_cache.clone(),
+            minio: app.minio_s3.clone(),
+            milvus: app.milvus_v2.clone(),
+        };
+        gateway_server::infra::rabbitmq_worker::spawn_rabbitmq_workers(amqp_url, deps);
+        eprintln!("gateway-server spawned RabbitMQ outbox relay & 5 queue consumers");
+    }
+
     eprintln!("gateway-server listening on {}", listen_addr);
     if let Err(err) = serve_blocking(app) {
         eprintln!("gateway-server fatal error: {}", err);

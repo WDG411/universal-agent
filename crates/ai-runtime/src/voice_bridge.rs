@@ -1,6 +1,6 @@
 //! Voice inference bridge:
-//! 1. Pure-dialogue Voice LLM scheduler with compile-time & runtime assertions
-//!    forbidding RAG tool injection (`VOICE_RAG_ENABLED = false`) and `Arc<AtomicBool>`
+//! 1. Pure-dialogue Voice LLM scheduler with runtime-configurable voice RAG gating
+//!    (default `DEFAULT_VOICE_RAG_ENABLED = false`), forced empty toolset, and `Arc<AtomicBool>`
 //!    millisecond-level hard cancellation.
 //! 2. Single-pass streaming ASR adapter trait (80-160ms partial/final cadence, no Two-Pass pause).
 //! 3. Bidirectional streaming CosyVoice2-0.5B (`:19880`) adapter, `SpeakerPromptCache`
@@ -16,11 +16,13 @@ use std::sync::{Arc, RwLock};
 
 use crate::agent::{AgentError, ChatMessage, LlmClient, LlmEvent, LlmRequest};
 
-/// Global compile-time invariant: knowledge-base RAG is strictly disabled in voice mode.
-pub const VOICE_RAG_ENABLED: bool = false;
+/// Default setting for knowledge-base RAG in voice mode (`false` to preserve
+/// zero-RAG / zero-tool latency on default voice paths; callers may opt in at runtime).
+pub const DEFAULT_VOICE_RAG_ENABLED: bool = false;
 
-// Compile-time assertion guaranteeing `VOICE_RAG_ENABLED` can never be flipped silently.
-const _: () = assert!(!VOICE_RAG_ENABLED);
+/// Backwards-compatible default constant for voice RAG (runtime-configurable via
+/// [`VoiceLlmConfig::voice_rag_enabled`], defaulting to `false`).
+pub const VOICE_RAG_ENABLED: bool = DEFAULT_VOICE_RAG_ENABLED;
 
 /// Default local inference endpoint for CosyVoice2-0.5B.
 pub const COSYVOICE2_DEFAULT_ENDPOINT: &str = "http://127.0.0.1:19880";
@@ -78,7 +80,10 @@ impl fmt::Display for VoiceLlmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             VoiceLlmError::RagForbiddenInVoice => {
-                write!(f, "RAG is strictly forbidden in voice dialogue mode")
+                write!(
+                    f,
+                    "RAG is disabled in voice dialogue mode (set voice_rag_enabled = true to opt in)"
+                )
             }
             VoiceLlmError::ToolsForbiddenInVoice => {
                 write!(f, "Tool injection is strictly forbidden in voice dialogue mode")
@@ -101,7 +106,7 @@ pub struct VoiceLlmConfig {
     pub model: String,
     pub temperature_tenths: u8,
     pub max_tokens: Option<u32>,
-    /// Must remain `false`. Validated at construction and before every LLM call.
+    /// Runtime opt-in for knowledge-base RAG in voice mode (default `false` for zero-RAG latency).
     pub voice_rag_enabled: bool,
 }
 
@@ -111,13 +116,14 @@ impl Default for VoiceLlmConfig {
             model: String::from("voice-chat-fast"),
             temperature_tenths: 7,
             max_tokens: Some(512),
-            voice_rag_enabled: VOICE_RAG_ENABLED,
+            voice_rag_enabled: DEFAULT_VOICE_RAG_ENABLED,
         }
     }
 }
 
 /// Pure-dialogue voice LLM scheduler.
-/// Enforces `voice_rag_enabled == false` and empty toolset at both compile time and runtime.
+/// Enforces an empty toolset on voice LLM calls and gates voice RAG on
+/// `config.voice_rag_enabled` (default `false`).
 pub struct VoiceLlmScheduler<'a> {
     config: VoiceLlmConfig,
     llm: &'a dyn LlmClient,
@@ -126,14 +132,26 @@ pub struct VoiceLlmScheduler<'a> {
 
 impl<'a> VoiceLlmScheduler<'a> {
     pub fn new(config: VoiceLlmConfig, llm: &'a dyn LlmClient) -> Result<Self, VoiceLlmError> {
-        if config.voice_rag_enabled || VOICE_RAG_ENABLED {
-            return Err(VoiceLlmError::RagForbiddenInVoice);
-        }
         Ok(Self {
             config,
             llm,
             _toolset: EmptyVoiceToolset(()),
         })
+    }
+
+    /// Returns whether knowledge-base RAG injection is enabled for this voice scheduler.
+    pub fn voice_rag_enabled(&self) -> bool {
+        self.config.voice_rag_enabled
+    }
+
+    /// Runtime guard for callers preparing RAG context before a voice turn.
+    /// Blocks RAG by default (`voice_rag_enabled == false`) and permits it when explicitly opted in.
+    pub fn ensure_rag_allowed(&self) -> Result<(), VoiceLlmError> {
+        if self.config.voice_rag_enabled {
+            Ok(())
+        } else {
+            Err(VoiceLlmError::RagForbiddenInVoice)
+        }
     }
 
     /// Streams pure dialogue tokens directly from the LLM with forced empty tools
@@ -144,12 +162,6 @@ impl<'a> VoiceLlmScheduler<'a> {
         cancel: &CancellationToken,
         on_token: &mut dyn FnMut(&str),
     ) -> Result<String, VoiceLlmError> {
-        // Runtime double assertion against RAG / tool injection.
-        assert!(
-            !VOICE_RAG_ENABLED && !self.config.voice_rag_enabled,
-            "voice_rag_enabled must always be false"
-        );
-
         if cancel.is_cancelled() {
             return Err(VoiceLlmError::Cancelled);
         }
@@ -750,16 +762,12 @@ mod tests {
             events: vec![LlmEvent::Token(String::from("你好"))],
             cancel_after_first: None,
         };
-        let bad_cfg = VoiceLlmConfig {
-            voice_rag_enabled: true,
-            ..VoiceLlmConfig::default()
-        };
-        assert_eq!(
-            VoiceLlmScheduler::new(bad_cfg, &llm).err(),
-            Some(VoiceLlmError::RagForbiddenInVoice)
-        );
-
         let scheduler = VoiceLlmScheduler::new(VoiceLlmConfig::default(), &llm).unwrap();
+        assert!(!scheduler.voice_rag_enabled());
+        assert_eq!(
+            scheduler.ensure_rag_allowed(),
+            Err(VoiceLlmError::RagForbiddenInVoice)
+        );
         let cancel = CancellationToken::new();
         let reply = scheduler
             .stream_dialogue(vec![ChatMessage::user("你好")], &cancel, &mut |_| {})
@@ -780,6 +788,42 @@ mod tests {
             tool_scheduler.stream_dialogue(vec![ChatMessage::user("查文档")], &cancel, &mut |_| {}),
             Err(VoiceLlmError::ToolsForbiddenInVoice)
         );
+    }
+
+    #[test]
+    fn voice_rag_defaults_disabled_and_allows_runtime_opt_in() {
+        assert!(!DEFAULT_VOICE_RAG_ENABLED);
+        assert!(!VOICE_RAG_ENABLED);
+
+        let llm = DummyVoiceLlm {
+            events: vec![LlmEvent::Token(String::from("收到"))],
+            cancel_after_first: None,
+        };
+
+        // Default config blocks RAG in voice mode.
+        let default_cfg = VoiceLlmConfig::default();
+        assert!(!default_cfg.voice_rag_enabled);
+        let default_scheduler = VoiceLlmScheduler::new(default_cfg, &llm).unwrap();
+        assert!(!default_scheduler.voice_rag_enabled());
+        assert_eq!(
+            default_scheduler.ensure_rag_allowed(),
+            Err(VoiceLlmError::RagForbiddenInVoice)
+        );
+
+        // Explicit runtime opt-in permits RAG while still keeping dialogue streaming working.
+        let opt_in_cfg = VoiceLlmConfig {
+            voice_rag_enabled: true,
+            ..VoiceLlmConfig::default()
+        };
+        let opt_in_scheduler = VoiceLlmScheduler::new(opt_in_cfg, &llm).unwrap();
+        assert!(opt_in_scheduler.voice_rag_enabled());
+        assert_eq!(opt_in_scheduler.ensure_rag_allowed(), Ok(()));
+
+        let cancel = CancellationToken::new();
+        let reply = opt_in_scheduler
+            .stream_dialogue(vec![ChatMessage::user("结合知识库回答")], &cancel, &mut |_| {})
+            .unwrap();
+        assert_eq!(reply, "收到");
     }
 
     #[test]

@@ -1,20 +1,34 @@
-//! Incremental OpenAI-compatible SSE streaming client (pure Rust stdlib, rustc 1.63.0).
+//! Incremental OpenAI-compatible SSE streaming client backed by `reqwest::blocking::Client`.
 //!
 //! Features:
-//! - True line-by-line incremental SSE parsing via `curl --no-buffer` + `BufReader::lines()`.
+//! - True line-by-line incremental SSE parsing via `reqwest::blocking::Response` + `BufReader::lines()`.
 //! - Strict separation of `delta.reasoning_content` (`ReasoningDelta`), `delta.content`
 //!   (`ContentDelta`), `delta.tool_calls` (`ToolCallDelta`), `usage` (`Usage`), and `Done`.
-//! - Hard cancellation: when `on_event` returns `false`, immediately kills the `curl`
-//!   subprocess and returns a cancelled [`StreamChatSummary`].
+//! - Hard cancellation: when `on_event` returns `false`, immediately breaks and drops the
+//!   reader/response and returns a cancelled [`StreamChatSummary`].
 //! - Full parameter passthrough: `temperature`, `max_tokens`, `disable_thinking`, and optional
 //!   OpenAI `tools` JSON definitions.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use crate::json::{json_string, parse_json, JsonValue};
 use crate::llm::{LlmChatMessage, UpstreamChatTarget};
+
+fn stream_http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(30))
+            .build()
+            .expect("failed to initialize llm_stream reqwest blocking client")
+    })
+}
 
 /// Events emitted incrementally as OpenAI-compatible SSE frames arrive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -417,50 +431,41 @@ where
         req.timeout_secs
     };
 
-    let mut cmd = Command::new("curl");
-    cmd.arg("--silent")
-        .arg("--show-error")
-        .arg("--no-buffer")
-        .arg("--connect-timeout")
-        .arg("30")
-        .arg("--max-time")
-        .arg(max_time.to_string())
-        .arg("-X")
-        .arg("POST")
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-H")
-        .arg("Accept: text/event-stream");
+    let mut req_builder = stream_http_client()
+        .post(&url)
+        .timeout(Duration::from_secs(max_time))
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream");
 
     if let Some(ref key) = req.api_key {
         let k = key.trim();
         if !k.is_empty() {
-            cmd.arg("-H").arg(format!("Authorization: Bearer {}", k));
+            req_builder = req_builder.header("Authorization", format!("Bearer {}", k));
         }
     }
 
-    cmd.arg("--data-binary")
-        .arg("@-")
-        .arg(&url)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let resp = req_builder
+        .body(payload)
+        .send()
+        .map_err(|e| format!("上游模型请求失败: {}", e))?;
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("无法启动上游推理请求 (curl): {}", e))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(payload.as_bytes())
-            .map_err(|e| format!("写入上游请求体失败: {}", e))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().unwrap_or_default();
+        if let Ok(val) = parse_json(body.trim()) {
+            if let Some(err_msg) = extract_upstream_error(&val) {
+                return Err(format!("上游模型报错: {}", err_msg));
+            }
+        }
+        let snippet: String = body.trim().chars().take(240).collect();
+        return Err(if snippet.is_empty() {
+            format!("上游模型请求失败: HTTP {}", status.as_u16())
+        } else {
+            format!("上游模型请求失败 (HTTP {}): {}", status.as_u16(), snippet)
+        });
     }
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "无法读取上游响应流".to_string())?;
-    let reader = BufReader::new(stdout);
+    let reader = BufReader::new(resp);
 
     let mut content = String::new();
     let mut reasoning_content = String::new();
@@ -476,11 +481,7 @@ where
     for line_res in reader.lines() {
         let line = match line_res {
             Ok(l) => l,
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("读取上游流失败: {}", e));
-            }
+            Err(e) => return Err(format!("读取上游流失败: {}", e)),
         };
         let trimmed = line.trim();
         if trimmed.is_empty()
@@ -497,8 +498,6 @@ where
             if data != "[DONE]" {
                 if let Ok(val) = parse_json(data) {
                     if let Some(err_msg) = extract_upstream_error(&val) {
-                        let _ = child.kill();
-                        let _ = child.wait();
                         return Err(format!("上游模型报错: {}", err_msg));
                     }
                 }
@@ -529,18 +528,7 @@ where
             }
 
             if cancelled {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ok(StreamChatSummary {
-                    content,
-                    reasoning_content,
-                    tool_calls: tool_calls_map.into_values().collect(),
-                    finish_reason: "cancelled".to_string(),
-                    prompt_tokens,
-                    completion_tokens,
-                    total_tokens,
-                    cancelled: true,
-                });
+                break;
             }
 
             if data == "[DONE]" {
@@ -552,13 +540,17 @@ where
         }
     }
 
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("等待上游请求结束失败: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("上游模型请求失败: {}", stderr.trim()));
+    if cancelled {
+        return Ok(StreamChatSummary {
+            content,
+            reasoning_content,
+            tool_calls: tool_calls_map.into_values().collect(),
+            finish_reason: "cancelled".to_string(),
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            cancelled: true,
+        });
     }
 
     // Handle non-streaming JSON fallback or upstream JSON error envelope

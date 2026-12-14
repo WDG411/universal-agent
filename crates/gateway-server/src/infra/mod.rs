@@ -1,5 +1,11 @@
 //! Infrastructure adapters and security guards for `gateway-server`.
 
 pub mod internal_http;
+pub mod milvus_v2;
+pub mod minio_s3;
+pub mod pg_checkpoint;
+pub mod pg_outbox;
+pub mod rabbitmq_worker;
+pub mod redis_pool;
 pub mod smtp;
 pub mod ssrf;

@@ -649,6 +649,11 @@ mod tests {
         let app = GatewayApp {
             config: cfg.clone(),
             pg: None,
+            outbox: None,
+            redis_pool: None,
+            redis_cache: Arc::new(crate::infra::redis_pool::RedisCache::new(None)),
+            minio_s3: None,
+            milvus_v2: None,
             auth,
             conversations: Arc::new(ConversationService::new(
                 Arc::new(InMemoryConversationStore::new()),

@@ -323,10 +323,166 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
         match knowledge_pg::delete_document(pg, uid, &doc.kb_id, &doc.id) {
-            Ok(true) => HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string()),
+            Ok(true) => {
+                self.enqueue_resource_cleanup_outbox(
+                    &format!("cleanup:doc:{}", doc.id),
+                    if doc.storage_path.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![doc.storage_path.clone()]
+                    },
+                    Some(doc.id.clone()),
+                    Some(doc.kb_id.clone()),
+                );
+                HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
+            }
             Ok(false) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
             Err(e) => HttpResponse::error(400, "DOC_DELETE_FAILED", &e),
         }
+    }
+
+    pub(crate) fn enqueue_resource_cleanup_outbox(
+        &self,
+        event_key: &str,
+        object_keys: Vec<String>,
+        doc_id: Option<String>,
+        kb_id: Option<String>,
+    ) {
+        if let Some(ref outbox) = self.outbox {
+            let payload = crate::infra::rabbitmq_worker::ResourceCleanupPayload {
+                event_key: event_key.to_string(),
+                bucket: Some(self.config.minio_knowledge_bucket.clone()),
+                object_keys,
+                milvus_collection: Some(
+                    crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION.to_string(),
+                ),
+                doc_id,
+                kb_id,
+            };
+            if let Ok(json_str) = serde_json::to_string(&payload) {
+                let _ = outbox.enqueue_event(
+                    event_key,
+                    crate::infra::rabbitmq_worker::QUEUE_RESOURCE_CLEANUP,
+                    &json_str,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn enqueue_knowledge_ingest_outbox(
+        &self,
+        uid: i64,
+        doc: &knowledge_pg::KnowledgeDocumentRecord,
+        embedding_model: &str,
+    ) {
+        if let Some(ref outbox) = self.outbox {
+            let now = crate::crypto::unix_now_secs();
+            let event_key = format!("ingest:{}:{}", doc.id, now);
+            let payload = crate::infra::rabbitmq_worker::KnowledgeIngestPayload {
+                event_key: event_key.clone(),
+                user_id: uid,
+                kb_id: doc.kb_id.clone(),
+                doc_id: doc.id.clone(),
+                bucket: self.config.minio_knowledge_bucket.clone(),
+                object_key: doc.storage_path.clone(),
+                file_name: doc.file_name.clone(),
+                mime_type: doc.file_type.clone(),
+                embedding_model: embedding_model.to_string(),
+            };
+            if let Ok(json_str) = serde_json::to_string(&payload) {
+                let _ = outbox.enqueue_event(
+                    &event_key,
+                    crate::infra::rabbitmq_worker::QUEUE_KNOWLEDGE_INGEST,
+                    &json_str,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn handle_knowledge_doc_upload(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let kb_id = json
+            .get_str("kb_id")
+            .or_else(|| json.get_str("knowledge_base_id"))
+            .unwrap_or("")
+            .trim();
+        let file_name = json
+            .get_str("file_name")
+            .or_else(|| json.get_str("filename"))
+            .unwrap_or("")
+            .trim();
+        let content = json.get_str("content").unwrap_or("");
+        let file_type = json
+            .get_str("file_type")
+            .or_else(|| json.get_str("mime_type"))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("text/plain");
+        let embedding_model = json
+            .get_str("embedding_model")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("text-embedding-v3");
+        if kb_id.is_empty() || file_name.is_empty() {
+            return HttpResponse::error(400, "INVALID_DOC", "kb_id and file_name are required");
+        }
+        let pg = match self.pg.as_ref() {
+            Some(p) => p,
+            None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
+        };
+        let uid = match parse_pg_uid(&principal.user_id) {
+            Ok(u) => u,
+            Err(resp) => return resp,
+        };
+        let safe_name: String = file_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+            .collect();
+        let object_key = format!(
+            "kb/{}/{}/{}_{}",
+            uid,
+            kb_id,
+            crate::crypto::unix_now_secs(),
+            safe_name
+        );
+        let bytes = content.as_bytes();
+        if let Some(ref minio) = self.minio_s3 {
+            let bucket = &self.config.minio_knowledge_bucket;
+            if let Err(err) = minio.ensure_bucket(bucket) {
+                return HttpResponse::error(502, "MINIO_BUCKET_ERROR", &err);
+            }
+            if let Err(err) = minio.put_object(bucket, &object_key, file_type, bytes) {
+                return HttpResponse::error(502, "MINIO_UPLOAD_ERROR", &err);
+            }
+        }
+        let doc = match knowledge_pg::create_document(
+            pg,
+            uid,
+            kb_id,
+            file_name,
+            file_type,
+            bytes.len() as i64,
+            &object_key,
+        ) {
+            Ok(d) => d,
+            Err(e) => return HttpResponse::error(400, "DOC_CREATE_FAILED", &e),
+        };
+        let _ = knowledge_pg::enqueue_ingestion_job(
+            pg,
+            uid,
+            &doc.id,
+            embedding_model,
+            "{}",
+            false,
+            None,
+        );
+        self.enqueue_knowledge_ingest_outbox(uid, &doc, embedding_model);
+        HttpResponse::json(201, aligned_doc_dto_json(&doc))
     }
 
     pub(crate) fn handle_knowledge_doc_ingest_or_retry(&self, req: &HttpRequest) -> HttpResponse {
@@ -374,6 +530,7 @@ impl GatewayApp {
         ) {
             return HttpResponse::error(400, "INGEST_ENQUEUE_FAILED", &e);
         }
+        self.enqueue_knowledge_ingest_outbox(uid, &doc, embedding_model);
         match Self::fetch_owned_document(pg, uid, doc_id) {
             Ok(Some(updated)) => HttpResponse::json(200, aligned_doc_dto_json(&updated)),
             Ok(None) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
@@ -455,6 +612,43 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
+        // Prefer Milvus v2 vector similarity search when configured.
+        if let Some(ref milvus) = self.milvus_v2 {
+            let query_vec = crate::infra::milvus_v2::MilvusV2Client::deterministic_text_embedding(
+                query,
+                crate::infra::rabbitmq_worker::DEFAULT_EMBEDDING_DIM,
+            );
+            if let Ok(milvus_hits) = milvus.search_chunks(
+                crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
+                uid,
+                &kb_ids,
+                &query_vec,
+                top_k as usize,
+            ) {
+                if !milvus_hits.is_empty() {
+                    let hits: Vec<String> = milvus_hits
+                        .iter()
+                        .map(|h| {
+                            let file_name = Self::fetch_owned_document(pg, uid, &h.doc_id)
+                                .ok()
+                                .flatten()
+                                .map(|d| d.file_name)
+                                .unwrap_or_default();
+                            format!(
+                                r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[],"content":{},"score":{:.4}}}"#,
+                                json_string(&h.parent_id),
+                                json_string(&h.kb_id),
+                                json_string(&h.doc_id),
+                                json_string(&file_name),
+                                json_string(&h.chunk_text),
+                                h.score,
+                            )
+                        })
+                        .collect();
+                    return HttpResponse::json(200, format!("[{}]", hits.join(",")));
+                }
+            }
+        }
         let quoted_kbs: Vec<String> = kb_ids.iter().map(|id| pg_quote(id)).collect();
         let like_pattern = format!(
             "%{}%",
@@ -503,10 +697,31 @@ impl GatewayApp {
     }
 
     pub(crate) fn handle_knowledge_events_sse(&self, req: &HttpRequest) -> HttpResponse {
-        if let Err(resp) = self.authenticate(req) {
-            return resp;
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let mut sse = String::from("event: ready\ndata: {\"status\":\"connected\"}\n\n");
+        if let Some(ref redis) = self.redis_pool {
+            let stream_key = format!("stream:knowledge:{}", principal.user_id);
+            let after_id = req.header("last-event-id");
+            if let Ok(events) = redis.xrange_raw(&stream_key, after_id, 50) {
+                for (id, fields) in events {
+                    let event_name = fields
+                        .iter()
+                        .find(|(k, _)| k == "event")
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("document_status");
+                    let data = fields
+                        .iter()
+                        .find(|(k, _)| k == "data")
+                        .map(|(_, v)| v.as_str())
+                        .unwrap_or("{}");
+                    sse.push_str(&format!("id: {}\nevent: {}\ndata: {}\n\n", id, event_name, data));
+                }
+            }
         }
-        HttpResponse::sse(200, "event: ready\ndata: {\"status\":\"connected\"}\n\n".to_string())
+        HttpResponse::sse(200, sse)
     }
 
     pub(crate) fn handle_knowledge_create_aligned(&self, req: &HttpRequest) -> HttpResponse {

@@ -26,6 +26,11 @@ pub use crate::http_wire::{HttpRequest, HttpResponse};
 pub struct GatewayApp {
     pub config: GatewayConfig,
     pub pg: Option<crate::pg::PgClient>,
+    pub outbox: Option<crate::infra::pg_outbox::PgOutboxStore>,
+    pub redis_pool: Option<crate::infra::redis_pool::RedisPool>,
+    pub redis_cache: Arc<crate::infra::redis_pool::RedisCache>,
+    pub minio_s3: Option<crate::infra::minio_s3::MinioS3Client>,
+    pub milvus_v2: Option<crate::infra::milvus_v2::MilvusV2Client>,
     pub auth: Arc<AuthService>,
     pub conversations: Arc<ConversationService>,
     pub models: Arc<ModelService>,
@@ -36,7 +41,7 @@ pub struct GatewayApp {
     pub minio: Arc<dyn MinioClient>,
     pub milvus: Arc<dyn MilvusClient>,
     pub dependency_probe: Option<Arc<HttpDependencyProbe>>,
-    pub graph_checkpoints: Arc<ai_runtime::graph::InMemoryCheckpointStore>,
+    pub graph_checkpoints: Arc<dyn ai_runtime::graph::GraphCheckpointStore>,
 }
 
 impl GatewayApp {
@@ -215,6 +220,7 @@ impl GatewayApp {
             ("POST", "/api/knowledge/update") => self.handle_knowledge_update(req),
             ("POST", "/api/knowledge/update-config") => self.handle_knowledge_update_config(req),
             ("POST", "/api/knowledge/delete") => self.handle_knowledge_delete_post(req),
+            ("POST", "/api/knowledge/document-upload") => self.handle_knowledge_doc_upload(req),
             ("POST", "/api/knowledge/document-toggle") => self.handle_knowledge_doc_toggle(req),
             ("POST", "/api/knowledge/document-delete") => {
                 self.handle_knowledge_doc_delete_post(req)
@@ -650,6 +656,11 @@ mod tests {
         let app = GatewayApp {
             config: cfg,
             pg: None,
+            outbox: None,
+            redis_pool: None,
+            redis_cache: Arc::new(crate::infra::redis_pool::RedisCache::new(None)),
+            minio_s3: None,
+            milvus_v2: None,
             auth,
             conversations,
             models,

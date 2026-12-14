@@ -13,10 +13,12 @@
 - **单一主干 `main`**：不再使用 `dev` 分支。所有特性/修复分支均基于最新 `origin/main` 切出，直接向 `main` 提 PR 并合并（单次审核、单次发版），合并后自动清理远端与本地特性分支并快进同步本地 `main`。
 - **中文约定**：所有 commit 提交信息、Issue 标题与正文、PR 标题与正文统一使用**中文**，采用 Conventional Commits 前缀（如 `feat(rbac): ...`、`fix(frontend): ...`、`docs(agents): ...`）。
 
-## 3. 一站式脚本协议（命令行零 `git` 关键字）
+## 3. 辅助脚本用法（可选）
 
-### 方式一：JSON 清单协议（推荐，默认 `.agent-tmp/ship.json`）
-先用内置文件工具写入 `.agent-tmp/ship.json`（已被 `.gitignore` 忽略，脚本提交前会自动校验合法字段并拦截 `commit_message` 等错键）：
+日常开发可直接使用标准 `git` 命令配合 Gitee MCP，也可按需使用 `scripts/gitee_mcp.py` 一站式完成分支切换、提交、推送、建 PR、合并与镜像同步。
+
+### 方式一：JSON 清单协议（默认 `.agent-tmp/ship.json`）
+如需批量声明 PR 元数据，可写入已忽略的 `.agent-tmp/ship.json`（脚本提交前会校验合法字段并拦截 `commit_message` 等错键）：
 
 ```json
 {
@@ -72,17 +74,17 @@ python3 scripts/gitee_mcp.py mirror-github
 - **允许动作白名单**：
   - `skip`：仅同步 Git 对象并记录已处理的 SHA，不重启线上业务服务（用于纯文档、脚本或联调）。
   - `auto`（默认）：由部署端按「最近一次成功部署版本 → 目标 SHA」的文件 diff 自动推导动作。
-  - `pip`、`migrate`、`frontend`、`backend`：按需显式指定单步或多步（逗号分隔，如 `"deploy": "pip, backend"`）。
+  - `migrate`、`frontend`、`backend`：按需显式指定单步或多步（逗号分隔，如 `"deploy": "migrate, backend"`）。
   - `seed`：显式执行私有基线种子（`auto` 与 `all` 均不包含它）。
-  - `all`：等价于 `pip, migrate, frontend, backend`（不包含 `seed`）。
+  - `all`：等价于 `migrate, frontend, backend`（不包含 `seed`）。
 - **合并前强校验**：
   - `auto` 和 `skip` 只能单独使用，不可与其他动作混写。
   - 拒绝未知动作、空动作，以及在 `--title` 中手动重复书写 `[deploy: ...]`。
 
-## 5. 零弹窗与安全红线
+## 5. 验证与安全红线
 
-- **先本地全绿、再远端发版**：先单独运行 `make verify`（或 `make verify-backend` / `make verify-frontend`）确保本地全绿，**禁止**把未验证测试和 `pr-ship` 拼在同一条命令里。
-- **不在 Shell 里拼接凭证或破坏性 Git 参数**：推送走 `pr-ship --push`（瞬时 `http.extraheader`），禁止 `TOKEN=$(cat ...)`、`git reset --hard`、`git branch -D`、`git push --force`。
+- **先本地全绿、再远端发版**：先运行 `make verify`（或 `make verify-rust` / `make verify-frontend`）确保本地全绿，再推送并合并 PR。
+- **凭据与破坏性操作防护**：禁止在命令行中读取 token 文件或把 token 拼入 URL；避免未经确认执行 `git reset --hard`、`git branch -D`、`git push --force`。
 - **链接展示**：面向用户展示 Gitee PR / Issue 链接时，放入纯文本 `text` 代码块，防止聊天界面改写链接。
 
 ## 6. Issue 分流标签规范

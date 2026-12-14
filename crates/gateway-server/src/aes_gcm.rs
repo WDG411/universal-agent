@@ -1,8 +1,11 @@
-//! Pure-Rust, zero-dependency AES-256-GCM (NIST SP 800-38D) + OpenSSL RSA-OAEP-SHA256
+//! Pure-Rust AES-256-GCM (NIST SP 800-38D) + native RSA-OAEP-SHA256
 //! hybrid envelope helper for SEC-02 WebCrypto (`secretTransport.ts`) interoperability.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use rand::rngs::OsRng;
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs8::DecodePublicKey;
+use rsa::{Oaep, RsaPublicKey};
+use sha2::Sha256;
 
 const SBOX: [u8; 256] = [
     0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
@@ -177,51 +180,23 @@ pub fn aes256_gcm_encrypt(key: &[u8; 32], iv: &[u8; 12], plaintext: &[u8]) -> Ve
     out
 }
 
-/// Wrap `cek` using RSA-OAEP-SHA256 against an SPKI DER public key via `openssl pkeyutl`.
+/// Wrap `cek` using RSA-OAEP-SHA256 against an SPKI DER (or PEM/PKCS#1) public key in-process.
 /// Returns `Ok(wrapped_bytes)` on valid RSA public keys, or `Err` for non-RSA / synthetic test keys.
 pub fn rsa_oaep_sha256_wrap(spki_der: &[u8], cek: &[u8; 32]) -> Result<Vec<u8>, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let pub_path = std::env::temp_dir().join(format!("agent_sec02_pub_{}_{}.der", pid, seq));
-    std::fs::write(&pub_path, spki_der).map_err(|e| e.to_string())?;
-
-    let mut child = Command::new("openssl")
-        .arg("pkeyutl")
-        .arg("-encrypt")
-        .arg("-pubin")
-        .arg("-keyform")
-        .arg("DER")
-        .arg("-inkey")
-        .arg(&pub_path)
-        .arg("-pkeyopt")
-        .arg("rsa_padding_mode:oaep")
-        .arg("-pkeyopt")
-        .arg("rsa_oaep_md:sha256")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&pub_path);
-            e.to_string()
+    let pub_key = RsaPublicKey::from_public_key_der(spki_der)
+        .or_else(|_| RsaPublicKey::from_pkcs1_der(spki_der))
+        .or_else(|der_err| {
+            let pem = std::str::from_utf8(spki_der).map_err(|_| der_err.to_string())?;
+            RsaPublicKey::from_public_key_pem(pem)
+                .or_else(|_| RsaPublicKey::from_pkcs1_pem(pem))
+                .map_err(|e| e.to_string())
         })?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(cek);
-    }
-    let output = child.wait_with_output().map_err(|e| {
-        let _ = std::fs::remove_file(&pub_path);
-        e.to_string()
-    })?;
-    let _ = std::fs::remove_file(&pub_path);
-
-    if output.status.success() && !output.stdout.is_empty() {
-        Ok(output.stdout)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+    let padding = Oaep::new::<Sha256>();
+    let mut rng = OsRng;
+    pub_key
+        .encrypt(&mut rng, padding, cek)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

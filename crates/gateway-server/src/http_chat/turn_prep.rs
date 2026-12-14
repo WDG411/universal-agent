@@ -1,0 +1,328 @@
+//! Chat/voice turn preparation (routing graph, model catalog, Redis memory, Milvus RAG, context
+//! window trimming) and asynchronous auto-title generation for [`GatewayApp`].
+
+use crate::auth::Role;
+use crate::conversations::ConversationError;
+use crate::http::{GatewayApp, HttpRequest, HttpResponse};
+use crate::json::parse_json;
+use crate::modules::llm_stream::{
+    stream_chat_completion_incremental, StreamChatMessage, StreamChatRequest,
+};
+
+use super::{PreparedChatTurn, TurnPersistMode, TurnPrepareContext};
+
+impl GatewayApp {
+    pub(crate) fn prepare_chat_stream_turn(
+        &self,
+        req: &HttpRequest,
+        conv_id: &str,
+    ) -> Result<PreparedChatTurn, HttpResponse> {
+        let json = parse_json(&req.body)
+            .map_err(|e| HttpResponse::error(400, "INVALID_JSON", &e.to_string()))?;
+        self.prepare_chat_turn_from_json(
+            req,
+            &json,
+            TurnPrepareContext {
+                conv_id,
+                persist_mode: TurnPersistMode::PersistUserMessage,
+                force_voice_mode: false,
+            },
+        )
+    }
+
+    pub(crate) fn prepare_chat_turn_from_json(
+        &self,
+        req: &HttpRequest,
+        json: &crate::json::JsonValue,
+        ctx: TurnPrepareContext<'_>,
+    ) -> Result<PreparedChatTurn, HttpResponse> {
+        let principal = self.authenticate(req)?;
+        let is_admin = principal.role == Role::Admin;
+        let check_conv = match ctx.persist_mode {
+            TurnPersistMode::PersistUserMessage => true,
+            TurnPersistMode::DryRunWarmup => !ctx.conv_id.is_empty(),
+        };
+        if check_conv {
+            if let Err(e) = self.conversations.get_conversation_for_user(
+                ctx.conv_id,
+                &principal.user_id,
+                is_admin,
+            ) {
+                let code = if matches!(e, ConversationError::Forbidden) {
+                    403
+                } else {
+                    404
+                };
+                return Err(HttpResponse::error(
+                    code,
+                    "CONVERSATION_ACCESS_ERROR",
+                    &e.to_string(),
+                ));
+            }
+        }
+
+        let content = match ctx.persist_mode {
+            TurnPersistMode::PersistUserMessage => {
+                let text = json
+                    .get_str("content")
+                    .or_else(|| json.get_str("message"))
+                    .unwrap_or("")
+                    .trim();
+                if text.is_empty() {
+                    return Err(HttpResponse::error(
+                        400,
+                        "EMPTY_CONTENT",
+                        "消息内容不能为空",
+                    ));
+                }
+                text
+            }
+            TurnPersistMode::DryRunWarmup => "hi",
+        };
+
+        let requested_model = json
+            .get_str("model_id")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                json.get("models").and_then(|m| {
+                    m.get_str("normal")
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| m.get_str("chat").filter(|s| !s.trim().is_empty()))
+                        .or_else(|| m.get_str("chitchat").filter(|s| !s.trim().is_empty()))
+                        .or_else(|| m.get_str("router").filter(|s| !s.trim().is_empty()))
+                })
+            });
+
+        let voice_mode = ctx.force_voice_mode || json.get_bool("voice_mode").unwrap_or(false);
+        let custom_system_prompt = json.get_str("system_prompt");
+        let kb_ids: Vec<String> = json
+            .get("kb_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .take(20)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let kb_count = kb_ids.len();
+        let bindings = self
+            .model_catalog
+            .list_role_bindings(&principal.user_id)
+            .unwrap_or_default();
+        let chitchat_model_id = bindings
+            .iter()
+            .find(|b| b.role == "chitchat")
+            .map(|b| b.model_id.clone());
+
+        let mut turn_state = ai_runtime::graph::TurnGraphState::new(
+            content,
+            voice_mode,
+            kb_count,
+            requested_model.is_some(),
+            chitchat_model_id.is_some(),
+        );
+        let routing_graph = ai_runtime::graph::build_turn_routing_graph();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let graph_thread_id = if ctx.conv_id.is_empty() {
+            "warmup"
+        } else {
+            ctx.conv_id
+        };
+        let routing_outcome = routing_graph
+            .execute(
+                graph_thread_id,
+                "routing",
+                &mut turn_state,
+                &cancel,
+                None,
+                |s, visited, status| s.to_values_json(visited, status),
+                |_| {},
+            )
+            .map_err(|e| HttpResponse::error(500, "GRAPH_ERROR", &e.to_string()))?;
+
+        let effective_requested = requested_model.or_else(|| {
+            if turn_state.preferred_role == "chitchat" {
+                chitchat_model_id.as_deref()
+            } else {
+                None
+            }
+        });
+
+        // Resolve user's real configured model & platform API key (ZERO fake models)
+        let (chosen_model, target) = self
+            .model_catalog
+            .resolve_chat_target(&principal.user_id, effective_requested)
+            .map_err(|msg| HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg))?;
+
+        let (user_msg_id, raw_messages, is_first_turn) = match ctx.persist_mode {
+            TurnPersistMode::PersistUserMessage => {
+                let user_msg = self
+                    .conversations
+                    .add_message(ctx.conv_id, "user", content)
+                    .map_err(|e| HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()))?;
+                let raw = self.conversations.get_messages(ctx.conv_id);
+                let first = raw.len() <= 2;
+                (Some(user_msg.id), raw, first)
+            }
+            TurnPersistMode::DryRunWarmup => {
+                let raw = if ctx.conv_id.is_empty() {
+                    Vec::new()
+                } else {
+                    self.conversations.get_messages(ctx.conv_id)
+                };
+                (None, raw, false)
+            }
+        };
+
+        // Layered system/voice prompt injection + context window budget trimming
+        let mut ctx_messages: Vec<ai_runtime::context::ContextMessage> =
+            Vec::with_capacity(raw_messages.len() + 2);
+        let has_leading_system = raw_messages
+            .first()
+            .map(|m| m.role == "system")
+            .unwrap_or(false);
+        if !has_leading_system {
+            let mut sys_prompt =
+                ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt);
+            // Hot long-term memory recall from Redis (<5ms, fail-open).
+            let memories = self.redis_cache.get_user_memories(&principal.user_id);
+            if !memories.is_empty() {
+                sys_prompt.push_str("\n\n[用户长期记忆]\n");
+                for (k, v) in memories.into_iter().take(6) {
+                    sys_prompt.push_str(&format!("- {}: {}\n", k, v));
+                }
+            }
+            // Milvus RAG injection (disabled in voice mode by default; opt-in via VOICE_RAG_ENABLED=true).
+            if (!voice_mode || self.config.voice_rag_enabled)
+                && !kb_ids.is_empty()
+                && matches!(ctx.persist_mode, TurnPersistMode::PersistUserMessage)
+            {
+                if let (Some(ref milvus), Ok(uid)) = (
+                    self.milvus_v2.as_ref(),
+                    principal.user_id.trim().parse::<i64>(),
+                ) {
+                    let query_vec =
+                        crate::infra::milvus_v2::MilvusV2Client::deterministic_text_embedding(
+                            content,
+                            crate::infra::rabbitmq_worker::DEFAULT_EMBEDDING_DIM,
+                        );
+                    if let Ok(hits) = milvus.search_chunks(
+                        crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
+                        uid,
+                        &kb_ids,
+                        &query_vec,
+                        4,
+                    ) {
+                        if !hits.is_empty() {
+                            sys_prompt.push_str("\n\n[参考知识库片段]\n");
+                            for (idx, hit) in hits.iter().enumerate() {
+                                sys_prompt.push_str(&format!(
+                                    "[{}] (score={:.2}) {}\n",
+                                    idx + 1,
+                                    hit.score,
+                                    hit.chunk_text
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
+        }
+        for m in raw_messages {
+            ctx_messages.push(ai_runtime::context::ContextMessage::new(m.role, m.content));
+        }
+        if matches!(ctx.persist_mode, TurnPersistMode::DryRunWarmup) {
+            ctx_messages.push(ai_runtime::context::ContextMessage::new("user", content));
+        }
+        let budget = if voice_mode {
+            ai_runtime::context::HistoryBudget::voice()
+        } else {
+            ai_runtime::context::HistoryBudget::text()
+        };
+        let history: Vec<StreamChatMessage> =
+            ai_runtime::context::trim_history_by_budget(&ctx_messages, budget)
+                .into_iter()
+                .map(|m| StreamChatMessage::new(m.role, m.content))
+                .collect();
+
+        let effective_disable_thinking =
+            chosen_model.disable_thinking || turn_state.force_disable_thinking;
+        turn_state.model_id = Some(chosen_model.id.clone());
+        turn_state.upstream_model = Some(chosen_model.upstream_name.clone());
+        turn_state.effective_disable_thinking = effective_disable_thinking;
+        turn_state.message_count = history.len();
+
+        let mut stream_req =
+            StreamChatRequest::from_target(&target, history, effective_disable_thinking);
+        if matches!(ctx.persist_mode, TurnPersistMode::DryRunWarmup) {
+            stream_req.max_tokens = Some(1);
+            stream_req.include_usage = false;
+        }
+        Ok(PreparedChatTurn {
+            principal,
+            chosen_model_id: chosen_model.id,
+            user_msg_id,
+            user_text: content.to_string(),
+            is_first_turn,
+            stream_req,
+            turn_state,
+            visited_nodes: routing_outcome.visited_nodes,
+        })
+    }
+
+    /// Spawns a detached background thread on the first turn to auto-generate a short Chinese
+    /// conversation title (`WHERE title_source = 'default'`, never overwriting user-renamed threads).
+    pub(crate) fn maybe_spawn_auto_title(
+        &self,
+        user_id: &str,
+        conv_id: &str,
+        user_text: &str,
+        assistant_text: &str,
+        base_req: &StreamChatRequest,
+    ) {
+        let pg = match self.pg.clone() {
+            Some(p) => p,
+            None => return,
+        };
+        let uid = match user_id.parse::<i64>() {
+            Ok(u) => u,
+            Err(_) => return,
+        };
+        if user_text.trim().is_empty() || assistant_text.trim().is_empty() {
+            return;
+        }
+        let title_messages: Vec<StreamChatMessage> =
+            ai_runtime::context::build_auto_title_messages(user_text, assistant_text)
+                .into_iter()
+                .map(|m| StreamChatMessage::new(m.role, m.content))
+                .collect();
+        let mut title_req = base_req.clone();
+        title_req.messages = title_messages;
+        title_req.disable_thinking = true;
+        title_req.max_tokens = Some(32);
+        title_req.tools_json = None;
+        title_req.include_usage = false;
+        title_req.timeout_secs = 20;
+
+        let conv_id_owned = conv_id.to_string();
+        let _ = std::thread::Builder::new()
+            .name("auto-title".to_string())
+            .spawn(move || {
+                if let Ok(summary) = stream_chat_completion_incremental(&title_req, |_| true) {
+                    if let Some(title) =
+                        ai_runtime::context::sanitize_generated_title(&summary.content)
+                    {
+                        let _ = crate::modules::conversations_pg::PgConversationExt::apply_auto_title(
+                            &pg,
+                            uid,
+                            &conv_id_owned,
+                            &title,
+                        );
+                    }
+                }
+            });
+    }
+}
