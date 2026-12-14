@@ -462,6 +462,7 @@ private fun SettingsRoute(
             onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
             onInstallUpdate = viewModel.updateCoordinator::installApk,
             onSelectVoiceAsrMode = viewModel::updateVoiceAsrMode,
+            onSelectServerAsrMode = viewModel::updateServerAsrMode,
             onClearLocalModels = viewModel.localVoiceModelManager::clearAllModels,
         ),
         modelsViewModel = viewModel.modelsViewModel,

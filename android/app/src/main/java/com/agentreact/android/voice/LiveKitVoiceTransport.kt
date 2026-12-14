@@ -246,6 +246,7 @@ class LiveKitVoiceTransport(
                 val request = VoiceWebRtcSessionRequest(
                     threadId = threadId,
                     asrModelId = prefs.selectedAsrId,
+                    asrMode = prefs.serverAsrMode.wireValue,
                     voiceId = if (prefs.selectedVoiceIsSystem) null else prefs.selectedVoiceId,
                     systemModelId = if (prefs.selectedVoiceIsSystem) prefs.selectedVoiceId else null,
                     speed = prefs.speechSpeed,
@@ -509,6 +510,20 @@ class LiveKitVoiceTransport(
             return
         }
 
+        // 用户上行语音转写字幕（asr-N）独立于助手下行播报轮次门控（t-N），绝不被 VoiceTurnGate 锁死或吞掉。
+        if (msg is VoiceSignalingMessage.TranscriptPartial) {
+            if (!clientAsrActive && msg.text.isNotBlank()) {
+                eventCallback?.invoke(VoiceTransportEvent.PartialTranscript(msg.text))
+            }
+            return
+        }
+        if (msg is VoiceSignalingMessage.TranscriptFinal) {
+            if (msg.text.isNotBlank()) {
+                eventCallback?.invoke(VoiceTransportEvent.Transcript(msg.text))
+            }
+            return
+        }
+
         if (msg is VoiceSignalingMessage.Error && (msg.code == CODE_SESSION_REVOKED || msg.turnId.isNullOrBlank())) {
             handleSignalingError(msg)
             return
@@ -517,16 +532,6 @@ class LiveKitVoiceTransport(
         if (!turnGate.acceptIncoming(msg.turnId)) return
 
         when (msg) {
-            is VoiceSignalingMessage.TranscriptPartial -> {
-                if (!clientAsrActive && msg.text.isNotBlank()) {
-                    eventCallback?.invoke(VoiceTransportEvent.PartialTranscript(msg.text))
-                }
-            }
-            is VoiceSignalingMessage.TranscriptFinal -> {
-                if (msg.text.isNotBlank()) {
-                    eventCallback?.invoke(VoiceTransportEvent.Transcript(msg.text))
-                }
-            }
             is VoiceSignalingMessage.SoftPause -> {
                 eventCallback?.invoke(
                     VoiceTransportEvent.SoftPause(

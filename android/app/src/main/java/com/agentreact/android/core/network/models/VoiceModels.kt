@@ -51,6 +51,7 @@ data class VoiceWebRtcSessionRequest(
     @SerialName("thread_id") val threadId: String? = null,
     @SerialName("conversation_id") val conversationId: String? = threadId,
     @SerialName("asr_model_id") val asrModelId: String? = null,
+    @SerialName("asr_mode") val asrMode: String = "dual",
     @SerialName("voice_id") val voiceId: String? = null,
     @SerialName("system_model_id") val systemModelId: String? = null,
     val speed: Float = 1.0f,

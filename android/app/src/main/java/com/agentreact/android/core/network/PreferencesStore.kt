@@ -36,6 +36,21 @@ enum class VoiceAsrMode {
     ON_DEVICE_SENSEVOICE,
 }
 
+enum class ServerAsrMode(val wireValue: String) {
+    DUAL("dual"),
+    SENSEVOICE("sensevoice"),
+    ZIPFORMER("zipformer"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): ServerAsrMode = when (raw?.trim()?.lowercase()) {
+            "sensevoice" -> SENSEVOICE
+            "zipformer" -> ZIPFORMER
+            else -> DUAL
+        }
+    }
+}
+
 data class AppPreferences(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val accessToken: String = "",
@@ -54,6 +69,7 @@ data class AppPreferences(
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoDownloadUpdates: Boolean = true,
     val voiceAsrMode: VoiceAsrMode = VoiceAsrMode.SERVER_STREAMING,
+    val serverAsrMode: ServerAsrMode = ServerAsrMode.DUAL,
 )
 
 /**
@@ -146,6 +162,7 @@ class PreferencesStore(private val context: Context) {
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
         val VOICE_ASR_MODE = stringPreferencesKey("voice_asr_mode")
+        val SERVER_ASR_MODE = stringPreferencesKey("server_asr_mode")
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -176,6 +193,7 @@ class PreferencesStore(private val context: Context) {
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
             voiceAsrMode = prefs[Keys.VOICE_ASR_MODE]?.let { runCatching { VoiceAsrMode.valueOf(it) }.getOrNull() } ?: VoiceAsrMode.SERVER_STREAMING,
+            serverAsrMode = ServerAsrMode.fromWire(prefs[Keys.SERVER_ASR_MODE]),
         )
     }
 
@@ -301,5 +319,9 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun updateVoiceAsrMode(mode: VoiceAsrMode) {
         context.dataStore.edit { it[Keys.VOICE_ASR_MODE] = mode.name }
+    }
+
+    suspend fun updateServerAsrMode(mode: ServerAsrMode) {
+        context.dataStore.edit { it[Keys.SERVER_ASR_MODE] = mode.wireValue }
     }
 }

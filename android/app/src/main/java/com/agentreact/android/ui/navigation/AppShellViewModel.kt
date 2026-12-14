@@ -3,6 +3,7 @@ package com.agentreact.android.ui.navigation
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.core.network.ServerAsrMode
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.VoiceAsrMode
 import com.agentreact.android.core.update.AppUpdateCoordinator
@@ -239,6 +240,10 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
 
     fun updateVoiceAsrMode(mode: VoiceAsrMode) {
         scope.launch { container.prefsStore.updateVoiceAsrMode(mode) }
+    }
+
+    fun updateServerAsrMode(mode: ServerAsrMode) {
+        scope.launch { container.prefsStore.updateServerAsrMode(mode) }
     }
 
     fun updateAutoDownloadUpdates(enabled: Boolean) {

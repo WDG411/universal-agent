@@ -226,6 +226,7 @@ object VoiceSignalingCodec {
         put("type", JsonPrimitive("session_start"))
         put("thread_id", JsonPrimitive(threadId))
         put("asr_model_id", JsonPrimitive(prefs.selectedAsrId))
+        put("asr_mode", JsonPrimitive(prefs.serverAsrMode.wireValue))
         if (prefs.selectedVoiceIsSystem) {
             put("system_model_id", JsonPrimitive(prefs.selectedVoiceId))
             put("voice_id", JsonNull)
