@@ -53,6 +53,10 @@ pub(crate) fn spawn_uplink_audio_pipeline(
         let mut active_asr_turn_seq: u64 = 1;
         let mut turn_check_fired = false;
         let mut last_turn_prob: f32 = 0.0;
+        // Discard the first 240ms of a freshly subscribed WebRTC uplink track so Android
+        // AudioRecord/HAL route-switch pops never trigger a false Turn-1 VAD onset.
+        const INITIAL_TRACK_SETTLE_MS: u32 = 240;
+        let mut ingested_ms: u32 = 0;
 
         loop {
             let maybe_frame = tokio::select! {
@@ -89,6 +93,10 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                 continue;
             }
             let frame_ms = ((pcm.len() as u64 * 1000) / 16_000).max(10) as u32;
+            if ingested_ms < INITIAL_TRACK_SETTLE_MS {
+                ingested_ms = ingested_ms.saturating_add(frame_ms);
+                continue;
+            }
 
             let client_asr = session_state
                 .lock()

@@ -234,6 +234,14 @@ pub(crate) async fn run_room_session(
                     last_activity.clone(),
                     uplink_cancel,
                 );
+                // Re-emit SessionReady once uplink ASR is actively subscribed so clients know
+                // the server is ready to hear the user's very first utterance.
+                signaling
+                    .publish(SignalingPayload::SessionReady {
+                        session_id: req.session_id.clone(),
+                        output_sample_rate: OUTPUT_SAMPLE_RATE_HZ,
+                    })
+                    .await;
             }
             RoomEvent::DataReceived { payload, .. } => {
                 touch_activity(&last_activity);
