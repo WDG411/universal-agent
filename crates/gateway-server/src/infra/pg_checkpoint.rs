@@ -173,7 +173,7 @@ impl PgCheckpointStore {
     }
 
     /// Native async persistence of a checkpoint snapshot into PostgreSQL.
-    pub async fn save_snapshot_async(&self, snapshot: ThreadGraphSnapshot) {
+    pub async fn save_snapshot_async(&self, snapshot: ThreadGraphSnapshot) -> Result<(), String> {
         let parent_id = self
             .latest_checkpoint_id(&snapshot.thread_id)
             .await
@@ -183,11 +183,12 @@ impl PgCheckpointStore {
         let checkpoint_json = match serde_json::to_string(&payload) {
             Ok(s) => s,
             Err(err) => {
-                eprintln!(
-                    "[pg_checkpoint] serialize checkpoint failed for thread={}: {}",
+                let msg = format!(
+                    "serialize checkpoint failed for thread={}: {}",
                     snapshot.thread_id, err
                 );
-                return;
+                eprintln!("[pg_checkpoint] {msg}");
+                return Err(msg);
             }
         };
         let metadata_json = json!({
@@ -209,8 +210,7 @@ impl PgCheckpointStore {
                  checkpoint = EXCLUDED.checkpoint, \
                  metadata = EXCLUDED.metadata";
 
-        if let Err(err) = self
-            .pg
+        self.pg
             .execute_params(
                 sql,
                 &[
@@ -224,46 +224,25 @@ impl PgCheckpointStore {
                 ],
             )
             .await
-        {
-            eprintln!(
-                "[pg_checkpoint] save_snapshot failed for thread={} ckpt={}: {}",
-                snapshot.thread_id, snapshot.checkpoint_id, err
-            );
-        }
+            .map_err(|err| {
+                eprintln!(
+                    "[pg_checkpoint] save_snapshot failed for thread={} ckpt={}: {}",
+                    snapshot.thread_id, snapshot.checkpoint_id, err
+                );
+                err
+            })?;
+        Ok(())
     }
 }
 
+#[async_trait::async_trait]
 impl GraphCheckpointStore for PgCheckpointStore {
-    fn save_snapshot(&self, snapshot: ThreadGraphSnapshot) {
-        let store = self.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                store.save_snapshot_async(snapshot).await;
-            });
-        } else if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            rt.block_on(store.save_snapshot_async(snapshot));
-        } else {
-            eprintln!(
-                "[pg_checkpoint] save_snapshot skipped (no tokio runtime) for thread={}",
-                snapshot.thread_id
-            );
-        }
+    async fn save_snapshot(&self, snapshot: ThreadGraphSnapshot) -> Result<(), String> {
+        self.save_snapshot_async(snapshot).await
     }
 
-    fn get_latest(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            tokio::task::block_in_place(|| handle.block_on(self.latest_snapshot(thread_id)))
-        } else if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            rt.block_on(self.latest_snapshot(thread_id))
-        } else {
-            None
-        }
+    async fn get_latest(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
+        self.latest_snapshot(thread_id).await
     }
 }
 

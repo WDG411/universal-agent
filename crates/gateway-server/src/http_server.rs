@@ -108,6 +108,20 @@ fn resolve_live_chat_stream_conv_id(req: &HttpRequest) -> Option<String> {
 
 /// Native async Axum 0.8 HTTP server entry point with graceful shutdown.
 pub async fn serve(app: Arc<GatewayApp>) -> io::Result<()> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = tx.send(true);
+    });
+    serve_with_shutdown(app, rx).await
+}
+
+/// Native async Axum 0.8 HTTP server sharing an external shutdown watch channel
+/// (coordinated with main-runtime RabbitMQ background workers).
+pub async fn serve_with_shutdown(
+    app: Arc<GatewayApp>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> io::Result<()> {
     let listen_addr = app.config.gateway_listen_addr.clone();
     let listener = tokio::net::TcpListener::bind(&listen_addr).await?;
     let router = Router::new()
@@ -115,11 +129,20 @@ pub async fn serve(app: Arc<GatewayApp>) -> io::Result<()> {
         .with_state(app);
 
     axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            if *shutdown.borrow() {
+                return;
+            }
+            while shutdown.changed().await.is_ok() {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+        })
         .await
 }
 
-async fn shutdown_signal() {
+pub async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(err) = tokio::signal::ctrl_c().await {
             eprintln!("[http] failed to install Ctrl+C handler: {err}");
@@ -210,6 +233,10 @@ async fn handle_axum_request(State(app): State<Arc<GatewayApp>>, req: Request) -
                 return stream_topic_events(app, http_req, topic_owned).await;
             }
         }
+    }
+
+    if http_req.method == "POST" && clean_path == "/api/chat/resume" {
+        return stream_live_chat_resume(app, http_req).await;
     }
 
     if let Some(conv_id) = resolve_live_chat_stream_conv_id(&http_req) {
@@ -309,6 +336,38 @@ async fn stream_live_chat(app: Arc<GatewayApp>, http_req: HttpRequest, conv_id: 
     sse_response_from_stream(body_stream)
 }
 
+/// True live SSE streaming for `POST /api/chat/resume` (emits `approval_resolved` frame
+/// then streams continuation tokens incrementally via `handle_stream_message_live`).
+async fn stream_live_chat_resume(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(SSE_CHANNEL_CAPACITY);
+    let handle = tokio::spawn(async move {
+        app.handle_chat_resume_live(&http_req, tx).await
+    });
+
+    let Some(first_frame) = rx.recv().await else {
+        return match handle.await {
+            Ok(Err(resp)) => to_axum_response(resp),
+            Ok(Ok(())) => to_axum_response(HttpResponse::error(
+                500,
+                "INTERNAL_ERROR",
+                "resume stream ended before sending SSE frames",
+            )),
+            Err(_) => to_axum_response(HttpResponse::error(
+                500,
+                "INTERNAL_ERROR",
+                "resume stream task panicked",
+            )),
+        };
+    };
+
+    drop(handle);
+    let body_stream = stream::once(async move { first_frame }).chain(stream::unfold(
+        rx,
+        |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+    ));
+    sse_response_from_stream(body_stream)
+}
+
 fn extract_last_event_id(req: &HttpRequest) -> Option<String> {
     req.header("last-event-id")
         .map(|s| s.trim().to_string())
@@ -377,13 +436,37 @@ fn stream_redis_sse(
             "$".to_string()
         };
 
+        let mut dedicated_conn: Option<redis::aio::MultiplexedConnection> = None;
         loop {
             if tx.is_closed() {
                 break;
             }
+            if dedicated_conn.is_none() {
+                let open_res = tokio::select! {
+                    _ = tx.closed() => break,
+                    res = pool.open_dedicated_stream_conn() => res,
+                };
+                match open_res {
+                    Ok(conn) => dedicated_conn = Some(conn),
+                    Err(err) => {
+                        eprintln!("[sse] dedicated redis connect error stream={} err={}", stream_key, err);
+                        tokio::select! {
+                            _ = tx.closed() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        }
+                        if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
+            let Some(conn) = dedicated_conn.as_mut() else {
+                continue;
+            };
             let read_res = tokio::select! {
                 _ = tx.closed() => break,
-                res = pool.xread_block_raw(&stream_key, &cursor, SSE_BLOCK_MS, SSE_XREAD_COUNT) => res,
+                res = RedisPool::xread_block_on_conn(conn, &stream_key, &cursor, SSE_BLOCK_MS, SSE_XREAD_COUNT) => res,
             };
 
             match read_res {
@@ -402,7 +485,8 @@ fn stream_redis_sse(
                     }
                 }
                 Err(err) => {
-                    eprintln!("[sse] xread_block_raw error stream={} err={}", stream_key, err);
+                    eprintln!("[sse] dedicated xread_block error stream={} err={}", stream_key, err);
+                    dedicated_conn = None;
                     tokio::select! {
                         _ = tx.closed() => break,
                         _ = tokio::time::sleep(Duration::from_secs(2)) => {}

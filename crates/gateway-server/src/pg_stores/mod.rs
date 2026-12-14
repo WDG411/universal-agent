@@ -9,7 +9,7 @@ pub mod users;
 
 pub use conversations::PgConversationStore;
 pub use model_catalog::{
-    InMemoryModelCatalogStore, ModelCatalogStore, ModelPlatform, RoleBinding, UserModel,
+    ModelCatalogStore, ModelPlatform, RoleBinding, UserModel,
     UserModelCatalogService, ALLOWED_MODEL_KINDS, ALLOWED_PROVIDERS, ALLOWED_ROLES,
 };
 pub use model_catalog_pg::PgModelCatalogStore;

@@ -2,9 +2,7 @@
 name = "ai-runtime"
 version = "0.1.0"
 edition = "2021"
-description = "agent-react v2 pure-Rust AI orchestration, hybrid RAG retrieval, voice inference bridge, and RabbitMQ workers"
+description = "agent-react v2 pure-Rust turn routing state graph and conversation context window engine"
 
 [dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+async-trait = "0.1"

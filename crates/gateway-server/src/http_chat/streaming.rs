@@ -6,7 +6,7 @@ use axum::body::Bytes;
 
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::json_string;
-use crate::modules::llm_stream::{stream_chat_completion_incremental, LlmStreamEvent};
+use crate::modules::llm_stream::{stream_chat_completion_incremental, stream_chat_completion_to_channel, LlmStreamEvent};
 
 use super::PreparedChatTurn;
 
@@ -127,7 +127,8 @@ impl GatewayApp {
             Vec::new(),
             &visited_nodes,
             done_values.clone(),
-        );
+        )
+        .await;
         sse.push_str(&Self::format_sse_state_update(
             events.len() + 3,
             &run_id,
@@ -186,7 +187,8 @@ impl GatewayApp {
             vec!["llm_stream".to_string()],
             &visited_nodes,
             start_values.clone(),
-        );
+        )
+        .await;
         let state_start_frame =
             Self::format_sse_state_update(2, &run_id, &["llm_stream"], &start_values);
         if tx.send(Ok(Bytes::from(state_start_frame))).await.is_err() {
@@ -196,38 +198,60 @@ impl GatewayApp {
         let started_at = std::time::Instant::now();
         let mut ttft_ms: Option<u64> = None;
         let mut seq: usize = 3;
-        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::channel::<LlmStreamEvent>(64);
         let forward_fut = async {
-            while let Some(frame) = ev_rx.recv().await {
-                if tx.send(Ok(Bytes::from(frame))).await.is_err() {
-                    return false;
+            while let Some(ev) = ev_rx.recv().await {
+                let frame = match ev {
+                    LlmStreamEvent::ReasoningDelta(r) if !r.is_empty() => {
+                        if ttft_ms.is_none() {
+                            ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                        }
+                        let f = Self::format_sse_delta(seq, "reasoning", &stream_msg_id, &r);
+                        seq += 1;
+                        Some(f)
+                    }
+                    LlmStreamEvent::ContentDelta(c) if !c.is_empty() => {
+                        if ttft_ms.is_none() {
+                            ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                        }
+                        let f = Self::format_sse_delta(seq, "delta", &stream_msg_id, &c);
+                        seq += 1;
+                        Some(f)
+                    }
+                    LlmStreamEvent::ToolCallDelta {
+                        index,
+                        id,
+                        name,
+                        arguments_delta,
+                    } => {
+                        if ttft_ms.is_none() {
+                            ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                        }
+                        let f = Self::format_sse_tool_call_delta(
+                            seq,
+                            &stream_msg_id,
+                            index,
+                            id.as_deref(),
+                            name.as_deref(),
+                            &arguments_delta,
+                        );
+                        seq += 1;
+                        Some(f)
+                    }
+                    LlmStreamEvent::ReasoningDelta(_)
+                    | LlmStreamEvent::ContentDelta(_)
+                    | LlmStreamEvent::Usage { .. }
+                    | LlmStreamEvent::Done { .. } => None,
+                };
+                if let Some(frame) = frame {
+                    if tx.send(Ok(Bytes::from(frame))).await.is_err() {
+                        return false;
+                    }
                 }
             }
             true
         };
-        let stream_fut = async {
-            let res = stream_chat_completion_incremental(&stream_req, |ev| {
-                let maybe_frame = match ev {
-                    LlmStreamEvent::ReasoningDelta(r) if !r.is_empty() => Some(("reasoning", r)),
-                    LlmStreamEvent::ContentDelta(c) if !c.is_empty() => Some(("delta", c)),
-                    _ => None,
-                };
-                if let Some((ev_type, text)) = maybe_frame {
-                    if ttft_ms.is_none() {
-                        ttft_ms = Some(started_at.elapsed().as_millis() as u64);
-                    }
-                    let frame = Self::format_sse_delta(seq, ev_type, &stream_msg_id, &text);
-                    seq += 1;
-                    if ev_tx.send(frame).is_err() {
-                        return false;
-                    }
-                }
-                true
-            })
-            .await;
-            drop(ev_tx);
-            res
-        };
+        let stream_fut = stream_chat_completion_to_channel(&stream_req, ev_tx);
         let (stream_result, client_alive) = tokio::join!(stream_fut, forward_fut);
         let duration_ms = Some(started_at.elapsed().as_millis() as u64);
 
@@ -285,7 +309,8 @@ impl GatewayApp {
                     Vec::new(),
                     &visited_nodes,
                     done_values.clone(),
-                );
+                )
+                .await;
                 if client_alive {
                     let state_done_frame =
                         Self::format_sse_state_update(seq, &run_id, &[], &done_values);

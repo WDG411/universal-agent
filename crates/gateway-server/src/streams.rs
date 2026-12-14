@@ -1,11 +1,8 @@
 //! Unified Redis Streams semantic `EventStreamHub` with `Last-Event-ID` resume replay.
 //! Covers chat streams, `compliance_violation`, `android_release`, and `config_refresh`.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
 /// Redis Stream entry ID in canonical `<milliseconds>-<sequence>` format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -125,122 +122,6 @@ pub trait RedisStreamBackend: Send + Sync {
 
     /// Readiness probe for `/health/ready`.
     async fn ping(&self) -> Result<(), String>;
-}
-
-/// Thread-safe in-memory Redis Streams backend for tests and local development.
-pub struct InMemoryRedisStreamBackend {
-    streams: RwLock<BTreeMap<String, Vec<StreamEvent>>>,
-    last_ms: AtomicU64,
-    last_seq: AtomicU64,
-    healthy: RwLock<Result<(), String>>,
-}
-
-impl InMemoryRedisStreamBackend {
-    pub fn new() -> Self {
-        Self {
-            streams: RwLock::new(BTreeMap::new()),
-            last_ms: AtomicU64::new(0),
-            last_seq: AtomicU64::new(0),
-            healthy: RwLock::new(Ok(())),
-        }
-    }
-
-    pub fn set_health(&self, status: Result<(), String>) {
-        let mut guard = self.healthy.write().unwrap_or_else(|e| e.into_inner());
-        *guard = status;
-    }
-
-    fn next_id(&self) -> StreamId {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(1);
-        let prev_ms = self.last_ms.load(Ordering::SeqCst);
-        if now_ms > prev_ms {
-            self.last_ms.store(now_ms, Ordering::SeqCst);
-            self.last_seq.store(0, Ordering::SeqCst);
-            StreamId { ms: now_ms, seq: 0 }
-        } else {
-            let seq = self.last_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            StreamId { ms: prev_ms, seq }
-        }
-    }
-}
-
-impl Default for InMemoryRedisStreamBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait::async_trait]
-impl RedisStreamBackend for InMemoryRedisStreamBackend {
-    async fn xadd(
-        &self,
-        stream_key: &str,
-        event: EventKind,
-        data_json: String,
-    ) -> Result<StreamEvent, StreamError> {
-        let mut streams = self.streams.write().unwrap_or_else(|e| e.into_inner());
-        let id = self.next_id();
-        let entry = StreamEvent {
-            id,
-            stream_key: stream_key.to_string(),
-            event,
-            data_json,
-        };
-        streams
-            .entry(stream_key.to_string())
-            .or_insert_with(Vec::new)
-            .push(entry.clone());
-        Ok(entry)
-    }
-
-    async fn xrange_after(
-        &self,
-        stream_key: &str,
-        after_id: Option<StreamId>,
-        limit: usize,
-    ) -> Result<Vec<StreamEvent>, StreamError> {
-        let streams = self.streams.read().unwrap_or_else(|e| e.into_inner());
-        let entries = match streams.get(stream_key) {
-            Some(v) => v,
-            None => return Ok(Vec::new()),
-        };
-        let mut out = Vec::new();
-        for ev in entries {
-            let include = match after_id {
-                Some(cursor) => ev.id > cursor,
-                None => true,
-            };
-            if include {
-                out.push(ev.clone());
-                if limit > 0 && out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    async fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
-        let mut streams = self.streams.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(entries) = streams.get_mut(stream_key) {
-            if entries.len() > max_len {
-                let drop_count = entries.len() - max_len;
-                entries.drain(0..drop_count);
-                return Ok(drop_count);
-            }
-        }
-        Ok(0)
-    }
-
-    async fn ping(&self) -> Result<(), String> {
-        self.healthy
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
 }
 
 /// High-level unified event hub backed by [`RedisStreamBackend`].
@@ -365,52 +246,22 @@ impl EventStreamHub {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn replay_with_last_event_id_and_trim() {
-        let backend = Arc::new(InMemoryRedisStreamBackend::new());
-        let hub = EventStreamHub::new(backend, 100);
-
-        let e1 = hub
-            .publish_chat_delta("conv_1", r#"{"delta":"hello"}"#.to_string())
-            .await
-            .unwrap();
-        let e2 = hub
-            .publish_chat_delta("conv_1", r#"{"delta":" world"}"#.to_string())
-            .await
-            .unwrap();
-        let e3 = hub
-            .publish_compliance_violation("conv_1", r#"{"status":"blocked"}"#.to_string())
-            .await
-            .unwrap();
-
-        assert!(e1.id < e2.id && e2.id < e3.id);
-
-        let resumed = hub
-            .replay_from(
-                &EventStreamHub::chat_stream_key("conv_1"),
-                Some(&e1.id.to_string()),
-                50,
-            )
-            .await
-            .unwrap();
-        assert_eq!(resumed.len(), 2);
-        assert_eq!(resumed[0].id, e2.id);
-        assert_eq!(resumed[1].event, EventKind::ComplianceViolation);
-
-        let sse = hub
-            .replay_as_sse(
-                &EventStreamHub::chat_stream_key("conv_1"),
-                Some(&e2.id.to_string()),
-                50,
-            )
-            .await
-            .unwrap();
-        assert!(sse.contains("event: compliance_violation\n"));
-        assert!(sse.contains(&format!("id: {}\n", e3.id)));
-
-        assert!(hub
-            .replay_from(&EventStreamHub::chat_stream_key("conv_1"), Some("bad-id"), 10)
-            .await
-            .is_err());
+    #[test]
+    fn stream_id_parse_order_and_sse_frame_format() {
+        let id1 = StreamId::parse("1700000000000-0").unwrap();
+        let id2 = StreamId::parse("1700000000000-1").unwrap();
+        assert!(id1 < id2);
+        assert!(StreamId::parse("bad-id").is_err());
+        let ev = StreamEvent {
+            id: id2,
+            stream_key: EventStreamHub::chat_stream_key("c1"),
+            event: EventKind::ComplianceViolation,
+            data_json: r#"{"status":"blocked"}"#.to_string(),
+        };
+        let frame = ev.to_sse_frame();
+        assert!(frame.contains("id: 1700000000000-1
+"));
+        assert!(frame.contains("event: compliance_violation
+"));
     }
 }

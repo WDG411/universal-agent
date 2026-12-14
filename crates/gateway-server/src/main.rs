@@ -2,10 +2,11 @@
 
 use std::env;
 use std::process;
+use std::time::Duration;
 
 use gateway_server::build_production_app;
 use gateway_server::config::GatewayConfig;
-use gateway_server::http::serve;
+use gateway_server::http_server::{serve_with_shutdown, shutdown_signal};
 
 #[tokio::main]
 async fn main() {
@@ -32,7 +33,14 @@ async fn main() {
         return;
     }
 
-    if let (Some(amqp_url), Some(pg), Some(outbox)) = (
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let signal_tx = shutdown_tx.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = signal_tx.send(true);
+    });
+
+    let worker_handles = if let (Some(amqp_url), Some(pg), Some(outbox)) = (
         app.config.rabbitmq_url.clone(),
         app.pg.clone(),
         app.outbox.clone(),
@@ -46,12 +54,33 @@ async fn main() {
             minio: app.minio_s3.clone(),
             milvus: app.milvus_v2.clone(),
         };
-        gateway_server::infra::rabbitmq_worker::spawn_rabbitmq_workers(amqp_url, deps);
-        eprintln!("gateway-server spawned RabbitMQ outbox relay & 5 queue consumers");
-    }
+        let handles = gateway_server::infra::rabbitmq_worker::spawn_rabbitmq_workers(
+            amqp_url,
+            deps,
+            shutdown_rx.clone(),
+        );
+        eprintln!("gateway-server spawned RabbitMQ outbox relay & 5 queue consumers on main runtime");
+        handles
+    } else {
+        Vec::new()
+    };
 
     eprintln!("gateway-server listening on {}", listen_addr);
-    if let Err(err) = serve(app).await {
+    let serve_res = serve_with_shutdown(app, shutdown_rx).await;
+    let _ = shutdown_tx.send(true);
+
+    if !worker_handles.is_empty() {
+        let drain = async {
+            for h in worker_handles {
+                let _ = h.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(10), drain).await.is_err() {
+            eprintln!("gateway-server timed out waiting for RabbitMQ workers to drain (10s)");
+        }
+    }
+
+    if let Err(err) = serve_res {
         eprintln!("gateway-server fatal error: {}", err);
         process::exit(1);
     }

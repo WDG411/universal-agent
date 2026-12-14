@@ -13,10 +13,26 @@
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::json_lite::push_json_string;
+fn push_json_string(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str(r#"\""#),
+            '\\' => out.push_str(r#"\\"#),
+            '\n' => out.push_str(r#"\n"#),
+            '\r' => out.push_str(r#"\r"#),
+            '\t' => out.push_str(r#"\t"#),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
 
 static CHECKPOINT_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -157,6 +173,7 @@ pub struct GraphOutcome {
     pub visited_nodes: Vec<String>,
     pub checkpoint_id: String,
     pub interrupt_id: Option<String>,
+    pub last_snapshot: Option<ThreadGraphSnapshot>,
 }
 
 /// Thread-level persisted/in-memory checkpoint snapshot for `GET /api/chat-thread/state`.
@@ -195,56 +212,11 @@ impl ThreadGraphSnapshot {
     }
 }
 
-/// Storage abstraction for saving and querying latest thread graph checkpoints.
+/// Async storage abstraction for saving and querying latest thread graph checkpoints.
+#[async_trait::async_trait]
 pub trait GraphCheckpointStore: Send + Sync {
-    fn save_snapshot(&self, snapshot: ThreadGraphSnapshot);
-    fn get_latest(&self, thread_id: &str) -> Option<ThreadGraphSnapshot>;
-}
-
-/// Bounded thread-safe in-memory checkpoint store (evicts oldest entries beyond `max_entries`).
-#[derive(Debug)]
-pub struct InMemoryCheckpointStore {
-    max_entries: usize,
-    entries: RwLock<HashMap<String, ThreadGraphSnapshot>>,
-}
-
-impl Default for InMemoryCheckpointStore {
-    fn default() -> Self {
-        Self::new(1024)
-    }
-}
-
-impl InMemoryCheckpointStore {
-    pub fn new(max_entries: usize) -> Self {
-        Self {
-            max_entries: max_entries.max(16),
-            entries: RwLock::new(HashMap::new()),
-        }
-    }
-}
-
-impl GraphCheckpointStore for InMemoryCheckpointStore {
-    fn save_snapshot(&self, snapshot: ThreadGraphSnapshot) {
-        if let Ok(mut guard) = self.entries.write() {
-            if guard.len() >= self.max_entries && !guard.contains_key(&snapshot.thread_id) {
-                if let Some(oldest_key) = guard
-                    .iter()
-                    .min_by_key(|(_, v)| v.updated_at_epoch)
-                    .map(|(k, _)| k.clone())
-                {
-                    guard.remove(&oldest_key);
-                }
-            }
-            guard.insert(snapshot.thread_id.clone(), snapshot);
-        }
-    }
-
-    fn get_latest(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
-        self.entries
-            .read()
-            .ok()
-            .and_then(|guard| guard.get(thread_id).cloned())
-    }
+    async fn save_snapshot(&self, snapshot: ThreadGraphSnapshot) -> Result<(), String>;
+    async fn get_latest(&self, thread_id: &str) -> Option<ThreadGraphSnapshot>;
 }
 
 /// Compiled pure-Rust state graph executor.
@@ -312,7 +284,6 @@ impl<S> StateGraph<S> {
         run_id: &str,
         state: &mut S,
         cancel: &AtomicBool,
-        checkpoints: Option<&dyn GraphCheckpointStore>,
         snapshot_values: F,
         on_event: E,
     ) -> Result<GraphOutcome, GraphError>
@@ -326,7 +297,6 @@ impl<S> StateGraph<S> {
             run_id,
             state,
             cancel,
-            checkpoints,
             snapshot_values,
             on_event,
         )
@@ -341,7 +311,6 @@ impl<S> StateGraph<S> {
         run_id: &str,
         state: &mut S,
         cancel: &AtomicBool,
-        checkpoints: Option<&dyn GraphCheckpointStore>,
         snapshot_values: F,
         mut on_event: E,
     ) -> Result<GraphOutcome, GraphError>
@@ -402,19 +371,7 @@ impl<S> StateGraph<S> {
                         next_nodes: next_nodes.clone(),
                         values_json: values_json.clone(),
                     });
-                    if let Some(store) = checkpoints {
-                        store.save_snapshot(ThreadGraphSnapshot {
-                            thread_id: thread_id.to_string(),
-                            run_id: run_id.to_string(),
-                            checkpoint_id: ckpt_id,
-                            status: GraphRunStatus::Running,
-                            current_node: current.to_string(),
-                            next_nodes,
-                            visited_nodes: visited_nodes.clone(),
-                            values_json,
-                            updated_at_epoch: now_epoch_secs(),
-                        });
-                    }
+
                     current = next_id;
                 }
                 NextAction::WaitForApproval {
@@ -438,19 +395,17 @@ impl<S> StateGraph<S> {
                         next_nodes: next_nodes.clone(),
                         values_json: values_json.clone(),
                     });
-                    if let Some(store) = checkpoints {
-                        store.save_snapshot(ThreadGraphSnapshot {
-                            thread_id: thread_id.to_string(),
-                            run_id: run_id.to_string(),
-                            checkpoint_id: ckpt_id.clone(),
-                            status: GraphRunStatus::Interrupted,
-                            current_node: current.to_string(),
-                            next_nodes: next_nodes.clone(),
-                            visited_nodes: visited_nodes.clone(),
-                            values_json,
-                            updated_at_epoch: now_epoch_secs(),
-                        });
-                    }
+                    let snapshot = ThreadGraphSnapshot {
+                        thread_id: thread_id.to_string(),
+                        run_id: run_id.to_string(),
+                        checkpoint_id: ckpt_id.clone(),
+                        status: GraphRunStatus::Interrupted,
+                        current_node: current.to_string(),
+                        next_nodes: next_nodes.clone(),
+                        visited_nodes: visited_nodes.clone(),
+                        values_json,
+                        updated_at_epoch: now_epoch_secs(),
+                    };
                     return Ok(GraphOutcome {
                         status: GraphRunStatus::Interrupted,
                         steps: step,
@@ -459,6 +414,7 @@ impl<S> StateGraph<S> {
                         visited_nodes,
                         checkpoint_id: ckpt_id,
                         interrupt_id: Some(interrupt_id),
+                        last_snapshot: Some(snapshot),
                     });
                 }
                 NextAction::Finish => {
@@ -478,19 +434,17 @@ impl<S> StateGraph<S> {
                         next_nodes: Vec::new(),
                         values_json: values_json.clone(),
                     });
-                    if let Some(store) = checkpoints {
-                        store.save_snapshot(ThreadGraphSnapshot {
-                            thread_id: thread_id.to_string(),
-                            run_id: run_id.to_string(),
-                            checkpoint_id: ckpt_id.clone(),
-                            status: GraphRunStatus::Completed,
-                            current_node: current.to_string(),
-                            next_nodes: Vec::new(),
-                            visited_nodes: visited_nodes.clone(),
-                            values_json,
-                            updated_at_epoch: now_epoch_secs(),
-                        });
-                    }
+                    let snapshot = ThreadGraphSnapshot {
+                        thread_id: thread_id.to_string(),
+                        run_id: run_id.to_string(),
+                        checkpoint_id: ckpt_id.clone(),
+                        status: GraphRunStatus::Completed,
+                        current_node: current.to_string(),
+                        next_nodes: Vec::new(),
+                        visited_nodes: visited_nodes.clone(),
+                        values_json,
+                        updated_at_epoch: now_epoch_secs(),
+                    };
                     return Ok(GraphOutcome {
                         status: GraphRunStatus::Completed,
                         steps: step,
@@ -499,6 +453,7 @@ impl<S> StateGraph<S> {
                         visited_nodes,
                         checkpoint_id: ckpt_id,
                         interrupt_id: None,
+                        last_snapshot: Some(snapshot),
                     });
                 }
                 NextAction::Abort(reason) => {
@@ -802,7 +757,6 @@ mod tests {
     #[test]
     fn voice_mode_routes_to_voice_fast_and_forces_disable_thinking() {
         let graph = build_turn_routing_graph();
-        let store = InMemoryCheckpointStore::default();
         let cancel = AtomicBool::new(false);
         let mut state = TurnGraphState::new("帮我查一下知识库里的方案", true, 2, false, false);
         let mut events = Vec::new();
@@ -813,7 +767,6 @@ mod tests {
                 "run-v1",
                 &mut state,
                 &cancel,
-                Some(&store),
                 |s, visited, status| s.to_values_json(visited, status),
                 |ev| events.push(ev),
             )
@@ -827,7 +780,7 @@ mod tests {
         assert!(!state.allow_rag);
         assert!(!state.allow_tools);
 
-        let snap = store.get_latest("thread-voice-1").expect("snapshot saved");
+        let snap = outcome.last_snapshot.expect("snapshot produced");
         let resp = snap.to_state_response_json();
         assert!(resp.contains(r#""route":"voice_fast""#));
         assert!(resp.contains(r#""disable_thinking":true"#));
@@ -845,7 +798,6 @@ mod tests {
                 "r1",
                 &mut s1,
                 &cancel,
-                None,
                 |s, v, st| s.to_values_json(v, st),
                 |_| {},
             )
@@ -861,7 +813,6 @@ mod tests {
                 "r2",
                 &mut s2,
                 &cancel,
-                None,
                 |s, v, st| s.to_values_json(v, st),
                 |_| {},
             )
@@ -905,12 +856,11 @@ mod tests {
             .entry("gate")
             .build()
             .unwrap();
-        let store = InMemoryCheckpointStore::default();
         let cancel = AtomicBool::new(false);
         let mut approved = false;
 
         let paused = graph
-            .execute("t-hitl", "r-hitl", &mut approved, &cancel, Some(&store), |_, _, _| "{}".into(), |_| {})
+            .execute("t-hitl", "r-hitl", &mut approved, &cancel, |_, _, _| "{}".into(), |_| {})
             .unwrap();
         assert_eq!(paused.status, GraphRunStatus::Interrupted);
         assert_eq!(paused.interrupt_id.as_deref(), Some("int-1"));
@@ -918,7 +868,7 @@ mod tests {
 
         approved = true;
         let resumed = graph
-            .execute_from("gate", "t-hitl", "r-hitl-2", &mut approved, &cancel, Some(&store), |_, _, _| r#"{"approved":true}"#.into(), |_| {})
+            .execute_from("gate", "t-hitl", "r-hitl-2", &mut approved, &cancel, |_, _, _| r#"{"approved":true}"#.into(), |_| {})
             .unwrap();
         assert_eq!(resumed.status, GraphRunStatus::Completed);
         assert_eq!(resumed.visited_nodes, vec!["gate", "done"]);

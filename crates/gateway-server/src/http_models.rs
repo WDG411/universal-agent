@@ -652,6 +652,7 @@ impl GatewayApp {
         match self
             .console
             .save_personal_credential(&principal, provider, label, secret)
+            .await
         {
             Ok(c) => HttpResponse::json(
                 201,
@@ -676,6 +677,7 @@ impl GatewayApp {
         match self
             .console
             .get_personal_credentials(&principal, pubkey_hdr)
+            .await
         {
             Ok(creds) => {
                 let rows: Vec<String> = creds

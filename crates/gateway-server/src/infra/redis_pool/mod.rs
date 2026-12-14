@@ -18,6 +18,7 @@ const DEFAULT_REDIS_TIMEOUT_SECS: u64 = 3;
 #[derive(Clone)]
 pub struct RedisPool {
     pool: Pool,
+    client: redis::Client,
 }
 
 impl RedisPool {
@@ -33,10 +34,12 @@ impl RedisPool {
             },
             ..Default::default()
         });
+        let client = redis::Client::open(url)
+            .map_err(|e| format!("failed to build dedicated redis client: {e}"))?;
         let pool = cfg
             .create_pool(Some(Runtime::Tokio1))
             .map_err(|e| format!("failed to build redis async pool: {e}"))?;
-        Ok(Self { pool })
+        Ok(Self { pool, client })
     }
 
     #[cfg(test)]
@@ -51,10 +54,12 @@ impl RedisPool {
             },
             ..Default::default()
         });
+        let client = redis::Client::open(url)
+            .map_err(|e| format!("failed to build lazy dedicated redis client: {e}"))?;
         let pool = cfg
             .create_pool(Some(Runtime::Tokio1))
             .map_err(|e| format!("failed to build lazy redis async pool: {e}"))?;
-        Ok(Self { pool })
+        Ok(Self { pool, client })
     }
 
     async fn conn(&self) -> Result<Connection, String> {
@@ -116,6 +121,16 @@ impl RedisPool {
             .await
             .map_err(|e| format!("redis SET NX EX failed: {e}"))?;
         Ok(res.is_some())
+    }
+
+    /// `TTL key` (returns remaining seconds, or -1/-2 when no TTL / key missing).
+    pub async fn ttl(&self, key: &str) -> Result<i64, String> {
+        let mut conn = self.conn().await?;
+        redis::cmd("TTL")
+            .arg(key)
+            .query_async(&mut *conn)
+            .await
+            .map_err(|e| format!("redis TTL failed: {e}"))
     }
 
     /// `DEL key`
@@ -291,16 +306,30 @@ impl RedisPool {
         Ok(out)
     }
 
-    /// Async non-blocking Redis Stream read (`XREAD BLOCK <block_ms> COUNT <count> STREAMS <stream_key> <last_id>`)
-    /// returning `(id, Vec<(field, value)>)`. Returns an empty `Vec` on block timeout without blocking any OS thread.
-    pub async fn xread_block_raw(
+    /// Open a dedicated non-pooled async Redis connection exclusively for a single
+    /// long-lived SSE `XREAD BLOCK` subscriber. Never borrows from `deadpool_redis::Pool`,
+    /// and dropping the returned connection immediately closes the underlying socket.
+    pub async fn open_dedicated_stream_conn(
         &self,
+    ) -> Result<redis::aio::MultiplexedConnection, String> {
+        tokio::time::timeout(
+            Duration::from_secs(DEFAULT_REDIS_TIMEOUT_SECS),
+            self.client.get_multiplexed_async_connection(),
+        )
+        .await
+        .map_err(|_| "redis dedicated stream connect timed out".to_string())?
+        .map_err(|e| format!("failed to open dedicated redis stream connection: {e}"))
+    }
+
+    /// Async non-blocking Redis Stream read (`XREAD BLOCK <block_ms> COUNT <count> STREAMS <stream_key> <last_id>`)
+    /// executed on a caller-owned dedicated connection (never borrowing from the shared pool).
+    pub async fn xread_block_on_conn(
+        conn: &mut redis::aio::MultiplexedConnection,
         stream_key: &str,
         last_id: &str,
         block_ms: usize,
         count: usize,
     ) -> Result<Vec<(String, Vec<(String, String)>)>, String> {
-        let mut conn = self.conn().await?;
         let cursor = match last_id.trim() {
             "" => "$",
             id => id,
@@ -318,7 +347,7 @@ impl RedisPool {
             .arg(cursor);
 
         let reply: Option<redis::streams::StreamReadReply> =
-            match tokio::time::timeout(read_timeout, cmd.query_async(&mut *conn)).await {
+            match tokio::time::timeout(read_timeout, cmd.query_async(conn)).await {
                 Ok(res) => res.map_err(|e| format!("redis XREAD BLOCK failed: {e}"))?,
                 Err(_) => return Ok(Vec::new()),
             };

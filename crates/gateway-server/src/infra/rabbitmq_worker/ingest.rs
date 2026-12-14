@@ -144,6 +144,7 @@ async fn execute_knowledge_ingest(
     let chunk_texts: Vec<String> = pending_chunks.iter().map(|(_, _, t)| t.clone()).collect();
     let (vectors, vector_dim) = GatewayApp::embed_texts_real(
         Some(&deps.pg),
+        payload.user_id,
         &payload.embedding_model,
         &chunk_texts,
     )

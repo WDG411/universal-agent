@@ -1,5 +1,6 @@
 //! Infrastructure adapters and security guards for `gateway-server`.
 
+pub mod health_probe;
 pub mod internal_http;
 pub mod milvus_v2;
 pub mod minio_s3;

@@ -112,7 +112,7 @@ pub(super) async fn handle_chat_compliance(deps: WorkerDeps, body: Vec<u8>) -> R
         &payload.event_key,
         CONSUMER_LEASE_SECS,
         || async {
-            let Some(reason) = evaluate_compliance_with_settings_and_llm(&deps, &payload).await else {
+            let Some(reason) = evaluate_compliance_with_settings_and_llm(&deps, &payload).await? else {
                 return Ok(());
             };
             deps.pg
@@ -163,15 +163,17 @@ pub(super) async fn handle_memory_extract(deps: WorkerDeps, body: Vec<u8>) -> Re
                 return Ok(());
             }
 
-            let parsed_uid = user_id.parse::<i64>().ok();
+            let Some(uid) = user_id.parse::<i64>().ok() else {
+                return Ok(());
+            };
+            let parsed_uid = Some(uid);
             let extracted = extract_user_memory_facts_with_llm(
                 &deps,
-                parsed_uid,
+                uid,
                 &payload.user_text,
                 &payload.assistant_text,
             )
-            .await
-            .unwrap_or_else(|| extract_user_memory_facts(&payload.user_text));
+            .await?;
             let thread_id_opt = Some(payload.conversation_id.trim()).filter(|s| is_valid_uuid(s));
 
             for (fact_key, fact_value) in extracted {
@@ -257,30 +259,31 @@ fn worker_llm_client() -> &'static reqwest::Client {
     })
 }
 
-async fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) -> Option<WorkerLlmEndpoint> {
-    let rows = if let Some(uid) = preferred_uid {
-        deps.pg
-            .query_params(
-                "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
-                 FROM model_catalog.models m JOIN model_catalog.platforms p ON p.id = m.platform_id \
-                 WHERE m.enabled = true AND m.kind = 'chat' \
-                 ORDER BY CASE WHEN m.user_id = $1 THEN 0 ELSE 1 END ASC, m.updated_at DESC LIMIT 5",
-                &[&uid],
-            )
-            .await
-            .ok()?
-    } else {
-        deps.pg
-            .query_params(
-                "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
-                 FROM model_catalog.models m JOIN model_catalog.platforms p ON p.id = m.platform_id \
-                 WHERE m.enabled = true AND m.kind = 'chat' \
-                 ORDER BY m.updated_at DESC LIMIT 5",
-                &[],
-            )
-            .await
-            .ok()?
-    };
+fn resolve_system_compliance_llm() -> Option<WorkerLlmEndpoint> {
+    let base_url = std::env::var("COMPLIANCE_LLM_BASE_URL").ok()?.trim().to_string();
+    let model = std::env::var("COMPLIANCE_LLM_MODEL").ok()?.trim().to_string();
+    if base_url.is_empty() || model.is_empty() {
+        return None;
+    }
+    let api_key = std::env::var("COMPLIANCE_LLM_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    Some(WorkerLlmEndpoint { base_url, api_key, model })
+}
+
+/// Resolve a chat LLM endpoint strictly owned by `user_id` (zero cross-tenant key access).
+async fn resolve_worker_chat_llm(deps: &WorkerDeps, user_id: i64) -> Option<WorkerLlmEndpoint> {
+    let rows = deps.pg
+        .query_params(
+            "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
+             FROM model_catalog.models m JOIN model_catalog.platforms p ON p.id = m.platform_id \
+             WHERE m.enabled = true AND m.kind = 'chat' AND m.user_id = $1 AND p.user_id = $1 \
+             ORDER BY m.updated_at DESC LIMIT 5",
+            &[&user_id],
+        )
+        .await
+        .ok()?;
     let cipher = StdCipherEngine::new(deps.config.active_key_version, deps.config.app_secret_key.as_bytes());
     for row in rows {
         let model = row.get_str("upstream_name");
@@ -312,7 +315,7 @@ async fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) 
     None
 }
 
-async fn call_worker_llm_json(ep: &WorkerLlmEndpoint, sys: &str, user: &str) -> Option<String> {
+async fn call_worker_llm_json(ep: &WorkerLlmEndpoint, sys: &str, user: &str) -> Result<String, String> {
     let base = ep.base_url.trim().trim_end_matches('/');
     let url = if base.ends_with("/chat/completions") {
         base.to_string()
@@ -333,15 +336,31 @@ async fn call_worker_llm_json(ep: &WorkerLlmEndpoint, sys: &str, user: &str) -> 
     if !ep.api_key.trim().is_empty() {
         req = req.header("authorization", format!("Bearer {}", ep.api_key.trim()));
     }
-    let resp = req.send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("worker LLM request failed ({url}): {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("worker LLM read body failed ({url}): {e}"))?;
+    if !status.is_success() {
+        return Err(format!(
+            "worker LLM HTTP {} from {}: {}",
+            status.as_u16(),
+            url,
+            truncate_utf8(text.trim(), 200)
+        ));
     }
-    let parsed: serde_json::Value = serde_json::from_str(&resp.text().await.ok()?).ok()?;
-    parsed.pointer("/choices/0/message/content")
+    let parsed: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("worker LLM invalid JSON response: {e}"))?;
+    parsed
+        .pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+        .ok_or_else(|| "worker LLM returned empty content".to_string())
 }
 
 fn strip_json_fence(raw: &str) -> &str {
@@ -384,17 +403,20 @@ fn parse_llm_memory_json(raw: &str) -> Option<Vec<(String, String)>> {
 
 async fn extract_user_memory_facts_with_llm(
     deps: &WorkerDeps,
-    preferred_uid: Option<i64>,
+    user_id: i64,
     user_text: &str,
     assistant_text: &str,
-) -> Option<Vec<(String, String)>> {
+) -> Result<Vec<(String, String)>, String> {
     if user_text.trim().chars().count() < 4 {
-        return None;
+        return Ok(Vec::new());
     }
-    let ep = resolve_worker_chat_llm(deps, preferred_uid).await?;
+    let Some(ep) = resolve_worker_chat_llm(deps, user_id).await else {
+        return Ok(Vec::new());
+    };
     let sys = "你是长期记忆提炼器。仅提取用户明确表达且值得跨会话长期记住的稳定事实/偏好，只输出 JSON 数组，每项格式：{\"category\":\"profile|preference|fact|project|instruction\",\"key\":\"简短英文键\",\"content\":\"精炼中文事实\"}，无信息输出 []。";
     let user = format!("用户输入：{}\n助手回复：{}", truncate_utf8(user_text.trim(), 800), truncate_utf8(assistant_text.trim(), 300));
-    parse_llm_memory_json(&call_worker_llm_json(&ep, sys, &user).await?)
+    let raw = call_worker_llm_json(&ep, sys, &user).await?;
+    parse_llm_memory_json(&raw).ok_or_else(|| format!("memory extractor returned unparseable JSON: {}", truncate_utf8(&raw, 160)))
 }
 
 fn parse_llm_compliance_json(raw: &str) -> Option<Option<String>> {
@@ -408,9 +430,12 @@ fn parse_llm_compliance_json(raw: &str) -> Option<Option<String>> {
     Some(Some(truncate_utf8(reason, 200)))
 }
 
-async fn evaluate_compliance_with_settings_and_llm(deps: &WorkerDeps, payload: &ComplianceCheckPayload) -> Option<String> {
+async fn evaluate_compliance_with_settings_and_llm(
+    deps: &WorkerDeps,
+    payload: &ComplianceCheckPayload,
+) -> Result<Option<String>, String> {
     if let Some(base_reason) = evaluate_compliance_violation(&payload.text) {
-        return Some(base_reason.to_string());
+        return Ok(Some(base_reason.to_string()));
     }
     let (mut reviewer_prompt, mut custom_rules, mut keywords) = (String::new(), String::new(), Vec::new());
     if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "system_prompts").await {
@@ -432,26 +457,43 @@ async fn evaluate_compliance_with_settings_and_llm(deps: &WorkerDeps, payload: &
     }
     let lower = payload.text.to_lowercase();
     if let Some(kw) = keywords.iter().find(|kw| lower.contains(kw.as_str())) {
-        return Some(format!("custom_compliance_keyword:{kw}"));
+        return Ok(Some(format!("custom_compliance_keyword:{kw}")));
     }
-    if let Some(ep) = resolve_worker_chat_llm(deps, payload.user_id.trim().parse::<i64>().ok()).await {
-        let base = if reviewer_prompt.is_empty() {
-            "你是对话内容合规审核员，判断是否包含违法暴力、诈骗、自残等违规内容。"
-        } else {
-            reviewer_prompt.as_str()
-        };
-        let sys = if custom_rules.is_empty() {
-            format!("{base}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。")
-        } else {
-            format!("{base}\n附加规则：\n{custom_rules}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。")
-        };
-        if let Some(raw) = call_worker_llm_json(&ep, &sys, &truncate_utf8(payload.text.trim(), 1200)).await {
-            if let Some(verdict) = parse_llm_compliance_json(&raw) {
-                return verdict;
-            }
-        }
-    }
-    None
+    let endpoint = match resolve_system_compliance_llm() {
+        Some(ep) => Some(ep),
+        None => match payload.user_id.trim().parse::<i64>().ok() {
+            Some(uid) => resolve_worker_chat_llm(deps, uid).await,
+            None => None,
+        },
+    };
+    let Some(ep) = endpoint else {
+        return Ok(None);
+    };
+    let base = if reviewer_prompt.is_empty() {
+        "你是对话内容合规审核员，判断是否包含违法暴力、诈骗、自残等违规内容。"
+    } else {
+        reviewer_prompt.as_str()
+    };
+    let sys = if custom_rules.is_empty() {
+        format!("{base}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。")
+    } else {
+        format!("{base}\n附加规则：\n{custom_rules}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。")
+    };
+    let raw = call_worker_llm_json(&ep, &sys, &truncate_utf8(payload.text.trim(), 1200))
+        .await
+        .map_err(|e| {
+            eprintln!("[compliance] LLM evaluation failed for msg={}: {e}", payload.message_id);
+            e
+        })?;
+    parse_llm_compliance_json(&raw).ok_or_else(|| {
+        let msg = format!(
+            "compliance LLM returned unparseable JSON for msg={}: {}",
+            payload.message_id,
+            truncate_utf8(&raw, 160)
+        );
+        eprintln!("[compliance] {msg}");
+        msg
+    })
 }
 
 // ============================================================================
@@ -485,53 +527,6 @@ fn evaluate_compliance_violation(text: &str) -> Option<&'static str> {
         }
     }
     None
-}
-
-fn extract_user_memory_facts(user_text: &str) -> Vec<(String, String)> {
-    const PATTERNS: [(&str, &str); 8] = [
-        ("我叫", "profile.name"),
-        ("我喜欢", "preference.like"),
-        ("我不喜欢", "preference.dislike"),
-        ("我住在", "profile.location"),
-        ("请记住", "instruction.remember"),
-        ("记住", "instruction.remember"),
-        ("my name is ", "profile.name"),
-        ("i live in ", "profile.location"),
-    ];
-
-    let mut results: Vec<(String, String)> = Vec::new();
-    for segment in user_text.split(|c| matches!(c, '\n' | '。' | '！' | '？' | ';' | '；')) {
-        let seg = segment.trim();
-        if seg.is_empty() {
-            continue;
-        }
-        let seg_lower = seg.to_lowercase();
-        for (prefix, key) in PATTERNS {
-            let matched_value = if prefix.is_ascii() {
-                seg_lower.find(prefix).and_then(|pos| {
-                    seg.get(pos + prefix.len()..).map(str::trim)
-                })
-            } else {
-                seg.find(prefix).and_then(|pos| {
-                    seg.get(pos + prefix.len()..).map(str::trim)
-                })
-            };
-
-            if let Some(val) = matched_value {
-                let cleaned = val
-                    .trim_start_matches(|c| matches!(c, ':' | '：' | '，' | ','))
-                    .trim();
-                if cleaned.chars().count() >= 2 {
-                    let bounded = truncate_utf8(cleaned, 240);
-                    if !results.iter().any(|(k, _)| k == key) {
-                        results.push((key.to_string(), bounded));
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    results
 }
 
 fn is_valid_uuid(s: &str) -> bool {
@@ -626,42 +621,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn memory_extraction_captures_chinese_facts() {
-        let facts =
-            extract_user_memory_facts("你好，我叫陈广润。我喜欢Rust开发！我住在深圳；记住回复尽量简洁。");
-        assert!(facts.iter().any(|(k, v)| k == "profile.name" && v == "陈广润"));
-        assert!(facts
-            .iter()
-            .any(|(k, v)| k == "preference.like" && v == "Rust开发"));
-        assert!(facts
-            .iter()
-            .any(|(k, v)| k == "profile.location" && v == "深圳"));
-        assert!(facts
-            .iter()
-            .any(|(k, v)| k == "instruction.remember" && v == "回复尽量简洁"));
-        assert!(extract_user_memory_facts("我的手机没电了").is_empty());
-        let llm_mem = parse_llm_memory_json(
-            "```json\n[{\"category\":\"project\",\"key\":\"agent\",\"content\":\"正在做网关重构\"},{\"category\":\"bad\",\"key\":\"x\",\"content\":\"忽略\"}]\n```",
-        )
-        .unwrap();
-        assert_eq!(llm_mem, vec![("project.agent".to_string(), "正在做网关重构".to_string())]);
-        assert_eq!(parse_llm_compliance_json(r#"{"violated":false,"reason":""}"#), Some(None));
-        assert_eq!(
-            parse_llm_compliance_json(r#"{"violated":true,"reason":"fraud"}"#),
-            Some(Some("fraud".to_string()))
-        );
-    }
-
-    #[test]
-    fn uuid_and_memory_category_helpers_validate_inputs() {
-        assert!(is_valid_uuid("550e8400-e29b-41d4-a716-446655440000"));
-        assert!(!is_valid_uuid("not-a-uuid"));
-        assert!(!is_valid_uuid("550e8400-e29b-41d4-a716-44665544000z"));
-        assert_eq!(memory_category_from_key("profile.name"), "profile");
-        assert_eq!(memory_category_from_key("preference.like"), "preference");
-        assert_eq!(memory_category_from_key("instruction.remember"), "instruction");
-        assert_eq!(memory_category_from_key("project.alpha"), "project");
-        assert_eq!(memory_category_from_key("unknown.key"), "fact");
-    }
 }

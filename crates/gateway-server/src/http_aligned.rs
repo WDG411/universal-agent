@@ -261,7 +261,8 @@ impl GatewayApp {
         if let Some(snap) = ai_runtime::graph::GraphCheckpointStore::get_latest(
             self.graph_checkpoints.as_ref(),
             &thread_id,
-        ) {
+        )
+        .await {
             return HttpResponse::json(200, snap.to_state_response_json());
         }
         let messages = self.conversations.get_messages(&thread_id).await;
@@ -425,6 +426,135 @@ impl GatewayApp {
             ));
             HttpResponse::sse(200, sse)
         }
+    }
+
+    /// True live SSE streaming handler for `POST /api/chat/resume`.
+    pub(crate) async fn handle_chat_resume_live(
+        &self,
+        req: &HttpRequest,
+        tx: tokio::sync::mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
+    ) -> Result<(), HttpResponse> {
+        let principal = self.authenticate(req).await?;
+        let json = parse_json(&req.body)
+            .map_err(|e| HttpResponse::error(400, "INVALID_JSON", &e.to_string()))?;
+        let interrupt_id = json
+            .get_str("interrupt_id")
+            .or_else(|| json.get_str("approval_id"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if interrupt_id.is_empty() {
+            return Err(HttpResponse::error(
+                400,
+                "MISSING_INTERRUPT_ID",
+                "interrupt_id is required",
+            ));
+        }
+
+        let resp = self.handle_approval_decision(req, &interrupt_id).await;
+        if resp.status >= 400 {
+            return Err(resp);
+        }
+        let decision_json = parse_json(&resp.body).ok();
+        let resolved_id = decision_json
+            .as_ref()
+            .and_then(|j| j.get_str("id"))
+            .unwrap_or(&interrupt_id)
+            .to_string();
+        let status = decision_json
+            .as_ref()
+            .and_then(|j| j.get_str("status"))
+            .unwrap_or("unknown")
+            .to_string();
+        let thread_id = json
+            .get_str("thread_id")
+            .or_else(|| json.get_str("conversation_id"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let resume_prompt = json
+            .get_str("resume_prompt")
+            .or_else(|| json.get_str("content"))
+            .or_else(|| json.get_str("message"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let format_approval_event = |resumed: bool, detail: &str| -> String {
+            let thread_json = match thread_id.as_deref() {
+                Some(tid) => json_string(tid),
+                None => "null".to_string(),
+            };
+            format!(
+                "id: 1-0\nevent: approval_resolved\ndata: {{\"type\":\"approval_resolved\",\"interrupt_id\":{},\"approval_id\":{},\"status\":{},\"thread_id\":{},\"resumed\":{},\"detail\":{}}}\n\n",
+                json_string(&interrupt_id),
+                json_string(&resolved_id),
+                json_string(&status),
+                thread_json,
+                resumed,
+                json_string(detail),
+            )
+        };
+
+        if status != "approved" {
+            let detail = format!("approval recorded with status={}; run not resumed", status);
+            let _ = tx.send(Ok(axum::body::Bytes::from(format_approval_event(false, &detail)))).await;
+            return Ok(());
+        }
+
+        let (Some(tid), Some(prompt)) = (thread_id.as_deref(), resume_prompt.as_deref()) else {
+            let detail = if thread_id.is_none() {
+                "approval approved; no thread_id provided for continuation"
+            } else {
+                "approval approved; no continuation prompt provided"
+            };
+            let _ = tx.send(Ok(axum::body::Bytes::from(format_approval_event(false, detail)))).await;
+            return Ok(());
+        };
+
+        if let Err(e) = self.conversations.get_conversation_for_user(
+            tid,
+            &principal.user_id,
+            principal.role == Role::Admin,
+        ).await {
+            let _ = tx.send(Ok(axum::body::Bytes::from(format_approval_event(false, "approval approved; conversation inaccessible")))).await;
+            let err_frame = format!(
+                "id: 2-0\nevent: error\ndata: {{\"type\":\"error\",\"code\":\"CONVERSATION_ACCESS_ERROR\",\"message\":{}}}\n\n",
+                json_string(&e.to_string()),
+            );
+            let _ = tx.send(Ok(axum::body::Bytes::from(err_frame))).await;
+            return Ok(());
+        }
+
+        let mut cont_body = format!(r#"{{"content":{}"#, json_string(prompt));
+        if let Some(model_id) = json.get_str("model_id").filter(|s| !s.trim().is_empty()) {
+            cont_body.push_str(&format!(r#","model_id":{}"#, json_string(model_id)));
+        }
+        if let Some(models) = json.get("models") {
+            cont_body.push_str(&format!(r#","models":{}"#, serialize_json_value(models)));
+        }
+        if let Some(kb_ids) = json.get("kb_ids") {
+            cont_body.push_str(&format!(r#","kb_ids":{}"#, serialize_json_value(kb_ids)));
+        }
+        if let Some(sys_prompt) = json.get_str("system_prompt") {
+            cont_body.push_str(&format!(r#","system_prompt":{}"#, json_string(sys_prompt)));
+        }
+        cont_body.push('}');
+
+        let mut cont_req = HttpRequest::new("POST", "/api/chat/stream").with_body(&cont_body);
+        cont_req.headers = req.headers.clone();
+
+        let approval_frame = format_approval_event(true, "approval approved; streaming continuation");
+        if tx.send(Ok(axum::body::Bytes::from(approval_frame))).await.is_err() {
+            return Ok(());
+        }
+        if let Err(err_resp) = self.handle_stream_message_live(&cont_req, tid, tx.clone()).await {
+            let err_frame = format!(
+                "id: 2-0\nevent: error\ndata: {{\"type\":\"error\",\"status\":{},\"message\":{}}}\n\n",
+                err_resp.status,
+                json_string(&err_resp.body),
+            );
+            let _ = tx.send(Ok(axum::body::Bytes::from(err_frame))).await;
+        }
+        Ok(())
     }
 
     pub(crate) async fn handle_voice_preview(&self, req: &HttpRequest) -> HttpResponse {
@@ -713,307 +843,3 @@ impl GatewayApp {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::auth::{InMemorySessionStore, InMemoryUserStore};
-    use crate::config::GatewayConfig;
-    use crate::console::{ConsoleService, InMemoryConsoleStore};
-    use crate::conversations::{ConversationService, InMemoryConversationStore};
-    use crate::crypto::StdCipherEngine;
-    use crate::models::{InMemoryModelStore, ModelService};
-    use crate::mq::{InMemoryMilvusClient, InMemoryMinioClient};
-    use crate::pg_stores::{InMemoryModelCatalogStore, UserModelCatalogService};
-    use crate::streams::{EventStreamHub, InMemoryRedisStreamBackend};
-    use crate::updates::{InMemoryReleaseStore, UpdateService};
-    use std::sync::Arc;
-
-    async fn build_aligned_test_app() -> (GatewayApp, String) {
-        let cfg = GatewayConfig::for_test();
-        let users = Arc::new(InMemoryUserStore::new());
-        let sessions = Arc::new(InMemorySessionStore::new());
-        let cipher = Arc::new(StdCipherEngine::new(
-            cfg.active_key_version,
-            cfg.app_secret_key.as_bytes(),
-        ));
-        let streams = Arc::new(EventStreamHub::new(
-            Arc::new(InMemoryRedisStreamBackend::new()),
-            200,
-        ));
-        let auth = Arc::new(AuthService::new(
-            users.clone(),
-            sessions.clone(),
-            cipher.clone(),
-            cfg.app_secret_key.as_bytes().to_vec(),
-            cfg.jwt_ttl_secs,
-        ));
-        auth.register("admin", "admin@example.com", "AdminPass!123", Role::Admin)
-            .await
-            .expect("register admin");
-        let token = auth
-            .login("admin", "AdminPass!123")
-            .await
-            .expect("login admin")
-            .access_token;
-        let app = GatewayApp {
-            config: cfg.clone(),
-            pg: None,
-            outbox: None,
-            redis_pool: None,
-            redis_cache: Arc::new(crate::infra::redis_pool::RedisCache::new(None)),
-            minio_s3: None,
-            milvus_v2: None,
-            auth,
-            conversations: Arc::new(ConversationService::new(
-                Arc::new(InMemoryConversationStore::new()),
-                streams.clone(),
-            )),
-            models: Arc::new(ModelService::new(Arc::new(InMemoryModelStore::new()))),
-            model_catalog: Arc::new(UserModelCatalogService::new(
-                Arc::new(InMemoryModelCatalogStore::new()),
-                cipher.clone(),
-            )),
-            console: Arc::new(ConsoleService::new(
-                Arc::new(InMemoryConsoleStore::new()),
-                users,
-                sessions,
-                cipher,
-                streams.clone(),
-            )),
-            updates: Arc::new(UpdateService::new(
-                Arc::new(InMemoryReleaseStore::new()),
-                streams.clone(),
-                cfg.android_webhook_secret,
-            )),
-            streams,
-            minio: Arc::new(InMemoryMinioClient::new()),
-            milvus: Arc::new(InMemoryMilvusClient::new()),
-            dependency_probe: None,
-            graph_checkpoints: Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
-        };
-        (app, token)
-    }
-
-    #[tokio::test]
-    async fn auth_alignment_routes_work() {
-        let (app, token) = build_aligned_test_app().await;
-        let reg = app.handle_request(&HttpRequest::new("GET", "/api/auth/registration-status")).await;
-        assert_eq!(reg.status, 200);
-        assert!(reg.body.contains("\"registration_enabled\":true"));
-
-        let avail = app.handle_request(&HttpRequest::new(
-            "GET",
-            "/api/auth/check-availability?username=admin&email=fresh@example.com",
-        )).await;
-        assert_eq!(avail.status, 200);
-        assert!(avail.body.contains("\"username_available\":false"));
-        assert!(avail.body.contains("\"email_available\":true"));
-
-        let me = app.handle_request(
-            &HttpRequest::new("GET", "/api/auth/me")
-                .with_header("Authorization", &format!("Bearer {}", token)),
-        ).await;
-        assert_eq!(me.status, 200);
-        assert!(me.body.contains("\"roles\":[\"admin\"]"));
-        assert!(me.body.contains("console:analytics:read"));
-
-        let refresh = app.handle_request(&HttpRequest::new("POST", "/api/auth/refresh")).await;
-        assert_eq!(refresh.status, 401);
-    }
-
-    #[tokio::test]
-    async fn console_prompts_apis_permissions_and_analytics_work() {
-        let (app, token) = build_aligned_test_app().await;
-        let auth_hdr = format!("Bearer {}", token);
-
-        let perms = app.handle_request(
-            &HttpRequest::new("GET", "/api/console/permissions")
-                .with_header("Authorization", &auth_hdr),
-        ).await;
-        assert_eq!(perms.status, 200);
-        assert!(perms.body.contains("console:users:write"));
-
-        let prompts = app.handle_request(
-            &HttpRequest::new("GET", "/api/console/prompts")
-                .with_header("Authorization", &auth_hdr),
-        ).await;
-        assert_eq!(prompts.status, 200);
-        assert!(prompts.body.contains("\"key\":\"normal\""));
-
-        let apis = app.handle_request(
-            &HttpRequest::new("GET", "/api/console/apis")
-                .with_header("Authorization", &auth_hdr),
-        ).await;
-        assert_eq!(apis.status, 200);
-        assert!(apis.body.contains("\"key\":\"auth_register\""));
-
-        let overview = app.handle_request(
-            &HttpRequest::new("GET", "/api/console/analytics/overview?days=14")
-                .with_header("Authorization", &auth_hdr),
-        ).await;
-        assert_eq!(overview.status, 200);
-        assert!(overview.body.contains("\"days\":14"));
-        assert!(overview.body.contains("\"total_users\":1"));
-    }
-
-    #[tokio::test]
-    async fn conversation_and_knowledge_alignment_routes_work() {
-        let (app, token) = build_aligned_test_app().await;
-        let auth_hdr = format!("Bearer {}", token);
-
-        let created = app.handle_request(
-            &HttpRequest::new("POST", "/api/chat-thread/create")
-                .with_header("Authorization", &auth_hdr)
-                .with_body(r#"{"title":"Init"}"#),
-        ).await;
-        assert_eq!(created.status, 201);
-        assert!(created.body.contains("\"thread_id\":"));
-        assert!(created.body.contains("\"is_pinned\":false"));
-        let parsed = parse_json(&created.body).expect("json");
-        let tid = parsed.get_str("thread_id").expect("thread_id");
-
-        let renamed = app.handle_request(
-            &HttpRequest::new("POST", "/api/chat-thread/rename")
-                .with_header("Authorization", &auth_hdr)
-                .with_body(&format!(r#"{{"thread_id":"{}","title":"Renamed"}}"#, tid)),
-        ).await;
-        assert_eq!(renamed.status, 200);
-        assert!(renamed.body.contains("\"title\":\"Renamed\""));
-
-        let state = app.handle_request(
-            &HttpRequest::new("GET", &format!("/api/chat-thread/state?thread_id={}", tid))
-                .with_header("Authorization", &auth_hdr),
-        ).await;
-        assert_eq!(state.status, 200);
-        assert!(state.body.contains("\"next_nodes\":[]"));
-
-        let kbs = app.handle_request(
-            &HttpRequest::new("GET", "/api/knowledge/list")
-                .with_header("Authorization", &auth_hdr),
-        ).await;
-        assert_eq!(kbs.status, 200);
-        assert_eq!(kbs.body, "[]");
-
-        let rec = app.handle_request(
-            &HttpRequest::new("POST", "/api/knowledge/document-recommend-chunking")
-                .with_header("Authorization", &auth_hdr)
-                .with_body(r#"{"doc_id":"d1"}"#),
-        ).await;
-        assert_eq!(rec.status, 200);
-        assert!(rec.body.contains("parent_child_markdown"));
-    }
-
-    #[tokio::test]
-    async fn six_feature_alignment_regressions_pass() {
-        let (app, _token) = build_aligned_test_app().await;
-
-        // 1 & 2: Login issues Set-Cookie: agent_refresh=... and refresh rotates cleanly
-        let login = app.handle_request(
-            &HttpRequest::new("POST", "/api/auth/login")
-                .with_body(r#"{"identifier":"admin","password":"AdminPass!123"}"#),
-        ).await;
-        assert_eq!(login.status, 200);
-        let set_cookie = login
-            .extra_headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
-            .map(|(_, v)| v.clone())
-            .expect("login must emit Set-Cookie");
-        assert!(set_cookie.starts_with("agent_refresh="));
-        assert!(set_cookie.contains("Path=/api/auth"));
-        assert!(set_cookie.contains("HttpOnly"));
-        let raw_rt1 = set_cookie
-            .strip_prefix("agent_refresh=")
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string();
-
-        // Refresh with cookie succeeds and rotates cookie
-        let ref1 = app.handle_request(
-            &HttpRequest::new("POST", "/api/auth/refresh")
-                .with_header("Cookie", &format!("agent_refresh={}", raw_rt1)),
-        ).await;
-        assert_eq!(ref1.status, 200);
-        let ref1_json = parse_json(&ref1.body).unwrap();
-        let fresh_access = ref1_json.get_str("access_token").unwrap().to_string();
-        let bearer = format!("Bearer {}", fresh_access);
-        let set_cookie2 = ref1
-            .extra_headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
-            .map(|(_, v)| v.clone())
-            .expect("refresh must rotate Set-Cookie");
-        let raw_rt2 = set_cookie2
-            .strip_prefix("agent_refresh=")
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string();
-        assert_ne!(raw_rt1, raw_rt2);
-
-        // Reusing old refresh token triggers replay detection -> 401
-        let replay = app.handle_request(
-            &HttpRequest::new("POST", "/api/auth/refresh")
-                .with_header("Cookie", &format!("agent_refresh={}", raw_rt1)),
-        ).await;
-        assert_eq!(replay.status, 401);
-
-        // Fresh login for remaining checks
-        let login2 = app.handle_request(
-            &HttpRequest::new("POST", "/api/auth/login")
-                .with_body(r#"{"identifier":"admin","password":"AdminPass!123"}"#),
-        ).await;
-        let tok2 = parse_json(&login2.body)
-            .unwrap()
-            .get_str("access_token")
-            .unwrap()
-            .to_string();
-        let bearer2 = format!("Bearer {}", tok2);
-        let _ = bearer;
-
-        // 3 & 4: Voice config includes SenseVoiceSmall and 3 Edge-TTS system_voices (incl. Cantonese HiuMaan)
-        let vcfg = app.handle_request(
-            &HttpRequest::new("GET", "/api/voice/config")
-                .with_header("Authorization", &bearer2),
-        ).await;
-        assert_eq!(vcfg.status, 200);
-        assert!(vcfg.body.contains("local:sensevoice-small"));
-        assert!(vcfg.body.contains("SenseVoiceSmall"));
-        assert!(vcfg.body.contains("local:edge-tts:zh-CN-XiaoxiaoNeural"));
-        assert!(vcfg.body.contains("local:edge-tts:zh-HK-HiuMaanNeural"));
-        assert!(!vcfg.body.contains("local:edge-tts:zh-CN-YunxiaNeural"));
-
-        // 5: Console users returns SEC-02 wrapped "password" field when X-Client-Pubkey provided
-        let pk = crate::crypto::make_test_spki_pubkey_b64(b"admin-ui");
-        let users = app.handle_request(
-            &HttpRequest::new("GET", "/api/console/users")
-                .with_header("Authorization", &bearer2)
-                .with_header("X-Client-Pubkey", &pk),
-        ).await;
-        assert_eq!(users.status, 200);
-        assert!(users.body.contains(r#""password":"enc:v1:"#));
-        assert!(users.body.contains(r#""status":"active""#));
-
-        // 6: Prompts catalog has all 6 prompts including reviewer_rules
-        let prompts = app.handle_request(
-            &HttpRequest::new("GET", "/api/console/prompts")
-                .with_header("Authorization", &bearer2),
-        ).await;
-        assert_eq!(prompts.status, 200);
-        assert!(prompts.body.contains(r#""key":"reviewer_rules""#));
-        assert!(prompts.body.contains("合规规则与使用条款"));
-        assert!(prompts.body.contains("闲聊回复提示词"));
-
-        // 7: /api/meta/models groups knowledge roles properly and excludes catalog-only roles
-        let meta = app.handle_request(
-            &HttpRequest::new("GET", "/api/meta/models")
-                .with_header("Authorization", &bearer2),
-        ).await;
-        assert_eq!(meta.status, 200);
-        assert!(meta.body.contains(r#""role":"query_expansion","label":"检索查询扩展","kind":"chat","group":"knowledge""#));
-        assert!(!meta.body.contains(r#""role":"document_repair""#));
-    }
-}

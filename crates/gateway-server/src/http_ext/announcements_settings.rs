@@ -1,7 +1,6 @@
 //! Public/admin announcements, admin settings, mail account pool, and Android release handlers.
 
 use super::{mail_account_dto_json, pg_announcement_dto_json, require_admin};
-use crate::console::ConsoleError;
 use crate::crypto::unix_now_secs;
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_opt_string, json_string, parse_json};
@@ -25,13 +24,7 @@ impl GatewayApp {
                 Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
             }
         } else {
-            let anns: Vec<String> = self
-                .console
-                .list_announcements(true)
-                .iter()
-                .map(Self::announcement_dto_json)
-                .collect();
-            HttpResponse::json(200, format!("[{}]", anns.join(",")))
+            HttpResponse::error(503, "DB_UNAVAILABLE", "PostgreSQL is required")
         }
     }
 
@@ -52,13 +45,7 @@ impl GatewayApp {
                 Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
             }
         } else {
-            let anns: Vec<String> = self
-                .console
-                .list_announcements(false)
-                .iter()
-                .map(Self::announcement_dto_json)
-                .collect();
-            HttpResponse::json(200, format!("[{}]", anns.join(",")))
+            HttpResponse::error(503, "DB_UNAVAILABLE", "PostgreSQL is required")
         }
     }
 
@@ -97,17 +84,7 @@ impl GatewayApp {
                 Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e),
             }
         } else {
-            match self
-                .console
-                .admin_create_announcement(&principal, title, body, published)
-                .await
-            {
-                Ok(a) => HttpResponse::json(201, Self::announcement_dto_json(&a)),
-                Err(ConsoleError::Forbidden) => {
-                    HttpResponse::error(403, "FORBIDDEN", "admin role required")
-                }
-                Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e.to_string()),
-            }
+            HttpResponse::error(503, "DB_UNAVAILABLE", "PostgreSQL is required")
         }
     }
 
@@ -161,18 +138,7 @@ impl GatewayApp {
                 Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e),
             }
         } else {
-            match self.console.admin_set_announcement_active(
-                &principal,
-                ann_id,
-                published.unwrap_or(true),
-            ) {
-                Ok(a) => HttpResponse::json(200, Self::announcement_dto_json(&a)),
-                Err(ConsoleError::Forbidden) => {
-                    HttpResponse::error(403, "FORBIDDEN", "admin role required")
-                }
-                Err(ConsoleError::NotFound(m)) => HttpResponse::error(404, "NOT_FOUND", &m),
-                Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e.to_string()),
-            }
+            HttpResponse::error(503, "DB_UNAVAILABLE", "PostgreSQL is required")
         }
     }
 
@@ -419,28 +385,7 @@ impl GatewayApp {
                 Err(e) => HttpResponse::error(400, "WEBHOOK_ERROR", &e),
             }
         } else {
-            // Fallback to in-memory UpdateService for offline tests
-            match self.updates.ingest_android_webhook(
-                Some(webhook_secret),
-                version,
-                version_code,
-                download_url,
-                sha256,
-                release_notes,
-            ).await {
-                Ok(rel) => HttpResponse::json(
-                    201,
-                    format!(
-                        r#"{{"version":{},"version_code":{},"download_url":{},"sha256":{},"mandatory":{}}}"#,
-                        json_string(&rel.version),
-                        rel.version_code,
-                        json_string(&rel.download_url),
-                        json_string(&rel.sha256),
-                        mandatory,
-                    ),
-                ),
-                Err(e) => HttpResponse::error(400, "WEBHOOK_ERROR", &e.to_string()),
-            }
+            HttpResponse::error(503, "DB_UNAVAILABLE", "PostgreSQL is required")
         }
     }
 
@@ -502,21 +447,7 @@ impl GatewayApp {
                 Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
             }
         } else {
-            match self.updates.latest_release() {
-                Some(rel) => HttpResponse::json(
-                    200,
-                    format!(
-                        r#"{{"version":{},"version_code":{},"download_url":{},"sha256":{},"release_notes":{},"published_at":{}}}"#,
-                        json_string(&rel.version),
-                        rel.version_code,
-                        json_string(&rel.download_url),
-                        json_string(&rel.sha256),
-                        json_string(&rel.release_notes),
-                        rel.published_at,
-                    ),
-                ),
-                None => HttpResponse::error(404, "NO_RELEASE", "no android release published yet"),
-            }
+            HttpResponse::error(503, "DB_UNAVAILABLE", "PostgreSQL is required")
         }
     }
 }

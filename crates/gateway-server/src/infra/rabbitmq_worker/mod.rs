@@ -146,49 +146,68 @@ pub struct WorkerDeps {
     pub milvus: Option<MilvusV2Client>,
 }
 
-/// Spawn the background RabbitMQ outbox relay and 5 queue consumers as 6 independent
-/// supervised tasks on a dedicated `"rabbitmq-workers"` OS thread backed by a 2-thread
-/// Tokio runtime. Each task manages its own AMQP connection and backoff reconnect so a
-/// single consumer fault never interrupts sibling workers.
-pub fn spawn_rabbitmq_workers(amqp_url: String, deps: WorkerDeps) {
-    let builder = std::thread::Builder::new().name("rabbitmq-workers".to_string());
-    let spawn_res = builder.spawn(move || {
-        let rt = match tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("rabbitmq-tokio")
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(err) => {
-                eprintln!("[rabbitmq-workers] failed to build tokio runtime: {err}");
-                return;
-            }
-        };
-        rt.block_on(async move {
-            tokio::spawn(supervise_outbox_relay(amqp_url.clone(), deps.outbox.clone()));
-            tokio::spawn(supervise_queue_consumer(
-                amqp_url.clone(), QUEUE_RESOURCE_CLEANUP, deps.clone(), handle_resource_cleanup,
-            ));
-            tokio::spawn(supervise_queue_consumer(
-                amqp_url.clone(), QUEUE_KNOWLEDGE_INGEST, deps.clone(), handle_knowledge_ingest,
-            ));
-            tokio::spawn(supervise_queue_consumer(
-                amqp_url.clone(), QUEUE_CHAT_COMPLIANCE, deps.clone(), handle_chat_compliance,
-            ));
-            tokio::spawn(supervise_queue_consumer(
-                amqp_url.clone(), QUEUE_MEMORY_EXTRACT, deps.clone(), handle_memory_extract,
-            ));
-            tokio::spawn(supervise_queue_consumer(
-                amqp_url, QUEUE_MAIL_SEND, deps, handle_mail_send,
-            ));
-            std::future::pending::<()>().await;
-        });
-    });
+/// Probe RabbitMQ AMQP connectivity at startup (fail-fast).
+pub async fn probe_rabbitmq(amqp_url: &str) -> Result<(), String> {
+    let conn = tokio::time::timeout(
+        Duration::from_secs(5),
+        Connection::connect(amqp_url, ConnectionProperties::default()),
+    )
+    .await
+    .map_err(|_| "RabbitMQ AMQP connect timed out".to_string())?
+    .map_err(|e| format!("RabbitMQ AMQP connect failed: {e}"))?;
+    let _ = conn.close(200, "startup_probe").await;
+    Ok(())
+}
 
-    if let Err(err) = spawn_res {
-        eprintln!("[rabbitmq-workers] failed to spawn background thread: {err}");
-    }
+/// Spawn the background RabbitMQ outbox relay and 5 queue consumers directly onto the
+/// caller's main `#[tokio::main]` runtime, sharing `shutdown` for graceful draining on SIGTERM.
+pub fn spawn_rabbitmq_workers(
+    amqp_url: String,
+    deps: WorkerDeps,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    vec![
+        tokio::spawn(supervise_outbox_relay(
+            amqp_url.clone(),
+            deps.outbox.clone(),
+            shutdown.clone(),
+        )),
+        tokio::spawn(supervise_queue_consumer(
+            amqp_url.clone(),
+            QUEUE_RESOURCE_CLEANUP,
+            deps.clone(),
+            handle_resource_cleanup,
+            shutdown.clone(),
+        )),
+        tokio::spawn(supervise_queue_consumer(
+            amqp_url.clone(),
+            QUEUE_KNOWLEDGE_INGEST,
+            deps.clone(),
+            handle_knowledge_ingest,
+            shutdown.clone(),
+        )),
+        tokio::spawn(supervise_queue_consumer(
+            amqp_url.clone(),
+            QUEUE_CHAT_COMPLIANCE,
+            deps.clone(),
+            handle_chat_compliance,
+            shutdown.clone(),
+        )),
+        tokio::spawn(supervise_queue_consumer(
+            amqp_url.clone(),
+            QUEUE_MEMORY_EXTRACT,
+            deps.clone(),
+            handle_memory_extract,
+            shutdown.clone(),
+        )),
+        tokio::spawn(supervise_queue_consumer(
+            amqp_url,
+            QUEUE_MAIL_SEND,
+            deps,
+            handle_mail_send,
+            shutdown,
+        )),
+    ]
 }
 
 // ============================================================================
@@ -263,10 +282,18 @@ async fn declare_topology(channel: &Channel) -> Result<(), String> {
 // Independent Task Supervisors
 // ============================================================================
 
-async fn supervise_outbox_relay(amqp_url: String, outbox: PgOutboxStore) {
+async fn supervise_outbox_relay(
+    amqp_url: String,
+    outbox: PgOutboxStore,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
     let mut backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
-    loop {
-        match Connection::connect(&amqp_url, ConnectionProperties::default()).await {
+    while !*shutdown.borrow() {
+        let connect_res = tokio::select! {
+            _ = shutdown.changed() => break,
+            res = Connection::connect(&amqp_url, ConnectionProperties::default()) => res,
+        };
+        match connect_res {
             Ok(conn) => {
                 backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
                 let res = async {
@@ -280,9 +307,13 @@ async fn supervise_outbox_relay(amqp_url: String, outbox: PgOutboxStore) {
                         .await
                         .map_err(|e| format!("enable publisher confirms failed: {e}"))?;
                     eprintln!("[rabbitmq-workers][outbox_relay] connected and active");
-                    run_outbox_relay(channel, outbox.clone()).await
+                    run_outbox_relay(channel, outbox.clone(), shutdown.clone()).await
                 }
                 .await;
+                if *shutdown.borrow() {
+                    let _ = conn.close(200, "shutdown").await;
+                    break;
+                }
                 if let Err(err) = res {
                     eprintln!("[rabbitmq-workers][outbox_relay] ended: {err}; reconnecting in {backoff_secs}s");
                 }
@@ -291,9 +322,13 @@ async fn supervise_outbox_relay(amqp_url: String, outbox: PgOutboxStore) {
                 eprintln!("[rabbitmq-workers][outbox_relay] connect failed: {err}; retrying in {backoff_secs}s");
             }
         }
-        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+        }
         backoff_secs = (backoff_secs * 2).min(RECONNECT_MAX_BACKOFF_SECS);
     }
+    eprintln!("[rabbitmq-workers][outbox_relay] stopped cleanly");
 }
 
 async fn supervise_queue_consumer<F, Fut>(
@@ -301,13 +336,18 @@ async fn supervise_queue_consumer<F, Fut>(
     queue_name: &'static str,
     deps: WorkerDeps,
     handler: F,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) where
     F: Fn(WorkerDeps, Vec<u8>) -> Fut + Send + Sync + Copy + 'static,
     Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
     let mut backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
-    loop {
-        match Connection::connect(&amqp_url, ConnectionProperties::default()).await {
+    while !*shutdown.borrow() {
+        let connect_res = tokio::select! {
+            _ = shutdown.changed() => break,
+            res = Connection::connect(&amqp_url, ConnectionProperties::default()) => res,
+        };
+        match connect_res {
             Ok(conn) => {
                 backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
                 let res = async {
@@ -321,9 +361,13 @@ async fn supervise_queue_consumer<F, Fut>(
                         .await
                         .map_err(|e| format!("set basic_qos({CONSUMER_PREFETCH_COUNT}) failed: {e}"))?;
                     eprintln!("[rabbitmq-workers][{queue_name}] connected and consuming");
-                    run_queue_consumer(channel, queue_name, deps.clone(), handler).await
+                    run_queue_consumer(channel, queue_name, deps.clone(), handler, shutdown.clone()).await
                 }
                 .await;
+                if *shutdown.borrow() {
+                    let _ = conn.close(200, "shutdown").await;
+                    break;
+                }
                 if let Err(err) = res {
                     eprintln!("[rabbitmq-workers][{queue_name}] ended: {err}; reconnecting in {backoff_secs}s");
                 }
@@ -332,19 +376,27 @@ async fn supervise_queue_consumer<F, Fut>(
                 eprintln!("[rabbitmq-workers][{queue_name}] connect failed: {err}; retrying in {backoff_secs}s");
             }
         }
-        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+        tokio::select! {
+            _ = shutdown.changed() => break,
+            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+        }
         backoff_secs = (backoff_secs * 2).min(RECONNECT_MAX_BACKOFF_SECS);
     }
+    eprintln!("[rabbitmq-workers][{queue_name}] stopped cleanly");
 }
 
 // ============================================================================
 // Transactional Outbox Relay Task
 // ============================================================================
 
-async fn run_outbox_relay(channel: Channel, outbox: PgOutboxStore) -> Result<(), String> {
+async fn run_outbox_relay(
+    channel: Channel,
+    outbox: PgOutboxStore,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), String> {
     let poll_interval = Duration::from_millis(OUTBOX_POLL_INTERVAL_MS);
 
-    loop {
+    while !*shutdown.borrow() {
         let claimed = outbox
             .claim_batch(OUTBOX_BATCH_SIZE, OUTBOX_LEASE_SECS)
             .await;
@@ -359,8 +411,10 @@ async fn run_outbox_relay(channel: Channel, outbox: PgOutboxStore) -> Result<(),
         };
 
         if rows.is_empty() {
-            tokio::time::sleep(poll_interval).await;
-            continue;
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = tokio::time::sleep(poll_interval) => continue,
+            }
         }
 
         let mut published_ids: Vec<String> = Vec::with_capacity(rows.len());
@@ -434,9 +488,13 @@ async fn run_outbox_relay(channel: Channel, outbox: PgOutboxStore) -> Result<(),
         }
 
         if rows.len() < OUTBOX_BATCH_SIZE {
-            tokio::time::sleep(poll_interval).await;
+            tokio::select! {
+                _ = shutdown.changed() => break,
+                _ = tokio::time::sleep(poll_interval) => {}
+            }
         }
     }
+    Ok(())
 }
 
 // ============================================================================
@@ -470,6 +528,7 @@ async fn run_queue_consumer<F, Fut>(
     queue_name: &'static str,
     deps: WorkerDeps,
     handler: F,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String>
 where
     F: Fn(WorkerDeps, Vec<u8>) -> Fut + Send + Sync + Copy + 'static,
@@ -486,7 +545,18 @@ where
         .await
         .map_err(|e| format!("basic_consume({queue_name}) failed: {e}"))?;
 
-    while let Some(delivery_res) = consumer.next().await {
+    loop {
+        let Some(delivery_res) = (tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    return Ok(());
+                }
+                continue;
+            }
+            next = consumer.next() => next,
+        }) else {
+            break;
+        };
         let delivery = delivery_res
             .map_err(|e| format!("consumer stream error on {queue_name}: {e}"))?;
         let payload_bytes = delivery.data.clone();
