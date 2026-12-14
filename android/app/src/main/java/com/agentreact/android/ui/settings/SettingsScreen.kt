@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
@@ -783,38 +782,6 @@ fun SettingsScreen(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         )
                                     }
-                                }
-                            }
-                        }
-
-                        item {
-                            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                                FlSettingRow(
-                                    icon = Icons.Rounded.Memory,
-                                    title = "实时语音识别引擎（服务端纯 Rust）",
-                                    subtitle = "LiveKit WebRTC · Silero VAD v5，支持自由切换识别策略（免下载本地模型）",
-                                )
-
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PickerOptionCard(
-                                        title = "双路精修（推荐）",
-                                        subtitle = "服务端流式实时字幕（Paraformer）+ SenseVoiceSmall 句尾高精度精修",
-                                        selected = prefs.serverAsrMode == ServerAsrMode.DUAL,
-                                        onClick = { actions.onSelectServerAsrMode(ServerAsrMode.DUAL) },
-                                    )
-                                    PickerOptionCard(
-                                        title = "仅 SenseVoiceSmall（高精度）",
-                                        subtitle = "句尾一次性高精度转写，自动标点与中英混读，无过程草稿",
-                                        selected = prefs.serverAsrMode == ServerAsrMode.SENSEVOICE,
-                                        onClick = { actions.onSelectServerAsrMode(ServerAsrMode.SENSEVOICE) },
-                                    )
-                                    PickerOptionCard(
-                                        title = "仅服务端流式（极速）",
-                                        subtitle = "FunASR Streaming Paraformer 纯流式直出，句尾延迟最低",
-                                        selected = prefs.serverAsrMode == ServerAsrMode.ZIPFORMER,
-                                        onClick = { actions.onSelectServerAsrMode(ServerAsrMode.ZIPFORMER) },
-                                    )
                                 }
                             }
                         }

@@ -41,11 +41,7 @@ enum class ServerAsrMode(val wireValue: String) {
     ;
 
     companion object {
-        fun fromWire(raw: String?): ServerAsrMode = when (raw?.trim()?.lowercase()) {
-            "sensevoice" -> SENSEVOICE
-            "zipformer", "streaming", "paraformer" -> ZIPFORMER
-            else -> DUAL
-        }
+        fun fromWire(raw: String?): ServerAsrMode = DUAL
     }
 }
 
