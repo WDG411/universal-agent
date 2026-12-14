@@ -9,6 +9,8 @@ pub mod console;
 pub mod conversations;
 pub mod crypto;
 pub mod http;
+pub mod http_server;
+pub mod http_wire;
 pub mod http_aligned;
 pub mod http_ext;
 pub mod infra;
