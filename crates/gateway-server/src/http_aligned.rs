@@ -2416,10 +2416,16 @@ impl GatewayApp {
             .and_then(|v| v.as_f64())
             .unwrap_or(1.0)
             .clamp(0.5, 2.0);
+        let tts_format = if raw_voice.starts_with("local:edge-tts:") {
+            "mp3"
+        } else {
+            "wav"
+        };
         let payload = format!(
-            r#"{{"text":{},"voice":{},"format":"wav","speed":{:.2}}}"#,
+            r#"{{"text":{},"voice":{},"format":{},"speed":{:.2}}}"#,
             json_string(text),
             json_string(tts_voice),
+            json_string(tts_format),
             speed,
         );
         let url = format!("{}/tts", base.trim_end_matches('/'));
@@ -2429,7 +2435,7 @@ impl GatewayApp {
                 "-sS",
                 "-f",
                 "--max-time",
-                "25",
+                "90",
                 "-X",
                 "POST",
                 "-H",

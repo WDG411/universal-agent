@@ -169,7 +169,7 @@ fn handle_http_connection(mut stream: TcpStream) -> Result<(), String> {
     }
 
     let (status_line, resp_body) = match (method, path) {
-        ("GET", "/healthz") => (
+        ("GET", "/health") | ("GET", "/healthz") => (
             "HTTP/1.1 200 OK",
             format!(
                 "{{\"status\":\"ok\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"preroll_ms\":{}}}",
