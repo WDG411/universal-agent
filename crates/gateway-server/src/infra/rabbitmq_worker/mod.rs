@@ -1,10 +1,12 @@
 //! Production async RabbitMQ (`lapin = "2"` + `tokio` + `futures-util`) engine for
 //! `gateway-server`:
-//! - Durable AMQP topology (`agent.events`, `agent.dlx`, `q.dead_letter`, and 5 business queues)
-//! - Auto-reconnecting multi-threaded Tokio worker runtime on a dedicated OS thread
+//! - Durable AMQP topology (`agent.events`, `agent.retry`, `agent.dlx`, `q.dead_letter`,
+//!   3 tiered delay retry queues `q.retry.{10s,60s,300s}`, and 5 business queues)
+//! - 6 independent supervised Tokio tasks (OutboxRelay + 5 consumers), each with its own
+//!   AMQP connection/channel and exponential backoff reconnect
 //! - 3-phase Transactional Outbox Relay (`infra.outbox_events` -> `agent.events` with publisher confirms)
 //! - 5 idempotent async queue consumers (`q.resource.cleanup`, `q.knowledge.ingest`,
-//!   `q.chat.compliance`, `q.memory.extract`, `q.mail.send`)
+//!   `q.chat.compliance`, `q.memory.extract`, `q.mail.send`) with 3-tier delayed retries
 
 mod consumers;
 mod ingest;
@@ -38,8 +40,12 @@ use self::ingest::handle_knowledge_ingest;
 // ============================================================================
 
 pub const EXCHANGE_EVENTS: &str = "agent.events";
+pub const EXCHANGE_RETRY: &str = "agent.retry";
 pub const EXCHANGE_DLX: &str = "agent.dlx";
 pub const QUEUE_DEAD_LETTER: &str = "q.dead_letter";
+pub const QUEUE_RETRY_10S: &str = "q.retry.10s";
+pub const QUEUE_RETRY_60S: &str = "q.retry.60s";
+pub const QUEUE_RETRY_300S: &str = "q.retry.300s";
 pub const QUEUE_RESOURCE_CLEANUP: &str = "q.resource.cleanup";
 pub const QUEUE_KNOWLEDGE_INGEST: &str = "q.knowledge.ingest";
 pub const QUEUE_CHAT_COMPLIANCE: &str = "q.chat.compliance";
@@ -56,7 +62,16 @@ const ALL_BUSINESS_QUEUES: [&str; 5] = [
     QUEUE_MAIL_SEND,
 ];
 
-const RECONNECT_BACKOFF_SECS: u64 = 5;
+/// `(retry_queue_name, routing_key_prefix, message_ttl_ms)`
+const RETRY_TIERS: [(&str, &str, u32); 3] = [
+    (QUEUE_RETRY_10S, "retry.10s", 10_000),
+    (QUEUE_RETRY_60S, "retry.60s", 60_000),
+    (QUEUE_RETRY_300S, "retry.300s", 300_000),
+];
+
+const MAX_CONSUMER_RETRIES: u32 = 3;
+const RECONNECT_MIN_BACKOFF_SECS: u64 = 2;
+const RECONNECT_MAX_BACKOFF_SECS: u64 = 30;
 const OUTBOX_POLL_INTERVAL_MS: u64 = 500;
 const OUTBOX_BATCH_SIZE: usize = 32;
 const OUTBOX_LEASE_SECS: i64 = 60;
@@ -131,10 +146,10 @@ pub struct WorkerDeps {
     pub milvus: Option<MilvusV2Client>,
 }
 
-/// Spawn the background RabbitMQ outbox relay and 5 queue consumers on a dedicated
-/// `"rabbitmq-workers"` OS thread backed by a 2-thread Tokio runtime.
-///
-/// Connection errors never panic or abort gateway startup; the loop retries every 5s.
+/// Spawn the background RabbitMQ outbox relay and 5 queue consumers as 6 independent
+/// supervised tasks on a dedicated `"rabbitmq-workers"` OS thread backed by a 2-thread
+/// Tokio runtime. Each task manages its own AMQP connection and backoff reconnect so a
+/// single consumer fault never interrupts sibling workers.
 pub fn spawn_rabbitmq_workers(amqp_url: String, deps: WorkerDeps) {
     let builder = std::thread::Builder::new().name("rabbitmq-workers".to_string());
     let spawn_res = builder.spawn(move || {
@@ -150,7 +165,25 @@ pub fn spawn_rabbitmq_workers(amqp_url: String, deps: WorkerDeps) {
                 return;
             }
         };
-        rt.block_on(run_reconnect_loop(amqp_url, deps));
+        rt.block_on(async move {
+            tokio::spawn(supervise_outbox_relay(amqp_url.clone(), deps.outbox.clone()));
+            tokio::spawn(supervise_queue_consumer(
+                amqp_url.clone(), QUEUE_RESOURCE_CLEANUP, deps.clone(), handle_resource_cleanup,
+            ));
+            tokio::spawn(supervise_queue_consumer(
+                amqp_url.clone(), QUEUE_KNOWLEDGE_INGEST, deps.clone(), handle_knowledge_ingest,
+            ));
+            tokio::spawn(supervise_queue_consumer(
+                amqp_url.clone(), QUEUE_CHAT_COMPLIANCE, deps.clone(), handle_chat_compliance,
+            ));
+            tokio::spawn(supervise_queue_consumer(
+                amqp_url.clone(), QUEUE_MEMORY_EXTRACT, deps.clone(), handle_memory_extract,
+            ));
+            tokio::spawn(supervise_queue_consumer(
+                amqp_url, QUEUE_MAIL_SEND, deps, handle_mail_send,
+            ));
+            std::future::pending::<()>().await;
+        });
     });
 
     if let Err(err) = spawn_res {
@@ -158,75 +191,46 @@ pub fn spawn_rabbitmq_workers(amqp_url: String, deps: WorkerDeps) {
     }
 }
 
-async fn run_reconnect_loop(amqp_url: String, deps: WorkerDeps) {
-    loop {
-        match Connection::connect(&amqp_url, ConnectionProperties::default()).await {
-            Ok(conn) => {
-                eprintln!("[rabbitmq-workers] connected to RabbitMQ broker");
-                if let Err(err) = run_connected_session(conn, deps.clone()).await {
-                    eprintln!(
-                        "[rabbitmq-workers] session ended with error: {err}; reconnecting in {RECONNECT_BACKOFF_SECS}s"
-                    );
-                } else {
-                    eprintln!(
-                        "[rabbitmq-workers] session closed; reconnecting in {RECONNECT_BACKOFF_SECS}s"
-                    );
-                }
-            }
-            Err(err) => {
-                eprintln!(
-                    "[rabbitmq-workers] connect failed: {err}; retrying in {RECONNECT_BACKOFF_SECS}s"
-                );
-            }
-        }
-        tokio::time::sleep(Duration::from_secs(RECONNECT_BACKOFF_SECS)).await;
-    }
+// ============================================================================
+// Topology Declaration (Events + 3-Tier Delay Retry + DLX)
+// ============================================================================
+
+async fn bind_queue(channel: &Channel, queue: &str, exchange: &str, rk: &str) -> Result<(), String> {
+    channel
+        .queue_bind(queue, exchange, rk, QueueBindOptions::default(), FieldTable::default())
+        .await
+        .map_err(|e| format!("bind {queue} -> {exchange} ({rk}) failed: {e}"))
 }
 
 async fn declare_topology(channel: &Channel) -> Result<(), String> {
-    let durable_exchange = ExchangeDeclareOptions {
-        durable: true,
-        ..Default::default()
-    };
-    channel
-        .exchange_declare(
-            EXCHANGE_EVENTS,
-            ExchangeKind::Direct,
-            durable_exchange,
-            FieldTable::default(),
-        )
-        .await
-        .map_err(|e| format!("declare exchange {EXCHANGE_EVENTS} failed: {e}"))?;
+    let durable_ex = ExchangeDeclareOptions { durable: true, ..Default::default() };
+    for exchange in [EXCHANGE_EVENTS, EXCHANGE_RETRY, EXCHANGE_DLX] {
+        channel
+            .exchange_declare(exchange, ExchangeKind::Direct, durable_ex, FieldTable::default())
+            .await
+            .map_err(|e| format!("declare exchange {exchange} failed: {e}"))?;
+    }
 
+    let durable_q = QueueDeclareOptions { durable: true, ..Default::default() };
     channel
-        .exchange_declare(
-            EXCHANGE_DLX,
-            ExchangeKind::Direct,
-            durable_exchange,
-            FieldTable::default(),
-        )
-        .await
-        .map_err(|e| format!("declare exchange {EXCHANGE_DLX} failed: {e}"))?;
-
-    let durable_queue = QueueDeclareOptions {
-        durable: true,
-        ..Default::default()
-    };
-    channel
-        .queue_declare(QUEUE_DEAD_LETTER, durable_queue, FieldTable::default())
+        .queue_declare(QUEUE_DEAD_LETTER, durable_q, FieldTable::default())
         .await
         .map_err(|e| format!("declare queue {QUEUE_DEAD_LETTER} failed: {e}"))?;
+    bind_queue(channel, QUEUE_DEAD_LETTER, EXCHANGE_DLX, QUEUE_DEAD_LETTER).await?;
 
-    channel
-        .queue_bind(
-            QUEUE_DEAD_LETTER,
-            EXCHANGE_DLX,
-            QUEUE_DEAD_LETTER,
-            QueueBindOptions::default(),
-            FieldTable::default(),
-        )
-        .await
-        .map_err(|e| format!("bind {QUEUE_DEAD_LETTER} to {EXCHANGE_DLX} failed: {e}"))?;
+    for (retry_queue, retry_prefix, ttl_ms) in RETRY_TIERS {
+        let mut args = FieldTable::default();
+        args.insert(ShortString::from("x-message-ttl"), AMQPValue::LongUInt(ttl_ms));
+        args.insert(
+            ShortString::from("x-dead-letter-exchange"),
+            AMQPValue::LongString(EXCHANGE_EVENTS.into()),
+        );
+        channel
+            .queue_declare(retry_queue, durable_q, args)
+            .await
+            .map_err(|e| format!("declare queue {retry_queue} failed: {e}"))?;
+        bind_queue(channel, retry_queue, EXCHANGE_RETRY, retry_prefix).await?;
+    }
 
     for queue in ALL_BUSINESS_QUEUES {
         let mut args = FieldTable::default();
@@ -234,132 +238,101 @@ async fn declare_topology(channel: &Channel) -> Result<(), String> {
             ShortString::from("x-dead-letter-exchange"),
             AMQPValue::LongString(EXCHANGE_DLX.into()),
         );
-
         channel
-            .queue_declare(queue, durable_queue, args)
+            .queue_declare(queue, durable_q, args)
             .await
             .map_err(|e| format!("declare queue {queue} failed: {e}"))?;
+        bind_queue(channel, queue, EXCHANGE_EVENTS, queue).await?;
+        bind_queue(channel, QUEUE_DEAD_LETTER, EXCHANGE_DLX, queue).await?;
 
-        channel
-            .queue_bind(
-                queue,
-                EXCHANGE_EVENTS,
-                queue,
-                QueueBindOptions::default(),
-                FieldTable::default(),
-            )
-            .await
-            .map_err(|e| format!("bind {queue} to {EXCHANGE_EVENTS} failed: {e}"))?;
-
-        channel
-            .queue_bind(
-                QUEUE_DEAD_LETTER,
-                EXCHANGE_DLX,
-                queue,
-                QueueBindOptions::default(),
-                FieldTable::default(),
-            )
-            .await
-            .map_err(|e| format!("bind {QUEUE_DEAD_LETTER} for {queue} failed: {e}"))?;
+        // Bind per-queue retry routing keys (`retry.{10s,60s,300s}.{queue}`) so expired
+        // retry messages dead-letter back into `agent.events` and land exclusively on their
+        // originating business queue (and on final nack, route cleanly into `q.dead_letter`).
+        for (retry_queue, retry_prefix, _) in RETRY_TIERS {
+            let retry_rk = format!("{retry_prefix}.{queue}");
+            bind_queue(channel, retry_queue, EXCHANGE_RETRY, &retry_rk).await?;
+            bind_queue(channel, queue, EXCHANGE_EVENTS, &retry_rk).await?;
+            bind_queue(channel, QUEUE_DEAD_LETTER, EXCHANGE_DLX, &retry_rk).await?;
+        }
     }
 
     Ok(())
 }
 
-async fn run_connected_session(conn: Connection, deps: WorkerDeps) -> Result<(), String> {
-    let setup_channel = conn
-        .create_channel()
-        .await
-        .map_err(|e| format!("create setup channel failed: {e}"))?;
-    declare_topology(&setup_channel).await?;
-    let _ = setup_channel.close(200, "topology declared").await;
+// ============================================================================
+// Independent Task Supervisors
+// ============================================================================
 
-    let relay_channel = conn
-        .create_channel()
-        .await
-        .map_err(|e| format!("create relay channel failed: {e}"))?;
-    relay_channel
-        .confirm_select(ConfirmSelectOptions::default())
-        .await
-        .map_err(|e| format!("enable publisher confirms failed: {e}"))?;
-
-    let cleanup_ch = create_consumer_channel(&conn).await?;
-    let ingest_ch = create_consumer_channel(&conn).await?;
-    let compliance_ch = create_consumer_channel(&conn).await?;
-    let memory_ch = create_consumer_channel(&conn).await?;
-    let mail_ch = create_consumer_channel(&conn).await?;
-
-    let mut relay_handle = tokio::spawn(run_outbox_relay(relay_channel, deps.outbox.clone()));
-    let mut cleanup_handle = tokio::spawn(run_queue_consumer(
-        cleanup_ch,
-        QUEUE_RESOURCE_CLEANUP,
-        deps.clone(),
-        handle_resource_cleanup,
-    ));
-    let mut ingest_handle = tokio::spawn(run_queue_consumer(
-        ingest_ch,
-        QUEUE_KNOWLEDGE_INGEST,
-        deps.clone(),
-        handle_knowledge_ingest,
-    ));
-    let mut compliance_handle = tokio::spawn(run_queue_consumer(
-        compliance_ch,
-        QUEUE_CHAT_COMPLIANCE,
-        deps.clone(),
-        handle_chat_compliance,
-    ));
-    let mut memory_handle = tokio::spawn(run_queue_consumer(
-        memory_ch,
-        QUEUE_MEMORY_EXTRACT,
-        deps.clone(),
-        handle_memory_extract,
-    ));
-    let mut mail_handle = tokio::spawn(run_queue_consumer(
-        mail_ch,
-        QUEUE_MAIL_SEND,
-        deps,
-        handle_mail_send,
-    ));
-
-    let reason = tokio::select! {
-        res = &mut relay_handle => format_task_exit("outbox_relay", res),
-        res = &mut cleanup_handle => format_task_exit(QUEUE_RESOURCE_CLEANUP, res),
-        res = &mut ingest_handle => format_task_exit(QUEUE_KNOWLEDGE_INGEST, res),
-        res = &mut compliance_handle => format_task_exit(QUEUE_CHAT_COMPLIANCE, res),
-        res = &mut memory_handle => format_task_exit(QUEUE_MEMORY_EXTRACT, res),
-        res = &mut mail_handle => format_task_exit(QUEUE_MAIL_SEND, res),
-    };
-
-    relay_handle.abort();
-    cleanup_handle.abort();
-    ingest_handle.abort();
-    compliance_handle.abort();
-    memory_handle.abort();
-    mail_handle.abort();
-
-    Err(reason)
+async fn supervise_outbox_relay(amqp_url: String, outbox: PgOutboxStore) {
+    let mut backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
+    loop {
+        match Connection::connect(&amqp_url, ConnectionProperties::default()).await {
+            Ok(conn) => {
+                backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
+                let res = async {
+                    let channel = conn
+                        .create_channel()
+                        .await
+                        .map_err(|e| format!("create relay channel failed: {e}"))?;
+                    declare_topology(&channel).await?;
+                    channel
+                        .confirm_select(ConfirmSelectOptions::default())
+                        .await
+                        .map_err(|e| format!("enable publisher confirms failed: {e}"))?;
+                    eprintln!("[rabbitmq-workers][outbox_relay] connected and active");
+                    run_outbox_relay(channel, outbox.clone()).await
+                }
+                .await;
+                if let Err(err) = res {
+                    eprintln!("[rabbitmq-workers][outbox_relay] ended: {err}; reconnecting in {backoff_secs}s");
+                }
+            }
+            Err(err) => {
+                eprintln!("[rabbitmq-workers][outbox_relay] connect failed: {err}; retrying in {backoff_secs}s");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+        backoff_secs = (backoff_secs * 2).min(RECONNECT_MAX_BACKOFF_SECS);
+    }
 }
 
-async fn create_consumer_channel(conn: &Connection) -> Result<Channel, String> {
-    let channel = conn
-        .create_channel()
-        .await
-        .map_err(|e| format!("create consumer channel failed: {e}"))?;
-    channel
-        .basic_qos(CONSUMER_PREFETCH_COUNT, BasicQosOptions::default())
-        .await
-        .map_err(|e| format!("set basic_qos({CONSUMER_PREFETCH_COUNT}) failed: {e}"))?;
-    Ok(channel)
-}
-
-fn format_task_exit(
-    name: &str,
-    res: Result<Result<(), String>, tokio::task::JoinError>,
-) -> String {
-    match res {
-        Ok(Ok(())) => format!("{name} exited unexpectedly"),
-        Ok(Err(e)) => format!("{name} error: {e}"),
-        Err(e) => format!("{name} panicked/aborted: {e}"),
+async fn supervise_queue_consumer<F>(
+    amqp_url: String,
+    queue_name: &'static str,
+    deps: WorkerDeps,
+    handler: F,
+) where
+    F: Fn(&WorkerDeps, &[u8]) -> Result<(), String> + Send + Sync + Copy + 'static,
+{
+    let mut backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
+    loop {
+        match Connection::connect(&amqp_url, ConnectionProperties::default()).await {
+            Ok(conn) => {
+                backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
+                let res = async {
+                    let channel = conn
+                        .create_channel()
+                        .await
+                        .map_err(|e| format!("create consumer channel failed: {e}"))?;
+                    declare_topology(&channel).await?;
+                    channel
+                        .basic_qos(CONSUMER_PREFETCH_COUNT, BasicQosOptions::default())
+                        .await
+                        .map_err(|e| format!("set basic_qos({CONSUMER_PREFETCH_COUNT}) failed: {e}"))?;
+                    eprintln!("[rabbitmq-workers][{queue_name}] connected and consuming");
+                    run_queue_consumer(channel, queue_name, deps.clone(), handler).await
+                }
+                .await;
+                if let Err(err) = res {
+                    eprintln!("[rabbitmq-workers][{queue_name}] ended: {err}; reconnecting in {backoff_secs}s");
+                }
+            }
+            Err(err) => {
+                eprintln!("[rabbitmq-workers][{queue_name}] connect failed: {err}; retrying in {backoff_secs}s");
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+        backoff_secs = (backoff_secs * 2).min(RECONNECT_MAX_BACKOFF_SECS);
     }
 }
 
@@ -381,7 +354,7 @@ async fn run_outbox_relay(channel: Channel, outbox: PgOutboxStore) -> Result<(),
         let rows = match claimed {
             Ok(rows) => rows,
             Err(err) => {
-                eprintln!("[rabbitmq-workers] outbox claim_batch failed: {err}");
+                eprintln!("[rabbitmq-workers][outbox_relay] claim_batch failed: {err}");
                 tokio::time::sleep(poll_interval).await;
                 continue;
             }
@@ -476,8 +449,30 @@ async fn run_outbox_relay(channel: Channel, outbox: PgOutboxStore) -> Result<(),
 }
 
 // ============================================================================
-// Generic Consumer Runner
+// Generic Consumer Runner (3-Tier Delayed Retry + DLQ)
 // ============================================================================
+
+fn extract_retry_count(props: &BasicProperties) -> u32 {
+    let Some(headers) = props.headers().as_ref() else {
+        return 0;
+    };
+    match headers.inner().get("x-retry-count") {
+        Some(AMQPValue::ShortShortInt(v)) => (*v).max(0) as u32,
+        Some(AMQPValue::ShortShortUInt(v)) => *v as u32,
+        Some(AMQPValue::ShortInt(v)) => (*v).max(0) as u32,
+        Some(AMQPValue::ShortUInt(v)) => *v as u32,
+        Some(AMQPValue::LongInt(v)) => (*v).max(0) as u32,
+        Some(AMQPValue::LongUInt(v)) => *v,
+        Some(AMQPValue::LongLongInt(v)) => (*v).max(0) as u32,
+        Some(AMQPValue::LongString(s)) => s.to_string().parse::<u32>().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn retry_routing_key_for_attempt(queue_name: &str, retry_count: u32) -> Option<String> {
+    let (_, prefix, _) = RETRY_TIERS.get(retry_count as usize)?;
+    Some(format!("{prefix}.{queue_name}"))
+}
 
 async fn run_queue_consumer<F>(
     channel: Channel,
@@ -503,11 +498,12 @@ where
         let delivery = delivery_res
             .map_err(|e| format!("consumer stream error on {queue_name}: {e}"))?;
         let payload_bytes = delivery.data.clone();
-        let redelivered = delivery.redelivered;
+        let retry_count = extract_retry_count(&delivery.properties);
         let deps_cloned = deps.clone();
+        let handler_payload = payload_bytes.clone();
 
         let exec_res =
-            tokio::task::spawn_blocking(move || handler(&deps_cloned, &payload_bytes)).await;
+            tokio::task::spawn_blocking(move || handler(&deps_cloned, &handler_payload)).await;
 
         match exec_res {
             Ok(Ok(())) => {
@@ -517,31 +513,89 @@ where
             }
             Ok(Err(err)) => {
                 let is_malformed = err.starts_with("malformed payload:");
-                let requeue = !is_malformed && !redelivered;
+                if !is_malformed && retry_count < MAX_CONSUMER_RETRIES {
+                    if let Some(retry_rk) = retry_routing_key_for_attempt(queue_name, retry_count) {
+                        let next_retry = retry_count + 1;
+                        let mut headers = FieldTable::default();
+                        headers.insert(ShortString::from("x-retry-count"), AMQPValue::LongUInt(next_retry));
+                        headers.insert(
+                            ShortString::from("x-original-routing-key"),
+                            AMQPValue::LongString(queue_name.into()),
+                        );
+                        let props = BasicProperties::default()
+                            .with_delivery_mode(2)
+                            .with_content_type("application/json".into())
+                            .with_headers(headers);
+
+                        eprintln!(
+                            "[rabbitmq-workers][{queue_name}] failed (attempt {next_retry}/{MAX_CONSUMER_RETRIES} -> {retry_rk}): {err}"
+                        );
+                        channel
+                            .basic_publish(
+                                EXCHANGE_RETRY,
+                                &retry_rk,
+                                BasicPublishOptions::default(),
+                                &payload_bytes,
+                                props,
+                            )
+                            .await
+                            .map_err(|e| format!("publish retry({retry_rk}) failed: {e}"))?
+                            .await
+                            .map_err(|e| format!("confirm retry({retry_rk}) failed: {e}"))?;
+
+                        if let Err(ack_err) = delivery.ack(BasicAckOptions::default()).await {
+                            return Err(format!("basic_ack after retry({queue_name}) failed: {ack_err}"));
+                        }
+                        continue;
+                    }
+                }
+
                 eprintln!(
-                    "[rabbitmq-workers] {queue_name} failed (requeue={requeue}): {err}"
+                    "[rabbitmq-workers][{queue_name}] dead-lettering (retry_count={retry_count}, malformed={is_malformed}): {err}"
                 );
                 if let Err(nack_err) = delivery
-                    .nack(BasicNackOptions {
-                        multiple: false,
-                        requeue,
-                    })
+                    .nack(BasicNackOptions { multiple: false, requeue: false })
                     .await
                 {
                     return Err(format!("basic_nack({queue_name}) failed: {nack_err}"));
                 }
             }
             Err(join_err) => {
-                eprintln!("[rabbitmq-workers] {queue_name} worker panicked: {join_err}");
+                eprintln!("[rabbitmq-workers][{queue_name}] worker panicked: {join_err}");
                 let _ = delivery
-                    .nack(BasicNackOptions {
-                        multiple: false,
-                        requeue: false,
-                    })
+                    .nack(BasicNackOptions { multiple: false, requeue: false })
                     .await;
             }
         }
     }
 
     Err(format!("consumer stream closed on {queue_name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_routing_and_header_extraction_follow_three_tiers() {
+        assert_eq!(
+            retry_routing_key_for_attempt(QUEUE_KNOWLEDGE_INGEST, 0).as_deref(),
+            Some("retry.10s.q.knowledge.ingest")
+        );
+        assert_eq!(
+            retry_routing_key_for_attempt(QUEUE_KNOWLEDGE_INGEST, 1).as_deref(),
+            Some("retry.60s.q.knowledge.ingest")
+        );
+        assert_eq!(
+            retry_routing_key_for_attempt(QUEUE_KNOWLEDGE_INGEST, 2).as_deref(),
+            Some("retry.300s.q.knowledge.ingest")
+        );
+        assert_eq!(retry_routing_key_for_attempt(QUEUE_KNOWLEDGE_INGEST, 3), None);
+
+        assert_eq!(extract_retry_count(&BasicProperties::default()), 0);
+        let mut headers = FieldTable::default();
+        headers.insert(ShortString::from("x-retry-count"), AMQPValue::LongUInt(2));
+        let props = BasicProperties::default().with_headers(headers);
+        assert_eq!(extract_retry_count(&props), 2);
+    }
 }

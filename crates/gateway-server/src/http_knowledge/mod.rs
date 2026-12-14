@@ -1,6 +1,9 @@
-//! Knowledge base and document ingestion/retrieval HTTP handlers.
-//!
-//! Pure standard library (zero external crates, rustc 1.63.0 compatible).
+//! Knowledge base CRUD, document management, and submodule exports for `http_knowledge`.
+
+mod retrieve;
+mod upload;
+
+pub use retrieve::embed_texts_with_fallback;
 
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
 use crate::http_aligned::{parse_pg_uid, serialize_json_value};
@@ -91,9 +94,8 @@ pub(crate) fn aligned_kb_dto_json(
 }
 
 impl GatewayApp {
-
     // ========================================================================
-    // 07-Knowledge Base Full Alignment (Update, Config, Delete, Docs, Retrieve)
+    // 07-Knowledge Base Full Alignment (CRUD, Config, Delete, Outbox helpers)
     // ========================================================================
 
     pub(crate) fn handle_knowledge_list_aligned(&self, req: &HttpRequest) -> HttpResponse {
@@ -123,6 +125,41 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
 
+    pub(crate) fn handle_knowledge_create_aligned(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let json = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
+        };
+        let name = json.get_str("name").unwrap_or("").trim();
+        let description = json.get_str("description").unwrap_or("").trim();
+        let embedding_model = json.get_str("embedding_model").unwrap_or("").trim();
+        if name.is_empty() {
+            return HttpResponse::error(400, "INVALID_KB", "knowledge base name cannot be empty");
+        }
+        let pg = match self.pg.as_ref() {
+            Some(p) => p,
+            None => {
+                return HttpResponse::error(
+                    503,
+                    "DB_REQUIRED",
+                    "PostgreSQL is required for knowledge bases",
+                )
+            }
+        };
+        let uid = match parse_pg_uid(&principal.user_id) {
+            Ok(u) => u,
+            Err(resp) => return resp,
+        };
+        match knowledge_pg::create_base(pg, uid, name, description, embedding_model, "{}") {
+            Ok(kb) => HttpResponse::json(201, aligned_kb_dto_json(&kb, &[])),
+            Err(e) => HttpResponse::error(400, "KB_CREATE_FAILED", &e),
+        }
+    }
+
     pub(crate) fn handle_knowledge_update(&self, req: &HttpRequest) -> HttpResponse {
         let principal = match self.authenticate(req) {
             Ok(p) => p,
@@ -132,7 +169,11 @@ impl GatewayApp {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
-        let kb_id = json.get_str("kb_id").or_else(|| json.get_str("id")).unwrap_or("").trim();
+        let kb_id = json
+            .get_str("kb_id")
+            .or_else(|| json.get_str("id"))
+            .unwrap_or("")
+            .trim();
         let name = json.get_str("name").unwrap_or("").trim();
         let description = json.get_str("description").unwrap_or("").trim();
         if kb_id.is_empty() || name.is_empty() {
@@ -165,7 +206,11 @@ impl GatewayApp {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
-        let kb_id = json.get_str("kb_id").or_else(|| json.get_str("id")).unwrap_or("").trim();
+        let kb_id = json
+            .get_str("kb_id")
+            .or_else(|| json.get_str("id"))
+            .unwrap_or("")
+            .trim();
         let cfg_val = match json.get("config") {
             Some(v) if v.as_object().is_some() => v,
             _ => return HttpResponse::error(400, "INVALID_CONFIG", "config object is required"),
@@ -212,7 +257,11 @@ impl GatewayApp {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
-        let kb_id = json.get_str("kb_id").or_else(|| json.get_str("id")).unwrap_or("").trim();
+        let kb_id = json
+            .get_str("kb_id")
+            .or_else(|| json.get_str("id"))
+            .unwrap_or("")
+            .trim();
         if kb_id.is_empty() {
             return HttpResponse::error(400, "INVALID_KB", "kb_id is required");
         }
@@ -224,7 +273,7 @@ impl GatewayApp {
         }
     }
 
-    fn fetch_owned_document(
+    pub(super) fn fetch_owned_document(
         pg: &PgClient,
         uid: i64,
         doc_id: &str,
@@ -285,7 +334,9 @@ impl GatewayApp {
             uid,
         );
         match pg.query(&sql) {
-            Ok(rows) if rows.is_empty() => return HttpResponse::error(404, "NOT_FOUND", "document not found"),
+            Ok(rows) if rows.is_empty() => {
+                return HttpResponse::error(404, "NOT_FOUND", "document not found")
+            }
             Ok(_) => {}
             Err(e) => return HttpResponse::error(400, "DOC_TOGGLE_FAILED", &e),
         }
@@ -398,359 +449,4 @@ impl GatewayApp {
             }
         }
     }
-
-    pub(crate) fn handle_knowledge_doc_upload(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let kb_id = json
-            .get_str("kb_id")
-            .or_else(|| json.get_str("knowledge_base_id"))
-            .unwrap_or("")
-            .trim();
-        let file_name = json
-            .get_str("file_name")
-            .or_else(|| json.get_str("filename"))
-            .unwrap_or("")
-            .trim();
-        let content = json.get_str("content").unwrap_or("");
-        let file_type = json
-            .get_str("file_type")
-            .or_else(|| json.get_str("mime_type"))
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("text/plain");
-        let embedding_model = json
-            .get_str("embedding_model")
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("text-embedding-v3");
-        if kb_id.is_empty() || file_name.is_empty() {
-            return HttpResponse::error(400, "INVALID_DOC", "kb_id and file_name are required");
-        }
-        let pg = match self.pg.as_ref() {
-            Some(p) => p,
-            None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
-        };
-        let uid = match parse_pg_uid(&principal.user_id) {
-            Ok(u) => u,
-            Err(resp) => return resp,
-        };
-        let safe_name: String = file_name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-            .collect();
-        let object_key = format!(
-            "kb/{}/{}/{}_{}",
-            uid,
-            kb_id,
-            crate::crypto::unix_now_secs(),
-            safe_name
-        );
-        let bytes = content.as_bytes();
-        if let Some(ref minio) = self.minio_s3 {
-            let bucket = &self.config.minio_knowledge_bucket;
-            if let Err(err) = minio.ensure_bucket(bucket) {
-                return HttpResponse::error(502, "MINIO_BUCKET_ERROR", &err);
-            }
-            if let Err(err) = minio.put_object(bucket, &object_key, file_type, bytes) {
-                return HttpResponse::error(502, "MINIO_UPLOAD_ERROR", &err);
-            }
-        }
-        let doc = match knowledge_pg::create_document(
-            pg,
-            uid,
-            kb_id,
-            file_name,
-            file_type,
-            bytes.len() as i64,
-            &object_key,
-        ) {
-            Ok(d) => d,
-            Err(e) => return HttpResponse::error(400, "DOC_CREATE_FAILED", &e),
-        };
-        let _ = knowledge_pg::enqueue_ingestion_job(
-            pg,
-            uid,
-            &doc.id,
-            embedding_model,
-            "{}",
-            false,
-            None,
-        );
-        self.enqueue_knowledge_ingest_outbox(uid, &doc, embedding_model);
-        HttpResponse::json(201, aligned_doc_dto_json(&doc))
-    }
-
-    pub(crate) fn handle_knowledge_doc_ingest_or_retry(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let doc_id = json.get_str("doc_id").unwrap_or("").trim();
-        if doc_id.is_empty() {
-            return HttpResponse::error(400, "INVALID_DOC", "doc_id is required");
-        }
-        let pg = match self.pg.as_ref() {
-            Some(p) => p,
-            None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
-        };
-        let uid = match parse_pg_uid(&principal.user_id) {
-            Ok(u) => u,
-            Err(resp) => return resp,
-        };
-        let doc = match Self::fetch_owned_document(pg, uid, doc_id) {
-            Ok(Some(d)) => d,
-            Ok(None) => return HttpResponse::error(404, "NOT_FOUND", "document not found"),
-            Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
-        };
-        let embedding_model = json
-            .get_str("embedding_model")
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("text-embedding-v3");
-        let chunking_json = json
-            .get("chunking")
-            .map(serialize_json_value)
-            .unwrap_or_else(|| "{}".to_string());
-        if let Err(e) = knowledge_pg::enqueue_ingestion_job(
-            pg,
-            uid,
-            &doc.id,
-            embedding_model,
-            &chunking_json,
-            false,
-            None,
-        ) {
-            return HttpResponse::error(400, "INGEST_ENQUEUE_FAILED", &e);
-        }
-        self.enqueue_knowledge_ingest_outbox(uid, &doc, embedding_model);
-        match Self::fetch_owned_document(pg, uid, doc_id) {
-            Ok(Some(updated)) => HttpResponse::json(200, aligned_doc_dto_json(&updated)),
-            Ok(None) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
-            Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
-        }
-    }
-
-    pub(crate) fn handle_knowledge_recommend_chunking(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let doc_id = json.get_str("doc_id").unwrap_or("").trim();
-        let mut strategy = "parent_child_markdown";
-        let mut size = 500u64;
-        let mut overlap = 80u64;
-        let mut reason = "结构化文档推荐使用 Markdown 父子分段，保留章节层级上下文。";
-        if let (Some(ref pg), Ok(uid)) = (self.pg.as_ref(), parse_pg_uid(&principal.user_id)) {
-            if let Ok(Some(doc)) = Self::fetch_owned_document(pg, uid, doc_id) {
-                let ft = doc.file_type.to_ascii_lowercase();
-                if ft.contains("txt") || ft.contains("plain") || ft.contains("csv") {
-                    strategy = "recursive_character";
-                    size = 400;
-                    overlap = 60;
-                    reason = "纯文本或表格类文档推荐使用递归字符分段，切分粒度更均匀。";
-                } else if doc.size_bytes > 2 * 1024 * 1024 {
-                    size = 650;
-                    overlap = 100;
-                    reason = "大体积文档推荐适当增大子块长度以减少碎片并保持语义连贯。";
-                }
-            }
-        }
-        HttpResponse::json(
-            200,
-            format!(
-                r#"{{"chunking":{{"chunk_strategy":{},"child_chunk_size":{},"child_chunk_overlap":{}}},"reason":{}}}"#,
-                json_string(strategy),
-                size,
-                overlap,
-                json_string(reason),
-            ),
-        )
-    }
-
-    pub(crate) fn handle_knowledge_retrieve(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let query = json.get_str("query").unwrap_or("").trim();
-        let top_k = json.get_u64("top_k").unwrap_or(5).max(1).min(20);
-        let kb_ids: Vec<String> = json
-            .get("kb_ids")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
-                    .take(50)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if query.is_empty() || kb_ids.is_empty() {
-            return HttpResponse::json(200, "[]".to_string());
-        }
-        let pg = match self.pg.as_ref() {
-            Some(p) => p,
-            None => return HttpResponse::json(200, "[]".to_string()),
-        };
-        let uid = match parse_pg_uid(&principal.user_id) {
-            Ok(u) => u,
-            Err(resp) => return resp,
-        };
-        // Prefer Milvus v2 vector similarity search when configured.
-        if let Some(ref milvus) = self.milvus_v2 {
-            let query_vec = crate::infra::milvus_v2::MilvusV2Client::deterministic_text_embedding(
-                query,
-                crate::infra::rabbitmq_worker::DEFAULT_EMBEDDING_DIM,
-            );
-            if let Ok(milvus_hits) = milvus.search_chunks(
-                crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
-                uid,
-                &kb_ids,
-                &query_vec,
-                top_k as usize,
-            ) {
-                if !milvus_hits.is_empty() {
-                    let hits: Vec<String> = milvus_hits
-                        .iter()
-                        .map(|h| {
-                            let file_name = Self::fetch_owned_document(pg, uid, &h.doc_id)
-                                .ok()
-                                .flatten()
-                                .map(|d| d.file_name)
-                                .unwrap_or_default();
-                            format!(
-                                r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[],"content":{},"score":{:.4}}}"#,
-                                json_string(&h.parent_id),
-                                json_string(&h.kb_id),
-                                json_string(&h.doc_id),
-                                json_string(&file_name),
-                                json_string(&h.chunk_text),
-                                h.score,
-                            )
-                        })
-                        .collect();
-                    return HttpResponse::json(200, format!("[{}]", hits.join(",")));
-                }
-            }
-        }
-        let quoted_kbs: Vec<String> = kb_ids.iter().map(|id| pg_quote(id)).collect();
-        let like_pattern = format!(
-            "%{}%",
-            query
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let sql = format!(
-            "SELECT pc.id::text AS parent_id, d.kb_id::text AS kb_id, pc.doc_id::text AS doc_id, \
-             d.file_name, pc.section_path::text AS section_path, pc.content \
-             FROM knowledge.parent_chunks pc \
-             JOIN knowledge.documents d ON d.id = pc.doc_id \
-             WHERE d.user_id = {} AND d.enabled = true AND d.kb_id::text IN ({}) \
-             AND pc.content ILIKE {} \
-             ORDER BY pc.chunk_index ASC LIMIT {}",
-            uid,
-            quoted_kbs.join(","),
-            pg_quote(&like_pattern),
-            top_k
-        );
-        let rows = match pg.query(&sql) {
-            Ok(r) => r,
-            Err(_) => return HttpResponse::json(200, "[]".to_string()),
-        };
-        let hits: Vec<String> = rows
-            .iter()
-            .enumerate()
-            .map(|(idx, r)| {
-                let sec = knowledge_pg::parse_pg_text_array(&r.get_str("section_path"));
-                let sec_json: Vec<String> = sec.iter().map(|s| json_string(s)).collect();
-                let score = (0.95 - (idx as f64) * 0.05).max(0.1);
-                format!(
-                    r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[{}],"content":{},"score":{:.2}}}"#,
-                    json_string(&r.get_str("parent_id")),
-                    json_string(&r.get_str("kb_id")),
-                    json_string(&r.get_str("doc_id")),
-                    json_string(&r.get_str("file_name")),
-                    sec_json.join(","),
-                    json_string(&r.get_str("content")),
-                    score,
-                )
-            })
-            .collect();
-        HttpResponse::json(200, format!("[{}]", hits.join(",")))
-    }
-
-    pub(crate) fn handle_knowledge_events_sse(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let mut sse = String::from("event: ready\ndata: {\"status\":\"connected\"}\n\n");
-        if let Some(ref redis) = self.redis_pool {
-            let stream_key = format!("stream:knowledge:{}", principal.user_id);
-            let after_id = req.header("last-event-id");
-            if let Ok(events) = redis.xrange_raw(&stream_key, after_id, 50) {
-                for (id, fields) in events {
-                    let event_name = fields
-                        .iter()
-                        .find(|(k, _)| k == "event")
-                        .map(|(_, v)| v.as_str())
-                        .unwrap_or("document_status");
-                    let data = fields
-                        .iter()
-                        .find(|(k, _)| k == "data")
-                        .map(|(_, v)| v.as_str())
-                        .unwrap_or("{}");
-                    sse.push_str(&format!("id: {}\nevent: {}\ndata: {}\n\n", id, event_name, data));
-                }
-            }
-        }
-        HttpResponse::sse(200, sse)
-    }
-
-    pub(crate) fn handle_knowledge_create_aligned(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let name = json.get_str("name").unwrap_or("").trim();
-        let description = json.get_str("description").unwrap_or("").trim();
-        let embedding_model = json.get_str("embedding_model").unwrap_or("").trim();
-        if name.is_empty() {
-            return HttpResponse::error(400, "INVALID_KB", "knowledge base name cannot be empty");
-        }
-        let pg = match self.pg.as_ref() {
-            Some(p) => p,
-            None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required for knowledge bases"),
-        };
-        let uid = match parse_pg_uid(&principal.user_id) {
-            Ok(u) => u,
-            Err(resp) => return resp,
-        };
-        match knowledge_pg::create_base(pg, uid, name, description, embedding_model, "{}") {
-            Ok(kb) => HttpResponse::json(201, aligned_kb_dto_json(&kb, &[])),
-            Err(e) => HttpResponse::error(400, "KB_CREATE_FAILED", &e),
-        }
-    }
-
 }

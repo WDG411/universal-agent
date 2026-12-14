@@ -492,6 +492,16 @@ impl MilvusClient for MilvusV2Client {
     }
 }
 
+/// Resolve a configured OpenAI-compatible embedding endpoint (env or PG `model_catalog`)
+/// and embed `texts`, returning `(vectors, dimension)` with deterministic fallback.
+pub fn embed_texts_with_fallback(
+    pg: Option<&crate::pg::PgClient>,
+    model_hint: &str,
+    texts: &[String],
+) -> (Vec<Vec<f32>>, usize) {
+    crate::http_knowledge::embed_texts_with_fallback(pg, model_hint, texts)
+}
+
 /// Deterministic L2-normalized hashed n-gram text embedding fallback.
 ///
 /// Produces consistent unit-length vectors for both Latin and CJK text when no upstream

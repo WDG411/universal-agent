@@ -86,7 +86,7 @@ fn live_verify_all_five_components() {
     cache.put_user_memory("999999", "smoke_pref", "Rust");
     let mems = cache.get_user_memories("999999");
     assert!(mems.iter().any(|(k, v)| k == "smoke_pref" && v == "Rust"));
-    let _ = redis_pool.del("user:memory:999999");
+    let _ = redis_pool.del("mem:user:999999");
     println!("[2/5 Redis] Pool, SessionStore, EmailCode, HotMemory OK");
 
     // 3. MinIO (AWS SigV4 PUT/GET/DELETE)

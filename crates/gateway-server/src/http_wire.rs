@@ -72,6 +72,8 @@ pub struct HttpRequest {
     pub path: String,
     pub headers: BTreeMap<String, String>,
     pub body: String,
+    /// Raw unmodified request bytes (preserves binary uploads such as PDF/DOCX multipart bodies).
+    pub raw_body: Vec<u8>,
 }
 
 impl HttpRequest {
@@ -81,6 +83,21 @@ impl HttpRequest {
             path: path.to_string(),
             headers: BTreeMap::new(),
             body: String::new(),
+            raw_body: Vec::new(),
+        }
+    }
+
+    pub fn with_raw_body(mut self, bytes: Vec<u8>) -> Self {
+        self.raw_body = bytes;
+        self
+    }
+
+    /// Returns raw request bytes if populated, falling back to `self.body.as_bytes()`.
+    pub fn body_bytes(&self) -> &[u8] {
+        if !self.raw_body.is_empty() {
+            &self.raw_body
+        } else {
+            self.body.as_bytes()
         }
     }
 

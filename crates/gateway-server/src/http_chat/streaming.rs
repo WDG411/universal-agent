@@ -1,7 +1,6 @@
 //! Buffered and live incremental HTTP/1.1 SSE streaming handlers for [`GatewayApp`].
 
 use std::io::Write;
-use std::net::TcpStream;
 
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::http_server::write_http_chunk;
@@ -136,14 +135,14 @@ impl GatewayApp {
         HttpResponse::sse(200, sse)
     }
 
-    /// True incremental HTTP/1.1 chunked SSE streaming for live TCP connections.
+    /// True incremental HTTP/1.1 chunked SSE streaming for live connections.
     /// Returns `Ok(())` once the chunked SSE response has been written to `stream`,
     /// or `Err(HttpResponse)` if validation/auth failed before headers were sent.
-    pub(crate) fn handle_stream_message_live(
+    pub(crate) fn handle_stream_message_live<W: Write>(
         &self,
         req: &HttpRequest,
         conv_id: &str,
-        stream: &mut TcpStream,
+        stream: &mut W,
     ) -> Result<(), HttpResponse> {
         let PreparedChatTurn {
             principal,
@@ -297,7 +296,6 @@ impl GatewayApp {
                 }
             }
         }
-        let _ = stream.shutdown(std::net::Shutdown::Write);
         Ok(())
     }
 }

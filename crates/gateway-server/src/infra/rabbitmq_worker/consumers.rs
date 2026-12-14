@@ -144,15 +144,20 @@ pub(super) fn handle_chat_compliance(deps: &WorkerDeps, body: &[u8]) -> Result<(
             deps.pg.execute(&update_sql)?;
 
             if let Some(pool) = deps.redis_pool.as_ref() {
-                let fields: [(&str, &str); 6] = [
+                let stream_key = format!("stream:chat:{}", payload.conversation_id);
+                let json_payload = serde_json::json!({
+                    "user_id": payload.user_id,
+                    "conversation_id": payload.conversation_id,
+                    "message_id": payload.message_id,
+                    "channel": payload.channel,
+                    "reason": reason,
+                })
+                .to_string();
+                let fields: [(&str, &str); 2] = [
                     ("event", "compliance_violation"),
-                    ("user_id", &payload.user_id),
-                    ("conversation_id", &payload.conversation_id),
-                    ("message_id", &payload.message_id),
-                    ("channel", &payload.channel),
-                    ("reason", reason),
+                    ("data", &json_payload),
                 ];
-                let _ = pool.xadd_raw("compliance_violation", &fields, Some(1000));
+                let _ = pool.xadd_raw(&stream_key, &fields, Some(1000));
             }
 
             Ok(())
@@ -180,9 +185,48 @@ pub(super) fn handle_memory_extract(deps: &WorkerDeps, body: &[u8]) -> Result<()
             }
 
             let extracted = extract_user_memory_facts(&payload.user_text);
+            let parsed_uid = user_id.parse::<i64>().ok();
+            let thread_id_sql = if is_valid_uuid(payload.conversation_id.trim()) {
+                format!("{}::uuid", pg_quote(payload.conversation_id.trim()))
+            } else {
+                "NULL".to_string()
+            };
+
             for (fact_key, fact_value) in extracted {
                 deps.redis_cache
                     .put_user_memory(user_id, &fact_key, &fact_value);
+
+                if let Some(uid) = parsed_uid {
+                    let category = memory_category_from_key(&fact_key);
+                    let importance = memory_importance_for_category(category);
+                    let dedup_sql = format!(
+                        "SELECT id::text AS id FROM memory.entries \
+                         WHERE user_id = {uid} AND category = {} AND content = {} \
+                         LIMIT 1",
+                        pg_quote(category),
+                        pg_quote(&fact_value),
+                    );
+                    let existing = deps.pg.query(&dedup_sql)?;
+                    if let Some(row) = existing.first() {
+                        let entry_id = row.get_str("id");
+                        let update_sql = format!(
+                            "UPDATE memory.entries \
+                             SET updated_at = NOW(), status = 'active' \
+                             WHERE id = {}::uuid",
+                            pg_quote(&entry_id),
+                        );
+                        deps.pg.execute(&update_sql)?;
+                    } else {
+                        let insert_sql = format!(
+                            "INSERT INTO memory.entries \
+                             (user_id, thread_id, source_message_id, category, content, importance, status) \
+                             VALUES ({uid}, {thread_id_sql}, NULL, {}, {}, {importance}, 'active')",
+                            pg_quote(category),
+                            pg_quote(&fact_value),
+                        );
+                        deps.pg.execute(&insert_sql)?;
+                    }
+                }
             }
             Ok(())
         },
@@ -287,6 +331,43 @@ fn extract_user_memory_facts(user_text: &str) -> Vec<(String, String)> {
     results
 }
 
+fn is_valid_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            if b != b'-' {
+                return false;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn memory_category_from_key(fact_key: &str) -> &'static str {
+    match fact_key.split('.').next().unwrap_or("") {
+        "profile" => "profile",
+        "preference" => "preference",
+        "project" => "project",
+        "instruction" => "instruction",
+        _ => "fact",
+    }
+}
+
+fn memory_importance_for_category(category: &str) -> f32 {
+    match category {
+        "instruction" => 0.85,
+        "profile" => 0.80,
+        "project" => 0.75,
+        "preference" => 0.70,
+        _ => 0.60,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::ingest::chunk_markdown_parent_child;
@@ -356,5 +437,17 @@ mod tests {
         assert!(facts
             .iter()
             .any(|(k, v)| k == "instruction.remember" && v == "回复尽量简洁"));
+    }
+
+    #[test]
+    fn uuid_and_memory_category_helpers_validate_inputs() {
+        assert!(is_valid_uuid("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!is_valid_uuid("not-a-uuid"));
+        assert!(!is_valid_uuid("550e8400-e29b-41d4-a716-44665544000z"));
+        assert_eq!(memory_category_from_key("profile.name"), "profile");
+        assert_eq!(memory_category_from_key("preference.like"), "preference");
+        assert_eq!(memory_category_from_key("instruction.remember"), "instruction");
+        assert_eq!(memory_category_from_key("project.alpha"), "project");
+        assert_eq!(memory_category_from_key("unknown.key"), "fact");
     }
 }

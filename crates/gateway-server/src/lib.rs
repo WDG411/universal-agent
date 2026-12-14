@@ -155,7 +155,14 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         Some(client) => Arc::new(client),
         None => Arc::new(InMemoryMilvusClient::new()),
     };
-    let dependency_probe = HttpDependencyProbe::from_config(&config).map(Arc::new);
+    let dependency_probe = HttpDependencyProbe::from_config_with_pools(
+        &config,
+        pg_client.clone(),
+        redis_pool.clone(),
+        minio_s3.clone(),
+        milvus_v2.clone(),
+    )
+    .map(Arc::new);
 
     let auth = Arc::new(AuthService::new(
         users.clone(),
@@ -197,6 +204,16 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
         cipher.clone(),
     ));
 
+    // Legacy in-memory service stubs retained solely for backward compatibility with
+    // offline/legacy unit tests when `pg` is `None`. Production traffic bypasses these
+    // stores and persists directly to PostgreSQL:
+    // - `models`  -> production routes use `self.model_catalog` (`PgModelCatalogStore`)
+    //                and `crate::modules::models_ext`.
+    // - `console` -> production admin routes use `crate::modules::console_pg` directly
+    //                via `self.pg` (and `admin_list_users` delegates to `PgUserStore` /
+    //                `RedisSessionStore`).
+    // - `updates` -> production webhook & release checks use `crate::modules::updates_pg`
+    //                directly via `self.pg`.
     let models = Arc::new(ModelService::new(Arc::new(InMemoryModelStore::new())));
     let console = Arc::new(ConsoleService::new(
         Arc::new(InMemoryConsoleStore::new()),
