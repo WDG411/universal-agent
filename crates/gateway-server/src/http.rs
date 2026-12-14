@@ -1062,6 +1062,8 @@ impl GatewayApp {
             AuthPrincipal,
             String,
             String,
+            String,
+            bool,
             StreamChatRequest,
             ai_runtime::graph::TurnGraphState,
             Vec<String>,
@@ -1113,6 +1115,7 @@ impl GatewayApp {
             });
 
         let voice_mode = json.get_bool("voice_mode").unwrap_or(false);
+        let custom_system_prompt = json.get_str("system_prompt");
         let kb_count = json
             .get("kb_ids")
             .and_then(|v| v.as_array())
@@ -1167,12 +1170,29 @@ impl GatewayApp {
             .add_message(conv_id, "user", content)
             .map_err(|e| HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()))?;
 
-        let history: Vec<StreamChatMessage> = self
-            .conversations
-            .get_messages(conv_id)
-            .into_iter()
-            .map(|m| StreamChatMessage::new(m.role, m.content))
-            .collect();
+        let raw_messages = self.conversations.get_messages(conv_id);
+        let is_first_turn = raw_messages.len() <= 2;
+
+        // Layered system/voice prompt injection + context window budget trimming
+        let mut ctx_messages: Vec<ai_runtime::context::ContextMessage> = Vec::with_capacity(raw_messages.len() + 1);
+        let has_leading_system = raw_messages.first().map(|m| m.role == "system").unwrap_or(false);
+        if !has_leading_system {
+            let sys_prompt = ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt);
+            ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
+        }
+        for m in raw_messages {
+            ctx_messages.push(ai_runtime::context::ContextMessage::new(m.role, m.content));
+        }
+        let budget = if voice_mode {
+            ai_runtime::context::HistoryBudget::voice()
+        } else {
+            ai_runtime::context::HistoryBudget::text()
+        };
+        let history: Vec<StreamChatMessage> =
+            ai_runtime::context::trim_history_by_budget(&ctx_messages, budget)
+                .into_iter()
+                .map(|m| StreamChatMessage::new(m.role, m.content))
+                .collect();
 
         let effective_disable_thinking =
             chosen_model.disable_thinking || turn_state.force_disable_thinking;
@@ -1187,10 +1207,63 @@ impl GatewayApp {
             principal,
             chosen_model.id,
             user_msg.id,
+            content.to_string(),
+            is_first_turn,
             stream_req,
             turn_state,
             routing_outcome.visited_nodes,
         ))
+    }
+
+    /// Spawns a detached background thread on the first turn to auto-generate a short Chinese
+    /// conversation title (`WHERE title_source = 'default'`, never overwriting user-renamed threads).
+    fn maybe_spawn_auto_title(
+        &self,
+        user_id: &str,
+        conv_id: &str,
+        user_text: &str,
+        assistant_text: &str,
+        base_req: &StreamChatRequest,
+    ) {
+        let Some(pg) = self.pg.clone() else {
+            return;
+        };
+        let Ok(uid) = user_id.parse::<i64>() else {
+            return;
+        };
+        if user_text.trim().is_empty() || assistant_text.trim().is_empty() {
+            return;
+        }
+        let title_messages: Vec<StreamChatMessage> =
+            ai_runtime::context::build_auto_title_messages(user_text, assistant_text)
+                .into_iter()
+                .map(|m| StreamChatMessage::new(m.role, m.content))
+                .collect();
+        let mut title_req = base_req.clone();
+        title_req.messages = title_messages;
+        title_req.disable_thinking = true;
+        title_req.max_tokens = Some(32);
+        title_req.tools_json = None;
+        title_req.include_usage = false;
+        title_req.timeout_secs = 20;
+
+        let conv_id_owned = conv_id.to_string();
+        let _ = std::thread::Builder::new()
+            .name("auto-title".to_string())
+            .spawn(move || {
+                if let Ok(summary) = stream_chat_completion_incremental(&title_req, |_| true) {
+                    if let Some(title) =
+                        ai_runtime::context::sanitize_generated_title(&summary.content)
+                    {
+                        let _ = crate::modules::conversations_pg::PgConversationExt::apply_auto_title(
+                            &pg,
+                            uid,
+                            &conv_id_owned,
+                            &title,
+                        );
+                    }
+                }
+            });
     }
 
     fn format_sse_state_update(
@@ -1279,33 +1352,63 @@ impl GatewayApp {
         run_id: &str,
         message_id: &str,
         finish_reason: &str,
+        ttft_ms: Option<u64>,
+        duration_ms: Option<u64>,
     ) -> String {
         let reason = if finish_reason.is_empty() {
             "stop"
         } else {
             finish_reason
         };
+        let mut extra = String::new();
+        if let Some(ttft) = ttft_ms {
+            extra.push_str(&format!(",\"ttft_ms\":{}", ttft));
+        }
+        if let Some(dur) = duration_ms {
+            extra.push_str(&format!(",\"duration_ms\":{}", dur));
+        }
         format!(
-            "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}}}\n\n",
+            "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}{}}}\n\n",
             seq,
             json_string(run_id),
             json_string(message_id),
             json_string(reason),
+            extra,
         )
     }
 
     pub(crate) fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let (principal, chosen_model_id, _user_msg_id, stream_req, mut turn_state, mut visited_nodes) =
-            match self.prepare_chat_stream_turn(req, conv_id) {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
+        let (
+            principal,
+            chosen_model_id,
+            _user_msg_id,
+            user_text,
+            is_first_turn,
+            stream_req,
+            mut turn_state,
+            mut visited_nodes,
+        ) = match self.prepare_chat_stream_turn(req, conv_id) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
 
+        let started_at = std::time::Instant::now();
+        let mut ttft_ms: Option<u64> = None;
         let mut events: Vec<(bool, String)> = Vec::new();
         let summary = match stream_chat_completion_incremental(&stream_req, |ev| {
             match ev {
-                LlmStreamEvent::ReasoningDelta(r) => events.push((true, r)),
-                LlmStreamEvent::ContentDelta(c) => events.push((false, c)),
+                LlmStreamEvent::ReasoningDelta(r) => {
+                    if ttft_ms.is_none() && !r.is_empty() {
+                        ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                    }
+                    events.push((true, r));
+                }
+                LlmStreamEvent::ContentDelta(c) => {
+                    if ttft_ms.is_none() && !c.is_empty() {
+                        ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                    }
+                    events.push((false, c));
+                }
                 _ => {}
             }
             true
@@ -1313,6 +1416,7 @@ impl GatewayApp {
             Ok(s) => s,
             Err(err) => return HttpResponse::error(502, "UPSTREAM_LLM_ERROR", &err),
         };
+        let duration_ms = Some(started_at.elapsed().as_millis() as u64);
 
         self.record_chat_quota_if_needed(&principal.user_id, &chosen_model_id, summary.total_tokens);
 
@@ -1323,6 +1427,15 @@ impl GatewayApp {
             Ok(m) => m,
             Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
         };
+        if is_first_turn {
+            self.maybe_spawn_auto_title(
+                &principal.user_id,
+                conv_id,
+                &user_text,
+                &summary.content,
+                &stream_req,
+            );
+        }
         let run_id = format!("run_{}", assistant_msg.id);
         let start_values = turn_state.to_values_json(
             &visited_nodes,
@@ -1348,6 +1461,8 @@ impl GatewayApp {
         turn_state.total_tokens = summary.total_tokens;
         turn_state.finish_reason = Some(summary.finish_reason.clone());
         turn_state.message_count += 1;
+        turn_state.ttft_ms = ttft_ms;
+        turn_state.duration_ms = duration_ms;
         let done_values = turn_state.to_values_json(
             &visited_nodes,
             ai_runtime::graph::GraphRunStatus::Completed,
@@ -1373,6 +1488,8 @@ impl GatewayApp {
             &run_id,
             &assistant_msg.id,
             &summary.finish_reason,
+            ttft_ms,
+            duration_ms,
         ));
         HttpResponse::sse(200, sse)
     }
@@ -1386,8 +1503,16 @@ impl GatewayApp {
         conv_id: &str,
         stream: &mut TcpStream,
     ) -> Result<(), HttpResponse> {
-        let (principal, chosen_model_id, user_msg_id, stream_req, mut turn_state, mut visited_nodes) =
-            self.prepare_chat_stream_turn(req, conv_id)?;
+        let (
+            principal,
+            chosen_model_id,
+            user_msg_id,
+            user_text,
+            is_first_turn,
+            stream_req,
+            mut turn_state,
+            mut visited_nodes,
+        ) = self.prepare_chat_stream_turn(req, conv_id)?;
 
         let stream_msg_id = format!("msg_live_{}", user_msg_id);
         let run_id = format!("run_{}", stream_msg_id);
@@ -1421,6 +1546,8 @@ impl GatewayApp {
             return Ok(());
         }
 
+        let started_at = std::time::Instant::now();
+        let mut ttft_ms: Option<u64> = None;
         let mut seq: usize = 3;
         let mut client_alive = true;
         let stream_result = stream_chat_completion_incremental(&stream_req, |ev| {
@@ -1430,6 +1557,9 @@ impl GatewayApp {
                 _ => None,
             };
             if let Some((ev_type, text)) = maybe_frame {
+                if ttft_ms.is_none() {
+                    ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                }
                 let frame = Self::format_sse_delta(seq, ev_type, &stream_msg_id, &text);
                 seq += 1;
                 if write_http_chunk(stream, &frame).is_err() {
@@ -1439,6 +1569,7 @@ impl GatewayApp {
             }
             true
         });
+        let duration_ms = Some(started_at.elapsed().as_millis() as u64);
 
         match stream_result {
             Ok(summary) => {
@@ -1455,10 +1586,21 @@ impl GatewayApp {
                 } else {
                     stream_msg_id.clone()
                 };
+                if is_first_turn {
+                    self.maybe_spawn_auto_title(
+                        &principal.user_id,
+                        conv_id,
+                        &user_text,
+                        &summary.content,
+                        &stream_req,
+                    );
+                }
                 visited_nodes.push("llm_stream".to_string());
                 turn_state.total_tokens = summary.total_tokens;
                 turn_state.finish_reason = Some(summary.finish_reason.clone());
                 turn_state.message_count += 1;
+                turn_state.ttft_ms = ttft_ms;
+                turn_state.duration_ms = duration_ms;
                 let done_values = turn_state.to_values_json(
                     &visited_nodes,
                     ai_runtime::graph::GraphRunStatus::Completed,
@@ -1483,6 +1625,8 @@ impl GatewayApp {
                         &run_id,
                         &final_msg_id,
                         &summary.finish_reason,
+                        ttft_ms,
+                        duration_ms,
                     );
                     let _ = write_http_chunk(stream, &done_frame);
                     let _ = stream.write_all(b"0\r\n\r\n");

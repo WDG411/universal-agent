@@ -555,6 +555,8 @@ pub struct TurnGraphState {
     pub total_tokens: u64,
     pub finish_reason: Option<String>,
     pub message_count: usize,
+    pub ttft_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
 }
 
 impl TurnGraphState {
@@ -582,6 +584,8 @@ impl TurnGraphState {
             total_tokens: 0,
             finish_reason: None,
             message_count: 0,
+            ttft_ms: None,
+            duration_ms: None,
         }
     }
 
@@ -614,6 +618,12 @@ impl TurnGraphState {
         if let Some(ref reason) = self.finish_reason {
             out.push_str(r#","finish_reason":"#);
             push_json_string(&mut out, reason);
+        }
+        if let Some(ttft) = self.ttft_ms {
+            let _ = write!(out, r#","ttft_ms":{}"#, ttft);
+        }
+        if let Some(dur) = self.duration_ms {
+            let _ = write!(out, r#","duration_ms":{}"#, dur);
         }
         out.push_str(r#","visited_nodes":["#);
         for (i, n) in visited_nodes.iter().enumerate() {
