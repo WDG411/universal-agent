@@ -46,9 +46,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -81,6 +78,9 @@ import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlTableColumn
 import com.agentreact.android.ui.theme.FlTableFilter
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalOnToggleTheme
+import com.agentreact.android.ui.theme.SegmentedPillTabs
+import com.agentreact.android.ui.theme.ThemeToggleButton
 
 private fun modelKindLabel(kind: String): String = when (kind) {
     "chat" -> "对话"
@@ -130,21 +130,13 @@ fun ModelsScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-            ) {
-                ModelConsoleTab.entries.forEachIndexed { idx, tab ->
-                    SegmentedButton(
-                        selected = uiState.activeTab == tab,
-                        onClick = { viewModel.selectTab(tab) },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = ModelConsoleTab.entries.size),
-                    ) {
-                        Text(tab.label, maxLines = 1)
-                    }
-                }
-            }
+            SegmentedPillTabs(
+                items = ModelConsoleTab.entries,
+                selectedItem = uiState.activeTab,
+                labelProvider = { it.label },
+                onSelect = viewModel::selectTab,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
 
             FeedbackBanners(
                 notice = uiState.action.transientNotice,
@@ -210,11 +202,16 @@ fun ModelsScreen(
                         }
                     },
                     actions = {
+                        ThemeToggleButton(
+                            onToggle = LocalOnToggleTheme.current,
+                            size = 40.dp,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
                         IconButton(onClick = { viewModel.reload() }, enabled = !uiState.loading && !busy) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 )
             },
             content = content,

@@ -197,10 +197,14 @@ fun SettingsScreen(
             ?: if (voiceUnavailableReason != null) "当前音色不可用" else prefs.selectedVoiceId.ifBlank { "未选择" }
     }
 
-    val themeModeShortLabel = when (prefs.themeMode) {
-        ThemeMode.SYSTEM -> "系统"
-        ThemeMode.LIGHT -> "浅色"
-        ThemeMode.DARK -> "深色"
+    val themeModeShortLabel = when {
+        prefs.themeMode == ThemeMode.DARK && prefs.amoledPureBlack -> "AMOLED"
+        prefs.themeMode == ThemeMode.SYSTEM -> "跟随系统"
+        prefs.themeMode == ThemeMode.LIGHT -> "浅色"
+        else -> "深色"
+    }
+    val voiceSummaryLabel = remember(activeVoiceLabel, prefs.speechSpeed) {
+        "$activeVoiceLabel · ${"%.1fx".format(prefs.speechSpeed)}"
     }
 
     val leaveSubPage = {
@@ -328,8 +332,8 @@ fun SettingsScreen(
                             SettingsGroupSection(label = "语音") {
                                 SettingsListRow(
                                     icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                                    title = "朗读音色与识别",
-                                    trailingText = activeVoiceLabel,
+                                    title = "朗读音色",
+                                    trailingText = voiceSummaryLabel,
                                     onClick = { activeSubPage = SettingsSubPage.VOICE },
                                 )
                             }

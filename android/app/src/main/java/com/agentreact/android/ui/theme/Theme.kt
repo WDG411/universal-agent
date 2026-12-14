@@ -2,6 +2,8 @@ package com.agentreact.android.ui.theme
 
 import android.app.Activity
 import android.os.Build
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -13,7 +15,10 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -24,6 +29,64 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.agentreact.android.core.network.ThemeMode
+
+/**
+ * 全局动效曲线令牌（对齐 Universal Agent 设计系统规格书）。
+ */
+object AppMotion {
+    const val StateChangeMs: Int = 120
+    const val SurfaceEnterMs: Int = 240
+    const val SurfaceExitMs: Int = 160
+
+    val StateChangeEasing = FastOutSlowInEasing
+    val SurfaceEnterEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val SurfaceExitEasing = CubicBezierEasing(0.3f, 0f, 1f, 1f)
+}
+
+/**
+ * 等宽技术数据排版令牌（代码块、版本号、通话计时、延迟数值，启用 tabular-nums）。
+ */
+object AppMonoTypography {
+    val monoMedium = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontFeatureSettings = "tnum",
+    )
+
+    val monoSmall = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        fontFeatureSettings = "tnum",
+    )
+}
+
+/**
+ * 扩展语义色与表面层级令牌（三套主题通用）：
+ * - cardSurface: Light 为 surfaceContainerLowest (#FFFFFF)，Dark/AMOLED 为 surfaceContainerLow (#252420 / #141311)
+ * - tabIndicatorSurface: Light 为 surfaceContainerLowest (#FFFFFF)，Dark/AMOLED 为 surfaceContainerHigh (#33312C / #252420)
+ */
+@Immutable
+data class SemanticColors(
+    val success: Color = Color(0xFF147B3B),
+    val onSuccess: Color = Color(0xFFFFFFFF),
+    val warning: Color = Color(0xFF9B4708),
+    val onWarning: Color = Color(0xFFFFFFFF),
+    val cardSurface: Color = Color(0xFFFFFFFF),
+    val tabIndicatorSurface: Color = Color(0xFFFFFFFF),
+    val isDark: Boolean = false,
+    val isAmoled: Boolean = false,
+)
+
+val LocalSemanticColors = staticCompositionLocalOf { SemanticColors() }
+
+/**
+ * 全局快捷明暗主题切换回调（由 AppShell 注入，供各页面顶部栏 ThemeToggleButton 调用）。
+ */
+val LocalOnToggleTheme = staticCompositionLocalOf<() -> Unit> { {} }
 
 data class AccentPaletteOption(
     val key: String,
@@ -53,6 +116,31 @@ data class AccentPaletteOption(
 
 val ACCENT_PALETTE_OPTIONS: List<AccentPaletteOption> = listOf(
     AccentPaletteOption(
+        key = "terracotta",
+        label = "赤陶",
+        previewColor = Color(0xFFA8482A),
+        lightPrimary = Color(0xFFA8482A),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFF8E391F),
+        lightOnPrimaryContainer = Color(0xFFFFEDE8),
+        lightSecondary = Color(0xFF5E5B55),
+        lightSecondaryContainer = Color(0xFFF0EEE6),
+        lightOnSecondaryContainer = Color(0xFF1F1E1D),
+        lightTertiary = Color(0xFF78746D),
+        lightTertiaryContainer = Color(0xFFE8E5DC),
+        lightOnTertiaryContainer = Color(0xFF1F1E1D),
+        darkPrimary = Color(0xFFE27D5E),
+        darkOnPrimary = Color(0xFF260E06),
+        darkPrimaryContainer = Color(0xFFA8482A),
+        darkOnPrimaryContainer = Color(0xFFFFEDE8),
+        darkSecondary = Color(0xFFB5B0A6),
+        darkSecondaryContainer = Color(0xFF2F2D28),
+        darkOnSecondaryContainer = Color(0xFFECE8DF),
+        darkTertiary = Color(0xFF8E8980),
+        darkTertiaryContainer = Color(0xFF33312C),
+        darkOnTertiaryContainer = Color(0xFFECE8DF),
+    ),
+    AccentPaletteOption(
         key = "ocean",
         label = "海蓝",
         previewColor = Color(0xFF0061A4),
@@ -61,186 +149,126 @@ val ACCENT_PALETTE_OPTIONS: List<AccentPaletteOption> = listOf(
         lightPrimaryContainer = Color(0xFFD1E4FF),
         lightOnPrimaryContainer = Color(0xFF001D36),
         lightSecondary = Color(0xFF535F70),
-        lightSecondaryContainer = Color(0xFFD7E3F7),
-        lightOnSecondaryContainer = Color(0xFF101C2B),
+        lightSecondaryContainer = Color(0xFFF0EEE6),
+        lightOnSecondaryContainer = Color(0xFF1F1E1D),
         lightTertiary = Color(0xFF6B5778),
-        lightTertiaryContainer = Color(0xFFF2DAFF),
-        lightOnTertiaryContainer = Color(0xFF251431),
+        lightTertiaryContainer = Color(0xFFE8E5DC),
+        lightOnTertiaryContainer = Color(0xFF1F1E1D),
         darkPrimary = Color(0xFF9ECAFF),
         darkOnPrimary = Color(0xFF003258),
         darkPrimaryContainer = Color(0xFF00497D),
         darkOnPrimaryContainer = Color(0xFFD1E4FF),
         darkSecondary = Color(0xFFBBC7DB),
-        darkSecondaryContainer = Color(0xFF3B4858),
-        darkOnSecondaryContainer = Color(0xFFD7E3F7),
+        darkSecondaryContainer = Color(0xFF2F2D28),
+        darkOnSecondaryContainer = Color(0xFFECE8DF),
         darkTertiary = Color(0xFFD6BEE4),
-        darkTertiaryContainer = Color(0xFF523F5F),
-        darkOnTertiaryContainer = Color(0xFFF2DAFF),
+        darkTertiaryContainer = Color(0xFF33312C),
+        darkOnTertiaryContainer = Color(0xFFECE8DF),
     ),
     AccentPaletteOption(
         key = "emerald",
         label = "翡翠",
-        previewColor = Color(0xFF006C4C),
-        lightPrimary = Color(0xFF006C4C),
+        previewColor = Color(0xFF147B3B),
+        lightPrimary = Color(0xFF147B3B),
         lightOnPrimary = Color(0xFFFFFFFF),
-        lightPrimaryContainer = Color(0xFF89F8C7),
-        lightOnPrimaryContainer = Color(0xFF002114),
+        lightPrimaryContainer = Color(0xFF0F602D),
+        lightOnPrimaryContainer = Color(0xFFE6F8EC),
         lightSecondary = Color(0xFF4D6357),
-        lightSecondaryContainer = Color(0xFFCFE9D9),
-        lightOnSecondaryContainer = Color(0xFF0A1F16),
+        lightSecondaryContainer = Color(0xFFF0EEE6),
+        lightOnSecondaryContainer = Color(0xFF1F1E1D),
         lightTertiary = Color(0xFF3D6373),
-        lightTertiaryContainer = Color(0xFFC1E8FB),
-        lightOnTertiaryContainer = Color(0xFF001F29),
+        lightTertiaryContainer = Color(0xFFE8E5DC),
+        lightOnTertiaryContainer = Color(0xFF1F1E1D),
         darkPrimary = Color(0xFF6CDBAC),
         darkOnPrimary = Color(0xFF003826),
         darkPrimaryContainer = Color(0xFF005138),
         darkOnPrimaryContainer = Color(0xFF89F8C7),
         darkSecondary = Color(0xFFB3CCBE),
-        darkSecondaryContainer = Color(0xFF354B40),
-        darkOnSecondaryContainer = Color(0xFFCFE9D9),
+        darkSecondaryContainer = Color(0xFF2F2D28),
+        darkOnSecondaryContainer = Color(0xFFECE8DF),
         darkTertiary = Color(0xFFA5CCDF),
-        darkTertiaryContainer = Color(0xFF244C5B),
-        darkOnTertiaryContainer = Color(0xFFC1E8FB),
-    ),
-    AccentPaletteOption(
-        key = "violet",
-        label = "暮紫",
-        previewColor = Color(0xFF6750A4),
-        lightPrimary = Color(0xFF6750A4),
-        lightOnPrimary = Color(0xFFFFFFFF),
-        lightPrimaryContainer = Color(0xFFEADDFF),
-        lightOnPrimaryContainer = Color(0xFF21005D),
-        lightSecondary = Color(0xFF625B71),
-        lightSecondaryContainer = Color(0xFFE8DEF8),
-        lightOnSecondaryContainer = Color(0xFF1D192B),
-        lightTertiary = Color(0xFF7D5260),
-        lightTertiaryContainer = Color(0xFFFFD8E4),
-        lightOnTertiaryContainer = Color(0xFF31111D),
-        darkPrimary = Color(0xFFD0BCFF),
-        darkOnPrimary = Color(0xFF381E72),
-        darkPrimaryContainer = Color(0xFF4F378B),
-        darkOnPrimaryContainer = Color(0xFFEADDFF),
-        darkSecondary = Color(0xFFCCC2DC),
-        darkSecondaryContainer = Color(0xFF4A4458),
-        darkOnSecondaryContainer = Color(0xFFE8DEF8),
-        darkTertiary = Color(0xFFEFB8C8),
-        darkTertiaryContainer = Color(0xFF633B48),
-        darkOnTertiaryContainer = Color(0xFFFFD8E4),
+        darkTertiaryContainer = Color(0xFF33312C),
+        darkOnTertiaryContainer = Color(0xFFECE8DF),
     ),
     AccentPaletteOption(
         key = "amber",
         label = "琥珀",
-        previewColor = Color(0xFF8B5000),
-        lightPrimary = Color(0xFF8B5000),
+        previewColor = Color(0xFF9B4708),
+        lightPrimary = Color(0xFF9B4708),
         lightOnPrimary = Color(0xFFFFFFFF),
-        lightPrimaryContainer = Color(0xFFFFDCBE),
-        lightOnPrimaryContainer = Color(0xFF2C1600),
+        lightPrimaryContainer = Color(0xFF7D3704),
+        lightOnPrimaryContainer = Color(0xFFFFEFE0),
         lightSecondary = Color(0xFF725A42),
-        lightSecondaryContainer = Color(0xFFFEDDBE),
-        lightOnSecondaryContainer = Color(0xFF291806),
+        lightSecondaryContainer = Color(0xFFF0EEE6),
+        lightOnSecondaryContainer = Color(0xFF1F1E1D),
         lightTertiary = Color(0xFF58633A),
-        lightTertiaryContainer = Color(0xFFDCE8B4),
-        lightOnTertiaryContainer = Color(0xFF161E01),
+        lightTertiaryContainer = Color(0xFFE8E5DC),
+        lightOnTertiaryContainer = Color(0xFF1F1E1D),
         darkPrimary = Color(0xFFFFB870),
         darkOnPrimary = Color(0xFF4A2800),
         darkPrimaryContainer = Color(0xFF693C00),
         darkOnPrimaryContainer = Color(0xFFFFDCBE),
         darkSecondary = Color(0xFFE0C1A3),
-        darkSecondaryContainer = Color(0xFF59422C),
-        darkOnSecondaryContainer = Color(0xFFFEDDBE),
+        darkSecondaryContainer = Color(0xFF2F2D28),
+        darkOnSecondaryContainer = Color(0xFFECE8DF),
         darkTertiary = Color(0xFFC0CC9A),
-        darkTertiaryContainer = Color(0xFF414B24),
-        darkOnTertiaryContainer = Color(0xFFDCE8B4),
-    ),
-    AccentPaletteOption(
-        key = "rose",
-        label = "绯红",
-        previewColor = Color(0xFF9C4057),
-        lightPrimary = Color(0xFF9C4057),
-        lightOnPrimary = Color(0xFFFFFFFF),
-        lightPrimaryContainer = Color(0xFFFFD9DF),
-        lightOnPrimaryContainer = Color(0xFF3F0016),
-        lightSecondary = Color(0xFF75565C),
-        lightSecondaryContainer = Color(0xFFFFD9DF),
-        lightOnSecondaryContainer = Color(0xFF2B151A),
-        lightTertiary = Color(0xFF7A5732),
-        lightTertiaryContainer = Color(0xFFFFDCBC),
-        lightOnTertiaryContainer = Color(0xFF2C1700),
-        darkPrimary = Color(0xFFFFB1C0),
-        darkOnPrimary = Color(0xFF60112A),
-        darkPrimaryContainer = Color(0xFF7E2940),
-        darkOnPrimaryContainer = Color(0xFFFFD9DF),
-        darkSecondary = Color(0xFFE4BDC4),
-        darkSecondaryContainer = Color(0xFF5B3F45),
-        darkOnSecondaryContainer = Color(0xFFFFD9DF),
-        darkTertiary = Color(0xFFECBE91),
-        darkTertiaryContainer = Color(0xFF5F401D),
-        darkOnTertiaryContainer = Color(0xFFFFDCBC),
-    ),
-    AccentPaletteOption(
-        key = "slate",
-        label = "石板",
-        previewColor = Color(0xFF3B5A78),
-        lightPrimary = Color(0xFF3B5A78),
-        lightOnPrimary = Color(0xFFFFFFFF),
-        lightPrimaryContainer = Color(0xFFD3E4F8),
-        lightOnPrimaryContainer = Color(0xFF0D243A),
-        lightSecondary = Color(0xFF51606F),
-        lightSecondaryContainer = Color(0xFFD5E4F4),
-        lightOnSecondaryContainer = Color(0xFF101D2A),
-        lightTertiary = Color(0xFF5E5A78),
-        lightTertiaryContainer = Color(0xFFE4DFFF),
-        lightOnTertiaryContainer = Color(0xFF1A1632),
-        darkPrimary = Color(0xFFA9C7E7),
-        darkOnPrimary = Color(0xFF10304B),
-        darkPrimaryContainer = Color(0xFF254461),
-        darkOnPrimaryContainer = Color(0xFFD3E4F8),
-        darkSecondary = Color(0xFFB9C8D8),
-        darkSecondaryContainer = Color(0xFF394857),
-        darkOnSecondaryContainer = Color(0xFFD5E4F4),
-        darkTertiary = Color(0xFFC7C2E4),
-        darkTertiaryContainer = Color(0xFF46435F),
-        darkOnTertiaryContainer = Color(0xFFE4DFFF),
+        darkTertiaryContainer = Color(0xFF33312C),
+        darkOnTertiaryContainer = Color(0xFFECE8DF),
     ),
 )
 
 private val ACCENT_BY_KEY = ACCENT_PALETTE_OPTIONS.associateBy { it.key }
 
 /**
- * Material 3 Expressive 圆角层级，对齐 FlClash 柔和圆润的视觉语言。
+ * 大圆角体系：sm=8dp, default=12dp, md=16dp, lg=20dp, xl=28dp。
  */
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(22.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
 
 /**
- * 严格遵循系统默认字体族（FontFamily.Default），自动适配设备系统字体，
- * 并针对中文阅读优化字号层级与行高。
+ * 暖羊皮纸编辑衬线 + 无衬线排版体系：
+ * - displayLarge / headlineLarge / headlineMedium 使用衬线族（FontFamily.Serif）
+ * - 正文与控件使用系统无衬线族，针对中文与移动阅读优化行高与字重
  */
-private val SystemAppTypography = Typography(
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.Default,
+private val EditorialAppTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = FontFamily.Serif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
-        lineHeight = 32.sp,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
         letterSpacing = (-0.25).sp,
     ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.Default,
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.2).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.Serif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.15).sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.1).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.1).sp,
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.SemiBold,
         fontSize = 18.sp,
-        lineHeight = 26.sp,
+        lineHeight = 24.sp,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.Default,
@@ -250,33 +278,33 @@ private val SystemAppTypography = Typography(
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 23.5.sp,
+        lineHeight = 24.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
-        lineHeight = 21.sp,
+        lineHeight = 20.sp,
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.5.sp,
+        fontSize = 12.sp,
         lineHeight = 18.sp,
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 13.5.sp,
-        lineHeight = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.Default,
@@ -292,7 +320,7 @@ private val SystemAppTypography = Typography(
     ),
 )
 
-private fun buildFallbackScheme(dark: Boolean, accentKey: String): ColorScheme {
+private fun buildParchmentScheme(dark: Boolean, accentKey: String): ColorScheme {
     val palette = ACCENT_BY_KEY[accentKey] ?: ACCENT_PALETTE_OPTIONS.first()
     return if (dark) {
         darkColorScheme(
@@ -306,14 +334,24 @@ private fun buildFallbackScheme(dark: Boolean, accentKey: String): ColorScheme {
             tertiary = palette.darkTertiary,
             tertiaryContainer = palette.darkTertiaryContainer,
             onTertiaryContainer = palette.darkOnTertiaryContainer,
-            background = Color(0xFF0F1218),
-            surface = Color(0xFF0F1218),
-            surfaceContainerLowest = Color(0xFF0A0D12),
-            surfaceContainerLow = Color(0xFF161B23),
-            surfaceContainer = Color(0xFF1C222C),
-            surfaceContainerHigh = Color(0xFF252C38),
-            surfaceContainerHighest = Color(0xFF303846),
-            outlineVariant = Color(0xFF394252),
+            background = Color(0xFF1B1A17),
+            onBackground = Color(0xFFECE8DF),
+            surface = Color(0xFF1B1A17),
+            onSurface = Color(0xFFECE8DF),
+            surfaceVariant = Color(0xFF2B2A25),
+            onSurfaceVariant = Color(0xFFB5B0A6),
+            surfaceDim = Color(0xFF141311),
+            surfaceContainerLowest = Color(0xFF141311),
+            surfaceContainerLow = Color(0xFF252420),
+            surfaceContainer = Color(0xFF2B2A25),
+            surfaceContainerHigh = Color(0xFF33312C),
+            surfaceContainerHighest = Color(0xFF3D3B35),
+            outline = Color(0xFF8E8980),
+            outlineVariant = Color(0xFF3A3832),
+            error = Color(0xFFFFB4AB),
+            onError = Color(0xFF690005),
+            errorContainer = Color(0xFF93000A),
+            onErrorContainer = Color(0xFFFFDAD6),
         )
     } else {
         lightColorScheme(
@@ -327,30 +365,39 @@ private fun buildFallbackScheme(dark: Boolean, accentKey: String): ColorScheme {
             tertiary = palette.lightTertiary,
             tertiaryContainer = palette.lightTertiaryContainer,
             onTertiaryContainer = palette.lightOnTertiaryContainer,
-            background = Color(0xFFF4F7FB),
-            surface = Color(0xFFF4F7FB),
+            background = Color(0xFFFAF9F5),
+            onBackground = Color(0xFF1F1E1D),
+            surface = Color(0xFFFAF9F5),
+            onSurface = Color(0xFF1F1E1D),
+            surfaceVariant = Color(0xFFF0EEE6),
+            onSurfaceVariant = Color(0xFF5E5B55),
+            surfaceDim = Color(0xFFE6E3D8),
             surfaceContainerLowest = Color(0xFFFFFFFF),
-            surfaceContainerLow = Color(0xFFFAFCFF),
-            surfaceContainer = Color(0xFFECF1F8),
-            surfaceContainerHigh = Color(0xFFE3EAF4),
-            surfaceContainerHighest = Color(0xFFD8E1EE),
-            outlineVariant = Color(0xFFC7D1E0),
+            surfaceContainerLow = Color(0xFFF5F3EC),
+            surfaceContainer = Color(0xFFF0EEE6),
+            surfaceContainerHigh = Color(0xFFE8E5DC),
+            surfaceContainerHighest = Color(0xFFDFDCD2),
+            outline = Color(0xFF78746D),
+            outlineVariant = Color(0xFFDCD8CC),
+            error = Color(0xFFBA1A1A),
+            onError = Color(0xFFFFFFFF),
+            errorContainer = Color(0xFFFFDAD6),
+            onErrorContainer = Color(0xFF410002),
         )
     }
 }
 
 /**
- * 原生 Material You 主题系统：
- * - Android 12+ 默认启用系统壁纸动态取色（Dynamic Color）
- * - 完整匹配系统状态栏/导航栏明暗图标反差
- * - 继承系统默认字体族并优化中文排版行高与 FlClash 色阶层次
+ * Universal Agent 暖羊皮纸极简 Material 3 主题系统：
+ * - 完整支持 Light（暖羊皮纸）/ Dark（深炭灰）/ AMOLED（纯黑省电）三套主题无缝切换
+ * - 通过 LocalSemanticColors 向全应用提供 cardSurface / tabIndicatorSurface / success / warning 令牌
  */
 @Composable
 fun AgentVoiceTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     amoledPureBlack: Boolean = false,
-    accentKey: String = "ocean",
+    accentKey: String = "terracotta",
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -367,20 +414,34 @@ fun AgentVoiceTheme(
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        else -> buildFallbackScheme(useDark, accentKey)
+        else -> buildParchmentScheme(useDark, accentKey)
     }
 
-    if (useDark && amoledPureBlack) {
+    val effectiveAmoled = useDark && amoledPureBlack
+    if (effectiveAmoled) {
         scheme = scheme.copy(
-            background = Color.Black,
-            surface = Color.Black,
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF0D1015),
-            surfaceContainer = Color(0xFF151921),
-            surfaceContainerHigh = Color(0xFF1E232D),
-            surfaceContainerHighest = Color(0xFF282E3B),
+            background = Color(0xFF000000),
+            surface = Color(0xFF000000),
+            surfaceDim = Color(0xFF000000),
+            surfaceContainerLowest = Color(0xFF0A0A09),
+            surfaceContainerLow = Color(0xFF141311),
+            surfaceContainer = Color(0xFF1B1A17),
+            surfaceContainerHigh = Color(0xFF252420),
+            surfaceContainerHighest = Color(0xFF2F2D28),
+            outlineVariant = Color(0xFF2B2A25),
         )
     }
+
+    val semanticColors = SemanticColors(
+        success = Color(0xFF147B3B),
+        onSuccess = Color(0xFFFFFFFF),
+        warning = Color(0xFF9B4708),
+        onWarning = Color(0xFFFFFFFF),
+        cardSurface = if (useDark) scheme.surfaceContainerLow else scheme.surfaceContainerLowest,
+        tabIndicatorSurface = if (useDark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest,
+        isDark = useDark,
+        isAmoled = effectiveAmoled,
+    )
 
     if (!view.isInEditMode) {
         SideEffect {
@@ -391,10 +452,12 @@ fun AgentVoiceTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = SystemAppTypography,
-        shapes = AppShapes,
-        content = content,
-    )
+    CompositionLocalProvider(LocalSemanticColors provides semanticColors) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = EditorialAppTypography,
+            shapes = AppShapes,
+            content = content,
+        )
+    }
 }

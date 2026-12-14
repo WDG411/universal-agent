@@ -105,10 +105,14 @@ import com.agentreact.android.ui.knowledge.KnowledgeViewModel
 import com.agentreact.android.ui.models.ModelsScreen
 import com.agentreact.android.ui.models.ModelsViewModel
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
+import com.agentreact.android.ui.theme.AppMonoTypography
+import com.agentreact.android.ui.theme.FlCardShape
+import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPickerField
 import com.agentreact.android.ui.theme.FlSettingRow
 import com.agentreact.android.ui.theme.FlSheetSearchBar
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalSemanticColors
 import java.io.File
 
 @Composable
@@ -119,10 +123,9 @@ internal fun SettingsGroupSection(
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
+            modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
         )
         SettingsGroupCard(content = content)
     }
@@ -133,9 +136,10 @@ internal fun SettingsGroupCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shape = FlCardShape,
+        color = LocalSemanticColors.current.cardSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
@@ -195,8 +199,8 @@ internal fun SettingsListRow(
 @Composable
 internal fun SettingsRowDivider() {
     HorizontalDivider(
-        thickness = 0.6.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
         modifier = Modifier.padding(start = 52.dp, end = 16.dp),
     )
 }
@@ -212,46 +216,70 @@ internal fun UpdateStatusSection(
         UpdateState.Idle -> {
             OutlinedButton(
                 onClick = onCheckUpdate,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("检查更新") }
+                shape = FlInnerShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) { Text("检查更新", style = MaterialTheme.typography.labelLarge) }
         }
 
         UpdateState.Checking -> {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Text("正在检查最新版本…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         is UpdateState.UpToDate -> {
             Text(
                 text = "当前已是最新版本（v${updateState.currentVersion}）",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
                 onClick = onCheckUpdate,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("重新检查") }
+                shape = FlInnerShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) { Text("重新检查", style = MaterialTheme.typography.labelLarge) }
         }
 
         is UpdateState.Available -> {
             val sizeMb = "%.1f MB".format(updateState.info.apkSizeBytes / 1024f / 1024f)
-            Text(
-                text = "发现新版本：${updateState.info.title}（$sizeMb）",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Button(
-                onClick = { onDownloadUpdate(updateState.info) },
-                shape = RoundedCornerShape(14.dp),
+            Surface(
+                shape = FlInnerShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("下载并安装更新")
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "发现新版本：${updateState.info.title}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "安装包大小：$sizeMb · 覆盖安装保留登录态",
+                        style = AppMonoTypography.monoSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = { onDownloadUpdate(updateState.info) },
+                shape = FlInnerShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
+                Text("下载并安装更新", style = MaterialTheme.typography.labelLarge)
             }
         }
 
@@ -259,11 +287,17 @@ internal fun UpdateStatusSection(
             val pct = (updateState.progress * 100).toInt()
             val dlMb = "%.1f".format(updateState.downloadedBytes / 1024f / 1024f)
             val totalMb = "%.1f".format(updateState.info.apkSizeBytes / 1024f / 1024f)
-            LinearProgressIndicator(progress = { updateState.progress }, modifier = Modifier.fillMaxWidth())
-            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { updateState.progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(CircleShape),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "正在下载 ${updateState.info.title}：$pct%（$dlMb / $totalMb MB）",
-                style = MaterialTheme.typography.bodySmall,
+                style = AppMonoTypography.monoSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

@@ -65,6 +65,8 @@ import com.agentreact.android.ui.console.tabs.UsersTab
 import com.agentreact.android.ui.theme.FeedbackBanners
 import com.agentreact.android.ui.theme.FlEmptyState
 import com.agentreact.android.ui.theme.FlPillTabRow
+import com.agentreact.android.ui.theme.LocalOnToggleTheme
+import com.agentreact.android.ui.theme.ThemeToggleButton
 
 private fun ConsoleTab.icon(): ImageVector = when (this) {
     ConsoleTab.ANALYTICS -> Icons.Rounded.BarChart
@@ -111,6 +113,11 @@ fun ConsoleScreen(
                     Text("系统控制台", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 },
                 actions = {
+                    ThemeToggleButton(
+                        onToggle = LocalOnToggleTheme.current,
+                        size = 40.dp,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
                     if (activeTab != null) {
                         IconButton(
                             onClick = { activeTab?.let { viewModel.loadTab(it, forceRefresh = true) } },

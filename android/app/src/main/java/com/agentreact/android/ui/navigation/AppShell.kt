@@ -15,6 +15,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -30,6 +31,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.core.content.ContextCompat
 import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.ui.auth.LoginScreen
 import com.agentreact.android.ui.chat.ChatIntent
@@ -41,6 +43,8 @@ import com.agentreact.android.ui.settings.SettingsActions
 import com.agentreact.android.ui.settings.SettingsScreen
 import com.agentreact.android.ui.settings.SettingsUiState
 import com.agentreact.android.ui.theme.AgentVoiceTheme
+import com.agentreact.android.ui.theme.LocalOnToggleTheme
+import com.agentreact.android.ui.theme.LocalSemanticColors
 import com.agentreact.android.ui.voice.VoiceCallScreen
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -183,13 +187,18 @@ fun AppShell(viewModel: AppShellViewModel) {
         amoledPureBlack = prefs.amoledPureBlack,
         accentKey = prefs.accentKey,
     ) {
+        val isDarkNow = LocalSemanticColors.current.isDark
+        val toggleTheme: () -> Unit = {
+            viewModel.updateTheme(mode = if (isDarkNow) ThemeMode.LIGHT else ThemeMode.DARK)
+        }
+        CompositionLocalProvider(LocalOnToggleTheme provides toggleTheme) {
         if (!isLoggedIn) {
             LoginRoute(
                 viewModel = viewModel,
                 prefs = prefs,
                 onLoginRequested = { activePage = WorkspacePage.CHAT },
             )
-            return@AgentVoiceTheme
+            return@CompositionLocalProvider
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
@@ -208,6 +217,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                         viewModel = viewModel,
                         username = prefs.username,
                         activePage = activePage,
+                        onCloseDrawer = { scope.launch { drawerState.close() } },
                         onSelectPage = { page ->
                             if (page != WorkspacePage.SETTINGS) viewModel.voicePreviewController.stop()
                             activePage = page
@@ -287,6 +297,7 @@ fun AppShell(viewModel: AppShellViewModel) {
                 )
             }
         }
+        }
     }
 }
 
@@ -331,6 +342,7 @@ private fun DrawerRouteContent(
     viewModel: AppShellViewModel,
     username: String,
     activePage: WorkspacePage,
+    onCloseDrawer: () -> Unit,
     onSelectPage: (WorkspacePage) -> Unit,
     onNewChat: () -> Unit,
     onSelectThread: (String) -> Unit,
@@ -347,6 +359,7 @@ private fun DrawerRouteContent(
         activePage = activePage,
         threads = drawerChatSlice.first,
         activeThreadId = drawerChatSlice.second,
+        onCloseDrawer = onCloseDrawer,
         onSelectPage = onSelectPage,
         onNewChat = onNewChat,
         onSelectThread = onSelectThread,

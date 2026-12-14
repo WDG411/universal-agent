@@ -134,8 +134,10 @@ import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ThreadMessageItem
+import com.agentreact.android.ui.theme.FlDockShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalSemanticColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -209,39 +211,65 @@ internal fun ChatComposerBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     mountedKbs.forEach { kb ->
-                        InputChip(
-                            selected = true,
-                            onClick = { onRemoveKb(kb.kbId) },
-                            label = { Text(kb.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            trailingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "取消挂载",
-                                    modifier = Modifier.size(14.dp),
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { onRemoveKb(kb.kbId) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = kb.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            },
-                        )
+                                Box(
+                                    modifier = Modifier.size(20.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "取消挂载",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Doubao / ChatGPT 风格双层悬浮输入框：顶部宽敞输入区 + 底部快捷功能栏与主操作按钮
+            // 28dp 圆角双层悬浮输入卡片（暖羊皮纸极简风）
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                shape = FlDockShape,
+                color = LocalSemanticColors.current.cardSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 42.dp)
-                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                            .heightIn(min = 38.dp)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         if (text.isEmpty()) {
@@ -279,9 +307,7 @@ internal fun ChatComposerBar(
                     }
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -293,15 +319,15 @@ internal fun ChatComposerBar(
                                 }
                                 composerState.showAttachmentSheet = nextOpen
                             },
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(36.dp),
                             colors = IconButtonDefaults.filledTonalIconButtonColors(
                                 containerColor = if (attachmentPanelOpen || pendingAttachments.isNotEmpty()) {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                    MaterialTheme.colorScheme.surfaceContainerLow
                                 },
                                 contentColor = if (attachmentPanelOpen || pendingAttachments.isNotEmpty()) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                    MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -329,7 +355,7 @@ internal fun ChatComposerBar(
                             isStreaming -> {
                                 FilledIconButton(
                                     onClick = onStop,
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(40.dp),
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = MaterialTheme.colorScheme.error,
                                         contentColor = MaterialTheme.colorScheme.onError,
@@ -338,35 +364,39 @@ internal fun ChatComposerBar(
                                     Icon(
                                         imageVector = Icons.Rounded.Stop,
                                         contentDescription = "停止生成",
-                                        modifier = Modifier.size(18.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
                             canSend -> {
                                 FilledIconButton(
                                     onClick = submitCurrentInput,
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(40.dp),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ArrowUpward,
                                         contentDescription = "发送",
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
                             else -> {
                                 FilledIconButton(
                                     onClick = onStartVoiceCall,
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(40.dp),
                                     colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
                                     ),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.GraphicEq,
                                         contentDescription = "实时语音通话",
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }

@@ -41,6 +41,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -48,7 +50,10 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -83,9 +88,14 @@ import androidx.core.content.ContextCompat
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.VoiceConfiguration
+import com.agentreact.android.ui.theme.AppMonoTypography
+import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlStatusBadge
 import com.agentreact.android.ui.theme.FlStatusPill
+import com.agentreact.android.ui.theme.LocalOnToggleTheme
+import com.agentreact.android.ui.theme.LocalSemanticColors
+import com.agentreact.android.ui.theme.ThemeToggleButton
 import com.agentreact.android.voice.CallVisualState
 import com.agentreact.android.voice.CaptionRole
 import com.agentreact.android.voice.VoiceCallUiState
@@ -133,17 +143,19 @@ fun VoiceCallScreen(
             onCycleAudioRoute(true)
         }
     }
-    var captionsExpanded by remember { mutableStateOf(false) }
     var showVoiceSheet by remember { mutableStateOf(false) }
     var showKbSheet by remember { mutableStateOf(false) }
+    var showAudioRouteMenu by remember { mutableStateOf(false) }
     val captionListState = rememberLazyListState()
+    val onToggleTheme = LocalOnToggleTheme.current
+    val semantics = LocalSemanticColors.current
     val effectiveMountedKbIds = remember(knowledgeBases, mountedKbIds) {
         val validIds = knowledgeBases.mapTo(HashSet()) { it.kbId }
         mountedKbIds.filterTo(LinkedHashSet()) { it in validIds }
     }
 
-    LaunchedEffect(uiState.captions.size, uiState.captions.lastOrNull()?.text?.length, captionsExpanded) {
-        if (captionsExpanded && uiState.captions.isNotEmpty()) {
+    LaunchedEffect(uiState.captions.size, uiState.captions.lastOrNull()?.text?.length) {
+        if (uiState.captions.isNotEmpty()) {
             captionListState.animateScrollToItem(uiState.captions.lastIndex)
         }
     }
@@ -151,12 +163,12 @@ fun VoiceCallScreen(
     val statusTitle = when (uiState.visualState) {
         CallVisualState.CONNECTING -> "正在连接…"
         CallVisualState.RECONNECTING -> "网络重连中…"
-        CallVisualState.MUTED -> "已静音"
+        CallVisualState.MUTED -> "麦克风已静音"
         CallVisualState.SOFT_PAUSED -> "已暂停播报"
-        CallVisualState.SPEAKING -> "正在回答"
-        CallVisualState.THINKING -> "思考中…"
+        CallVisualState.SPEAKING -> "正在播报…"
+        CallVisualState.THINKING -> "正在思考…"
         CallVisualState.LISTENING_ACTIVE -> "正在聆听…"
-        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> "请说话"
+        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> "正在聆听…"
     }
 
     val routeLabel = when (uiState.audioRoute) {
@@ -171,13 +183,8 @@ fun VoiceCallScreen(
     }
 
     val targetOrbColor = when (uiState.visualState) {
-        CallVisualState.MUTED -> MaterialTheme.colorScheme.outline
-        CallVisualState.RECONNECTING -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.78f)
-        CallVisualState.SOFT_PAUSED -> MaterialTheme.colorScheme.secondary
-        CallVisualState.LISTENING_ACTIVE -> MaterialTheme.colorScheme.secondary
         CallVisualState.SPEAKING -> MaterialTheme.colorScheme.primary
-        CallVisualState.THINKING -> MaterialTheme.colorScheme.tertiary
-        else -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.secondaryContainer
     }
     val orbPrimary by animateColorAsState(
         targetValue = targetOrbColor,
@@ -185,112 +192,232 @@ fun VoiceCallScreen(
         label = "orb_color",
     )
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // 状态自适应柔和氛围光晕背景
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            orbPrimary.copy(alpha = 0.16f),
-                            orbPrimary.copy(alpha = 0.04f),
-                            Color.Transparent,
-                        ),
-                        radius = 900f,
-                    ),
-                ),
-        )
-
+        // 顶部栏：左音色选择胶囊 + 右主题切换钮 & 音频路由胶囊下拉
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CallSelectorPill(
-                    text = voiceLabel,
-                    dotColor = orbPrimary,
-                    onClick = { showVoiceSheet = true },
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
                 Surface(
-                    shape = FlPillShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
-                        .clip(FlPillShape)
-                        .clickable(onClick = handleAudioRouteClick),
+                        .weight(1f, fill = false)
+                        .clip(CircleShape)
+                        .clickable { showVoiceSheet = true },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                        Text(
+                            text = voiceLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
                         Icon(
-                            routeIcon,
-                            contentDescription = routeLabel,
-                            tint = MaterialTheme.colorScheme.primary,
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
-                        Text(routeLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ThemeToggleButton(
+                        onToggle = onToggleTheme,
+                        size = 36.dp,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    )
+
+                    Box {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showAudioRouteMenu = true },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = routeIcon,
+                                    contentDescription = routeLabel,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = routeLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showAudioRouteMenu,
+                            onDismissRequest = { showAudioRouteMenu = false },
+                            shape = FlInnerShape,
+                            containerColor = semantics.cardSurface,
+                            modifier = Modifier.width(144.dp),
+                        ) {
+                            listOf(
+                                Triple(AudioRoute.SPEAKER, "扬声器", Icons.AutoMirrored.Rounded.VolumeUp),
+                                Triple(AudioRoute.EARPIECE, "听筒", Icons.Rounded.Hearing),
+                                Triple(AudioRoute.BLUETOOTH, "蓝牙", Icons.Rounded.BluetoothAudio),
+                            ).forEach { (route, label, icon) ->
+                                val isSelected = uiState.audioRoute == route
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    trailingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        showAudioRouteMenu = false
+                                        if (!isSelected) {
+                                            handleAudioRouteClick()
+                                        }
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            CallSelectorPill(
-                text = if (effectiveMountedKbIds.isEmpty()) "选择知识库（未挂载）" else "已挂载 ${effectiveMountedKbIds.size} 个知识库",
-                dotColor = if (effectiveMountedKbIds.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.tertiary,
-                onClick = { showKbSheet = true },
-            )
+            if (knowledgeBases.isNotEmpty()) {
+                CallSelectorPill(
+                    text = if (effectiveMountedKbIds.isEmpty()) "选择知识库（未挂载）" else "已挂载 ${effectiveMountedKbIds.size} 个知识库",
+                    dotColor = if (effectiveMountedKbIds.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
+                    onClick = { showKbSheet = true },
+                )
+            }
+        }
 
-            Spacer(modifier = Modifier.weight(1f))
-
-            // 独立子 Composable：仅局部收集高频振幅并驱动 graphicsLayer 动画，杜绝整屏 60fps 重组
+        // 中央区：256dp 居中柔光球 + 无边框实时转写流
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             VoiceCallOrb(
                 orbPrimary = orbPrimary,
+                visualState = uiState.visualState,
                 muted = uiState.muted,
+                isDark = semantics.isDark,
                 amplitudeFlow = amplitudeFlow,
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            if (uiState.captions.isNotEmpty()) {
+                LazyColumn(
+                    state = captionListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                ) {
+                    items(
+                        items = uiState.captions,
+                        key = { it.id },
+                    ) { item ->
+                        val isUser = item.role == CaptionRole.USER
+                        Text(
+                            text = item.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (isUser) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
 
-            Text(
-                text = statusTitle,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            // 独立计时器子 Composable：隔离每秒刷新范围，不触发外层通话页面重组
-            CallStatusSubtitle(
-                active = uiState.active,
-                visualState = uiState.visualState,
-                connectionQuality = uiState.connectionQuality,
-            )
-
+        // 底部状态指示器 + 3×64dp 纯图标圆形控制栏
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             if (!uiState.bargeInHint.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
                 FlStatusPill(text = uiState.bargeInHint, dotColor = MaterialTheme.colorScheme.primary)
             }
 
             if (!uiState.error.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = FlInnerShape,
                     color = MaterialTheme.colorScheme.errorContainer,
                 ) {
                     Text(
@@ -302,204 +429,93 @@ fun VoiceCallScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
-
-            // 实时字幕卡片
-            if (uiState.captions.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize()
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable { captionsExpanded = !captionsExpanded },
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (captionsExpanded) "实时字幕（点击收起）" else "实时字幕（点击展开）",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Icon(
-                                imageVector = if (captionsExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        if (captionsExpanded) {
-                            LazyColumn(
-                                state = captionListState,
-                                modifier = Modifier.heightIn(max = 200.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(
-                                    items = uiState.captions,
-                                    key = { it.id },
-                                ) { item ->
-                                    val isUser = item.role == CaptionRole.USER
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.Top,
-                                    ) {
-                                        FlStatusBadge(
-                                            text = if (isUser) "你" else "助手",
-                                            containerColor = if (isUser) {
-                                                MaterialTheme.colorScheme.surfaceContainerHigh
-                                            } else {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            },
-                                            contentColor = if (isUser) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            } else {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            },
-                                        )
-                                        Text(
-                                            text = item.text,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isUser) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            val latest = uiState.captions.last()
-                            val isUser = latest.role == CaptionRole.USER
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                FlStatusBadge(
-                                    text = if (isUser) "你" else "助手",
-                                    containerColor = if (isUser) {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    },
-                                    contentColor = if (isUser) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    },
-                                )
-                                Text(
-                                    text = latest.text,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                VoiceStateDots(visualState = uiState.visualState)
+                Text(
+                    text = statusTitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                CallStatusSubtitle(
+                    active = uiState.active,
+                    visualState = uiState.visualState,
+                    connectionQuality = uiState.connectionQuality,
+                )
             }
 
-            // 底部悬浮控制舱
             val canInterrupt = uiState.visualState == CallVisualState.SPEAKING ||
                 uiState.visualState == CallVisualState.THINKING ||
                 uiState.visualState == CallVisualState.SOFT_PAUSED
-            Surface(
-                shape = RoundedCornerShape(30.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp),
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
+                // 左：64dp 静音按钮
+                FilledTonalIconButton(
+                    onClick = onToggleMute,
+                    modifier = Modifier.size(64.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (uiState.muted) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        contentColor = if (uiState.muted) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    ),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        FilledTonalIconButton(
-                            onClick = onToggleMute,
-                            modifier = Modifier.size(56.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (uiState.muted) {
-                                    MaterialTheme.colorScheme.tertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                contentDescription = if (uiState.muted) "取消静音" else "静音",
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            if (uiState.muted) "已静音" else "静音",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Icon(
+                        imageVector = if (uiState.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        contentDescription = if (uiState.muted) "取消静音" else "静音",
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        FilledIconButton(
-                            onClick = onHangUp,
-                            modifier = Modifier.size(68.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError,
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CallEnd,
-                                contentDescription = "挂断通话",
-                                modifier = Modifier.size(28.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            "挂断",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+                // 中：64dp 挂断按钮（surfaceContainerHigh + error 色 Close）
+                FilledTonalIconButton(
+                    onClick = onHangUp,
+                    modifier = Modifier.size(64.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "挂断通话",
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        FilledTonalIconButton(
-                            onClick = onManualInterrupt,
-                            enabled = canInterrupt,
-                            modifier = Modifier.size(56.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                contentDescription = "手动打断",
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            "打断",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (canInterrupt) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                            },
-                        )
-                    }
+                // 右：64dp 辅助控制按钮（播报/思考时一键打断，空闲时显示视频占位图标）
+                FilledTonalIconButton(
+                    onClick = { if (canInterrupt) onManualInterrupt() },
+                    enabled = canInterrupt,
+                    modifier = Modifier.size(64.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    ),
+                ) {
+                    Icon(
+                        imageVector = if (canInterrupt) Icons.Rounded.Stop else Icons.Rounded.VideocamOff,
+                        contentDescription = if (canInterrupt) "手动打断" else "视频暂未开启",
+                        modifier = Modifier.size(28.dp),
+                    )
                 }
             }
         }
@@ -540,90 +556,120 @@ fun VoiceCallScreen(
 }
 
 @Composable
+private fun VoiceStateDots(visualState: CallVisualState) {
+    val infiniteTransition = rememberInfiniteTransition(label = "voice_dots")
+    val isWave = visualState == CallVisualState.CONNECTING ||
+        visualState == CallVisualState.RECONNECTING ||
+        visualState == CallVisualState.THINKING
+    val periodMs = if (visualState == CallVisualState.THINKING) 540 else 900
+    val dotColor = if (visualState == CallVisualState.SPEAKING) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outline
+    }
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        repeat(3) { idx ->
+            val scale by infiniteTransition.animateFloat(
+                initialValue = if (visualState == CallVisualState.MUTED) 1f else 0.78f,
+                targetValue = if (visualState == CallVisualState.MUTED) 1f else if (isWave) 1.32f else 1.08f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        durationMillis = periodMs,
+                        delayMillis = idx * 150,
+                        easing = FastOutSlowInEasing,
+                    ),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dot_$idx",
+            )
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = if (visualState == CallVisualState.MUTED) 0.35f else 0.9f
+                    }
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
+    }
+}
+
+@Composable
 private fun VoiceCallOrb(
     orbPrimary: Color,
+    visualState: CallVisualState,
     muted: Boolean,
+    isDark: Boolean,
     amplitudeFlow: StateFlow<Float>,
 ) {
     val amplitude by amplitudeFlow.collectAsState()
     val infiniteTransition = rememberInfiniteTransition(label = "orb_breathe")
+    val breatheDuration = when (visualState) {
+        CallVisualState.THINKING -> 1800
+        else -> 2400
+    }
+    val breatheTarget = when (visualState) {
+        CallVisualState.MUTED -> 1.0f
+        CallVisualState.THINKING -> 1.05f
+        CallVisualState.CONNECTING, CallVisualState.RECONNECTING -> 1.08f
+        else -> 1.12f
+    }
     val breatheScale = infiniteTransition.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.07f,
+        initialValue = 1.0f,
+        targetValue = breatheTarget,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = breatheDuration, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "breathe",
     )
-    val outerWaveScale = infiniteTransition.animateFloat(
-        initialValue = 0.98f,
-        targetValue = 1.15f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "outer_wave",
-    )
     val ampBoost = animateFloatAsState(
-        targetValue = if (muted) 0f else (amplitude * 0.24f),
+        targetValue = if (muted) 0f else (amplitude * 0.22f),
         animationSpec = tween(durationMillis = 120),
         label = "amp_boost",
     )
 
-    // 三层声波响应光球（在绘制阶段通过 graphicsLayer 读取动画值，避免触发测量/布局重组）
+    val baseAlpha = when {
+        muted -> 0.15f
+        visualState == CallVisualState.SPEAKING -> 0.20f
+        isDark -> 0.25f
+        else -> 0.45f
+    }
+
+    // 256dp 居中柔和光球（在绘制阶段通过 graphicsLayer 读取动画值，杜绝整屏 60fps 重组）
     Box(
-        modifier = Modifier.size(236.dp),
+        modifier = Modifier.size(256.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .size(220.dp)
+                .size(256.dp)
                 .graphicsLayer {
-                    val s = outerWaveScale.value + ampBoost.value * 0.9f
+                    val s = if (muted) 1f else breatheScale.value + ampBoost.value
                     scaleX = s
                     scaleY = s
                 }
                 .clip(CircleShape)
-                .background(orbPrimary.copy(alpha = 0.09f)),
+                .background(orbPrimary.copy(alpha = baseAlpha)),
         )
         Box(
             modifier = Modifier
-                .size(182.dp)
+                .size(184.dp)
                 .graphicsLayer {
-                    val s = breatheScale.value + ampBoost.value
+                    val s = if (muted) 1f else 1f + (breatheScale.value - 1f) * 0.65f + ampBoost.value * 0.8f
                     scaleX = s
                     scaleY = s
                 }
                 .clip(CircleShape)
-                .background(orbPrimary.copy(alpha = 0.18f)),
+                .background(orbPrimary.copy(alpha = (baseAlpha * 1.25f).coerceAtMost(0.55f))),
         )
-        Box(
-            modifier = Modifier
-                .size(138.dp)
-                .graphicsLayer {
-                    val s = 1f + ampBoost.value * 0.72f
-                    scaleX = s
-                    scaleY = s
-                }
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            orbPrimary,
-                            orbPrimary.copy(alpha = 0.68f),
-                        ),
-                    ),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (muted) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(44.dp),
-            )
-        }
     }
 }
 

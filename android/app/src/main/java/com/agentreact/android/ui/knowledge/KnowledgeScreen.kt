@@ -44,9 +44,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -76,6 +73,9 @@ import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlTableColumn
 import com.agentreact.android.ui.theme.FlTableFilter
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalOnToggleTheme
+import com.agentreact.android.ui.theme.SegmentedPillTabs
+import com.agentreact.android.ui.theme.ThemeToggleButton
 import kotlin.math.roundToInt
 
 private fun docStatusLabel(doc: KnowledgeDocumentItem): String = when (doc.status) {
@@ -195,20 +195,13 @@ fun KnowledgeScreen(
                     onDeleteKb = { viewModel.openDialog(KnowledgeDialogState.DeleteKb(it)) },
                 )
             } else {
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                ) {
-                    KbDetailTab.entries.forEachIndexed { idx, tab ->
-                        SegmentedButton(
-                            selected = uiState.detailTab == tab,
-                            onClick = { viewModel.selectDetailTab(tab) },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = KbDetailTab.entries.size),
-                            label = { Text(tab.label, maxLines = 1) },
-                        )
-                    }
-                }
+                SegmentedPillTabs(
+                    items = KbDetailTab.entries,
+                    selectedItem = uiState.detailTab,
+                    labelProvider = { it.label },
+                    onSelect = viewModel::selectDetailTab,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
 
                 when (uiState.detailTab) {
                     KbDetailTab.DOCUMENTS -> KnowledgeDocumentsTab(
@@ -282,6 +275,11 @@ fun KnowledgeScreen(
                         }
                     },
                     actions = {
+                        ThemeToggleButton(
+                            onToggle = LocalOnToggleTheme.current,
+                            size = 40.dp,
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
                         if (selectedKb != null) {
                             FilledTonalButton(
                                 enabled = !busy,

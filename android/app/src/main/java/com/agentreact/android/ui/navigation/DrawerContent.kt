@@ -73,8 +73,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.ChatThreadItem
+import com.agentreact.android.ui.theme.BrandRhinoIcon
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlStatusBadge
+import com.agentreact.android.ui.theme.LocalSemanticColors
+import com.agentreact.android.ui.theme.SegmentedPillTabs
 
 enum class WorkspacePage {
     CHAT,
@@ -89,6 +92,7 @@ fun DrawerContent(
     activePage: WorkspacePage,
     threads: List<ChatThreadItem>,
     activeThreadId: String?,
+    onCloseDrawer: () -> Unit = {},
     onSelectPage: (WorkspacePage) -> Unit,
     onNewChat: () -> Unit,
     onSelectThread: (String) -> Unit,
@@ -146,9 +150,9 @@ fun DrawerContent(
 
     ModalDrawerSheet(
         modifier = Modifier
-            .width(308.dp)
+            .width(320.dp)
             .fillMaxHeight(),
-        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        drawerContainerColor = LocalSemanticColors.current.cardSurface,
         drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
         Column(
@@ -156,46 +160,53 @@ fun DrawerContent(
                 .fillMaxHeight()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            // 品牌头部
+            // 品牌头部（32dp 品牌图标 + headlineMedium 标题 + 36dp 关闭钮）
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(vertical = 4.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                BrandRhinoIcon(
+                    size = 32.dp,
+                    cornerRadius = 10.dp,
+                )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Universal Agent",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                FlStatusBadge(
-                    text = "v${BuildConfig.VERSION_NAME}",
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            dismissKeyboard()
+                            onCloseDrawer()
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭抽屉",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Button(
                 onClick = {
@@ -210,46 +221,23 @@ fun DrawerContent(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("开启新对话", fontWeight = FontWeight.SemiBold)
+                Text("新对话", style = MaterialTheme.typography.labelLarge)
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // 对齐网页端左侧边栏：「对话」与「知识库」主工作区切换
-            Surface(
-                shape = FlPillShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    SegmentTab(
-                        selected = activePage == WorkspacePage.CHAT,
-                        label = "对话",
-                        icon = Icons.Rounded.ChatBubbleOutline,
-                        onClick = {
-                            dismissKeyboard()
-                            exitBatchMode()
-                            onSelectPage(WorkspacePage.CHAT)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SegmentTab(
-                        selected = activePage == WorkspacePage.KNOWLEDGE,
-                        label = "知识库",
-                        icon = Icons.AutoMirrored.Rounded.MenuBook,
-                        onClick = {
-                            dismissKeyboard()
-                            exitBatchMode()
-                            onSelectPage(WorkspacePage.KNOWLEDGE)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
+            // 对话 / 知识库 双段胶囊滑动 Tab
+            SegmentedPillTabs(
+                items = listOf(WorkspacePage.CHAT, WorkspacePage.KNOWLEDGE),
+                selectedItem = if (activePage == WorkspacePage.KNOWLEDGE) WorkspacePage.KNOWLEDGE else WorkspacePage.CHAT,
+                labelProvider = { if (it == WorkspacePage.KNOWLEDGE) "知识库" else "对话" },
+                onSelect = { page ->
+                    dismissKeyboard()
+                    exitBatchMode()
+                    onSelectPage(page)
+                },
+                height = 38.dp,
+            )
 
             Spacer(modifier = Modifier.height(10.dp))
 

@@ -134,8 +134,13 @@ import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ThreadMessageItem
+import com.agentreact.android.ui.theme.BrandRhinoIcon
+import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalOnToggleTheme
+import com.agentreact.android.ui.theme.LocalSemanticColors
+import com.agentreact.android.ui.theme.ThemeToggleButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -365,83 +370,109 @@ fun ChatWorkspaceScreen(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                    ),
-                    navigationIcon = {
-                        IconButton(
-                            onClick = {
-                                dismissInputOverlays()
-                                onOpenDrawer()
-                            },
-                        ) {
-                            Icon(Icons.Rounded.Menu, contentDescription = "打开侧栏")
-                        }
-                    },
-                    title = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = threadTitle?.takeIf { it.isNotBlank() } ?: "Universal Agent",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val subtitleParts = buildList {
-                                if (mountedKbs.isNotEmpty()) add("知识库 ${mountedKbs.size}")
-                            }
-                            if (subtitleParts.isNotEmpty()) {
-                                Surface(
-                                    shape = FlPillShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                ) {
-                                    Text(
-                                        text = subtitleParts.joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
+                val onToggleTheme = LocalOnToggleTheme.current
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                        ),
+                        navigationIcon = {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .padding(start = 12.dp, end = 8.dp)
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        dismissInputOverlays()
+                                        onOpenDrawer()
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Menu,
+                                        contentDescription = "打开侧栏",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
-                        }
-                    },
-                    actions = {
-                        FilledTonalIconButton(
-                            onClick = {
-                                val nextOpen = !isInspectorOpen
-                                if (nextOpen) {
-                                    dismissInputOverlays()
+                        },
+                        title = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = threadTitle?.takeIf { it.isNotBlank() } ?: "Universal Agent",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitleParts = buildList {
+                                    if (mountedKbs.isNotEmpty()) add("知识库 ${mountedKbs.size}")
                                 }
-                                onInspectorOpenChange(nextOpen)
-                            },
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .size(36.dp),
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (isInspectorOpen) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                },
-                                contentColor = if (isInspectorOpen) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = PanelRightIcon,
-                                contentDescription = if (isInspectorOpen) "收起右侧面板" else "展开右侧面板",
-                                modifier = Modifier.size(19.dp),
+                                if (subtitleParts.isNotEmpty()) {
+                                    Surface(
+                                        shape = FlPillShape,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    ) {
+                                        Text(
+                                            text = subtitleParts.joinToString(" · "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        actions = {
+                            ThemeToggleButton(
+                                onToggle = onToggleTheme,
+                                size = 40.dp,
+                                containerColor = Color.Transparent,
                             )
-                        }
-                    },
-                )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            FilledTonalIconButton(
+                                onClick = {
+                                    val nextOpen = !isInspectorOpen
+                                    if (nextOpen) {
+                                        dismissInputOverlays()
+                                    }
+                                    onInspectorOpenChange(nextOpen)
+                                },
+                                modifier = Modifier
+                                    .padding(end = 12.dp)
+                                    .size(40.dp),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = if (isInspectorOpen) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                    contentColor = if (isInspectorOpen) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = PanelRightIcon,
+                                    contentDescription = if (isInspectorOpen) "收起右侧面板" else "展开右侧面板",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        },
+                    )
+                    androidx.compose.material3.HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        thickness = 1.dp,
+                    )
+                }
             },
             bottomBar = {
                 ChatComposerBar(
@@ -999,7 +1030,7 @@ private fun UserMessageBubble(
     var expanded by remember(message.id) { mutableStateOf(false) }
     var canExpand by remember(message.id) { mutableStateOf(false) }
     var menuOpen by remember(message.id) { mutableStateOf(false) }
-    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 8.dp)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1008,9 +1039,10 @@ private fun UserMessageBubble(
         Box {
             Surface(
                 shape = bubbleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 modifier = Modifier
-                    .widthIn(max = 300.dp)
+                    .widthIn(max = 320.dp)
                     .animateContentSize()
                     .clip(bubbleShape)
                     .combinedClickable(
@@ -1028,7 +1060,7 @@ private fun UserMessageBubble(
                     Text(
                         text = message.content,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = if (expanded) Int.MAX_VALUE else 4,
                         overflow = TextOverflow.Ellipsis,
                         onTextLayout = { layoutResult ->
@@ -1037,17 +1069,17 @@ private fun UserMessageBubble(
                             }
                         },
                         modifier = Modifier.padding(
-                            start = 15.dp,
-                            top = 10.dp,
-                            end = if (canExpand) 30.dp else 15.dp,
-                            bottom = if (canExpand) 14.dp else 10.dp,
+                            start = 16.dp,
+                            top = 12.dp,
+                            end = if (canExpand) 32.dp else 16.dp,
+                            bottom = if (canExpand) 14.dp else 12.dp,
                         ),
                     )
                     if (canExpand) {
                         Icon(
                             imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                             contentDescription = if (expanded) "收起" else "展开全部",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 8.dp, bottom = 6.dp)
@@ -1134,16 +1166,30 @@ private fun AssistantMessageBlock(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // 助手标识行：28dp 圆形品牌头像 + Universal Agent
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BrandRhinoIcon(size = 28.dp, circular = true)
+            Text(
+                text = "Universal Agent",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+
         if (!message.reasoning.isNullOrBlank()) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+                shape = FlInnerShape,
+                color = LocalSemanticColors.current.cardSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .animateContentSize()
+                    .clip(FlInnerShape)
                     .clickable { reasoningExpanded = !reasoningExpanded },
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -1151,25 +1197,16 @@ private fun AssistantMessageBlock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Psychology,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Psychology,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Text(
                             text = if (isStreamingThis && message.content.isBlank()) "深度思考中…" else "已深度思考",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                         )
                         Icon(
