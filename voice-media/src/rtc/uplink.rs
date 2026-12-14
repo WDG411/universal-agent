@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
 use crate::asr_pipeline::{AsrPipelineFactory, FinalUtterance};
-use crate::audio::compute_rms;
+use crate::audio::{compute_rms, OUTPUT_SAMPLE_RATE_HZ};
 use crate::playback::PlaybackBuffer;
 use crate::rtc::room_session::touch_activity;
 use crate::rtc::SignalingBus;
@@ -21,6 +21,7 @@ use crate::turn_detector::{DualTurnDetectorClient, MAX_TURN_AUDIO_SAMPLES_16K};
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_uplink_audio_pipeline(
     room_name: String,
+    session_id: String,
     mut stream: NativeAudioStream,
     asr_factory: AsrPipelineFactory,
     turn_detector: DualTurnDetectorClient,
@@ -53,10 +54,12 @@ pub(crate) fn spawn_uplink_audio_pipeline(
         let mut active_asr_turn_seq: u64 = 1;
         let mut turn_check_fired = false;
         let mut last_turn_prob: f32 = 0.0;
-        // Discard the first 240ms of a freshly subscribed WebRTC uplink track so Android
-        // AudioRecord/HAL route-switch pops never trigger a false Turn-1 VAD onset.
-        const INITIAL_TRACK_SETTLE_MS: u32 = 240;
+        // Discard the first 100ms of a freshly subscribed WebRTC uplink track so residual
+        // mic-open pops never trigger a false Turn-1 VAD onset, then emit SessionReady once
+        // the ASR pipeline is 100% live and no longer dropping frames.
+        const INITIAL_TRACK_SETTLE_MS: u32 = 100;
         let mut ingested_ms: u32 = 0;
+        let mut session_ready_emitted = false;
 
         loop {
             let maybe_frame = tokio::select! {
@@ -95,7 +98,29 @@ pub(crate) fn spawn_uplink_audio_pipeline(
             let frame_ms = ((pcm.len() as u64 * 1000) / 16_000).max(10) as u32;
             if ingested_ms < INITIAL_TRACK_SETTLE_MS {
                 ingested_ms = ingested_ms.saturating_add(frame_ms);
+                if ingested_ms >= INITIAL_TRACK_SETTLE_MS && !session_ready_emitted {
+                    session_ready_emitted = true;
+                    signaling
+                        .publish(SignalingPayload::SessionReady {
+                            session_id: session_id.clone(),
+                            output_sample_rate: OUTPUT_SAMPLE_RATE_HZ,
+                        })
+                        .await;
+                    eprintln!(
+                        "[voice-media] room={} uplink settle complete ({}ms), SessionReady emitted",
+                        room_name, ingested_ms
+                    );
+                }
                 continue;
+            }
+            if !session_ready_emitted {
+                session_ready_emitted = true;
+                signaling
+                    .publish(SignalingPayload::SessionReady {
+                        session_id: session_id.clone(),
+                        output_sample_rate: OUTPUT_SAMPLE_RATE_HZ,
+                    })
+                    .await;
             }
 
             let client_asr = session_state

@@ -19,7 +19,6 @@ use crate::rtc::turn_executor::spawn_turn_executor;
 use crate::rtc::uplink::spawn_uplink_audio_pipeline;
 use crate::rtc::SignalingBus;
 use crate::rtc_control::{handle_client_control_frame, MutableSessionState};
-use crate::signaling::SignalingPayload;
 
 const ROOM_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -116,16 +115,6 @@ pub(crate) async fn run_room_session(
         session_cancel.clone(),
     );
 
-    // If a remote participant is already in the room, greet with session_ready.
-    if !room.remote_participants().is_empty() {
-        signaling
-            .publish(SignalingPayload::SessionReady {
-                session_id: req.session_id.clone(),
-                output_sample_rate: OUTPUT_SAMPLE_RATE_HZ,
-            })
-            .await;
-    }
-
     let mut saw_remote_participant = !room.remote_participants().is_empty();
     let mut active_uplink_cancel: Option<CancellationToken> = None;
 
@@ -179,12 +168,6 @@ pub(crate) async fn run_room_session(
                     room_name,
                     p.identity()
                 );
-                signaling
-                    .publish(SignalingPayload::SessionReady {
-                        session_id: req.session_id.clone(),
-                        output_sample_rate: OUTPUT_SAMPLE_RATE_HZ,
-                    })
-                    .await;
             }
             RoomEvent::ParticipantDisconnected(p) => {
                 eprintln!(
@@ -222,6 +205,7 @@ pub(crate) async fn run_room_session(
                 let audio_stream = NativeAudioStream::new(remote_audio.rtc_track(), 16_000, 1);
                 spawn_uplink_audio_pipeline(
                     room_name.clone(),
+                    req.session_id.clone(),
                     audio_stream,
                     engine.cfg.asr_factory.clone(),
                     engine.turn_detector.clone(),
@@ -234,14 +218,6 @@ pub(crate) async fn run_room_session(
                     last_activity.clone(),
                     uplink_cancel,
                 );
-                // Re-emit SessionReady once uplink ASR is actively subscribed so clients know
-                // the server is ready to hear the user's very first utterance.
-                signaling
-                    .publish(SignalingPayload::SessionReady {
-                        session_id: req.session_id.clone(),
-                        output_sample_rate: OUTPUT_SAMPLE_RATE_HZ,
-                    })
-                    .await;
             }
             RoomEvent::DataReceived { payload, .. } => {
                 touch_activity(&last_activity);
