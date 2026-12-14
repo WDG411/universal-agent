@@ -20,7 +20,7 @@ const GREETING_REPLIES: &[&str] = &[
     "嗨，你好！随时可以开始，想聊什么直接说就行。",
 ];
 
-const PREWARM_VOICES: &[&str] = &["my_voice", "my_voice_calm"];
+const PREWARM_VOICES: &[&str] = &["my_voice", "my_voice_calm", "my_voice_bright"];
 
 #[derive(Debug, Clone)]
 pub struct CachedGreeting {

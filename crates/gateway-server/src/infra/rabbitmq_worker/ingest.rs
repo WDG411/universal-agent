@@ -1,18 +1,20 @@
 //! Consumer 2 (`q.knowledge.ingest`) and Markdown parent-child chunking helpers.
 
-use crate::infra::milvus_v2::{MilvusChunkRecord, MilvusV2Client};
+use std::time::Duration;
+
+use crate::infra::milvus_v2::{embed_texts_with_fallback, MilvusChunkRecord};
 use crate::infra::redis_pool::RedisPool;
 use crate::pg::{pg_quote, PgClient};
 
 use super::consumers::{run_idempotent, truncate_utf8};
 use super::{
-    DEFAULT_EMBEDDING_DIM, DEFAULT_MILVUS_KB_COLLECTION, KnowledgeIngestPayload,
-    QUEUE_KNOWLEDGE_INGEST, WorkerDeps,
+    DEFAULT_MILVUS_KB_COLLECTION, KnowledgeIngestPayload, QUEUE_KNOWLEDGE_INGEST, WorkerDeps,
 };
 
 const INGEST_LEASE_SECS: i64 = 300;
 const MILVUS_UPSERT_BATCH_SIZE: usize = 64;
 const MAX_MILVUS_CHUNK_BYTES: usize = 4000;
+const MINERU_TIMEOUT_SECS: u64 = 120;
 
 // ============================================================================
 // Consumer 2: q.knowledge.ingest
@@ -76,7 +78,8 @@ fn execute_knowledge_ingest(
         .as_ref()
         .ok_or_else(|| "minio client unavailable for knowledge ingest".to_string())?;
     let raw_bytes = minio.get_object(&payload.bucket, &payload.object_key)?;
-    let extracted_text = extract_utf8_text(&raw_bytes);
+    let extracted_text =
+        extract_document_text(&raw_bytes, &payload.file_name, &payload.mime_type)?;
     let parent_chunks = chunk_markdown_parent_child(&extracted_text, &payload.file_name);
 
     // Replace existing parent chunks for idempotent re-ingestion.
@@ -85,7 +88,7 @@ fn execute_knowledge_ingest(
     );
     deps.pg.execute(&delete_parents_sql)?;
 
-    let mut milvus_records: Vec<MilvusChunkRecord> = Vec::new();
+    let mut pending_chunks: Vec<(String, String, String)> = Vec::new();
     let mut global_child_idx: usize = 0;
 
     for (p_idx, parent) in parent_chunks.iter().enumerate() {
@@ -107,24 +110,32 @@ fn execute_knowledge_ingest(
 
         for child_text in &parent.children {
             let chunk_text = truncate_utf8(child_text, MAX_MILVUS_CHUNK_BYTES);
-            let dense_vector =
-                MilvusV2Client::deterministic_text_embedding(&chunk_text, DEFAULT_EMBEDDING_DIM);
             let chunk_id = truncate_utf8(&format!("{}:{}", payload.doc_id, global_child_idx), 128);
-            milvus_records.push(MilvusChunkRecord {
-                id: chunk_id,
-                user_id: payload.user_id,
-                kb_id: payload.kb_id.clone(),
-                doc_id: payload.doc_id.clone(),
-                parent_id: parent_id.clone(),
-                chunk_text,
-                dense_vector,
-            });
+            pending_chunks.push((chunk_id, parent_id.clone(), chunk_text));
             global_child_idx += 1;
         }
     }
 
+    let chunk_texts: Vec<String> = pending_chunks.iter().map(|(_, _, t)| t.clone()).collect();
+    let (vectors, vector_dim) =
+        embed_texts_with_fallback(Some(&deps.pg), &payload.embedding_model, &chunk_texts);
+
+    let milvus_records: Vec<MilvusChunkRecord> = pending_chunks
+        .into_iter()
+        .zip(vectors)
+        .map(|((id, parent_id, chunk_text), dense_vector)| MilvusChunkRecord {
+            id,
+            user_id: payload.user_id,
+            kb_id: payload.kb_id.clone(),
+            doc_id: payload.doc_id.clone(),
+            parent_id,
+            chunk_text,
+            dense_vector,
+        })
+        .collect();
+
     if let Some(milvus) = deps.milvus.as_ref() {
-        milvus.ensure_collection(DEFAULT_MILVUS_KB_COLLECTION, DEFAULT_EMBEDDING_DIM)?;
+        milvus.ensure_collection(DEFAULT_MILVUS_KB_COLLECTION, vector_dim)?;
         let _ = milvus.delete_by_doc_id(DEFAULT_MILVUS_KB_COLLECTION, &payload.doc_id);
         for batch in milvus_records.chunks(MILVUS_UPSERT_BATCH_SIZE) {
             let _ = milvus.upsert_chunks(DEFAULT_MILVUS_KB_COLLECTION, batch)?;
@@ -191,25 +202,18 @@ fn push_knowledge_stream_event(
         return;
     };
     let stream_key = format!("stream:knowledge:{}", payload.user_id);
-    let parent_str = parent_chunks.to_string();
-    let child_str = child_chunks.to_string();
-    let err_str = error.unwrap_or("");
-    let fields: [(&str, &str); 7] = [
-        ("event", "knowledge_ingest"),
-        ("kb_id", &payload.kb_id),
-        ("doc_id", &payload.doc_id),
-        ("file_name", &payload.file_name),
-        ("status", status),
-        ("parent_chunks", &parent_str),
-        ("child_chunks", &child_str),
-    ];
-    if err_str.is_empty() {
-        let _ = pool.xadd_raw(&stream_key, &fields, Some(500));
-    } else {
-        let mut with_err = fields.to_vec();
-        with_err.push(("error", err_str));
-        let _ = pool.xadd_raw(&stream_key, &with_err, Some(500));
-    }
+    let json_payload = serde_json::json!({
+        "kb_id": payload.kb_id,
+        "doc_id": payload.doc_id,
+        "file_name": payload.file_name,
+        "status": status,
+        "parent_chunks": parent_chunks,
+        "child_chunks": child_chunks,
+        "error": error,
+    })
+    .to_string();
+    let fields: [(&str, &str); 2] = [("event", "document_status"), ("data", &json_payload)];
+    let _ = pool.xadd_raw(&stream_key, &fields, Some(500));
 }
 
 // ============================================================================
@@ -223,9 +227,136 @@ pub(super) struct ParentChunkDraft {
     pub(super) children: Vec<String>,
 }
 
-fn extract_utf8_text(bytes: &[u8]) -> String {
+fn is_binary_document(bytes: &[u8], file_name: &str, mime_type: &str) -> bool {
+    let is_pdf_magic = bytes.starts_with(b"%PDF-");
+    let is_zip_magic = bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06");
+    let is_ole_magic = bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    if is_pdf_magic || is_zip_magic || is_ole_magic {
+        return true;
+    }
+    let name_l = file_name.trim().to_ascii_lowercase();
+    let mime_l = mime_type.trim().to_ascii_lowercase();
+    let ext_binary = name_l.ends_with(".pdf")
+        || name_l.ends_with(".docx")
+        || name_l.ends_with(".pptx")
+        || name_l.ends_with(".xlsx")
+        || name_l.ends_with(".doc")
+        || name_l.ends_with(".ppt");
+    let mime_binary = mime_l.contains("application/pdf")
+        || mime_l.contains("officedocument")
+        || mime_l.contains("msword")
+        || mime_l.contains("ms-powerpoint");
+    ext_binary || mime_binary
+}
+
+fn call_mineru_parse_api(
+    mineru_url: &str,
+    raw_bytes: &[u8],
+    file_name: &str,
+    mime_type: &str,
+) -> Result<String, String> {
+    let boundary = "----AgentReactMinerUBoundary7f3e9a";
+    let safe_file_name = if file_name.trim().is_empty() {
+        "document.bin"
+    } else {
+        file_name.trim()
+    };
+    let safe_mime = if mime_type.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        mime_type.trim()
+    };
+
+    let mut body = Vec::with_capacity(raw_bytes.len() + 256);
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"{safe_file_name}\"\r\nContent-Type: {safe_mime}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(raw_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(MINERU_TIMEOUT_SECS))
+        .build()
+        .map_err(|e| format!("failed to build MinerU HTTP client: {e}"))?;
+
+    let mut req = client
+        .post(mineru_url.trim())
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body);
+
+    if let Some(token) = std::env::var("MINERU_API_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("MINERU_TOKEN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+
+    let resp = req
+        .send()
+        .map_err(|e| format!("MinerU request failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let resp_text = resp.text().unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(format!("MinerU returned HTTP {status}: {resp_text}"));
+    }
+
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&resp_text) {
+        let extracted = json
+            .get("md_content")
+            .and_then(|v| v.as_str())
+            .or_else(|| json.get("markdown").and_then(|v| v.as_str()))
+            .or_else(|| json.get("content").and_then(|v| v.as_str()))
+            .or_else(|| json.get("text").and_then(|v| v.as_str()))
+            .or_else(|| {
+                json.get("data")
+                    .and_then(|d| {
+                        d.get("md_content")
+                            .or_else(|| d.get("markdown"))
+                            .or_else(|| d.get("content"))
+                    })
+                    .and_then(|v| v.as_str())
+            })
+            .unwrap_or("")
+            .trim();
+        if !extracted.is_empty() {
+            return Ok(extracted.replace("\r\n", "\n"));
+        }
+        return Err("MinerU response contained empty markdown content".to_string());
+    }
+
+    let plain = resp_text.trim();
+    if plain.is_empty() {
+        return Err("MinerU returned empty body".to_string());
+    }
+    Ok(plain.replace("\r\n", "\n"))
+}
+
+pub(super) fn extract_document_text(
+    bytes: &[u8],
+    file_name: &str,
+    mime_type: &str,
+) -> Result<String, String> {
+    if is_binary_document(bytes, file_name, mime_type) {
+        let mineru_url = std::env::var("MINERU_API_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(url) = mineru_url {
+            return call_mineru_parse_api(&url, bytes, file_name, mime_type);
+        }
+        return Err("PDF/Office 二进制解析需配置 MINERU_API_URL".to_string());
+    }
     let lossy = String::from_utf8_lossy(bytes);
-    lossy.replace('\0', "").replace("\r\n", "\n")
+    Ok(lossy.replace('\0', "").replace("\r\n", "\n"))
 }
 
 pub(super) fn chunk_markdown_parent_child(text: &str, file_name: &str) -> Vec<ParentChunkDraft> {
@@ -354,4 +485,37 @@ fn format_pg_text_array(items: &[String]) -> String {
     }
     let elems: Vec<String> = items.iter().map(|s| pg_quote(s)).collect();
     format!("ARRAY[{}]::text[]", elems.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_document_text_allows_plain_markdown() {
+        let md = b"# Title\r\nHello world\r\n";
+        let text = extract_document_text(md, "notes.md", "text/markdown").expect("plain md");
+        assert_eq!(text, "# Title\nHello world\n");
+    }
+
+    #[test]
+    fn test_extract_document_text_rejects_binary_pdf_and_docx_without_mineru() {
+        if std::env::var("MINERU_API_URL")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let pdf_err = extract_document_text(b"%PDF-1.7\n\xFF\xFE", "report.pdf", "application/pdf")
+            .expect_err("pdf without mineru must error");
+        assert!(pdf_err.contains("MINERU_API_URL"));
+
+        let docx_err = extract_document_text(
+            b"PK\x03\x04\x14\x00\x06\x00",
+            "doc.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        .expect_err("docx without mineru must error");
+        assert!(docx_err.contains("MINERU_API_URL"));
+    }
 }

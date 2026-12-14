@@ -186,12 +186,14 @@ impl GatewayApp {
         if !has_leading_system {
             let mut sys_prompt =
                 ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt);
-            // Hot long-term memory recall from Redis (<5ms, fail-open).
-            let memories = self.redis_cache.get_user_memories(&principal.user_id);
-            if !memories.is_empty() {
-                sys_prompt.push_str("\n\n[用户长期记忆]\n");
-                for (k, v) in memories.into_iter().take(6) {
-                    sys_prompt.push_str(&format!("- {}: {}\n", k, v));
+            // Hot long-term memory recall from Redis (<5ms, fail-open; isolated from voice hot path).
+            if !voice_mode {
+                let memories = self.redis_cache.get_user_memories(&principal.user_id);
+                if !memories.is_empty() {
+                    sys_prompt.push_str("\n\n[用户长期记忆]\n");
+                    for (k, v) in memories.into_iter().take(6) {
+                        sys_prompt.push_str(&format!("- {}: {}\n", k, v));
+                    }
                 }
             }
             // Milvus RAG injection (disabled in voice mode by default; opt-in via VOICE_RAG_ENABLED=true).
@@ -203,11 +205,12 @@ impl GatewayApp {
                     self.milvus_v2.as_ref(),
                     principal.user_id.trim().parse::<i64>(),
                 ) {
-                    let query_vec =
-                        crate::infra::milvus_v2::MilvusV2Client::deterministic_text_embedding(
-                            content,
-                            crate::infra::rabbitmq_worker::DEFAULT_EMBEDDING_DIM,
-                        );
+                    let (vecs, _dim) = crate::infra::milvus_v2::embed_texts_with_fallback(
+                        self.pg.as_ref(),
+                        "",
+                        &[content.to_string()],
+                    );
+                    let query_vec = vecs.into_iter().next().unwrap_or_default();
                     if let Ok(hits) = milvus.search_chunks(
                         crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
                         uid,
