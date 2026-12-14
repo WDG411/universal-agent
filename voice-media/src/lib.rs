@@ -1,10 +1,9 @@
-//! `voice-media` — Independent low-latency real-time voice media engine for agent-react.
-//!
-//! Pure Rust standard library (zero external crate dependencies) with trait abstractions
-//! for LiveKit tracks, ONNX Runtime (Silero VAD / Semantic Turn Detector), and `ai-engine` gRPC.
+//! Low-latency Rust LiveKit WebRTC media gateway for agent-react v2.
 
+pub mod asr_sherpa;
 pub mod audio;
 pub mod livekit_bridge;
+pub mod rtc_engine;
 pub mod session;
 pub mod signaling;
 pub mod turn;

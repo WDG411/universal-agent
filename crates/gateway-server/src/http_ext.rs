@@ -770,13 +770,32 @@ impl GatewayApp {
             Err(resp) => return resp,
         };
         let json = parse_json(&req.body).unwrap_or(crate::json::JsonValue::Null);
-        let voice_id = json.get_str("voice_id").unwrap_or("").trim();
-        let conv_id = json.get_str("conversation_id").unwrap_or("default");
+        let voice_id = json
+            .get_str("voice_id")
+            .or_else(|| json.get_str("system_model_id"))
+            .unwrap_or("")
+            .trim();
+        let conv_id = json
+            .get_str("conversation_id")
+            .or_else(|| json.get_str("thread_id"))
+            .unwrap_or("default")
+            .trim();
+        let speed = match json.get("speed") {
+            Some(crate::json::JsonValue::Number(n)) if n.is_finite() && *n > 0.25 && *n <= 3.0 => *n,
+            _ => 1.0,
+        };
+        let user_jwt = req
+            .header("authorization")
+            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
         let now = unix_now_secs();
         let session_id = format!("vs_{}_{}", principal.user_id, now);
         let room_name = format!("room_{}_{}", conv_id, now);
         let livekit_url = std::env::var("LIVEKIT_PUBLIC_URL")
-            .unwrap_or_else(|_| "wss://agent.wdg.ccwu.cc/rtc".to_string());
+            .unwrap_or_else(|_| "wss://agent.wdg.ccwu.cc/livekit".to_string());
         let api_key = std::env::var("LIVEKIT_API_KEY").unwrap_or_default();
         let api_secret = std::env::var("LIVEKIT_API_SECRET").unwrap_or_default();
 
@@ -794,6 +813,48 @@ impl GatewayApp {
             Ok(t) => t,
             Err(e) => return HttpResponse::error(500, "LIVEKIT_TOKEN_ERROR", &e),
         };
+
+        // Dispatch pure-Rust voice-media agent into the LiveKit room
+        if let Ok(agent_token) =
+            voice_pg::mint_livekit_jwt(&api_key, &api_secret, &room_name, "agent_voice", 3600)
+        {
+            let internal_lk_raw = std::env::var("LIVEKIT_URL")
+                .unwrap_or_else(|_| "ws://127.0.0.1:7880".to_string());
+            let internal_lk_url = if let Some(rest) = internal_lk_raw.strip_prefix("http://") {
+                format!("ws://{}", rest)
+            } else if let Some(rest) = internal_lk_raw.strip_prefix("https://") {
+                format!("wss://{}", rest)
+            } else {
+                internal_lk_raw
+            };
+            let media_bind = std::env::var("VOICE_MEDIA_GRPC_ADDR")
+                .or_else(|_| std::env::var("VOICE_MEDIA_BIND"))
+                .unwrap_or_else(|_| "127.0.0.1:18201".to_string());
+            let media_host = media_bind
+                .trim()
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .to_string();
+            let app_secret = std::env::var("APP_SECRET_KEY").unwrap_or_default();
+            let join_payload = format!(
+                r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{}}}"#,
+                json_string(&session_id),
+                json_string(&room_name),
+                json_string(&internal_lk_url),
+                json_string(&agent_token),
+                json_string(&user_jwt),
+                json_string(conv_id),
+                json_string(voice_id),
+                speed,
+            );
+            if let Err(err) = dispatch_voice_media_join(&media_host, &app_secret, &join_payload) {
+                eprintln!(
+                    "[gateway] failed to dispatch voice-media join for room={}: {}",
+                    room_name, err
+                );
+            }
+        }
 
         HttpResponse::json(
             200,
@@ -1348,4 +1409,41 @@ impl GatewayApp {
             }
         }
     }
+}
+
+fn dispatch_voice_media_join(host: &str, secret: &str, body: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    let addr = host
+        .to_socket_addrs()
+        .map_err(|e| format!("resolve {} failed: {}", host, e))?
+        .next()
+        .ok_or_else(|| format!("no address resolved for {}", host))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| format!("connect {} failed: {}", host, e))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+
+    let req_bytes = format!(
+        "POST /v1/sessions/join HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nX-Internal-Secret: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        host,
+        secret,
+        body.len(),
+        body,
+    );
+    stream
+        .write_all(req_bytes.as_bytes())
+        .map_err(|e| format!("write failed: {}", e))?;
+    let _ = stream.flush();
+
+    let mut resp = Vec::new();
+    let _ = stream.read_to_end(&mut resp);
+    let head = String::from_utf8_lossy(&resp);
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") && !status_line.contains(" 202 ") {
+        return Err(format!("voice-media returned: {}", status_line));
+    }
+    Ok(())
 }

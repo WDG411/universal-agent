@@ -1,12 +1,19 @@
 use std::env;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+use voice_media::asr_sherpa::SherpaRecognizer;
 use voice_media::audio::{
     compute_rms, resample_16k_to_24k, FadeEnvelope, RingAudioBuffer, DEFAULT_FRAME_SAMPLES_16K,
     DEFAULT_FRAME_SAMPLES_24K, DEFAULT_PREROLL_MS, OUTPUT_SAMPLE_RATE_HZ,
 };
 use voice_media::livekit_bridge::{AudioFramePump, LiveKitRoomConfig};
+use voice_media::rtc_engine::{
+    JoinSessionRequest, LeaveSessionRequest, VoiceEngine, VoiceEngineConfig,
+};
 use voice_media::signaling::{SignalingPayload, VoiceSignalingEvent};
 use voice_media::turn::{BargeInAction, BargeInController, TurnConfig};
 use voice_media::vad::{
@@ -45,7 +52,7 @@ fn parse_cli_args(args: &[String]) -> Result<RunMode, String> {
             "--bind" => {
                 i += 1;
                 if i >= args.len() {
-                    return Err(String::from("--bind requires an address (e.g. 127.0.0.1:19890)"));
+                    return Err(String::from("--bind requires an address (e.g. 127.0.0.1:18201)"));
                 }
                 bind_addr = args[i].clone();
             }
@@ -77,7 +84,6 @@ fn parse_cli_args(args: &[String]) -> Result<RunMode, String> {
 }
 
 fn run_startup_self_check() -> Result<(), String> {
-    // 1. Audio DSP check: 280ms pre-roll ring buffer, RMS, 16k->24k resample, 30ms fade envelope.
     let mut ring = RingAudioBuffer::default_preroll_16k();
     let frame_16k = vec![8_000i16; DEFAULT_FRAME_SAMPLES_16K];
     ring.push_frame(&frame_16k);
@@ -92,7 +98,6 @@ fn run_startup_self_check() -> Result<(), String> {
     env.trigger_fade_out(30);
     env.apply_in_place(&mut frame_24k);
 
-    // 2. VAD + Semantic Turn Boundary tracker check.
     let mut tracker = TurnBoundaryTracker::new(
         TurnBoundaryConfig::default(),
         EnergyAcousticVad::default(),
@@ -102,7 +107,6 @@ fn run_startup_self_check() -> Result<(), String> {
         return Err("VAD boundary tracker self-check failed".to_string());
     }
 
-    // 3. Two-stage barge-in state machine check.
     let cfg = TurnConfig::default();
     let mut ctrl = BargeInController::new(cfg);
     ctrl.start_speaking();
@@ -110,7 +114,6 @@ fn run_startup_self_check() -> Result<(), String> {
         return Err("barge-in SoftPause self-check failed".to_string());
     }
 
-    // 4. LiveKit DataChannel JSON signaling round-trip check.
     let ready = VoiceSignalingEvent::new(
         1,
         0,
@@ -125,7 +128,6 @@ fn run_startup_self_check() -> Result<(), String> {
         return Err("signaling JSON round-trip self-check failed".to_string());
     }
 
-    // 5. LiveKit bridge config & 24kHz audio frame pump check.
     LiveKitRoomConfig::default()
         .validate()
         .map_err(|e| e.to_string())?;
@@ -138,10 +140,49 @@ fn run_startup_self_check() -> Result<(), String> {
     Ok(())
 }
 
-fn handle_http_connection(mut stream: TcpStream) -> Result<(), String> {
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+fn init_sherpa_asr() -> Option<Arc<SherpaRecognizer>> {
+    let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let lib_dir = env::var("SHERPA_ONNX_LIB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/sherpa-c-api/lib"));
+    let model_dir = env::var("VOICE_STREAMING_ASR_MODEL_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/streaming-zipformer-zh-en"));
+
+    if !lib_dir.is_dir() || !model_dir.is_dir() {
+        eprintln!(
+            "[voice-media] Sherpa ASR skipped (lib_dir={} model_dir={})",
+            lib_dir.display(),
+            model_dir.display()
+        );
+        return None;
+    }
+
+    match SherpaRecognizer::load(&lib_dir, &model_dir, 4) {
+        Ok(rec) => {
+            println!(
+                "agent-react voice-media loaded Sherpa-ONNX streaming Zipformer from {}",
+                model_dir.display()
+            );
+            Some(rec)
+        }
+        Err(err) => {
+            eprintln!("[voice-media] Sherpa-ONNX load failed: {}", err);
+            None
+        }
+    }
+}
+
+async fn handle_http_connection(
+    mut stream: TcpStream,
+    engine: VoiceEngine,
+    internal_secret: String,
+) -> Result<(), String> {
+    let (read_half, mut write_half) = stream.split();
+    let mut reader = BufReader::new(read_half);
+
     let mut req_line = String::new();
-    let n = reader.read_line(&mut req_line).map_err(|e| e.to_string())?;
+    let n = reader.read_line(&mut req_line).await.map_err(|e| e.to_string())?;
     if n == 0 {
         return Ok(());
     }
@@ -152,36 +193,47 @@ fn handle_http_connection(mut stream: TcpStream) -> Result<(), String> {
     let path = raw_path.split('?').next().unwrap_or("/");
 
     let mut content_len: usize = 0;
+    let mut auth_header = String::new();
     loop {
         let mut line = String::new();
-        let read_len = reader.read_line(&mut line).map_err(|e| e.to_string())?;
+        let read_len = reader.read_line(&mut line).await.map_err(|e| e.to_string())?;
         if read_len == 0 || line == "\r\n" || line == "\n" {
             break;
         }
-        if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-length:") {
             content_len = rest.trim().parse::<usize>().unwrap_or(0);
+        } else if lower.starts_with("x-internal-secret:") {
+            if let Some((_, val)) = line.split_once(':') {
+                auth_header = val.trim().to_string();
+            }
         }
     }
 
     let mut body = vec![0u8; content_len.min(1024 * 1024)];
     if !body.is_empty() {
-        reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+        reader.read_exact(&mut body).await.map_err(|e| e.to_string())?;
     }
 
     let (status_line, resp_body) = match (method, path) {
         ("GET", "/health") | ("GET", "/healthz") => (
             "HTTP/1.1 200 OK",
             format!(
-                "{{\"status\":\"ok\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"preroll_ms\":{}}}",
-                OUTPUT_SAMPLE_RATE_HZ, DEFAULT_PREROLL_MS
+                "{{\"status\":\"ok\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"preroll_ms\":{},\"asr_ready\":{},\"active_sessions\":{}}}",
+                OUTPUT_SAMPLE_RATE_HZ,
+                DEFAULT_PREROLL_MS,
+                engine.asr_ready(),
+                engine.active_sessions(),
             ),
         ),
         ("GET", "/readyz") => match run_startup_self_check() {
             Ok(()) => (
                 "HTTP/1.1 200 OK",
                 format!(
-                    "{{\"status\":\"ready\",\"service\":\"voice-media\",\"output_sample_rate\":{}}}",
-                    OUTPUT_SAMPLE_RATE_HZ
+                    "{{\"status\":\"ready\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"asr_ready\":{},\"active_sessions\":{}}}",
+                    OUTPUT_SAMPLE_RATE_HZ,
+                    engine.asr_ready(),
+                    engine.active_sessions(),
                 ),
             ),
             Err(err) => (
@@ -202,6 +254,56 @@ fn handle_http_connection(mut stream: TcpStream) -> Result<(), String> {
                 ),
             }
         }
+        ("POST", "/v1/sessions/join") => {
+            if !internal_secret.is_empty() && auth_header != internal_secret {
+                (
+                    "HTTP/1.1 401 Unauthorized",
+                    "{\"status\":\"unauthorized\"}".to_string(),
+                )
+            } else {
+                match serde_json::from_slice::<JoinSessionRequest>(&body) {
+                    Ok(req) => {
+                        let resp = engine.spawn_session(req);
+                        (
+                            "HTTP/1.1 200 OK",
+                            serde_json::to_string(&resp).unwrap_or_else(|_| "{\"status\":\"joining\"}".to_string()),
+                        )
+                    }
+                    Err(err) => (
+                        "HTTP/1.1 400 Bad Request",
+                        format!(
+                            "{{\"status\":\"invalid\",\"error\":{}}}",
+                            serde_json::to_string(&err.to_string()).unwrap_or_else(|_| "\"bad json\"".to_string())
+                        ),
+                    ),
+                }
+            }
+        }
+        ("POST", "/v1/sessions/leave") => {
+            if !internal_secret.is_empty() && auth_header != internal_secret {
+                (
+                    "HTTP/1.1 401 Unauthorized",
+                    "{\"status\":\"unauthorized\"}".to_string(),
+                )
+            } else {
+                match serde_json::from_slice::<LeaveSessionRequest>(&body) {
+                    Ok(req) => {
+                        let removed = engine.leave_session(&req.room_name);
+                        (
+                            "HTTP/1.1 200 OK",
+                            format!("{{\"status\":\"ok\",\"removed\":{}}}", removed),
+                        )
+                    }
+                    Err(err) => (
+                        "HTTP/1.1 400 Bad Request",
+                        format!(
+                            "{{\"status\":\"invalid\",\"error\":{}}}",
+                            serde_json::to_string(&err.to_string()).unwrap_or_else(|_| "\"bad json\"".to_string())
+                        ),
+                    ),
+                }
+            }
+        }
         _ => (
             "HTTP/1.1 404 Not Found",
             String::from("{\"status\":\"not_found\"}"),
@@ -214,18 +316,34 @@ fn handle_http_connection(mut stream: TcpStream) -> Result<(), String> {
         resp_body.len(),
         resp_body
     );
-    stream
+    write_half
         .write_all(response.as_bytes())
+        .await
         .map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
+    write_half.flush().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
-fn serve_on_listener(listener: TcpListener, max_requests: Option<usize>) -> Result<usize, String> {
+async fn serve_on_listener(
+    listener: TcpListener,
+    engine: VoiceEngine,
+    internal_secret: String,
+    max_requests: Option<usize>,
+) -> Result<usize, String> {
     let mut handled: usize = 0;
-    for incoming in listener.incoming() {
-        let stream = incoming.map_err(|e| e.to_string())?;
-        handle_http_connection(stream)?;
+    loop {
+        let (stream, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let eng = engine.clone();
+        let sec = internal_secret.clone();
+        if max_requests.is_some() {
+            handle_http_connection(stream, eng, sec).await?;
+        } else {
+            tokio::spawn(async move {
+                if let Err(err) = handle_http_connection(stream, eng, sec).await {
+                    eprintln!("[voice-media] http connection error: {}", err);
+                }
+            });
+        }
         handled += 1;
         if let Some(limit) = max_requests {
             if handled >= limit {
@@ -268,25 +386,51 @@ fn main() {
             bind_addr,
             max_requests,
         } => {
-            let listener = match TcpListener::bind(&bind_addr) {
-                Ok(l) => l,
-                Err(err) => {
-                    eprintln!("agent-react voice-media bind '{}' FAILED: {}", bind_addr, err);
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+
+            rt.block_on(async move {
+                let asr = init_sherpa_asr();
+                let gateway_base_url = env::var("GATEWAY_BASE_URL")
+                    .unwrap_or_else(|_| "http://127.0.0.1:18000".to_string());
+                let cosyvoice_base_url = env::var("COSYVOICE_ENDPOINT")
+                    .unwrap_or_else(|_| "http://127.0.0.1:19880".to_string());
+                let app_secret_key = env::var("APP_SECRET_KEY").unwrap_or_default();
+
+                let engine = VoiceEngine::new(VoiceEngineConfig {
+                    gateway_base_url,
+                    cosyvoice_base_url,
+                    app_secret_key: app_secret_key.clone(),
+                    asr,
+                });
+
+                let listener = match TcpListener::bind(&bind_addr).await {
+                    Ok(l) => l,
+                    Err(err) => {
+                        eprintln!("agent-react voice-media bind '{}' FAILED: {}", bind_addr, err);
+                        std::process::exit(1);
+                    }
+                };
+                let local = listener
+                    .local_addr()
+                    .map(|a| a.to_string())
+                    .unwrap_or(bind_addr);
+                println!(
+                    "agent-react voice-media listening on {} (preroll={}ms, out={}Hz, asr_ready={})",
+                    local,
+                    DEFAULT_PREROLL_MS,
+                    OUTPUT_SAMPLE_RATE_HZ,
+                    engine.asr_ready()
+                );
+                if let Err(err) =
+                    serve_on_listener(listener, engine, app_secret_key, max_requests).await
+                {
+                    eprintln!("agent-react voice-media serve error: {}", err);
                     std::process::exit(1);
                 }
-            };
-            let local = listener
-                .local_addr()
-                .map(|a| a.to_string())
-                .unwrap_or(bind_addr);
-            println!(
-                "agent-react voice-media listening on {} (preroll={}ms, out={}Hz)",
-                local, DEFAULT_PREROLL_MS, OUTPUT_SAMPLE_RATE_HZ
-            );
-            if let Err(err) = serve_on_listener(listener, max_requests) {
-                eprintln!("agent-react voice-media serve error: {}", err);
-                std::process::exit(1);
-            }
+            });
         }
     }
 }
@@ -294,10 +438,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread;
+    use std::io::{Read, Write};
 
     fn send_raw_http(addr: std::net::SocketAddr, request: &str) -> String {
-        let mut sock = TcpStream::connect(addr).unwrap();
+        let mut sock = std::net::TcpStream::connect(addr).unwrap();
         sock.write_all(request.as_bytes()).unwrap();
         let mut resp = String::new();
         sock.read_to_string(&mut resp).unwrap();
@@ -329,23 +473,36 @@ mod tests {
 
     #[test]
     fn serve_mode_handles_healthz_readyz_and_signaling_validation_on_loopback() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (addr, server_handle) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let engine = VoiceEngine::new(VoiceEngineConfig {
+                gateway_base_url: "http://127.0.0.1:18000".to_string(),
+                cosyvoice_base_url: "http://127.0.0.1:19880".to_string(),
+                app_secret_key: String::new(),
+                asr: None,
+            });
+            let handle = tokio::spawn(async move {
+                serve_on_listener(listener, engine, String::new(), Some(4))
+                    .await
+                    .unwrap()
+            });
+            (addr, handle)
+        });
 
-        let server = thread::spawn(move || serve_on_listener(listener, Some(4)).unwrap());
-
-        // 1. GET /healthz
         let r_health = send_raw_http(addr, "GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(r_health.starts_with("HTTP/1.1 200 OK"));
         assert!(r_health.contains("\"service\":\"voice-media\""));
         assert!(r_health.contains("\"output_sample_rate\":24000"));
 
-        // 2. GET /readyz
         let r_ready = send_raw_http(addr, "GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert!(r_ready.starts_with("HTTP/1.1 200 OK"));
         assert!(r_ready.contains("\"status\":\"ready\""));
 
-        // 3. POST /v1/signaling/validate (valid)
         let ev = VoiceSignalingEvent::new(
             7,
             1_700_000_000_100,
@@ -363,7 +520,6 @@ mod tests {
         assert!(r_valid.starts_with("HTTP/1.1 200 OK"));
         assert!(r_valid.contains("\"resume_playback\""));
 
-        // 4. POST /v1/signaling/validate (invalid JSON)
         let bad = "{not-json";
         let req_bad = format!(
             "POST /v1/signaling/validate HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
@@ -373,7 +529,7 @@ mod tests {
         let r_bad = send_raw_http(addr, &req_bad);
         assert!(r_bad.starts_with("HTTP/1.1 400 Bad Request"));
 
-        let handled = server.join().unwrap();
+        let handled = rt.block_on(server_handle).unwrap();
         assert_eq!(handled, 4);
     }
 }
