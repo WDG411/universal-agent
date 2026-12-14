@@ -784,6 +784,7 @@ impl GatewayApp {
             Some(crate::json::JsonValue::Number(n)) if n.is_finite() && *n > 0.25 && *n <= 3.0 => *n,
             _ => 1.0,
         };
+        let asr_mode = json.get_str("asr_mode").unwrap_or("").trim();
         let user_jwt = req
             .header("authorization")
             .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
@@ -838,7 +839,7 @@ impl GatewayApp {
                 .to_string();
             let app_secret = std::env::var("APP_SECRET_KEY").unwrap_or_default();
             let join_payload = format!(
-                r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{}}}"#,
+                r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{},"asr_mode":{}}}"#,
                 json_string(&session_id),
                 json_string(&room_name),
                 json_string(&internal_lk_url),
@@ -847,6 +848,7 @@ impl GatewayApp {
                 json_string(conv_id),
                 json_string(voice_id),
                 speed,
+                json_string(asr_mode),
             );
             if let Err(err) = dispatch_voice_media_join(&media_host, &app_secret, &join_payload) {
                 eprintln!(

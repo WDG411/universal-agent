@@ -5,7 +5,11 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use voice_media::asr_sherpa::SherpaRecognizer;
+use voice_media::asr_pipeline::{AsrMode, AsrPipelineFactory};
+use voice_media::asr_sensevoice::{OfflineAsrEngine, SenseVoiceOfflineAsr};
+use voice_media::asr_zipformer::{StreamingAsrEngine, ZipformerStreamingAsr};
+use voice_media::sherpa_ffi::SherpaRuntime;
+use voice_media::vad_silero::{SileroVadConfig, SileroVadFactory};
 use voice_media::audio::{
     compute_rms, resample_16k_to_24k, FadeEnvelope, RingAudioBuffer, DEFAULT_FRAME_SAMPLES_16K,
     DEFAULT_FRAME_SAMPLES_24K, DEFAULT_PREROLL_MS, OUTPUT_SAMPLE_RATE_HZ,
@@ -140,37 +144,98 @@ fn run_startup_self_check() -> Result<(), String> {
     Ok(())
 }
 
-fn init_sherpa_asr() -> Option<Arc<SherpaRecognizer>> {
+fn init_asr_pipeline_factory() -> AsrPipelineFactory {
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let default_mode = AsrMode::parse(
+        &env::var("VOICE_ASR_MODE").unwrap_or_else(|_| "dual".to_string()),
+    );
     let lib_dir = env::var("SHERPA_ONNX_LIB_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/sherpa-c-api/lib"));
-    let model_dir = env::var("VOICE_STREAMING_ASR_MODEL_DIR")
+
+    let runtime = match SherpaRuntime::load(&lib_dir) {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!(
+                "[voice-media] SherpaRuntime unavailable (lib_dir={}): {}",
+                lib_dir.display(),
+                err
+            );
+            return AsrPipelineFactory::new(default_mode, None, None, None);
+        }
+    };
+
+    // 1. Silero VAD v5 (optional, falls back to EnergyAcousticVad)
+    let silero_path = env::var("SILERO_VAD_MODEL_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/silero-vad/silero_vad.onnx"));
+    let vad_factory = if silero_path.is_file() {
+        match SileroVadFactory::new(runtime.clone(), SileroVadConfig::new(silero_path.clone())) {
+            Ok(f) => {
+                println!(
+                    "agent-react voice-media loaded Silero VAD v5 from {}",
+                    silero_path.display()
+                );
+                Some(Arc::new(f))
+            }
+            Err(err) => {
+                eprintln!("[voice-media] Silero VAD v5 load failed: {}", err);
+                None
+            }
+        }
+    } else {
+        eprintln!(
+            "[voice-media] Silero VAD v5 model not found ({}), using EnergyAcousticVad",
+            silero_path.display()
+        );
+        None
+    };
+
+    // 2. Streaming Zipformer ASR (always preserved)
+    let zipformer_dir = env::var("VOICE_STREAMING_ASR_MODEL_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/streaming-zipformer-zh-en"));
-
-    if !lib_dir.is_dir() || !model_dir.is_dir() {
-        eprintln!(
-            "[voice-media] Sherpa ASR skipped (lib_dir={} model_dir={})",
-            lib_dir.display(),
-            model_dir.display()
-        );
-        return None;
-    }
-
-    match SherpaRecognizer::load(&lib_dir, &model_dir, 4) {
-        Ok(rec) => {
-            println!(
-                "agent-react voice-media loaded Sherpa-ONNX streaming Zipformer from {}",
-                model_dir.display()
-            );
-            Some(rec)
+    let streaming_asr: Option<Arc<dyn StreamingAsrEngine>> = if zipformer_dir.is_dir() {
+        match ZipformerStreamingAsr::load(runtime.clone(), &zipformer_dir, 4) {
+            Ok(rec) => {
+                println!(
+                    "agent-react voice-media loaded Streaming Zipformer from {}",
+                    zipformer_dir.display()
+                );
+                Some(rec)
+            }
+            Err(err) => {
+                eprintln!("[voice-media] Streaming Zipformer load failed: {}", err);
+                None
+            }
         }
-        Err(err) => {
-            eprintln!("[voice-media] Sherpa-ONNX load failed: {}", err);
-            None
+    } else {
+        None
+    };
+
+    // 3. Offline SenseVoiceSmall ASR (high-accuracy + punctuation + emotion)
+    let sensevoice_dir = env::var("SENSEVOICE_MODEL_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/sense-voice"));
+    let offline_asr: Option<Arc<dyn OfflineAsrEngine>> = if sensevoice_dir.is_dir() {
+        match SenseVoiceOfflineAsr::load(runtime.clone(), &sensevoice_dir, 4, "auto", true) {
+            Ok(rec) => {
+                println!(
+                    "agent-react voice-media loaded SenseVoiceSmall from {}",
+                    sensevoice_dir.display()
+                );
+                Some(rec)
+            }
+            Err(err) => {
+                eprintln!("[voice-media] SenseVoiceSmall load failed: {}", err);
+                None
+            }
         }
-    }
+    } else {
+        None
+    };
+
+    AsrPipelineFactory::new(default_mode, vad_factory, streaming_asr, offline_asr)
 }
 
 async fn handle_http_connection(
@@ -218,13 +283,20 @@ async fn handle_http_connection(
     let (status_line, resp_body) = match (method, path) {
         ("GET", "/health") | ("GET", "/healthz") => (
             "HTTP/1.1 200 OK",
-            format!(
-                "{{\"status\":\"ok\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"preroll_ms\":{},\"asr_ready\":{},\"active_sessions\":{}}}",
-                OUTPUT_SAMPLE_RATE_HZ,
-                DEFAULT_PREROLL_MS,
-                engine.asr_ready(),
-                engine.active_sessions(),
-            ),
+            {
+                let f = engine.asr_factory();
+                format!(
+                    "{{\"status\":\"ok\",\"service\":\"voice-media\",\"output_sample_rate\":{},\"preroll_ms\":{},\"asr_ready\":{},\"vad_engine\":\"{}\",\"default_asr_mode\":\"{}\",\"zipformer_ready\":{},\"sensevoice_ready\":{},\"active_sessions\":{}}}",
+                    OUTPUT_SAMPLE_RATE_HZ,
+                    DEFAULT_PREROLL_MS,
+                    engine.asr_ready(),
+                    f.vad_name(),
+                    f.resolve_mode(None).as_str(),
+                    f.zipformer_ready(),
+                    f.sensevoice_ready(),
+                    engine.active_sessions(),
+                )
+            },
         ),
         ("GET", "/readyz") => match run_startup_self_check() {
             Ok(()) => (
@@ -392,7 +464,7 @@ fn main() {
                 .expect("tokio runtime");
 
             rt.block_on(async move {
-                let asr = init_sherpa_asr();
+                let asr_factory = init_asr_pipeline_factory();
                 let gateway_base_url = env::var("GATEWAY_BASE_URL")
                     .unwrap_or_else(|_| "http://127.0.0.1:18000".to_string());
                 let cosyvoice_base_url = env::var("COSYVOICE_ENDPOINT")
@@ -403,7 +475,7 @@ fn main() {
                     gateway_base_url,
                     cosyvoice_base_url,
                     app_secret_key: app_secret_key.clone(),
-                    asr,
+                    asr_factory,
                 });
 
                 let listener = match TcpListener::bind(&bind_addr).await {
@@ -484,7 +556,7 @@ mod tests {
                 gateway_base_url: "http://127.0.0.1:18000".to_string(),
                 cosyvoice_base_url: "http://127.0.0.1:19880".to_string(),
                 app_secret_key: String::new(),
-                asr: None,
+                asr_factory: AsrPipelineFactory::empty(),
             });
             let handle = tokio::spawn(async move {
                 serve_on_listener(listener, engine, String::new(), Some(4))

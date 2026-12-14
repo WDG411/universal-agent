@@ -25,11 +25,10 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::asr_sherpa::{SherpaRecognizer, SherpaStep};
+use crate::asr_pipeline::{AsrMode, AsrPipelineFactory};
 use crate::audio::{compute_rms, FadeEnvelope, DEFAULT_FRAME_SAMPLES_24K, OUTPUT_SAMPLE_RATE_HZ};
 use crate::signaling::{SignalingPayload, VoiceSignalingEvent};
 use crate::turn::{BargeInAction, BargeInController, TurnConfig};
-use crate::vad::{AcousticVad, EnergyAcousticVad};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JoinSessionRequest {
@@ -44,6 +43,8 @@ pub struct JoinSessionRequest {
     pub voice_id: String,
     #[serde(default = "default_speed")]
     pub speed: f32,
+    #[serde(default)]
+    pub asr_mode: String,
 }
 
 fn default_speed() -> f32 {
@@ -69,7 +70,7 @@ pub struct VoiceEngineConfig {
     pub gateway_base_url: String,
     pub cosyvoice_base_url: String,
     pub app_secret_key: String,
-    pub asr: Option<Arc<SherpaRecognizer>>,
+    pub asr_factory: AsrPipelineFactory,
 }
 
 /// Registry of active LiveKit voice rooms.
@@ -94,7 +95,11 @@ impl VoiceEngine {
     }
 
     pub fn asr_ready(&self) -> bool {
-        self.cfg.asr.is_some()
+        self.cfg.asr_factory.is_any_asr_ready()
+    }
+
+    pub fn asr_factory(&self) -> &AsrPipelineFactory {
+        &self.cfg.asr_factory
     }
 
     pub fn active_sessions(&self) -> usize {
@@ -188,10 +193,16 @@ impl VoiceEngine {
 
         let seq = Arc::new(AtomicU64::new(1));
         let turn_counter = Arc::new(AtomicU64::new(1));
+        let initial_asr_mode = if req.asr_mode.trim().is_empty() {
+            None
+        } else {
+            Some(AsrMode::parse(&req.asr_mode))
+        };
         let session_state = Arc::new(Mutex::new(MutableSessionState {
             thread_id: req.conversation_id.clone(),
             voice_id: normalize_voice_id(&req.voice_id),
             speed: req.speed.clamp(0.5, 2.0),
+            asr_mode: initial_asr_mode,
             models: serde_json::Map::new(),
             client_asr_active: false,
             last_turn_text: String::new(),
@@ -392,7 +403,7 @@ impl VoiceEngine {
                     spawn_uplink_audio_pipeline(
                         room_name.clone(),
                         audio_stream,
-                        self.cfg.asr.clone(),
+                        self.cfg.asr_factory.clone(),
                         room.clone(),
                         seq.clone(),
                         playback.clone(),
@@ -632,6 +643,7 @@ struct MutableSessionState {
     thread_id: String,
     voice_id: String,
     speed: f32,
+    asr_mode: Option<AsrMode>,
     models: serde_json::Map<String, serde_json::Value>,
     client_asr_active: bool,
     last_turn_text: String,
@@ -757,7 +769,7 @@ fn spawn_audio_pacer(
 fn spawn_uplink_audio_pipeline(
     room_name: String,
     mut stream: NativeAudioStream,
-    asr_opt: Option<Arc<SherpaRecognizer>>,
+    asr_factory: AsrPipelineFactory,
     room: Arc<Room>,
     seq: Arc<AtomicU64>,
     playback: Arc<PlaybackBuffer>,
@@ -767,14 +779,17 @@ fn spawn_uplink_audio_pipeline(
     cancel: CancellationToken,
 ) {
     tokio::spawn(async move {
-        let mut asr_stream = asr_opt.and_then(|r| match r.new_stream() {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("[voice-media] room={} sherpa stream init failed: {}", room_name, e);
-                None
-            }
-        });
-        let mut vad = EnergyAcousticVad::default();
+        let requested_mode = session_state.lock().ok().and_then(|st| st.asr_mode);
+        let mut pipeline = asr_factory.create_session(requested_mode);
+        eprintln!(
+            "[voice-media] room={} uplink ASR pipeline active (mode={}, vad={}, zipformer={}, sensevoice={})",
+            room_name,
+            pipeline.mode().as_str(),
+            asr_factory.vad_name(),
+            asr_factory.zipformer_ready(),
+            asr_factory.sensevoice_ready(),
+        );
+
         let mut barge_in = BargeInController::new(TurnConfig::default());
         let mut last_vad_emit = Instant::now();
         let mut active_asr_turn_seq: u64 = 1;
@@ -789,7 +804,16 @@ fn spawn_uplink_audio_pipeline(
             }
             let frame_ms = ((pcm.len() as u64 * 1000) / 16_000).max(10) as u32;
             let rms = compute_rms(pcm);
-            let speaking = vad.speech_probability(pcm) >= 0.35;
+
+            let client_asr = session_state
+                .lock()
+                .map(|s| s.client_asr_active)
+                .unwrap_or(false);
+
+            // Run decoupled Silero VAD v5 + Zipformer / SenseVoice pipeline.
+            let pipe_res = pipeline.push_frame(pcm, frame_ms);
+            let speaking = pipe_res.is_speech;
+            let asr_token_confirmed = pipe_res.partial.as_deref().is_some_and(|t| !t.trim().is_empty());
 
             // Emit throttled VAD state (~10Hz) for client UI waveform/orb animation.
             if last_vad_emit.elapsed() >= Duration::from_millis(100) {
@@ -813,7 +837,7 @@ fn spawn_uplink_audio_pipeline(
             } else {
                 barge_in.finish_speaking();
             }
-            match barge_in.on_frame(frame_ms, speaking, false) {
+            match barge_in.on_frame(frame_ms, speaking, asr_token_confirmed) {
                 BargeInAction::SoftPause { fade_out_ms } => {
                     playback.soft_pause(fade_out_ms);
                     let tid = active_turn_cancel
@@ -869,43 +893,41 @@ fn spawn_uplink_audio_pipeline(
                 BargeInAction::None => {}
             }
 
-            // Skip server ASR if client already confirmed on-device ASR (`text_turn`).
-            let client_asr = session_state
-                .lock()
-                .map(|s| s.client_asr_active)
-                .unwrap_or(false);
+            // Skip server ASR dispatch if client explicitly drives turns via `text_turn`.
             if client_asr {
                 continue;
             }
 
-            if let Some(ref mut sherpa) = asr_stream {
-                match sherpa.accept_pcm16(pcm) {
-                    SherpaStep::Partial(text) => {
-                        let tid = format!("asr-{}", active_asr_turn_seq);
-                        send_signaling(
-                            &room,
-                            &seq,
-                            SignalingPayload::TranscriptPartial { turn_id: tid, text },
-                        )
-                        .await;
-                    }
-                    SherpaStep::Final(text) => {
-                        let tid = format!("asr-{}", active_asr_turn_seq);
-                        active_asr_turn_seq += 1;
-                        eprintln!("[voice-media] room={} server ASR final: {:?}", room_name, text);
-                        send_signaling(
-                            &room,
-                            &seq,
-                            SignalingPayload::TranscriptFinal {
-                                turn_id: tid,
-                                text: text.clone(),
-                            },
-                        )
-                        .await;
-                        let _ = turn_tx.send((text, false)).await;
-                    }
-                    SherpaStep::None => {}
-                }
+            if let Some(partial_text) = pipe_res.partial {
+                let tid = format!("asr-{}", active_asr_turn_seq);
+                send_signaling(
+                    &room,
+                    &seq,
+                    SignalingPayload::TranscriptPartial {
+                        turn_id: tid,
+                        text: partial_text,
+                    },
+                )
+                .await;
+            }
+
+            if let Some(utt) = pipe_res.final_utterance {
+                let tid = format!("asr-{}", active_asr_turn_seq);
+                active_asr_turn_seq += 1;
+                eprintln!(
+                    "[voice-media] room={} ASR final [engine={} lang={} emotion={}]: {:?}",
+                    room_name, utt.engine, utt.lang, utt.emotion, utt.text
+                );
+                send_signaling(
+                    &room,
+                    &seq,
+                    SignalingPayload::TranscriptFinal {
+                        turn_id: tid,
+                        text: utt.text.clone(),
+                    },
+                )
+                .await;
+                let _ = turn_tx.send((utt.text, false)).await;
             }
         }
     });
@@ -946,6 +968,11 @@ async fn handle_client_control_frame(
                 }
                 if let Some(spd) = val.get("speed").and_then(|v| v.as_f64()) {
                     st.speed = (spd as f32).clamp(0.5, 2.0);
+                }
+                if let Some(m) = val.get("asr_mode").and_then(|v| v.as_str()) {
+                    if !m.trim().is_empty() {
+                        st.asr_mode = Some(AsrMode::parse(m));
+                    }
                 }
                 if let Some(obj) = val.get("models").and_then(|v| v.as_object()) {
                     st.models = obj.clone();
