@@ -19,6 +19,12 @@ const MAX_UTTERANCE_SAMPLES_16K: usize = 16_000 * 20;
 const VAD_COMMIT_SILENCE_MS: u32 = 480;
 /// Minimum speech duration (ms) before committing an utterance.
 const MIN_SPEECH_MS: u32 = 120;
+/// Onset confirmation duration (ms) before reporting an active utterance to clients
+/// (3 frames @ 20ms filters transient keyboard clicks / taps without adding UI lag).
+const ONSET_CONFIRM_MS: u32 = 60;
+/// Silence window (ms) after which a sub-MIN_SPEECH_MS noise burst is discarded and
+/// `in_speech` resets cleanly to `false`.
+const SHORT_NOISE_DISCARD_MS: u32 = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsrMode {
@@ -227,6 +233,14 @@ impl TurnAsrPipeline {
         self.in_speech
     }
 
+    /// Server-authoritative utterance activity flag for client UI state:
+    /// becomes `true` once confirmed speech onset (`>= ONSET_CONFIRM_MS`) is reached,
+    /// remains steadily `true` across mid-sentence pauses and neural-turn HOLD windows,
+    /// and returns `false` only on utterance commit or short-noise discard.
+    pub fn is_turn_active(&self) -> bool {
+        self.in_speech && self.speech_ms >= ONSET_CONFIRM_MS
+    }
+
     pub fn speech_ms(&self) -> u32 {
         self.speech_ms
     }
@@ -337,6 +351,21 @@ impl TurnAsrPipeline {
         if vad_committed {
             let flushed = self.streaming.as_mut().and_then(|s| s.flush_final());
             out.final_utterance = self.finalize_utterance(flushed);
+        } else if self.in_speech
+            && self.speech_ms < MIN_SPEECH_MS
+            && self.silence_ms >= SHORT_NOISE_DISCARD_MS
+        {
+            // Short transient noise (< MIN_SPEECH_MS) followed by silence: discard cleanly
+            // so `in_speech` never gets stuck true.
+            self.in_speech = false;
+            self.speech_ms = 0;
+            self.silence_ms = 0;
+            self.silence_ceiling_ms = VAD_COMMIT_SILENCE_MS;
+            self.utterance_pcm.clear();
+            self.last_streaming_text.clear();
+            if let Some(ref mut s) = self.streaming {
+                s.reset();
+            }
         }
 
         out
@@ -585,5 +614,40 @@ mod tests {
         let u = final_utt.expect("SenseVoice mode must commit final");
         assert_eq!(u.text, "测试 SenseVoice。");
         assert_eq!(u.engine, "sensevoice-small");
+    }
+
+    #[test]
+    fn turn_active_holds_across_pauses_and_discards_short_noise() {
+        let mut pipe = TurnAsrPipeline::from_parts(
+            AsrMode::Dual,
+            Box::new(MockVad { threshold: 500 }),
+            None,
+            None,
+        );
+        let speech = vec![1200i16; 320];
+        let silence = vec![0i16; 320];
+
+        // 1. Short 40ms noise burst (< ONSET_CONFIRM_MS and < MIN_SPEECH_MS) never activates UI
+        //    and cleanly resets `in_speech` after SHORT_NOISE_DISCARD_MS of silence.
+        pipe.push_frame(&speech, 20);
+        pipe.push_frame(&speech, 20);
+        assert!(pipe.in_speech());
+        assert!(!pipe.is_turn_active());
+        for _ in 0..15 {
+            pipe.push_frame(&silence, 20);
+        }
+        assert!(!pipe.in_speech());
+        assert!(!pipe.is_turn_active());
+
+        // 2. Real speech (>= 60ms) activates `is_turn_active()` and stays steadily true
+        //    across a 200ms mid-sentence breath pause without flickering.
+        for _ in 0..4 {
+            pipe.push_frame(&speech, 20);
+        }
+        assert!(pipe.is_turn_active());
+        for _ in 0..10 {
+            pipe.push_frame(&silence, 20);
+            assert!(pipe.is_turn_active());
+        }
     }
 }

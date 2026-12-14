@@ -817,6 +817,7 @@ fn spawn_uplink_audio_pipeline(
 
         let mut barge_in = BargeInController::new(TurnConfig::default());
         let mut last_vad_emit = Instant::now();
+        let mut prev_turn_active = false;
         let mut active_asr_turn_seq: u64 = 1;
         let mut turn_check_fired = false;
         let mut last_turn_prob: f32 = 0.0;
@@ -908,17 +909,24 @@ fn spawn_uplink_audio_pipeline(
                 .as_deref()
                 .is_some_and(|t| !t.trim().is_empty());
 
-            // Emit throttled VAD state (~10Hz) for client UI waveform/orb animation.
-            if last_vad_emit.elapsed() >= Duration::from_millis(100) {
+            // Server-authoritative utterance state machine:
+            // - `speaking` tracks the confirmed utterance lifecycle (`pipeline.is_turn_active()`),
+            //   remaining steadily true across mid-sentence breaths and neural-turn HOLD windows
+            //   until the turn commits or short noise is discarded (zero client-side magic timers).
+            // - Emit immediately on state transitions; otherwise throttle `amplitude` at ~10Hz.
+            let turn_active = pipeline.is_turn_active();
+            let state_changed = turn_active != prev_turn_active;
+            if state_changed || last_vad_emit.elapsed() >= Duration::from_millis(100) {
+                prev_turn_active = turn_active;
                 last_vad_emit = Instant::now();
                 let rms = compute_rms(pcm);
                 send_signaling(
                     &room,
                     &seq,
                     SignalingPayload::VadState {
-                        speaking,
+                        speaking: turn_active,
                         amplitude: rms.clamp(0.0, 1.0),
-                        turn_complete_prob: if speaking { 0.0 } else { last_turn_prob },
+                        turn_complete_prob: if turn_active { 0.0 } else { last_turn_prob },
                     },
                 )
                 .await;
@@ -994,19 +1002,10 @@ fn spawn_uplink_audio_pipeline(
                 continue;
             }
 
-            if let Some(partial_text) = pipe_res.partial {
-                let tid = format!("asr-{}", active_asr_turn_seq);
-                send_signaling(
-                    &room,
-                    &seq,
-                    SignalingPayload::TranscriptPartial {
-                        turn_id: tid,
-                        text: partial_text,
-                    },
-                )
-                .await;
-            }
-
+            // Streaming Paraformer stays active in background for dual-signal semantic turn
+            // detection and barge-in confirmation, but we intentionally do NOT push jittery
+            // `TranscriptPartial` drafts to clients; clients render the crisp SenseVoiceSmall
+            // `TranscriptFinal` sentence once the utterance completes (Doubao-style UX).
             if let Some(utt) = pipe_res.final_utterance {
                 emit_final_utterance(
                     &room_name,
