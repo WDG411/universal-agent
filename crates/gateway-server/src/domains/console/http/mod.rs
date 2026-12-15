@@ -7,6 +7,8 @@ mod mail_prompts;
 mod tts_engines;
 mod users_roles;
 
+pub(crate) use tts_engines::is_tts_transition_active;
+
 use crate::pg::PgClient;
 
 pub const ALL_ADMIN_PERMISSIONS: &[(&str, &str, &str)] = &[

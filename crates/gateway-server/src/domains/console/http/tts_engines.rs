@@ -4,7 +4,9 @@
 //! and delegates engine switching to the zero-dependency Rust `agent-ops tts use` binary.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::http_aligned::require_admin;
@@ -12,19 +14,99 @@ use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 
 const TTS_SPEAKERS_CACHE_KEY: &str = "cache:cosyvoice:speakers";
 const TTS_SYSTEMD_UNIT: &str = "cosyvoice-tts.service";
+const TTS_TRANSITION_MAX_AGE: Duration = Duration::from_secs(180);
 
-async fn is_tts_service_active() -> Option<bool> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SystemdUnitState {
+    Active,
+    Transitioning,
+    Inactive,
+}
+
+impl SystemdUnitState {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "active" => Some(Self::Active),
+            "activating" | "reloading" | "deactivating" => Some(Self::Transitioning),
+            "inactive" | "failed" => Some(Self::Inactive),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TtsTransitionKind {
+    Switch { target: String },
+    Start,
+}
+
+#[derive(Debug, Clone)]
+struct TtsTransition {
+    id: u64,
+    kind: TtsTransitionKind,
+    started_at: Instant,
+}
+
+fn tts_transition_slot() -> &'static Mutex<Option<TtsTransition>> {
+    static SLOT: OnceLock<Mutex<Option<TtsTransition>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn next_transition_id() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+fn set_tts_transition(kind: TtsTransitionKind) -> u64 {
+    let id = next_transition_id();
+    if let Ok(mut guard) = tts_transition_slot().lock() {
+        *guard = Some(TtsTransition {
+            id,
+            kind,
+            started_at: Instant::now(),
+        });
+    }
+    id
+}
+
+fn clear_tts_transition() {
+    if let Ok(mut guard) = tts_transition_slot().lock() {
+        *guard = None;
+    }
+}
+
+fn clear_tts_transition_if(expected_id: u64) {
+    if let Ok(mut guard) = tts_transition_slot().lock() {
+        if guard.as_ref().map(|t| t.id) == Some(expected_id) {
+            *guard = None;
+        }
+    }
+}
+
+fn current_tts_transition() -> Option<TtsTransition> {
+    let mut guard = tts_transition_slot().lock().ok()?;
+    if let Some(ref tr) = *guard {
+        if tr.started_at.elapsed() > TTS_TRANSITION_MAX_AGE {
+            *guard = None;
+            return None;
+        }
+        return Some(tr.clone());
+    }
+    None
+}
+
+pub(crate) fn is_tts_transition_active() -> bool {
+    current_tts_transition().is_some()
+}
+
+async fn detect_tts_unit_state() -> Option<SystemdUnitState> {
     tokio::task::spawn_blocking(|| {
         let out = std::process::Command::new("/usr/bin/systemctl")
             .args(["--user", "is-active", TTS_SYSTEMD_UNIT])
             .output()
             .ok()?;
-        let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        match state.as_str() {
-            "active" | "activating" | "reloading" => Some(true),
-            "inactive" | "failed" | "deactivating" => Some(false),
-            _ => None,
-        }
+        let state = String::from_utf8_lossy(&out.stdout);
+        SystemdUnitState::parse(&state)
     })
     .await
     .ok()
@@ -121,16 +203,30 @@ impl GatewayApp {
         }
 
         let cfg_path = resolve_tts_config_path();
-        let (active_engine, engines) = match read_configured_engines(&cfg_path) {
+        let (configured_active_engine, engines) = match read_configured_engines(&cfg_path) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(500, "TTS_CONFIG_ERROR", &e),
         };
 
-        let mut service_active = is_tts_service_active().await.unwrap_or(true);
-        let mut live_status = if service_active {
-            "offline".to_string()
+        let transition = current_tts_transition();
+        let active_engine = match transition.as_ref().map(|t| &t.kind) {
+            Some(TtsTransitionKind::Switch { target }) => target.clone(),
+            _ => configured_active_engine,
+        };
+
+        let unit_state = detect_tts_unit_state().await;
+        let mut service_active = if transition.is_some() {
+            true
         } else {
+            !matches!(unit_state, Some(SystemdUnitState::Inactive))
+        };
+        let mut live_status = if !service_active {
             "stopped".to_string()
+        } else if transition.is_some() || matches!(unit_state, Some(SystemdUnitState::Transitioning))
+        {
+            "loading".to_string()
+        } else {
+            "offline".to_string()
         };
         let mut live_loaded = false;
         let mut live_engine: Option<String> = None;
@@ -139,8 +235,11 @@ impl GatewayApp {
         let mut live_native_sample_rate: i64 = 24_000;
         let mut live_speakers: Vec<String> = Vec::new();
         let mut live_error: Option<String> = None;
+        let mut transition_settled = false;
 
-        if service_active {
+        let should_probe_health =
+            service_active && !matches!(unit_state, Some(SystemdUnitState::Transitioning));
+        if should_probe_health {
             if let Some(base) = self
                 .config
                 .cosyvoice_endpoint
@@ -155,29 +254,57 @@ impl GatewayApp {
                         service_active = true;
                         let body = resp.text_lossy();
                         if let Ok(val) = parse_json(&body) {
-                            live_status = val
+                            let probed_status = val
                                 .get_str("status")
                                 .unwrap_or("ok")
                                 .to_string();
-                            live_loaded = val.get_bool("loaded").unwrap_or(false);
-                            live_engine = val.get_str("engine").map(ToOwned::to_owned);
-                            live_model = val.get_str("model").map(ToOwned::to_owned);
-                            if let Some(sr) = val.get_i64("sample_rate") {
-                                live_sample_rate = sr;
-                            }
-                            if let Some(nsr) = val.get_i64("native_sample_rate") {
-                                live_native_sample_rate = nsr;
-                            } else {
-                                live_native_sample_rate = live_sample_rate;
-                            }
-                            if let Some(JsonValue::Array(arr)) = val.get("speakers") {
-                                for item in arr {
-                                    if let Some(s) = item.as_str() {
-                                        live_speakers.push(s.to_string());
+                            let probed_loaded = val.get_bool("loaded").unwrap_or(false);
+                            let probed_engine = val.get_str("engine").map(ToOwned::to_owned);
+                            let probed_model = val.get_str("model").map(ToOwned::to_owned);
+                            let probed_error = val.get_str("error").map(ToOwned::to_owned);
+
+                            // Suppress stale `/health` from the previous engine process while an
+                            // async switch is in flight so UI never flashes a false "running" state.
+                            let matches_transition = match transition.as_ref() {
+                                Some(tr) => match &tr.kind {
+                                    TtsTransitionKind::Switch { target } => {
+                                        probed_loaded
+                                            && probed_engine.as_deref() == Some(target.as_str())
+                                    }
+                                    TtsTransitionKind::Start => probed_loaded,
+                                },
+                                None => true,
+                            };
+
+                            if matches_transition {
+                                if let Some(ref tr) = transition {
+                                    clear_tts_transition_if(tr.id);
+                                    transition_settled = true;
+                                }
+                                live_status = probed_status;
+                                live_loaded = probed_loaded;
+                                live_engine = probed_engine;
+                                live_model = probed_model;
+                                if let Some(sr) = val.get_i64("sample_rate") {
+                                    live_sample_rate = sr;
+                                }
+                                if let Some(nsr) = val.get_i64("native_sample_rate") {
+                                    live_native_sample_rate = nsr;
+                                } else {
+                                    live_native_sample_rate = live_sample_rate;
+                                }
+                                if let Some(JsonValue::Array(arr)) = val.get("speakers") {
+                                    for item in arr {
+                                        if let Some(s) = item.as_str() {
+                                            live_speakers.push(s.to_string());
+                                        }
                                     }
                                 }
+                                live_error = probed_error;
+                            } else {
+                                live_status = "loading".to_string();
+                                live_loaded = false;
                             }
-                            live_error = val.get_str("error").map(ToOwned::to_owned);
                         }
                     }
                     Ok(resp) => {
@@ -185,15 +312,22 @@ impl GatewayApp {
                         live_error = Some(format!("HTTP {}", resp.status));
                     }
                     Err(_) => {
-                        live_status = if is_tts_service_active().await == Some(false) {
+                        if transition.is_some() {
+                            service_active = true;
+                            live_status = "loading".to_string();
+                        } else if matches!(detect_tts_unit_state().await, Some(SystemdUnitState::Inactive)) {
                             service_active = false;
-                            "stopped".to_string()
+                            live_status = "stopped".to_string();
                         } else {
-                            "loading".to_string()
-                        };
+                            live_status = "loading".to_string();
+                        }
                     }
                 }
             }
+        }
+
+        if transition_settled {
+            self.redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
         }
 
         let engines_json: Vec<String> = engines
@@ -271,19 +405,29 @@ impl GatewayApp {
             );
         }
 
-        // Invalidate cached speaker labels so clients pick up the new engine immediately.
+        // Mark transition BEFORE returning 202 so immediate follow-up polls cannot read stale
+        // `/health` from the previous engine and falsely report "running".
+        let transition_id = set_tts_transition(TtsTransitionKind::Switch {
+            target: target.clone(),
+        });
         self.redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
 
         let cfg_arg = cfg_path.to_string_lossy().to_string();
         let target_clone = target.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut cmd = std::process::Command::new(&ops_bin);
-            cmd.args(["tts", "--config", &cfg_arg, "use", &target_clone, "--wait-sec", "180"]);
-            match cmd.output() {
-                Ok(out) if out.status.success() => {
+        let redis_cache = self.redis_cache.clone();
+        tokio::spawn(async move {
+            let target_for_cmd = target_clone.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let mut cmd = std::process::Command::new(&ops_bin);
+                cmd.args(["tts", "--config", &cfg_arg, "use", &target_for_cmd, "--wait-sec", "180"]);
+                cmd.output()
+            })
+            .await;
+            match res {
+                Ok(Ok(out)) if out.status.success() => {
                     eprintln!("[gateway-tts] switched local TTS engine to {}", target_clone);
                 }
-                Ok(out) => {
+                Ok(Ok(out)) => {
                     eprintln!(
                         "[gateway-tts] switch to {} failed (status={}): {}",
                         target_clone,
@@ -291,10 +435,17 @@ impl GatewayApp {
                         String::from_utf8_lossy(&out.stderr).trim()
                     );
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     eprintln!("[gateway-tts] failed to spawn agent-ops: {}", err);
                 }
+                Err(err) => {
+                    eprintln!("[gateway-tts] switch worker join error: {}", err);
+                }
             }
+            clear_tts_transition_if(transition_id);
+            // Re-invalidate speakers cache AFTER the new engine is loaded so `/voice/config`
+            // reflects the new model label immediately.
+            redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
         });
 
         HttpResponse::json(
@@ -328,6 +479,7 @@ impl GatewayApp {
         self.redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
 
         if action == "stop" {
+            clear_tts_transition();
             let out = tokio::task::spawn_blocking(|| {
                 std::process::Command::new("/usr/bin/systemctl")
                     .args(["--user", "stop", TTS_SYSTEMD_UNIT])
@@ -336,6 +488,7 @@ impl GatewayApp {
             .await
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
             .and_then(|r| r);
+            self.redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
             return match out {
                 Ok(res) if res.status.success() => {
                     eprintln!("[gateway-tts] stopped {}", TTS_SYSTEMD_UNIT);
@@ -363,26 +516,38 @@ impl GatewayApp {
             };
         }
 
-        tokio::task::spawn_blocking(|| {
-            match std::process::Command::new("/usr/bin/systemctl")
-                .args(["--user", "start", TTS_SYSTEMD_UNIT])
-                .output()
-            {
-                Ok(res) if res.status.success() => {
+        let transition_id = set_tts_transition(TtsTransitionKind::Start);
+        let redis_cache = self.redis_cache.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(|| {
+                std::process::Command::new("/usr/bin/systemctl")
+                    .args(["--user", "start", TTS_SYSTEMD_UNIT])
+                    .output()
+            })
+            .await;
+            match res {
+                Ok(Ok(out)) if out.status.success() => {
                     eprintln!("[gateway-tts] started {}", TTS_SYSTEMD_UNIT);
                 }
-                Ok(res) => {
+                Ok(Ok(out)) => {
                     eprintln!(
                         "[gateway-tts] start {} failed (status={}): {}",
                         TTS_SYSTEMD_UNIT,
-                        res.status,
-                        String::from_utf8_lossy(&res.stderr).trim()
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
                     );
+                    clear_tts_transition_if(transition_id);
+                }
+                Ok(Err(err)) => {
+                    eprintln!("[gateway-tts] failed to spawn systemctl start: {}", err);
+                    clear_tts_transition_if(transition_id);
                 }
                 Err(err) => {
-                    eprintln!("[gateway-tts] failed to spawn systemctl start: {}", err);
+                    eprintln!("[gateway-tts] start worker join error: {}", err);
+                    clear_tts_transition_if(transition_id);
                 }
             }
+            redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
         });
 
         HttpResponse::json(
@@ -392,5 +557,57 @@ impl GatewayApp {
                 json_string("已触发启动本地语音引擎，预计 20-45 秒完成加载"),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systemd_unit_state_treats_deactivating_as_transitioning_not_stopped() {
+        assert_eq!(SystemdUnitState::parse("active\n"), Some(SystemdUnitState::Active));
+        assert_eq!(
+            SystemdUnitState::parse("activating"),
+            Some(SystemdUnitState::Transitioning)
+        );
+        assert_eq!(
+            SystemdUnitState::parse("deactivating"),
+            Some(SystemdUnitState::Transitioning)
+        );
+        assert_eq!(
+            SystemdUnitState::parse("reloading"),
+            Some(SystemdUnitState::Transitioning)
+        );
+        assert_eq!(
+            SystemdUnitState::parse("inactive"),
+            Some(SystemdUnitState::Inactive)
+        );
+        assert_eq!(
+            SystemdUnitState::parse("failed"),
+            Some(SystemdUnitState::Inactive)
+        );
+    }
+
+    #[test]
+    fn tts_transition_generation_guard_prevents_stale_worker_clearing_newer_switch() {
+        let id1 = set_tts_transition(TtsTransitionKind::Switch {
+            target: "cosyvoice3".to_string(),
+        });
+        assert!(is_tts_transition_active());
+        let id2 = set_tts_transition(TtsTransitionKind::Switch {
+            target: "qwen3_tts".to_string(),
+        });
+        clear_tts_transition_if(id1);
+        let cur = current_tts_transition().expect("newer transition must remain active");
+        assert_eq!(cur.id, id2);
+        assert_eq!(
+            cur.kind,
+            TtsTransitionKind::Switch {
+                target: "qwen3_tts".to_string()
+            }
+        );
+        clear_tts_transition_if(id2);
+        assert!(!is_tts_transition_active());
     }
 }

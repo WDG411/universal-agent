@@ -1,11 +1,15 @@
+import { useEffect, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AudioLines, CheckCircle2, Loader2, Power, PowerOff, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
+import { voiceConfigKey } from '@/protocol/voice';
 import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
 import { useConsoleTtsEngines, usePowerTtsEngine, useSwitchTtsEngine } from './api';
 
 export function TtsEngineManagement() {
+  const queryClient = useQueryClient();
   const { data, isLoading, isFetching, isError, error, refetch } = useConsoleTtsEngines();
   const switchMutation = useSwitchTtsEngine();
   const powerMutation = usePowerTtsEngine();
@@ -17,6 +21,18 @@ export function TtsEngineManagement() {
     data && !isStopped && (!live?.loaded || (live?.engine && live.engine !== activeEngine)),
   );
   const isBusy = switchMutation.isPending || powerMutation.isPending;
+
+  // Whenever the engine finishes loading/switching or stops, refresh cached /voice/config
+  // so voice pickers immediately display the newly active model's speakers.
+  const settledSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data || isTransitioning) return;
+    const sig = `${isStopped}:${Boolean(live?.loaded)}:${live?.engine ?? ''}:${activeEngine}`;
+    if (settledSigRef.current !== null && settledSigRef.current !== sig) {
+      void queryClient.invalidateQueries({ queryKey: voiceConfigKey });
+    }
+    settledSigRef.current = sig;
+  }, [activeEngine, data, isStopped, isTransitioning, live?.engine, live?.loaded, queryClient]);
 
   async function handleSwitch(engineId: string) {
     if (engineId === activeEngine && live?.loaded && !isStopped) return;
@@ -190,7 +206,7 @@ export function TtsEngineManagement() {
                       <span className="font-mono text-sm font-semibold text-[#0F172A]">
                         {eng.id}
                       </span>
-                      {isLive && !isStopped ? (
+                      {isLive && !isStopped && !isTransitioning ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-medium text-[#15803D]">
                           <CheckCircle2 className="size-3" />
                           当前在线
@@ -223,13 +239,14 @@ export function TtsEngineManagement() {
                       disabled={
                         !eng.available ||
                         isBusy ||
+                        isTransitioning ||
                         (isConfigured && !isStopped)
                       }
                       onClick={() =>
                         void (isConfigured && isStopped ? handlePower('start') : handleSwitch(eng.id))
                       }
                     >
-                      {isLive && !isStopped
+                      {isLive && !isStopped && !isTransitioning
                         ? '正在运行'
                         : isConfigured && isStopped
                           ? '启动此引擎'

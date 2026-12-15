@@ -273,8 +273,11 @@ export interface VoiceWebRtcSessionRequest {
 }
 
 export interface VoiceWebRtcSessionResponse {
-  url: string;
-  room: string;
+  url?: string;
+  livekit_url?: string;
+  room?: string;
+  room_name?: string;
   token: string;
-  identity: string;
+  identity?: string;
+  session_id?: string;
 }

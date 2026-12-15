@@ -39,6 +39,7 @@ export function useVoiceConfiguration(accountId: number, options?: UseVoiceConfi
   return useQuery({
     queryKey: voiceConfigurationKey(accountId),
     queryFn: ({ signal }) => httpGet<VoiceConfiguration>('/voice/config', undefined, signal),
+    staleTime: 0,
     refetchInterval: pollPending
       ? (query) => (query.state.data?.voices.some((voice) => voice.status === 'pending') ? 3000 : false)
       : false,
