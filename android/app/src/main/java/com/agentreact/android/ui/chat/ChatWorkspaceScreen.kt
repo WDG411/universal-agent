@@ -1,90 +1,45 @@
 package com.agentreact.android.ui.chat
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
@@ -99,82 +54,33 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.agentreact.android.core.media.AttachmentMessageComposer
 import com.agentreact.android.core.media.ComposerAttachment
 import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AnnouncementItem
-import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ModelMetaResponse
-import com.agentreact.android.core.network.ThreadMessageItem
-import com.agentreact.android.ui.theme.BrandRhinoIcon
-import com.agentreact.android.ui.theme.FlInnerShape
-import com.agentreact.android.ui.theme.FlPillShape
-import com.agentreact.android.ui.theme.FlTonalCard
 import com.agentreact.android.ui.theme.LocalOnToggleTheme
-import com.agentreact.android.ui.theme.LocalSemanticColors
 import com.agentreact.android.ui.theme.ThemeToggleButton
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
-
-private data class BentoPromptCard(
-    val title: String,
-    val prompt: String,
-    val icon: ImageVector,
-)
-
-private val BENTO_QUICK_PROMPTS = listOf(
-    BentoPromptCard(
-        title = "今日待办",
-        prompt = "帮我梳理今天的工作重点和待办清单",
-        icon = Icons.Rounded.CheckCircle,
-    ),
-    BentoPromptCard(
-        title = "邮件润色",
-        prompt = "把这段文字润色成简洁礼貌的邮件",
-        icon = Icons.Rounded.EditNote,
-    ),
-    BentoPromptCard(
-        title = "知识库检索",
-        prompt = "检索我的知识库，总结里面的核心资料",
-        icon = Icons.AutoMirrored.Rounded.MenuBook,
-    ),
-    BentoPromptCard(
-        title = "周末灵感",
-        prompt = "给我 3 个周末放松又充实的安排建议",
-        icon = Icons.Rounded.Explore,
-    ),
-)
 
 data class ChatWorkspaceContext(
     val knowledgeBases: List<KnowledgeBaseItem>,
@@ -446,7 +352,7 @@ fun ChatWorkspaceScreen(
                             }
                         },
                     )
-                    androidx.compose.material3.HorizontalDivider(
+                    HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                         thickness = 1.dp,
                     )
@@ -652,97 +558,12 @@ fun ChatWorkspaceScreen(
     }
 
     if (showKbSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showKbSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = "挂载知识库到当前对话",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "仅对当前对话生效，新建或切换对话时默认不挂载",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                if (knowledgeBases.isEmpty()) {
-                    Text(
-                        text = "暂无可用知识库，请先在网页端或知识库页创建并入库文档",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp),
-                    )
-                } else {
-                    knowledgeBases.forEach { kb ->
-                        val checked = kb.kbId in mountedKbIds
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (checked) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                Color.Transparent
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onToggleKb(kb.kbId) },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp, horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = kb.name,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${kb.readyDocCount} 份就绪文档 · 共 ${kb.documents.size} 份",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { onToggleKb(kb.kbId) },
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
+        KnowledgeBaseMountSheet(
+            knowledgeBases = knowledgeBases,
+            mountedKbIds = mountedKbIds,
+            onToggleKb = onToggleKb,
+            onDismiss = { showKbSheet = false },
+        )
     }
 
     if (showModelSheet) {
@@ -754,6 +575,107 @@ fun ChatWorkspaceScreen(
             onClearAll = onClearRoleModels,
             onDismiss = { showModelSheet = false },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun KnowledgeBaseMountSheet(
+    knowledgeBases: List<KnowledgeBaseItem>,
+    mountedKbIds: Set<String>,
+    onToggleKb: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = "挂载知识库到当前对话",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "仅对当前对话生效，新建或切换对话时默认不挂载",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            if (knowledgeBases.isEmpty()) {
+                Text(
+                    text = "暂无可用知识库，请先在网页端或知识库页创建并入库文档",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            } else {
+                knowledgeBases.forEach { kb ->
+                    val checked = kb.kbId in mountedKbIds
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (checked) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            Color.Transparent
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onToggleKb(kb.kbId) },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp, horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = kb.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${kb.readyDocCount} 份就绪文档 · 共 ${kb.documents.size} 份",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { onToggleKb(kb.kbId) },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 
@@ -803,7 +725,7 @@ private fun ChatInspectorHost(
 }
 
 @Composable
-private fun ErrorBannerCard(message: String) {
+internal fun ErrorBannerCard(message: String) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.errorContainer,
@@ -827,675 +749,6 @@ private fun ErrorBannerCard(message: String) {
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f),
             )
-        }
-    }
-}
-
-@Composable
-private fun ChatWelcomeStage(
-    voiceLabel: String,
-    errorMessage: String?,
-    onPickPrompt: (String) -> Unit,
-    onStartVoiceCall: () -> Unit,
-    onScrollDismissInput: () -> Unit,
-) {
-    val promptRows = remember { BENTO_QUICK_PROMPTS.chunked(2) }
-    val welcomeListState = rememberLazyListState()
-    LaunchedEffect(welcomeListState) {
-        snapshotFlow { welcomeListState.isScrollInProgress }
-            .distinctUntilChanged()
-            .filter { it }
-            .collect { onScrollDismissInput() }
-    }
-    LazyColumn(
-        state = welcomeListState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (!errorMessage.isNullOrBlank()) {
-            item(key = "welcome_error") {
-                ErrorBannerCard(message = errorMessage)
-            }
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(16.dp))
-            BrandRhinoIcon(
-                size = 64.dp,
-                cornerRadius = 20.dp,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = "你好，有什么我可以帮你的？",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "多轮对话 · 知识库检索 · 全双工实时语音",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-        }
-
-        item {
-            FlTonalCard(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                onClick = onStartVoiceCall,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "发起实时语音通话",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "音色：$voiceLabel · 随时开口打断",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-
-        items(promptRows) { rowItems ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                rowItems.forEach { card ->
-                    FlTonalCard(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                        contentPadding = PaddingValues(14.dp),
-                        onClick = { onPickPrompt(card.prompt) },
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = card.icon,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = card.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = card.prompt,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun UserMessageBubble(
-    message: ThreadMessageItem,
-    onEditMessage: (String) -> Unit,
-) {
-    val clipboard = LocalClipboardManager.current
-    var expanded by remember(message.id) { mutableStateOf(false) }
-    var canExpand by remember(message.id) { mutableStateOf(false) }
-    var menuOpen by remember(message.id) { mutableStateOf(false) }
-    val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 8.dp)
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
-    ) {
-        Box {
-            Surface(
-                shape = bubbleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .widthIn(max = 320.dp)
-                    .animateContentSize()
-                    .clip(bubbleShape)
-                    .combinedClickable(
-                        onClick = {
-                            if (canExpand) {
-                                expanded = !expanded
-                            }
-                        },
-                        onLongClick = {
-                            menuOpen = true
-                        },
-                    ),
-            ) {
-                Box {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = if (expanded) Int.MAX_VALUE else 4,
-                        overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { layoutResult ->
-                            if (!expanded && layoutResult.hasVisualOverflow) {
-                                canExpand = true
-                            }
-                        },
-                        modifier = Modifier.padding(
-                            start = 16.dp,
-                            top = 12.dp,
-                            end = if (canExpand) 32.dp else 16.dp,
-                            bottom = if (canExpand) 14.dp else 12.dp,
-                        ),
-                    )
-                    if (canExpand) {
-                        Icon(
-                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = if (expanded) "收起" else "展开全部",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 8.dp, bottom = 6.dp)
-                                .size(18.dp),
-                        )
-                    }
-                }
-            }
-
-            DropdownMenu(
-                expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
-                modifier = Modifier.widthIn(min = 148.dp),
-            ) {
-                DropdownMenuItem(
-                    text = { Text("复制") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    onClick = {
-                        menuOpen = false
-                        clipboard.setText(AnnotatedString(message.content))
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("修改") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    onClick = {
-                        menuOpen = false
-                        onEditMessage(message.content)
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AssistantMessageBlock(
-    message: ThreadMessageItem,
-    kbNameMap: Map<String, String>,
-    isStreamingThis: Boolean,
-    showFooterActions: Boolean,
-    onInspectCitation: (OrderedCitation) -> Unit,
-) {
-    var reasoningExpanded by remember(message.id) { mutableStateOf(false) }
-    // 对齐网页端：正文到达前自动展开实时步骤，一旦正文开始显示便折叠过程
-    var toolsExpanded by remember(message.id) {
-        mutableStateOf(isStreamingThis && message.content.isBlank())
-    }
-    var userToggledTools by remember(message.id) { mutableStateOf(false) }
-    var copied by remember(message.id) { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-
-    LaunchedEffect(isStreamingThis, message.content.isNotBlank()) {
-        if (!userToggledTools) {
-            toolsExpanded = isStreamingThis && message.content.isBlank()
-        }
-    }
-
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
-
-    val allSources = remember(message.toolCalls) {
-        message.toolCalls.flatMap { it.sources }
-    }
-    val citations = remember(message.content, allSources, kbNameMap) {
-        buildTurnCitations(message.content, allSources, kbNameMap)
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // 助手标识行：28dp 圆形品牌头像 + Universal Agent
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            BrandRhinoIcon(size = 28.dp, circular = true)
-            Text(
-                text = "Universal Agent",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-
-        if (!message.reasoning.isNullOrBlank()) {
-            Surface(
-                shape = FlInnerShape,
-                color = LocalSemanticColors.current.cardSurface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize()
-                    .clip(FlInnerShape)
-                    .clickable { reasoningExpanded = !reasoningExpanded },
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Psychology,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = if (isStreamingThis && message.content.isBlank()) "深度思考中…" else "已深度思考",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = if (reasoningExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    AnimatedVisibility(visible = reasoningExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .padding(top = 8.dp)
-                                .height(IntrinsicSize.Min),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(2.5.dp)
-                                    .fillMaxHeight()
-                                    .clip(FlPillShape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                            )
-                            Text(
-                                text = message.reasoning,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (message.toolCalls.isNotEmpty() || message.progress.isNotEmpty()) {
-            val latestProgress = message.progress.lastOrNull()?.text
-            val stepSummary = when {
-                isStreamingThis && message.content.isBlank() -> latestProgress ?: "执行中…"
-                message.durationMs != null && message.durationMs > 0 -> "用时 ${formatElapsedMs(message.durationMs)}"
-                else -> latestProgress ?: "已调用 ${message.toolCalls.size} 项工具"
-            }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        userToggledTools = true
-                        toolsExpanded = !toolsExpanded
-                    },
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Build,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                        Text(
-                            text = stepSummary,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(
-                            imageVector = if (toolsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    AnimatedVisibility(visible = toolsExpanded) {
-                        Column(
-                            modifier = Modifier.padding(top = 8.dp, start = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            message.progress.forEach { p ->
-                                Text(
-                                    text = "• ${p.text}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            message.toolCalls.forEach { tc ->
-                                Text(
-                                    text = "工具：${tc.name}${if (tc.isError) "（失败）" else ""}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (tc.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        val violation = message.complianceViolation
-        if (violation != null) {
-            ComplianceViolationCard(violation = violation)
-        } else {
-            if (message.content.isNotBlank()) {
-                MarkdownText(
-                    markdown = message.content,
-                    sourceNumbers = citations.numberById,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else if (isStreamingThis) {
-                StreamingDotsIndicator()
-            }
-
-            if (citations.items.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    citations.items.forEach { item ->
-                        Surface(
-                            shape = RoundedCornerShape(11.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(11.dp))
-                                .clickable { onInspectCitation(item) },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(17.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${item.number}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                }
-                                Text(
-                                    text = item.source.fileName.ifBlank { "来源片段" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 150.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (showFooterActions && !isStreamingThis && message.content.isNotBlank()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(message.content))
-                            copied = true
-                        },
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = if (copied) "已复制" else "复制回复",
-                            modifier = Modifier.size(16.dp),
-                            tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (copied) {
-                        Text(
-                            text = "已复制",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    } else if (message.durationMs != null && message.durationMs > 0) {
-                        Text(
-                            text = "用时 ${formatElapsedMs(message.durationMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StreamingDotsIndicator() {
-    val transition = rememberInfiniteTransition(label = "streaming_dots")
-    val dot1 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-        label = "dot1",
-    )
-    val dot2 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(520, delayMillis = 160), RepeatMode.Reverse),
-        label = "dot2",
-    )
-    val dot3 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(520, delayMillis = 320), RepeatMode.Reverse),
-        label = "dot3",
-    )
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(vertical = 4.dp),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(dot1, dot2, dot3).forEach { alpha ->
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .alpha(alpha)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-            }
-        }
-        Text(
-            text = "正在生成回复…",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun HitlInterruptCard(
-    interrupt: InterruptPayload,
-    onResolve: (action: String, inputText: String?) -> Unit,
-) {
-    var inputDraft by remember(interrupt.interruptId) { mutableStateOf("") }
-
-    FlTonalCard(
-        modifier = Modifier.fillMaxWidth(),
-        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
-        borderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f),
-    ) {
-        Text(
-            text = interrupt.title.ifBlank { "需要你的确认" },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        if (!interrupt.description.isNullOrBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = interrupt.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        if (interrupt.kind == "input") {
-            OutlinedTextField(
-                value = inputDraft,
-                onValueChange = { inputDraft = it },
-                label = { Text("补充信息") },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Button(
-                onClick = { onResolve("input", inputDraft) },
-                enabled = inputDraft.isNotBlank(),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("提交并继续")
-            }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = { onResolve("reject", null) },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("拒绝")
-                }
-                Button(
-                    onClick = { onResolve("approve", null) },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("同意继续")
-                }
-            }
         }
     }
 }
