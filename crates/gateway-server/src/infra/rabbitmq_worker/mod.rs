@@ -10,6 +10,7 @@
 
 mod consumers;
 mod ingest;
+mod outbox_relay;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use lapin::options::{
     BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
-    ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
+    ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::{AMQPValue, FieldTable, ShortString};
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind};
@@ -34,6 +35,7 @@ use self::consumers::{
     handle_chat_compliance, handle_mail_send, handle_memory_extract, handle_resource_cleanup,
 };
 use self::ingest::handle_knowledge_ingest;
+use self::outbox_relay::supervise_outbox_relay;
 
 // ============================================================================
 // Queue & Vector Constants
@@ -70,12 +72,11 @@ const RETRY_TIERS: [(&str, &str, u32); 3] = [
 ];
 
 const MAX_CONSUMER_RETRIES: u32 = 3;
-const RECONNECT_MIN_BACKOFF_SECS: u64 = 2;
-const RECONNECT_MAX_BACKOFF_SECS: u64 = 30;
-const OUTBOX_POLL_INTERVAL_MS: u64 = 500;
-const OUTBOX_BATCH_SIZE: usize = 32;
-const OUTBOX_LEASE_SECS: i64 = 60;
-const OUTBOX_MAX_ATTEMPTS: i32 = 8;
+pub(super) const RECONNECT_MIN_BACKOFF_SECS: u64 = 2;
+pub(super) const RECONNECT_MAX_BACKOFF_SECS: u64 = 30;
+pub(super) const OUTBOX_BATCH_SIZE: usize = 32;
+pub(super) const OUTBOX_LEASE_SECS: i64 = 60;
+pub(super) const OUTBOX_MAX_ATTEMPTS: i32 = 8;
 const CONSUMER_PREFETCH_COUNT: u16 = 4;
 
 // ============================================================================
@@ -221,7 +222,7 @@ async fn bind_queue(channel: &Channel, queue: &str, exchange: &str, rk: &str) ->
         .map_err(|e| format!("bind {queue} -> {exchange} ({rk}) failed: {e}"))
 }
 
-async fn declare_topology(channel: &Channel) -> Result<(), String> {
+pub(super) async fn declare_topology(channel: &Channel) -> Result<(), String> {
     let durable_ex = ExchangeDeclareOptions { durable: true, ..Default::default() };
     for exchange in [EXCHANGE_EVENTS, EXCHANGE_RETRY, EXCHANGE_DLX] {
         channel
@@ -282,55 +283,6 @@ async fn declare_topology(channel: &Channel) -> Result<(), String> {
 // Independent Task Supervisors
 // ============================================================================
 
-async fn supervise_outbox_relay(
-    amqp_url: String,
-    outbox: PgOutboxStore,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
-) {
-    let mut backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
-    while !*shutdown.borrow() {
-        let connect_res = tokio::select! {
-            _ = shutdown.changed() => break,
-            res = Connection::connect(&amqp_url, ConnectionProperties::default()) => res,
-        };
-        match connect_res {
-            Ok(conn) => {
-                backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
-                let res = async {
-                    let channel = conn
-                        .create_channel()
-                        .await
-                        .map_err(|e| format!("create relay channel failed: {e}"))?;
-                    declare_topology(&channel).await?;
-                    channel
-                        .confirm_select(ConfirmSelectOptions::default())
-                        .await
-                        .map_err(|e| format!("enable publisher confirms failed: {e}"))?;
-                    eprintln!("[rabbitmq-workers][outbox_relay] connected and active");
-                    run_outbox_relay(channel, outbox.clone(), shutdown.clone()).await
-                }
-                .await;
-                if *shutdown.borrow() {
-                    let _ = conn.close(200, "shutdown").await;
-                    break;
-                }
-                if let Err(err) = res {
-                    eprintln!("[rabbitmq-workers][outbox_relay] ended: {err}; reconnecting in {backoff_secs}s");
-                }
-            }
-            Err(err) => {
-                eprintln!("[rabbitmq-workers][outbox_relay] connect failed: {err}; retrying in {backoff_secs}s");
-            }
-        }
-        tokio::select! {
-            _ = shutdown.changed() => break,
-            _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
-        }
-        backoff_secs = (backoff_secs * 2).min(RECONNECT_MAX_BACKOFF_SECS);
-    }
-    eprintln!("[rabbitmq-workers][outbox_relay] stopped cleanly");
-}
-
 async fn supervise_queue_consumer<F, Fut>(
     amqp_url: String,
     queue_name: &'static str,
@@ -383,118 +335,6 @@ async fn supervise_queue_consumer<F, Fut>(
         backoff_secs = (backoff_secs * 2).min(RECONNECT_MAX_BACKOFF_SECS);
     }
     eprintln!("[rabbitmq-workers][{queue_name}] stopped cleanly");
-}
-
-// ============================================================================
-// Transactional Outbox Relay Task
-// ============================================================================
-
-async fn run_outbox_relay(
-    channel: Channel,
-    outbox: PgOutboxStore,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
-) -> Result<(), String> {
-    let poll_interval = Duration::from_millis(OUTBOX_POLL_INTERVAL_MS);
-
-    while !*shutdown.borrow() {
-        let claimed = outbox
-            .claim_batch(OUTBOX_BATCH_SIZE, OUTBOX_LEASE_SECS)
-            .await;
-
-        let rows = match claimed {
-            Ok(rows) => rows,
-            Err(err) => {
-                eprintln!("[rabbitmq-workers][outbox_relay] claim_batch failed: {err}");
-                tokio::time::sleep(poll_interval).await;
-                continue;
-            }
-        };
-
-        if rows.is_empty() {
-            tokio::select! {
-                _ = shutdown.changed() => break,
-                _ = tokio::time::sleep(poll_interval) => continue,
-            }
-        }
-
-        let mut published_ids: Vec<String> = Vec::with_capacity(rows.len());
-        let mut rejected_rows: Vec<(String, String)> = Vec::new();
-        let mut release_ids: Vec<String> = Vec::new();
-        let mut connection_err: Option<String> = None;
-
-        for (idx, row) in rows.iter().enumerate() {
-            let props = BasicProperties::default()
-                .with_delivery_mode(2)
-                .with_content_type("application/json".into());
-
-            let publish_confirm = match channel
-                .basic_publish(
-                    EXCHANGE_EVENTS,
-                    &row.routing_key,
-                    BasicPublishOptions::default(),
-                    row.payload_json.as_bytes(),
-                    props,
-                )
-                .await
-            {
-                Ok(confirm) => confirm,
-                Err(err) => {
-                    release_ids.extend(rows[idx..].iter().map(|r| r.id.clone()));
-                    connection_err = Some(format!("basic_publish failed: {err}"));
-                    break;
-                }
-            };
-
-            match publish_confirm.await {
-                Ok(confirmation) => {
-                    if confirmation.is_nack() {
-                        rejected_rows.push((
-                            row.id.clone(),
-                            format!("broker nacked routing_key={}", row.routing_key),
-                        ));
-                    } else {
-                        published_ids.push(row.id.clone());
-                    }
-                }
-                Err(err) => {
-                    release_ids.extend(rows[idx..].iter().map(|r| r.id.clone()));
-                    connection_err = Some(format!("publisher confirm failed: {err}"));
-                    break;
-                }
-            }
-        }
-
-        if !published_ids.is_empty() {
-            if let Err(err) = outbox.mark_published(&published_ids).await {
-                eprintln!("[rabbitmq-workers] outbox mark_published failed: {err}");
-            }
-        }
-        for (id, err_msg) in rejected_rows {
-            if let Err(err) = outbox
-                .mark_retry_or_failed(&id, OUTBOX_MAX_ATTEMPTS, &err_msg)
-                .await
-            {
-                eprintln!("[rabbitmq-workers] outbox mark_retry_or_failed({id}) failed: {err}");
-            }
-        }
-        if !release_ids.is_empty() {
-            if let Err(err) = outbox.release_leases(&release_ids).await {
-                eprintln!("[rabbitmq-workers] outbox release_leases failed: {err}");
-            }
-        }
-
-        if let Some(err) = connection_err {
-            return Err(err);
-        }
-
-        if rows.len() < OUTBOX_BATCH_SIZE {
-            tokio::select! {
-                _ = shutdown.changed() => break,
-                _ = tokio::time::sleep(poll_interval) => {}
-            }
-        }
-    }
-    Ok(())
 }
 
 // ============================================================================

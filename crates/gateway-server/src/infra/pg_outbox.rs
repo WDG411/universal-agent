@@ -3,6 +3,8 @@
 
 use crate::pg::PgClient;
 
+pub const OUTBOX_NOTIFY_CHANNEL: &str = "infra_outbox_ready";
+
 #[derive(Debug, Clone)]
 pub struct PgOutboxRow {
     pub id: String,
@@ -22,7 +24,12 @@ impl PgOutboxStore {
         Self { pg }
     }
 
-    /// Enqueues an event idempotently (`ON CONFLICT (event_key) DO NOTHING`).
+    pub fn pg(&self) -> &PgClient {
+        &self.pg
+    }
+
+    /// Enqueues an event idempotently (`ON CONFLICT (event_key) DO NOTHING`) and emits
+    /// `pg_notify('infra_outbox_ready', event_key)` so the Outbox Relay wakes immediately.
     pub async fn enqueue_event(
         &self,
         event_key: &str,
@@ -32,10 +39,20 @@ impl PgOutboxStore {
         let sql = "INSERT INTO infra.outbox_events (event_key, routing_key, payload) \
              VALUES ($1, $2, $3::jsonb) \
              ON CONFLICT (event_key) DO NOTHING";
-        self.pg
+        let inserted = self
+            .pg
             .execute_params(sql, &[&event_key, &routing_key, &payload_json])
-            .await
-            .map(|_| ())
+            .await?;
+        if inserted > 0 {
+            let _ = self
+                .pg
+                .execute_params(
+                    "SELECT pg_notify($1, $2)",
+                    &[&OUTBOX_NOTIFY_CHANNEL, &event_key],
+                )
+                .await;
+        }
+        Ok(())
     }
 
     /// Atomically claims up to `batch_size` due or lease-expired outbox rows

@@ -13,17 +13,22 @@ use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 const TTS_SPEAKERS_CACHE_KEY: &str = "cache:cosyvoice:speakers";
 const TTS_SYSTEMD_UNIT: &str = "cosyvoice-tts.service";
 
-fn is_tts_service_active() -> Option<bool> {
-    let out = std::process::Command::new("/usr/bin/systemctl")
-        .args(["--user", "is-active", TTS_SYSTEMD_UNIT])
-        .output()
-        .ok()?;
-    let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    match state.as_str() {
-        "active" | "activating" | "reloading" => Some(true),
-        "inactive" | "failed" | "deactivating" => Some(false),
-        _ => None,
-    }
+async fn is_tts_service_active() -> Option<bool> {
+    tokio::task::spawn_blocking(|| {
+        let out = std::process::Command::new("/usr/bin/systemctl")
+            .args(["--user", "is-active", TTS_SYSTEMD_UNIT])
+            .output()
+            .ok()?;
+        let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        match state.as_str() {
+            "active" | "activating" | "reloading" => Some(true),
+            "inactive" | "failed" | "deactivating" => Some(false),
+            _ => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn home_dir() -> PathBuf {
@@ -121,7 +126,7 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(500, "TTS_CONFIG_ERROR", &e),
         };
 
-        let mut service_active = is_tts_service_active().unwrap_or(true);
+        let mut service_active = is_tts_service_active().await.unwrap_or(true);
         let mut live_status = if service_active {
             "offline".to_string()
         } else {
@@ -180,7 +185,7 @@ impl GatewayApp {
                         live_error = Some(format!("HTTP {}", resp.status));
                     }
                     Err(_) => {
-                        live_status = if is_tts_service_active() == Some(false) {
+                        live_status = if is_tts_service_active().await == Some(false) {
                             service_active = false;
                             "stopped".to_string()
                         } else {
@@ -271,7 +276,7 @@ impl GatewayApp {
 
         let cfg_arg = cfg_path.to_string_lossy().to_string();
         let target_clone = target.clone();
-        std::thread::spawn(move || {
+        tokio::task::spawn_blocking(move || {
             let mut cmd = std::process::Command::new(&ops_bin);
             cmd.args(["tts", "--config", &cfg_arg, "use", &target_clone, "--wait-sec", "180"]);
             match cmd.output() {
@@ -323,9 +328,14 @@ impl GatewayApp {
         self.redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
 
         if action == "stop" {
-            let out = std::process::Command::new("/usr/bin/systemctl")
-                .args(["--user", "stop", TTS_SYSTEMD_UNIT])
-                .output();
+            let out = tokio::task::spawn_blocking(|| {
+                std::process::Command::new("/usr/bin/systemctl")
+                    .args(["--user", "stop", TTS_SYSTEMD_UNIT])
+                    .output()
+            })
+            .await
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+            .and_then(|r| r);
             return match out {
                 Ok(res) if res.status.success() => {
                     eprintln!("[gateway-tts] stopped {}", TTS_SYSTEMD_UNIT);
@@ -353,7 +363,7 @@ impl GatewayApp {
             };
         }
 
-        std::thread::spawn(|| {
+        tokio::task::spawn_blocking(|| {
             match std::process::Command::new("/usr/bin/systemctl")
                 .args(["--user", "start", TTS_SYSTEMD_UNIT])
                 .output()

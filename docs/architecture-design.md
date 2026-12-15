@@ -137,9 +137,9 @@ flowchart TB
 
 | Crate | 当前位置 | 现状文件与行数痛点 |
 | :--- | :--- | :--- |
-| `gateway-server` | `crates/gateway-server/`（14,931 行含测试） | `src/http.rs` 已达 **2,076 行**（集路由分发、鉴权中间件、所有领域 Handler、TCP HTTP 监听与单测于一体）；`src/pg_stores.rs` 达 **1,313 行**（将 User、Conversation、ModelCatalog 的 PG 与内存仓储及业务逻辑混在单文件）；`src/prod_adapters.rs` 达 **1,144 行**（混杂 Redis/MinIO/Milvus/探活）；`src/crypto.rs` 达 **985 行**。此外 `knowledge`、`console`、`updates`、`sessions` 目前仍部分使用内存 Stub，尚未全部接通 PG。 |
+| `gateway-server` | `crates/gateway-server/` | 已完成全异步化与 4 层领域重组：`core/`（配置/加密/JSON/Wire）、`infra/`（PG 异步池与 `LISTEN infra_outbox_ready` Outbox Relay、Redis 池与独立 SSE 连接、MinIO SigV4、Milvus v2、RabbitMQ 3 级重试消费者、SMTP/SSRF）、`domains/{auth,chat,knowledge,models,voice,console,updates}/` 与 `server/{http_server,router,aligned,ext}/`；零内存假库，单文件严格控制在 `<= 650` 行。 |
 | `ai-runtime` | `crates/ai-runtime/`（7,953 行） | `src/prod_adapters.rs` 达 **1,855 行**（混杂 LLM SSE、CosyVoice2、Milvus、MinIO 适配器）；`src/voice_bridge.rs`（1,090 行）、`src/agent.rs`（1,077 行）、`src/rag.rs`（1,005 行）、`src/http_client.rs`（975 行）、`src/workers.rs`（932 行）均接近或超过千行，需按子职责拆目录。 |
-| `voice-media` | `voice-media/` | 位于仓库根目录（`Cargo.toml` 成员为 `"voice-media"`），已完成模块化重构：删除旧 `session.rs`、`livekit_bridge.rs` 与单体 `rtc_engine.rs`，拆分为 `src/rtc/{mod,registry,room_session,uplink,turn_executor}.rs` + `SignalingBus`，`signaling.rs` 改用 `serde_json` 标准 Proto3 oneof JSON（11 下行含 `turn_start` + 4 上行含 `kb_ids`）。 |
+| `voice-media` | `crates/voice-media/` | 位于 `crates/voice-media/`（`Cargo.toml` 成员为 `"crates/voice-media"`），已完成模块化重构：拆分为 `src/rtc/{mod,registry,room_session,uplink,turn_executor}.rs` + `SignalingBus`，`signaling.rs` 采用 `serde_json` 标准 Proto3 oneof JSON（11 下行含 `turn_start` + 4 上行含 `kb_ids`）。 |
 
 ### 3.2 目标 Rust Workspace 文件结构树
 

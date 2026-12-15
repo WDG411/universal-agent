@@ -1,0 +1,46 @@
+use super::*;
+
+#[tokio::test]
+async fn direct_sse_frame_channel_streams_and_detects_disconnect() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(4);
+    assert!(tx
+        .send(Ok(Bytes::from_static(b"event: delta\ndata: hi\n\n")))
+        .await
+        .is_ok());
+    let received = rx.try_recv().unwrap().unwrap();
+    assert_eq!(received.as_ref(), b"event: delta\ndata: hi\n\n");
+
+    drop(rx);
+    assert!(tx
+        .send(Ok(Bytes::from_static(b"event: delta\ndata: more\n\n")))
+        .await
+        .is_err());
+}
+
+#[test]
+fn format_sse_stream_event_handles_data_flat_and_default_event() {
+    let unified = format_sse_stream_event(
+        "1-0",
+        &[
+            ("event".into(), "knowledge_ingest".into()),
+            ("data".into(), r#"{"status":"ready"}"#.into()),
+        ],
+        "document_status",
+    );
+    assert_eq!(
+        unified,
+        "id: 1-0\nevent: knowledge_ingest\ndata: {\"status\":\"ready\"}\n\n"
+    );
+
+    let flat = format_sse_stream_event(
+        "2-0",
+        &[
+            ("doc_id".into(), "d1".into()),
+            ("status".into(), "ready".into()),
+        ],
+        "document_status",
+    );
+    assert!(flat.starts_with("id: 2-0\nevent: document_status\ndata: {"));
+    assert!(flat.contains("\"doc_id\":\"d1\""));
+    assert!(flat.contains("\"status\":\"ready\""));
+}

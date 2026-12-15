@@ -1,6 +1,6 @@
 # 实时语音状态机、打断与双信号判停规范（SSOT）
 
-> **权威基线**：`frontend/src/features/conversations/voice/{voiceCallReducer,voiceTurnGate}.ts`、`voice-media/src/{turn,turn_detector,asr_pipeline,vad_silero}.rs`、`voice-media/src/rtc/uplink.rs`  
+> **权威基线**：`frontend/src/features/conversations/voice/{voiceCallReducer,voiceTurnGate}.ts`、`crates/voice-media/src/{turn,turn_detector,asr_pipeline,vad_silero}.rs`、`crates/voice-media/src/rtc/uplink.rs`  
 > **配套专题**：[全链路语音架构](./architecture.md) · [语音通信协议规范](./protocol.md)
 
 ---
@@ -83,7 +83,7 @@ Web（`voiceTurnGate.ts`）与 Android 同构实现 `VoiceTurnGate`，解决打�
 
 ## 3. 两阶段自然打断状态机（`BargeInController`）
 
-位于 `voice-media/src/turn.rs`，每 20ms 音频帧驱动一次 `on_frame(frame_ms, speech_detected, asr_token_confirmed)`，在避免机械误打断与保证极速响应之间取得平衡。
+位于 `crates/voice-media/src/turn.rs`，每 20ms 音频帧驱动一次 `on_frame(frame_ms, speech_detected, asr_token_confirmed)`，在避免机械误打断与保证极速响应之间取得平衡。
 
 ```mermaid
 stateDiagram-v2
@@ -141,7 +141,7 @@ stateDiagram-v2
 
 ## 5. 双信号神经判停决策表（`agent-turn-detector.service`）
 
-`voice-media` 在上行循环中集成 `DualTurnDetectorClient`（`voice-media/src/turn_detector.rs`），调用本地纯 CPU ONNX 融合服务 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`），融合 **Smart Turn v3.2**（音频韵律，最多截取尾段 8 秒 / `128,000` 样本 @ 16kHz）与 **LiveKit turn-detector v0.4.1-intl**（多语言文本语义）。
+`voice-media` 在上行循环中集成 `DualTurnDetectorClient`（`crates/voice-media/src/turn_detector.rs`），调用本地纯 CPU ONNX 融合服务 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`），融合 **Smart Turn v3.2**（音频韵律，最多截取尾段 8 秒 / `128,000` 样本 @ 16kHz）与 **LiveKit turn-detector v0.4.1-intl**（多语言文本语义）。
 
 ### 触发条件与决策矩阵
 

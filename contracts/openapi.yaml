@@ -37,6 +37,50 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReadinessResponse"
+  /api/console/tts/engines:
+    get:
+      tags: [Console]
+      summary: Inspect configured local GPU TTS engines and live gateway status (admin only)
+      responses:
+        "200":
+          description: Active engine, available engines, systemd service state, and live TTS health
+  /api/console/tts/switch:
+    post:
+      tags: [Console]
+      summary: Hot-switch active local GPU TTS engine via agent-ops (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [engine]
+              properties:
+                engine:
+                  type: string
+      responses:
+        "202":
+          description: Engine switch accepted asynchronously
+  /api/console/tts/power:
+    post:
+      tags: [Console]
+      summary: Stop (release GPU VRAM) or start local GPU TTS gateway service (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [start, stop]
+      responses:
+        "200":
+          description: Service stopped and VRAM released
+        "202":
+          description: Service start triggered asynchronously
 components:
   parameters:
     ClientPubkeyHeader:
