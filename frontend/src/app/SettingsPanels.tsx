@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Check,
+  Globe,
   Laptop,
   Lock,
   Mail,
@@ -348,6 +349,26 @@ const THEME_CARDS: ReadonlyArray<{
   },
 ];
 
+const LANGUAGE_OPTIONS: ReadonlyArray<{
+  code: 'zh-CN' | 'en-US';
+  title: string;
+  subtitle: string;
+  available: boolean;
+}> = [
+  {
+    code: 'zh-CN',
+    title: '中文（简体中文）',
+    subtitle: '当前默认界面语言，工作台与系统控制台全量适配',
+    available: true,
+  },
+  {
+    code: 'en-US',
+    title: 'English (US)',
+    subtitle: '多语言界面词条规划中，敬请期待',
+    available: false,
+  },
+];
+
 export function AppearanceSettingsPanel() {
   const mode = useThemeStore((s) => s.mode);
   const resolved = useThemeStore((s) => s.resolved);
@@ -355,6 +376,64 @@ export function AppearanceSettingsPanel() {
 
   return (
     <div className="space-y-4">
+      <section className="overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle dark:bg-surface-container-low">
+        <div className="flex items-center justify-between gap-2 border-b border-outline-variant bg-surface-container-low/80 px-5 py-3 dark:bg-surface-container">
+          <h2 className="text-xs font-semibold tracking-wide text-on-surface-variant">界面语言</h2>
+          <span className="text-[11px] text-on-surface-variant">当前生效：简体中文</span>
+        </div>
+
+        <div className="space-y-3 p-5">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2" role="radiogroup" aria-label="界面语言">
+            {LANGUAGE_OPTIONS.map((item) => {
+              const active = item.available;
+              return (
+                <button
+                  key={item.code}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => {
+                    if (!item.available) {
+                      toast.info('当前版本仅提供简体中文界面；对话与语音识别会自动适配你输入的语言内容');
+                    }
+                  }}
+                  className={cn(
+                    'flex cursor-pointer items-start justify-between gap-3 rounded-2xl border p-3.5 text-left transition-all',
+                    active
+                      ? 'border-primary bg-primary/8 ring-1 ring-primary/25'
+                      : 'border-outline-variant bg-surface-container-low/50 opacity-75 hover:border-outline hover:bg-surface-container',
+                  )}
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-on-surface">
+                      <Globe
+                        aria-hidden="true"
+                        className={cn('size-3.5 shrink-0', active ? 'text-primary' : 'text-on-surface-variant')}
+                      />
+                      <span>{item.title}</span>
+                      {!item.available && (
+                        <span className="rounded-full border border-outline-variant bg-surface-container px-1.5 py-0.5 text-[10px] font-medium text-on-surface-variant">
+                          即将支持
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-on-surface-variant">{item.subtitle}</p>
+                  </div>
+                  {active && (
+                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-on-primary">
+                      <Check aria-hidden="true" className="size-3 stroke-[2.5]" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-on-surface-variant">
+            对话回复与实时语音识别会自动适配你输入或说出的语言内容。
+          </p>
+        </div>
+      </section>
+
       <section className="overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle dark:bg-surface-container-low">
         <div className="flex items-center justify-between gap-2 border-b border-outline-variant bg-surface-container-low/80 px-5 py-3 dark:bg-surface-container">
           <h2 className="text-xs font-semibold tracking-wide text-on-surface-variant">主题与外观</h2>
