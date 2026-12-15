@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -37,16 +38,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -70,6 +71,10 @@ import com.agentreact.android.core.media.AttachmentMessageComposer
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
 import com.agentreact.android.core.network.KnowledgeRetrievalConfig
+import com.agentreact.android.core.network.ModelMetaResponse
+import com.agentreact.android.ui.models.ModelPickerOption
+import com.agentreact.android.ui.models.ModelRolePickerSheet
+import com.agentreact.android.ui.models.ModelRoleSelectorCard
 import com.agentreact.android.ui.theme.FeedbackBanners
 import com.agentreact.android.ui.theme.FlDataTable
 import com.agentreact.android.ui.theme.FlSectionHeader
@@ -100,9 +105,8 @@ private fun docStatusLabel(doc: KnowledgeDocumentItem): String = when (doc.statu
 fun KnowledgeScreen(
     viewModel: KnowledgeViewModel,
     knowledgeBases: List<KnowledgeBaseItem>,
-    mountedKbIds: Set<String>,
+    modelCatalog: ModelMetaResponse? = null,
     onOpenDrawer: () -> Unit = {},
-    onToggleKb: (String) -> Unit,
     embedded: Boolean = false,
 ) {
     val uiState by viewModel.state.collectAsState()
@@ -151,7 +155,7 @@ fun KnowledgeScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             FlSectionHeader(
                                 title = "我的知识库",
-                                subtitle = "已挂载 ${mountedKbIds.count { id -> knowledgeBases.any { it.kbId == id } }} / ${knowledgeBases.size} 个",
+                                subtitle = "共 ${knowledgeBases.size} 个知识库",
                             )
                         }
                         FilledTonalButton(
@@ -180,9 +184,7 @@ fun KnowledgeScreen(
             if (selectedKb == null) {
                 KnowledgeBaseListSection(
                     knowledgeBases = knowledgeBases,
-                    mountedKbIds = mountedKbIds,
                     busy = busy,
-                    onToggleKb = onToggleKb,
                     onSelectKb = viewModel::selectKb,
                     onCreateKb = { viewModel.openDialog(KnowledgeDialogState.CreateKb) },
                     onEditKb = { viewModel.openDialog(KnowledgeDialogState.EditKb(it)) },
@@ -209,6 +211,7 @@ fun KnowledgeScreen(
 
                     KbDetailTab.CONFIG -> KnowledgeConfigEditor(
                         kb = selectedKb,
+                        modelCatalog = modelCatalog,
                         busy = busy,
                         onSave = { nextConfig -> viewModel.saveConfig(selectedKb.kbId, nextConfig) },
                     )
@@ -306,9 +309,7 @@ fun KnowledgeScreen(
 @Composable
 private fun KnowledgeBaseListSection(
     knowledgeBases: List<KnowledgeBaseItem>,
-    mountedKbIds: Set<String>,
     busy: Boolean,
-    onToggleKb: (String) -> Unit,
     onSelectKb: (String) -> Unit,
     onCreateKb: () -> Unit,
     onEditKb: (KnowledgeBaseItem) -> Unit,
@@ -343,17 +344,12 @@ private fun KnowledgeBaseListSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(knowledgeBases, key = { it.kbId }) { kb ->
-            val mounted = kb.kbId in mountedKbIds
             var menuOpen by remember(kb.kbId) { mutableStateOf(false) }
             val processingCount = kb.documents.count { it.status == "processing" }
             val failedCount = kb.documents.count { it.status == "failed" }
 
             FlTonalCard(
-                containerColor = if (mounted) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 onClick = { onSelectKb(kb.kbId) },
             ) {
                 Row(
@@ -393,7 +389,6 @@ private fun KnowledgeBaseListSection(
                             )
                         }
                     }
-                    Switch(checked = mounted, onCheckedChange = { onToggleKb(kb.kbId) })
                     Box {
                         IconButton(
                             onClick = { menuOpen = true },
@@ -735,6 +730,7 @@ private fun KnowledgeDialogHost(
 @Composable
 private fun KnowledgeConfigEditor(
     kb: KnowledgeBaseItem,
+    modelCatalog: ModelMetaResponse?,
     busy: Boolean,
     onSave: (KnowledgeRetrievalConfig) -> Unit,
 ) {
@@ -748,6 +744,68 @@ private fun KnowledgeConfigEditor(
     var queryStrategy by remember(kb.kbId, cfg) { mutableStateOf(cfg.queryStrategy) }
     var embeddingModel by remember(kb.kbId, cfg) { mutableStateOf(cfg.embeddingModel) }
     var rerankModel by remember(kb.kbId, cfg) { mutableStateOf(cfg.rerankModel) }
+
+    val chunkOptions = remember {
+        listOf(
+            "parent_child_markdown" to "Markdown 父子分块",
+            "recursive_character" to "递归字符分块",
+        )
+    }
+    val queryOptions = remember {
+        listOf(
+            "single" to "单次直检",
+            "multi_query" to "多路查询改写",
+        )
+    }
+    fun modelLabel(id: String): String =
+        modelCatalog?.modelLabels?.get(id)?.takeIf { it.isNotBlank() } ?: id
+
+    var activeModelPickerKind by remember(kb.kbId) { mutableStateOf<String?>(null) }
+
+    val embeddingOptions = remember(modelCatalog, embeddingModel) {
+        val roleOpt = modelCatalog?.roleOptions?.firstOrNull { it.kind == "embedding" || it.role == "embedding" }
+        val defaultHint = roleOpt?.defaultModel?.takeIf { it.isNotBlank() }?.let { "使用全局默认（${modelLabel(it)}）" }
+            ?: "使用全局默认"
+        buildList {
+            add(ModelPickerOption(id = "", title = defaultHint, subtitle = "跟随系统全局默认向量模型"))
+            val seen = mutableSetOf("")
+            roleOpt?.models.orEmpty().forEach { id ->
+                if (id.isNotBlank() && seen.add(id)) {
+                    val label = modelLabel(id)
+                    add(ModelPickerOption(id = id, title = label, subtitle = if (label != id) id else ""))
+                }
+            }
+            val current = embeddingModel.trim()
+            if (current.isNotBlank() && seen.add(current)) {
+                val label = modelLabel(current)
+                add(ModelPickerOption(id = current, title = label, subtitle = if (label != current) current else ""))
+            }
+        }
+    }
+    val rerankOptions = remember(modelCatalog, rerankModel) {
+        val roleOpt = modelCatalog?.roleOptions?.firstOrNull { it.kind == "rerank" || it.role == "rerank" }
+        val defaultHint = roleOpt?.defaultModel?.takeIf { it.isNotBlank() }?.let { "使用全局默认（${modelLabel(it)}）" }
+            ?: "使用全局默认"
+        buildList {
+            add(ModelPickerOption(id = "", title = defaultHint, subtitle = "跟随系统全局默认重排模型"))
+            val seen = mutableSetOf("")
+            roleOpt?.models.orEmpty().forEach { id ->
+                if (id.isNotBlank() && seen.add(id)) {
+                    val label = modelLabel(id)
+                    add(ModelPickerOption(id = id, title = label, subtitle = if (label != id) id else ""))
+                }
+            }
+            val current = rerankModel.trim()
+            if (current.isNotBlank() && seen.add(current)) {
+                val label = modelLabel(current)
+                add(ModelPickerOption(id = current, title = label, subtitle = if (label != current) current else ""))
+            }
+        }
+    }
+    val selectedEmbeddingLabel = embeddingOptions.firstOrNull { it.id == embeddingModel.trim() }?.title
+        ?: embeddingModel.trim()
+    val selectedRerankLabel = rerankOptions.firstOrNull { it.id == rerankModel.trim() }?.title
+        ?: rerankModel.trim()
 
     val safeOverlap = childChunkOverlap.coerceAtMost((childChunkSize - 1).coerceAtLeast(0))
     val currentDraft = KnowledgeRetrievalConfig(
@@ -776,22 +834,12 @@ private fun KnowledgeConfigEditor(
         }
         item {
             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                Text("分块模式", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(8.dp))
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val strategies = listOf(
-                        "parent_child_markdown" to "Markdown 父子分块",
-                        "recursive_character" to "递归字符分块",
-                    )
-                    strategies.forEachIndexed { idx, (code, label) ->
-                        SegmentedButton(
-                            selected = chunkStrategy == code,
-                            onClick = { chunkStrategy = code },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = strategies.size),
-                            label = { Text(label, maxLines = 1) },
-                        )
-                    }
-                }
+                KbDropdownField(
+                    label = "分块模式",
+                    selectedValue = chunkStrategy,
+                    options = chunkOptions,
+                    onSelect = { chunkStrategy = it },
+                )
 
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -889,19 +937,12 @@ private fun KnowledgeConfigEditor(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 )
 
-                Text("查询策略", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                Spacer(modifier = Modifier.height(6.dp))
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val qStrategies = listOf("single" to "单次直检", "multi_query" to "多路查询改写")
-                    qStrategies.forEachIndexed { idx, (code, label) ->
-                        SegmentedButton(
-                            selected = queryStrategy == code,
-                            onClick = { queryStrategy = code },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = qStrategies.size),
-                            label = { Text(label, maxLines = 1) },
-                        )
-                    }
-                }
+                KbDropdownField(
+                    label = "查询策略",
+                    selectedValue = queryStrategy,
+                    options = queryOptions,
+                    onSelect = { queryStrategy = it },
+                )
 
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 10.dp),
@@ -923,27 +964,30 @@ private fun KnowledgeConfigEditor(
                     steps = 18,
                 )
 
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 10.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                )
+            }
+        }
 
-                OutlinedTextField(
-                    value = embeddingModel,
-                    onValueChange = { embeddingModel = it },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    label = { Text("默认向量模型（留空使用全局默认）") },
-                    modifier = Modifier.fillMaxWidth(),
+        item {
+            FlSectionHeader(
+                title = "知识库模型",
+                subtitle = "点击切换当前知识库专属向量与重排模型",
+            )
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ModelRoleSelectorCard(
+                    label = "默认向量模型",
+                    kindLabel = "向量",
+                    currentModelLabel = selectedEmbeddingLabel,
+                    enabled = !busy,
+                    onClick = { activeModelPickerKind = "embedding" },
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = rerankModel,
-                    onValueChange = { rerankModel = it },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    label = { Text("默认重排模型（留空使用全局默认）") },
-                    modifier = Modifier.fillMaxWidth(),
+                ModelRoleSelectorCard(
+                    label = "默认重排模型",
+                    kindLabel = "重排",
+                    currentModelLabel = selectedRerankLabel,
+                    enabled = !busy,
+                    onClick = { activeModelPickerKind = "rerank" },
                 )
             }
         }
@@ -955,6 +999,107 @@ private fun KnowledgeConfigEditor(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(if (dirty) "保存切块与检索配置" else "配置已是最新")
+            }
+        }
+    }
+
+    when (activeModelPickerKind) {
+        "embedding" -> ModelRolePickerSheet(
+            title = "选择「默认向量模型」",
+            emptyMessage = "暂无可用的向量模型，请先在模型列表中启用",
+            options = embeddingOptions,
+            selectedId = embeddingModel.trim(),
+            enabled = !busy,
+            searchPlaceholder = "搜索向量模型名称或标识",
+            onSelect = {
+                embeddingModel = it
+                activeModelPickerKind = null
+            },
+            onDismiss = { activeModelPickerKind = null },
+        )
+
+        "rerank" -> ModelRolePickerSheet(
+            title = "选择「默认重排模型」",
+            emptyMessage = "暂无可用的重排模型，请先在模型列表中启用",
+            options = rerankOptions,
+            selectedId = rerankModel.trim(),
+            enabled = !busy,
+            searchPlaceholder = "搜索重排模型名称或标识",
+            onSelect = {
+                rerankModel = it
+                activeModelPickerKind = null
+            },
+            onDismiss = { activeModelPickerKind = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun KbDropdownField(
+    label: String,
+    selectedValue: String,
+    options: List<Pair<String, String>>,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.firstOrNull { it.first == selectedValue }?.second ?: selectedValue
+
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = selectedLabel,
+            onValueChange = {},
+            readOnly = true,
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier
+                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            options.forEach { (value, optionLabel) ->
+                val isSelected = value == selectedValue
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = optionLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        onSelect(value)
+                        expanded = false
+                    },
+                )
             }
         }
     }

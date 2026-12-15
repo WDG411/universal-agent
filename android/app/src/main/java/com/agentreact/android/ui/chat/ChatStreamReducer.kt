@@ -19,6 +19,7 @@ data class ChatUiState(
     val pendingInterrupt: InterruptPayload? = null,
     val isLoadingThreadState: Boolean = false,
     val messageIdAliases: Map<String, String> = emptyMap(),
+    val mountedKbIds: Set<String> = emptySet(),
 ) {
     val activeThread: ChatThreadItem?
         get() = threads.find { it.threadId == activeThreadId }

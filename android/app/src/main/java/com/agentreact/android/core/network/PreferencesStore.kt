@@ -186,7 +186,6 @@ class PreferencesStore(private val context: Context) {
         val SELECTED_VOICE_ID = stringPreferencesKey("selected_voice_id")
         val SELECTED_VOICE_IS_SYSTEM = booleanPreferencesKey("selected_voice_is_system")
         val SPEECH_SPEED = floatPreferencesKey("speech_speed")
-        val MOUNTED_KB_IDS = stringSetPreferencesKey("mounted_kb_ids")
         val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
@@ -215,7 +214,7 @@ class PreferencesStore(private val context: Context) {
             selectedVoiceId = normalizedVoice,
             selectedVoiceIsSystem = prefs[Keys.SELECTED_VOICE_IS_SYSTEM] ?: true,
             speechSpeed = prefs[Keys.SPEECH_SPEED] ?: 1.0f,
-            mountedKbIds = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet(),
+            mountedKbIds = emptySet(),
             selectedModels = decodedModels,
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
@@ -276,29 +275,6 @@ class PreferencesStore(private val context: Context) {
             voiceId?.let { prefs[Keys.SELECTED_VOICE_ID] = it }
             isSystem?.let { prefs[Keys.SELECTED_VOICE_IS_SYSTEM] = it }
             speed?.let { prefs[Keys.SPEECH_SPEED] = it.coerceIn(0.8f, 1.4f) }
-        }
-    }
-
-    suspend fun toggleKnowledgeBase(kbId: String) {
-        context.dataStore.edit { prefs ->
-            val current = prefs[Keys.MOUNTED_KB_IDS] ?: emptySet()
-            prefs[Keys.MOUNTED_KB_IDS] = if (kbId in current) current - kbId else current + kbId
-        }
-    }
-
-    suspend fun clearMountedKnowledgeBases() {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.MOUNTED_KB_IDS] = emptySet()
-        }
-    }
-
-    suspend fun pruneMountedKnowledgeBases(validIds: Set<String>) {
-        context.dataStore.edit { prefs ->
-            val current = prefs[Keys.MOUNTED_KB_IDS] ?: return@edit
-            val filtered = current.filterTo(LinkedHashSet()) { it in validIds }
-            if (filtered.size != current.size) {
-                prefs[Keys.MOUNTED_KB_IDS] = filtered
-            }
         }
     }
 

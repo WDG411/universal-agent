@@ -253,62 +253,14 @@ private fun RolesTabSection(
         }
         items(roles, key = { it.role }) { role ->
             val displayLabel = modelMap[role.modelId]?.displayName ?: role.modelId.ifBlank { "未配置" }
-            FlTonalCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .clickable(enabled = canManage && !busy) { onEditRole(role) },
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(role.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                            ) {
-                                Text(
-                                    text = modelKindLabel(role.kind),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = displayLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (canManage) {
-                        Text(
-                            text = "切换",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
+            ModelRoleSelectorCard(
+                label = role.label,
+                kindLabel = modelKindLabel(role.kind),
+                currentModelLabel = displayLabel,
+                enabled = canManage && !busy,
+                actionText = if (canManage) "切换" else null,
+                onClick = { onEditRole(role) },
+            )
         }
     }
 }
@@ -678,100 +630,23 @@ private fun ModelsDialogHost(
         is ModelsDialogState.EditRole -> {
             val targetRole = dialog.role
             val candidates = console?.models.orEmpty().filter { it.enabled && it.kind == targetRole.kind }
-            var sheetQuery by remember(targetRole.role) { mutableStateOf("") }
-            val filteredCandidates = remember(candidates, sheetQuery, platformMap) {
-                val q = sheetQuery.trim().lowercase()
-                if (q.isEmpty()) {
-                    candidates
-                } else {
-                    candidates.filter { m ->
-                        val platformName = platformMap[m.platformId]?.name.orEmpty()
-                        m.displayName.lowercase().contains(q) ||
-                            m.upstreamName.lowercase().contains(q) ||
-                            platformName.lowercase().contains(q)
-                    }
+            val candidateById = remember(candidates) { candidates.associateBy { it.id } }
+            val pickerOptions = remember(candidates, platformMap) {
+                candidates.map { m ->
+                    val platformName = platformMap[m.platformId]?.name.orEmpty()
+                    val sub = listOf(platformName, m.upstreamName).filter { it.isNotBlank() }.joinToString(" · ")
+                    ModelPickerOption(id = m.id, title = m.displayName, subtitle = sub)
                 }
             }
-            ModalBottomSheet(onDismissRequest = onDismiss) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = "选择「${targetRole.label}」默认模型",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    if (candidates.isEmpty()) {
-                        Text(
-                            text = "暂无可用的${modelKindLabel(targetRole.kind)}模型，请先在模型列表中启用",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 16.dp),
-                        )
-                    } else {
-                        FlSheetSearchBar(
-                            query = sheetQuery,
-                            onQueryChange = { sheetQuery = it },
-                            placeholder = "搜索模型名称、标识或平台",
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        if (filteredCandidates.isEmpty()) {
-                            Text(
-                                text = "未找到匹配的模型",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 16.dp),
-                            )
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.heightIn(max = 380.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                items(filteredCandidates, key = { it.id }) { m ->
-                                val selected = m.id == targetRole.modelId
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    },
-                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable(enabled = !busy) { onSelectRoleModel(targetRole, m) },
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            Text(
-                                                text = "${platformMap[m.platformId]?.name ?: ""} · ${m.upstreamName}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        if (selected) {
-                                            Icon(Icons.Rounded.Check, contentDescription = "当前默认", tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(16.dp))
-                }
-            }
+            ModelRolePickerSheet(
+                title = "选择「${targetRole.label}」默认模型",
+                emptyMessage = "暂无可用的${modelKindLabel(targetRole.kind)}模型，请先在模型列表中启用",
+                options = pickerOptions,
+                selectedId = targetRole.modelId,
+                enabled = !busy,
+                onSelect = { id -> candidateById[id]?.let { onSelectRoleModel(targetRole, it) } },
+                onDismiss = onDismiss,
+            )
         }
 
         ModelsDialogState.CreatePlatform,

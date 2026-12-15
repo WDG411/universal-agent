@@ -38,6 +38,8 @@ sealed interface ChatIntent {
     ) : ChatIntent
     data object StopStreaming : ChatIntent
     data class ResolveInterrupt(val action: String, val inputText: String?) : ChatIntent
+    data class ToggleKnowledgeBase(val kbId: String) : ChatIntent
+    data object ClearMountedKnowledgeBases : ChatIntent
     data class SetError(val message: String?) : ChatIntent
 }
 
@@ -62,6 +64,8 @@ class ChatViewModel(
     private val _liveStateJsonByThread = MutableStateFlow<Map<String, String>>(emptyMap())
     val liveStateJsonByThread: StateFlow<Map<String, String>> = _liveStateJsonByThread.asStateFlow()
 
+    private val mountedKbIdsByThread = mutableMapOf<String, Set<String>>()
+
     @Volatile
     private var activeChatCall: Call? = null
     @Volatile
@@ -82,6 +86,8 @@ class ChatViewModel(
             is ChatIntent.SendMessage -> sendMessage(intent.text, intent.knowledgeBases, intent.attachments)
             ChatIntent.StopStreaming -> stopStreaming()
             is ChatIntent.ResolveInterrupt -> resolveInterrupt(intent.action, intent.inputText)
+            is ChatIntent.ToggleKnowledgeBase -> toggleKnowledgeBase(intent.kbId)
+            ChatIntent.ClearMountedKnowledgeBases -> clearMountedKnowledgeBases()
             is ChatIntent.SetError -> _state.update { it.copy(streamError = intent.message) }
         }
     }
@@ -117,9 +123,27 @@ class ChatViewModel(
     fun clearAll() {
         stopComplianceEventSubscription()
         stopStreaming()
+        mountedKbIdsByThread.clear()
         _state.value = ChatUiState()
         _diagnosticTurnsByThread.value = emptyMap()
         _liveStateJsonByThread.value = emptyMap()
+    }
+
+    private fun toggleKnowledgeBase(kbId: String) {
+        _state.update { cur ->
+            val next = if (kbId in cur.mountedKbIds) cur.mountedKbIds - kbId else cur.mountedKbIds + kbId
+            cur.activeThreadId?.let { tid ->
+                if (next.isEmpty()) mountedKbIdsByThread.remove(tid) else mountedKbIdsByThread[tid] = next
+            }
+            cur.copy(mountedKbIds = next)
+        }
+    }
+
+    private fun clearMountedKnowledgeBases() {
+        _state.update { cur ->
+            cur.activeThreadId?.let { mountedKbIdsByThread.remove(it) }
+            cur.copy(mountedKbIds = emptySet())
+        }
     }
 
     private fun refreshThreads() {
@@ -138,6 +162,7 @@ class ChatViewModel(
                 messages = emptyList(),
                 pendingInterrupt = null,
                 streamError = null,
+                mountedKbIds = emptySet(),
             )
         }
     }
@@ -150,6 +175,7 @@ class ChatViewModel(
                 messages = emptyList(),
                 pendingInterrupt = null,
                 streamError = null,
+                mountedKbIds = mountedKbIdsByThread[threadId].orEmpty(),
             )
         }
         loadThreadHistory(threadId)
@@ -308,6 +334,10 @@ class ChatViewModel(
 
                 val targetThreadId = _state.value.activeThreadId ?: runCatchingCancellable {
                     val created = chatRepository.createThread()
+                    val currentMounted = _state.value.mountedKbIds
+                    if (currentMounted.isNotEmpty()) {
+                        mountedKbIdsByThread[created.threadId] = currentMounted
+                    }
                     _state.update { cur ->
                         cur.copy(
                             threads = listOf(created) + cur.threads,
@@ -338,7 +368,7 @@ class ChatViewModel(
                 }
 
                 val currentPrefs = prefsProvider()
-                val validKbIds = currentPrefs.mountedKbIds.filter { id ->
+                val validKbIds = _state.value.mountedKbIds.filter { id ->
                     knowledgeBases.any { it.kbId == id }
                 }
                 val validModels = currentPrefs.selectedModels.filterValues { it.isNotBlank() }

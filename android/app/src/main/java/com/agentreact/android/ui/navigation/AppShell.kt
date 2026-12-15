@@ -397,7 +397,6 @@ private fun ChatRoute(
         liveStateJsonFlow = viewModel.chatViewModel.liveStateJsonByThread,
         workspace = ChatWorkspaceContext(
             knowledgeBases = sessionState.knowledgeBases,
-            mountedKbIds = prefs.mountedKbIds,
             modelCatalog = sessionState.modelCatalog,
             selectedModels = prefs.selectedModels,
             announcements = sessionState.announcements,
@@ -410,7 +409,7 @@ private fun ChatRoute(
         onChatIntent = viewModel.chatViewModel::onIntent,
         onOpenDrawer = onOpenDrawer,
         onStartVoiceCall = onStartVoiceCall,
-        onToggleKb = viewModel::toggleKnowledgeBase,
+        onToggleKb = { kbId -> viewModel.chatViewModel.onIntent(ChatIntent.ToggleKnowledgeBase(kbId)) },
         onSelectRoleModel = viewModel::updateRoleModel,
         onClearRoleModels = viewModel::clearSelectedModels,
         onDismissAnnouncement = viewModel::dismissAnnouncement,
@@ -427,9 +426,8 @@ private fun KnowledgeRoute(
     KnowledgeScreen(
         viewModel = viewModel.knowledgeViewModel,
         knowledgeBases = sessionState.knowledgeBases,
-        mountedKbIds = prefs.mountedKbIds,
+        modelCatalog = sessionState.modelCatalog,
         onOpenDrawer = onOpenDrawer,
-        onToggleKb = viewModel::toggleKnowledgeBase,
     )
 }
 
@@ -449,6 +447,7 @@ private fun SettingsRoute(
         uiState = SettingsUiState(
             prefs = prefs,
             knowledgeBases = sessionState.knowledgeBases,
+            modelCatalog = sessionState.modelCatalog,
             voiceConfig = sessionState.voiceConfig,
             selectedVoiceUnavailableReason = sessionState.selectedVoiceUnavailableReason,
             statusMessage = sessionState.settingsStatus,
@@ -459,7 +458,6 @@ private fun SettingsRoute(
         actions = SettingsActions(
             onBack = onBack,
             onOpenConsole = onOpenConsole,
-            onToggleKb = viewModel::toggleKnowledgeBase,
             onRefreshAll = viewModel::refreshAll,
             onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
             onLogout = onLogout,

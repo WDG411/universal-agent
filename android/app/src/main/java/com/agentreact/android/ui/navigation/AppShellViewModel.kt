@@ -140,22 +140,6 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
     }
 
     // 偏好写入转发（供 UI 轻量调用，避免 Composable 直接操作 DataStore）
-    fun toggleKnowledgeBase(kbId: String) {
-        scope.launch {
-            container.prefsStore.toggleKnowledgeBase(kbId)
-            val current = container.livePrefs.get()
-            val updatedIds = if (kbId in current.mountedKbIds) current.mountedKbIds - kbId else current.mountedKbIds + kbId
-            callController.onPreferencesChanged(current.copy(mountedKbIds = updatedIds))
-        }
-    }
-
-    fun clearMountedKnowledgeBases() {
-        scope.launch {
-            container.prefsStore.clearMountedKnowledgeBases()
-            callController.onPreferencesChanged(container.livePrefs.get().copy(mountedKbIds = emptySet()))
-        }
-    }
-
     fun updateRoleModel(role: String, modelId: String?) {
         scope.launch {
             val trimmed = modelId?.trim().orEmpty()

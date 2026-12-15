@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
+import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
@@ -82,6 +83,7 @@ private enum class SettingsHomeDialog {
 data class SettingsUiState(
     val prefs: AppPreferences,
     val knowledgeBases: List<KnowledgeBaseItem>,
+    val modelCatalog: ModelMetaResponse? = null,
     val voiceConfig: VoiceConfiguration?,
     val selectedVoiceUnavailableReason: String? = null,
     val statusMessage: String?,
@@ -92,7 +94,6 @@ data class SettingsUiState(
 
 data class SettingsActions(
     val onBack: () -> Unit,
-    val onToggleKb: (String) -> Unit,
     val onRefreshAll: () -> Unit,
     val onSaveServerUrl: (String) -> Unit,
     val onLogout: () -> Unit,
@@ -268,8 +269,7 @@ fun SettingsScreen(
                 SettingsSubPage.KNOWLEDGE -> KnowledgeScreen(
                     viewModel = knowledgeViewModel,
                     knowledgeBases = uiState.knowledgeBases,
-                    mountedKbIds = prefs.mountedKbIds,
-                    onToggleKb = actions.onToggleKb,
+                    modelCatalog = uiState.modelCatalog,
                     embedded = true,
                 )
 

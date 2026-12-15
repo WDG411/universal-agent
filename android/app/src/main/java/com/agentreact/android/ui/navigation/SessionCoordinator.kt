@@ -202,9 +202,6 @@ class SessionCoordinator(
                     runCatching { knowledgeRepository.listKnowledgeBases() }
                         .onSuccess { list ->
                             _state.update { it.copy(knowledgeBases = list) }
-                            runCatching {
-                                prefsStore.pruneMountedKnowledgeBases(list.mapTo(HashSet()) { it.kbId })
-                            }
                         }
                 }
                 launch {

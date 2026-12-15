@@ -178,7 +178,6 @@ private val BENTO_QUICK_PROMPTS = listOf(
 
 data class ChatWorkspaceContext(
     val knowledgeBases: List<KnowledgeBaseItem>,
-    val mountedKbIds: Set<String>,
     val modelCatalog: ModelMetaResponse?,
     val selectedModels: Map<String, String>,
     val announcements: List<AnnouncementItem>,
@@ -236,7 +235,7 @@ fun ChatWorkspaceScreen(
     val streamError = chatState.streamError
     val pendingInterrupt = chatState.pendingInterrupt
     val knowledgeBases = workspace.knowledgeBases
-    val mountedKbIds = workspace.mountedKbIds
+    val mountedKbIds = chatState.mountedKbIds
     val modelCatalog = workspace.modelCatalog
     val selectedModels = workspace.selectedModels
     val announcements = workspace.announcements
@@ -400,33 +399,13 @@ fun ChatWorkspaceScreen(
                             }
                         },
                         title = {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = threadTitle?.takeIf { it.isNotBlank() } ?: "Universal Agent",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val subtitleParts = buildList {
-                                    if (mountedKbs.isNotEmpty()) add("知识库 ${mountedKbs.size}")
-                                }
-                                if (subtitleParts.isNotEmpty()) {
-                                    Surface(
-                                        shape = FlPillShape,
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                    ) {
-                                        Text(
-                                            text = subtitleParts.joinToString(" · "),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
-                                        )
-                                    }
-                                }
-                            }
+                            Text(
+                                text = threadTitle?.takeIf { it.isNotBlank() } ?: "Universal Agent",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         },
                         actions = {
                             ThemeToggleButton(
@@ -690,7 +669,7 @@ fun ChatWorkspaceScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "文字对话与实时语音通话共用已选知识库",
+                    text = "仅对当前对话生效，新建或切换对话时默认不挂载",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

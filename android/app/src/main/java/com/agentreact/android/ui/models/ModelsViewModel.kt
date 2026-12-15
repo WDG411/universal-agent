@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class ModelConsoleTab(val label: String) {
-    ROLES("职责默认"),
+    ROLES("默认职责"),
     MODELS("模型列表"),
     PLATFORMS("模型平台"),
 }
@@ -102,7 +102,7 @@ class ModelsViewModel(
     fun setDefaultRole(role: RoleViewItem, model: ModelViewItem) {
         dismissDialog()
         runMutation(
-            errorFallback = "保存职责默认模型失败",
+            errorFallback = "保存默认职责模型失败",
             successNotice = { "已将「${role.label}」设为 ${model.displayName}" },
         ) {
             repository.setDefaultModelRole(role.role, model.id)
