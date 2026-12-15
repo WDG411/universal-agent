@@ -6,13 +6,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -24,8 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,17 +26,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
-import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
@@ -53,7 +40,6 @@ import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -64,18 +50,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -84,9 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.agentreact.android.core.audio.AudioRoute
 import com.agentreact.android.core.network.VoiceConfiguration
-import com.agentreact.android.ui.theme.AppMonoTypography
 import com.agentreact.android.ui.theme.FlInnerShape
-import com.agentreact.android.ui.theme.FlStatusBadge
 import com.agentreact.android.ui.theme.FlStatusPill
 import com.agentreact.android.ui.theme.LocalOnToggleTheme
 import com.agentreact.android.ui.theme.LocalSemanticColors
@@ -94,7 +73,6 @@ import com.agentreact.android.ui.theme.ThemeToggleButton
 import com.agentreact.android.voice.CallVisualState
 import com.agentreact.android.voice.CaptionRole
 import com.agentreact.android.voice.VoiceCallUiState
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -518,344 +496,6 @@ fun VoiceCallScreen(
                     showVoiceSheet = false
                 },
             )
-        }
-    }
-}
-
-@Composable
-private fun VoiceStateDots(visualState: CallVisualState) {
-    val infiniteTransition = rememberInfiniteTransition(label = "voice_dots")
-    val isWave = visualState == CallVisualState.CONNECTING ||
-        visualState == CallVisualState.RECONNECTING ||
-        visualState == CallVisualState.THINKING
-    val periodMs = if (visualState == CallVisualState.THINKING) 540 else 900
-    val dotColor = if (visualState == CallVisualState.SPEAKING) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outline
-    }
-
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        repeat(3) { idx ->
-            val scale by infiniteTransition.animateFloat(
-                initialValue = if (visualState == CallVisualState.MUTED) 1f else 0.78f,
-                targetValue = if (visualState == CallVisualState.MUTED) 1f else if (isWave) 1.32f else 1.08f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(
-                        durationMillis = periodMs,
-                        delayMillis = idx * 150,
-                        easing = FastOutSlowInEasing,
-                    ),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "dot_$idx",
-            )
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = if (visualState == CallVisualState.MUTED) 0.35f else 0.9f
-                    }
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-        }
-    }
-}
-
-@Composable
-private fun VoiceCallOrb(
-    orbPrimary: Color,
-    visualState: CallVisualState,
-    muted: Boolean,
-    isDark: Boolean,
-    amplitudeFlow: StateFlow<Float>,
-) {
-    val amplitude by amplitudeFlow.collectAsState()
-    val infiniteTransition = rememberInfiniteTransition(label = "orb_breathe")
-    val breatheDuration = when (visualState) {
-        CallVisualState.THINKING -> 1800
-        else -> 2400
-    }
-    val breatheTarget = when (visualState) {
-        CallVisualState.MUTED -> 1.0f
-        CallVisualState.THINKING -> 1.05f
-        CallVisualState.CONNECTING, CallVisualState.RECONNECTING -> 1.08f
-        else -> 1.12f
-    }
-    val breatheScale = infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = breatheTarget,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = breatheDuration, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "breathe",
-    )
-    val ampBoost = animateFloatAsState(
-        targetValue = if (muted) 0f else (amplitude * 0.22f),
-        animationSpec = tween(durationMillis = 120),
-        label = "amp_boost",
-    )
-
-    val baseAlpha = when {
-        muted -> 0.15f
-        visualState == CallVisualState.SPEAKING -> 0.20f
-        isDark -> 0.25f
-        else -> 0.45f
-    }
-
-    // 256dp 居中柔和光球（在绘制阶段通过 graphicsLayer 读取动画值，杜绝整屏 60fps 重组）
-    Box(
-        modifier = Modifier.size(256.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(256.dp)
-                .graphicsLayer {
-                    val s = if (muted) 1f else breatheScale.value + ampBoost.value
-                    scaleX = s
-                    scaleY = s
-                }
-                .clip(CircleShape)
-                .background(orbPrimary.copy(alpha = baseAlpha)),
-        )
-        Box(
-            modifier = Modifier
-                .size(184.dp)
-                .graphicsLayer {
-                    val s = if (muted) 1f else 1f + (breatheScale.value - 1f) * 0.65f + ampBoost.value * 0.8f
-                    scaleX = s
-                    scaleY = s
-                }
-                .clip(CircleShape)
-                .background(orbPrimary.copy(alpha = (baseAlpha * 1.25f).coerceAtMost(0.55f))),
-        )
-    }
-}
-
-@Composable
-private fun CallStatusSubtitle(
-    active: Boolean,
-    visualState: CallVisualState,
-    connectionQuality: String,
-) {
-    var elapsedSeconds by remember(active) { mutableIntStateOf(0) }
-
-    LaunchedEffect(active) {
-        if (!active) return@LaunchedEffect
-        elapsedSeconds = 0
-        while (true) {
-            delay(1000)
-            elapsedSeconds += 1
-        }
-    }
-
-    val statusSub = when (visualState) {
-        CallVisualState.CONNECTING -> "正在准备语音对话"
-        CallVisualState.RECONNECTING -> "正在尝试恢复语音通话，请稍候"
-        CallVisualState.MUTED -> "轻点下方麦克风恢复对话"
-        CallVisualState.SOFT_PAUSED -> "继续说话可打断，停顿后恢复回答"
-        CallVisualState.SPEAKING -> "直接开口即可打断"
-        CallVisualState.THINKING -> "正在生成语音回复"
-        CallVisualState.LISTENING_ACTIVE -> "说完停顿自动发送"
-        CallVisualState.LISTENING_IDLE, CallVisualState.OFF -> {
-            val durationText = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
-            "通话中 · $durationText"
-        }
-    }
-
-    val qualityBadge = when (connectionQuality) {
-        "lost" -> "网络中断"
-        "poor" -> "弱网"
-        else -> null
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = statusSub,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        if (qualityBadge != null) {
-            FlStatusBadge(
-                text = qualityBadge,
-                containerColor = if (connectionQuality == "lost") {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                },
-                contentColor = if (connectionQuality == "lost") {
-                    MaterialTheme.colorScheme.onErrorContainer
-                } else {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun VoicePickerSheetContent(
-    voiceConfig: VoiceConfiguration?,
-    selectedVoiceId: String,
-    selectedVoiceIsSystem: Boolean,
-    onSelect: (voiceId: String, isSystem: Boolean) -> Unit,
-) {
-    val customVoices = voiceConfig?.voices.orEmpty()
-    val systemVoices = voiceConfig?.systemVoices.orEmpty()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-    ) {
-        Text(
-            text = "切换音色",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "切换后将在下一句回复即时生效，无需挂断通话",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-
-        if (customVoices.isEmpty() && systemVoices.isEmpty()) {
-            Text(
-                text = "暂无可用音色，请稍后重试",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 20.dp),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (customVoices.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "我的音色",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
-                        )
-                    }
-                    items(customVoices, key = { "custom_${it.id}" }) { voice ->
-                        val selected = !selectedVoiceIsSystem && selectedVoiceId == voice.id
-                        VoiceOptionRow(
-                            title = voice.name,
-                            badge = "专属音色",
-                            badgeAccent = false,
-                            selected = selected,
-                            onClick = { onSelect(voice.id, false) },
-                        )
-                    }
-                }
-                if (systemVoices.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "系统预置音色",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
-                        )
-                    }
-                    items(systemVoices, key = { "sys_${it.id}" }) { voice ->
-                        val selected = selectedVoiceIsSystem && selectedVoiceId == voice.id
-                        VoiceOptionRow(
-                            title = voice.label,
-                            badge = if (voice.isFree) "免费" else "系统音色",
-                            badgeAccent = false,
-                            selected = selected,
-                            onClick = { onSelect(voice.id, true) },
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-    }
-}
-
-@Composable
-private fun VoiceOptionRow(
-    title: String,
-    badge: String,
-    badgeAccent: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            width = if (selected) 1.dp else 0.6.dp,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-            },
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                FlStatusBadge(
-                    text = badge,
-                    containerColor = if (badgeAccent) {
-                        MaterialTheme.colorScheme.tertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    contentColor = if (badgeAccent) {
-                        MaterialTheme.colorScheme.onTertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "已选中",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
         }
     }
 }
