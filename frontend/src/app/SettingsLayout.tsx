@@ -1,16 +1,16 @@
-// 统一设置中心外壳（对齐 Stitch web_3 规范）：顶部返回栏 + 主题切换，左侧按「账户 / 应用 / 语音 / 关于」分组导航，支持内嵌系统控制台。
+// 统一设置中心外壳（对齐 Stitch Web — 设置规范）：顶部返回栏 + 主题切换，左侧按「账户 / 应用 / 语音 / 关于」分组胶囊导航，支持内嵌系统控制台。
 
 import { lazy, Suspense, type ComponentType } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
   Boxes,
-  Database,
-  FileCheck2,
-  Mic,
+  FileText,
+  Info,
   Palette,
-  RefreshCw,
   ShieldCheck,
-  UserCircle2,
+  User,
+  Volume2,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { matchPath, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -75,7 +75,7 @@ export function SettingsLayout() {
 
   const pathname = location.pathname;
   const isConsoleRoute = pathname === '/console' || pathname.startsWith('/console/');
-  const isAccountPage = Boolean(matchPath('/settings/account', pathname));
+  const isModelsPage = Boolean(matchPath('/settings/models', pathname));
   const isKnowledgePage = Boolean(matchPath('/settings/knowledge', pathname));
   const isAppearancePage = Boolean(matchPath('/settings/appearance', pathname));
   const isVoicePage = Boolean(matchPath('/settings/voice', pathname));
@@ -88,10 +88,24 @@ export function SettingsLayout() {
       items: [
         {
           key: 'account',
-          to: '/settings/account',
-          label: '账号与登录',
-          icon: UserCircle2,
-          matchPaths: ['/settings/account'],
+          to: '/settings',
+          label: '账号与服务',
+          icon: User,
+          matchPaths: ['/settings', '/settings/account'],
+        },
+        {
+          key: 'models',
+          to: '/settings/models',
+          label: '模型控制台',
+          icon: Boxes,
+          matchPaths: ['/settings/models'],
+        },
+        {
+          key: 'knowledge',
+          to: '/settings/knowledge',
+          label: '知识库管理',
+          icon: BookOpen,
+          matchPaths: ['/settings/knowledge'],
         },
         ...(canAccessConsole
           ? [{
@@ -108,23 +122,9 @@ export function SettingsLayout() {
       title: '应用',
       items: [
         {
-          key: 'models',
-          to: '/settings',
-          label: '模型控制台',
-          icon: Boxes,
-          matchPaths: ['/settings', '/settings/models'],
-        },
-        {
-          key: 'knowledge',
-          to: '/settings/knowledge',
-          label: '知识库解析',
-          icon: Database,
-          matchPaths: ['/settings/knowledge'],
-        },
-        {
           key: 'appearance',
           to: '/settings/appearance',
-          label: '外观与主题',
+          label: '语言与外观',
           icon: Palette,
           matchPaths: ['/settings/appearance'],
         },
@@ -136,8 +136,8 @@ export function SettingsLayout() {
         {
           key: 'voice',
           to: '/settings/voice',
-          label: '语音与音色',
-          icon: Mic,
+          label: '朗读音色与语音复刻',
+          icon: Volume2,
           matchPaths: ['/settings/voice'],
         },
       ],
@@ -148,15 +148,15 @@ export function SettingsLayout() {
         {
           key: 'update',
           to: '/settings/update',
-          label: '版本与更新',
-          icon: RefreshCw,
+          label: '检查更新',
+          icon: Info,
           matchPaths: ['/settings/update'],
         },
         {
           key: 'legal',
           to: '/settings/legal',
-          label: '隐私与条款',
-          icon: FileCheck2,
+          label: '隐私政策与服务条款',
+          icon: FileText,
           matchPaths: ['/settings/legal'],
         },
       ],
@@ -182,28 +182,36 @@ export function SettingsLayout() {
   }
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-on-surface">
-      {/* 统一顶栏：← 返回 | 设置 | 主题切换 */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-outline-variant bg-surface-container-lowest/90 px-4 backdrop-blur-md sm:px-6 dark:bg-surface-container-low/90">
-        <button
-          type="button"
-          onClick={() => navigate(returnTo, { replace: true })}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[13px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
-        >
-          <ArrowLeft aria-hidden="true" className="size-4" />
-          <span>返回工作台</span>
-        </button>
-        <h1 className="font-headline text-[15px] font-semibold tracking-tight text-on-surface">
-          {isConsoleRoute ? '系统控制台' : '设置'}
-        </h1>
-        <ThemeToggleButton className="size-8" />
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-on-background antialiased">
+      {/* 顶部上下文导航栏：返回在左上角，设置居中，主题切换在右上角 */}
+      <header className="w-full shrink-0 border-b border-outline-variant/60 bg-surface-container-low/60 dark:bg-surface-container-low/60">
+        <div className="grid w-full grid-cols-3 items-center px-4 py-3.5 sm:px-6 sm:py-4">
+          <div className="flex items-center justify-start">
+            <button
+              type="button"
+              onClick={() => navigate(returnTo, { replace: true })}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] leading-[16px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+            >
+              <ArrowLeft aria-hidden="true" className="size-4" />
+              <span>返回</span>
+            </button>
+          </div>
+          <div className="flex items-center justify-center">
+            <h1 className="font-headline text-[20px] leading-[26px] font-semibold tracking-[-0.1px] text-on-surface">
+              {isConsoleRoute ? '系统控制台' : '设置'}
+            </h1>
+          </div>
+          <div className="flex items-center justify-end">
+            <ThemeToggleButton className="border-outline-variant bg-surface-container-lowest hover:bg-surface-container dark:bg-surface-container" />
+          </div>
+        </div>
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         {/* 左侧分组导航（移动端为紧凑横向滑动胶囊栏） */}
         <aside
           aria-label="设置导航"
-          className="flex shrink-0 flex-col border-b border-outline-variant bg-surface-container-low px-3 py-2.5 md:w-64 md:border-r md:border-b-0 md:px-4 md:py-5 md:overflow-y-auto"
+          className="flex shrink-0 flex-col border-b border-outline-variant bg-surface-container-low px-3 py-2.5 md:w-64 md:overflow-y-auto md:border-r md:border-b-0 md:px-4 md:py-6"
         >
           <nav
             aria-label="设置菜单"
@@ -211,7 +219,7 @@ export function SettingsLayout() {
           >
             {navGroups.map((group) => (
               <div key={group.title} className="flex shrink-0 items-center gap-1 md:flex-col md:items-stretch md:gap-1">
-                <div className="hidden px-3 pb-1 text-[11px] font-semibold tracking-wider text-on-surface-variant/75 md:block">
+                <div className="hidden px-3 pb-1 text-[11px] leading-[14px] font-medium tracking-[0.3px] text-on-surface-variant md:block">
                   {group.title}
                 </div>
                 {group.items.map(({ key, to, label, icon: Icon, matchPaths }) => {
@@ -223,14 +231,14 @@ export function SettingsLayout() {
                       replace
                       state={location.state}
                       className={cn(
-                        'flex shrink-0 items-center gap-2 rounded-xl px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 md:gap-2.5 md:py-2',
+                        'flex shrink-0 items-center gap-2.5 rounded-full border px-3.5 py-2 text-left text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30',
                         isActive
-                          ? 'bg-primary/14 text-primary shadow-subtle'
-                          : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
+                          ? 'border-outline-variant/60 bg-secondary-container text-primary'
+                          : 'border-transparent text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
                       )}
                     >
                       <Icon aria-hidden="true" className="size-4 shrink-0" />
-                      <span>{label}</span>
+                      <span className="truncate">{label}</span>
                     </NavLink>
                   );
                 })}
@@ -244,15 +252,13 @@ export function SettingsLayout() {
           <Suspense fallback={settingsFallback}>
             <ConsolePage embedded />
           </Suspense>
-        ) : isAccountPage ? (
-          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-            <div className="mx-auto max-w-4xl px-3 py-4 sm:px-6 sm:py-7">
-              <AccountSettingsPanel onLogout={() => void handleLogout()} />
-            </div>
-          </main>
+        ) : isModelsPage ? (
+          <Suspense fallback={settingsFallback}>
+            <ModelSettings tab={tab} onTabChange={setTab} />
+          </Suspense>
         ) : isKnowledgePage ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-            <div className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-7">
+            <div className="mx-auto max-w-5xl px-4 py-5 sm:px-8 sm:py-7">
               <Suspense fallback={settingsFallback}>
                 <KnowledgeSettings />
               </Suspense>
@@ -260,20 +266,21 @@ export function SettingsLayout() {
           </main>
         ) : isAppearancePage ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-            <div className="mx-auto max-w-4xl px-3 py-4 sm:px-6 sm:py-7">
+            <div className="mx-auto max-w-4xl px-4 py-5 sm:px-8 sm:py-7">
               <AppearanceSettingsPanel />
             </div>
           </main>
         ) : isVoicePage ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-            <div className="mx-auto max-w-5xl px-3 py-4 sm:px-6 sm:py-7">
+            <div className="mx-auto max-w-5xl px-4 py-5 sm:px-8 sm:py-7">
               {user && (
                 <Suspense fallback={settingsFallback}>
                   <VoiceSettings
                     key={user.id}
                     accountId={user.id}
-                    onOpenModels={() => navigate('/settings?tab=models', {
-                      replace: true, state: location.state,
+                    onOpenModels={() => navigate('/settings/models?tab=models', {
+                      replace: true,
+                      state: location.state,
                     })}
                   />
                 </Suspense>
@@ -282,20 +289,22 @@ export function SettingsLayout() {
           </main>
         ) : isUpdatePage ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-            <div className="mx-auto max-w-4xl px-3 py-4 sm:px-6 sm:py-7">
+            <div className="mx-auto max-w-4xl px-4 py-5 sm:px-8 sm:py-7">
               <UpdateSettingsPanel />
             </div>
           </main>
         ) : isLegalPage ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
-            <div className="mx-auto max-w-4xl px-3 py-4 sm:px-6 sm:py-7">
+            <div className="mx-auto max-w-4xl px-4 py-5 sm:px-8 sm:py-7">
               <LegalSettingsPanel />
             </div>
           </main>
         ) : (
-          <Suspense fallback={settingsFallback}>
-            <ModelSettings tab={tab} onTabChange={setTab} />
-          </Suspense>
+          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
+            <div className="mx-auto max-w-4xl px-4 py-5 sm:px-8 sm:py-7">
+              <AccountSettingsPanel onLogout={() => void handleLogout()} />
+            </div>
+          </main>
         )}
       </div>
     </div>

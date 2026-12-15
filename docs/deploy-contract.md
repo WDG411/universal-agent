@@ -7,7 +7,7 @@
 
 ## 1. 主干提交与 `[deploy: ...]` 指令标签
 
-所有发布均通过基于 `main` 分支的 Pull Request 使用 **`merge`** 方式合入（禁止 `squash` / `rebase` 改写提交标题），并由 `scripts/gitee_mcp.py` 在合并前校验并自动追加 `[deploy: <actions>]` 标签至最终合并提交标题。
+所有发布均通过原生 `git` 命令合并或推送至 `main` 分支（如需合并 PR 请使用 **`merge`** 方式，避免 `squash` / `rebase` 改写提交标题），并在最终合入 `main` 的提交标题中附带 `[deploy: <actions>]` 标签。
 
 - **匹配正则**：`\[deploy:\s*([a-z0-9_,\s-]+)\]`（每次 `main` 合并提交仅允许出现 1 个标签）。
 - **允许动作白名单**：
@@ -93,6 +93,7 @@
 ## 5. 合并前本地门禁（本仓库负责）
 
 每次向 `main` 合并前，发布侧必须先在本地通过以下校验：
-- **Rust 核心后端测试与零告警门禁**：`cargo test -p ai-runtime -p gateway-server`（确保 0 error、0 warning，全部单元测试与集成测试通过）；
-- **统一验证脚本**：`python3 scripts/verify.py all`（覆盖 `contracts` / `rust` / `frontend`）；
-- **前端类型与规范检查**：`npx tsc -b` 与 `npx eslint src` 均 0 错误。
+- **Rust 核心后端测试与零告警门禁**：`RUSTFLAGS="-D warnings" cargo test --workspace`（确保 0 error、0 warning，全部单元测试与集成测试通过）；
+- **Protobuf 与契约校验**：`make verify-contracts`（或直接使用 `protoc` 编译 `contracts/proto/**/*.proto`）；
+- **前端类型、规范与单测检查**：`cd frontend && npx tsc -b && npx eslint src && npm test -- --run`（全部 0 错误且测试通过）；
+- **一键全量校验**：`make verify`。

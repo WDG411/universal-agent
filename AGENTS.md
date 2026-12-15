@@ -1,6 +1,6 @@
 # AGENTS.md — `agent-react`（Universal Agent 全栈一体化仓库）
 
-本文件用于指导任意 AI 编码代理（不依赖特定账号记忆或个人技能）在 `agent-react` 仓库中遵循既定架构、工程规范、UI 规范与 Gitee MCP 发版流程。
+本文件用于指导任意 AI 编码代理（不依赖特定账号记忆或个人技能）在 `agent-react` 仓库中遵循既定架构、工程规范、UI 规范与原生 Git 发版流程。
 在修改架构、接口或核心模块前，请先阅读 [docs/architecture.md](./docs/architecture.md)、[docs/architecture-design.md](./docs/architecture-design.md) 与 [docs/voice/architecture.md](./docs/voice/architecture.md)。
 
 ---
@@ -19,9 +19,8 @@ agent-react/
 ├── contracts/           # OpenAPI 3.1 与 Protobuf（含 agent/v2/voice_signaling.proto）单一契约真相源
 ├── frontend/            # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts + LiveKit Client（按需动态加载）
 ├── deploy/              # Docker Compose（5 大中间件，全绑定 127.0.0.1）、PostgreSQL 唯一 7-Schema 基线（deploy/migrations/001_schema.sql）与种子模板（deploy/postgres/seed/）
-├── docs/                # 架构蓝图（architecture.md / architecture-design.md）、语音 SSOT（voice/*）、模块文档（modules/*）、发布契约（deploy-contract.md）与代理规范（agents/）
-├── scripts/             # 跨账号复用的自动化脚本：verify.py（本地只读验证）、gitee_mcp.py（发版与 GitHub 镜像同步）
-└── Makefile             # 标准化只读验证目标（verify / verify-rust / verify-frontend）
+├── docs/                # 架构蓝图（architecture.md / architecture-design.md）、语音 SSOT（voice/*）、模块文档（modules/*）与发布契约（deploy-contract.md）
+└── Makefile             # 标准化只读验证目标（verify / verify-contracts / verify-rust / verify-frontend）
 ```
 
 宿主机独立推理与媒体进程（均仅绑定 `127.0.0.1`，不承载业务状态）：
@@ -82,8 +81,8 @@ agent-react/
 ## 5. 开发校验与发版规范
 
 1. **仓库放持久化工作区**：禁止放在 `/tmp` 等临时目录。
-2. **沙箱校验 + 云端构建（重型业务禁止在 Dell 编译）**：常规重型业务构建（全量 Rust Workspace、前端生产构建等）禁止在 Dell 生产宿主机（`debian-g15`）直接执行，变更合并前须在独立沙箱环境运行 `make verify`（底层调用 `python3 scripts/verify.py all`，涵盖契约校验、`cargo test --workspace` 与前端 `tsc -b` + `eslint` + `vitest run`），全绿后再推送合入并由 GitHub Actions 统一构建发版；仅允许在 Dell 执行轻量编译或必须依赖本机硬件/CUDA 环境的构建（如本机 TensorRT `.plan` 引擎）。
-3. **单一主干 `main` 提 PR 合并**：所有改动基于 `origin/main` 切特性分支开发，通过 PR 审核后合并至 `main`；可使用标准 `git` 命令配合 Gitee MCP，或按需使用 `scripts/gitee_mcp.py` 辅助发版。
+2. **沙箱校验 + 云端构建（重型业务禁止在 Dell 编译）**：常规重型业务构建（全量 Rust Workspace、前端生产构建等）禁止在 Dell 生产宿主机（`debian-g15`）直接执行，变更合并前须在独立沙箱环境运行原生校验命令或 `make verify`（涵盖 `protoc` 契约校验、`RUSTFLAGS="-D warnings" cargo test --workspace` 与前端 `npx tsc -b` + `npx eslint src` + `npm test -- --run`），全绿后再推送合入并由 GitHub Actions 统一构建发版；仅允许在 Dell 执行轻量编译或必须依赖本机硬件/CUDA 环境的构建（如本机 TensorRT `.plan` 引擎）。
+3. **单一主干 `main` 原生 Git 协作与双端推送**：日常开发直接使用原生 `git` 命令在特性分支或主干完成提交与合并，按发布契约在提交标题附带 `[deploy: ...]` 标签，并直接推送至 Gitee（`origin/main`）与 GitHub（`github/main`）触发云端构建。
 4. **凭据与破坏性操作防护**：禁止在命令行或 URL 中拼接/回显明文 token；避免未经确认执行 `git reset --hard`、`git branch -D`、`git push --force`、`rm -rf` 等破坏性操作。
 5. **拉取外部资源优先国内镜像源**：容器镜像、PyPI/PyTorch、HuggingFace（`HF_ENDPOINT=https://hf-mirror.com`）、Debian APT、npm 与 Rust crates.io 均优先国内镜像源并保留上游回落。
 
@@ -95,4 +94,3 @@ agent-react/
 - **实时语音 SSOT**：[docs/voice/architecture.md](docs/voice/architecture.md) · [docs/voice/state-machine.md](docs/voice/state-machine.md) · [docs/voice/protocol.md](docs/voice/protocol.md)
 - **模块设计文档**：[docs/modules/README.md](docs/modules/README.md)
 - **对外发布契约**：[docs/deploy-contract.md](docs/deploy-contract.md)
-- **Gitee MCP 全流程**：[docs/agents/gitee-mcp-workflow.md](docs/agents/gitee-mcp-workflow.md)

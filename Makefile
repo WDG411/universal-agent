@@ -1,16 +1,15 @@
-.PHONY: verify verify-contracts verify-rust verify-frontend ship
+.PHONY: verify verify-contracts verify-rust verify-frontend
 
-verify:
-	python3 scripts/verify.py all
+verify: verify-contracts verify-rust verify-frontend
 
 verify-contracts:
-	python3 scripts/verify.py contracts
+	test -f contracts/openapi.yaml
+	test -f deploy/migrations/001_schema.sql
+	protoc -Icontracts/proto --descriptor_set_out=/tmp/agent-react-contracts.pb $$(find contracts/proto -name '*.proto' | sort)
+	rm -f /tmp/agent-react-contracts.pb
 
 verify-rust:
-	python3 scripts/verify.py rust
+	RUSTFLAGS="-D warnings" cargo test --workspace
 
 verify-frontend:
-	python3 scripts/verify.py frontend
-
-ship:
-	python3 scripts/gitee_mcp.py pr-ship
+	cd frontend && npx tsc -b && npx eslint src && npm test -- --run

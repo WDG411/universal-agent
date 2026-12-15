@@ -18,6 +18,7 @@ interface AuthState {
   initialized: boolean;
   bootstrapError: string | null;
   setSession: (token: string, user: UserInfo) => void;
+  updateUser: (patch: Partial<UserInfo>) => void;
   logout: () => void;
   clearLocalSession: () => void;
   bootstrap: () => Promise<void>;
@@ -36,6 +37,10 @@ export const useAuthStore = create<AuthState>((set) => ({
     setAccessToken(token);
     bindPageSession(token);
     set({ token, user, initialized: true, bootstrapError: null });
+  },
+
+  updateUser: (patch) => {
+    set((state) => (state.user ? { user: { ...state.user, ...patch } } : state));
   },
 
   logout: () => {

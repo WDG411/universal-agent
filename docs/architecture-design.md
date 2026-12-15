@@ -2,7 +2,7 @@
 
 > **文档日期**：2026-12-13  
 > **适用仓库**：`agent-react`（只读对齐 `repo-android` 客户端与 `ops-repo` Dell G15 生产运维配置）  
-> **权威基线**：`Cargo.toml`、`deploy/migrations/001_schema.sql`、`deploy/docker-compose.yml`、`scripts/verify.py`、`ops-repo/nodes/debian/` 及历史提交 `f5a4fd9`
+> **权威基线**：`Cargo.toml`、`deploy/migrations/001_schema.sql`、`deploy/docker-compose.yml`、`Makefile`、`ops-repo/nodes/debian/` 及历史提交 `f5a4fd9`
 
 ---
 
@@ -312,7 +312,7 @@ agent-react/
 
 ### 3.3 现有文件向目标结构树的平滑迁移映射
 
-拆分过程遵循**零功能回退、每步均可独立通过 `python3 scripts/verify.py rust`** 的增量重构策略：
+拆分过程遵循**零功能回退、每步均可独立通过 `RUSTFLAGS="-D warnings" cargo test --workspace`** 的增量重构策略：
 
 | 现有文件路径 | 现状行数 | 平滑迁移目标 | 拆分步骤要点 |
 | :--- | :---: | :--- | :--- |
@@ -527,7 +527,7 @@ frontend/src/
 | 26 | `system.app_releases` | `app_updates` | `console` | Android 发版记录（`version_code` 唯一、强制 `https://` 下载地址与 SHA-256）。 |
 | 27 | `system.mail_accounts` | `console` | `infra/mail`（发信调度） | SMTP 发信邮箱池、`password_ciphertext`、优先级与熔断错误记录。 |
 | 28 | `system.daily_metrics` | `console`（指标聚合/异步增量） | `console`（看板查询） | 日维度活跃用户、运行次数、上传文档、发信与 API 请求计数。 |
-| 29 | `system.schema_migrations` | `infra`（迁移脚本 `scripts/db_migrate.py`） | `console` / 健康检查 | SQL 迁移版本与校验和台账。 |
+| 29 | `system.schema_migrations` | `infra`（SQL 迁移台账） | `console` / 健康检查 | SQL 迁移版本与校验和台账。 |
 | 30 | `infra.outbox_events` | `infra/mq`（各模块在同一 PG 事务内通过 Outbox 接口写入，Relay 推进状态） | `console`（运维排查） | Transactional Outbox 事件表（`pending/processing/published/failed` + 租约锁）。 |
 | 31 | `infra.consumed_events` | `infra/mq`（各 MQ 消费者通过幂等接口写入） | `console`（运维排查） | 消费者幂等去重与处理中租约表（`PRIMARY KEY (consumer, event_key)`）。 |
 | 32 | `memory.entries` | `runs`（含 `ai-runtime` 记忆提炼 Worker） | `runs`（文字聊天 `<30ms` 召回） | 长期记忆条目（`profile/preference/fact/project/instruction`）及 Milvus 映射 ID；**严禁 `voice` 读取**。 |
@@ -615,9 +615,9 @@ flowchart BT
 - **Transactional Outbox + 消费幂等**：业务删除（文档/知识库/音色/会话）与后台作业投递在同一 PostgreSQL 事务中写入 `infra.outbox_events`，由 `OutboxRelay` 租约拉取投递至 RabbitMQ；所有消费者（`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`）先在 `infra.consumed_events` 抢占 `(consumer, event_key)` 租约，失败走三级延迟重试与 DLQ，确保至少一次投递且最多一次生效。
 - **SSE 断线续传与优雅停机**：实时事件统一经 Redis Streams 扇出，前端与 Android 携带 `Last-Event-ID` 自动重放断线窗口事件；`gateway-server` 收到 `SIGTERM` 后在 `TimeoutStopSec=20s` 内平滑收尾活跃连接。
 
-### 7.4 本地验证门禁（`scripts/verify.py`）
+### 7.4 本地验证门禁（`Makefile` / 原生命令）
 
-每次代码变更合并前必须本地只读运行 `python3 scripts/verify.py all`，覆盖 3 项硬门禁：
+每次代码变更合并前必须在沙箱/本地只读运行 `make verify`（或直接执行对应原生命令），覆盖 3 项硬门禁：
 
 | 子命令 | 校验内容 | 通过标准 |
 | :--- | :--- | :--- |

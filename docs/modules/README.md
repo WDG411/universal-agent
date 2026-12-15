@@ -20,7 +20,7 @@
 | 06 | [`06-voice.md`](./06-voice.md)<br/>（SSOT 见 [`../voice/`](../voice/architecture.md)） | `crates/voice-media/src/rtc/*` + `crates/gateway-server` + `features/conversations/voice` | `identity.voice_profiles` | LiveKit WebRTC 令牌与媒体会话、`voice-media`（`:18201`，`MemoryMax=3G`）Silero VAD v5 + 后台流式 Paraformer + 双信号神经判停（`:18202`，`MemoryMax=1536M`）+ SenseVoiceSmall 精修 + 两阶段打断、可插拔 GPU TTS 网关（`:19880`，`MemoryMax=8G`，`/ws/tts` 双向流，支持 CosyVoice3 BF16 TRT / Qwen3-TTS 双工流 / CosyVoice2）+ 3 个 Edge-TTS 音色、首句问候快路径与并发预热、严格禁 RAG/记忆隔离、双端同构 9 态 FSM。 |
 | 07 | [`07-console.md`](./07-console.md) | `modules/console` / `features/console` | `identity.{roles,permissions,role_permissions,user_roles}`、`system.{settings,system_prompts,announcements,mail_accounts,daily_metrics}` | 管理员控制台：用户管理（含 SEC-01 密码查看/重置与踢线）、角色与权限树、系统设置与 API 开关、系统提示词版本与重置、公告、发信邮箱池与连通测试、日维度运行指标看板及 Android `/api/console/*` 兼容。 |
 | 08 | [`08-app-updates.md`](./08-app-updates.md) | `modules/app_updates` / Android `core/update` | `system.app_releases` | WireGuard 内网 `:19000` Android 发版 Webhook（HMAC 验签）、最新版本查询、SHA-256 校验元数据与 SSE 更新事件推送。 |
-| 09 | [`09-infra-and-reliability.md`](./09-infra-and-reliability.md) | `infra/*` + `ai-runtime/adapters` + `scripts/verify.py` / `shared/` | `system.schema_migrations`、`infra.{outbox_events,consumed_events}` | PostgreSQL Wire v3 持久化、Redis Streams 与限流、RabbitMQ + Transactional Outbox + 消费幂等 + DLQ、MinIO、Milvus、SMTP 邮件池、出站 SSRF 防护、健康探针与本地 `verify.py` 门禁。 |
+| 09 | [`09-infra-and-reliability.md`](./09-infra-and-reliability.md) | `infra/*` + `ai-runtime/adapters` + `Makefile` / `shared/` | `system.schema_migrations`、`infra.{outbox_events,consumed_events}` | PostgreSQL Wire v3 持久化、Redis Streams 与限流、RabbitMQ + Transactional Outbox + 消费幂等 + DLQ、MinIO、Milvus、SMTP 邮件池、出站 SSRF 防护、健康探针与本地原生门禁。 |
 
 ---
 
@@ -59,7 +59,7 @@ Layer 3（编排/管理）: 04-runs（依赖 09, 01, 02, 03, 05）
 | **06-voice** | 已完成 | 已完成 | 已完成 | 已完成 | 已完成 | 已完成 Batch 1-3 重构：`voice-media`（`:18201`，`src/rtc/*` + `SignalingBus`）、`agent-turn-detector`（`:18202`）、CosyVoice2 `/ws/tts`（`:19880`）、`/api/chat/voice-{prepare,commit}`、双端 9 态 FSM + `VoiceTurnGate` 全链路闭环；详见 [`docs/voice/`](../voice/architecture.md)。 |
 | **07-console** | 待实现 | 部分完成 | 部分完成 | 部分完成 | 待实现 | 当前 `console.rs` 为内存存储且仅覆盖部分 `/api/admin/*`；需全量迁入 PG、补齐提示词/邮箱池/API 开关/日指标与 Android `/api/console/*` 兼容路径。 |
 | **08-app-updates** | 待实现 | 部分完成 | 已完成 | — | 部分完成 | Webhook 验签、`/latest` 双路径与 Streams 广播已完成，但底层 `InMemoryReleaseStore` 需切换为 `system.app_releases` PG 仓储，并补齐 `/api/app/android-release/events` SSE 别名。 |
-| **09-infra-and-reliability** | 部分完成 | 已完成 | 部分完成 | 已完成 | 已完成 | `pg.rs`、RESP2 Redis Streams、MinIO/Milvus HTTP 适配器与 `verify.py` 门禁已就绪；待落地 `infra.outbox_events`/`infra.consumed_events` 的 PG 实现、真实 AMQP RabbitMQ 客户端、SMTP 邮箱池与 `outbound_guard.rs` SSRF 防护。 |
+| **09-infra-and-reliability** | 部分完成 | 已完成 | 部分完成 | 已完成 | 已完成 | `pg.rs`、RESP2 Redis Streams、MinIO/Milvus HTTP 适配器与原生校验门禁已就绪；待落地 `infra.outbox_events`/`infra.consumed_events` 的 PG 实现、真实 AMQP RabbitMQ 客户端、SMTP 邮箱池与 `outbound_guard.rs` SSRF 防护。 |
 
 ---
 
@@ -80,4 +80,4 @@ Layer 3（编排/管理）: 04-runs（依赖 09, 01, 02, 03, 05）
 
 ### 阶段四（P3 · 实时语音全链路与收尾治理）
 1. **打通 `06-voice`**：联调 `gateway-server` ↔ `voice-media`（`:18201`）↔ LiveKit（`:7880`）↔ CosyVoice2-0.5B（`:19880`），完成 `identity.voice_profiles` 声纹复刻、试听与端侧 ASR 模型下载接口。
-2. **契约与前端对齐**：补齐 Web `features/diagnostics/` 诊断抽屉，清理 `contracts/proto/` 中残留的版本路径前缀与 `docs/deploy-contract.md` 中过时的 Python 描述，全程以 `python3 scripts/verify.py all` 作为每次合入的硬门禁。
+2. **契约与前端对齐**：补齐 Web `features/diagnostics/` 诊断抽屉，清理 `contracts/proto/` 中残留的版本路径前缀与 `docs/deploy-contract.md` 中过时的 Python 描述，全程以 `make verify`（原生 `protoc` / `cargo test` / `tsc` + `eslint` + `vitest`）作为每次合入的硬门禁。

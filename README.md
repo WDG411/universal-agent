@@ -13,8 +13,8 @@ crates/
 contracts/                # OpenAPI 3.1 + Protobuf（含 voice_signaling.proto）单一契约真相源
 frontend/                 # React 19 + TypeScript + Tailwind v4 Web 客户端（SEC-02 WebCrypto 信封解密与双端同构 9 态语音 FSM + VoiceTurnGate）
 deploy/                   # PostgreSQL 7-Schema 迁移（001_schema.sql）与 5 大中间件编排（docker-compose.yml）
-scripts/                  # 本地统一验证（verify.py）与 Gitee MCP 发版工具（gitee_mcp.py）
 docs/                     # 架构文档（architecture.md / architecture-design.md）、语音 SSOT（voice/{architecture,state-machine,protocol}.md）、模块文档（modules/*）与发布契约（deploy-contract.md）
+Makefile                  # 标准化本地只读验证目标（直接调用 protoc / cargo / npm 原生命令）
 ```
 
 ## 核心设计红线
@@ -24,10 +24,11 @@ docs/                     # 架构文档（architecture.md / architecture-design
 - **语音链路**：纯对话（禁 RAG/记忆隔离，`voice_rag_enabled = false`）、首句问候 RAM 预合成快路径（`<10ms` TTFA）+ 进房/首句并发预热 + 持久 HTTP/2 直连上游 LLM SSE、后台流式 Paraformer（仅辅助判停与打断，不推 `transcript_partial`）+ 双信号神经判停（`:18202`，`MemoryMax=1536M`）+ SenseVoiceSmall 句尾精修、CosyVoice2-0.5B（`:19880`，`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`，`/ws/tts` 双向流原生 24kHz PCM，2 个本地克隆音色 + 3 个 Edge-TTS 音色，零静默跨音色降级）。
 - **安全红线**：保留 SEC-01（可逆认证加密用户密码存储，支持管理员控制台查看与协助重置）与 SEC-02（Fail-Closed `X-Client-Pubkey` 混合信封加密）。
 
-## 本地一键验证
+## 本地校验（原生命令 / Makefile）
 
 ```bash
 make verify
-# 或分模块：
-# python3 scripts/verify.py {contracts|rust|frontend|all}
+# 或直接运行各模块原生命令：
+# RUSTFLAGS="-D warnings" cargo test --workspace
+# (cd frontend && npx tsc -b && npx eslint src && npm test -- --run)
 ```

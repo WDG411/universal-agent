@@ -11,7 +11,7 @@ import type {
   UserInfo,
 } from '@/protocol/api';
 import { PERMISSIONS } from '@/features/auth/permissions';
-import { ApiError, httpGet, httpPost } from '@/shared/api/http';
+import { ApiError, httpGet, httpPatch, httpPost } from '@/shared/api/http';
 
 const ALL_ADMIN_PERMISSIONS = Object.values(PERMISSIONS);
 
@@ -97,6 +97,19 @@ export async function loginAccount(payload: LoginRequest): Promise<LoginResponse
 export async function fetchCurrentUser(): Promise<UserInfo> {
   const raw = await httpGet<RawUserDto>('/auth/me');
   return normalizeUserInfo(raw);
+}
+
+export async function updateUserProfile(displayName: string): Promise<{ username: string; email?: string }> {
+  return httpPatch<{ display_name: string }, { username: string; email?: string }>('/auth/me', {
+    display_name: displayName,
+  });
+}
+
+export async function changeUserPassword(oldPassword: string, newPassword: string): Promise<{ changed: boolean }> {
+  return httpPost<{ old_password: string; new_password: string }, { changed: boolean }>('/auth/change-password', {
+    old_password: oldPassword,
+    new_password: newPassword,
+  });
 }
 
 export async function fetchRegistrationStatus(): Promise<RegistrationStatusResponse> {

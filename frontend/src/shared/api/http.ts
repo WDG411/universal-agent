@@ -123,6 +123,29 @@ export async function httpPost<TReq, TRes>(
   return (await response.json()) as TRes;
 }
 
+export async function httpPatch<TReq, TRes>(
+  path: string,
+  body: TReq,
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
+): Promise<TRes> {
+  const response = await authorizedFetch(
+    `${APP_CONFIG.apiBase}${path}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...extraHeaders },
+      body: JSON.stringify(body),
+      signal,
+    },
+    !PUBLIC_AUTH_PATHS.has(path.split('?')[0]),
+  );
+
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as TRes;
+}
+
 export async function httpPostResponse<TReq>(
   path: string,
   body: TReq,
