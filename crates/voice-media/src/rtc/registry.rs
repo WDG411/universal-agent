@@ -92,6 +92,7 @@ pub struct VoiceEngine {
     sessions: Arc<Mutex<SessionMap>>,
     next_generation: Arc<AtomicU64>,
     last_tts_warmup: Arc<Mutex<Option<Instant>>>,
+    active_warmup_cancel: Arc<Mutex<Option<CancellationToken>>>,
 }
 
 impl VoiceEngine {
@@ -125,11 +126,22 @@ impl VoiceEngine {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             next_generation: Arc::new(AtomicU64::new(1)),
             last_tts_warmup: Arc::new(Mutex::new(None)),
+            active_warmup_cancel: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Immediately cancels any in-flight background TTS warmup so a live user turn
+    /// never contends for the local GPU lock.
+    pub(crate) fn cancel_in_flight_warmup(&self) {
+        if let Ok(mut guard) = self.active_warmup_cancel.lock() {
+            if let Some(tok) = guard.take() {
+                tok.cancel();
+            }
         }
     }
 
     /// Concurrently warms up the persistent upstream LLM HTTP/2 connection + prompt cache
-    /// and wakes the local CosyVoice2 GPU (debounced by 15s to avoid redundant GPU work).
+    /// and wakes the local TTS GPU (debounced by 15s, `max_chunks=1`, `skip_if_busy=true`).
     pub(crate) fn spawn_session_warmup(
         &self,
         reason: &'static str,
@@ -148,13 +160,21 @@ impl VoiceEngine {
             }
             due
         };
+        let warmup_cancel = CancellationToken::new();
+        if should_warm_tts {
+            if let Ok(mut guard) = self.active_warmup_cancel.lock() {
+                if let Some(prev) = guard.replace(warmup_cancel.clone()) {
+                    prev.cancel();
+                }
+            }
+        }
         let llm_client = self.llm_client.clone();
         let tts_client = self.tts_client.clone();
         tokio::spawn(async move {
             let llm_fut = llm_client.warmup_voice_llm(&thread_id, &user_jwt, &models);
             let tts_fut = async {
                 if should_warm_tts {
-                    Some(tts_client.warmup_cosyvoice(&voice_id).await)
+                    Some(tts_client.warmup_cosyvoice(&voice_id, &warmup_cancel).await)
                 } else {
                     None
                 }
