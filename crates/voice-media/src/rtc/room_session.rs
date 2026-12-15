@@ -57,8 +57,11 @@ pub(crate) async fn run_room_session(
     );
 
     // Publish dedicated 24kHz mono WebRTC audio track for assistant voice output.
+    // Use a 60ms internal queue so NativeAudioSource::capture_frame() backpressure paces
+    // directly against WebRTC C++'s high-precision 10ms clock with a jitter-proof cushion
+    // (eliminating dual-clock underrun silence pops while keeping hard-cancel <= 20ms).
     let audio_source =
-        NativeAudioSource::new(AudioSourceOptions::default(), OUTPUT_SAMPLE_RATE_HZ, 1, 1000);
+        NativeAudioSource::new(AudioSourceOptions::default(), OUTPUT_SAMPLE_RATE_HZ, 1, 60);
     let local_track = LocalAudioTrack::create_audio_track(
         "agent-voice",
         RtcAudioSource::Native(audio_source.clone()),

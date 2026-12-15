@@ -1,20 +1,25 @@
-//! Real-time 24kHz PCM playback queue and 20ms WebRTC audio pacer.
+//! Real-time 24kHz PCM playback queue and backpressured WebRTC audio pacer.
 //!
-//! Decouples TTS audio ingestion from the 20ms LiveKit `NativeAudioSource` tick loop,
-//! supporting click-free `SoftPause` fade-out, instant `ResumePlayback`, and `HardCancel`
-//! queue clearing with zero per-sample ring-popping overhead.
+//! Decouples TTS audio ingestion from the LiveKit `NativeAudioSource` feed loop,
+//! supporting click-free `SoftPause` fade-out, `ResumePlayback`, and `HardCancel`
+//! queue + C++ buffer clearing with zero dual-clock underruns.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::f32::consts::PI;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::audio::{EnvelopeState, FadeEnvelope, DEFAULT_FRAME_SAMPLES_24K, OUTPUT_SAMPLE_RATE_HZ};
+
+/// Trailing micro fade-out length (4ms @ 24kHz) applied on the last frame of an utterance
+/// so playout always lands smoothly on zero with no step-discontinuity click.
+const TAIL_TAPER_SAMPLES_24K: usize = 96;
 
 /// Sink abstraction allowing TTS clients to push 24kHz PCM without depending on LiveKit.
 pub trait PcmAudioSink: Send + Sync {
@@ -32,6 +37,8 @@ pub struct PlaybackBuffer {
     inner: Mutex<PlaybackInner>,
     is_speaking: AtomicBool,
     soft_paused: AtomicBool,
+    clear_epoch: AtomicU64,
+    audio_notify: Notify,
 }
 
 impl Default for PlaybackBuffer {
@@ -50,6 +57,8 @@ impl PlaybackBuffer {
             }),
             is_speaking: AtomicBool::new(false),
             soft_paused: AtomicBool::new(false),
+            clear_epoch: AtomicU64::new(0),
+            audio_notify: Notify::new(),
         }
     }
 
@@ -57,9 +66,12 @@ impl PlaybackBuffer {
         if pcm.is_empty() {
             return;
         }
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.samples.extend(pcm.iter().copied());
-        self.is_speaking.store(true, Ordering::Relaxed);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.samples.extend(pcm.iter().copied());
+            self.is_speaking.store(true, Ordering::Relaxed);
+        }
+        self.audio_notify.notify_one();
     }
 
     pub fn pending_samples(&self) -> usize {
@@ -77,6 +89,10 @@ impl PlaybackBuffer {
         self.soft_paused.load(Ordering::Relaxed)
     }
 
+    pub fn clear_epoch(&self) -> u64 {
+        self.clear_epoch.load(Ordering::Acquire)
+    }
+
     /// Triggers a click-free fade-out pause. Idempotent if already soft-paused.
     pub fn soft_pause(&self, fade_out_ms: u32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -90,22 +106,29 @@ impl PlaybackBuffer {
 
     /// Resumes playback immediately after a brief noise / cough soft-pause.
     pub fn resume(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.soft_paused = false;
-        self.soft_paused.store(false, Ordering::Relaxed);
-        g.fade.reset_normal();
-        if !g.samples.is_empty() {
-            self.is_speaking.store(true, Ordering::Relaxed);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.soft_paused = false;
+            self.soft_paused.store(false, Ordering::Relaxed);
+            g.fade.reset_normal();
+            if !g.samples.is_empty() {
+                self.is_speaking.store(true, Ordering::Relaxed);
+            }
         }
+        self.audio_notify.notify_one();
     }
 
     pub fn clear_and_resume(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.samples.clear();
-        g.soft_paused = false;
-        self.soft_paused.store(false, Ordering::Relaxed);
-        g.fade.reset_normal();
-        self.is_speaking.store(false, Ordering::Relaxed);
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.samples.clear();
+            g.soft_paused = false;
+            self.soft_paused.store(false, Ordering::Relaxed);
+            g.fade.reset_normal();
+            self.is_speaking.store(false, Ordering::Relaxed);
+            self.clear_epoch.fetch_add(1, Ordering::Release);
+        }
+        self.audio_notify.notify_one();
     }
 
     /// Pops one 20ms frame (`out.len()` samples) using bulk slice copies from `VecDeque`.
@@ -149,29 +172,75 @@ impl PcmAudioSink for PlaybackBuffer {
     }
 }
 
-/// Spawns the 20ms cadence audio pacer feeding `NativeAudioSource`.
+/// Applies a short raised-cosine fade-out over the last active samples of a trailing frame
+/// so playout never drops abruptly from a high amplitude to zero.
+fn apply_tail_taper(buf: &mut [i16], taper_samples: usize) {
+    let Some(last_nz) = buf.iter().rposition(|&s| s != 0) else {
+        return;
+    };
+    let end = last_nz + 1;
+    let len = end.min(taper_samples);
+    if len <= 1 {
+        buf[last_nz] = 0;
+        return;
+    }
+    let start = end - len;
+    for (idx, sample) in buf[start..end].iter_mut().enumerate() {
+        let progress = (idx + 1) as f32 / len as f32;
+        let gain = 0.5 * (1.0 + (PI * progress).cos());
+        *sample = (*sample as f32 * gain)
+            .round()
+            .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    }
+}
+
+/// Spawns the backpressured audio pacer feeding `NativeAudioSource`.
+///
+/// Instead of fighting WebRTC C++'s 10ms `RepeatingTaskHandle` with a second independent
+/// `tokio::time::interval(20ms)` (which causes clock-jitter underruns and 10ms silence pops),
+/// this pacer relies directly on `NativeAudioSource::capture_frame().await` backpressure
+/// (maintaining a jitter-proof 60ms cushion) and sleeps event-driven on `audio_notify` when idle.
 pub fn spawn_audio_pacer(
     source: NativeAudioSource,
     playback: Arc<PlaybackBuffer>,
     cancel: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(20));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut buf = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+        let mut last_clear_epoch = playback.clear_epoch();
         loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = interval.tick() => {
-                    if playback.pop_frame_20ms(&mut buf) {
-                        let frame = AudioFrame {
-                            data: Cow::Borrowed(&buf),
-                            sample_rate: OUTPUT_SAMPLE_RATE_HZ,
-                            num_channels: 1,
-                            samples_per_channel: DEFAULT_FRAME_SAMPLES_24K as u32,
-                        };
-                        let _ = source.capture_frame(&frame).await;
+            if cancel.is_cancelled() {
+                break;
+            }
+            let epoch = playback.clear_epoch();
+            if epoch != last_clear_epoch {
+                source.clear_buffer();
+                last_clear_epoch = epoch;
+            }
+            if playback.pop_frame_20ms(&mut buf) {
+                if !playback.is_speaking() {
+                    apply_tail_taper(&mut buf, TAIL_TAPER_SAMPLES_24K);
+                }
+                let frame = AudioFrame {
+                    data: Cow::Borrowed(&buf),
+                    sample_rate: OUTPUT_SAMPLE_RATE_HZ,
+                    num_channels: 1,
+                    samples_per_channel: DEFAULT_FRAME_SAMPLES_24K as u32,
+                };
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        source.clear_buffer();
+                        break;
                     }
+                    _ = source.capture_frame(&frame) => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        source.clear_buffer();
+                        break;
+                    }
+                    _ = playback.audio_notify.notified() => {}
                 }
             }
         }
@@ -359,5 +428,21 @@ mod tests {
         assert_eq!(pb.pending_samples(), 0);
         assert!(!pb.is_speaking());
         assert!(!pb.is_soft_paused());
+    }
+
+    #[test]
+    fn clear_epoch_increments_and_tail_taper_ramps_to_zero() {
+        let pb = PlaybackBuffer::new();
+        assert_eq!(pb.clear_epoch(), 0);
+        pb.clear_and_resume();
+        assert_eq!(pb.clear_epoch(), 1);
+
+        let mut frame = vec![12_000i16; 200];
+        frame.extend_from_slice(&vec![0i16; 280]);
+        apply_tail_taper(&mut frame, TAIL_TAPER_SAMPLES_24K);
+        assert_eq!(frame[0], 12_000);
+        assert!(frame[150] < 12_000 && frame[150] > 0);
+        assert_eq!(frame[199], 0);
+        assert_eq!(frame[200], 0);
     }
 }
