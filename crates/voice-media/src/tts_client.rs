@@ -159,8 +159,8 @@ impl TtsClient {
         }
     }
 
-    /// Sends a minimal single-character synthesis request to CosyVoice2 and discards the audio
-    /// to wake the GPU from idle power states and keep the speaker prompt warm before Turn 2.
+    /// Sends a short synthesis request to the local TTS gateway and reads the first PCM chunk
+    /// to wake the GPU from idle power states without holding the server GPU lock for a full turn.
     pub async fn warmup_cosyvoice(&self, voice_id: &str) -> Result<(String, u64), String> {
         let route = resolve_voice_route(voice_id);
         let speaker = match route {
@@ -170,7 +170,7 @@ impl TtsClient {
         let started = Instant::now();
         let url = format!("{}/tts", self.base_url.trim_end_matches('/'));
         let payload = serde_json::json!({
-            "text": "嗯",
+            "text": "你好。",
             "voice": speaker,
             "format": "pcm",
             "speed": 1.0,
@@ -178,7 +178,7 @@ impl TtsClient {
         let mut req = self
             .http
             .post(&url)
-            .timeout(std::time::Duration::from_secs(12))
+            .timeout(std::time::Duration::from_secs(5))
             .json(&payload);
         if !self.app_secret.is_empty() {
             req = req.header("Authorization", format!("Bearer {}", self.app_secret));
@@ -190,7 +190,13 @@ impl TtsClient {
         if !resp.status().is_success() {
             return Err(format!("TTS warmup HTTP {}", resp.status()));
         }
-        let _ = resp.bytes().await;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| format!("TTS warmup stream error: {}", e))?;
+            if !chunk.is_empty() {
+                break;
+            }
+        }
         Ok((speaker, started.elapsed().as_millis() as u64))
     }
 
