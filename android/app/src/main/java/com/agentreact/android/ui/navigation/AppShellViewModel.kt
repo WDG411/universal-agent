@@ -102,6 +102,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
     val consoleViewModel: ConsoleViewModel = ConsoleViewModel(
         repository = container.adminConsoleRepository,
         scope = scope,
+        onVoiceConfigChanged = { sessionCoordinator.refreshVoiceConfig() },
     )
 
     fun refreshAll() {

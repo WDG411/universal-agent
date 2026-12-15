@@ -459,6 +459,7 @@ private fun SettingsRoute(
             onBack = onBack,
             onOpenConsole = onOpenConsole,
             onRefreshAll = viewModel::refreshAll,
+            onRefreshVoiceConfig = viewModel.sessionCoordinator::refreshVoiceConfig,
             onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
             onLogout = onLogout,
             onSelectVoice = { id, isSystem -> viewModel.updateVoiceSelection(voiceId = id, isSystem = isSystem) },
@@ -512,6 +513,7 @@ private fun VoiceCallOverlayRoute(
         onSelectVoice = { voiceId, isSystem ->
             viewModel.updateVoiceSelection(voiceId = voiceId, isSystem = isSystem)
         },
+        onRefreshVoiceConfig = viewModel.sessionCoordinator::refreshVoiceConfig,
         onToggleMute = viewModel.callController::toggleMute,
         onCycleAudioRoute = { allowBluetooth -> viewModel.callController.cycleAudioRoute(allowBluetooth) },
         onManualInterrupt = viewModel.callController::manualInterrupt,

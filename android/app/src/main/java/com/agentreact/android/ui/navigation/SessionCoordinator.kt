@@ -258,8 +258,15 @@ class SessionCoordinator(
             }
     }
 
-    suspend fun ensureVoiceConfigLoaded() {
-        if (_state.value.voiceConfig != null) {
+    fun refreshVoiceConfig() {
+        if (prefsProvider().accessToken.isBlank()) return
+        scope.launch {
+            ensureVoiceConfigLoaded(forceRefresh = true)
+        }
+    }
+
+    suspend fun ensureVoiceConfigLoaded(forceRefresh: Boolean = false) {
+        if (!forceRefresh && _state.value.voiceConfig != null) {
             revalidateVoiceSelection(prefsProvider())
             return
         }

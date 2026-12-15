@@ -81,9 +81,13 @@ fun TtsTab(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "本地 GPU 运行，平时不用语音可停止服务释放显存；启动或切换约需 20-45 秒。",
+                        text = if (transitioning) {
+                            "正在切换并加载模型，状态每 2.5 秒自动刷新，完成后音色列表会自动同步。"
+                        } else {
+                            "本地 GPU 运行，平时不用语音可停止服务释放显存；启动或切换约需 20-45 秒。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (transitioning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
@@ -162,7 +166,7 @@ fun TtsTab(
                         }
                     }
 
-                    if (isLive && !stopped) {
+                    if (isLive && !stopped && !transitioning) {
                         OutlinedButton(onClick = {}, enabled = false) {
                             Text("正在运行")
                         }
@@ -180,7 +184,7 @@ fun TtsTab(
                     } else {
                         Button(
                             onClick = { onSwitchEngine(engine.id) },
-                            enabled = engine.available && !busy,
+                            enabled = engine.available && !busy && !transitioning,
                         ) {
                             Text("切换")
                         }
