@@ -1,6 +1,6 @@
 # 实时语音全链路架构（SSOT）
 
-> **权威基线**：`voice-media/src/rtc/*`、`crates/gateway-server/src/{http_chat,http_ext,config}.rs`、`contracts/proto/agent/v2/voice_signaling.proto`  
+> **权威基线**：`crates/voice-media/src/rtc/*`、`crates/gateway-server/src/{domains/chat/http,server/ext,core/config}.rs`、`contracts/proto/agent/v2/voice_signaling.proto`  
 > **配套专题**：[状态机与打断/判停规范](./state-machine.md) · [语音通信协议规范](./protocol.md) · [语音模块总览](../modules/06-voice.md)
 
 ---
@@ -63,7 +63,7 @@ flowchart LR
 原单体 `rtc_engine.rs`、`session.rs` 与 `livekit_bridge.rs` 已彻底移除并重构为职责清晰的模块化结构：
 
 ```text
-voice-media/src/
+crates/voice-media/src/
 ├── main.rs                 # CLI (--check / --serve) 与内部控制面 HTTP (:18201)
 ├── signaling.rs            # serde_json 标准 Proto3 oneof JSON（11 下行事件 + 4 上行指令）
 ├── rtc/

@@ -1,7 +1,7 @@
 # 模块设计文档 06：实时语音与克隆音色模块（Realtime Voice & Cloned Voices）
 
 - **文档版本**：2026-12-14
-- **适用范围**：`voice-media/`（独立二进制，`:18201`）、`crates/gateway-server/src/{http_chat,http_ext,config}.rs`、`crates/ai-runtime/src/voice_bridge.rs`、`frontend/src/features/conversations/voice/`、Android 实时语音客户端
+- **适用范围**：`crates/voice-media/`（独立二进制，`:18201`）、`crates/gateway-server/src/{domains/chat/http,server/ext,core/config}.rs`、`frontend/src/features/conversations/voice/`、Android 实时语音客户端
 - **SSOT 专题文档**：
   - [全链路语音架构与低延迟三机制](../voice/architecture.md)
   - [双端同构 9 态状态机、两阶段打断与双信号判停](../voice/state-machine.md)
@@ -18,7 +18,7 @@
    - 提供 `/api/voice/sessions`（签发 LiveKit HS256 JWT 并调度 `voice-media` 进房）、`/api/voice/config`、`/api/voice/voices`、`/api/voice/preview`、`/api/voice/delete` 及 Android 离线 ASR 模型下载接口。
    - 提供内部 `/api/chat/voice-prepare`（统一 `PreparedChatTurn` + `VoiceConfig`，支持 `warmup: true` 无副作用预热）与 `/api/chat/voice-commit`（失败返 `500`，首轮自动生成会话标题）。
 2. **独立实时媒体引擎（`voice-media :18201`，`MemoryMax=3G`）**：
-   - 模块化拆分于 `voice-media/src/rtc/{mod.rs,registry.rs,room_session.rs,uplink.rs,turn_executor.rs}` + `SignalingBus`（已彻底移除旧 `session.rs`、`livekit_bridge.rs`、`rtc_engine.rs`）。
+   - 模块化拆分于 `crates/voice-media/src/rtc/{mod.rs,registry.rs,room_session.rs,uplink.rs,turn_executor.rs}` + `SignalingBus`（已彻底移除旧 `session.rs`、`livekit_bridge.rs`、`rtc_engine.rs`）。
    - **ASR 与判停链路**：Silero VAD v5（`min_silence_duration=0.10`，`ONSET_CONFIRM_MS=60ms`，`MIN_SPEECH_MS=120ms`，`SHORT_NOISE_DISCARD_MS=250ms`）+ 后台流式 **Paraformer**（仅辅助判停与打断确认，**不向前端推送 `transcript_partial` 草稿**）+ 双信号神经判停 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`，Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl，160ms 超时回退启发式）+ **SenseVoiceSmall** 句尾精修 + `UtteranceFilter` 滤噪。
    - **低延迟推理与播报**：首句问候 RAM 预合成快路径（`<10ms` TTFA）+ 进房/首句并发预热 + 持久 HTTP/2 直连上游 LLM SSE + CosyVoice2-0.5B（`:19880`，`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`）`/ws/tts` 双向流原生 24kHz mono s16le PCM + 20ms WebRTC Pacer。
 3. **双端同构状态机（Web & Android）**：

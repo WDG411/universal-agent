@@ -2,8 +2,8 @@
 """轻量级 PostgreSQL SQL 增量迁移执行器。
 
 设计目标：
-- 基线（deploy/postgres/init/01-schema.sql）用于全新空库初始化；
-- 后续所有表结构改动按编号追加到 deploy/postgres/migrations/NNN_desc.sql；
+- 基线（deploy/migrations/001_schema.sql）用于全新空库初始化；
+- 后续所有表结构改动按编号追加到 deploy/migrations/NNN_desc.sql；
 - 已执行的版本号与 SHA-256 校验和记录在 system.schema_migrations，单文件事务执行、失败回滚；
 - 支持 status / up [--dry-run] / mark-applied，兼顾本地开发重置与线上无损跨版本追平。
 """
