@@ -261,6 +261,9 @@ async fn execute_voice_turn(
         }
     }
 
+    // Cancel any in-flight background TTS warmup before opening this real turn's TTS stream.
+    engine.cancel_in_flight_warmup();
+
     let is_cosyvoice = matches!(
         resolve_voice_route(&voice_id),
         TtsVoiceRoute::CosyVoice2 { .. }

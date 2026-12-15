@@ -159,14 +159,21 @@ impl TtsClient {
         }
     }
 
-    /// Sends a short synthesis request to the local TTS gateway and reads the first PCM chunk
-    /// to wake the GPU from idle power states without holding the server GPU lock for a full turn.
-    pub async fn warmup_cosyvoice(&self, voice_id: &str) -> Result<(String, u64), String> {
+    /// Sends a short, non-contending warmup request (`max_chunks=1`, `skip_if_busy=true`) to the
+    /// local TTS gateway to wake the GPU from idle power states without ever blocking a real turn.
+    pub async fn warmup_cosyvoice(
+        &self,
+        voice_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(String, u64), String> {
         let route = resolve_voice_route(voice_id);
         let speaker = match route {
             TtsVoiceRoute::CosyVoice2 { speaker } => speaker,
             TtsVoiceRoute::EdgeTts { .. } => return Ok(("edge-skip".to_string(), 0)),
         };
+        if cancel.is_cancelled() {
+            return Ok((format!("{}-cancelled", speaker), 0));
+        }
         let started = Instant::now();
         let url = format!("{}/tts", self.base_url.trim_end_matches('/'));
         let payload = serde_json::json!({
@@ -174,6 +181,8 @@ impl TtsClient {
             "voice": speaker,
             "format": "pcm",
             "speed": 1.0,
+            "max_chunks": 1,
+            "skip_if_busy": true,
         });
         let mut req = self
             .http
@@ -183,15 +192,18 @@ impl TtsClient {
         if !self.app_secret.is_empty() {
             req = req.header("Authorization", format!("Bearer {}", self.app_secret));
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| format!("TTS warmup request failed: {}", e))?;
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Ok((format!("{}-cancelled", speaker), started.elapsed().as_millis() as u64)),
+            r = req.send() => r.map_err(|e| format!("TTS warmup request failed: {}", e))?,
+        };
         if !resp.status().is_success() {
             return Err(format!("TTS warmup HTTP {}", resp.status()));
         }
         let mut stream = resp.bytes_stream();
-        while let Some(chunk_res) = stream.next().await {
+        while let Some(chunk_res) = tokio::select! {
+            _ = cancel.cancelled() => None,
+            c = stream.next() => c,
+        } {
             let chunk = chunk_res.map_err(|e| format!("TTS warmup stream error: {}", e))?;
             if !chunk.is_empty() {
                 break;
