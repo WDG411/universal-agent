@@ -174,6 +174,9 @@ fun AppShell(viewModel: AppShellViewModel) {
         when {
             callActive -> viewModel.hangUpVoiceCall()
             drawerState.isOpen -> scope.launch { drawerState.close() }
+            activePage == WorkspacePage.CONSOLE -> {
+                activePage = WorkspacePage.SETTINGS
+            }
             activePage != WorkspacePage.CHAT -> {
                 viewModel.voicePreviewController.stop()
                 activePage = WorkspacePage.CHAT
@@ -281,7 +284,7 @@ fun AppShell(viewModel: AppShellViewModel) {
 
                     WorkspacePage.CONSOLE -> ConsoleRoute(
                         viewModel = viewModel,
-                        onBack = { activePage = WorkspacePage.CHAT },
+                        onBack = { activePage = WorkspacePage.SETTINGS },
                     )
                 }
             }
@@ -508,13 +511,9 @@ private fun VoiceCallOverlayRoute(
         voiceConfig = sessionState.voiceConfig,
         selectedVoiceId = prefs.selectedVoiceId,
         selectedVoiceIsSystem = prefs.selectedVoiceIsSystem,
-        knowledgeBases = sessionState.knowledgeBases,
-        mountedKbIds = prefs.mountedKbIds,
         onSelectVoice = { voiceId, isSystem ->
             viewModel.updateVoiceSelection(voiceId = voiceId, isSystem = isSystem)
         },
-        onToggleKb = viewModel::toggleKnowledgeBase,
-        onClearKbs = viewModel::clearMountedKnowledgeBases,
         onToggleMute = viewModel.callController::toggleMute,
         onCycleAudioRoute = { allowBluetooth -> viewModel.callController.cycleAudioRoute(allowBluetooth) },
         onManualInterrupt = viewModel.callController::manualInterrupt,

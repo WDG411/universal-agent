@@ -45,13 +45,11 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VideocamOff
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,7 +61,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,11 +83,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.agentreact.android.core.audio.AudioRoute
-import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.ui.theme.AppMonoTypography
 import com.agentreact.android.ui.theme.FlInnerShape
-import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlStatusBadge
 import com.agentreact.android.ui.theme.FlStatusPill
 import com.agentreact.android.ui.theme.LocalOnToggleTheme
@@ -111,11 +106,7 @@ fun VoiceCallScreen(
     voiceConfig: VoiceConfiguration?,
     selectedVoiceId: String,
     selectedVoiceIsSystem: Boolean,
-    knowledgeBases: List<KnowledgeBaseItem>,
-    mountedKbIds: Set<String>,
     onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
-    onToggleKb: (kbId: String) -> Unit,
-    onClearKbs: () -> Unit,
     onToggleMute: () -> Unit,
     onCycleAudioRoute: (allowBluetooth: Boolean) -> Unit,
     onManualInterrupt: () -> Unit,
@@ -144,15 +135,10 @@ fun VoiceCallScreen(
         }
     }
     var showVoiceSheet by remember { mutableStateOf(false) }
-    var showKbSheet by remember { mutableStateOf(false) }
     var showAudioRouteMenu by remember { mutableStateOf(false) }
     val captionListState = rememberLazyListState()
     val onToggleTheme = LocalOnToggleTheme.current
     val semantics = LocalSemanticColors.current
-    val effectiveMountedKbIds = remember(knowledgeBases, mountedKbIds) {
-        val validIds = knowledgeBases.mapTo(HashSet()) { it.kbId }
-        mountedKbIds.filterTo(LinkedHashSet()) { it in validIds }
-    }
 
     LaunchedEffect(uiState.captions.size, uiState.captions.lastOrNull()?.text?.length) {
         if (uiState.captions.isNotEmpty()) {
@@ -202,7 +188,7 @@ fun VoiceCallScreen(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        // 顶部栏：左音色选择胶囊 + 右主题切换钮 & 音频路由胶囊下拉
+        // 顶部栏：左音色选择胶囊 + 右音频路由胶囊下拉 & 主题切换钮（最右）
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -253,15 +239,8 @@ fun VoiceCallScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    ThemeToggleButton(
-                        onToggle = onToggleTheme,
-                        size = 36.dp,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        borderColor = MaterialTheme.colorScheme.outlineVariant,
-                    )
-
                     Box {
                         Surface(
                             shape = CircleShape,
@@ -348,15 +327,14 @@ fun VoiceCallScreen(
                             }
                         }
                     }
-                }
-            }
 
-            if (knowledgeBases.isNotEmpty()) {
-                CallSelectorPill(
-                    text = if (effectiveMountedKbIds.isEmpty()) "选择知识库（未挂载）" else "已挂载 ${effectiveMountedKbIds.size} 个知识库",
-                    dotColor = if (effectiveMountedKbIds.isEmpty()) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
-                    onClick = { showKbSheet = true },
-                )
+                    ThemeToggleButton(
+                        onToggle = onToggleTheme,
+                        size = 36.dp,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                }
             }
         }
 
@@ -535,21 +513,6 @@ fun VoiceCallScreen(
                     onSelectVoice(id, isSystem)
                     showVoiceSheet = false
                 },
-            )
-        }
-    }
-
-    if (showKbSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showKbSheet = false },
-            sheetState = sheetState,
-        ) {
-            KnowledgePickerSheetContent(
-                knowledgeBases = knowledgeBases,
-                mountedKbIds = effectiveMountedKbIds,
-                onToggle = onToggleKb,
-                onClear = onClearKbs,
             )
         }
     }
@@ -739,50 +702,6 @@ private fun CallStatusSubtitle(
 }
 
 @Composable
-private fun CallSelectorPill(
-    text: String,
-    dotColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier
-            .clip(FlPillShape)
-            .clickable(onClick = onClick),
-        shape = FlPillShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun VoicePickerSheetContent(
     voiceConfig: VoiceConfiguration?,
     selectedVoiceId: String,
@@ -934,111 +853,5 @@ private fun VoiceOptionRow(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun KnowledgePickerSheetContent(
-    knowledgeBases: List<KnowledgeBaseItem>,
-    mountedKbIds: Set<String>,
-    onToggle: (kbId: String) -> Unit,
-    onClear: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column {
-                Text(
-                    text = "挂载知识库",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "勾选后下一轮语音问答即可检索对应知识库",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (mountedKbIds.isNotEmpty()) {
-                TextButton(onClick = onClear) {
-                    Text("清空")
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
-
-        if (knowledgeBases.isEmpty()) {
-            Text(
-                text = "暂无知识库，可先在知识库页面创建并导入文档",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 20.dp),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 380.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(knowledgeBases, key = { it.kbId }) { kb ->
-                    val checked = kb.kbId in mountedKbIds
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (checked) {
-                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        border = BorderStroke(
-                            width = if (checked) 1.dp else 0.6.dp,
-                            color = if (checked) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                            },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onToggle(kb.kbId) },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { onToggle(kb.kbId) },
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = kb.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${kb.readyDocCount} 篇就绪文档" + if (kb.description.isNotBlank()) " · ${kb.description}" else "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(12.dp))
     }
 }

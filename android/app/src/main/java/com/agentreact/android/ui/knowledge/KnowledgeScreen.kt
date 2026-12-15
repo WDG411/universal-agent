@@ -147,15 +147,6 @@ fun KnowledgeScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        FilledTonalButton(
-                            enabled = !busy,
-                            onClick = { uploadLauncher.launch(arrayOf("*/*")) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("上传文档")
-                        }
                     } else {
                         Column(modifier = Modifier.weight(1f)) {
                             FlSectionHeader(
@@ -283,18 +274,7 @@ fun KnowledgeScreen(
                             size = 40.dp,
                             modifier = Modifier.padding(end = 6.dp),
                         )
-                        if (selectedKb != null) {
-                            FilledTonalButton(
-                                enabled = !busy,
-                                onClick = { uploadLauncher.launch(arrayOf("*/*")) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.padding(end = 8.dp),
-                            ) {
-                                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("上传文档")
-                            }
-                        } else {
+                        if (selectedKb == null) {
                             FilledTonalButton(
                                 enabled = !busy,
                                 onClick = { viewModel.openDialog(KnowledgeDialogState.CreateKb) },
