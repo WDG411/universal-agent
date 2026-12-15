@@ -21,7 +21,7 @@ interface PlatformEditorProps {
   onUpdate: (body: PlatformUpdate) => void;
 }
 
-const fieldClass = 'grid gap-1.5 text-sm font-medium text-zinc-700';
+const fieldClass = 'grid gap-1.5 text-sm font-medium text-on-surface';
 
 export function PlatformEditor({ platform, providers, pending, error, errorAction, onCancel, onCreate, onUpdate }: PlatformEditorProps) {
   const [name, setName] = useState(platform?.name ?? '');
@@ -116,20 +116,20 @@ export function PlatformEditor({ platform, providers, pending, error, errorActio
               disabled={!apiKeyField.value || removeKey || apiKeyField.blocked}
               onClick={() => void copy(apiKeyField.value)}
             >
-              {copied ? <Check aria-hidden="true" className="size-4 text-emerald-600" /> : <Copy aria-hidden="true" className="size-4" />}
+              {copied ? <Check aria-hidden="true" className="size-4 text-success" /> : <Copy aria-hidden="true" className="size-4" />}
             </Button>
           </div>
-          {apiKeyField.decryptError && <p role="alert" className="text-xs font-normal text-red-700">{apiKeyField.decryptError}</p>}
+          {apiKeyField.decryptError && <p role="alert" className="text-xs font-normal text-error">{apiKeyField.decryptError}</p>}
         </label>
         {platform?.has_api_key && !requiresKey && (
-          <label className="flex items-center gap-2 text-sm text-zinc-700">
-            <input type="checkbox" checked={removeKey} disabled={apiKeyField.blocked} onChange={(event) => setRemoveKey(event.target.checked)} />
+          <label className="flex items-center gap-2 text-sm text-on-surface">
+            <input type="checkbox" className="accent-primary" checked={removeKey} disabled={apiKeyField.blocked} onChange={(event) => setRemoveKey(event.target.checked)} />
             清除已保存的 API Key
           </label>
         )}
-        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        {error && <p role="alert" className="text-sm text-error">{error}</p>}
         {errorAction}
-        <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">
+        <div className="flex justify-end gap-2 border-t border-outline-variant pt-4">
           <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>取消</Button>
           <Button type="submit" disabled={pending || apiKeyField.blocked || !name.trim() || (needsKey && !apiKeyField.value.trim())}>{pending ? '正在保存…' : '保存平台'}</Button>
         </div>

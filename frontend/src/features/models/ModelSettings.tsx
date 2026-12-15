@@ -28,9 +28,9 @@ interface ModelSettingsProps {
 }
 
 const tabTriggerClass =
-  'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-[#475569] transition-all hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm';
+  'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium text-on-surface-variant transition-all hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 data-[state=active]:bg-surface-container-lowest data-[state=active]:text-primary data-[state=active]:shadow-subtle dark:data-[state=active]:bg-surface-container-high';
 
-const cardClass = 'overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]';
+const cardClass = 'overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle dark:bg-surface-container-low';
 
 type Editor =
   | { kind: 'create' }
@@ -49,8 +49,8 @@ function RoleRow({
 }) {
   const candidates = models.filter((model) => model.kind === role.kind && model.enabled);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5 last:border-b-0">
-      <span className="text-sm font-medium text-slate-800">{role.label}</span>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant/60 px-5 py-3.5 last:border-b-0">
+      <span className="text-sm font-medium text-on-surface">{role.label}</span>
       <div className="w-full max-w-full sm:w-64">
         <Select
           ariaLabel={role.label}
@@ -97,7 +97,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
         if (added) toast.success(`已导入 ${added} 个百炼模型`);
         else toast.info('已包含全部可导入的百炼模型');
       },
-      onError: (error) => toast.error(error.message),
+      onError: (err) => toast.error(err.message),
     });
   }
 
@@ -111,15 +111,15 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   const canForceDelete = Boolean(references) || targets.length > 0;
   const deleteFeedback = references
     ? <CatalogReferenceList references={references} />
-    : error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>;
+    : error && <p role="alert" className="mb-3 text-sm text-error">{error}</p>;
 
   const catalogStatus = !catalog ? (
     query.isPending ? (
-      <p role="status" className="rounded-xl border border-slate-200/80 bg-white px-5 py-8 text-center text-sm text-slate-500">
+      <p role="status" className="rounded-2xl border border-outline-variant bg-surface-container-lowest px-5 py-8 text-center text-sm text-on-surface-variant dark:bg-surface-container-low">
         正在读取模型目录…
       </p>
     ) : query.isError ? (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container">
         <span>{query.error.message}</span>
         <Button size="sm" variant="outline" onClick={() => void query.refetch()}>重试</Button>
       </div>
@@ -127,10 +127,10 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
   ) : null;
 
   return (
-    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f8fafc]">
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
       <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col px-3 py-3 sm:px-6 sm:py-5 lg:px-8">
         <Tabs.Root className="flex min-h-0 flex-1 flex-col" value={tab} onValueChange={(value) => onTabChange(value as ModelSettingsTab)}>
-          <Tabs.List aria-label="模型控制台分类" className="mb-3 inline-flex shrink-0 flex-wrap gap-1 self-start rounded-full bg-[#F1F5F9] p-1">
+          <Tabs.List aria-label="模型控制台分类" className="mb-3 inline-flex shrink-0 flex-wrap gap-1 self-start rounded-full border border-outline-variant/60 bg-surface-container p-1">
             <Tabs.Trigger value="platforms" className={tabTriggerClass}>
               <Server aria-hidden="true" className="size-3.5" />
               平台
@@ -146,7 +146,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
           </Tabs.List>
 
           {catalog && !catalog.can_manage && (
-            <p className="mb-3 shrink-0 text-xs text-slate-500">当前账号仅可查看配置</p>
+            <p className="mb-3 shrink-0 text-xs text-on-surface-variant">当前账号仅可查看配置</p>
           )}
           <Tabs.Content value="platforms" forceMount className="flex min-h-0 flex-1 flex-col focus-visible:outline-none data-[state=inactive]:hidden">
             {catalogStatus ?? (catalog && (
@@ -178,7 +178,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
           <Tabs.Content value="roles" className="min-h-0 flex-1 space-y-4 overflow-y-auto focus-visible:outline-none">
             {catalogStatus ?? (catalog && (catalog.models.length === 0 ? (
               <div className={`${cardClass} flex items-center justify-between gap-3 px-5 py-4`}>
-                <p className="text-sm text-slate-600">添加模型后可设置默认职责</p>
+                <p className="text-sm text-on-surface-variant">添加模型后可设置默认职责</p>
                 <Button size="sm" variant="outline" onClick={() => onTabChange('models')}>模型</Button>
               </div>
             ) : modelRoleGroups.map(({ id, label }) => {
@@ -186,7 +186,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
               if (!roles.length) return null;
               return (
                 <section key={id} className={cardClass}>
-                  <h2 className="border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs font-semibold tracking-wide text-slate-600">
+                  <h2 className="border-b border-outline-variant bg-surface-container-low/80 px-5 py-3 text-xs font-semibold tracking-wide text-on-surface-variant dark:bg-surface-container">
                     {label}
                   </h2>
                   {roles.map((role) => (
@@ -197,7 +197,7 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
                       canManage={catalog.can_manage}
                       pending={action.isPending}
                       onSave={(roleId, modelId) => action.mutate({ kind: 'role', body: { role: roleId, model_id: modelId } }, {
-                        onError: (error) => toast.error(error.message),
+                        onError: (err) => toast.error(err.message),
                       })}
                     />
                   ))}
@@ -205,7 +205,6 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
               );
             })))}
           </Tabs.Content>
-
         </Tabs.Root>
       </div>
 
@@ -251,13 +250,13 @@ export function ModelSettings({ tab, onTabChange }: ModelSettingsProps) {
               <ul
                 aria-label="关联模型"
                 tabIndex={0}
-                className="mb-4 max-h-48 divide-y divide-slate-100 overflow-y-auto overscroll-contain rounded-lg border border-slate-200 bg-slate-50/60 focus-visible:outline-2 focus-visible:outline-blue-400"
+                className="mb-4 max-h-48 divide-y divide-outline-variant/60 overflow-y-auto overscroll-contain rounded-xl border border-outline-variant bg-surface-container-low focus-visible:outline-2 focus-visible:outline-primary"
               >
                 {modelsToDelete.map((model) => (
-                  <li key={model.id} className="px-3 py-2 text-sm text-slate-900">
+                  <li key={model.id} className="px-3 py-2 text-sm text-on-surface">
                     <div className="break-all">{model.display_name}</div>
                     {model.display_name !== model.upstream_name && (
-                      <div className="mt-0.5 break-all font-mono text-xs text-slate-500">{model.upstream_name}</div>
+                      <div className="mt-0.5 break-all font-mono text-xs text-on-surface-variant">{model.upstream_name}</div>
                     )}
                   </li>
                 ))}

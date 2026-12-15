@@ -104,38 +104,38 @@ function SystemVersionCheckCard() {
   }
 
   return (
-    <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+    <section className="rounded-2xl border border-outline-variant bg-surface-container-lowest p-5 shadow-subtle dark:bg-surface-container-low">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <span
             className={cn(
-              'flex size-9 shrink-0 items-center justify-center rounded-lg',
-              healthy ? 'bg-[#DBEAFE] text-[#1D4ED8]' : 'bg-[#FEE2E2] text-[#DC2626]',
+              'flex size-9 shrink-0 items-center justify-center rounded-xl',
+              healthy ? 'bg-primary/14 text-primary' : 'bg-error-container text-on-error-container',
             )}
           >
             <Activity aria-hidden="true" className="size-4" />
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">系统版本与健康检查</h2>
-              <span className="rounded bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#475569]">
+              <h2 className="font-headline text-[15px] font-semibold text-on-surface">系统版本与健康检查</h2>
+              <span className="rounded-md bg-surface-container px-2 py-0.5 font-mono text-[11px] font-medium text-on-surface-variant">
                 GET /health
               </span>
               <span
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                  'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
                   healthQuery.isPending
-                    ? 'bg-[#F1F5F9] text-[#475569]'
+                    ? 'bg-surface-container text-on-surface-variant'
                     : healthy
-                      ? 'bg-[#CCFBF1] text-[#115E59]'
-                      : 'bg-[#FEE2E2] text-[#991B1B]',
+                      ? 'bg-success/14 text-success'
+                      : 'bg-error-container text-on-error-container',
                 )}
               >
                 <span
                   aria-hidden="true"
                   className={cn(
                     'size-1.5 rounded-full',
-                    healthQuery.isPending ? 'bg-[#94A3B8]' : healthy ? 'bg-[#059669]' : 'bg-[#DC2626]',
+                    healthQuery.isPending ? 'bg-outline' : healthy ? 'bg-success' : 'bg-error',
                   )}
                 />
                 {healthQuery.isPending ? '检测中' : healthy ? '运行正常' : '检测异常'}
@@ -152,55 +152,55 @@ function SystemVersionCheckCard() {
           className="gap-1.5"
         >
           <RefreshCw aria-hidden="true" className={cn('size-3.5', checking && 'animate-spin')} />
-          <span>Check</span>
+          <span>检查</span>
         </Button>
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
+        <div className="rounded-xl border border-outline-variant bg-surface-container-low px-3.5 py-2.5 dark:bg-surface-container">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#475569]">后端运行版本</span>
+            <span className="text-xs font-medium text-on-surface-variant">后端运行版本</span>
             <span
               title={backendSha ?? undefined}
-              className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#1D4ED8] ring-1 ring-[#E2E8F0]"
+              className="rounded-md bg-surface-container-lowest px-2 py-0.5 font-mono text-xs font-semibold text-primary ring-1 ring-outline-variant dark:bg-surface-container-high"
             >
               {healthQuery.isPending ? '…' : shortSha(backendSha)}
             </span>
           </div>
-          <p className="mt-1.5 font-mono text-[11px] text-[#64748B]">
+          <p className="mt-1.5 font-mono text-[11px] tabular-nums text-on-surface-variant">
             上线时间：{healthQuery.isPending ? '…' : formatDeployedAt(backendDeployedAt)}
           </p>
         </div>
 
-        <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5">
+        <div className="rounded-xl border border-outline-variant bg-surface-container-low px-3.5 py-2.5 dark:bg-surface-container">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#475569]">前端运行版本</span>
+            <span className="text-xs font-medium text-on-surface-variant">前端运行版本</span>
             <div className="flex items-center gap-1.5">
               {hasFrontendUpdate && (
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
-                  className="cursor-pointer rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 transition-colors hover:bg-amber-200"
+                  className="cursor-pointer rounded-md bg-warning/18 px-1.5 py-0.5 text-[11px] font-medium text-warning transition-colors hover:bg-warning/28"
                 >
                   刷新
                 </button>
               )}
               <span
                 title={remoteFrontendSha ?? undefined}
-                className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#1D4ED8] ring-1 ring-[#E2E8F0]"
+                className="rounded-md bg-surface-container-lowest px-2 py-0.5 font-mono text-xs font-semibold text-primary ring-1 ring-outline-variant dark:bg-surface-container-high"
               >
                 {frontendVersionQuery.isPending && !localFrontendSha ? '…' : shortSha(remoteFrontendSha)}
               </span>
             </div>
           </div>
-          <p className="mt-1.5 font-mono text-[11px] text-[#64748B]">
+          <p className="mt-1.5 font-mono text-[11px] tabular-nums text-on-surface-variant">
             构建时间：{frontendVersionQuery.isPending && !localFrontendDeployedAt ? '…' : formatDeployedAt(remoteFrontendDeployedAt)}
           </p>
         </div>
       </div>
 
       {healthQuery.isError && (
-        <p role="alert" className="mt-3 text-xs text-[#DC2626]">
+        <p role="alert" className="mt-3 text-xs text-error">
           {healthQuery.error instanceof Error ? healthQuery.error.message : '无法获取 /health 状态'}
         </p>
       )}
@@ -234,11 +234,11 @@ export function ApiManagement() {
       <SystemVersionCheckCard />
 
       {apisQuery.isPending ? (
-        <div role="status" className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-10 text-center text-sm text-[#64748B]">
+        <div role="status" className="rounded-2xl border border-outline-variant bg-surface-container-lowest px-5 py-10 text-center text-sm text-on-surface-variant dark:bg-surface-container-low">
           正在加载接口配置…
         </div>
       ) : apisQuery.isError ? (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container">
           <span>{getErrorMessage(apisQuery.error, '加载接口配置失败')}</span>
           <Button size="sm" variant="outline" onClick={() => void apisQuery.refetch()}>重试</Button>
         </div>
@@ -248,37 +248,37 @@ export function ApiManagement() {
           return (
             <section
               key={item.key}
-              className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-outline-variant bg-surface-container-lowest p-5 shadow-subtle dark:bg-surface-container-low"
             >
               <div className="flex min-w-0 flex-1 items-start gap-3.5">
                 <span
                   className={cn(
-                    'mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg',
-                    item.enabled ? 'bg-[#DBEAFE] text-[#1D4ED8]' : 'bg-[#F1F5F9] text-[#64748B]',
+                    'mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl',
+                    item.enabled ? 'bg-primary/14 text-primary' : 'bg-surface-container text-on-surface-variant',
                   )}
                 >
                   <Plug aria-hidden="true" className="size-4" />
                 </span>
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">{item.name}</h2>
-                    <span className="rounded bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#475569]">
+                    <h2 className="font-headline text-[15px] font-semibold text-on-surface">{item.name}</h2>
+                    <span className="rounded-md bg-surface-container px-2 py-0.5 font-mono text-[11px] font-medium text-on-surface-variant">
                       {item.method} {item.path}
                     </span>
                     <span
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
-                        item.enabled ? 'bg-[#CCFBF1] text-[#115E59]' : 'bg-[#FEE2E2] text-[#991B1B]',
+                        'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+                        item.enabled ? 'bg-success/14 text-success' : 'bg-error-container text-on-error-container',
                       )}
                     >
                       <span
                         aria-hidden="true"
-                        className={cn('size-1.5 rounded-full', item.enabled ? 'bg-[#059669]' : 'bg-[#DC2626]')}
+                        className={cn('size-1.5 rounded-full', item.enabled ? 'bg-success' : 'bg-error')}
                       />
                       {item.enabled ? '已开放' : '已关闭'}
                     </span>
                   </div>
-                  <p className="text-[13px] text-[#475569]">{item.description}</p>
+                  <p className="text-[13px] text-on-surface-variant">{item.description}</p>
                 </div>
               </div>
 

@@ -73,8 +73,8 @@ export function PromptManagement() {
 
   if (promptsQuery.isPending) {
     return (
-      <div className="flex items-center justify-center py-16 text-sm text-[#64748B]">
-        <Loader2 aria-hidden="true" className="mr-2 size-4 animate-spin text-[#1D4ED8]" />
+      <div className="flex items-center justify-center py-16 text-sm text-on-surface-variant">
+        <Loader2 aria-hidden="true" className="mr-2 size-4 animate-spin text-primary" />
         正在加载系统提示词
       </div>
     );
@@ -82,7 +82,7 @@ export function PromptManagement() {
 
   if (promptsQuery.isError) {
     return (
-      <div className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-5 text-sm text-[#991B1B]">
+      <div className="rounded-2xl border border-error/25 bg-error-container p-5 text-sm text-on-error-container">
         加载系统提示词失败，请刷新重试
       </div>
     );
@@ -100,16 +100,16 @@ export function PromptManagement() {
               type="button"
               onClick={() => setSelectedKey(item.key)}
               className={cn(
-                'flex min-w-[180px] shrink-0 cursor-pointer flex-col gap-1.5 rounded-xl border p-3.5 text-left transition-colors lg:min-w-0',
+                'flex min-w-[180px] shrink-0 cursor-pointer flex-col gap-1.5 rounded-2xl border p-3.5 text-left transition-colors lg:min-w-0',
                 isActive
-                  ? 'border-[#1D4ED8] bg-[#EFF6FF]/70 shadow-[0_1px_2px_rgba(29,78,216,0.08)]'
-                  : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1] hover:bg-[#F8FAFC]',
+                  ? 'border-primary/50 bg-primary/8 shadow-subtle'
+                  : 'border-outline-variant bg-surface-container-lowest hover:border-outline hover:bg-surface-container-low dark:bg-surface-container-low',
               )}
             >
-              <span className="truncate text-[13px] font-semibold text-[#0F172A]">{item.name}</span>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B]">
+              <span className="truncate text-[13px] font-semibold text-on-surface">{item.name}</span>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
                 <span className="font-mono">{ROLE_LABELS[item.role]}</span>
-                {itemDirty ? <span className="font-medium text-[#D97706]">未保存</span> : null}
+                {itemDirty ? <span className="font-medium text-warning">未保存</span> : null}
               </div>
             </button>
           );
@@ -117,20 +117,20 @@ export function PromptManagement() {
       </div>
 
       {activeItem ? (
-        <section className="flex flex-col gap-4 rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F1F5F9] pb-4">
+        <section className="flex flex-col gap-4 rounded-2xl border border-outline-variant bg-surface-container-lowest p-5 shadow-subtle dark:bg-surface-container-low">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-outline-variant/70 pb-4">
             <div className="flex min-w-0 items-start gap-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#1D4ED8]">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/14 text-primary">
                 <FileText aria-hidden="true" className="size-4" />
               </span>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">{activeItem.name}</h2>
-                  <span className="rounded bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#475569]">
+                  <h2 className="font-headline text-[15px] font-semibold text-on-surface">{activeItem.name}</h2>
+                  <span className="rounded-md bg-surface-container px-2 py-0.5 font-mono text-[11px] font-medium text-on-surface-variant">
                     {activeItem.key}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-[#64748B]">{activeItem.description}</p>
+                <p className="mt-1 text-xs text-on-surface-variant">{activeItem.description}</p>
               </div>
             </div>
 
@@ -166,7 +166,7 @@ export function PromptManagement() {
             }}
             placeholder={activeItem.allow_empty ? '在此输入规则说明或使用条款正文，留空表示不启用内联条款' : '请输入系统提示词内容'}
             rows={14}
-            className="min-h-[300px] w-full resize-y rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 font-mono text-[13px] leading-relaxed text-[#0F172A] transition-colors focus:border-[#1D4ED8] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/15"
+            className="min-h-[300px] w-full resize-y rounded-xl border border-outline-variant bg-surface-container-low p-3.5 font-mono text-[13px] leading-relaxed text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:border-primary focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary/20 dark:bg-surface-container dark:focus:bg-surface-container-high"
           />
         </section>
       ) : null}

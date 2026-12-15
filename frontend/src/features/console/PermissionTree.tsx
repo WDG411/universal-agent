@@ -33,10 +33,10 @@ function TreeCheckbox({
       disabled={disabled}
       onClick={onToggle}
       className={cn(
-        'inline-flex size-4 shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30',
+        'inline-flex size-4 shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30',
         state !== 'unchecked'
-          ? 'border-[#1D4ED8] bg-[#1D4ED8] text-white'
-          : 'border-[#CBD5E1] bg-white hover:border-[#94A3B8]',
+          ? 'border-primary bg-primary text-on-primary'
+          : 'border-outline bg-surface-container-lowest hover:border-primary/70 dark:bg-surface-container',
         disabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer',
       )}
     >
@@ -100,18 +100,18 @@ export function PermissionTree({ permissions, selected, lockedCodes, onChange }:
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-      <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+    <div className="overflow-hidden rounded-xl border border-outline-variant bg-surface-container-lowest dark:bg-surface-container-low">
+      <div className="flex items-center justify-between border-b border-outline-variant bg-surface-container-low px-3 py-2 dark:bg-surface-container">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-semibold text-[#334155]">权限树</span>
-          <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 font-mono text-[11px] font-medium text-[#1D4ED8]">
+          <span className="text-xs font-semibold text-on-surface">权限树</span>
+          <span className="rounded-full bg-primary/14 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-primary">
             {selected.length} / {permissions.length}
           </span>
         </div>
         <button
           type="button"
           onClick={toggleAllExpand}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[#475569] transition-colors hover:bg-[#E2E8F0]/60 hover:text-[#0F172A]"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface"
         >
           {allExpanded ? (
             <>
@@ -127,7 +127,7 @@ export function PermissionTree({ permissions, selected, lockedCodes, onChange }:
         </button>
       </div>
 
-      <div className="max-h-64 divide-y divide-[#F1F5F9] overflow-y-auto px-2 py-1.5">
+      <div className="max-h-64 divide-y divide-outline-variant/60 overflow-y-auto px-2 py-1.5">
         {groups.map(([group, items]) => {
           const isOpen = Boolean(expanded[group]);
           const checkedCount = items.filter((item) => selectedSet.has(item.code)).length;
@@ -141,13 +141,13 @@ export function PermissionTree({ permissions, selected, lockedCodes, onChange }:
 
           return (
             <div key={group} className="py-1">
-              <div className="flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[#F8FAFC]">
+              <div className="flex items-center gap-1.5 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-surface-container-low dark:hover:bg-surface-container">
                 <button
                   type="button"
                   aria-label={isOpen ? `收起${group}` : `展开${group}`}
                   aria-expanded={isOpen}
                   onClick={() => toggleExpand(group)}
-                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-[#64748B] transition-colors hover:bg-[#E2E8F0]/70 hover:text-[#0F172A]"
+                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface"
                 >
                   {isOpen ? (
                     <ChevronDown aria-hidden="true" className="size-3.5" />
@@ -166,15 +166,15 @@ export function PermissionTree({ permissions, selected, lockedCodes, onChange }:
                   onClick={() => toggleExpand(group)}
                   className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-left"
                 >
-                  <span className="truncate text-xs font-semibold text-[#0F172A]">{group}</span>
-                  <span className="shrink-0 font-mono text-[11px] text-[#64748B]">
+                  <span className="truncate text-xs font-semibold text-on-surface">{group}</span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-on-surface-variant">
                     {checkedCount}/{items.length}
                   </span>
                 </button>
               </div>
 
               {isOpen && (
-                <div className="mt-0.5 ml-4 space-y-0.5 border-l border-[#E2E8F0] pl-3">
+                <div className="mt-0.5 ml-4 space-y-0.5 border-l border-outline-variant pl-3">
                   {items.map((perm) => {
                     const isChecked = selectedSet.has(perm.code);
                     const isLocked = Boolean(lockedCodes?.has(perm.code));
@@ -183,7 +183,7 @@ export function PermissionTree({ permissions, selected, lockedCodes, onChange }:
                         key={perm.code}
                         className={cn(
                           'flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs transition-colors',
-                          isLocked ? 'opacity-80' : 'hover:bg-[#F8FAFC]',
+                          isLocked ? 'opacity-80' : 'hover:bg-surface-container-low dark:hover:bg-surface-container',
                         )}
                       >
                         <div className="flex min-w-0 items-center gap-2">
@@ -202,13 +202,13 @@ export function PermissionTree({ permissions, selected, lockedCodes, onChange }:
                               isLocked ? 'cursor-not-allowed' : 'cursor-pointer',
                             )}
                           >
-                            <span className="truncate text-xs text-[#1E293B]">{perm.description || perm.code}</span>
+                            <span className="truncate text-xs text-on-surface">{perm.description || perm.code}</span>
                             {isLocked && (
-                              <Lock aria-hidden="true" className="size-3 shrink-0 text-[#1D4ED8]" />
+                              <Lock aria-hidden="true" className="size-3 shrink-0 text-primary" />
                             )}
                           </button>
                         </div>
-                        <span className="hidden shrink-0 rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10px] text-[#64748B] sm:inline">
+                        <span className="hidden shrink-0 rounded bg-surface-container px-1.5 py-0.5 font-mono text-[10px] text-on-surface-variant sm:inline">
                           {perm.code}
                         </span>
                       </div>

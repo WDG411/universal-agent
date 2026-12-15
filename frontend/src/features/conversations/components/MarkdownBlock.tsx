@@ -21,7 +21,6 @@ interface MarkdownBlockProps {
   onInspectSource?: (parentId: string) => void;
 }
 
-// 递归提取代码块文本，避免复制高亮产生的标签。
 function extractCodeText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') {
     return String(node);
@@ -53,15 +52,15 @@ function CodePreBlock({ children }: { children?: ReactNode }) {
   }
 
   return (
-    <div className="group relative my-3 overflow-hidden rounded-xl border border-zinc-800 bg-[#0d1117]">
-      <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/90 px-3.5 py-1.5 text-[11px] text-zinc-400">
+    <div className="group relative my-3 overflow-hidden rounded-xl border border-outline-variant bg-[#1b1a17]">
+      <div className="flex items-center justify-between border-b border-[#3a3832] bg-[#252420] px-3.5 py-1.5 text-[11px] text-[#b5b0a6]">
         <span className="font-mono">{language}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 cursor-pointer"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[#b5b0a6] transition-colors hover:bg-[#33312c] hover:text-[#ece8df]"
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          {copied ? <Check className="h-3 w-3 text-[#e27d5e]" /> : <Copy className="h-3 w-3" />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
@@ -72,7 +71,6 @@ function CodePreBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-// 将可见的 Markdown 与当前轮的来源预览接起来。
 export function MarkdownBlock({
   content,
   sources,
@@ -110,7 +108,7 @@ export function MarkdownBlock({
   }), [kbNameMap, onInspectSource, resolvedNumbers, sources]);
 
   return (
-    <div className="markdown-body break-words text-sm text-zinc-900">
+    <div className="markdown-body break-words text-sm text-on-surface">
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}

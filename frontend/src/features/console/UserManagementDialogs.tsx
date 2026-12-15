@@ -131,7 +131,7 @@ function EditUserDialog({
     >
       <form noValidate className="space-y-4" onSubmit={handleEditSubmit}>
         <div className="space-y-1.5">
-          <label htmlFor="edit-user-username" className="text-xs font-medium text-[#334155]">
+          <label htmlFor="edit-user-username" className="text-xs font-medium text-on-surface">
             用户名
           </label>
           <Input
@@ -145,15 +145,15 @@ function EditUserDialog({
               }
             }}
             maxLength={80}
-            className={cn(fieldErrors.username && 'border-[#DC2626] focus:border-[#DC2626]')}
+            className={cn(fieldErrors.username && 'border-error focus:border-error')}
           />
           {fieldErrors.username && (
-            <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.username}</p>
+            <p role="alert" className="text-xs text-error">{fieldErrors.username}</p>
           )}
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="edit-user-email" className="text-xs font-medium text-[#334155]">
+          <label htmlFor="edit-user-email" className="text-xs font-medium text-on-surface">
             邮箱
           </label>
           <Input
@@ -168,15 +168,15 @@ function EditUserDialog({
               }
             }}
             maxLength={255}
-            className={cn(fieldErrors.email && 'border-[#DC2626] focus:border-[#DC2626]')}
+            className={cn(fieldErrors.email && 'border-error focus:border-error')}
           />
           {fieldErrors.email && (
-            <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.email}</p>
+            <p role="alert" className="text-xs text-error">{fieldErrors.email}</p>
           )}
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="edit-user-password" className="text-xs font-medium text-[#334155]">
+          <label htmlFor="edit-user-password" className="text-xs font-medium text-on-surface">
             登录密码
           </label>
           <div className="relative flex items-center">
@@ -197,7 +197,7 @@ function EditUserDialog({
               maxLength={128}
               className={cn(
                 'pr-9',
-                (fieldErrors.password || passwordField.decryptError) && 'border-[#DC2626] focus:border-[#DC2626]',
+                (fieldErrors.password || passwordField.decryptError) && 'border-error focus:border-error',
               )}
             />
             <button
@@ -205,7 +205,7 @@ function EditUserDialog({
               disabled={passwordField.blocked}
               aria-label={passwordField.revealed ? '隐藏密码' : '显示密码'}
               onClick={passwordField.toggleReveal}
-              className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:cursor-not-allowed disabled:opacity-40"
+              className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40"
             >
               {passwordField.revealed ? (
                 <EyeOff aria-hidden="true" className="size-3.5" />
@@ -215,19 +215,19 @@ function EditUserDialog({
             </button>
           </div>
           {passwordField.decryptError && (
-            <p role="alert" className="text-xs text-[#DC2626]">{passwordField.decryptError}</p>
+            <p role="alert" className="text-xs text-error">{passwordField.decryptError}</p>
           )}
           {fieldErrors.password && (
-            <p role="alert" className="text-xs text-[#DC2626]">{fieldErrors.password}</p>
+            <p role="alert" className="text-xs text-error">{fieldErrors.password}</p>
           )}
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#334155]">角色</span>
+              <span className="text-xs font-medium text-on-surface">角色</span>
               {selfAdminLocked && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-[#1D4ED8]">
+                <span className="inline-flex items-center gap-0.5 text-[10px] text-primary">
                   <Lock aria-hidden="true" className="size-2.5" />
                   不可降权自身
                 </span>
@@ -245,9 +245,9 @@ function EditUserDialog({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#334155]">账号状态</span>
+              <span className="text-xs font-medium text-on-surface">账号状态</span>
               {editingSelf && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-[#64748B]">
+                <span className="inline-flex items-center gap-0.5 text-[10px] text-on-surface-variant">
                   <Lock aria-hidden="true" className="size-2.5" />
                   不可禁用自身
                 </span>

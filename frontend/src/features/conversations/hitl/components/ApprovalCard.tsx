@@ -23,22 +23,22 @@ export function ApprovalCard({ interrupt, disabled, onSubmit }: HitlCardProps) {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 6, scale: 0.99 }}
       transition={{ duration: 0.18, ease: [0.2, 0, 0, 1] }}
-      className="flex flex-col gap-3.5 rounded-2xl border border-[#E2E8F0] bg-[#F1F5F9]/85 p-4 shadow-[0_8px_28px_rgba(15,23,42,0.06)]"
+      className="flex flex-col gap-3.5 rounded-2xl border border-outline-variant bg-surface-container-low p-4 shadow-float"
     >
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="font-headline text-[15px] font-semibold text-[#0F172A]">
+          <h3 className="font-headline text-[15px] font-semibold text-on-surface">
             {interrupt.title}
           </h3>
-          <p className="mt-0.5 text-xs text-[#475569]">等待人工确认 · approval</p>
+          <p className="mt-0.5 text-xs text-on-surface-variant">等待人工确认 · approval</p>
         </div>
-        <span className="inline-flex shrink-0 items-center rounded-full bg-[#DBEAFE] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#1D4ED8]">
+        <span className="inline-flex shrink-0 items-center rounded-full bg-primary/14 px-2.5 py-0.5 font-mono text-[11px] font-medium text-primary">
           interrupt
         </span>
       </header>
 
       {interrupt.description && (
-        <p className="text-sm leading-relaxed text-[#0F172A]">
+        <p className="text-sm leading-relaxed text-on-surface">
           {interrupt.description}
         </p>
       )}
@@ -48,13 +48,13 @@ export function ApprovalCard({ interrupt, disabled, onSubmit }: HitlCardProps) {
           <button
             type="button"
             onClick={() => setShowDetails((prev) => !prev)}
-            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-[#475569] transition-colors hover:text-[#1D4ED8]"
+            className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-on-surface-variant transition-colors hover:text-primary"
           >
             {showDetails ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
             <span>查看附加参数</span>
           </button>
           {showDetails && (
-            <pre className="mt-2 max-h-40 overflow-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed text-[#0F172A]">
+            <pre className="mt-2 max-h-40 overflow-auto rounded-xl border border-outline-variant bg-surface-container-lowest p-3 font-mono text-[11px] leading-relaxed text-on-surface dark:bg-surface-container">
               {JSON.stringify(interrupt.payload, null, 2)}
             </pre>
           )}
@@ -68,14 +68,14 @@ export function ApprovalCard({ interrupt, disabled, onSubmit }: HitlCardProps) {
           onChange={(e) => setReason(e.target.value)}
           placeholder="可选：填写备注或拒绝理由…"
           disabled={disabled}
-          className="h-9 flex-1 rounded-full border border-[#E2E8F0] bg-white px-3.5 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 disabled:bg-[#F1F5F9]"
+          className="h-9 flex-1 rounded-full border border-outline-variant bg-surface-container-lowest px-3.5 text-xs text-on-surface placeholder:text-on-surface-variant/65 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:bg-surface-container dark:bg-surface-container"
         />
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             disabled={disabled}
             onClick={() => onSubmit({ action: 'approve', reason: reason.trim() || null })}
-            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-[#1D4ED8] px-4 text-xs font-medium text-white transition-colors hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 text-xs font-medium text-on-primary shadow-subtle transition-colors hover:bg-primary-container hover:text-on-primary-container disabled:cursor-not-allowed disabled:bg-surface-container-high disabled:text-on-surface-variant/50"
           >
             <CheckCircle2 className="size-3.5" />
             <span>确认并继续</span>
@@ -84,7 +84,7 @@ export function ApprovalCard({ interrupt, disabled, onSubmit }: HitlCardProps) {
             type="button"
             disabled={disabled}
             onClick={() => onSubmit({ action: 'reject', reason: reason.trim() || null })}
-            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-white px-4 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEE2E2]/45 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-4 text-xs font-medium text-error transition-colors hover:bg-error-container/60 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-surface-container"
           >
             <XCircle className="size-3.5" />
             <span>拒绝</span>

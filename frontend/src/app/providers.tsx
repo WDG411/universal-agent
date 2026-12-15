@@ -1,4 +1,4 @@
-// 建立查询缓存、错误边界、认证恢复、跨标签页身份同步与全局前端版本更新推送。
+// 建立查询缓存、错误边界、认证恢复、跨标签页身份同步、主题同步与全局前端版本更新推送。
 
 import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -10,6 +10,7 @@ import {
   subscribeCrossTabSession,
 } from '@/shared/api/token';
 import { Button } from '@/shared/components/ui/Button';
+import { useThemeStore } from '@/shared/lib/theme';
 import { initFrontendUpdateWatcher } from '@/shared/lib/versionCheck';
 import { clearWorkspaceSession, switchWorkspaceSession } from './session';
 
@@ -59,10 +60,10 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   render() {
     if (this.state.error) {
       return (
-        <div className="flex h-full items-center justify-center bg-[#fbfbfb] p-6">
-          <div className="w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
-            <h2 className="mb-2 text-sm font-semibold text-zinc-950">页面渲染异常</h2>
-            <pre className="mb-4 overflow-auto rounded-xl border border-red-200 bg-red-50/70 p-3 font-mono text-xs text-red-700 whitespace-pre-wrap">
+        <div className="flex h-full items-center justify-center bg-background p-6">
+          <div className="w-full max-w-lg rounded-2xl border border-outline-variant bg-surface-container-lowest p-6 shadow-subtle dark:bg-surface-container-low">
+            <h2 className="mb-2 font-headline text-sm font-semibold text-on-surface">页面渲染异常</h2>
+            <pre className="mb-4 overflow-auto rounded-xl border border-error/25 bg-error-container/50 p-3 font-mono text-xs text-on-error-container whitespace-pre-wrap">
               {this.state.error.message}
             </pre>
             <div className="flex items-center gap-2">
@@ -86,6 +87,8 @@ interface AppProvidersProps {
 }
 
 export function AppProviders({ children }: AppProvidersProps) {
+  const resolvedTheme = useThemeStore((s) => s.resolved);
+
   useEffect(() => {
     setUnauthorizedHandler(() => clearWorkspaceSession(queryClient));
     setSessionChangedHandler((nextToken) => {
@@ -108,16 +111,16 @@ export function AppProviders({ children }: AppProvidersProps) {
       <QueryClientProvider client={queryClient}>
         {children}
         <Toaster
+          theme={resolvedTheme}
           position="top-center"
-          richColors
           toastOptions={{
             classNames: {
               toast:
-                '!w-fit !min-w-0 !max-w-[90vw] !mx-auto !justify-center !items-center !gap-2 !px-4 !py-2.5 !rounded-xl !shadow-md',
+                '!w-fit !min-w-0 !max-w-[90vw] !mx-auto !justify-center !items-center !gap-2 !px-4 !py-2.5 !rounded-xl !border !border-outline-variant !bg-surface-container-lowest dark:!bg-surface-container-low !text-on-surface !shadow-float',
               title: '!text-center !text-[13px] !font-medium !leading-snug',
-              description: '!text-center !text-xs',
+              description: '!text-center !text-xs !text-on-surface-variant',
               icon: '!m-0 !shrink-0',
-              actionButton: '!bg-[#1D4ED8] !text-white !rounded-lg !px-2.5 !py-1 !text-xs !font-medium hover:!bg-[#1E40AF]',
+              actionButton: '!bg-primary !text-on-primary !rounded-full !px-3 !py-1 !text-xs !font-medium hover:!bg-primary-container',
             },
           }}
         />

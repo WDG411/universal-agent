@@ -17,7 +17,7 @@ export function AvailabilityStatusIcon({
     return (
       <Loader2
         aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-[#64748B]"
+        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-on-surface-variant"
       />
     );
   }
@@ -25,7 +25,7 @@ export function AvailabilityStatusIcon({
     return (
       <CheckCircle2
         aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#059669]"
+        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-success"
       />
     );
   }
@@ -33,7 +33,7 @@ export function AvailabilityStatusIcon({
     return (
       <AlertCircle
         aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-[#DC2626]"
+        className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-error"
       />
     );
   }
@@ -70,7 +70,7 @@ export function PasswordField({
 
   return (
     <div>
-      <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-[#0F172A]">
+      <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-on-surface">
         {label}
       </label>
       <div className="relative">
@@ -85,7 +85,7 @@ export function PasswordField({
           placeholder={placeholder}
           autoComplete={autoComplete}
           className={cn(
-            'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 px-3.5 pr-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
+            'h-11 w-full rounded-xl border bg-surface-container-low/70 px-3.5 pr-10 text-sm text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-high',
             inputToneClass(Boolean(error)),
           )}
         />
@@ -93,13 +93,13 @@ export function PasswordField({
           type="button"
           aria-label={visible ? toggleHideLabel : toggleShowLabel}
           onClick={() => setVisible((prev) => !prev)}
-          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-[#475569] transition-colors hover:text-[#1D4ED8]"
+          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-on-surface-variant transition-colors hover:text-primary"
         >
           {visible ? <EyeOff className="size-4.5" /> : <Eye className="size-4.5" />}
         </button>
       </div>
       {error ? (
-        <p id={errorId} role="alert" className="mt-1 text-xs text-[#DC2626]">
+        <p id={errorId} role="alert" className="mt-1 text-xs text-error">
           {error}
         </p>
       ) : null}
@@ -118,9 +118,9 @@ export function FormErrorBanner({ message }: { message: string | null }) {
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.15 }}
-          className="flex items-start gap-2 rounded-xl bg-[#FEE2E2] px-3.5 py-2.5 text-xs leading-relaxed text-[#991B1B]"
+          className="flex items-start gap-2 rounded-xl border border-error/25 bg-error-container px-3.5 py-2.5 text-xs leading-relaxed text-on-error-container"
         >
-          <AlertCircle className="mt-0.5 size-4 shrink-0 text-[#DC2626]" />
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-on-error-container" />
           <span>{message}</span>
         </motion.div>
       ) : null}

@@ -64,8 +64,8 @@ export function MailManagement() {
         meta: { widthClass: 'w-[24%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
           <div className="inline-flex flex-col items-center gap-0.5">
-            <span className="text-[13px] font-medium text-[#0F172A]">{row.original.name}</span>
-            <span className="font-mono text-[11px] text-[#64748B]">{row.original.from_email}</span>
+            <span className="text-[13px] font-medium text-on-surface">{row.original.name}</span>
+            <span className="font-mono text-[11px] text-on-surface-variant">{row.original.from_email}</span>
           </div>
         ),
       },
@@ -76,11 +76,11 @@ export function MailManagement() {
         meta: { widthClass: 'w-[24%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
           <div className="inline-flex items-center justify-center gap-1.5">
-            <span className="font-mono text-xs text-[#334155]">
+            <span className="font-mono text-xs text-on-surface">
               {row.original.smtp_host}:{row.original.smtp_port}
             </span>
             {row.original.use_tls && (
-              <span className="rounded bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
+              <span className="rounded bg-primary/14 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                 TLS
               </span>
             )}
@@ -94,7 +94,7 @@ export function MailManagement() {
         enableSorting: true,
         meta: { widthClass: 'w-[10%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#475569]">{row.original.priority}</span>
+          <span className="font-mono text-xs tabular-nums text-on-surface-variant">{row.original.priority}</span>
         ),
       },
       {
@@ -113,13 +113,13 @@ export function MailManagement() {
                 aria-label={`切换发信邮箱 ${item.name} 状态`}
                 onCheckedChange={(checked) => handleToggle(item, checked)}
               />
-              <span className={cn('text-xs font-medium', item.enabled ? 'text-[#0F766E]' : 'text-[#64748B]')}>
+              <span className={cn('text-xs font-medium', item.enabled ? 'text-success' : 'text-on-surface-variant')}>
                 {item.enabled ? '启用' : '停用'}
               </span>
             </div>
           ) : (
-            <span className={cn('inline-flex items-center gap-1.5 text-xs font-medium', item.enabled ? 'text-[#0F766E]' : 'text-[#64748B]')}>
-              <span aria-hidden="true" className={cn('size-1.5 rounded-full', item.enabled ? 'bg-[#059669]' : 'bg-slate-400')} />
+            <span className={cn('inline-flex items-center gap-1.5 text-xs font-medium', item.enabled ? 'text-success' : 'text-on-surface-variant')}>
+              <span aria-hidden="true" className={cn('size-1.5 rounded-full', item.enabled ? 'bg-success' : 'bg-outline')} />
               {item.enabled ? '启用' : '停用'}
             </span>
           );
@@ -135,7 +135,7 @@ export function MailManagement() {
           if (item.last_error) {
             return (
               <span
-                className="mx-auto block max-w-[150px] truncate rounded-full bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-medium text-[#B91C1C]"
+                className="mx-auto block max-w-[150px] truncate rounded-full bg-error-container px-2 py-0.5 text-[11px] font-medium text-on-error-container"
                 title={item.last_error}
               >
                 失败：{item.last_error}
@@ -144,12 +144,12 @@ export function MailManagement() {
           }
           if (item.last_used_at) {
             return (
-              <span className="font-mono text-[11px] text-[#0F766E]">
+              <span className="font-mono text-[11px] tabular-nums text-success">
                 正常 · {formatDateTime(item.last_used_at)}
               </span>
             );
           }
-          return <span className="text-xs text-[#94A3B8]">尚未使用</span>;
+          return <span className="text-xs text-on-surface-variant/65">尚未使用</span>;
         },
       },
     ];
@@ -167,7 +167,7 @@ export function MailManagement() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8 hover:text-[#1D4ED8]"
+                className="size-8 hover:text-primary"
                 aria-label={`测试发信 ${item.name}`}
                 title="发送测试邮件"
                 onClick={() => setEditor({ kind: 'test', item })}
@@ -187,7 +187,7 @@ export function MailManagement() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8 hover:text-[#DC2626]"
+                className="size-8 hover:text-error"
                 aria-label={`删除发信邮箱 ${item.name}`}
                 title="删除"
                 onClick={() => setEditor({ kind: 'delete', item })}
@@ -208,7 +208,7 @@ export function MailManagement() {
 
   if (listQuery.isPending) {
     return (
-      <div role="status" className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-10 text-center text-sm text-[#64748B]">
+      <div role="status" className="rounded-2xl border border-outline-variant bg-surface-container-lowest px-5 py-10 text-center text-sm text-on-surface-variant dark:bg-surface-container-low">
         正在加载发信邮箱池…
       </div>
     );
@@ -216,7 +216,7 @@ export function MailManagement() {
 
   if (listQuery.isError) {
     return (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container">
         <span>{getErrorMessage(listQuery.error, '加载发信邮箱池失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void listQuery.refetch()}>重试</Button>
       </div>

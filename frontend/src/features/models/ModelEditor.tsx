@@ -20,7 +20,7 @@ interface ModelEditorProps {  // 定义 ModelEditorProps 所使用的字段或�
   onUpdate: (body: ModelUpdate) => void;  // 将 onUpdate 交给此控件处理交互。
 }  // 结束或衔接当前声明、表达式或组件参数。
 
-const fieldClass = 'grid min-w-0 gap-1.5 text-sm font-medium text-zinc-700';  // 计算或保存 fieldClass。
+const fieldClass = 'grid min-w-0 gap-1.5 text-sm font-medium text-on-surface';
 const upstreamExamples: Partial<Record<ModelKind, string>> = {
   asr: 'paraformer-realtime-v2',
   tts: 'cosyvoice-v3.5-flash',
@@ -107,34 +107,34 @@ export function ModelEditor({ entry, providers, platforms, pending, error, error
           <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
             向量维度{/* 呈现当前控件的可见文本或子项。 */}
             <Input type="number" min={1} max={65536} required value={dimensions} onChange={(event) => setDimensions(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
-            {entry && <span className="text-xs font-normal text-zinc-500">修改向量维度或上游连接后，相关已入库文档会重新排队建立索引</span>}{/* 仅在相应状态成立时显示这部分内容。 */}
-          </label>  // 结束 label 对应的界面区域。
-        )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
-        {kind === 'chat' && (  // 补全当前数据结构或表达式的这一项。
-          <>{/* 将一组 JSX 子项合并，避免额外的 DOM 容器。 */}
-            <div className="grid grid-cols-2 gap-3">{/* 用容器组织本组内容和布局。 */}
-              <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
-                温度{/* 呈现当前控件的可见文本或子项。 */}
-                <Input type="number" min={0} max={2} step="any" value={temperature} placeholder="上游默认值" onChange={(event) => setTemperature(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
-              </label>{/* 结束 label 对应的界面区域。 */}
-              <label className={fieldClass}>{/* 标注输入项并关联控件。 */}
-                最大输出 Token{/* 呈现当前控件的可见文本或子项。 */}
-                <Input type="number" min={1} max={1000000} value={maxTokens} placeholder="上游默认值" onChange={(event) => setMaxTokens(event.target.value)} />{/* 渲染 Input 组件或元素。 */}
-              </label>{/* 结束 label 对应的界面区域。 */}
-            </div>{/* 结束 div 对应的界面区域。 */}
-            <label className="flex items-center gap-2 text-sm text-zinc-700">{/* 标注输入项并关联控件。 */}
-              <input type="checkbox" checked={disableThinking} onChange={(event) => setDisableThinking(event.target.checked)} />{/* 渲染 input 组件或元素。 */}
-              禁用思考{/* 呈现当前控件的可见文本或子项。 */}
-            </label>{/* 结束 label 对应的界面区域。 */}
-          </>  // 结束当前 JSX 片段。
-        )}{/* 结束或衔接当前声明、表达式或组件参数。 */}
-        <label className="flex items-center gap-2 text-sm text-zinc-700">{/* 标注输入项并关联控件。 */}
-          <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />{/* 渲染 input 组件或元素。 */}
-          启用模型{/* 呈现当前控件的可见文本或子项。 */}
-        </label>{/* 结束 label 对应的界面区域。 */}
-        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}{/* 仅在相应状态成立时显示这部分内容。 */}
+            {entry && <span className="text-xs font-normal text-on-surface-variant">修改向量维度或上游连接后，相关已入库文档会重新排队建立索引</span>}
+          </label>
+        )}
+        {kind === 'chat' && (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <label className={fieldClass}>
+                温度
+                <Input type="number" min={0} max={2} step="any" value={temperature} placeholder="上游默认值" onChange={(event) => setTemperature(event.target.value)} />
+              </label>
+              <label className={fieldClass}>
+                最大输出 Token
+                <Input type="number" min={1} max={1000000} value={maxTokens} placeholder="上游默认值" onChange={(event) => setMaxTokens(event.target.value)} />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-sm text-on-surface">
+              <input type="checkbox" className="accent-primary" checked={disableThinking} onChange={(event) => setDisableThinking(event.target.checked)} />
+              禁用思考
+            </label>
+          </>
+        )}
+        <label className="flex items-center gap-2 text-sm text-on-surface">
+          <input type="checkbox" className="accent-primary" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+          启用模型
+        </label>
+        {error && <p role="alert" className="text-sm text-error">{error}</p>}
         {errorAction}
-        <div className="flex justify-end gap-2 border-t border-zinc-100 pt-4">{/* 用容器组织本组内容和布局。 */}
+        <div className="flex justify-end gap-2 border-t border-outline-variant pt-4">{/* 用容器组织本组内容和布局。 */}
           <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>取消</Button>{/* 渲染 Button 组件或元素。 */}
           <Button type="submit" disabled={pending || !upstreamName.trim() || !platformId}>{pending ? '正在保存…' : '保存模型'}</Button>{/* 渲染 Button 组件或元素。 */}
         </div>{/* 结束 div 对应的界面区域。 */}

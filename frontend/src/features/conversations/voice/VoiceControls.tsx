@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useCallback } from 'react';
 import { AnimatePresence } from 'motion/react';
-import { PhoneCall, Settings2 } from 'lucide-react';
+import { AudioLines, Settings2 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { ModelSelections } from '@/protocol/api';
 import { Button } from '@/shared/components/ui/Button';
@@ -73,13 +73,13 @@ export const VoiceControls = memo(function VoiceControls({
         <Button
           variant="ghost"
           size="icon"
-          className="size-8 shrink-0"
+          className="size-8 shrink-0 text-primary hover:bg-primary/12 hover:text-primary"
           title="开启实时语音通话"
           aria-label="开启实时语音通话"
           disabled={isActive || busy}
           onClick={() => void start()}
         >
-          <PhoneCall className="size-4" />
+          <AudioLines className="size-4" />
         </Button>
         <Button
           variant="ghost"

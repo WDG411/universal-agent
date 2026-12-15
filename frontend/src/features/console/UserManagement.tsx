@@ -115,7 +115,7 @@ export function UserManagement() {
         sortingFn: (a, b) => byText.compare(a.original.username, b.original.username),
         meta: { widthClass: 'w-[22%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="text-[13px] font-medium text-[#0F172A]">{row.original.username}</span>
+          <span className="text-[13px] font-medium text-on-surface">{row.original.username}</span>
         ),
       },
       {
@@ -125,7 +125,7 @@ export function UserManagement() {
         enableSorting: false,
         meta: { widthClass: 'w-[28%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#475569]">{row.original.email}</span>
+          <span className="font-mono text-xs text-on-surface-variant">{row.original.email}</span>
         ),
       },
       {
@@ -140,8 +140,8 @@ export function UserManagement() {
               className={cn(
                 'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap',
                 code === 'admin'
-                  ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                  : 'bg-[#F1F5F9] text-[#475569]',
+                  ? 'bg-primary/14 text-primary'
+                  : 'bg-surface-container text-on-surface-variant',
               )}
             >
               {code === 'admin' && <ShieldCheck aria-hidden="true" className="size-3.5" />}
@@ -171,13 +171,13 @@ export function UserManagement() {
                 aria-label={`切换用户 ${item.username} 状态`}
                 onCheckedChange={(checked) => handleToggleStatus(item, checked)}
               />
-              <span className={cn('text-xs font-medium whitespace-nowrap', isActive ? 'text-[#0F766E]' : 'text-[#B91C1C]')}>
+              <span className={cn('text-xs font-medium whitespace-nowrap', isActive ? 'text-success' : 'text-error')}>
                 {isActive ? '启用' : '禁用'}
               </span>
             </div>
           ) : (
-            <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap', isActive ? 'text-[#0F766E]' : 'text-[#B91C1C]')}>
-              <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', isActive ? 'bg-[#059669]' : 'bg-[#DC2626]')} />
+            <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium whitespace-nowrap', isActive ? 'text-success' : 'text-error')}>
+              <span aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', isActive ? 'bg-success' : 'bg-error')} />
               {isActive ? '启用' : '禁用'}
             </span>
           );
@@ -209,7 +209,7 @@ export function UserManagement() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8 hover:text-[#B45309]"
+                className="size-8 hover:text-warning"
                 disabled={item.active_sessions === 0}
                 aria-label={`强制下线 ${item.username}`}
                 title={item.active_sessions === 0 ? '当前无活跃会话' : '强制下线所有会话'}
@@ -220,7 +220,7 @@ export function UserManagement() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8 hover:bg-red-50 hover:text-[#DC2626]"
+                className="size-8 hover:bg-error-container/60 hover:text-error"
                 disabled={isSelf}
                 aria-label={`删除用户 ${item.username}`}
                 title={isSelf ? '不能删除当前登录账号' : '删除用户'}
@@ -249,7 +249,7 @@ export function UserManagement() {
 
   if (usersQuery.isPending) {
     return (
-      <div role="status" className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-10 text-center text-sm text-[#64748B]">
+      <div role="status" className="rounded-2xl border border-outline-variant bg-surface-container-lowest px-5 py-10 text-center text-sm text-on-surface-variant dark:bg-surface-container-low">
         正在加载用户列表…
       </div>
     );
@@ -257,7 +257,7 @@ export function UserManagement() {
 
   if (usersQuery.isError) {
     return (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container">
         <span>{getErrorMessage(usersQuery.error, '加载用户列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void usersQuery.refetch()}>重试</Button>
       </div>

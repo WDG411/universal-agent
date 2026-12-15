@@ -14,6 +14,7 @@ import type { ResumeDecision } from '@/protocol/events';
 import { NodeStatusBar } from '@/features/conversations/execution/components/NodeStatusBar';
 import { HitlInterruptRenderer } from '@/features/conversations/hitl/registry';
 import { BrandLogo } from '@/shared/components/ui/BrandLogo';
+import { ThemeToggleButton } from '@/shared/components/ui/ThemeToggleButton';
 import { cn } from '@/shared/lib/cn';
 import { EMPTY_THREAD_RUNTIME } from '../runtime/reducer';
 import { useChatStore } from '../runtime/store';
@@ -98,7 +99,7 @@ const ConversationStreamPane = memo(function ConversationStreamPane({
   const isInterrupted = runtime.pendingInterrupt !== null;
 
   return (
-    <div className="relative flex min-h-0 flex-1 bg-[#f8fafc]/60">
+    <div className="relative flex min-h-0 flex-1 bg-background">
       <div
         ref={viewportRef}
         onScroll={onHistoryScroll}
@@ -112,10 +113,10 @@ const ConversationStreamPane = memo(function ConversationStreamPane({
             <div className="animate-fade-up pt-10 pb-6">
               <div className="mb-8 flex flex-col items-center text-center">
                 <BrandLogo size="md" />
-                <h3 className="mt-4 text-xl font-bold tracking-tight text-slate-950">
+                <h3 className="font-headline mt-4 text-xl font-semibold tracking-tight text-on-surface">
                   开始一段新对话
                 </h3>
-                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-slate-500">
+                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-on-surface-variant">
                   在下方输入框直接提问，或点击推荐示例快速体验多职责编排与知识库检索
                 </p>
               </div>
@@ -126,18 +127,18 @@ const ConversationStreamPane = memo(function ConversationStreamPane({
                     key={text}
                     type="button"
                     onClick={() => { if (!isInterrupted) onSendMessage(text); }}
-                    className="group flex cursor-pointer flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-4 text-left transition-all duration-150 hover:border-[#1D4ED8]/45 hover:shadow-[0_8px_24px_rgba(29,78,216,0.08)]"
+                    className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-outline-variant bg-surface-container-lowest p-4 text-left shadow-subtle transition-all duration-150 hover:border-primary/50 hover:shadow-float dark:bg-surface-container-low"
                   >
                     <div>
-                      <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors group-hover:bg-[#DBEAFE] group-hover:text-[#1D4ED8]">
+                      <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full bg-surface-container px-2.5 py-0.5 text-[11px] font-medium text-on-surface-variant transition-colors group-hover:bg-primary/14 group-hover:text-primary">
                         <Icon className="h-3 w-3" />
                         {label}
                       </span>
-                      <span className="block text-xs leading-relaxed text-slate-700 group-hover:text-slate-950">
+                      <span className="block text-xs leading-relaxed text-on-surface-variant group-hover:text-on-surface">
                         {text}
                       </span>
                     </div>
-                    <span className="mt-3.5 flex items-center justify-end text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-slate-900">
+                    <span className="mt-3.5 flex items-center justify-end text-on-surface-variant/50 transition-all group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-primary">
                       <ArrowUpRight className="h-3.5 w-3.5" />
                     </span>
                   </button>
@@ -192,7 +193,6 @@ const ChatFooterPane = memo(function ChatFooterPane({
   onEnsureThread,
   onFollowLatestReply,
 }: ChatFooterPaneProps) {
-  // 仅订阅细粒度状态字段，避免流式逐 Token 写入时触发底部输入框与语音控件重渲染。
   const status = useChatStore((state) =>
     threadId ? (state.byThread[threadId]?.status ?? EMPTY_THREAD_RUNTIME.status) : EMPTY_THREAD_RUNTIME.status,
   );
@@ -208,7 +208,7 @@ const ChatFooterPane = memo(function ChatFooterPane({
   const isInterrupted = pendingInterrupt !== null;
 
   return (
-    <div className="shrink-0 bg-gradient-to-t from-[#f8fafc] via-[#f8fafc] to-transparent px-2.5 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
+    <div className="shrink-0 bg-gradient-to-t from-background via-background to-transparent px-2.5 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:px-5 sm:pb-4">
       <NodeStatusBar activeNode={activeNode} status={status} />
 
       <div className="mx-auto max-w-3xl">
@@ -294,33 +294,34 @@ export function ChatView({
   );
 
   return (
-    <section className="flex h-full min-w-0 flex-1 flex-col bg-white">
-      {/* 仅桌面端展示会话顶栏；移动端由 AppLayout 顶栏统一承载标题与右侧面板图标 */}
-      <header className="hidden h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/90 px-5 backdrop-blur-md md:flex">
+    <section className="flex h-full min-w-0 flex-1 flex-col bg-background">
+      {/* 仅桌面端展示会话顶栏；移动端由 AppLayout 顶栏统一承载 */}
+      <header className="hidden h-14 shrink-0 items-center justify-between gap-2 border-b border-outline-variant bg-surface-container-lowest/90 px-5 backdrop-blur-md md:flex dark:bg-surface-container-low/90">
         <div className="flex min-w-0 items-center gap-2.5">
-          <h2 className="truncate text-sm font-semibold tracking-tight text-slate-950">
+          <h2 className="font-headline truncate text-[15px] font-semibold tracking-tight text-on-surface">
             {threadTitle ?? '新对话'}
           </h2>
           {attachedKbIds.length > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200/90 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-              <Database className="size-3 text-slate-400" />
+            <span className="inline-flex items-center gap-1 rounded-full border border-outline-variant bg-surface-container px-2.5 py-0.5 text-[11px] font-medium text-on-surface-variant">
+              <Database className="size-3 text-primary" />
               已挂载 {attachedKbIds.length} 个知识库
             </span>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <ThemeToggleButton className="size-8" />
           <button
             type="button"
             onClick={onToggleInspector}
-            title={isInspectorOpen ? '收起侧边栏' : '展开侧边栏'}
-            aria-label={isInspectorOpen ? '收起侧边栏' : '展开侧边栏'}
+            title={isInspectorOpen ? '收起右侧面板' : '展开右侧面板'}
+            aria-label={isInspectorOpen ? '收起右侧面板' : '展开右侧面板'}
             aria-expanded={isInspectorOpen}
             className={cn(
-              'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors active:scale-95',
+              'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors active:scale-95',
               isInspectorOpen
-                ? 'bg-[#DBEAFE] text-[#1D4ED8] hover:bg-[#BFDBFE]'
-                : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
+                ? 'border-primary/30 bg-primary/14 text-primary hover:bg-primary/20'
+                : 'border-outline-variant/70 bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface',
             )}
           >
             <PanelRight className="size-4" />

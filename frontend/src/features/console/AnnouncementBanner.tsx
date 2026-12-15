@@ -1,4 +1,4 @@
-// 工作台顶部系统公告组件：单条紧凑轮播（避免多条堆叠占屏）、级别徽章、点击展开完整公告详情弹窗与已读忽略。
+// 工作台顶部系统公告组件：单条紧凑轮播、暖色调级别徽章、点击展开完整公告详情弹窗与已读忽略。
 
 import { useEffect, useState } from 'react';
 import {
@@ -39,20 +39,20 @@ const LEVEL_META: Record<
 > = {
   info: {
     label: '系统通知',
-    barClass: 'border-[#BFDBFE]/80 bg-[#EFF6FF]/90 text-[#1E3A8A]',
-    badgeClass: 'bg-[#DBEAFE] text-[#1D4ED8]',
+    barClass: 'border-primary/25 bg-primary/8 text-on-surface',
+    badgeClass: 'bg-primary/15 text-primary',
     Icon: Info,
   },
   warning: {
     label: '维护提醒',
-    barClass: 'border-[#FDE68A]/90 bg-[#FFFBEB]/95 text-[#92400E]',
-    badgeClass: 'bg-[#FEF3C7] text-[#B45309]',
+    barClass: 'border-warning/30 bg-warning/10 text-on-surface',
+    badgeClass: 'bg-warning/15 text-warning',
     Icon: AlertTriangle,
   },
   important: {
     label: '重要公告',
-    barClass: 'border-[#FECACA]/90 bg-[#FEF2F2]/95 text-[#991B1B]',
-    badgeClass: 'bg-[#FEE2E2] text-[#DC2626]',
+    barClass: 'border-error/30 bg-error-container/80 text-on-error-container',
+    badgeClass: 'bg-error text-on-error',
     Icon: Megaphone,
   },
 };
@@ -68,7 +68,6 @@ export function AnnouncementBanner() {
     (item) => !dismissed.includes(`${item.id}:${item.updated_at}`),
   );
 
-  // 多条公告时每 8 秒自动轮播，悬停或打开详情弹窗时暂停
   useEffect(() => {
     if (visible.length <= 1 || paused || detailItem !== null) return;
     const timer = window.setInterval(() => {
@@ -103,7 +102,7 @@ export function AnnouncementBanner() {
   return (
     <>
       <div
-        className="shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 sm:px-4"
+        className="shrink-0 border-b border-outline-variant bg-surface-container-low px-3 py-1.5 sm:px-4"
         onMouseEnter={() => setPaused(true)}
         onMouseLeave={() => setPaused(false)}
       >
@@ -114,7 +113,6 @@ export function AnnouncementBanner() {
             meta.barClass,
           )}
         >
-          {/* 左侧主内容区：点击打开公告完整详情弹窗 */}
           <button
             type="button"
             onClick={() => setDetailItem(current)}
@@ -122,7 +120,7 @@ export function AnnouncementBanner() {
           >
             <span
               className={cn(
-                'inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+                'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold',
                 meta.badgeClass,
               )}
             >
@@ -138,26 +136,25 @@ export function AnnouncementBanner() {
             </span>
           </button>
 
-          {/* 右侧操作：多条轮播切换 + 忽略关闭 */}
           <div className="flex shrink-0 items-center gap-1">
             {visible.length > 1 && (
-              <div className="mr-1 inline-flex items-center gap-0.5 rounded-md bg-black/5 px-1 py-0.5 text-[11px]">
+              <div className="mr-1 inline-flex items-center gap-0.5 rounded-full bg-surface-container/80 px-1.5 py-0.5 text-[11px]">
                 <button
                   type="button"
                   aria-label="上一条公告"
                   onClick={() => setActiveIndex((safeIndex - 1 + visible.length) % visible.length)}
-                  className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+                  className="inline-flex size-4 cursor-pointer items-center justify-center rounded-full hover:bg-surface-container-high"
                 >
                   <ChevronLeft className="size-3" />
                 </button>
-                <span className="px-1 font-mono text-[10px]">
+                <span className="px-1 font-mono text-[10px] tabular-nums">
                   {safeIndex + 1}/{visible.length}
                 </span>
                 <button
                   type="button"
                   aria-label="下一条公告"
                   onClick={() => setActiveIndex((safeIndex + 1) % visible.length)}
-                  className="inline-flex size-4 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+                  className="inline-flex size-4 cursor-pointer items-center justify-center rounded-full hover:bg-surface-container-high"
                 >
                   <ChevronRight className="size-3" />
                 </button>
@@ -169,7 +166,7 @@ export function AnnouncementBanner() {
               aria-label={`忽略公告 ${current.title}`}
               title="不再提示此公告"
               onClick={() => dismissItem(current)}
-              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-surface-container-high"
             >
               <X aria-hidden="true" className="size-3.5" />
             </button>
@@ -177,7 +174,6 @@ export function AnnouncementBanner() {
         </div>
       </div>
 
-      {/* 公告完整详情弹窗 */}
       <DialogRoot open={detailItem !== null} onOpenChange={(open) => !open && setDetailItem(null)}>
         {detailItem && (
           <DialogContent
@@ -197,7 +193,7 @@ export function AnnouncementBanner() {
                 </span>
               </div>
 
-              <div className="max-h-80 overflow-y-auto rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-sm leading-relaxed whitespace-pre-wrap text-[#1E293B]">
+              <div className="max-h-80 overflow-y-auto rounded-xl border border-outline-variant bg-surface-container-low p-4 text-sm leading-relaxed whitespace-pre-wrap text-on-surface">
                 {detailItem.content}
               </div>
 

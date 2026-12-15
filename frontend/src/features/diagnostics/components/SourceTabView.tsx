@@ -24,43 +24,43 @@ export function SourceTabView({ payload }: { payload: SourceTabPayload }) {
   const { copied, copy } = useClipboardCopy(1600);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-      <div className="shrink-0 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-container-lowest dark:bg-surface-container-low">
+      <div className="shrink-0 border-b border-outline-variant bg-surface-container-low px-4 py-3 dark:bg-surface-container">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               {number !== undefined && (
                 <span
                   className={cn(
-                    'inline-flex h-5 min-w-5 items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-semibold',
-                    cited ? 'bg-[#1D4ED8] text-white' : 'bg-[#E2E8F0] text-[#334155]',
+                    'inline-flex h-5 min-w-5 items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-semibold tabular-nums',
+                    cited ? 'bg-primary text-on-primary' : 'bg-surface-container-high text-on-surface-variant',
                   )}
                 >
                   {number}
                 </span>
               )}
               {cited !== undefined && (
-                <span className="rounded-md bg-[#E2E8F0]/70 px-1.5 py-0.5 text-[10px] font-medium text-[#475569]">
+                <span className="rounded-full bg-surface-container-high px-2 py-0.5 text-[10px] font-medium text-on-surface-variant">
                   {cited ? '正文引用' : '检索参考'}
                 </span>
               )}
               {kbName && (
-                <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200/70">
+                <span className="rounded-full border border-success/25 bg-success/12 px-2 py-0.5 text-[10px] font-medium text-success">
                   {kbName}
                 </span>
               )}
             </div>
             <div className="mt-2 flex items-center gap-1.5">
-              <FileText aria-hidden="true" className="size-3.5 shrink-0 text-[#64748B]" />
-              <h3 className="truncate text-sm font-semibold text-[#0F172A]" title={source.file_name}>
+              <FileText aria-hidden="true" className="size-3.5 shrink-0 text-on-surface-variant" />
+              <h3 className="font-headline truncate text-sm font-semibold text-on-surface" title={source.file_name}>
                 {source.file_name}
               </h3>
             </div>
             {source.section_path.length > 0 && (
-              <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-[#64748B]">
+              <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-on-surface-variant">
                 {source.section_path.map((segment, idx) => (
                   <Fragment key={`${idx}-${segment}`}>
-                    {idx > 0 && <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-[#CBD5E1]" />}
+                    {idx > 0 && <ChevronRight aria-hidden="true" className="size-3 shrink-0 text-outline" />}
                     <span className="break-words">{segment}</span>
                   </Fragment>
                 ))}
@@ -71,9 +71,9 @@ export function SourceTabView({ payload }: { payload: SourceTabPayload }) {
           <button
             type="button"
             onClick={() => void copy(source.content)}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 py-1 text-[11px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface dark:bg-surface-container"
           >
-            {copied ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+            {copied ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
             <span>{copied ? '已复制' : '复制'}</span>
           </button>
         </div>

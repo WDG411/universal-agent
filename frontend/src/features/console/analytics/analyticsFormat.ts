@@ -1,15 +1,15 @@
-// 数据大屏纯函数格式化工具与图表元数据常量。
+// 数据大屏纯函数格式化工具与图表元数据常量（暖陶土/暖青铜/暖琥珀/暖石色板，全站零绿色）。
 
 import type { DailyMetricPoint } from '../analyticsApi';
 
 export type SeriesPoint = DailyMetricPoint & { shortDate: string };
 
 export const MODEL_KIND_META: Record<string, { label: string; color: string }> = {
-  chat: { label: '对话 Chat', color: '#2563EB' },
-  embedding: { label: '向量 Embed', color: '#8B5CF6' },
-  rerank: { label: '精排 Rerank', color: '#0EA5E9' },
-  asr: { label: '语音识别 ASR', color: '#10B981' },
-  tts: { label: '语音合成 TTS', color: '#F59E0B' },
+  chat: { label: '对话 Chat', color: 'var(--color-primary)' },
+  embedding: { label: '向量 Embed', color: 'var(--color-success)' },
+  rerank: { label: '精排 Rerank', color: 'var(--color-warning)' },
+  asr: { label: '语音识别 ASR', color: '#C47B3E' },
+  tts: { label: '语音合成 TTS', color: 'var(--color-outline)' },
 };
 
 export const PROVIDER_LABELS: Record<string, string> = {

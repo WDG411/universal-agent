@@ -21,7 +21,7 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         enableSorting: true,
         meta: { widthClass: 'w-[14%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-medium text-[#0F172A]">{row.original.date}</span>
+          <span className="font-mono text-xs font-medium tabular-nums text-on-surface">{row.original.date}</span>
         ),
       },
       {
@@ -31,7 +31,7 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         enableSorting: true,
         meta: { widthClass: 'w-[10%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.active_users)}</span>
+          <span className="font-mono text-xs tabular-nums text-on-surface-variant">{formatNumber(row.original.active_users)}</span>
         ),
       },
       {
@@ -41,7 +41,7 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         enableSorting: true,
         meta: { widthClass: 'w-[10%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.new_users)}</span>
+          <span className="font-mono text-xs tabular-nums text-on-surface-variant">{formatNumber(row.original.new_users)}</span>
         ),
       },
       {
@@ -51,7 +51,7 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         enableSorting: true,
         meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-semibold text-[#0F172A]">
+          <span className="font-mono text-xs font-semibold tabular-nums text-on-surface">
             {formatNumber(row.original.chat_runs)}
           </span>
         ),
@@ -63,17 +63,17 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => {
           const finished = row.original.chat_runs_completed + row.original.chat_runs_failed;
-          if (finished === 0) return <span className="font-mono text-xs text-[#94A3B8]">—</span>;
+          if (finished === 0) return <span className="font-mono text-xs text-on-surface-variant/60">—</span>;
           const rate = Math.round((row.original.chat_runs_completed / finished) * 100);
           return (
             <span
               className={cn(
-                'inline-block rounded-full px-2 py-0.5 font-mono text-[11px] font-medium',
+                'inline-block rounded-full px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums',
                 rate >= 95
-                  ? 'bg-emerald-50 text-emerald-700'
+                  ? 'bg-success/14 text-success'
                   : rate >= 80
-                    ? 'bg-amber-50 text-amber-700'
-                    : 'bg-rose-50 text-rose-700',
+                    ? 'bg-warning/15 text-warning'
+                    : 'bg-error-container text-on-error-container',
               )}
             >
               {rate}%
@@ -90,8 +90,8 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         cell: ({ row }) => (
           <span
             className={cn(
-              'font-mono text-xs',
-              row.original.chat_runs_failed > 0 ? 'font-medium text-rose-600' : 'text-[#94A3B8]',
+              'font-mono text-xs tabular-nums',
+              row.original.chat_runs_failed > 0 ? 'font-medium text-error' : 'text-on-surface-variant/60',
             )}
           >
             {formatNumber(row.original.chat_runs_failed)}
@@ -105,7 +105,7 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         enableSorting: true,
         meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#334155]">
+          <span className="font-mono text-xs tabular-nums text-on-surface-variant">
             {formatNumber(row.original.documents_uploaded)}
           </span>
         ),
@@ -117,7 +117,7 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         enableSorting: true,
         meta: { widthClass: 'w-[11%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.mail_sent)}</span>
+          <span className="font-mono text-xs tabular-nums text-on-surface-variant">{formatNumber(row.original.mail_sent)}</span>
         ),
       },
       {
@@ -127,7 +127,7 @@ export function AnalyticsDailyTable({ rows }: AnalyticsDailyTableProps) {
         enableSorting: true,
         meta: { widthClass: 'w-[12%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#334155]">{formatNumber(row.original.api_requests)}</span>
+          <span className="font-mono text-xs tabular-nums text-on-surface-variant">{formatNumber(row.original.api_requests)}</span>
         ),
       },
     ],

@@ -23,6 +23,7 @@ import { useDiagnostics } from '@/features/diagnostics/controller';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
 import { useAutoSelectDefaultRoles } from '@/features/models/useAutoSelectDefaultRoles';
 import { logoutAuthSession } from '@/shared/api/token';
+import { ThemeToggleButton } from '@/shared/components/ui/ThemeToggleButton';
 import { cn } from '@/shared/lib/cn';
 import { clearWorkspaceSession } from './session';
 
@@ -30,7 +31,7 @@ const KnowledgeWorkspace = lazy(() =>
   import('@/features/knowledge/components/KnowledgeWorkspace').then((m) => ({ default: m.KnowledgeWorkspace })),
 );
 
-const DRAWER_EASE = [0.22, 1, 0.36, 1] as const;
+const DRAWER_EASE = [0.2, 0, 0, 1] as const;
 
 export function AppLayout() {
   const { threadId } = useParams<{ threadId?: string }>();
@@ -64,13 +65,11 @@ export function AppLayout() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileMenuOpen]);
 
-  // 点击“开启新对话”只切回草稿新对话页，不提前创建空会话记录。
   function handleOpenNewThread() {
     setMobileMenuOpen(false);
     navigate('/');
   }
 
-  // 仅当用户真正发出首条消息时才落库创建会话并切到对应路由。
   const handleEnsureThread = useCallback(async (): Promise<string> => {
     const created = await createThreadAsync({});
     navigate(`/threads/${created.thread_id}`, { replace: true });
@@ -92,13 +91,12 @@ export function AppLayout() {
   async function handlePinThread(targetId: string, pinned: boolean) {
     try {
       await pinThreadMutation.mutateAsync({ thread_id: targetId, pinned });
-      toast.success(pinned ? '已置顶会话' : '已取消置顶');
+      toast.success(pinned ? '已固定会话' : '已取消固定');
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '更新置顶状态失败');
+      toast.error(error instanceof Error ? error.message : '更新固定状态失败');
     }
   }
 
-  // 乐观删除：切离已删会话后由 deleteThreadMutation.onMutate -> removeThread 统一中止在途流并清理缓存。
   function handleDeleteThread(targetId: string) {
     if (targetId === threadId) {
       navigate('/');
@@ -163,11 +161,11 @@ export function AppLayout() {
       : activeThread?.title || '新对话';
 
   return (
-    <div className="relative flex h-full w-full overflow-hidden bg-[#f8fafc]">
+    <div className="relative flex h-full w-full overflow-hidden bg-background text-on-background">
       {/* 桌面端常驻侧栏 */}
       <ThreadSidebar {...sidebarProps} className="hidden md:flex" />
 
-      {/* 移动端滑出抽屉侧栏（带平滑位移与遮罩淡入淡出） */}
+      {/* 移动端滑出抽屉侧栏 */}
       <AnimatePresence>
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-40 flex md:hidden">
@@ -176,9 +174,9 @@ export function AppLayout() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.22, ease: DRAWER_EASE }}
+              transition={{ duration: 0.2, ease: DRAWER_EASE }}
               onClick={() => setMobileMenuOpen(false)}
-              className="fixed inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+              className="fixed inset-0 bg-inverse-surface/40 backdrop-blur-[2px] dark:bg-black/60"
             />
             <motion.div
               role="dialog"
@@ -187,12 +185,12 @@ export function AppLayout() {
               initial={{ x: '-100%' }}
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
-              transition={{ duration: 0.28, ease: DRAWER_EASE }}
+              transition={{ duration: 0.24, ease: DRAWER_EASE }}
               className="relative z-10 h-full will-change-transform"
             >
               <ThreadSidebar
                 {...sidebarProps}
-                className="h-full w-[280px] max-w-[85vw] overscroll-contain shadow-2xl"
+                className="h-full w-[280px] max-w-[85vw] overscroll-contain shadow-float"
               />
             </motion.div>
           </div>
@@ -200,36 +198,37 @@ export function AppLayout() {
       </AnimatePresence>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 移动端顶部导航栏：左侧菜单，右侧为侧边工作面板纯图标按钮 */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[#E2E8F0] bg-white px-3 md:hidden">
+        {/* 移动端顶部导航栏 */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-outline-variant bg-surface-container-lowest px-3 md:hidden dark:bg-surface-container-low">
           <button
             type="button"
             aria-label="打开导航菜单"
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen(true)}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#475569] transition-colors active:scale-95 hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-on-surface-variant transition-colors active:scale-95 hover:bg-surface-container hover:text-on-surface"
           >
             <Menu aria-hidden="true" className="size-4.5" />
           </button>
-          <span className="truncate text-sm font-semibold text-[#0F172A]">{mobileTitle}</span>
-          {activeSection === 'chat' ? (
-            <button
-              type="button"
-              aria-label={isInspectorOpen ? '收起侧边栏' : '展开侧边栏'}
-              aria-expanded={isInspectorOpen}
-              onClick={toggleInspector}
-              className={cn(
-                'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors active:scale-95',
-                isInspectorOpen
-                  ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
-              )}
-            >
-              <PanelRight aria-hidden="true" className="size-4.5" />
-            </button>
-          ) : (
-            <span className="size-8 shrink-0" aria-hidden="true" />
-          )}
+          <span className="font-headline truncate text-sm font-semibold text-on-surface">{mobileTitle}</span>
+          <div className="flex shrink-0 items-center gap-1">
+            <ThemeToggleButton className="size-8" />
+            {activeSection === 'chat' ? (
+              <button
+                type="button"
+                aria-label={isInspectorOpen ? '收起右侧面板' : '展开右侧面板'}
+                aria-expanded={isInspectorOpen}
+                onClick={toggleInspector}
+                className={cn(
+                  'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors active:scale-95',
+                  isInspectorOpen
+                    ? 'bg-primary/14 text-primary'
+                    : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
+                )}
+              >
+                <PanelRight aria-hidden="true" className="size-4" />
+              </button>
+            ) : null}
+          </div>
         </header>
 
         <AnnouncementBanner />
@@ -237,11 +236,11 @@ export function AppLayout() {
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {activeSection === 'knowledge' ? (
             <Suspense
-              fallback={(
-                <div className="flex flex-1 items-center justify-center text-xs text-[#64748B]">
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-xs text-on-surface-variant">
                   正在加载知识库工作区…
                 </div>
-              )}
+              }
             >
               <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />
             </Suspense>

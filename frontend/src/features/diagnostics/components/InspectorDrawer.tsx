@@ -10,7 +10,7 @@ import { MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, SSE_TAB_ID, useInspectorStore } from 
 import { SourceTabView } from './SourceTabView';
 import { SseInspectorView } from './SseInspectorView';
 
-const DRAWER_EASE = [0.22, 1, 0.36, 1] as const;
+const DRAWER_EASE = [0.2, 0, 0, 1] as const;
 const DESKTOP_MEDIA_QUERY = '(min-width: 768px)';
 
 function subscribeDesktopMedia(onStoreChange: () => void) {
@@ -47,9 +47,8 @@ function InspectorPanelContent({
   const activeSourceTab = tabs.find((tab) => tab.id === activeTabId);
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-[#F8FAFC]">
-      {/* 类内置浏览器顶部标签栏：首位固定 SSE 调试（不可关闭），后续为可关闭动态标签页 */}
-      <div className="flex h-11 shrink-0 items-center border-b border-[#E2E8F0] bg-[#F1F5F9]/80 px-1.5 md:h-12">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-surface-container-low text-on-surface">
+      <div className="flex h-12 shrink-0 items-center border-b border-outline-variant bg-surface-container px-1.5 md:h-14">
         <div
           role="tablist"
           aria-label="侧边栏标签页"
@@ -63,8 +62,8 @@ function InspectorPanelContent({
             className={cn(
               'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors',
               activeTabId === SSE_TAB_ID
-                ? 'bg-white text-[#1D4ED8] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
-                : 'text-[#475569] hover:bg-white/60 hover:text-[#0F172A]',
+                ? 'bg-surface-container-lowest text-primary shadow-subtle dark:bg-surface-container-high'
+                : 'text-on-surface-variant hover:bg-surface-container-lowest/60 hover:text-on-surface',
             )}
           >
             <Activity aria-hidden="true" className="size-3.5 shrink-0" />
@@ -81,8 +80,8 @@ function InspectorPanelContent({
                 className={cn(
                   'group inline-flex h-8 max-w-44 shrink-0 items-center gap-1 rounded-lg pl-2.5 pr-1 text-xs font-medium transition-colors',
                   active
-                    ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
-                    : 'text-[#475569] hover:bg-white/60 hover:text-[#0F172A]',
+                    ? 'bg-surface-container-lowest text-on-surface shadow-subtle dark:bg-surface-container-high'
+                    : 'text-on-surface-variant hover:bg-surface-container-lowest/60 hover:text-on-surface',
                 )}
               >
                 <button
@@ -91,7 +90,7 @@ function InspectorPanelContent({
                   title={tab.title}
                   className="inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
                 >
-                  <FileText aria-hidden="true" className={cn('size-3.5 shrink-0', active ? 'text-[#1D4ED8]' : 'text-[#64748B]')} />
+                  <FileText aria-hidden="true" className={cn('size-3.5 shrink-0', active ? 'text-primary' : 'text-on-surface-variant')} />
                   <span className="truncate">{tab.title}</span>
                 </button>
                 <button
@@ -101,7 +100,7 @@ function InspectorPanelContent({
                     event.stopPropagation();
                     closeTab(tab.id);
                   }}
-                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#94A3B8] transition-colors hover:bg-[#E2E8F0] hover:text-[#0F172A]"
+                  className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-on-surface-variant/70 transition-colors hover:bg-surface-container-high hover:text-on-surface"
                 >
                   <X className="size-3" />
                 </button>
@@ -116,13 +115,12 @@ function InspectorPanelContent({
           onClick={toggleOpen}
           title="收起侧边栏"
           aria-label="收起侧边栏"
-          className="ml-1 size-7 shrink-0 text-[#64748B] hover:text-[#0F172A]"
+          className="ml-1 size-7 shrink-0"
         >
           <X className="size-3.5" />
         </Button>
       </div>
 
-      {/* 标签页正文 */}
       {activeSourceTab ? (
         <SourceTabView key={activeSourceTab.id} payload={activeSourceTab.payload} />
       ) : (
@@ -160,7 +158,6 @@ export function InspectorDrawer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, isDesktop, toggleOpen]);
 
-  // 桌面端关闭态直接返回 null，避免构建面板内容或挂载任何调试流订阅。
   if (isDesktop && !isOpen) return null;
 
   function handleResizePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -195,7 +192,6 @@ export function InspectorDrawer({
     setPanelWidth(finalWidth);
   }
 
-  // 移动端保持右侧滑出抽屉，不共用聊天容器。
   if (!isDesktop) {
     return (
       <AnimatePresence>
@@ -206,9 +202,9 @@ export function InspectorDrawer({
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.22, ease: DRAWER_EASE }}
+              transition={{ duration: 0.2, ease: DRAWER_EASE }}
               onClick={toggleOpen}
-              className="fixed inset-0 bg-slate-950/35 backdrop-blur-[2px]"
+              className="fixed inset-0 bg-inverse-surface/40 backdrop-blur-[2px] dark:bg-black/60"
             />
             <motion.aside
               role="dialog"
@@ -217,8 +213,8 @@ export function InspectorDrawer({
               initial={{ x: '100%' }}
               animate={{ x: 0 }}
               exit={{ x: '100%' }}
-              transition={{ duration: 0.28, ease: DRAWER_EASE }}
-              className="relative z-10 flex h-full w-[90vw] max-w-[380px] flex-col border-l border-[#E2E8F0] bg-[#F8FAFC] shadow-2xl will-change-transform"
+              transition={{ duration: 0.24, ease: DRAWER_EASE }}
+              className="relative z-10 flex h-full w-[90vw] max-w-[380px] flex-col border-l border-outline-variant bg-surface-container-low shadow-float will-change-transform"
             >
               <InspectorPanelContent threadId={threadId} serverState={serverState} />
             </motion.aside>
@@ -235,7 +231,7 @@ export function InspectorDrawer({
       aria-label="侧边工作面板"
       style={{ width: effectiveWidth }}
       className={cn(
-        'relative flex h-full shrink-0 border-l border-[#E2E8F0] bg-[#F8FAFC]',
+        'relative flex h-full shrink-0 border-l border-outline-variant bg-surface-container-low',
         !resizing && 'transition-[width] duration-150 ease-out',
       )}
     >
@@ -249,13 +245,13 @@ export function InspectorDrawer({
         onPointerCancel={handleResizePointerUp}
         className={cn(
           'group absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize touch-none select-none',
-          resizing && 'bg-[#1D4ED8]/15',
+          resizing && 'bg-primary/15',
         )}
       >
         <div
           className={cn(
             'mx-auto h-full w-0.5 transition-colors',
-            resizing ? 'bg-[#1D4ED8]' : 'bg-transparent group-hover:bg-[#1D4ED8]/60',
+            resizing ? 'bg-primary' : 'bg-transparent group-hover:bg-primary/60',
           )}
         />
       </div>

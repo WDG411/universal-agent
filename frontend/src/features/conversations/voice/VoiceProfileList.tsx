@@ -43,7 +43,7 @@ export function VoiceProfileList({
   if (!config.voices.length) {
     if (config.system_voices.length) return null;
     return (
-      <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-center text-xs text-slate-500">
+      <p className="rounded-xl border border-dashed border-outline-variant bg-surface-container-low px-3.5 py-3 text-center text-xs text-on-surface-variant">
         暂无个人音色，请先启用系统播报音色
       </p>
     );
@@ -114,7 +114,7 @@ export function VoiceProfileList({
           <Button
             variant="ghost"
             size="icon"
-            className="hover:text-red-700"
+            className="hover:text-error"
             aria-label={'删除 ' + currentVoice.name}
             disabled={isDeleting}
             onClick={() => onRequestDelete(currentVoice.id)}
@@ -125,7 +125,7 @@ export function VoiceProfileList({
       </div>
 
       {currentVoice && deleting && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200/80 bg-red-50/50 px-3 py-2 text-xs text-red-900">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-error/25 bg-error-container/70 px-3 py-2 text-xs text-on-error-container">
           <span className="truncate">确认删除音色「{currentVoice.name}」</span>
           <div className="flex shrink-0 items-center gap-1">
             <Button
@@ -147,7 +147,7 @@ export function VoiceProfileList({
       )}
 
       {currentVoice && remoteFailure && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-950">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-on-surface">
           <p role="alert">远端语音服务未确认删除，仅移除本地记录后音色可能仍保留在远端</p>
           <Button
             variant="outline"

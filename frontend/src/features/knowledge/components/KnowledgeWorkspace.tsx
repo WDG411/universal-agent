@@ -1,15 +1,15 @@
-// 装配知识库导航、上传入库与库级默认策略配置，提供独立的召回测试入口（兼容桌面双栏与移动端上下布局）。
+// 装配知识库导航、上传入库与库级默认策略配置，提供独立的召回测试入口（兼容桌面三栏与移动端上下布局）。
 
 import { useCallback, useState, type FormEvent } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useDropzone } from 'react-dropzone';
 import {
   BookOpen,
+  CloudUpload,
   FlaskConical,
   Layers,
   Loader2,
-  Settings2,
-  UploadCloud,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useModelCatalog } from '@/features/models/api';
@@ -17,6 +17,7 @@ import type { KnowledgeBaseItem, KnowledgeDocumentItem } from '@/protocol/api';
 import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { DialogContent, DialogRoot } from '@/shared/components/ui/Dialog';
+import { ThemeToggleButton } from '@/shared/components/ui/ThemeToggleButton';
 import { cn } from '@/shared/lib/cn';
 import {
   useDeleteKnowledgeDocument,
@@ -139,7 +140,7 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
   } = useKnowledgeModelOptions(modelCatalog.data, activeKb?.config);
 
   return (
-    <section className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[#f8fafc] md:flex-row">
+    <section className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background text-on-surface md:flex-row">
       <KnowledgeBaseSidebar
         knowledgeBases={knowledgeBases}
         activeKbId={activeKb?.kb_id}
@@ -153,117 +154,132 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
         }}
       />
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-        {!activeKb ? (
-          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <BookOpen className="mb-3 h-8 w-8 text-zinc-300" />
-            <p className="text-sm font-medium text-zinc-700">尚未创建或选择知识库</p>
-            <p className="mt-1 text-xs text-zinc-400">点击「新建」创建第一个持久化文档集合</p>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* 桌面端主区顶栏 */}
+        <header className="hidden h-14 shrink-0 items-center justify-between gap-3 border-b border-outline-variant bg-surface-container-lowest/90 px-6 backdrop-blur-md md:flex dark:bg-surface-container-low/90">
+          <div className="min-w-0">
+            <h1 className="font-headline truncate text-[15px] font-semibold text-on-surface">
+              {activeKb ? activeKb.name : '知识库工作区'}
+            </h1>
+            {activeKb?.description && (
+              <p className="truncate text-[11px] text-on-surface-variant">{activeKb.description}</p>
+            )}
           </div>
-        ) : (
-          <div className="mx-auto w-full max-w-4xl px-3.5 py-4 sm:px-6 md:px-7 md:py-6">
-            <Tabs.Root
-              value={tab}
-              onValueChange={(v) => setTab(v as 'documents' | 'settings' | 'retrieve')}
-            >
-              <Tabs.List className="mb-4 flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-full bg-[#F1F5F9] p-1 text-xs font-medium [scrollbar-width:none] sm:mb-5 sm:inline-flex [&::-webkit-scrollbar]:hidden">
-                <Tabs.Trigger
-                  value="documents"
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 whitespace-nowrap text-[#475569] transition-all hover:text-[#0F172A] data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm"
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  <span>文档与切片 ({activeDocs.length})</span>
-                </Tabs.Trigger>
-                <Tabs.Trigger
-                  value="settings"
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 whitespace-nowrap text-[#475569] transition-all hover:text-[#0F172A] data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm"
-                >
-                  <Settings2 className="h-3.5 w-3.5" />
-                  <span>检索策略</span>
-                </Tabs.Trigger>
-                <Tabs.Trigger
-                  value="retrieve"
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 whitespace-nowrap text-[#475569] transition-all hover:text-[#0F172A] data-[state=active]:bg-white data-[state=active]:text-[#1D4ED8] data-[state=active]:shadow-sm"
-                >
-                  <FlaskConical className="h-3.5 w-3.5" />
-                  <span>召回测试</span>
-                </Tabs.Trigger>
-              </Tabs.List>
+          <ThemeToggleButton className="size-8" />
+        </header>
 
-              <Tabs.Content value="documents" className="space-y-4 outline-none">
-                {chunkSettings && (
-                  <KnowledgeChunkSettingsForm
-                    draft={chunkSettings}
-                    disabled={updateConfigMutation.isPending || uploadDocMutation.isPending}
-                    isSaving={updateConfigMutation.isPending}
-                    hasChanges={hasChunkChanges}
-                    hasEmbeddingModels={hasEmbeddingModels}
-                    embeddingOptions={embeddingOptions}
-                    onChange={setChunkDraft}
-                    onSubmit={(event) => void saveChunkSettings(event)}
-                  />
-                )}
-                <div
-                  {...getRootProps()}
-                  className={cn(
-                    'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition-all sm:px-6 sm:py-7',
-                    uploadDisabled && 'pointer-events-none opacity-65',
-                    isDragActive
-                      ? 'border-indigo-500 bg-indigo-50/60'
-                      : 'border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50/50',
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {!activeKb ? (
+            <div className="flex h-full flex-col items-center justify-center p-8 text-center">
+              <BookOpen className="mb-3 h-8 w-8 text-outline" />
+              <p className="font-headline text-sm font-semibold text-on-surface">尚未创建或选择知识库</p>
+              <p className="mt-1 text-xs text-on-surface-variant">点击「新建」创建第一个持久化文档集合</p>
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-4xl px-3.5 py-4 sm:px-6 md:px-7 md:py-6">
+              <Tabs.Root
+                value={tab}
+                onValueChange={(v) => setTab(v as 'documents' | 'settings' | 'retrieve')}
+              >
+                <Tabs.List className="mb-4 flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-full border border-outline-variant/60 bg-surface-container p-1 text-xs font-medium [scrollbar-width:none] sm:mb-5 sm:inline-flex [&::-webkit-scrollbar]:hidden">
+                  <Tabs.Trigger
+                    value="documents"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 whitespace-nowrap text-on-surface-variant transition-all hover:text-on-surface data-[state=active]:bg-surface-container-lowest data-[state=active]:text-primary data-[state=active]:shadow-subtle dark:data-[state=active]:bg-surface-container-high"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>文档与切片 ({activeDocs.length})</span>
+                  </Tabs.Trigger>
+                  <Tabs.Trigger
+                    value="settings"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 whitespace-nowrap text-on-surface-variant transition-all hover:text-on-surface data-[state=active]:bg-surface-container-lowest data-[state=active]:text-primary data-[state=active]:shadow-subtle dark:data-[state=active]:bg-surface-container-high"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>检索策略</span>
+                  </Tabs.Trigger>
+                  <Tabs.Trigger
+                    value="retrieve"
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 whitespace-nowrap text-on-surface-variant transition-all hover:text-on-surface data-[state=active]:bg-surface-container-lowest data-[state=active]:text-primary data-[state=active]:shadow-subtle dark:data-[state=active]:bg-surface-container-high"
+                  >
+                    <FlaskConical className="h-3.5 w-3.5" />
+                    <span>召回测试</span>
+                  </Tabs.Trigger>
+                </Tabs.List>
+
+                <Tabs.Content value="documents" className="space-y-4 outline-none">
+                  {chunkSettings && (
+                    <KnowledgeChunkSettingsForm
+                      draft={chunkSettings}
+                      disabled={updateConfigMutation.isPending || uploadDocMutation.isPending}
+                      isSaving={updateConfigMutation.isPending}
+                      hasChanges={hasChunkChanges}
+                      hasEmbeddingModels={hasEmbeddingModels}
+                      embeddingOptions={embeddingOptions}
+                      onChange={setChunkDraft}
+                      onSubmit={(event) => void saveChunkSettings(event)}
+                    />
                   )}
-                >
-                  <input {...getInputProps()} />
-                  <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-zinc-100 text-zinc-700">
-                    {uploadDocMutation.isPending ? (
-                      <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
-                    ) : (
-                      <UploadCloud className="h-5 w-5" />
+                  <div
+                    {...getRootProps()}
+                    className={cn(
+                      'flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-6 text-center transition-all sm:px-6 sm:py-7',
+                      uploadDisabled && 'pointer-events-none opacity-65',
+                      isDragActive
+                        ? 'border-primary bg-primary/8'
+                        : 'border-outline-variant bg-surface-container-lowest hover:border-outline hover:bg-surface-container-low dark:bg-surface-container-low',
                     )}
+                  >
+                    <input {...getInputProps()} />
+                    <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-surface-container text-primary">
+                      {uploadDocMutation.isPending ? (
+                        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                      ) : (
+                        <CloudUpload className="h-5 w-5" />
+                      )}
+                    </div>
+                    <p className="text-xs font-medium text-on-surface">
+                      {uploadDocMutation.isPending
+                        ? '正在上传原始文件…'
+                        : isDragActive
+                          ? '松开鼠标上传文件'
+                          : '拖拽文件到此处，或点击选择本地文档'}
+                    </p>
+                    <p className="mt-1 text-[11px] text-on-surface-variant">
+                      支持 MD、TXT、PDF、Office 和图片，上传后可在文档列表中配置并确认入库
+                    </p>
                   </div>
-                  <p className="text-xs font-medium text-zinc-800">
-                    {uploadDocMutation.isPending
-                      ? '正在上传原始文件…'
-                      : isDragActive
-                        ? '松开鼠标上传文件'
-                        : '拖拽文件到此处，或点击选择本地文档'}
-                  </p>
-                  <p className="mt-1 text-[11px] text-zinc-400">
-                    支持 MD、TXT、PDF、Office 和图片，上传后可在文档列表中配置并确认入库
-                  </p>
-                </div>
 
-                <KnowledgeDocumentList
-                  documents={activeDocs}
-                  updatedAt={activeKb.updated_at}
-                  ingestDisabled={updateConfigMutation.isPending}
-                  deleting={deleteDocMutation.isPending}
-                  onIngest={setIngestDocId}
-                  onDelete={setPendingDeleteDoc}
-                />
-              </Tabs.Content>
+                  <KnowledgeDocumentList
+                    documents={activeDocs}
+                    updatedAt={activeKb.updated_at}
+                    ingestDisabled={updateConfigMutation.isPending}
+                    deleting={deleteDocMutation.isPending}
+                    onIngest={setIngestDocId}
+                    onDelete={setPendingDeleteDoc}
+                  />
+                </Tabs.Content>
 
-              <Tabs.Content value="settings" className="outline-none">
-                <KnowledgeRetrievalSettings
-                  kb={activeKb}
-                  isUpdating={updateConfigMutation.isPending}
-                  defaultReranker={defaultReranker}
-                  rerankOptions={rerankOptions}
-                  hasRerankModels={hasRerankModels}
-                  onPatchConfig={handlePatchConfig}
-                />
-              </Tabs.Content>
+                <Tabs.Content value="settings" className="outline-none">
+                  <KnowledgeRetrievalSettings
+                    kb={activeKb}
+                    isUpdating={updateConfigMutation.isPending}
+                    defaultReranker={defaultReranker}
+                    rerankOptions={rerankOptions}
+                    hasRerankModels={hasRerankModels}
+                    onPatchConfig={handlePatchConfig}
+                  />
+                </Tabs.Content>
 
-              <Tabs.Content value="retrieve" className="outline-none">
-                <KnowledgeRetrievePanel
-                  key={activeKb.kb_id}
-                  kbId={activeKb.kb_id}
-                  topK={activeKb.config.top_k}
-                />
-              </Tabs.Content>
-            </Tabs.Root>
-          </div>
-        )}
+                <Tabs.Content value="retrieve" className="outline-none">
+                  <KnowledgeRetrievePanel
+                    key={activeKb.kb_id}
+                    kbId={activeKb.kb_id}
+                    topK={activeKb.config.top_k}
+                  />
+                </Tabs.Content>
+              </Tabs.Root>
+            </div>
+          )}
+        </div>
       </div>
 
       {activeKb && ingestDoc && (
@@ -299,8 +315,8 @@ export function KnowledgeWorkspace({ onKnowledgeBaseDeleted }: { onKnowledgeBase
             </Button>
             <Button
               size="sm"
+              variant="danger"
               disabled={deleteDocMutation.isPending}
-              className="bg-red-600 text-white hover:bg-red-700"
               onClick={() => {
                 if (!pendingDeleteDoc) return;
                 const target = pendingDeleteDoc;
