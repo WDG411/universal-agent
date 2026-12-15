@@ -1,4 +1,4 @@
-// 展示文件、索引状态、PDF 进度与对应操作，文档身份使用后端 UUID。
+// 展示文件、索引状态、PDF 进度与对应操作，使用统一暖色调表面层级与表格边框契约。
 
 import { useState } from 'react';
 import { FileText, Search, Trash2 } from 'lucide-react';
@@ -11,7 +11,6 @@ import { Switch } from '@/shared/components/ui/Switch';
 import { formatBytes, formatDateTime } from '@/shared/lib/format';
 import { useRetryKnowledgeDocument, useToggleKnowledgeDocument } from '../api';
 
-// 主状态负责区分待入库、失败和就绪；处理中的细分阶段由 ingest_stage 提供。
 function statusBadge({ status, enabled, ingest_stage }: KnowledgeDocumentItem) {
   if (status === 'uploaded') {
     return { tone: 'neutral' as const, label: '待入库' };
@@ -47,59 +46,59 @@ export function KnowledgeDocumentList({
   const filteredDocuments = documents.filter((doc) => doc.name.toLowerCase().includes(query));
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-zinc-200/80 bg-white shadow-2xs">
-      <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-2.5">
-        <div className="relative w-64">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+    <div className="overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle dark:bg-surface-container-low">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-outline-variant px-4 py-2.5">
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-on-surface-variant" />
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="筛选文档名称..."
-            className="h-7 w-full rounded-lg bg-zinc-50 pr-2.5 pl-8 text-xs text-zinc-800 placeholder:text-zinc-400 focus:bg-zinc-100/80 focus:outline-none"
+            className="h-8 w-full rounded-full border border-outline-variant bg-surface-container-low pr-3 pl-8.5 text-xs text-on-surface placeholder:text-on-surface-variant/65 focus:border-primary focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary/20 dark:bg-surface-container"
           />
         </div>
-        <span className="text-[11px] text-zinc-400">
+        <span className="font-mono text-[11px] tabular-nums text-on-surface-variant">
           最近更新：{formatDateTime(updatedAt)}
         </span>
       </div>
 
       {filteredDocuments.length === 0 ? (
-        <div className="py-10 text-center text-xs text-zinc-400">暂无匹配文档</div>
+        <div className="py-10 text-center text-xs text-on-surface-variant">暂无匹配文档</div>
       ) : (
-        <div className="divide-y divide-zinc-100">
+        <div className="divide-y divide-outline-variant/70">
           {filteredDocuments.map((doc) => {
             const badge = statusBadge(doc);
             return (
               <div
                 key={doc.doc_id}
-                className="flex items-center justify-between gap-4 px-4 py-3 text-xs transition-colors hover:bg-zinc-50/60"
+                className="flex items-center justify-between gap-4 px-4 py-3 text-xs transition-colors hover:bg-surface-container-low/80 dark:hover:bg-surface-container/60"
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200/80 bg-zinc-50 text-zinc-600">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-outline-variant bg-surface-container-low text-on-surface-variant dark:bg-surface-container">
                     <FileText className="h-4 w-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="truncate font-medium text-zinc-900">{doc.name}</div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                    <div className="truncate font-medium text-on-surface">{doc.name}</div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-on-surface-variant">
                       <span>{doc.file_type}</span>
                       <span>·</span>
-                      <span>{formatBytes(doc.size_bytes)}</span>
+                      <span className="font-mono tabular-nums">{formatBytes(doc.size_bytes)}</span>
                       {doc.status !== 'uploaded' && (
                         <>
                           <span>·</span>
-                          <span>{doc.parent_chunks} 父块 / {doc.child_chunks} 子块</span>
+                          <span className="tabular-nums">{doc.parent_chunks} 父块 / {doc.child_chunks} 子块</span>
                         </>
                       )}
                       <span>·</span>
-                      <span>{formatDateTime(doc.uploaded_at)}</span>
+                      <span className="tabular-nums">{formatDateTime(doc.uploaded_at)}</span>
                     </div>
                     {doc.pages_done != null && doc.pages_total != null && (
-                      <div className="mt-1 text-[11px] text-zinc-500">
+                      <div className="mt-1 font-mono text-[11px] tabular-nums text-on-surface-variant">
                         已解析 {doc.pages_done} / {doc.pages_total} 页
                       </div>
                     )}
                     {doc.error_message && (
-                      <div className="mt-1 text-[11px] text-red-600">
+                      <div className="mt-1 text-[11px] text-error">
                         {doc.error_message}
                       </div>
                     )}
@@ -153,7 +152,7 @@ export function KnowledgeDocumentList({
                     title="移除文档"
                     disabled={doc.status === 'processing' || deleting}
                     onClick={() => onDelete(doc)}
-                    className="rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                    className="cursor-pointer rounded-lg p-1.5 text-on-surface-variant transition-colors hover:bg-error-container hover:text-error disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

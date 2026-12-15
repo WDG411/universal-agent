@@ -38,17 +38,17 @@ export function ConversationHistory({ runtime, turns, kbNameMap }: ConversationH
         (reply) => reply.content.trim() || reply.compliance_violation || reply.progress?.length || reply.tool_calls.length,
       ) && (
         <div className="animate-fade-up flex items-start gap-3.5">
-          <BrandLogo size="xs" variant="subtle" className="mt-0.5 animate-pulse rounded-xl" />
+          <BrandLogo size="xs" variant="subtle" className="mt-0.5 animate-pulse" />
           <div className="flex items-center gap-1.5 pt-2">
-            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-400 [animation-delay:-0.2s]" />
-            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-400 [animation-delay:-0.1s]" />
-            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-blue-400" />
+            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary [animation-delay:-0.2s]" />
+            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary [animation-delay:-0.1s]" />
+            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-primary" />
           </div>
         </div>
       )}
 
       {runtime.errorMessage && (
-        <div className="animate-fade-up rounded-2xl border border-red-200 bg-red-50/80 px-4 py-3 text-xs text-red-700">
+        <div className="animate-fade-up rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-xs text-on-error-container">
           {runtime.errorMessage}
         </div>
       )}

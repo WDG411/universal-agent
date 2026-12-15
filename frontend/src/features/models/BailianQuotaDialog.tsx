@@ -56,7 +56,7 @@ export function BailianQuotaDialog({ platform, onClose }: { platform: ModelPlatf
     <DialogContent
       title={`${platform.name} · 限流配额与定价`}
       description="数据实时来自百炼 /api/v1/models 与 /api/v1/models/limits 接口"
-      className="w-[calc(100vw-2rem)] max-w-4xl max-h-[85dvh] flex flex-col"
+      className="flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-4xl flex-col"
     >
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Input
@@ -78,38 +78,38 @@ export function BailianQuotaDialog({ platform, onClose }: { platform: ModelPlatf
       </div>
 
       {query.isPending && !query.data && (
-        <p role="status" className="py-10 text-center text-sm text-slate-500">正在查询百炼限流与定价信息…</p>
+        <p role="status" className="py-10 text-center text-sm text-on-surface-variant">正在查询百炼限流与定价信息…</p>
       )}
       {query.isError && (
-        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+        <p role="alert" className="rounded-xl border border-error/25 bg-error-container px-3 py-2 text-sm text-on-error-container">
           {query.error.message}
         </p>
       )}
       {query.data && (
-        <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-200/80">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="sticky top-0 bg-slate-50 text-slate-600">
-              <tr className="border-b border-slate-200/80">
-                <th className="px-3 py-2 font-medium">模型</th>
-                <th className="px-3 py-2 font-medium whitespace-nowrap">上下文</th>
-                <th className="px-3 py-2 font-medium">限流配额（QPM / TPM）</th>
-                <th className="px-3 py-2 font-medium">参考单价</th>
+        <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-outline-variant">
+          <table className="w-full border-separate border-spacing-0 text-left text-xs">
+            <thead className="sticky top-0 bg-surface-container-low text-on-surface-variant dark:bg-surface-container">
+              <tr>
+                <th className="border-r border-b border-outline-variant px-3 py-2 font-medium">模型</th>
+                <th className="border-r border-b border-outline-variant px-3 py-2 font-medium whitespace-nowrap">上下文</th>
+                <th className="border-r border-b border-outline-variant px-3 py-2 font-medium">限流配额（QPM / TPM）</th>
+                <th className="border-b border-outline-variant px-3 py-2 font-medium">参考单价</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-3 py-8 text-center text-slate-500">未匹配到模型记录</td>
+                  <td colSpan={4} className="px-3 py-8 text-center text-on-surface-variant">未匹配到模型记录</td>
                 </tr>
               ) : rows.map((item) => (
-                <tr key={item.model} className="hover:bg-slate-50/70">
-                  <td className="px-3 py-2.5">
-                    <div className="font-medium text-slate-900">{item.name}</div>
-                    {item.name !== item.model && <div className="font-mono text-[11px] text-slate-500">{item.model}</div>}
+                <tr key={item.model} className="hover:bg-surface-container-low/70 [&:last-child>td]:border-b-0">
+                  <td className="border-r border-b border-outline-variant px-3 py-2.5">
+                    <div className="font-medium text-on-surface">{item.name}</div>
+                    {item.name !== item.model && <div className="font-mono text-[11px] text-on-surface-variant">{item.model}</div>}
                   </td>
-                  <td className="px-3 py-2.5 whitespace-nowrap tabular-nums text-slate-700">{formatContext(item.context_window)}</td>
-                  <td className="px-3 py-2.5 tabular-nums text-slate-700">{formatLimits(item)}</td>
-                  <td className="px-3 py-2.5 text-slate-600">{formatPrices(item)}</td>
+                  <td className="border-r border-b border-outline-variant px-3 py-2.5 whitespace-nowrap tabular-nums text-on-surface">{formatContext(item.context_window)}</td>
+                  <td className="border-r border-b border-outline-variant px-3 py-2.5 tabular-nums text-on-surface">{formatLimits(item)}</td>
+                  <td className="border-b border-outline-variant px-3 py-2.5 text-on-surface-variant">{formatPrices(item)}</td>
                 </tr>
               ))}
             </tbody>
@@ -117,8 +117,8 @@ export function BailianQuotaDialog({ platform, onClose }: { platform: ModelPlatf
         </div>
       )}
 
-      <div className="mt-4 flex justify-end border-t border-slate-100 pt-3">
-        <Button type="button" variant="outline" onClick={onClose}>关闭</Button>
+      <div className="mt-4 flex justify-end border-t border-outline-variant pt-3">
+        <Button type="button" variant="outline" size="sm" onClick={onClose}>关闭</Button>
       </div>
     </DialogContent>
   );

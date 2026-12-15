@@ -1,4 +1,4 @@
-// 控制台独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，按权限表驱动动态过滤与渲染。
+// 系统控制台视图：支持内嵌于 SettingsLayout（顶部横向子标签栏）或独立运行，按权限表动态过滤与懒加载模块。
 
 import { lazy, Suspense, type ComponentType } from 'react';
 import { ArrowLeft, AudioLines, BarChart3, FileText, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
@@ -53,7 +53,7 @@ const SECTIONS: readonly ConsoleSection[] = [
     icon: BarChart3,
     permission: PERMISSIONS.CONSOLE_ANALYTICS_READ,
     layout: 'scroll',
-    maxWidthClass: 'max-w-6xl px-3 py-4 sm:px-6 sm:py-7 lg:px-8',
+    maxWidthClass: 'max-w-6xl px-3 py-4 sm:px-6 sm:py-6 lg:px-8',
     Component: AnalyticsDashboard,
   },
   {
@@ -83,7 +83,7 @@ const SECTIONS: readonly ConsoleSection[] = [
     icon: Plug,
     permission: PERMISSIONS.CONSOLE_APIS_READ,
     layout: 'scroll',
-    maxWidthClass: 'max-w-5xl px-3 py-4 sm:px-6 sm:py-8',
+    maxWidthClass: 'max-w-5xl px-3 py-4 sm:px-6 sm:py-6',
     Component: ApiManagement,
   },
   {
@@ -93,7 +93,7 @@ const SECTIONS: readonly ConsoleSection[] = [
     icon: FileText,
     permission: PERMISSIONS.SYSTEM_SETTINGS_WRITE,
     layout: 'scroll',
-    maxWidthClass: 'max-w-6xl px-3 py-4 sm:px-6 sm:py-8',
+    maxWidthClass: 'max-w-6xl px-3 py-4 sm:px-6 sm:py-6',
     Component: PromptManagement,
   },
   {
@@ -103,7 +103,7 @@ const SECTIONS: readonly ConsoleSection[] = [
     icon: AudioLines,
     permission: PERMISSIONS.SYSTEM_SETTINGS_WRITE,
     layout: 'scroll',
-    maxWidthClass: 'max-w-5xl px-3 py-4 sm:px-6 sm:py-8',
+    maxWidthClass: 'max-w-5xl px-3 py-4 sm:px-6 sm:py-6',
     Component: TtsEngineManagement,
   },
   {
@@ -130,13 +130,13 @@ const SECTIONS: readonly ConsoleSection[] = [
 
 function ConsoleTabFallback() {
   return (
-    <div className="flex min-h-48 items-center justify-center text-xs text-[#64748B]">
+    <div className="flex min-h-48 items-center justify-center text-xs text-on-surface-variant">
       正在加载模块…
     </div>
   );
 }
 
-export function ConsolePage() {
+export function ConsolePage({ embedded = false }: { embedded?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const user = useAuthStore((s) => s.user);
@@ -155,22 +155,83 @@ export function ConsolePage() {
 
   const ActiveComponent = activeSection.Component;
 
+  const contentArea = allowedSections.length === 0 ? (
+    <main className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-background p-6">
+      <div className="flex max-w-sm flex-col items-center gap-2 rounded-2xl border border-outline-variant bg-surface-container-lowest px-6 py-8 text-center shadow-subtle dark:bg-surface-container-low">
+        <ShieldAlert aria-hidden="true" className="size-8 text-outline" />
+        <p className="font-headline text-sm font-semibold text-on-surface">暂无可访问的管理模块</p>
+        <p className="text-xs text-on-surface-variant">当前账号尚未分配控制台子模块读权限，请联系管理员配置角色权限</p>
+      </div>
+    </main>
+  ) : activeSection.layout === 'scroll' ? (
+    <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
+      <div className={cn('mx-auto', activeSection.maxWidthClass)}>
+        <Suspense fallback={<ConsoleTabFallback />}>
+          <ActiveComponent />
+        </Suspense>
+      </div>
+    </main>
+  ) : (
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      <div className={cn('mx-auto flex min-h-0 w-full flex-1 flex-col', activeSection.maxWidthClass)}>
+        <Suspense fallback={<ConsoleTabFallback />}>
+          <ActiveComponent />
+        </Suspense>
+      </div>
+    </main>
+  );
+
+  if (embedded) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        {allowedSections.length > 0 && (
+          <div className="shrink-0 border-b border-outline-variant bg-surface-container-lowest/80 px-3 py-2 sm:px-6 dark:bg-surface-container-low/80">
+            <nav
+              aria-label="控制台子模块"
+              className="mx-auto flex max-w-6xl flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {allowedSections.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end
+                  replace
+                  state={location.state}
+                  className={({ isActive }) => cn(
+                    'inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30',
+                    isActive
+                      ? 'bg-primary text-on-primary shadow-subtle'
+                      : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
+                  )}
+                >
+                  <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                  {label}
+                </NavLink>
+              ))}
+            </nav>
+          </div>
+        )}
+        {contentArea}
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-[#F8FAFC] sm:flex-row">
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background sm:flex-row">
       <aside
         aria-label="控制台侧栏"
-        className="flex shrink-0 flex-col gap-2 border-b border-[#E2E8F0] bg-white px-3 py-2.5 sm:w-60 sm:gap-4 sm:border-r sm:border-b-0 sm:bg-[#F8FAFC] sm:px-4 sm:py-6"
+        className="flex shrink-0 flex-col gap-2 border-b border-outline-variant bg-surface-container-low px-3 py-2.5 sm:w-60 sm:gap-4 sm:border-r sm:border-b-0 sm:px-4 sm:py-6"
       >
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => navigate(returnTo, { replace: true })}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-full px-2 py-1.5 text-[13px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
           >
             <ArrowLeft aria-hidden="true" className="size-4" />
             返回工作台
           </button>
-          <span className="text-xs font-semibold text-[#64748B] sm:hidden">系统控制台</span>
+          <span className="font-headline text-xs font-semibold text-on-surface-variant sm:hidden">系统控制台</span>
         </div>
 
         <nav
@@ -185,10 +246,10 @@ export function ConsolePage() {
               replace
               state={location.state}
               className={({ isActive }) => cn(
-                'flex shrink-0 items-center gap-2 rounded-lg px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 sm:gap-2.5 sm:py-2',
+                'flex shrink-0 items-center gap-2 rounded-xl px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 sm:gap-2.5 sm:py-2',
                 isActive
-                  ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                  : 'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]',
+                  ? 'bg-primary/14 text-primary'
+                  : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface',
               )}
             >
               <Icon aria-hidden="true" className="size-4 shrink-0" />
@@ -198,31 +259,7 @@ export function ConsolePage() {
         </nav>
       </aside>
 
-      {allowedSections.length === 0 ? (
-        <main className="flex min-h-0 min-w-0 flex-1 items-center justify-center bg-[#F8FAFC] p-6">
-          <div className="flex max-w-sm flex-col items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white px-6 py-8 text-center">
-            <ShieldAlert aria-hidden="true" className="size-8 text-[#94A3B8]" />
-            <p className="text-sm font-medium text-[#0F172A]">暂无可访问的管理模块</p>
-            <p className="text-xs text-[#64748B]">当前账号尚未分配控制台子模块读权限，请联系管理员配置角色权限</p>
-          </div>
-        </main>
-      ) : activeSection.layout === 'scroll' ? (
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#F8FAFC]">
-          <div className={cn('mx-auto', activeSection.maxWidthClass)}>
-            <Suspense fallback={<ConsoleTabFallback />}>
-              <ActiveComponent />
-            </Suspense>
-          </div>
-        </main>
-      ) : (
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#F8FAFC]">
-          <div className={cn('mx-auto flex min-h-0 w-full flex-1 flex-col', activeSection.maxWidthClass)}>
-            <Suspense fallback={<ConsoleTabFallback />}>
-              <ActiveComponent />
-            </Suspense>
-          </div>
-        </main>
-      )}
+      {contentArea}
     </div>
   );
 }

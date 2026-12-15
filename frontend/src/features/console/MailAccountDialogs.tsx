@@ -197,7 +197,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
         >
           <form className="space-y-4" onSubmit={handleSendTest}>
             <div className="space-y-1.5">
-              <label htmlFor="mail-test-to" className="text-xs font-medium text-[#334155]">
+              <label htmlFor="mail-test-to" className="text-xs font-medium text-on-surface">
                 收件测试邮箱
               </label>
               <Input
@@ -227,7 +227,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
         >
           <form className="space-y-3.5" onSubmit={handleSubmit}>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-medium text-[#64748B]">快捷预设：</span>
+              <span className="text-[11px] font-medium text-on-surface-variant">快捷预设：</span>
               {SMTP_PRESETS.map((preset) => (
                 <button
                   key={preset.label}
@@ -237,7 +237,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                     setSmtpPort(String(preset.port));
                     setUseTls(preset.useTls);
                   }}
-                  className="cursor-pointer rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[11px] font-medium text-[#475569] transition-colors hover:border-[#1D4ED8] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
+                  className="cursor-pointer rounded-full border border-outline-variant bg-surface-container-low px-2.5 py-0.5 text-[11px] font-medium text-on-surface-variant transition-colors hover:border-primary hover:bg-primary/10 hover:text-primary"
                 >
                   {preset.label}
                 </button>
@@ -246,7 +246,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <label htmlFor="mail-name" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-name" className="text-xs font-medium text-on-surface">
                   配置名称
                 </label>
                 <Input
@@ -259,7 +259,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                 />
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="mail-priority" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-priority" className="text-xs font-medium text-on-surface">
                   优先级（越小越优先）
                 </label>
                 <Input
@@ -276,7 +276,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1.5 sm:col-span-2">
-                <label htmlFor="mail-host" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-host" className="text-xs font-medium text-on-surface">
                   SMTP 主机
                 </label>
                 <Input
@@ -289,7 +289,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                 />
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="mail-port" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-port" className="text-xs font-medium text-on-surface">
                   端口
                 </label>
                 <Input
@@ -307,7 +307,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <label htmlFor="mail-user" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-user" className="text-xs font-medium text-on-surface">
                   SMTP 登录账号
                 </label>
                 <Input
@@ -322,7 +322,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                 />
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="mail-pass" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-pass" className="text-xs font-medium text-on-surface">
                   SMTP 授权码 / 密码
                 </label>
                 <div className="relative flex items-center">
@@ -342,20 +342,20 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                     disabled={secretBlocked}
                     aria-label={passwordField.revealed ? '隐藏授权码' : '显示授权码'}
                     onClick={passwordField.toggleReveal}
-                    className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="absolute right-2.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {passwordField.revealed ? <EyeOff aria-hidden="true" className="size-3.5" /> : <Eye aria-hidden="true" className="size-3.5" />}
                   </button>
                 </div>
                 {passwordField.decryptError && (
-                  <p role="alert" className="text-xs text-[#DC2626]">{passwordField.decryptError}</p>
+                  <p role="alert" className="text-xs text-error">{passwordField.decryptError}</p>
                 )}
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <label htmlFor="mail-from-email" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-from-email" className="text-xs font-medium text-on-surface">
                   发件人邮箱
                 </label>
                 <Input
@@ -368,7 +368,7 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
                 />
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="mail-from-name" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="mail-from-name" className="text-xs font-medium text-on-surface">
                   发件人显示名
                 </label>
                 <Input
@@ -380,12 +380,12 @@ export function MailAccountDialogs({ editor, defaultTestEmail = '', onClose }: M
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
-              <label className="flex items-center gap-2 text-xs font-medium text-[#334155]">
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-outline-variant bg-surface-container-low px-3 py-2 dark:bg-surface-container">
+              <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
                 <span>启用 TLS / SSL 加密</span>
                 <Switch checked={useTls} onCheckedChange={setUseTls} aria-label="启用 TLS 加密" />
               </label>
-              <label className="flex items-center gap-2 text-xs font-medium text-[#334155]">
+              <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
                 <span>加入发信池</span>
                 <Switch checked={enabled} onCheckedChange={setEnabled} aria-label="启用该发信账号" />
               </label>

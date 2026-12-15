@@ -1,4 +1,4 @@
-// 复用 Radix 弹窗语义和视觉，移动端自适应留白与内部滚动，避免表单溢出视口。
+// 复用 Radix 弹窗语义和暖色调表面层级，移动端自适应留白与内部滚动。
 
 import type { ReactNode } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
@@ -18,27 +18,27 @@ interface DialogContentProps {
 export function DialogContent({ title, description, children, className }: DialogContentProps) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-slate-950/35 backdrop-blur-[3px]" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-inverse-surface/40 backdrop-blur-[3px] dark:bg-black/60" />
       <DialogPrimitive.Content
         className={cn(
-          'fixed top-1/2 left-1/2 z-50 flex max-h-[90dvh] w-[calc(100vw-1.5rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_24px_64px_rgba(15,23,42,0.16)] outline-none sm:w-full sm:p-6',
+          'fixed top-1/2 left-1/2 z-50 flex max-h-[90dvh] w-[calc(100vw-1.5rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest p-4 shadow-float outline-none sm:w-full sm:p-6 dark:bg-surface-container-low',
           className,
         )}
       >
         <div className="mb-3.5 flex shrink-0 items-start justify-between gap-3 sm:mb-4">
           <div className="min-w-0">
-            <DialogPrimitive.Title className="text-base font-semibold tracking-tight text-zinc-950">
+            <DialogPrimitive.Title className="font-headline text-base font-semibold tracking-tight text-on-surface">
               {title}
             </DialogPrimitive.Title>
             {description && (
-              <DialogPrimitive.Description className="mt-1 text-xs leading-relaxed text-zinc-500">
+              <DialogPrimitive.Description className="mt-1 text-xs leading-relaxed text-on-surface-variant">
                 {description}
               </DialogPrimitive.Description>
             )}
           </div>
           <DialogPrimitive.Close
             aria-label="关闭弹窗"
-            className="shrink-0 cursor-pointer rounded-lg p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-800"
+            className="shrink-0 cursor-pointer rounded-full p-1.5 text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface"
           >
             <X className="h-4 w-4" />
           </DialogPrimitive.Close>

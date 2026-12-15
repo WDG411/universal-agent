@@ -1,4 +1,4 @@
-// 单轮对话渲染组件：使用自定义浅比较 memo 隔离历史轮次，流式输出高频更新时避免重复解析历史 Markdown。
+// 单轮对话渲染组件：使用自定义浅比较 memo 隔离历史轮次，适配暖羊皮纸与暖炭黑双主题。
 
 import { memo, useCallback, useMemo } from 'react';
 import { ChevronDown, ShieldAlert } from 'lucide-react';
@@ -61,14 +61,12 @@ function ConversationTurnItemBase({
     () => turn.replies.filter((reply) => reply.progress?.length || reply.tool_calls.length),
     [turn.replies],
   );
-  // 正文到达前展示实时步骤，一旦正文开始显示便折叠过程。
   const showLiveSteps = live && answers.length === 0;
   const elapsed = turn.user?.duration_ms;
   const summary = live
     ? isInterrupted ? '等待你的回复' : '执行中'
     : elapsed != null ? `用时 ${formatElapsed(elapsed)}` : '执行过程';
 
-  // 引用的唯一键来自父块 ID，正文和工具卡片据此统一在右侧侧边栏打开来源标签页。
   const sources = useMemo(() => {
     const map = new Map<string, KnowledgeSource>();
     for (const reply of turn.replies) {
@@ -111,7 +109,7 @@ function ConversationTurnItemBase({
     <div data-conversation-turn={turn.user?.id} className="space-y-4">
       {turn.user && (
         <div className="animate-fade-up flex justify-end">
-          <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl rounded-br-md border border-blue-200/70 bg-blue-50/85 px-4 py-2.5 text-[14.5px] leading-relaxed text-slate-900 shadow-[0_1px_2px_rgba(37,99,235,0.05)]">
+          <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl rounded-br-md border border-outline-variant bg-surface-container px-4 py-2.5 text-[14.5px] leading-relaxed text-on-surface shadow-subtle">
             {turn.user.content}
           </div>
         </div>
@@ -122,15 +120,15 @@ function ConversationTurnItemBase({
           open={showLiveSteps}
           className="group/execution ml-10"
         >
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded py-1 text-sm text-zinc-500 hover:text-zinc-800">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-lg py-1 text-xs font-medium text-on-surface-variant hover:text-on-surface">
             <span>{summary}</span>
-            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 group-open/execution:rotate-180" />
+            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 transition-transform group-open/execution:rotate-180" />
           </summary>
-          <div className="mt-1 space-y-4 border-t border-zinc-200/80 py-3">
+          <div className="mt-1 space-y-3 border-t border-outline-variant py-3">
             {steps.map((reply) => (
               <div key={reply.id} className="space-y-2">
                 {reply.progress?.map((item) => (
-                  <p key={item.progress_id} className="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-800">
+                  <p key={item.progress_id} className="whitespace-pre-wrap break-words text-sm leading-relaxed text-on-surface">
                     {item.text}
                   </p>
                 ))}
@@ -154,23 +152,23 @@ function ConversationTurnItemBase({
         </details>
       )}
       {!steps.length && !live && elapsed != null && (
-        <p className="ml-10 text-sm text-zinc-500">{summary}</p>
+        <p className="ml-10 text-xs text-on-surface-variant">{summary}</p>
       )}
       {answers.map((reply) => (
         <div key={reply.id} className="animate-fade-up flex items-start gap-3.5">
-          <BrandLogo size="xs" variant="subtle" className="mt-0.5 rounded-xl" />
+          <BrandLogo size="xs" variant="subtle" className="mt-0.5" />
           <div className="min-w-0 flex-1 pt-0.5">
             {reply.compliance_violation ? (
               <div
                 role="alert"
-                className="rounded-2xl border border-amber-200/90 bg-amber-50/75 px-4 py-3.5 text-slate-900 shadow-[0_1px_2px_rgba(217,119,6,0.06)]"
+                className="rounded-2xl border border-warning/35 bg-warning/10 px-4 py-3.5 text-on-surface shadow-subtle"
               >
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                  <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-warning/18 text-warning">
                     <ShieldAlert aria-hidden="true" className="size-4" />
                   </span>
                   <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="text-[13.5px] font-semibold text-amber-950">
+                    <div className="text-[13.5px] font-semibold text-on-surface">
                       内容违反世界和平
                     </div>
                     {reply.compliance_violation.violated_rules.length > 0 ? (
@@ -178,14 +176,14 @@ function ConversationTurnItemBase({
                         {reply.compliance_violation.violated_rules.map((rule) => (
                           <span
                             key={rule}
-                            className="inline-flex items-center rounded-md border border-amber-300/80 bg-white/80 px-2.5 py-1 text-[12.5px] font-medium leading-relaxed text-amber-900"
+                            className="inline-flex items-center rounded-md border border-warning/30 bg-surface-container-lowest/80 px-2.5 py-1 text-[12.5px] font-medium leading-relaxed text-on-surface dark:bg-surface-container"
                           >
                             {rule}
                           </span>
                         ))}
                       </div>
                     ) : reply.compliance_violation.notice ? (
-                      <p className="text-[13.5px] leading-relaxed text-amber-900/90">
+                      <p className="text-[13.5px] leading-relaxed text-on-surface-variant">
                         {reply.compliance_violation.notice}
                       </p>
                     ) : null}

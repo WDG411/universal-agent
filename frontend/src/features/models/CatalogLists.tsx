@@ -26,7 +26,7 @@ function RowActions({ name, onEdit, onDelete, children }: {
       <Button variant="ghost" size="icon" className="size-8" aria-label={`编辑 ${name}`} onClick={onEdit}>
         <Pencil aria-hidden="true" className="size-3.5" />
       </Button>
-      <Button variant="ghost" size="icon" className="size-8 hover:text-[#DC2626]" aria-label={`删除 ${name}`} onClick={onDelete}>
+      <Button variant="ghost" size="icon" className="size-8 hover:text-error" aria-label={`删除 ${name}`} onClick={onDelete}>
         <Trash2 aria-hidden="true" className="size-3.5" />
       </Button>
     </div>
@@ -62,7 +62,7 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       sortingFn: (a, b) => byName.compare(a.original.display_name, b.original.display_name),
       meta: { widthClass: 'w-[26%]' } satisfies CatalogColumnMeta,
       cell: ({ row }) => (
-        <span className="font-mono text-[13px] font-medium text-[#0F172A]">{row.original.display_name}</span>
+        <span className="font-mono text-[13px] font-medium text-on-surface">{row.original.display_name}</span>
       ),
     },
     {
@@ -70,14 +70,14 @@ export function ModelList({ catalog, onCreate, onEdit, onDelete, onCreatePlatfor
       header: '平台',
       enableSorting: false,
       meta: { widthClass: 'w-[14%]' } satisfies CatalogColumnMeta,
-      cell: ({ row }) => <span className="text-[13px] text-[#0F172A]">{platformName(row.original)}</span>,
+      cell: ({ row }) => <span className="text-[13px] text-on-surface">{platformName(row.original)}</span>,
     },
     {
       id: 'kind',
       header: '类型',
       enableSorting: false,
       meta: { widthClass: 'w-[10%]' } satisfies CatalogColumnMeta,
-      cell: ({ row }) => <span className="text-[13px] text-[#475569]">{modelKindLabel[row.original.kind]}</span>,
+      cell: ({ row }) => <span className="text-[13px] text-on-surface-variant">{modelKindLabel[row.original.kind]}</span>,
     },
     {
       id: 'quota',
@@ -165,14 +165,14 @@ export function PlatformList({ catalog, onCreate, onEdit, onDelete, onImport, on
       enableSorting: true,
       sortingFn: (a, b) => byName.compare(a.original.name, b.original.name),
       meta: { widthClass: 'w-[30%]' } satisfies CatalogColumnMeta,
-      cell: ({ row }) => <span className="text-[13px] font-medium text-[#0F172A]">{row.original.name}</span>,
+      cell: ({ row }) => <span className="text-[13px] font-medium text-on-surface">{row.original.name}</span>,
     },
     {
       id: 'provider',
       header: '提供商',
       enableSorting: false,
       meta: { widthClass: 'w-[25%]' } satisfies CatalogColumnMeta,
-      cell: ({ row }) => <span className="text-[13px] text-[#0F172A]">{providerName(row.original)}</span>,
+      cell: ({ row }) => <span className="text-[13px] text-on-surface">{providerName(row.original)}</span>,
     },
   ];
 

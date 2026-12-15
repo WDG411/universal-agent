@@ -30,9 +30,9 @@ const LEVEL_OPTIONS = [
 ];
 
 const LEVEL_STYLE: Record<AnnouncementLevel, { label: string; className: string }> = {
-  info: { label: '普通通知', className: 'bg-[#DBEAFE] text-[#1D4ED8]' },
-  warning: { label: '维护提醒', className: 'bg-[#FEF3C7] text-[#B45309]' },
-  important: { label: '重要公告', className: 'bg-[#FEE2E2] text-[#991B1B]' },
+  info: { label: '普通通知', className: 'bg-primary/14 text-primary' },
+  warning: { label: '维护提醒', className: 'bg-warning/15 text-warning' },
+  important: { label: '重要公告', className: 'bg-error-container text-on-error-container' },
 };
 
 interface AnnouncementForm {
@@ -138,8 +138,8 @@ export function AnnouncementManagement() {
         meta: { widthClass: 'w-[40%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
           <div className="mx-auto max-w-[340px] space-y-0.5 text-center">
-            <div className="truncate text-[13px] font-medium text-[#0F172A]">{row.original.title}</div>
-            <div className="truncate text-xs text-[#64748B]">{row.original.content}</div>
+            <div className="truncate text-[13px] font-medium text-on-surface">{row.original.title}</div>
+            <div className="truncate text-xs text-on-surface-variant">{row.original.content}</div>
           </div>
         ),
       },
@@ -173,13 +173,13 @@ export function AnnouncementManagement() {
                 aria-label={`切换公告 ${item.title} 发布状态`}
                 onCheckedChange={(checked) => handleToggle(item, checked)}
               />
-              <span className={cn('text-xs font-medium', item.published ? 'text-[#0F766E]' : 'text-[#64748B]')}>
+              <span className={cn('text-xs font-medium', item.published ? 'text-success' : 'text-on-surface-variant')}>
                 {item.published ? '已发布' : '草稿'}
               </span>
             </div>
           ) : (
-            <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium', item.published ? 'text-[#0F766E]' : 'text-[#64748B]')}>
-              <span aria-hidden="true" className={cn('size-1.5 rounded-full', item.published ? 'bg-[#059669]' : 'bg-slate-400')} />
+            <span className={cn('inline-flex items-center justify-center gap-1.5 text-xs font-medium', item.published ? 'text-success' : 'text-on-surface-variant')}>
+              <span aria-hidden="true" className={cn('size-1.5 rounded-full', item.published ? 'bg-success' : 'bg-outline')} />
               {item.published ? '已发布' : '草稿'}
             </span>
           );
@@ -192,7 +192,7 @@ export function AnnouncementManagement() {
         enableSorting: true,
         meta: { widthClass: 'w-[18%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs whitespace-nowrap text-[#64748B]">
+          <span className="font-mono text-xs whitespace-nowrap tabular-nums text-on-surface-variant">
             {formatDate(row.original.updated_at)}
           </span>
         ),
@@ -222,7 +222,7 @@ export function AnnouncementManagement() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8 hover:text-[#DC2626]"
+                className="size-8 hover:text-error"
                 aria-label={`删除公告 ${item.title}`}
                 title="删除公告"
                 onClick={() => openDelete(item)}
@@ -288,7 +288,7 @@ export function AnnouncementManagement() {
 
   if (listQuery.isPending) {
     return (
-      <div role="status" className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-10 text-center text-sm text-[#64748B]">
+      <div role="status" className="rounded-2xl border border-outline-variant bg-surface-container-lowest px-5 py-10 text-center text-sm text-on-surface-variant dark:bg-surface-container-low">
         正在加载公告列表…
       </div>
     );
@@ -296,7 +296,7 @@ export function AnnouncementManagement() {
 
   if (listQuery.isError) {
     return (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container">
         <span>{getErrorMessage(listQuery.error, '加载公告列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void listQuery.refetch()}>重试</Button>
       </div>
@@ -347,7 +347,7 @@ export function AnnouncementManagement() {
           >
             <form className="space-y-4" onSubmit={handleSubmit}>
               <div className="space-y-1.5">
-                <label htmlFor="announcement-title" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="announcement-title" className="text-xs font-medium text-on-surface">
                   公告标题
                 </label>
                 <Input
@@ -361,7 +361,7 @@ export function AnnouncementManagement() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="announcement-content" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="announcement-content" className="text-xs font-medium text-on-surface">
                   公告内容
                 </label>
                 <textarea
@@ -372,13 +372,13 @@ export function AnnouncementManagement() {
                   rows={4}
                   maxLength={4000}
                   required
-                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+                  className="w-full rounded-xl border border-outline-variant bg-surface-container-low px-3 py-2 text-sm text-on-surface placeholder:text-on-surface-variant/65 focus:border-primary focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary/20 dark:bg-surface-container dark:focus:bg-surface-container-high"
                 />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-medium text-[#334155]">提醒级别</span>
+                  <span className="text-xs font-medium text-on-surface">提醒级别</span>
                   <Select
                     ariaLabel="提醒级别"
                     value={form.level}
@@ -388,7 +388,7 @@ export function AnnouncementManagement() {
                   />
                 </div>
 
-                <label className="flex items-center gap-2 text-xs font-medium text-[#334155]">
+                <label className="flex items-center gap-2 text-xs font-medium text-on-surface">
                   <span>立即发布</span>
                   <Switch checked={form.published} onCheckedChange={(checked) => setField('published', checked)} aria-label="立即发布" />
                 </label>

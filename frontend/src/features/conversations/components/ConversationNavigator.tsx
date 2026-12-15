@@ -235,8 +235,8 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                     aria-current={active ? 'location' : undefined}
                     aria-expanded={previewed}
                     className={cn(
-                      'group relative flex h-6 w-full cursor-pointer items-center rounded-md px-1 outline-none transition-colors hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 [@media(pointer:coarse)]:h-8',
-                      previewed && 'bg-slate-100',
+                      'group relative flex h-6 w-full cursor-pointer items-center rounded-md px-1 outline-none transition-colors hover:bg-surface-container focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary [@media(pointer:coarse)]:h-8',
+                      previewed && 'bg-surface-container',
                     )}
                     onPointerEnter={(event) => { if (event.pointerType !== 'touch') openPreview(item.id); }}
                     onPointerLeave={(event) => { if (event.pointerType !== 'touch') closeAfterPointerMove(item.id, event.currentTarget); }}
@@ -256,9 +256,9 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                     <span aria-hidden="true" className={cn(
                       'h-0.5 rounded-full transition-[width,background-color] motion-reduce:transition-none',
                       width,
-                      active ? 'bg-blue-600' : previewed || bookmarked ? 'bg-blue-400' : 'bg-slate-400/70',
+                      active ? 'bg-primary' : previewed || bookmarked ? 'bg-primary/65' : 'bg-outline/60',
                     )} />
-                    {bookmarked && <span aria-hidden="true" className="absolute right-0.5 size-1 rounded-full bg-blue-500" />}
+                    {bookmarked && <span aria-hidden="true" className="absolute right-0.5 size-1 rounded-full bg-primary" />}
                   </button>
                 </Popover.Anchor>
                 <Popover.Portal>
@@ -269,7 +269,7 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                     collisionPadding={12}
                     hideWhenDetached
                     aria-label="对话轮次预览"
-                    className="z-40 w-[min(21rem,calc(100vw_-_1.5rem))] max-w-[var(--radix-popover-content-available-width)] rounded-xl border border-slate-200 bg-white p-3 shadow-lg shadow-slate-900/10 outline-none"
+                    className="z-40 w-[min(21rem,calc(100vw_-_1.5rem))] max-w-[var(--radix-popover-content-available-width)] rounded-xl border border-outline-variant bg-surface-container-lowest p-3 shadow-float outline-none dark:bg-surface-container-low"
                     onOpenAutoFocus={(event) => event.preventDefault()}
                     onCloseAutoFocus={(event) => event.preventDefault()}
                     onEscapeKeyDown={() => focusTick(index)}
@@ -281,7 +281,7 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                     onFocusCapture={() => clearTimeout(closeTimer.current)}
                   >
                     <div className="flex min-w-0 items-start gap-2">
-                      <p className="line-clamp-1 min-w-0 flex-1 break-words text-sm font-semibold text-slate-900">{question}</p>
+                      <p className="line-clamp-1 min-w-0 flex-1 break-words text-sm font-semibold text-on-surface">{question}</p>
                       {item.bookmarkable !== false && (
                         <button
                           ref={previewed ? bookmarkButton : undefined}
@@ -289,8 +289,8 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                           aria-label={bookmarked ? '移除书签' : '添加书签'}
                           aria-pressed={bookmarked}
                           className={cn(
-                            '-my-1 -mr-1 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-slate-500 outline-none hover:bg-slate-100 hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-blue-500',
-                            bookmarked && 'text-blue-600 hover:text-blue-700',
+                            '-my-1 -mr-1 inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-on-surface-variant outline-none hover:bg-surface-container hover:text-on-surface focus-visible:ring-2 focus-visible:ring-primary',
+                            bookmarked && 'text-primary hover:text-primary',
                           )}
                           onKeyDown={(event) => onBookmarkKeyDown(event, index, item.id)}
                           onClick={() => toggleBookmark(item.id)}
@@ -299,7 +299,7 @@ function NavigatorRail({ items, activeId, onNavigate, storageKey }: NavigatorRai
                         </button>
                       )}
                     </div>
-                    {answer && <p className="mt-1.5 line-clamp-3 break-words text-xs leading-5 text-slate-600">{answer}</p>}
+                    {answer && <p className="mt-1.5 line-clamp-3 break-words text-xs leading-5 text-on-surface-variant">{answer}</p>}
                   </Popover.Content>
                 </Popover.Portal>
               </Popover.Root>

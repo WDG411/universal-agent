@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { getErrorMessage } from '@/shared/api/error';
+import { Button } from '@/shared/components/ui/Button';
 import { useClipboardCopy } from '@/shared/hooks/useClipboardCopy';
 import { useTransportSecretField } from '@/shared/hooks/useTransportSecretField';
 import { useKnowledgeSettings, useUpdateKnowledgeSettings } from './api';
@@ -71,16 +72,16 @@ export function KnowledgeSettings() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-4 rounded-xl border border-[#E2E8F0] bg-white p-6">
+      <div className="flex flex-col gap-4 rounded-2xl border border-outline-variant bg-surface-container-lowest p-6 shadow-subtle dark:bg-surface-container-low">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-headline text-[15px] font-semibold text-[#0F172A]">
+          <h2 className="font-headline text-[15px] font-semibold text-on-surface">
             MinerU 开放平台 Token
           </h2>
           <a
             href="https://mineru.net/apiManage/token"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:underline"
+            className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
           >
             <span>前往 MinerU 获取 Token</span>
             <ExternalLink className="size-3.5" />
@@ -101,7 +102,7 @@ export function KnowledgeSettings() {
               autoComplete="off"
               spellCheck={false}
               disabled={query.isPending || update.isPending || tokenField.blocked}
-              className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-white pr-20 pl-3 font-mono text-xs text-[#0F172A] placeholder:font-sans placeholder:text-[#64748B] focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20 disabled:bg-[#F1F5F9]"
+              className="h-10 w-full rounded-xl border border-outline-variant bg-surface-container-low/70 pr-20 pl-3 font-mono text-xs text-on-surface placeholder:font-sans placeholder:text-on-surface-variant/65 focus:border-primary focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:opacity-60 dark:bg-surface-container dark:focus:bg-surface-container-high"
             />
             <div className="absolute right-2 flex items-center gap-1">
               <button
@@ -110,7 +111,7 @@ export function KnowledgeSettings() {
                 disabled={!tokenField.value || tokenField.blocked}
                 aria-label={tokenField.revealed ? '隐藏 Token' : '显示 Token'}
                 title={tokenField.revealed ? '隐藏 Token' : '显示 Token'}
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {tokenField.revealed ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
               </button>
@@ -120,67 +121,68 @@ export function KnowledgeSettings() {
                 disabled={!trimmed || tokenField.blocked}
                 aria-label="复制 Token"
                 title="复制 Token"
-                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-[#475569] hover:bg-[#F1F5F9] disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex size-7 cursor-pointer items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {copied ? <Check className="size-4 text-[#0F766E]" /> : <Copy className="size-4" />}
+                {copied ? <Check className="size-4 text-success" /> : <Copy className="size-4" />}
               </button>
             </div>
           </div>
 
           {notice && (
-            <p role="status" className="text-xs font-medium text-[#0F766E]">
+            <p role="status" className="text-xs font-medium text-success">
               {notice}
             </p>
           )}
           {errorMessage && (
-            <p role="alert" className="text-xs font-medium text-[#DC2626]">
+            <p role="alert" className="text-xs font-medium text-error">
               {errorMessage}
             </p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-outline-variant pt-3">
           {configured && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={handleClear}
               disabled={update.isPending || tokenField.blocked}
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-white px-3.5 text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#F1F5F9] disabled:opacity-50"
             >
               <Trash2 className="size-3.5" />
               <span>清除 Token</span>
-            </button>
+            </Button>
           )}
-          <button
+          <Button
             type="button"
+            size="sm"
             onClick={handleSave}
             disabled={query.isPending || update.isPending || tokenField.blocked || !hasChanges}
-            className="inline-flex h-9 cursor-pointer items-center rounded-full bg-[#1D4ED8] px-4 text-xs font-medium text-white transition-colors hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
           >
             {update.isPending ? '保存中…' : '保存配置'}
-          </button>
+          </Button>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <section className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-white p-6">
+        <section className="flex flex-col gap-3 rounded-2xl border border-outline-variant bg-surface-container-lowest p-6 shadow-subtle dark:bg-surface-container-low">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#DBEAFE] text-[#1D4ED8]">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/14 text-primary">
                 <FileText className="size-4" />
               </span>
-              <h3 className="font-headline text-[15px] font-semibold text-[#0F172A]">
+              <h3 className="font-headline text-[15px] font-semibold text-on-surface">
                 富格式高精度解析（MinerU）
               </h3>
             </div>
-            <span className="shrink-0 whitespace-nowrap rounded-full bg-[#DBEAFE] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-primary/14 px-2.5 py-0.5 text-[11px] font-medium text-primary">
               需 Token
             </span>
           </div>
-          <p className="text-[13px] text-[#475569]">
+          <p className="text-[13px] text-on-surface-variant">
             独立 Worker 异步调用 MinerU 提取结构化 Markdown，支持复杂版面、表格与公式还原
           </p>
-          <ul className="flex flex-col gap-1 text-[13px] text-[#475569]">
+          <ul className="flex flex-col gap-1 text-[13px] text-on-surface-variant">
             <li>• 超长 PDF（超过 200 页或 200 MB）自动按章节书签分批 OCR</li>
             <li>• 内置解析检查点，中断或重启后从已完成批次继续</li>
             <li>• 解析完成后自动进行标题层级整理与父子分块入库</li>
@@ -189,7 +191,7 @@ export function KnowledgeSettings() {
             {MINERU_FORMATS.map((ext) => (
               <span
                 key={ext}
-                className="rounded bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] text-[#475569]"
+                className="rounded-md bg-surface-container px-2 py-0.5 font-mono text-[11px] text-on-surface-variant"
               >
                 {ext}
               </span>
@@ -197,24 +199,24 @@ export function KnowledgeSettings() {
           </div>
         </section>
 
-        <section className="flex flex-col gap-3 rounded-xl border border-[#E2E8F0] bg-white p-6">
+        <section className="flex flex-col gap-3 rounded-2xl border border-outline-variant bg-surface-container-lowest p-6 shadow-subtle dark:bg-surface-container-low">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#CCFBF1] text-[#115E59]">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-success/14 text-success">
                 <Code2 className="size-4" />
               </span>
-              <h3 className="font-headline text-[15px] font-semibold text-[#0F172A]">
+              <h3 className="font-headline text-[15px] font-semibold text-on-surface">
                 纯文本本地直读
               </h3>
             </div>
-            <span className="shrink-0 whitespace-nowrap rounded-full bg-[#CCFBF1] px-2.5 py-0.5 text-[11px] font-medium text-[#115E59]">
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-success/14 px-2.5 py-0.5 text-[11px] font-medium text-success">
               免 Token
             </span>
           </div>
-          <p className="text-[13px] text-[#475569]">
+          <p className="text-[13px] text-on-surface-variant">
             Markdown 与纯文本文件由后端直接读取 UTF-8 正文，无需依赖任何外部解析服务
           </p>
-          <ul className="flex flex-col gap-1 text-[13px] text-[#475569]">
+          <ul className="flex flex-col gap-1 text-[13px] text-on-surface-variant">
             <li>• 上传并确认分块参数后立即进入向量索引流程</li>
             <li>• 保留原有 Markdown 章节结构用于父块上下文回溯</li>
             <li>• 适合接口文档、笔记、规范手册等结构化文本</li>
@@ -223,7 +225,7 @@ export function KnowledgeSettings() {
             {TEXT_FORMATS.map((ext) => (
               <span
                 key={ext}
-                className="rounded bg-[#CCFBF1] px-2 py-0.5 font-mono text-[11px] text-[#115E59]"
+                className="rounded-md bg-success/12 px-2 py-0.5 font-mono text-[11px] text-success"
               >
                 {ext}
               </span>

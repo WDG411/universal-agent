@@ -1,7 +1,7 @@
 // 知识库侧边栏：展示知识库集合卡片，并托管新建、重命名与删除知识库弹窗。
 
 import { useState } from 'react';
-import { BookOpen, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, FolderPlus, Pencil, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { KnowledgeBaseItem } from '@/protocol/api';
 import { getErrorMessage } from '@/shared/api/error';
@@ -92,18 +92,17 @@ export function KnowledgeBaseSidebar({
 
   return (
     <>
-      {/* 知识库集合列表：移动端顶部可滚动区域，桌面端固定左侧栏 */}
-      <div className="flex max-h-52 w-full shrink-0 flex-col border-b border-slate-200/85 bg-white md:h-full md:max-h-none md:w-72 md:border-r md:border-b-0">
-        <div className="flex h-12 shrink-0 items-center justify-between border-b border-slate-100 px-3.5 md:h-14 md:px-4">
+      <div className="flex max-h-52 w-full shrink-0 flex-col border-b border-outline-variant bg-surface-container-lowest md:h-full md:max-h-none md:w-72 md:border-r md:border-b-0 dark:bg-surface-container-low">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-outline-variant px-3.5 md:h-14 md:px-4">
           <div className="flex items-center gap-2">
-            <BookOpen className="h-4 w-4 text-blue-600" />
-            <h2 className="text-sm font-semibold tracking-tight text-slate-900">知识库集合</h2>
+            <BookOpen className="h-4 w-4 text-primary" />
+            <h2 className="font-headline text-sm font-semibold tracking-tight text-on-surface">知识库集合</h2>
           </div>
 
           <DialogRoot open={createOpen} onOpenChange={setCreateOpen}>
             <DialogTrigger asChild>
-              <Button size="sm" className="h-7 rounded-lg px-2.5 text-xs">
-                <Plus className="h-3.5 w-3.5" />
+              <Button size="sm" className="h-7 px-2.5 text-xs">
+                <FolderPlus className="h-3.5 w-3.5" />
                 新建
               </Button>
             </DialogTrigger>
@@ -113,7 +112,7 @@ export function KnowledgeBaseSidebar({
             >
               <div className="space-y-4">
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  <label className="mb-1.5 block text-xs font-medium text-on-surface">
                     知识库名称
                   </label>
                   <Input
@@ -124,7 +123,7 @@ export function KnowledgeBaseSidebar({
                   />
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  <label className="mb-1.5 block text-xs font-medium text-on-surface">
                     用途说明（可选）
                   </label>
                   <Input
@@ -150,17 +149,17 @@ export function KnowledgeBaseSidebar({
           </DialogRoot>
         </div>
 
-        <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5 md:p-3">
+        <div className="flex-1 space-y-2 overflow-y-auto p-2.5 md:p-3">
           {isLoading && (
             <div className="space-y-2 p-1">
               {[1, 2].map((i) => (
-                <div key={i} className="h-16 animate-pulse rounded-xl bg-zinc-100 md:h-20" />
+                <div key={i} className="h-16 animate-pulse rounded-xl bg-surface-container-high/70 md:h-20" />
               ))}
             </div>
           )}
 
           {!isLoading && knowledgeBases.length === 0 && (
-            <div className="px-3 py-6 text-center text-xs text-zinc-400 md:py-10">
+            <div className="px-3 py-6 text-center text-xs text-on-surface-variant md:py-10">
               暂无知识库，点击右上角「新建」
             </div>
           )}
@@ -177,12 +176,12 @@ export function KnowledgeBaseSidebar({
                 className={cn(
                   'group relative cursor-pointer rounded-xl border p-2.5 transition-all md:p-3',
                   selected
-                    ? 'border-blue-300/80 bg-blue-50/55 shadow-[0_2px_8px_rgba(37,99,235,0.06)] ring-1 ring-blue-500/15'
-                    : 'border-slate-200/75 bg-white hover:border-slate-300 hover:bg-slate-50/60',
+                    ? 'border-primary/50 bg-primary/8 shadow-subtle ring-1 ring-primary/15'
+                    : 'border-outline-variant bg-surface-container-low/60 hover:border-outline hover:bg-surface-container dark:bg-surface-container',
                 )}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-zinc-900">{kb.name}</span>
+                  <span className="truncate text-xs font-semibold text-on-surface">{kb.name}</span>
                   <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100">
                     <button
                       type="button"
@@ -192,7 +191,7 @@ export function KnowledgeBaseSidebar({
                         e.stopPropagation();
                         openEditKb(kb);
                       }}
-                      className="cursor-pointer rounded-md p-1 text-zinc-400 transition-colors hover:bg-blue-50 hover:text-[#1D4ED8]"
+                      className="cursor-pointer rounded-md p-1 text-on-surface-variant transition-colors hover:bg-primary/12 hover:text-primary"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
@@ -204,27 +203,27 @@ export function KnowledgeBaseSidebar({
                         e.stopPropagation();
                         setPendingDeleteKb(kb);
                       }}
-                      className="cursor-pointer rounded-md p-1 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                      className="cursor-pointer rounded-md p-1 text-on-surface-variant transition-colors hover:bg-error-container hover:text-error"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
                   </div>
                 </div>
-                <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-500">
+                <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-on-surface-variant">
                   {kb.description || '未填写描述'}
                 </p>
-                <div className="mt-2 flex items-center gap-2 text-[10px] text-zinc-400 md:mt-2.5">
-                  <span>{docs.length} 篇文档</span>
+                <div className="mt-2 flex items-center gap-2 text-[10px] text-on-surface-variant md:mt-2.5">
+                  <span className="tabular-nums">{docs.length} 篇文档</span>
                   <span>·</span>
                   <span>{kb.config.hybrid_bm25 ? 'Dense + BM25' : 'Dense'}</span>
                 </div>
-                <div className="mt-2 hidden items-center gap-3 border-t border-zinc-100 pt-2 text-[10px] text-zinc-400 md:flex">
+                <div className="mt-2 hidden items-center gap-3 border-t border-outline-variant/60 pt-2 text-[10px] text-on-surface-variant md:flex">
                   <span>
-                    父章节块 <span className="font-semibold text-zinc-700">{parentChunks}</span>
+                    父章节块 <span className="font-mono font-semibold tabular-nums text-on-surface">{parentChunks}</span>
                   </span>
-                  <span className="h-2.5 w-px bg-zinc-200" />
+                  <span className="h-2.5 w-px bg-outline-variant" />
                   <span>
-                    子向量块 <span className="font-semibold text-zinc-700">{childChunks}</span>
+                    子向量块 <span className="font-mono font-semibold tabular-nums text-on-surface">{childChunks}</span>
                   </span>
                 </div>
               </div>
@@ -248,7 +247,7 @@ export function KnowledgeBaseSidebar({
             }}
           >
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+              <label className="mb-1.5 block text-xs font-medium text-on-surface">
                 知识库名称
               </label>
               <Input
@@ -260,7 +259,7 @@ export function KnowledgeBaseSidebar({
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+              <label className="mb-1.5 block text-xs font-medium text-on-surface">
                 用途说明（可选）
               </label>
               <Input
@@ -306,8 +305,8 @@ export function KnowledgeBaseSidebar({
             </Button>
             <Button
               size="sm"
+              variant="danger"
               disabled={deleteKbMutation.isPending}
-              className="bg-red-600 text-white hover:bg-red-700"
               onClick={() => {
                 if (!pendingDeleteKb) return;
                 const target = pendingDeleteKb;

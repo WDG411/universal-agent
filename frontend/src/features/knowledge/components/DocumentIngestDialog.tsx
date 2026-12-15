@@ -13,7 +13,7 @@ import { useIngestKnowledgeDocument, useRecommendDocumentChunking } from '../api
 function ChunkingSummary({ config }: { config: ChunkingConfig }) {
   const label = config.chunk_strategy === 'parent_child_markdown' ? '按章节做父子分块' : '固定窗口递归切分';
   return (
-    <span className="mt-1 block text-xs leading-relaxed text-zinc-600">
+    <span className="mt-1 block text-xs leading-relaxed text-on-surface-variant">
       {label} · 子块 {config.child_chunk_size} 字符 · 重叠 {config.child_chunk_overlap} 字符
     </span>
   );
@@ -42,7 +42,6 @@ export function DocumentIngestDialog({
   const effectiveEmbedding = embeddingOptions.some((opt) => opt.value === selectedEmbedding)
     ? selectedEmbedding
     : embeddingOptions[0]?.value ?? '';
-  // 仅待入库文档允许提交。判断服务端状态可以兼容另一个页面先确认的情况。
   const canSubmit = !ingest.isPending && document.status === 'uploaded' && Boolean(effectiveEmbedding);
 
   function confirmIngestion(event: FormEvent<HTMLFormElement>) {
@@ -68,10 +67,10 @@ export function DocumentIngestDialog({
       <DialogContent title="确认文档入库" description={document.name} className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-auto break-words">
         <form onSubmit={confirmIngestion} className="space-y-4">
           <fieldset disabled={ingest.isPending || document.status !== 'uploaded'} className="space-y-2">
-            <legend className="mb-2 text-xs font-medium text-zinc-700">分块策略</legend>
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-zinc-200 p-3 text-sm">
+            <legend className="mb-2 text-xs font-medium text-on-surface">分块策略</legend>
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-outline-variant bg-surface-container-low/60 p-3 text-sm text-on-surface">
               <input
-                className="mt-0.5 accent-indigo-600"
+                className="mt-0.5 accent-primary"
                 type="radio"
                 name="chunking"
                 checked={!useRecommendation}
@@ -83,9 +82,9 @@ export function DocumentIngestDialog({
               </span>
             </label>
             {suggestion ? (
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-zinc-200 p-3 text-sm">
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-outline-variant bg-surface-container-low/60 p-3 text-sm text-on-surface">
                 <input
-                  className="mt-0.5 accent-indigo-600"
+                  className="mt-0.5 accent-primary"
                   type="radio"
                   name="chunking"
                   checked={useRecommendation}
@@ -94,7 +93,7 @@ export function DocumentIngestDialog({
                 <span>
                   <span className="font-medium">使用模型建议</span>
                   <ChunkingSummary config={suggestion.chunking} />
-                  <span className="mt-2 block text-xs leading-relaxed text-zinc-600">{suggestion.reason}</span>
+                  <span className="mt-2 block text-xs leading-relaxed text-on-surface-variant">{suggestion.reason}</span>
                 </span>
               </label>
             ) : (
@@ -110,14 +109,14 @@ export function DocumentIngestDialog({
               </Button>
             )}
             {advisor.isError && (
-              <p role="status" className="text-xs leading-relaxed text-zinc-600">
+              <p role="status" className="text-xs leading-relaxed text-on-surface-variant">
                 {getErrorMessage(advisor.error, '生成建议失败，可以继续使用默认配置')}
               </p>
             )}
           </fieldset>
 
           <div>
-            <div className="mb-1.5 text-xs font-medium text-zinc-700">本次入库向量模型</div>
+            <div className="mb-1.5 text-xs font-medium text-on-surface">本次入库向量模型</div>
             <Select
               ariaLabel="本次入库向量模型"
               value={effectiveEmbedding}
@@ -129,7 +128,7 @@ export function DocumentIngestDialog({
           </div>
 
           {ingest.isError && (
-            <p role="alert" className="text-xs leading-relaxed text-red-600">
+            <p role="alert" className="text-xs leading-relaxed text-error">
               {getErrorMessage(ingest.error, '提交入库失败，请重试')}
             </p>
           )}

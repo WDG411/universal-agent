@@ -52,10 +52,10 @@ export function KnowledgeChunkSettingsForm({
     <form onSubmit={onSubmit}>
       <fieldset
         disabled={disabled}
-        className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-200 bg-white p-4 sm:grid-cols-2 sm:gap-5 sm:p-5"
+        className="grid grid-cols-1 gap-4 rounded-2xl border border-outline-variant bg-surface-container-lowest p-4 shadow-subtle sm:grid-cols-2 sm:gap-5 sm:p-5 dark:bg-surface-container-low"
       >
         <div>
-          <div className="mb-1.5 text-xs font-medium text-zinc-700">文档切分模式</div>
+          <div className="mb-1.5 text-xs font-medium text-on-surface">文档切分模式</div>
           <Select
             value={draft.strategy}
             onValueChange={(value) => onChange({ ...draft, strategy: value as ChunkStrategy })}
@@ -63,7 +63,7 @@ export function KnowledgeChunkSettingsForm({
           />
         </div>
         <div>
-          <div className="mb-1.5 text-xs font-medium text-zinc-700">默认向量模型（选填）</div>
+          <div className="mb-1.5 text-xs font-medium text-on-surface">默认向量模型（选填）</div>
           <Select
             value={draft.embeddingModel}
             disabled={!hasEmbeddingModels}
@@ -72,7 +72,7 @@ export function KnowledgeChunkSettingsForm({
             onValueChange={(value) => onChange({ ...draft, embeddingModel: value })}
           />
         </div>
-        <label className="text-xs font-medium text-zinc-700">
+        <label className="text-xs font-medium text-on-surface">
           子块最大长度
           <Input
             className="mt-1.5"
@@ -84,7 +84,7 @@ export function KnowledgeChunkSettingsForm({
             onChange={(event) => onChange({ ...draft, size: event.target.value })}
           />
         </label>
-        <label className="text-xs font-medium text-zinc-700">
+        <label className="text-xs font-medium text-on-surface">
           子块重叠长度
           <Input
             className="mt-1.5"
@@ -97,7 +97,7 @@ export function KnowledgeChunkSettingsForm({
           />
         </label>
         <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
-          <p className="text-xs text-zinc-500">仅作为新文档入库预设，单份文档确认入库时可独立选择向量模型</p>
+          <p className="text-xs text-on-surface-variant">仅作为新文档入库预设，单份文档确认入库时可独立选择向量模型</p>
           <Button type="submit" size="sm" disabled={!hasChanges}>
             {isSaving ? '保存中…' : '保存入库设置'}
           </Button>

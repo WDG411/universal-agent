@@ -108,10 +108,10 @@ export function RoleManagement() {
           return (
             <div className="inline-flex flex-col items-center gap-0.5">
               <div className="inline-flex items-center gap-1.5">
-                {item.code === 'admin' && <ShieldCheck aria-hidden="true" className="size-3.5 text-[#1D4ED8]" />}
-                <span className="text-[13px] font-medium text-[#0F172A]">{item.name}</span>
+                {item.code === 'admin' && <ShieldCheck aria-hidden="true" className="size-3.5 text-primary" />}
+                <span className="text-[13px] font-medium text-on-surface">{item.name}</span>
               </div>
-              <span className="font-mono text-[11px] text-[#64748B]">{item.code}</span>
+              <span className="font-mono text-[11px] text-on-surface-variant">{item.code}</span>
             </div>
           );
         },
@@ -126,8 +126,8 @@ export function RoleManagement() {
             className={cn(
               'inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
               row.original.is_system
-                ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                : 'bg-[#F1F5F9] text-[#475569]',
+                ? 'bg-primary/14 text-primary'
+                : 'bg-surface-container text-on-surface-variant',
             )}
           >
             {row.original.is_system ? '系统内置' : '自定义'}
@@ -140,7 +140,7 @@ export function RoleManagement() {
         enableSorting: false,
         meta: { widthClass: 'w-[28%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <p className="mx-auto max-w-[260px] truncate text-xs text-[#475569]" title={row.original.description}>
+          <p className="mx-auto max-w-[260px] truncate text-xs text-on-surface-variant" title={row.original.description}>
             {row.original.description || '—'}
           </p>
         ),
@@ -151,7 +151,7 @@ export function RoleManagement() {
         enableSorting: false,
         meta: { widthClass: 'w-[14%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="inline-flex items-center rounded-full bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-xs font-medium text-[#334155] ring-1 ring-[#E2E8F0]">
+          <span className="inline-flex items-center rounded-full bg-surface-container-low px-2.5 py-0.5 font-mono text-xs font-medium tabular-nums text-on-surface ring-1 ring-outline-variant dark:bg-surface-container">
             {row.original.permissions.length} 项
           </span>
         ),
@@ -163,7 +163,7 @@ export function RoleManagement() {
         enableSorting: true,
         meta: { widthClass: 'w-[12%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <span className="font-mono text-xs text-[#475569]">{row.original.user_count}</span>
+          <span className="font-mono text-xs tabular-nums text-on-surface-variant">{row.original.user_count}</span>
         ),
       },
     ];
@@ -191,7 +191,7 @@ export function RoleManagement() {
               <Button
                 variant="ghost"
                 size="icon"
-                className="size-8 hover:text-[#DC2626]"
+                className="size-8 hover:text-error"
                 disabled={item.is_system}
                 aria-label={`删除角色 ${item.name}`}
                 title={item.is_system ? '系统内置角色不可删除' : '删除角色'}
@@ -263,7 +263,7 @@ export function RoleManagement() {
 
   if (rolesQuery.isPending) {
     return (
-      <div role="status" className="rounded-xl border border-[#E2E8F0] bg-white px-5 py-10 text-center text-sm text-[#64748B]">
+      <div role="status" className="rounded-2xl border border-outline-variant bg-surface-container-lowest px-5 py-10 text-center text-sm text-on-surface-variant dark:bg-surface-container-low">
         正在加载角色列表…
       </div>
     );
@@ -271,7 +271,7 @@ export function RoleManagement() {
 
   if (rolesQuery.isError) {
     return (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container">
         <span>{getErrorMessage(rolesQuery.error, '加载角色列表失败')}</span>
         <Button size="sm" variant="outline" onClick={() => void rolesQuery.refetch()}>重试</Button>
       </div>
@@ -325,7 +325,7 @@ export function RoleManagement() {
             <form className="space-y-4" onSubmit={handleSubmit}>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <label htmlFor="role-code" className="text-xs font-medium text-[#334155]">
+                  <label htmlFor="role-code" className="text-xs font-medium text-on-surface">
                     角色标识
                   </label>
                   <Input
@@ -340,7 +340,7 @@ export function RoleManagement() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <label htmlFor="role-name" className="text-xs font-medium text-[#334155]">
+                  <label htmlFor="role-name" className="text-xs font-medium text-on-surface">
                     角色名称
                   </label>
                   <Input
@@ -355,7 +355,7 @@ export function RoleManagement() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="role-desc" className="text-xs font-medium text-[#334155]">
+                <label htmlFor="role-desc" className="text-xs font-medium text-on-surface">
                   角色说明
                 </label>
                 <Input

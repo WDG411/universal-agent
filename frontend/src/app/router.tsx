@@ -10,8 +10,29 @@ import { BrandLogo } from '@/shared/components/ui/BrandLogo';
 import { Button } from '@/shared/components/ui/Button';
 
 const AppLayout = lazy(() => import('./AppLayout').then((m) => ({ default: m.AppLayout })));
-const ConsolePage = lazy(() => import('@/features/console/ConsolePage').then((m) => ({ default: m.ConsolePage })));
 const SettingsLayout = lazy(() => import('./SettingsLayout').then((m) => ({ default: m.SettingsLayout })));
+
+const SETTINGS_PATHS = [
+  '/settings',
+  '/settings/account',
+  '/settings/models',
+  '/settings/knowledge',
+  '/settings/appearance',
+  '/settings/voice',
+  '/settings/update',
+  '/settings/legal',
+] as const;
+
+const CONSOLE_PATHS = [
+  '/console',
+  '/console/analytics',
+  '/console/roles',
+  '/console/apis',
+  '/console/prompts',
+  '/console/tts',
+  '/console/mail',
+  '/console/announcements',
+] as const;
 
 export function AppRouter() {
   const token = useAuthStore((s) => s.token);
@@ -23,10 +44,10 @@ export function AppRouter() {
 
   if (!initialized) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3.5 bg-[#f8fafc]">
+      <div className="flex h-full flex-col items-center justify-center gap-3.5 bg-background">
         <BrandLogo size="md" />
-        <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+        <div className="flex items-center gap-2 text-xs font-medium text-on-surface-variant">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           <span>正在校验登录状态...</span>
         </div>
       </div>
@@ -35,12 +56,12 @@ export function AppRouter() {
 
   if (token && !user && bootstrapError) {
     return (
-      <div className="flex h-full flex-col items-center justify-center bg-[#f8fafc] p-6">
-        <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
+      <div className="flex h-full flex-col items-center justify-center bg-background p-6">
+        <div className="flex w-full max-w-sm flex-col items-center gap-4 rounded-2xl border border-outline-variant bg-surface-container-lowest p-6 text-center shadow-subtle dark:bg-surface-container-low">
           <BrandLogo size="md" />
           <div className="space-y-1">
-            <h1 className="text-sm font-semibold text-slate-900">连接服务暂时不可用</h1>
-            <p className="text-xs leading-relaxed text-slate-500">{bootstrapError}</p>
+            <h1 className="font-headline text-sm font-semibold text-on-surface">连接服务暂时不可用</h1>
+            <p className="text-xs leading-relaxed text-on-surface-variant">{bootstrapError}</p>
           </div>
           <div className="flex w-full items-center justify-center gap-2 pt-1">
             <Button size="sm" onClick={() => void bootstrap()}>
@@ -56,45 +77,50 @@ export function AppRouter() {
   }
 
   const isAuthenticated = Boolean(token && user);
+  const canAccessConsole = hasPermission(user, PERMISSIONS.CONSOLE_ACCESS);
 
   return (
     <BrowserRouter>
-      <Suspense fallback={<div className="flex h-full items-center justify-center bg-[#f8fafc]"><Loader2 className="h-5 w-5 animate-spin text-blue-600" /></div>}>
-      <Routes>
-        <Route
-          path="/login"
-          element={isAuthenticated ? <Navigate to="/" replace /> : <AuthPage />}
-        />
-        <Route
-          path="/"
-          element={isAuthenticated ? <AppLayout /> : <Navigate to="/login" replace />}
-        />
-        <Route
-          path="/threads/:threadId"
-          element={isAuthenticated ? <AppLayout /> : <Navigate to="/login" replace />}
-        />
-        <Route
-          path="/knowledge"
-          element={isAuthenticated ? <AppLayout /> : <Navigate to="/login" replace />}
-        />
-        <Route path="/settings" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
-        <Route path="/settings/knowledge" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
-        <Route path="/settings/voice" element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />} />
-        {['/console', '/console/analytics', '/console/roles', '/console/apis', '/console/prompts', '/console/tts', '/console/mail', '/console/announcements'].map((consolePath) => (
+      <Suspense fallback={<div className="flex h-full items-center justify-center bg-background"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>}>
+        <Routes>
           <Route
-            key={consolePath}
-            path={consolePath}
-            element={
-              !isAuthenticated
-                ? <Navigate to="/login" replace />
-                : hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
-                  ? <ConsolePage />
-                  : <Navigate to="/" replace />
-            }
+            path="/login"
+            element={isAuthenticated ? <Navigate to="/" replace /> : <AuthPage />}
           />
-        ))}
-        <Route path="*" element={<Navigate to={isAuthenticated ? '/' : '/login'} replace />} />
-      </Routes>
+          <Route
+            path="/"
+            element={isAuthenticated ? <AppLayout /> : <Navigate to="/login" replace />}
+          />
+          <Route
+            path="/threads/:threadId"
+            element={isAuthenticated ? <AppLayout /> : <Navigate to="/login" replace />}
+          />
+          <Route
+            path="/knowledge"
+            element={isAuthenticated ? <AppLayout /> : <Navigate to="/login" replace />}
+          />
+          {SETTINGS_PATHS.map((settingsPath) => (
+            <Route
+              key={settingsPath}
+              path={settingsPath}
+              element={isAuthenticated ? <SettingsLayout /> : <Navigate to="/login" replace />}
+            />
+          ))}
+          {CONSOLE_PATHS.map((consolePath) => (
+            <Route
+              key={consolePath}
+              path={consolePath}
+              element={
+                !isAuthenticated
+                  ? <Navigate to="/login" replace />
+                  : canAccessConsole
+                    ? <SettingsLayout />
+                    : <Navigate to="/settings" replace />
+              }
+            />
+          ))}
+          <Route path="*" element={<Navigate to={isAuthenticated ? '/' : '/login'} replace />} />
+        </Routes>
       </Suspense>
     </BrowserRouter>
   );

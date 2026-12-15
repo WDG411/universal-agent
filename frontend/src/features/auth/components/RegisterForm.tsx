@@ -114,7 +114,7 @@ export function RegisterForm() {
   return (
     <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-4">
       <div>
-        <label htmlFor="auth-username" className="mb-1.5 block text-xs font-medium text-[#0F172A]">
+        <label htmlFor="auth-username" className="mb-1.5 block text-xs font-medium text-on-surface">
           用户名
         </label>
         <div className="relative">
@@ -135,29 +135,29 @@ export function RegisterForm() {
             autoFocus
             autoComplete="username"
             className={cn(
-              'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 px-3.5 pr-9 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
+              'h-11 w-full rounded-xl border bg-surface-container-low/70 px-3.5 pr-9 text-sm text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-high',
               inputToneClass(Boolean(fieldErrors.username), usernameStatus === 'available'),
             )}
           />
           <AvailabilityStatusIcon status={usernameStatus} hasError={Boolean(fieldErrors.username)} />
         </div>
         {fieldErrors.username ? (
-          <p id="auth-username-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+          <p id="auth-username-error" role="alert" className="mt-1 text-xs text-error">
             {fieldErrors.username}
           </p>
         ) : usernameStatus === 'available' ? (
-          <p className="mt-1 text-xs text-[#059669]">该用户名可以使用</p>
+          <p className="mt-1 text-xs text-success">该用户名可以使用</p>
         ) : null}
       </div>
 
       <div>
-        <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-[#0F172A]">
+        <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-on-surface">
           邮箱
         </label>
         <div className="relative">
           <Mail
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-[#64748B]"
+            className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-on-surface-variant"
           />
           <input
             id="auth-email"
@@ -176,25 +176,25 @@ export function RegisterForm() {
             placeholder="name@example.com"
             autoComplete="email"
             className={cn(
-              'h-11 w-full rounded-lg border bg-[#F1F5F9]/40 pr-9 pl-10 text-sm text-[#0F172A] placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2',
+              'h-11 w-full rounded-xl border bg-surface-container-low/70 pr-9 pl-10 text-sm text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-high',
               inputToneClass(Boolean(fieldErrors.email), emailStatus === 'available'),
             )}
           />
           <AvailabilityStatusIcon status={emailStatus} hasError={Boolean(fieldErrors.email)} />
         </div>
         {fieldErrors.email ? (
-          <p id="auth-email-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+          <p id="auth-email-error" role="alert" className="mt-1 text-xs text-error">
             {fieldErrors.email}
           </p>
         ) : notice ? (
-          <p role="status" className="mt-1 text-xs text-[#059669]">
+          <p role="status" className="mt-1 text-xs text-success">
             {notice}
           </p>
         ) : null}
       </div>
 
       <div>
-        <label htmlFor="auth-email-code" className="mb-1.5 block text-xs font-medium text-[#0F172A]">
+        <label htmlFor="auth-email-code" className="mb-1.5 block text-xs font-medium text-on-surface">
           邮箱验证码
         </label>
         <div className="flex gap-2">
@@ -214,7 +214,7 @@ export function RegisterForm() {
             maxLength={6}
             autoComplete="one-time-code"
             className={cn(
-              'h-11 min-w-0 flex-1 rounded-lg border bg-[#F1F5F9]/40 px-3 font-mono text-sm tracking-widest text-[#0F172A] placeholder:font-sans placeholder:tracking-normal placeholder:text-[#64748B] transition-colors focus:bg-white focus:outline-none focus:ring-2 sm:px-3.5',
+              'h-11 min-w-0 flex-1 rounded-xl border bg-surface-container-low/70 px-3 font-mono text-sm tracking-widest text-on-surface placeholder:font-sans placeholder:tracking-normal placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 sm:px-3.5 dark:bg-surface-container dark:focus:bg-surface-container-high',
               inputToneClass(Boolean(fieldErrors.emailCode)),
             )}
           />
@@ -228,7 +228,7 @@ export function RegisterForm() {
                 onFormError: setFormError,
               })
             }
-            className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#CBD5E1] bg-white px-3 text-xs font-medium whitespace-nowrap text-[#1D4ED8] transition-colors hover:border-[#1D4ED8] hover:bg-[#EFF6FF] disabled:cursor-not-allowed disabled:border-[#E2E8F0] disabled:bg-[#F8FAFC] disabled:text-[#94A3B8] sm:px-3.5"
+            className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-outline-variant bg-surface-container-lowest px-3 text-xs font-medium whitespace-nowrap text-primary transition-colors hover:border-primary hover:bg-primary/8 disabled:cursor-not-allowed disabled:bg-surface-container disabled:text-on-surface-variant/50 sm:px-3.5 dark:bg-surface-container"
           >
             {sendingCode ? (
               <Loader2 className="size-3.5 animate-spin" />
@@ -240,7 +240,7 @@ export function RegisterForm() {
           </button>
         </div>
         {fieldErrors.emailCode ? (
-          <p id="auth-email-code-error" role="alert" className="mt-1 text-xs text-[#DC2626]">
+          <p id="auth-email-code-error" role="alert" className="mt-1 text-xs text-error">
             {fieldErrors.emailCode}
           </p>
         ) : null}
@@ -287,7 +287,7 @@ export function RegisterForm() {
       <button
         type="submit"
         disabled={submitting || passwordMismatch || usernameStatus === 'taken' || emailStatus === 'taken'}
-        className="group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#1D4ED8] text-[13px] font-medium text-white transition-colors hover:bg-[#2563EB] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+        className="group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary text-[13px] font-medium text-on-primary shadow-subtle transition-colors duration-150 hover:bg-primary-container hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:bg-surface-container-high disabled:text-on-surface-variant/50"
       >
         {submitting ? (
           <>

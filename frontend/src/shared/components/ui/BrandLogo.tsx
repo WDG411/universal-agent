@@ -1,4 +1,4 @@
-// 统一的矢量品牌徽标，在登录页、侧边栏、空状态与加载页复用。
+// 统一的暖陶土品牌徽标，在登录页、侧边栏、空状态与加载页复用。
 
 import { cn } from '@/shared/lib/cn';
 
@@ -12,15 +12,15 @@ interface BrandLogoProps {
 }
 
 const containerSize: Record<BrandLogoSize, string> = {
-  xs: 'h-7 w-7 rounded-lg',
-  sm: 'h-8 w-8 rounded-xl',
-  md: 'h-10 w-10 rounded-xl',
+  xs: 'h-7 w-7 rounded-full',
+  sm: 'h-8 w-8 rounded-full',
+  md: 'h-10 w-10 rounded-2xl',
   lg: 'h-12 w-12 rounded-2xl',
 };
 
 const iconSize: Record<BrandLogoSize, string> = {
-  xs: 'h-4 w-4',
-  sm: 'h-4.5 w-4.5',
+  xs: 'h-3.5 w-3.5',
+  sm: 'h-4 w-4',
   md: 'h-5 w-5',
   lg: 'h-6 w-6',
 };
@@ -33,13 +33,13 @@ export function BrandLogo({ size = 'md', variant = 'brand', className }: BrandLo
         'relative inline-flex shrink-0 items-center justify-center overflow-hidden select-none',
         containerSize[size],
         variant === 'brand'
-          ? 'bg-gradient-to-br from-blue-600 via-indigo-600 to-violet-600 text-white shadow-[0_6px_18px_rgba(37,99,235,0.28)] ring-1 ring-white/20'
-          : 'border border-slate-200/90 bg-white text-blue-600 shadow-[0_2px_8px_rgba(15,23,42,0.06)]',
+          ? 'bg-primary text-on-primary ring-1 ring-outline-variant/40 shadow-subtle'
+          : 'border border-outline-variant bg-surface-container-lowest text-primary shadow-subtle',
         className,
       )}
     >
       {variant === 'brand' && (
-        <span className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_25%_20%,rgba(255,255,255,0.34),transparent_58%)]" />
+        <span className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_25%_20%,rgba(255,255,255,0.24),transparent_60%)]" />
       )}
       <svg
         viewBox="0 0 24 24"
@@ -47,7 +47,6 @@ export function BrandLogo({ size = 'md', variant = 'brand', className }: BrandLo
         className={cn('relative z-10', iconSize[size])}
         xmlns="http://www.w3.org/2000/svg"
       >
-        {/* 几何星棱与轨道环，象征智能体路由编排与知识节点连接 */}
         <path
           d="M12 3.2L14.45 9.55L20.8 12L14.45 14.45L12 20.8L9.55 14.45L3.2 12L9.55 9.55L12 3.2Z"
           fill="currentColor"

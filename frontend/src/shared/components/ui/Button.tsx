@@ -1,4 +1,4 @@
-// 保留 HTML 按钮属性，集中复用大小、视觉变体、禁用和交互反馈。
+// 保留 HTML 按钮属性，集中复用大小、暖陶土/暖纸面语义变体、禁用与交互反馈。
 
 import type { ButtonHTMLAttributes } from 'react';
 import { cn } from '@/shared/lib/cn';
@@ -13,17 +13,17 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-[#1D4ED8] text-white shadow-[0_1px_2px_rgba(29,78,216,0.18)] hover:bg-[#2563EB] active:scale-[0.985] disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none',
+    'bg-primary text-on-primary shadow-subtle hover:bg-primary-container hover:text-on-primary-container active:scale-[0.985] disabled:bg-surface-container-high disabled:text-on-surface-variant/50 disabled:shadow-none',
   brand:
-    'bg-[#1D4ED8] text-white shadow-[0_2px_8px_rgba(29,78,216,0.22)] hover:bg-[#2563EB] active:scale-[0.985] disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none',
+    'bg-primary text-on-primary shadow-subtle hover:bg-primary-container hover:text-on-primary-container active:scale-[0.985] disabled:bg-surface-container-high disabled:text-on-surface-variant/50 disabled:shadow-none',
   secondary:
-    'bg-[#F1F5F9] text-[#0F172A] hover:bg-[#E2E8F0] active:scale-[0.985] disabled:opacity-50',
+    'bg-surface-container text-on-surface hover:bg-surface-container-high active:scale-[0.985] disabled:opacity-50',
   outline:
-    'border border-[#E2E8F0] bg-white text-[#0F172A] hover:bg-[#F1F5F9] hover:border-slate-300 active:scale-[0.985] disabled:opacity-50',
+    'border border-outline-variant bg-surface-container-lowest text-on-surface hover:bg-surface-container-low active:scale-[0.985] disabled:opacity-50',
   ghost:
-    'text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] disabled:opacity-50',
+    'text-on-surface-variant hover:bg-surface-container hover:text-on-surface disabled:opacity-50',
   danger:
-    'bg-[#DC2626] text-white shadow-[0_1px_2px_rgba(220,38,38,0.18)] hover:bg-red-700 active:scale-[0.985] disabled:bg-red-300',
+    'bg-error text-on-error shadow-subtle hover:opacity-90 active:scale-[0.985] disabled:opacity-50',
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
@@ -37,7 +37,6 @@ export function Button({
   variant = 'primary',
   size = 'md',
   className,
-  // 普通按钮默认不提交所在表单，实际提交入口显式指定 submit。
   type = 'button',
   ...props
 }: ButtonProps) {
@@ -45,7 +44,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8]/30 focus-visible:ring-offset-1 disabled:cursor-not-allowed',
+        'inline-flex items-center justify-center gap-1.5 font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed',
         variantClasses[variant],
         sizeClasses[size],
         className,

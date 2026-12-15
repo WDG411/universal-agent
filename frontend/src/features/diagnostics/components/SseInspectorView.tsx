@@ -14,13 +14,13 @@ interface SseInspectorViewProps {
 }
 
 function eventPillClass(eventName: RecordedSseEvent['event']['event']) {
-  if (eventName === 'error') return 'bg-[#FEE2E2] text-[#991B1B]';
-  if (eventName === 'interrupt') return 'bg-[#DBEAFE] text-[#1D4ED8]';
-  if (eventName === 'state_update') return 'bg-[#EEF2FF] text-[#3730A3]';
+  if (eventName === 'error') return 'bg-error-container text-on-error-container';
+  if (eventName === 'interrupt') return 'bg-primary/15 text-primary';
+  if (eventName === 'state_update') return 'bg-warning/15 text-warning';
   if (eventName === 'tool_call' || eventName === 'tool_result' || eventName === 'done') {
-    return 'bg-[#CCFBF1] text-[#115E59]';
+    return 'bg-success/15 text-success';
   }
-  return 'bg-[#F1F5F9] text-[#0F172A]';
+  return 'bg-surface-container-high text-on-surface';
 }
 
 function TokenRow({ item }: { item: RecordedSseEvent }) {
@@ -28,39 +28,39 @@ function TokenRow({ item }: { item: RecordedSseEvent }) {
   const { count, fragments } = item.tokenBatch;
   const { content, reasoning, message_id } = item.event.data;
   return (
-    <details className="group overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#F1F5F9]/50">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 hover:bg-[#F1F5F9]">
+    <details className="group overflow-hidden rounded-xl border border-outline-variant bg-surface-container/60">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 hover:bg-surface-container">
         <span className="flex min-w-0 items-center gap-1.5">
-          <ChevronRight className="size-3.5 shrink-0 text-[#475569] transition-transform group-open:rotate-90" />
-          <span className="inline-flex shrink-0 items-center rounded-full bg-[#F1F5F9] px-2 py-0.5 font-mono text-[11px] font-medium text-[#0F172A]">
+          <ChevronRight className="size-3.5 shrink-0 text-on-surface-variant transition-transform group-open:rotate-90" />
+          <span className="inline-flex shrink-0 items-center rounded-full bg-surface-container-high px-2 py-0.5 font-mono text-[11px] font-medium text-on-surface">
             token
           </span>
-          <span className="truncate text-xs text-[#475569]">
+          <span className="truncate text-xs text-on-surface-variant">
             {fragments ? `${count} 个分片` : `已合并 ${count} 个分片`}
           </span>
         </span>
-        <span className="shrink-0 font-mono text-[11px] text-[#475569] tabular-nums">{item.timestamp}</span>
+        <span className="shrink-0 font-mono text-[11px] text-on-surface-variant tabular-nums">{item.timestamp}</span>
       </summary>
-      <div className="max-h-56 overflow-auto border-t border-[#E2E8F0] bg-white px-3 py-2">
-        <p className="mb-1.5 break-all font-mono text-[11px] text-[#475569]">{message_id}</p>
+      <div className="max-h-56 overflow-auto border-t border-outline-variant bg-surface-container-lowest px-3 py-2 dark:bg-surface-container-low">
+        <p className="mb-1.5 break-all font-mono text-[11px] text-on-surface-variant">{message_id}</p>
         {fragments ? (
           <>
             {count > fragments.length && (
-              <p className="mb-1.5 text-[11px] text-[#475569]">显示最近 {fragments.length} 个分片</p>
+              <p className="mb-1.5 text-[11px] text-on-surface-variant">显示最近 {fragments.length} 个分片</p>
             )}
-            <pre className="break-all whitespace-pre-wrap font-mono text-[11px] text-[#0F172A]">
+            <pre className="break-all whitespace-pre-wrap font-mono text-[11px] text-on-surface">
               {JSON.stringify(fragments, null, 2)}
             </pre>
           </>
         ) : (
           <>
             {reasoning && (
-              <pre className="mb-2 break-all whitespace-pre-wrap font-mono text-[11px] text-[#475569]">
+              <pre className="mb-2 break-all whitespace-pre-wrap font-mono text-[11px] text-on-surface-variant">
                 {reasoning}
               </pre>
             )}
             {content && (
-              <pre className="break-all whitespace-pre-wrap font-mono text-[11px] text-[#0F172A]">
+              <pre className="break-all whitespace-pre-wrap font-mono text-[11px] text-on-surface">
                 {content}
               </pre>
             )}
@@ -83,8 +83,8 @@ function EventRow({ item }: { item: RecordedSseEvent }) {
   return (
     <div
       className={cn(
-        'overflow-hidden rounded-xl border border-[#E2E8F0]',
-        isInterrupt ? 'bg-[#DBEAFE]/40' : 'bg-[#F1F5F9]/50',
+        'overflow-hidden rounded-xl border border-outline-variant',
+        isInterrupt ? 'bg-primary/10' : 'bg-surface-container/60',
       )}
     >
       <button
@@ -93,13 +93,13 @@ function EventRow({ item }: { item: RecordedSseEvent }) {
         onClick={() => setExpanded((prev) => !prev)}
         className={cn(
           'group flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors',
-          isInterrupt ? 'hover:bg-[#DBEAFE]/70' : 'hover:bg-[#F1F5F9]',
+          isInterrupt ? 'hover:bg-primary/16' : 'hover:bg-surface-container',
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <ChevronRight
             className={cn(
-              'size-3.5 shrink-0 text-[#475569] transition-transform',
+              'size-3.5 shrink-0 text-on-surface-variant transition-transform',
               expanded && 'rotate-90',
             )}
           />
@@ -112,11 +112,11 @@ function EventRow({ item }: { item: RecordedSseEvent }) {
             {item.event.event}
           </span>
         </div>
-        <span className="shrink-0 font-mono text-[11px] text-[#475569] tabular-nums">{item.timestamp}</span>
+        <span className="shrink-0 font-mono text-[11px] text-on-surface-variant tabular-nums">{item.timestamp}</span>
       </button>
 
       {expanded && (
-        <pre className="overflow-x-auto border-t border-[#E2E8F0] bg-white px-3 py-2 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-[#0F172A]">
+        <pre className="overflow-x-auto border-t border-outline-variant bg-surface-container-lowest px-3 py-2 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-on-surface dark:bg-surface-container-low">
           {JSON.stringify(item.event.data, null, 2)}
         </pre>
       )}
@@ -130,21 +130,21 @@ function TurnEventGroup({ turn, defaultExpanded }: { turn: DiagnosticTurn; defau
   const rowsId = useId();
 
   return (
-    <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
+    <section className="overflow-hidden rounded-xl border border-outline-variant bg-surface-container-lowest dark:bg-surface-container-low">
       <h3 className={expanded ? 'sticky top-0 z-10' : undefined}>
         <button
           type="button"
           aria-expanded={expanded}
           aria-controls={rowsId}
           onClick={() => setUserExpanded(!expanded)}
-          className="group flex w-full cursor-pointer items-center gap-2 bg-[#F1F5F9] px-3 py-2 text-left text-xs font-medium text-[#0F172A] transition-colors hover:bg-[#DBEAFE]/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#1D4ED8]"
+          className="group flex w-full cursor-pointer items-center gap-2 bg-surface-container px-3 py-2 text-left text-xs font-medium text-on-surface transition-colors hover:bg-primary/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         >
           <ChevronRight
             aria-hidden="true"
-            className="size-3.5 shrink-0 text-[#475569] transition-transform group-aria-expanded:rotate-90 motion-reduce:transition-none"
+            className="size-3.5 shrink-0 text-on-surface-variant transition-transform group-aria-expanded:rotate-90 motion-reduce:transition-none"
           />
           <span className="min-w-0 flex-1 truncate">{turn.title}</span>
-          <span className="shrink-0 font-mono text-[11px] text-[#475569] tabular-nums">
+          <span className="shrink-0 font-mono text-[11px] text-on-surface-variant tabular-nums">
             {turn.rows.length} 条
           </span>
         </button>
@@ -152,7 +152,7 @@ function TurnEventGroup({ turn, defaultExpanded }: { turn: DiagnosticTurn; defau
       <div
         id={rowsId}
         hidden={!expanded}
-        className="space-y-1.5 border-t border-[#E2E8F0] p-2"
+        className="space-y-1.5 border-t border-outline-variant p-2"
       >
         {expanded && turn.rows.map((item) => item.event.event === 'token'
           ? <TokenRow key={item.id} item={item} />
@@ -190,19 +190,19 @@ export function SseInspectorView({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="flex shrink-0 items-center gap-2 px-3 py-2.5">
-        <Tabs.List className="relative grid flex-1 grid-cols-2 gap-1 rounded-full bg-[#F1F5F9] p-1">
+        <Tabs.List className="relative grid flex-1 grid-cols-2 gap-1 rounded-full border border-outline-variant/60 bg-surface-container p-1">
           <span
             aria-hidden="true"
             className={cn(
-              'pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-white shadow-sm transition-transform duration-200 ease-out',
+              'pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-surface-container-lowest shadow-subtle transition-transform duration-200 ease-out dark:bg-surface-container-high',
               sseSubTab === 'state' && 'translate-x-full',
             )}
           />
           <Tabs.Trigger
             value="events"
             className={cn(
-              'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
-              sseSubTab === 'events' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
+              'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-150',
+              sseSubTab === 'events' ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface',
             )}
           >
             事件流
@@ -210,8 +210,8 @@ export function SseInspectorView({
           <Tabs.Trigger
             value="state"
             className={cn(
-              'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-200',
-              sseSubTab === 'state' ? 'text-[#1D4ED8]' : 'text-[#475569] hover:text-[#0F172A]',
+              'relative z-10 flex cursor-pointer items-center justify-center rounded-full py-1.5 text-xs font-medium transition-colors duration-150',
+              sseSubTab === 'state' ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface',
             )}
           >
             图状态
@@ -221,7 +221,7 @@ export function SseInspectorView({
           <button
             type="button"
             onClick={() => clearThreadEvents(threadId)}
-            className="shrink-0 cursor-pointer rounded-full border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            className="shrink-0 cursor-pointer rounded-full border border-outline-variant bg-surface-container-lowest px-2.5 py-1 text-[11px] font-medium text-on-surface-variant transition-colors hover:bg-surface-container hover:text-on-surface dark:bg-surface-container"
           >
             清空
           </button>
@@ -233,9 +233,9 @@ export function SseInspectorView({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
       >
         {!threadId ? (
-          <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
+          <div className="py-10 text-center text-on-surface-variant">选择或新建会话后查看实时运行数据</div>
         ) : !turns?.length ? (
-          <div className="py-10 text-center text-[#64748B]">暂无 SSE 事件流</div>
+          <div className="py-10 text-center text-on-surface-variant">暂无 SSE 事件流</div>
         ) : (
           <div key={threadId} className="space-y-2">
             {turns.map((turn, index) => (
@@ -250,13 +250,13 @@ export function SseInspectorView({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-xs outline-none"
       >
         {!threadId ? (
-          <div className="py-10 text-center text-[#64748B]">选择或新建会话后查看实时运行数据</div>
+          <div className="py-10 text-center text-on-surface-variant">选择或新建会话后查看实时运行数据</div>
         ) : displayState ? (
-          <pre className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-[#0F172A]">
+          <pre className="overflow-x-auto rounded-xl border border-outline-variant bg-surface-container-lowest p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-on-surface dark:bg-surface-container">
             {JSON.stringify(displayState, null, 2)}
           </pre>
         ) : (
-          <div className="py-10 text-center text-[#64748B]">当前会话尚无持久化 State</div>
+          <div className="py-10 text-center text-on-surface-variant">当前会话尚无持久化 State</div>
         )}
       </Tabs.Content>
     </Tabs.Root>

@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Square, Volume2 } from 'lucide-react';
 import { ApiError } from '@/shared/api/http';
 import { Button } from '@/shared/components/ui/Button';
+import { Input } from '@/shared/components/ui/Input';
 import { Select } from '@/shared/components/ui/Select';
 import {
   deleteVoice, isVoiceSelectionError, previewVoice, useVoiceConfiguration, voiceConfigurationKey,
@@ -15,11 +16,11 @@ import {
 import { useVoicePlayback } from './useVoicePlayback';
 import { VoiceProfileList } from './VoiceProfileList';
 
-const cardClass = 'overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.03)]';
-const cardHeaderClass = 'border-b border-slate-100 bg-slate-50/70 px-5 py-3 text-xs font-semibold tracking-wide text-slate-600';
+const cardClass = 'overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle dark:bg-surface-container-low';
+const cardHeaderClass = 'border-b border-outline-variant bg-surface-container-low/80 px-5 py-3 text-xs font-semibold tracking-wide text-on-surface-variant dark:bg-surface-container';
 const rowClass = 'grid min-w-0 gap-2.5 px-5 py-4 md:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] md:items-center md:gap-x-6';
-const titleClass = 'text-sm font-medium text-slate-900';
-const helpClass = 'mt-0.5 text-xs leading-5 text-slate-500';
+const titleClass = 'text-sm font-medium text-on-surface';
+const helpClass = 'mt-0.5 text-xs leading-5 text-on-surface-variant';
 
 export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; onOpenModels: () => void }) {
   const queryClient = useQueryClient();
@@ -80,14 +81,14 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
 
   if (query.isPending) {
     return (
-      <p role="status" className="rounded-xl border border-slate-200/80 bg-white px-5 py-8 text-center text-sm text-slate-500">
+      <p role="status" className="rounded-2xl border border-outline-variant bg-surface-container-lowest px-5 py-8 text-center text-sm text-on-surface-variant dark:bg-surface-container-low">
         正在读取语音配置…
       </p>
     );
   }
   if (!config) {
     return (
-      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/70 px-4 py-3 text-sm text-red-700">
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error-container px-4 py-3 text-sm text-on-error-container">
         <span>{query.error?.message ?? '无法读取语音配置'}</span>
         <Button size="sm" variant="outline" onClick={() => void query.refetch()}>重试</Button>
       </div>
@@ -100,10 +101,10 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
   return (
     <div className="space-y-4">
       {(!config.asr_models.length || (!config.tts_models.length && !config.system_voices.length)) && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200/90 bg-amber-50/80 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warning/30 bg-warning/10 px-4 py-3">
           <div>
-            <h3 className="text-sm font-medium text-amber-950">语音模型未配置完整</h3>
-            <p className="mt-0.5 text-xs text-amber-800">请先在「模型」标签页启用语音识别与语音合成模型</p>
+            <h3 className="text-sm font-medium text-on-surface">语音模型未配置完整</h3>
+            <p className="mt-0.5 text-xs text-on-surface-variant">请先在「模型」标签页启用语音识别与语音合成模型</p>
           </div>
           <Button size="sm" variant="outline" onClick={onOpenModels}>查看模型列表</Button>
         </div>
@@ -111,7 +112,7 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
 
       <section className={cardClass} aria-labelledby="voice-dialogue-heading">
         <h2 id="voice-dialogue-heading" className={cardHeaderClass}>语音对话配置</h2>
-        <div className="divide-y divide-slate-100">
+        <div className="divide-y divide-outline-variant/60">
           <div className={rowClass}>
             <div>
               <label htmlFor="voice-playback-speed" className={titleClass}>播报语速</label>
@@ -131,14 +132,13 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
               <label htmlFor="voice-preview-text" className={titleClass}>试听台词</label>
               <p id="voice-preview-text-help" className={helpClass}>留空时使用默认欢迎语</p>
             </div>
-            <input
+            <Input
               id="voice-preview-text"
               type="text"
               maxLength={300}
               placeholder="输入任意句子测试音色效果"
               value={previewText}
               onChange={(event) => setPreviewText(event.target.value)}
-              className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
             />
           </div>
 
@@ -191,8 +191,8 @@ export function VoiceSettings({ accountId, onOpenModels }: { accountId: number; 
                   removeProfile.mutate(options?.localOnly ? { voice_id: id, local_only: true } : { voice_id: id });
                 }}
               />
-              {playbackError && <p role="alert" className="mt-2 text-xs text-red-700">{playbackError}</p>}
-              {removeProfile.error && !remoteDeleteFailed && <p role="alert" className="mt-2 text-xs text-red-700">{removeProfile.error.message}</p>}
+              {playbackError && <p role="alert" className="mt-2 text-xs text-error">{playbackError}</p>}
+              {removeProfile.error && !remoteDeleteFailed && <p role="alert" className="mt-2 text-xs text-error">{removeProfile.error.message}</p>}
             </div>
           </div>
         </div>

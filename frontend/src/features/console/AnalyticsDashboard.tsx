@@ -41,7 +41,6 @@ export function AnalyticsDashboard() {
     [data],
   );
 
-  // 倒序供「运行明细」DataTable 展示（最新日期在前）
   const detailRows = useMemo(() => [...(data?.daily_series ?? [])].reverse(), [data]);
 
   const periodStats = useMemo(() => {
@@ -84,12 +83,11 @@ export function AnalyticsDashboard() {
 
   return (
     <div className="space-y-5">
-      {/* 顶部栏：左侧 Tab 切换（数据概览 / 运行明细），右侧时间窗口与刷新 */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div
           role="tablist"
           aria-label="数据大屏视图切换"
-          className="inline-flex w-fit items-center gap-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-1"
+          className="inline-flex w-fit items-center gap-1 rounded-full border border-outline-variant/60 bg-surface-container p-1"
         >
           <button
             type="button"
@@ -97,10 +95,10 @@ export function AnalyticsDashboard() {
             aria-selected={activeTab === 'overview'}
             onClick={() => setActiveTab('overview')}
             className={cn(
-              'inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all',
+              'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all',
               activeTab === 'overview'
-                ? 'bg-white text-[#0F172A] shadow-xs ring-1 ring-slate-200/70'
-                : 'text-[#64748B] hover:text-[#0F172A]',
+                ? 'bg-surface-container-lowest text-primary shadow-subtle dark:bg-surface-container-high'
+                : 'text-on-surface-variant hover:text-on-surface',
             )}
           >
             <BarChart3 className="size-3.5" />
@@ -112,10 +110,10 @@ export function AnalyticsDashboard() {
             aria-selected={activeTab === 'details'}
             onClick={() => setActiveTab('details')}
             className={cn(
-              'inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-all',
+              'inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-all',
               activeTab === 'details'
-                ? 'bg-white text-[#0F172A] shadow-xs ring-1 ring-slate-200/70'
-                : 'text-[#64748B] hover:text-[#0F172A]',
+                ? 'bg-surface-container-lowest text-primary shadow-subtle dark:bg-surface-container-high'
+                : 'text-on-surface-variant hover:text-on-surface',
             )}
           >
             <TableProperties className="size-3.5" />
@@ -124,17 +122,17 @@ export function AnalyticsDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-1">
+          <div className="inline-flex rounded-full border border-outline-variant/60 bg-surface-container p-1">
             {RANGE_OPTIONS.map((opt) => (
               <button
                 key={opt.value}
                 type="button"
                 onClick={() => setDays(opt.value)}
                 className={cn(
-                  'cursor-pointer rounded-lg px-3 py-1 text-xs font-medium transition-all',
+                  'cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-all',
                   days === opt.value
-                    ? 'bg-white text-[#0F172A] shadow-xs ring-1 ring-slate-200/70'
-                    : 'text-[#64748B] hover:text-[#0F172A]',
+                    ? 'bg-surface-container-lowest text-primary shadow-subtle dark:bg-surface-container-high'
+                    : 'text-on-surface-variant hover:text-on-surface',
                 )}
               >
                 {opt.label}
@@ -147,7 +145,7 @@ export function AnalyticsDashboard() {
             disabled={refreshMutation.isPending}
             title={data?.generated_at ? `最近更新：${formatTime(data.generated_at)}` : '刷新数据'}
             onClick={() => refreshMutation.mutate()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] shadow-2xs transition-colors hover:bg-[#F8FAFC] disabled:opacity-50"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-3.5 py-1.5 text-xs font-medium text-on-surface shadow-subtle transition-colors hover:bg-surface-container disabled:opacity-50 dark:bg-surface-container-low"
           >
             <RefreshCw className={cn('size-3.5', refreshMutation.isPending && 'animate-spin')} />
             刷新
@@ -159,13 +157,13 @@ export function AnalyticsDashboard() {
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
             {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-36 animate-pulse rounded-2xl border border-[#E2E8F0] bg-white" />
+              <div key={i} className="h-36 animate-pulse rounded-2xl border border-outline-variant bg-surface-container-lowest dark:bg-surface-container-low" />
             ))}
           </div>
-          <div className="h-80 animate-pulse rounded-2xl border border-[#E2E8F0] bg-white" />
+          <div className="h-80 animate-pulse rounded-2xl border border-outline-variant bg-surface-container-lowest dark:bg-surface-container-low" />
         </div>
       ) : isError || !data ? (
-        <div className="rounded-2xl border border-red-200 bg-red-50/80 p-6 text-center text-sm text-red-700">
+        <div className="rounded-2xl border border-error/25 bg-error-container p-6 text-center text-sm text-on-error-container">
           数据大屏加载失败，请确认后端服务与数据库连接正常后重试
         </div>
       ) : activeTab === 'details' ? (

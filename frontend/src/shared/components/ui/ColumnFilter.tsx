@@ -43,8 +43,8 @@ export function ColumnFilter({ label, options, selected, onChange }: {
           aria-label={`筛选${label}`}
           title={selected.length ? `已筛选${label}` : `筛选${label}`}
           className={cn(
-            'size-6 shrink-0 rounded text-slate-400 hover:bg-slate-200/60 hover:text-slate-800',
-            (open || selected.length > 0) && 'bg-blue-50 text-blue-700',
+            'size-6 shrink-0 rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface',
+            (open || selected.length > 0) && 'bg-primary/12 text-primary',
           )}
         >
           <Filter aria-hidden="true" className="size-3" />
@@ -56,15 +56,15 @@ export function ColumnFilter({ label, options, selected, onChange }: {
           sideOffset={6}
           collisionPadding={12}
           aria-label={`筛选${label}`}
-          className="z-50 w-44 max-w-[calc(100vw-1.5rem)] rounded-xl border border-slate-200 bg-white p-2 text-left shadow-lg outline-none"
+          className="z-50 w-44 max-w-[calc(100vw-1.5rem)] rounded-xl border border-outline-variant bg-surface-container-lowest p-2 text-left shadow-float outline-none dark:bg-surface-container-low"
         >
           <fieldset className="max-h-56 space-y-0.5 overflow-y-auto">
             <legend className="sr-only">{label}</legend>
             {options.map((option) => (
-              <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50">
+              <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs text-on-surface hover:bg-surface-container">
                 <input
                   type="checkbox"
-                  className="size-3.5 accent-blue-600"
+                  className="size-3.5 accent-primary"
                   checked={draft.includes(option.value)}
                   onChange={(event) => {
                     const checked = event.target.checked;
@@ -75,7 +75,7 @@ export function ColumnFilter({ label, options, selected, onChange }: {
               </label>
             ))}
           </fieldset>
-          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+          <div className="mt-2 flex items-center justify-between border-t border-outline-variant pt-2">
             <Button size="sm" variant="ghost" onClick={() => apply([])}>重置</Button>
             <Button size="sm" onClick={() => apply(draft)}>确定</Button>
           </div>

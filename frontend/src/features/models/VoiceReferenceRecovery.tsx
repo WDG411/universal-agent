@@ -20,7 +20,7 @@ export function VoiceReferenceRecovery({ models, cleanup }: VoiceReferenceRecove
   const selected = remaining.find((model) => model.id === selectedId);
 
   return (
-    <div className="mb-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+    <div className="mb-3 space-y-2 rounded-xl border border-warning/30 bg-warning/10 p-3 text-sm text-on-surface">
       {notice && <p role="status">{notice}</p>}
       {!selected && remaining.map((model) => (
         <Button key={model.id} type="button" variant="outline" size="sm" onClick={() => {
@@ -33,12 +33,12 @@ export function VoiceReferenceRecovery({ models, cleanup }: VoiceReferenceRecove
       {selected && (
         <>
           <p>将移除你在「{selected.label}」上的本地音色记录，百炼里的音色需另行删除</p>
-          {cleanup.error && <p role="alert" className="text-red-700">{cleanup.error.message}</p>}
+          {cleanup.error && <p role="alert" className="text-error">{cleanup.error.message}</p>}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" disabled={cleanup.isPending} onClick={() => setSelectedId(null)}>
               返回
             </Button>
-            <Button type="button" size="sm" className="bg-red-600 text-white hover:bg-red-700" disabled={cleanup.isPending}
+            <Button type="button" size="sm" variant="danger" disabled={cleanup.isPending}
               onClick={() => cleanup.mutate(selected.id, {
                 onSuccess: ({ removed_voice_profiles }) => {
                   setCleared((ids) => [...ids, selected.id]);

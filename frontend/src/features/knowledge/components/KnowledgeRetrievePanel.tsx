@@ -34,7 +34,7 @@ export function KnowledgeRetrievePanel({ kbId, topK }: KnowledgeRetrievePanelPro
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-2xs sm:p-5">
+      <div className="rounded-2xl border border-outline-variant bg-surface-container-lowest p-4 shadow-subtle sm:p-5 dark:bg-surface-container-low">
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <Input
             value={query}
@@ -67,30 +67,30 @@ export function KnowledgeRetrievePanel({ kbId, topK }: KnowledgeRetrievePanelPro
       {retrievePreviewMutation.data && (
         <div className="space-y-3">
           {retrievePreviewMutation.data.length === 0 ? (
-            <div className="rounded-2xl border border-zinc-200/80 bg-white py-10 text-center text-xs text-zinc-400">
+            <div className="rounded-2xl border border-outline-variant bg-surface-container-lowest py-10 text-center text-xs text-on-surface-variant dark:bg-surface-container-low">
               未在当前启用的文档中检索到匹配父块
             </div>
           ) : (
             retrievePreviewMutation.data.map((chunk, idx) => (
               <div
                 key={chunk.parent_id}
-                className="rounded-2xl border border-zinc-200/80 bg-white p-4 shadow-2xs"
+                className="rounded-2xl border border-outline-variant bg-surface-container-lowest p-4 shadow-subtle dark:bg-surface-container-low"
               >
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <Badge tone="blue">#{idx + 1}</Badge>
-                    <span className="font-semibold text-zinc-900">{chunk.file_name}</span>
+                    <span className="font-semibold text-on-surface">{chunk.file_name}</span>
                     {(chunk.section_path ?? []).length > 0 && (
-                      <span className="text-[11px] text-zinc-500">
-                        {(chunk.section_path ?? []).join(' > ')}
+                      <span className="text-[11px] text-on-surface-variant">
+                        {(chunk.section_path ?? []).join(' › ')}
                       </span>
                     )}
                   </div>
-                  <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700">
+                  <span className="rounded-full border border-success/25 bg-success/12 px-2.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-success">
                     score: {chunk.score.toFixed(4)}
                   </span>
                 </div>
-                <p className="text-xs leading-relaxed whitespace-pre-wrap text-zinc-700">
+                <p className="text-xs leading-relaxed whitespace-pre-wrap text-on-surface-variant">
                   {chunk.content}
                 </p>
               </div>

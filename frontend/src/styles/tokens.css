@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Semantic Brand & Status (Warm Parchment + Terracotta; Zero Green) */
+  --color-primary: #A8482A;
+  --color-on-primary: #FFFFFF;
+  --color-primary-container: #8E391F;
+  --color-on-primary-container: #FFEDE8;
+
+  --color-secondary: #5E5B55;
+  --color-on-secondary: #FFFFFF;
+  --color-secondary-container: #F0EEE6;
+  --color-on-secondary-container: #1F1E1D;
+
+  --color-tertiary: #A8482A;
+  --color-on-tertiary: #FFFFFF;
+  --color-tertiary-container: #8E391F;
+  --color-on-tertiary-container: #FFEDE8;
+
+  --color-success: #7A4E2D;
+  --color-on-success: #FFFFFF;
+  --color-warning: #9B4708;
+  --color-on-warning: #FFFFFF;
+  --color-error: #BA1A1A;
+  --color-on-error: #FFFFFF;
+  --color-error-container: #FFDAD6;
+  --color-on-error-container: #93000A;
+
+  /* Surfaces & Tonal Layering */
+  --color-background: #FAF9F5;
+  --color-on-background: #1F1E1D;
+  --color-surface: #FAF9F5;
+  --color-surface-dim: #E6E3D8;
+  --color-surface-bright: #FAF9F5;
+  --color-surface-container-lowest: #FFFFFF;
+  --color-surface-container-low: #F5F3EC;
+  --color-surface-container: #F0EEE6;
+  --color-surface-container-high: #E8E5DC;
+  --color-surface-container-highest: #DFDCD2;
+  --color-surface-variant: #EAE7DE;
+  --color-on-surface: #1F1E1D;
+  --color-on-surface-variant: #5E5B55;
+
+  /* Borders & Inverse */
+  --color-outline: #78746D;
+  --color-outline-variant: #DCD8CC;
+  --color-inverse-surface: #2B2A27;
+  --color-inverse-on-surface: #FAF9F5;
+  --color-inverse-primary: #E27D5E;
+
+  /* Elevation Shadows */
+  --shadow-subtle: 0 1px 2px 0 rgb(31 30 29 / 0.05);
+  --shadow-float: 0 8px 24px -4px rgb(31 30 29 / 0.08), 0 2px 6px -1px rgb(31 30 29 / 0.04);
+
+  /* Mobile dynamic viewport height */
+  --app-viewport-height: 100dvh;
+}
+
+.dark {
+  --color-primary: #E27D5E;
+  --color-on-primary: #260E06;
+  --color-primary-container: #A8482A;
+  --color-on-primary-container: #FFEDE8;
+
+  --color-secondary: #C7C2B8;
+  --color-on-secondary: #252420;
+  --color-secondary-container: #2F2D28;
+  --color-on-secondary-container: #ECE8DF;
+
+  --color-tertiary: #E27D5E;
+  --color-on-tertiary: #260E06;
+  --color-tertiary-container: #5E2A19;
+  --color-on-tertiary-container: #FFEDE8;
+
+  --color-success: #B8845B;
+  --color-on-success: #241408;
+  --color-warning: #D98A4E;
+  --color-on-warning: #261202;
+  --color-error: #FFB4AB;
+  --color-on-error: #690005;
+  --color-error-container: #93000A;
+  --color-on-error-container: #FFDAD6;
+
+  --color-background: #1B1A17;
+  --color-on-background: #ECE8DF;
+  --color-surface: #1B1A17;
+  --color-surface-dim: #1B1A17;
+  --color-surface-bright: #3A3832;
+  --color-surface-container-lowest: #141311;
+  --color-surface-container-low: #252420;
+  --color-surface-container: #2B2A25;
+  --color-surface-container-high: #33312C;
+  --color-surface-container-highest: #3D3B35;
+  --color-surface-variant: #3A3832;
+  --color-on-surface: #ECE8DF;
+  --color-on-surface-variant: #B5B0A6;
+
+  --color-outline: #8E8980;
+  --color-outline-variant: #3A3832;
+  --color-inverse-surface: #ECE8DF;
+  --color-inverse-on-surface: #252420;
+  --color-inverse-primary: #A8482A;
+
+  --shadow-subtle: 0 1px 2px 0 rgb(0 0 0 / 0.24);
+  --shadow-float: 0 12px 28px -6px rgb(0 0 0 / 0.42), 0 4px 10px -2px rgb(0 0 0 / 0.28);
+}
+
+@theme {
+  /* Color Mappings */
+  --color-primary: var(--color-primary);
+  --color-on-primary: var(--color-on-primary);
+  --color-primary-container: var(--color-primary-container);
+  --color-on-primary-container: var(--color-on-primary-container);
+  --color-secondary: var(--color-secondary);
+  --color-on-secondary: var(--color-on-secondary);
+  --color-secondary-container: var(--color-secondary-container);
+  --color-on-secondary-container: var(--color-on-secondary-container);
+  --color-tertiary: var(--color-tertiary);
+  --color-on-tertiary: var(--color-on-tertiary);
+  --color-tertiary-container: var(--color-tertiary-container);
+  --color-on-tertiary-container: var(--color-on-tertiary-container);
+  --color-success: var(--color-success);
+  --color-on-success: var(--color-on-success);
+  --color-warning: var(--color-warning);
+  --color-on-warning: var(--color-on-warning);
+  --color-error: var(--color-error);
+  --color-on-error: var(--color-on-error);
+  --color-error-container: var(--color-error-container);
+  --color-on-error-container: var(--color-on-error-container);
+
+  --color-background: var(--color-background);
+  --color-on-background: var(--color-on-background);
+  --color-surface: var(--color-surface);
+  --color-surface-dim: var(--color-surface-dim);
+  --color-surface-bright: var(--color-surface-bright);
+  --color-surface-container-lowest: var(--color-surface-container-lowest);
+  --color-surface-container-low: var(--color-surface-container-low);
+  --color-surface-container: var(--color-surface-container);
+  --color-surface-container-high: var(--color-surface-container-high);
+  --color-surface-container-highest: var(--color-surface-container-highest);
+  --color-surface-variant: var(--color-surface-variant);
+  --color-on-surface: var(--color-on-surface);
+  --color-on-surface-variant: var(--color-on-surface-variant);
+  --color-outline: var(--color-outline);
+  --color-outline-variant: var(--color-outline-variant);
+  --color-inverse-surface: var(--color-inverse-surface);
+  --color-inverse-on-surface: var(--color-inverse-on-surface);
+  --color-inverse-primary: var(--color-inverse-primary);
+
+  /* Typography Families */
+  --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-display: "Lora", "Songti SC", "PingFang SC", "Hiragino Sans GB", Georgia, serif;
+  --font-headline: "Lora", "Songti SC", "PingFang SC", "Hiragino Sans GB", Georgia, serif;
+  --font-title: "Instrument Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-body: "Instrument Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-label: "Instrument Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "Source Code Pro", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+
+  /* Shadows */
+  --shadow-subtle: var(--shadow-subtle);
+  --shadow-float: var(--shadow-float);
+}
