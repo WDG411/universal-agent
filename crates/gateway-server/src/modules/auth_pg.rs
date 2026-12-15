@@ -3,9 +3,11 @@
 //! Aligns 100% with `deploy/migrations/001_schema.sql` (`identity.users`,
 //! `identity.sessions`, `identity.refresh_tokens`). Pure std, rustc 1.63.0 compatible.
 
+use std::net::IpAddr;
+
 use crate::auth::Role;
-use crate::crypto::{sha256, sha256_hex, CipherEngine};
-use crate::pg::{pg_opt_quote, pg_quote, pg_quote_bytea, PgClient, PgConnConfig};
+use crate::crypto::{hex_encode, sha256, sha256_hex, CipherEngine};
+use crate::pg::{PgClient, PgConnConfig};
 
 /// Maximum length of stored `identity.sessions.user_agent` (per 01-auth.md).
 pub const MAX_USER_AGENT_CHARS: usize = 512;
@@ -86,8 +88,12 @@ impl PgRefreshSessionStore {
         user_agent: Option<&str>,
         ip: Option<&str>,
     ) -> Result<CreatedSession, String> {
-        let sql = build_create_session_sql(user_id, refresh_token_hash, ttl_secs, user_agent, ip)?;
-        let rows = self.pg.query(&sql)?;
+        let (uid, ip_addr, ua_clean, ttl_i64, hash_bytes) =
+            validate_create_session_inputs(user_id, refresh_token_hash, ttl_secs, user_agent, ip)?;
+        let rows = self.pg.query_params(
+            CREATE_SESSION_SQL,
+            &[&uid, &ip_addr, &ua_clean, &ttl_i64, &hash_bytes],
+        )?;
         let row = rows
             .first()
             .ok_or_else(|| "create_session returned no row".to_string())?;
@@ -114,8 +120,12 @@ impl PgRefreshSessionStore {
     ) -> Result<RotatedSession, String> {
         validate_rotation_inputs(old_token_hash, new_token_hash, ttl_secs)?;
 
-        let lookup_sql = build_lookup_refresh_token_sql(old_token_hash)?;
-        let rows = self.pg.query(&lookup_sql)?;
+        let old_bytes = token_hash_to_bytes(old_token_hash)?;
+        let new_bytes = token_hash_to_bytes(new_token_hash)?;
+
+        let rows = self
+            .pg
+            .query_params(LOOKUP_REFRESH_TOKEN_SQL, &[&old_bytes])?;
         let row = rows
             .first()
             .ok_or_else(|| "INVALID_REFRESH_TOKEN".to_string())?;
@@ -137,9 +147,13 @@ impl PgRefreshSessionStore {
             Err(code) => return Err(code),
         }
 
-        let rotate_sql =
-            build_rotate_refresh_token_sql(&session_id, old_token_hash, new_token_hash)?;
-        let updated = self.pg.query(&rotate_sql)?;
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Err("INVALID_INPUT: session_id cannot be empty".to_string());
+        }
+        let updated = self
+            .pg
+            .query_params(ROTATE_REFRESH_TOKEN_SQL, &[&sid, &old_bytes, &new_bytes])?;
         if updated.is_empty() {
             // Concurrent rotation consumed the token first -> treat as replay and revoke family.
             let _ = self.revoke_session(&session_id);
@@ -155,15 +169,18 @@ impl PgRefreshSessionStore {
 
     /// Revoke a single session (`identity.sessions.revoked_at = COALESCE(revoked_at, now())`).
     pub fn revoke_session(&self, session_id: &str) -> Result<bool, String> {
-        let sql = build_revoke_session_sql(session_id)?;
-        let rows = self.pg.query(&sql)?;
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Err("INVALID_INPUT: session_id cannot be empty".to_string());
+        }
+        let rows = self.pg.query_params(REVOKE_SESSION_SQL, &[&sid])?;
         Ok(!rows.is_empty())
     }
 
     /// Revoke all active sessions belonging to `user_id`. Returns the count of revoked sessions.
     pub fn revoke_all_user_sessions(&self, user_id: &str) -> Result<usize, String> {
-        let sql = build_revoke_all_user_sessions_sql(user_id)?;
-        let rows = self.pg.query(&sql)?;
+        let uid = parse_pg_user_id(user_id)?;
+        let rows = self.pg.query_params(REVOKE_ALL_USER_SESSIONS_SQL, &[&uid])?;
         Ok(rows.len())
     }
 
@@ -173,14 +190,17 @@ impl PgRefreshSessionStore {
         user_id: &str,
         display_name: &str,
     ) -> Result<UpdatedUserProfile, String> {
-        let sql = build_update_user_profile_sql(user_id, display_name)?;
-        let rows = self.pg.query(&sql).map_err(|e| {
-            if e.contains("duplicate key") || e.contains("unique constraint") {
-                "USERNAME_ALREADY_EXISTS".to_string()
-            } else {
-                e
-            }
-        })?;
+        let (uid, trimmed) = validate_update_user_profile_inputs(user_id, display_name)?;
+        let rows = self
+            .pg
+            .query_params(UPDATE_USER_PROFILE_SQL, &[&trimmed, &uid])
+            .map_err(|e| {
+                if e.contains("duplicate key") || e.contains("unique constraint") {
+                    "USERNAME_ALREADY_EXISTS".to_string()
+                } else {
+                    e
+                }
+            })?;
         let row = rows
             .first()
             .ok_or_else(|| "USER_NOT_FOUND".to_string())?;
@@ -199,8 +219,12 @@ impl PgRefreshSessionStore {
         new_password_hash: &str,
         key_version: u16,
     ) -> Result<(), String> {
-        let sql = build_change_user_password_sql(user_id, new_password_hash, key_version)?;
-        let rows = self.pg.query(&sql)?;
+        let (uid, hash_trimmed, ver_label) =
+            validate_change_user_password_inputs(user_id, new_password_hash, key_version)?;
+        let rows = self.pg.query_params(
+            CHANGE_USER_PASSWORD_SQL,
+            &[&hash_trimmed, &ver_label, &uid],
+        )?;
         if rows.is_empty() {
             return Err("USER_NOT_FOUND".to_string());
         }
@@ -226,9 +250,75 @@ impl PgRefreshSessionStore {
     }
 }
 
-// ============================================================================
-// Pure SQL builders & state evaluation helpers (testable without live PG)
-// ============================================================================
+// ============================================================================\n// Parameterized SQL templates & state evaluation helpers (testable without live PG)\n// ============================================================================\n
+const CREATE_SESSION_SQL: &str =
+    "WITH new_sess AS (\
+        INSERT INTO identity.sessions (user_id, ip_address, user_agent, last_seen_at, expires_at) \
+        VALUES ($1, $2, $3, now(), now() + ($4::bigint * interval '1 second')) \
+        RETURNING id, user_id, EXTRACT(EPOCH FROM expires_at)::bigint AS expires_epoch\
+    ), tok AS (\
+        INSERT INTO identity.refresh_tokens (token_hash, session_id) \
+        SELECT $5, id FROM new_sess\
+    ) \
+    SELECT id::text AS session_id, user_id::text AS user_id, expires_epoch FROM new_sess";
+
+const LOOKUP_REFRESH_TOKEN_SQL: &str =
+    "SELECT rt.session_id::text AS session_id, \
+            s.user_id::text AS user_id, \
+            (rt.used_at IS NOT NULL) AS is_used, \
+            (s.revoked_at IS NOT NULL) AS is_revoked, \
+            (now() >= s.expires_at) AS is_expired, \
+            EXTRACT(EPOCH FROM s.expires_at)::bigint AS expires_epoch \
+     FROM identity.refresh_tokens rt \
+     JOIN identity.sessions s ON s.id = rt.session_id \
+     WHERE rt.token_hash = $1 \
+     LIMIT 1";
+
+const ROTATE_REFRESH_TOKEN_SQL: &str =
+    "WITH locked_sess AS (\
+        SELECT id FROM identity.sessions \
+        WHERE id = $1::uuid AND revoked_at IS NULL AND now() < expires_at \
+        FOR UPDATE\
+    ), mark_used AS (\
+        UPDATE identity.refresh_tokens \
+        SET used_at = now() \
+        WHERE token_hash = $2 AND session_id IN (SELECT id FROM locked_sess) AND used_at IS NULL \
+        RETURNING session_id\
+    ), ins_new AS (\
+        INSERT INTO identity.refresh_tokens (token_hash, session_id) \
+        SELECT $3, session_id FROM mark_used \
+        RETURNING session_id\
+    ), touch_sess AS (\
+        UPDATE identity.sessions \
+        SET last_seen_at = now() \
+        WHERE id IN (SELECT session_id FROM ins_new)\
+    ) \
+    SELECT session_id::text AS session_id FROM ins_new";
+
+const REVOKE_SESSION_SQL: &str =
+    "UPDATE identity.sessions \
+     SET revoked_at = COALESCE(revoked_at, now()) \
+     WHERE id = $1::uuid \
+     RETURNING id::text AS id";
+
+const REVOKE_ALL_USER_SESSIONS_SQL: &str =
+    "UPDATE identity.sessions \
+     SET revoked_at = now() \
+     WHERE user_id = $1 AND revoked_at IS NULL \
+     RETURNING id::text AS id";
+
+const UPDATE_USER_PROFILE_SQL: &str =
+    "UPDATE identity.users \
+     SET username = $1, updated_at = now() \
+     WHERE id = $2 \
+     RETURNING id::text AS id, username, email, \
+               EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+
+const CHANGE_USER_PASSWORD_SQL: &str =
+    "UPDATE identity.users \
+     SET password_hash = $1, password_key_version = $2, updated_at = now() \
+     WHERE id = $3 \
+     RETURNING id::text AS id";
 
 fn parse_pg_user_id(user_id: &str) -> Result<i64, String> {
     user_id
@@ -237,20 +327,43 @@ fn parse_pg_user_id(user_id: &str) -> Result<i64, String> {
         .map_err(|_| format!("INVALID_INPUT: invalid bigint user_id '{}'", user_id))
 }
 
-/// Convert a refresh-token hash string into a PostgreSQL `bytea` literal.
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Convert a refresh-token hash string into raw 32-byte `bytea` bytes for `$n` binding.
 /// If `token_hash` is already a 64-character hex string (32-byte SHA-256 digest),
-/// encodes it directly as `'\x<hex>'::bytea`; otherwise hashes it with SHA-256 first.
-pub fn token_hash_to_bytea_sql(token_hash: &str) -> Result<String, String> {
+/// decodes it directly; otherwise hashes it with SHA-256 first.
+pub fn token_hash_to_bytes(token_hash: &str) -> Result<Vec<u8>, String> {
     let trimmed = token_hash.trim();
     if trimmed.is_empty() {
         return Err("INVALID_INPUT: refresh token hash cannot be empty".to_string());
     }
     if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Ok(format!("'\\x{}'::bytea", trimmed.to_ascii_lowercase()))
+        let bytes = trimmed.as_bytes();
+        let mut out = Vec::with_capacity(32);
+        let mut i = 0;
+        while i < 64 {
+            let hi = hex_nibble(bytes[i]).unwrap_or(0);
+            let lo = hex_nibble(bytes[i + 1]).unwrap_or(0);
+            out.push((hi << 4) | lo);
+            i += 2;
+        }
+        Ok(out)
     } else {
-        let digest = sha256(trimmed.as_bytes());
-        Ok(pg_quote_bytea(&digest))
+        Ok(sha256(trimmed.as_bytes()).to_vec())
     }
+}
+
+/// Convert a refresh-token hash string into a PostgreSQL hex `bytea` literal.
+pub fn token_hash_to_bytea_sql(token_hash: &str) -> Result<String, String> {
+    let bytes = token_hash_to_bytes(token_hash)?;
+    Ok(format!("'\\x{}'::bytea", hex_encode(&bytes)))
 }
 
 fn sanitize_user_agent(user_agent: Option<&str>) -> Option<String> {
@@ -260,47 +373,29 @@ fn sanitize_user_agent(user_agent: Option<&str>) -> Option<String> {
         .map(|s| s.chars().take(MAX_USER_AGENT_CHARS).collect())
 }
 
-fn format_inet_sql(ip: Option<&str>) -> String {
-    match ip.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            if raw.parse::<std::net::IpAddr>().is_ok() {
-                format!("{}::inet", pg_quote(raw))
-            } else {
-                "NULL".to_string()
-            }
-        }
-        None => "NULL".to_string(),
-    }
+fn parse_optional_ip(ip: Option<&str>) -> Option<IpAddr> {
+    ip.map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(|raw| raw.parse::<IpAddr>().ok())
 }
 
-pub fn build_create_session_sql(
+pub(crate) fn validate_create_session_inputs(
     user_id: &str,
     refresh_token_hash: &str,
     ttl_secs: u64,
     user_agent: Option<&str>,
     ip: Option<&str>,
-) -> Result<String, String> {
+) -> Result<(i64, Option<IpAddr>, Option<String>, i64, Vec<u8>), String> {
     let uid = parse_pg_user_id(user_id)?;
     if ttl_secs == 0 {
         return Err("INVALID_INPUT: ttl_secs must be greater than 0".to_string());
     }
-    let hash_bytea = token_hash_to_bytea_sql(refresh_token_hash)?;
+    let ttl_i64 = i64::try_from(ttl_secs)
+        .map_err(|_| "INVALID_INPUT: ttl_secs overflow".to_string())?;
+    let hash_bytes = token_hash_to_bytes(refresh_token_hash)?;
     let ua_clean = sanitize_user_agent(user_agent);
-    let ua_sql = pg_opt_quote(ua_clean.as_deref());
-    let ip_sql = format_inet_sql(ip);
-
-    Ok(format!(
-        "WITH new_sess AS (\
-            INSERT INTO identity.sessions (user_id, ip_address, user_agent, last_seen_at, expires_at) \
-            VALUES ({}, {}, {}, now(), now() + interval '{} seconds') \
-            RETURNING id, user_id, EXTRACT(EPOCH FROM expires_at)::bigint AS expires_epoch\
-        ), tok AS (\
-            INSERT INTO identity.refresh_tokens (token_hash, session_id) \
-            SELECT {}, id FROM new_sess\
-        ) \
-        SELECT id::text AS session_id, user_id::text AS user_id, expires_epoch FROM new_sess",
-        uid, ip_sql, ua_sql, ttl_secs, hash_bytea
-    ))
+    let ip_addr = parse_optional_ip(ip);
+    Ok((uid, ip_addr, ua_clean, ttl_i64, hash_bytes))
 }
 
 fn validate_rotation_inputs(
@@ -320,6 +415,7 @@ fn validate_rotation_inputs(
     Ok(())
 }
 
+/// Retained for legacy callers outside this module (`http_auth.rs`) until migrated to `query_params`.
 pub fn build_lookup_refresh_token_sql(old_token_hash: &str) -> Result<String, String> {
     let hash_bytea = token_hash_to_bytea_sql(old_token_hash)?;
     Ok(format!(
@@ -352,91 +448,23 @@ pub fn evaluate_rotation_state(
     Ok(())
 }
 
-pub fn build_rotate_refresh_token_sql(
-    session_id: &str,
-    old_token_hash: &str,
-    new_token_hash: &str,
-) -> Result<String, String> {
-    let sid = session_id.trim();
-    if sid.is_empty() {
-        return Err("INVALID_INPUT: session_id cannot be empty".to_string());
-    }
-    let old_bytea = token_hash_to_bytea_sql(old_token_hash)?;
-    let new_bytea = token_hash_to_bytea_sql(new_token_hash)?;
-
-    Ok(format!(
-        "WITH locked_sess AS (\
-            SELECT id FROM identity.sessions \
-            WHERE id = {}::uuid AND revoked_at IS NULL AND now() < expires_at \
-            FOR UPDATE\
-        ), mark_used AS (\
-            UPDATE identity.refresh_tokens \
-            SET used_at = now() \
-            WHERE token_hash = {} AND session_id IN (SELECT id FROM locked_sess) AND used_at IS NULL \
-            RETURNING session_id\
-        ), ins_new AS (\
-            INSERT INTO identity.refresh_tokens (token_hash, session_id) \
-            SELECT {}, session_id FROM mark_used \
-            RETURNING session_id\
-        ), touch_sess AS (\
-            UPDATE identity.sessions \
-            SET last_seen_at = now() \
-            WHERE id IN (SELECT session_id FROM ins_new)\
-        ) \
-        SELECT session_id::text AS session_id FROM ins_new",
-        pg_quote(sid),
-        old_bytea,
-        new_bytea
-    ))
-}
-
-pub fn build_revoke_session_sql(session_id: &str) -> Result<String, String> {
-    let sid = session_id.trim();
-    if sid.is_empty() {
-        return Err("INVALID_INPUT: session_id cannot be empty".to_string());
-    }
-    Ok(format!(
-        "UPDATE identity.sessions \
-         SET revoked_at = COALESCE(revoked_at, now()) \
-         WHERE id = {}::uuid \
-         RETURNING id::text AS id",
-        pg_quote(sid)
-    ))
-}
-
-pub fn build_revoke_all_user_sessions_sql(user_id: &str) -> Result<String, String> {
-    let uid = parse_pg_user_id(user_id)?;
-    Ok(format!(
-        "UPDATE identity.sessions \
-         SET revoked_at = now() \
-         WHERE user_id = {} AND revoked_at IS NULL \
-         RETURNING id::text AS id",
-        uid
-    ))
-}
-
-pub fn build_update_user_profile_sql(user_id: &str, display_name: &str) -> Result<String, String> {
+pub(crate) fn validate_update_user_profile_inputs(
+    user_id: &str,
+    display_name: &str,
+) -> Result<(i64, String), String> {
     let uid = parse_pg_user_id(user_id)?;
     let trimmed = display_name.trim();
     if trimmed.chars().count() < 2 || trimmed.chars().count() > 80 {
         return Err("INVALID_INPUT: display_name must be 2..=80 characters".to_string());
     }
-    Ok(format!(
-        "UPDATE identity.users \
-         SET username = {}, updated_at = now() \
-         WHERE id = {} \
-         RETURNING id::text AS id, username, email, \
-                   EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        pg_quote(trimmed),
-        uid
-    ))
+    Ok((uid, trimmed.to_string()))
 }
 
-pub fn build_change_user_password_sql(
+pub(crate) fn validate_change_user_password_inputs(
     user_id: &str,
     new_password_hash: &str,
     key_version: u16,
-) -> Result<String, String> {
+) -> Result<(i64, String, String), String> {
     let uid = parse_pg_user_id(user_id)?;
     let hash_trimmed = new_password_hash.trim();
     if hash_trimmed.is_empty() {
@@ -446,15 +474,7 @@ pub fn build_change_user_password_sql(
         return Err("INVALID_INPUT: key_version must be >= 1".to_string());
     }
     let ver_label = format!("v{}", key_version);
-    Ok(format!(
-        "UPDATE identity.users \
-         SET password_hash = {}, password_key_version = {}, updated_at = now() \
-         WHERE id = {} \
-         RETURNING id::text AS id",
-        pg_quote(hash_trimmed),
-        pg_quote(&ver_label),
-        uid
-    ))
+    Ok((uid, hash_trimmed.to_string(), ver_label))
 }
 
 #[cfg(test)]
@@ -488,7 +508,7 @@ mod tests {
     fn builds_create_session_sql_with_escaping_and_ua_truncation() {
         let long_ua = "A".repeat(600);
         let h = hash_refresh_token("rt0");
-        let sql = build_create_session_sql(
+        let (uid, ip_addr, ua, ttl_i64, hash_bytes) = validate_create_session_inputs(
             "1001",
             &h,
             604_800,
@@ -497,17 +517,18 @@ mod tests {
         )
         .unwrap();
 
-        assert!(sql.contains("INSERT INTO identity.sessions"));
-        assert!(sql.contains("INSERT INTO identity.refresh_tokens"));
-        assert!(sql.contains("VALUES (1001, '203.0.113.10'::inet,"));
-        assert!(sql.contains("interval '604800 seconds'"));
-        assert!(sql.contains(&format!("'\\x{}'::bytea", h)));
+        assert!(CREATE_SESSION_SQL.contains("INSERT INTO identity.sessions"));
+        assert!(CREATE_SESSION_SQL.contains("INSERT INTO identity.refresh_tokens"));
+        assert!(CREATE_SESSION_SQL.contains("VALUES ($1, $2, $3, now(), now() + ($4::bigint * interval '1 second'))"));
+        assert_eq!(uid, 1001);
+        assert_eq!(ip_addr, Some("203.0.113.10".parse().unwrap()));
+        assert_eq!(ttl_i64, 604_800);
+        assert_eq!(hash_bytes.len(), 32);
         // UA truncated to 512 chars
-        assert!(!sql.contains(&"A".repeat(513)));
-        assert!(sql.contains(&"A".repeat(512)));
+        assert_eq!(ua.as_deref(), Some("A".repeat(512).as_str()));
 
-        // Invalid IP safely degrades to NULL instead of SQL injection
-        let sql_bad_ip = build_create_session_sql(
+        // Invalid IP safely degrades to None instead of SQL injection
+        let (_, bad_ip, bad_ua, _, _) = validate_create_session_inputs(
             "1001",
             &h,
             3600,
@@ -515,11 +536,12 @@ mod tests {
             Some("1.2.3.4'; DROP TABLE identity.users;--"),
         )
         .unwrap();
-        assert!(sql_bad_ip.contains("VALUES (1001, NULL, NULL,"));
+        assert_eq!(bad_ip, None);
+        assert_eq!(bad_ua, None);
 
         // Invalid user_id or zero ttl rejected
-        assert!(build_create_session_sql("not-a-num", &h, 3600, None, None).is_err());
-        assert!(build_create_session_sql("1001", &h, 0, None, None).is_err());
+        assert!(validate_create_session_inputs("not-a-num", &h, 3600, None, None).is_err());
+        assert!(validate_create_session_inputs("1001", &h, 0, None, None).is_err());
     }
 
     #[test]
@@ -543,38 +565,37 @@ mod tests {
         assert!(validate_rotation_inputs(&h1, &h1, 3600).is_err());
         assert!(validate_rotation_inputs(&h1, &h2, 3600).is_ok());
 
-        let sql = build_rotate_refresh_token_sql(
-            "550e8400-e29b-41d4-a716-446655440000",
-            &h1,
-            &h2,
-        )
-        .unwrap();
-        assert!(sql.contains("FOR UPDATE"));
-        assert!(sql.contains("SET used_at = now()"));
-        assert!(sql.contains("AND used_at IS NULL"));
-        assert!(sql.contains("INSERT INTO identity.refresh_tokens"));
-        assert!(sql.contains("SET last_seen_at = now()"));
+        assert!(ROTATE_REFRESH_TOKEN_SQL.contains("FOR UPDATE"));
+        assert!(ROTATE_REFRESH_TOKEN_SQL.contains("WHERE id = $1::uuid"));
+        assert!(ROTATE_REFRESH_TOKEN_SQL.contains("SET used_at = now()"));
+        assert!(ROTATE_REFRESH_TOKEN_SQL.contains("WHERE token_hash = $2"));
+        assert!(ROTATE_REFRESH_TOKEN_SQL.contains("AND used_at IS NULL"));
+        assert!(ROTATE_REFRESH_TOKEN_SQL.contains("INSERT INTO identity.refresh_tokens"));
+        assert!(ROTATE_REFRESH_TOKEN_SQL.contains("SET last_seen_at = now()"));
     }
 
     #[test]
     fn builds_revoke_profile_and_password_sql() {
-        let rev_one = build_revoke_session_sql("550e8400-e29b-41d4-a716-446655440000").unwrap();
-        assert!(rev_one.contains("UPDATE identity.sessions"));
-        assert!(rev_one.contains("COALESCE(revoked_at, now())"));
+        assert!(REVOKE_SESSION_SQL.contains("UPDATE identity.sessions"));
+        assert!(REVOKE_SESSION_SQL.contains("COALESCE(revoked_at, now())"));
+        assert!(REVOKE_SESSION_SQL.contains("WHERE id = $1::uuid"));
 
-        let rev_all = build_revoke_all_user_sessions_sql("42").unwrap();
-        assert!(rev_all.contains("WHERE user_id = 42 AND revoked_at IS NULL"));
+        assert!(REVOKE_ALL_USER_SESSIONS_SQL.contains("WHERE user_id = $1 AND revoked_at IS NULL"));
 
-        let prof = build_update_user_profile_sql("42", "alice's_new_name").unwrap();
-        assert!(prof.contains("UPDATE identity.users"));
-        assert!(prof.contains("SET username = 'alice''s_new_name'"));
-        assert!(prof.contains("WHERE id = 42"));
-        assert!(build_update_user_profile_sql("42", "a").is_err());
+        let (uid, name) = validate_update_user_profile_inputs("42", "alice's_new_name").unwrap();
+        assert_eq!(uid, 42);
+        assert_eq!(name, "alice's_new_name");
+        assert!(UPDATE_USER_PROFILE_SQL.contains("SET username = $1, updated_at = now()"));
+        assert!(UPDATE_USER_PROFILE_SQL.contains("WHERE id = $2"));
+        assert!(validate_update_user_profile_inputs("42", "a").is_err());
 
-        let pwd = build_change_user_password_sql("42", "sec01:v2:abc:def:ghi", 2).unwrap();
-        assert!(pwd.contains("password_hash = 'sec01:v2:abc:def:ghi'"));
-        assert!(pwd.contains("password_key_version = 'v2'"));
-        assert!(build_change_user_password_sql("42", "", 1).is_err());
-        assert!(build_change_user_password_sql("42", "sec01:v1:x", 0).is_err());
+        let (puid, phash, pver) =
+            validate_change_user_password_inputs("42", "sec01:v2:abc:def:ghi", 2).unwrap();
+        assert_eq!(puid, 42);
+        assert_eq!(phash, "sec01:v2:abc:def:ghi");
+        assert_eq!(pver, "v2");
+        assert!(CHANGE_USER_PASSWORD_SQL.contains("password_hash = $1, password_key_version = $2"));
+        assert!(validate_change_user_password_inputs("42", "", 1).is_err());
+        assert!(validate_change_user_password_inputs("42", "sec01:v1:x", 0).is_err());
     }
 }

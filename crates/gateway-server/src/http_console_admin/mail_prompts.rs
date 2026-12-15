@@ -5,7 +5,6 @@ use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
 use crate::http_aligned::require_admin;
 use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 use crate::modules::console_pg;
-use crate::pg::{pg_quote, pg_quote_bytea};
 
 struct PromptDefaultSpec {
     key: &'static str,
@@ -197,29 +196,53 @@ impl GatewayApp {
             Some(p) => p,
             None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
         };
-        let mut sql = format!(
-            "UPDATE system.mail_accounts SET name = {}, smtp_host = {}, smtp_port = {}, \
-             use_tls = {}, username = {}, from_email = {}, from_name = {}, enabled = {}, priority = {}",
-            pg_quote(name),
-            pg_quote(smtp_host),
-            smtp_port,
-            if use_tls { "true" } else { "false" },
-            pg_quote(username),
-            pg_quote(&from_email),
-            pg_quote(from_name),
-            if enabled { "true" } else { "false" },
-            priority,
-        );
-        if let Some(pwd) = raw_pwd {
+        let update_res = if let Some(pwd) = raw_pwd {
             let ver = self.auth.cipher().active_key_version();
             let enc = match self.auth.cipher().encrypt_reversible(ver, pwd.as_bytes()) {
                 Ok(c) => c,
                 Err(e) => return HttpResponse::error(500, "CRYPTO_ERROR", &e.to_string()),
             };
-            sql.push_str(&format!(", password_ciphertext = {}", pg_quote_bytea(enc.as_bytes())));
-        }
-        sql.push_str(&format!(" WHERE id::text = {} RETURNING id::text AS id", pg_quote(id)));
-        match pg.query(&sql) {
+            let enc_bytes = enc.into_bytes();
+            pg.query_params(
+                "UPDATE system.mail_accounts \
+                 SET name = $1, smtp_host = $2, smtp_port = $3, use_tls = $4, username = $5, \
+                     from_email = $6, from_name = $7, enabled = $8, priority = $9, password_ciphertext = $10 \
+                 WHERE id::text = $11 RETURNING id::text AS id",
+                &[
+                    &name,
+                    &smtp_host,
+                    &smtp_port,
+                    &use_tls,
+                    &username,
+                    &from_email,
+                    &from_name,
+                    &enabled,
+                    &priority,
+                    &enc_bytes,
+                    &id,
+                ],
+            )
+        } else {
+            pg.query_params(
+                "UPDATE system.mail_accounts \
+                 SET name = $1, smtp_host = $2, smtp_port = $3, use_tls = $4, username = $5, \
+                     from_email = $6, from_name = $7, enabled = $8, priority = $9 \
+                 WHERE id::text = $10 RETURNING id::text AS id",
+                &[
+                    &name,
+                    &smtp_host,
+                    &smtp_port,
+                    &use_tls,
+                    &username,
+                    &from_email,
+                    &from_name,
+                    &enabled,
+                    &priority,
+                    &id,
+                ],
+            )
+        };
+        match update_res {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "NOT_FOUND", "mail account not found");
             }
@@ -256,12 +279,10 @@ impl GatewayApp {
             Some(p) => p,
             None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
         };
-        let sql = format!(
-            "UPDATE system.mail_accounts SET enabled = {} WHERE id::text = {} RETURNING id::text AS id",
-            if enabled { "true" } else { "false" },
-            pg_quote(id),
-        );
-        match pg.query(&sql) {
+        match pg.query_params(
+            "UPDATE system.mail_accounts SET enabled = $1 WHERE id::text = $2 RETURNING id::text AS id",
+            &[&enabled, &id],
+        ) {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "NOT_FOUND", "mail account not found");
             }
@@ -338,17 +359,16 @@ impl GatewayApp {
         );
         match send_res {
             Ok(()) => {
-                let _ = pg.query(&format!(
-                    "UPDATE system.mail_accounts SET last_used_at = NOW(), last_error = NULL WHERE id::text = {}",
-                    pg_quote(id)
-                ));
+                let _ = pg.execute_params(
+                    "UPDATE system.mail_accounts SET last_used_at = NOW(), last_error = NULL WHERE id::text = $1",
+                    &[&id],
+                );
             }
             Err(ref err) => {
-                let _ = pg.query(&format!(
-                    "UPDATE system.mail_accounts SET last_error = {} WHERE id::text = {}",
-                    pg_quote(err),
-                    pg_quote(id)
-                ));
+                let _ = pg.execute_params(
+                    "UPDATE system.mail_accounts SET last_error = $1 WHERE id::text = $2",
+                    &[&err, &id],
+                );
                 return HttpResponse::error(502, "MAIL_TEST_FAILED", err);
             }
         }

@@ -7,10 +7,9 @@ use crate::auth::{AuthPrincipal, AuthService, Role};
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_string, parse_json, JsonValue};
 use crate::modules::{auth_pg::PgRefreshSessionStore, console_pg, voice_pg};
-use crate::pg::pg_quote;
 
 pub use crate::http_console_admin::ALL_ADMIN_PERMISSIONS;
-use crate::http_console_admin::pg_count;
+use crate::http_console_admin::pg_count_params;
 
 pub(crate) fn parse_pg_uid(user_id: &str) -> Result<i64, HttpResponse> {
     user_id
@@ -112,11 +111,11 @@ impl GatewayApp {
 
         let username_available: Option<bool> = username.as_deref().map(|u| {
             if let Some(ref pg) = self.pg {
-                let sql = format!(
-                    "SELECT COUNT(*) AS cnt FROM identity.users WHERE LOWER(username) = LOWER({})",
-                    pg_quote(u)
-                );
-                pg_count(pg, &sql) == 0
+                pg_count_params(
+                    pg,
+                    "SELECT COUNT(*) AS cnt FROM identity.users WHERE LOWER(username) = LOWER($1)",
+                    &[&u],
+                ) == 0
             } else {
                 self.auth.user_store().find_by_identifier(u).is_none()
             }
@@ -124,11 +123,11 @@ impl GatewayApp {
 
         let email_available: Option<bool> = email.as_deref().map(|e| {
             if let Some(ref pg) = self.pg {
-                let sql = format!(
-                    "SELECT COUNT(*) AS cnt FROM identity.users WHERE LOWER(email) = LOWER({})",
-                    pg_quote(e)
-                );
-                pg_count(pg, &sql) == 0
+                pg_count_params(
+                    pg,
+                    "SELECT COUNT(*) AS cnt FROM identity.users WHERE LOWER(email) = LOWER($1)",
+                    &[&e],
+                ) == 0
             } else {
                 self.auth.user_store().find_by_identifier(e).is_none()
             }

@@ -237,14 +237,14 @@ impl GatewayApp {
                         self.pg.as_ref(),
                         principal.user_id.trim().parse::<i64>(),
                     ) {
-                        let sql = format!(
+                        if let Ok(rows) = pg.query_params(
                             "SELECT id::text AS id, category, content \
                              FROM memory.entries \
-                             WHERE user_id = {uid} AND status = 'active' \
+                             WHERE user_id = $1 AND status = 'active' \
                              ORDER BY importance DESC, updated_at DESC \
-                             LIMIT 6"
-                        );
-                        if let Ok(rows) = pg.query(&sql) {
+                             LIMIT 6",
+                            &[&uid],
+                        ) {
                             for (idx, row) in rows.iter().enumerate() {
                                 let category = row.get_str("category");
                                 let content_val = row.get_str("content");

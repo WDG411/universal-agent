@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{pg_count, ALL_ADMIN_PERMISSIONS};
+use super::{pg_count_params, ALL_ADMIN_PERMISSIONS};
 use crate::crypto::{parse_client_pubkey_header, unix_now_secs, wrap_optional_secret};
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
 use crate::http_aligned::{parse_pg_uid, require_admin};
@@ -9,7 +9,7 @@ use crate::modules::{
     auth_pg::PgRefreshSessionStore,
     console_pg::{self, AdminUserMutationAction},
 };
-use crate::pg::{pg_quote, PgClient};
+use crate::pg::PgClient;
 
 impl GatewayApp {
     // ========================================================================
@@ -23,21 +23,20 @@ impl GatewayApp {
         pubkey_hdr: Option<&str>,
     ) -> Result<String, String> {
         let pubkey_opt = parse_client_pubkey_header(pubkey_hdr).map_err(|e| e.to_string())?;
-        let sql = format!(
+        let rows = pg.query_params(
             "SELECT u.id, u.username, u.email, u.status, u.password_hash, \
              EXTRACT(EPOCH FROM u.created_at)::bigint AS created_epoch, \
              (SELECT COUNT(*) FROM identity.sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > NOW()) AS active_sessions \
-             FROM identity.users u WHERE u.id = {} LIMIT 1",
-            target_uid
-        );
-        let rows = pg.query(&sql)?;
+             FROM identity.users u WHERE u.id = $1 LIMIT 1",
+            &[&target_uid],
+        )?;
         let row = rows
             .first()
             .ok_or_else(|| format!("user {} not found", target_uid))?;
-        let role_rows = pg.query(&format!(
-            "SELECT role_code FROM identity.user_roles WHERE user_id = {} ORDER BY role_code ASC",
-            target_uid
-        ))?;
+        let role_rows = pg.query_params(
+            "SELECT role_code FROM identity.user_roles WHERE user_id = $1 ORDER BY role_code ASC",
+            &[&target_uid],
+        )?;
         let mut roles: Vec<String> = role_rows.iter().map(|r| r.get_str("role_code")).collect();
         if roles.is_empty() {
             roles.push("user".to_string());
@@ -90,10 +89,11 @@ impl GatewayApp {
 
     fn count_active_admins(pg: &PgClient) -> (i64, Vec<i64>) {
         let rows = pg
-            .query(
+            .query_params(
                 "SELECT u.id FROM identity.users u \
                  JOIN identity.user_roles ur ON ur.user_id = u.id \
                  WHERE ur.role_code = 'admin' AND u.status = 'active'",
+                &[],
             )
             .unwrap_or_default();
         let ids: Vec<i64> = rows.iter().filter_map(|r| r.get_i64("id")).collect();
@@ -167,13 +167,7 @@ impl GatewayApp {
             }
         }
 
-        let mut update_sql = format!(
-            "UPDATE identity.users SET username = {}, email = {}, status = {}",
-            pg_quote(username),
-            pg_quote(&email),
-            pg_quote(status),
-        );
-        if let Some(pwd) = raw_password {
+        let update_res = if let Some(pwd) = raw_password {
             if pwd.len() < 6 {
                 return HttpResponse::error(400, "WEAK_PASSWORD", "密码长度不能少于 6 位");
             }
@@ -182,14 +176,20 @@ impl GatewayApp {
                 Ok(c) => c,
                 Err(e) => return HttpResponse::error(500, "CRYPTO_ERROR", &e.to_string()),
             };
-            update_sql.push_str(&format!(
-                ", password_hash = {}, password_key_version = {}",
-                pg_quote(&enc),
-                pg_quote(&format!("v{}", ver)),
-            ));
-        }
-        update_sql.push_str(&format!(" WHERE id = {} RETURNING id", target_uid));
-        match pg.query(&update_sql) {
+            let ver_str = format!("v{}", ver);
+            pg.query_params(
+                "UPDATE identity.users \
+                 SET username = $1, email = $2, status = $3, password_hash = $4, password_key_version = $5 \
+                 WHERE id = $6 RETURNING id",
+                &[&username, &email, &status, &enc, &ver_str, &target_uid],
+            )
+        } else {
+            pg.query_params(
+                "UPDATE identity.users SET username = $1, email = $2, status = $3 WHERE id = $4 RETURNING id",
+                &[&username, &email, &status, &target_uid],
+            )
+        };
+        match update_res {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "USER_NOT_FOUND", "user not found");
             }
@@ -197,14 +197,16 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "USER_UPDATE_FAILED", &e),
         }
 
-        let role_sql = format!(
-            "DELETE FROM identity.user_roles WHERE user_id = {}; \
-             INSERT INTO identity.user_roles (user_id, role_code) VALUES ({}, {}) ON CONFLICT DO NOTHING",
-            target_uid,
-            target_uid,
-            pg_quote(role_code),
-        );
-        if let Err(e) = pg.query(&role_sql) {
+        if let Err(e) = pg.execute_params(
+            "DELETE FROM identity.user_roles WHERE user_id = $1",
+            &[&target_uid],
+        ) {
+            return HttpResponse::error(400, "ROLE_ASSIGN_FAILED", &e);
+        }
+        if let Err(e) = pg.execute_params(
+            "INSERT INTO identity.user_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            &[&target_uid, &role_code],
+        ) {
             return HttpResponse::error(400, "ROLE_ASSIGN_FAILED", &e);
         }
         let role_demoted = target_is_admin && role_code != "admin";
@@ -267,12 +269,10 @@ impl GatewayApp {
         ) {
             return HttpResponse::error(400, e.code(), &e.to_string());
         }
-        let sql = format!(
-            "UPDATE identity.users SET status = {} WHERE id = {} RETURNING id",
-            pg_quote(status),
-            target_uid
-        );
-        match pg.query(&sql) {
+        match pg.query_params(
+            "UPDATE identity.users SET status = $1 WHERE id = $2 RETURNING id",
+            &[&status, &target_uid],
+        ) {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "USER_NOT_FOUND", "user not found");
             }
@@ -360,8 +360,10 @@ impl GatewayApp {
         let store = PgRefreshSessionStore::new(pg.clone());
         let _ = store.revoke_all_user_sessions(&target_uid_str);
         self.auth.revoke_all_user_sessions(&target_uid_str);
-        let sql = format!("DELETE FROM identity.users WHERE id = {} RETURNING id", target_uid);
-        match pg.query(&sql) {
+        match pg.query_params(
+            "DELETE FROM identity.users WHERE id = $1 RETURNING id",
+            &[&target_uid],
+        ) {
             Ok(rows) if rows.is_empty() => HttpResponse::error(404, "USER_NOT_FOUND", "user not found"),
             Ok(_) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(400, "USER_DELETE_FAILED", &e),
@@ -389,7 +391,10 @@ impl GatewayApp {
             Err(_) => return self.handle_list_roles(req),
         };
         let count_rows = pg
-            .query("SELECT role_code, COUNT(*) AS cnt FROM identity.user_roles GROUP BY role_code")
+            .query_params(
+                "SELECT role_code, COUNT(*) AS cnt FROM identity.user_roles GROUP BY role_code",
+                &[],
+            )
             .unwrap_or_default();
         let mut counts: BTreeMap<String, i64> = BTreeMap::new();
         for row in &count_rows {
@@ -491,21 +496,17 @@ impl GatewayApp {
             Some(p) => p,
             None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
         };
-        let sql = format!(
-            "INSERT INTO identity.roles (code, name, description, is_system) VALUES ({}, {}, {}, false) RETURNING code",
-            pg_quote(code),
-            pg_quote(name),
-            pg_quote(description),
-        );
-        if let Err(e) = pg.query(&sql) {
+        if let Err(e) = pg.query_params(
+            "INSERT INTO identity.roles (code, name, description, is_system) VALUES ($1, $2, $3, false) RETURNING code",
+            &[&code, &name, &description],
+        ) {
             return HttpResponse::error(400, "ROLE_CREATE_FAILED", &e);
         }
         for p in &perms {
-            let _ = pg.query(&format!(
-                "INSERT INTO identity.role_permissions (role_code, permission_code) VALUES ({}, {}) ON CONFLICT DO NOTHING",
-                pg_quote(code),
-                pg_quote(p),
-            ));
+            let _ = pg.execute_params(
+                "INSERT INTO identity.role_permissions (role_code, permission_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                &[&code, &p],
+            );
         }
         let perms_json: Vec<String> = perms.iter().map(|p| json_string(p)).collect();
         HttpResponse::json(
@@ -553,36 +554,31 @@ impl GatewayApp {
             Some(p) => p,
             None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
         };
-        let rows = match pg.query(&format!(
-            "UPDATE identity.roles SET name = {}, description = {} WHERE code = {} \
+        let rows = match pg.query_params(
+            "UPDATE identity.roles SET name = $1, description = $2 WHERE code = $3 \
              RETURNING is_system, EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch",
-            pg_quote(name),
-            pg_quote(description),
-            pg_quote(code),
-        )) {
+            &[&name, &description, &code],
+        ) {
             Ok(r) if r.is_empty() => return HttpResponse::error(404, "ROLE_NOT_FOUND", "role not found"),
             Ok(r) => r,
             Err(e) => return HttpResponse::error(400, "ROLE_UPDATE_FAILED", &e),
         };
         let is_system = rows[0].get_bool("is_system");
         let created_at = rows[0].get_u64("created_epoch").unwrap_or(0);
-        let _ = pg.query(&format!(
-            "DELETE FROM identity.role_permissions WHERE role_code = {}",
-            pg_quote(code)
-        ));
+        let _ = pg.execute_params(
+            "DELETE FROM identity.role_permissions WHERE role_code = $1",
+            &[&code],
+        );
         for p in &perms {
-            let _ = pg.query(&format!(
-                "INSERT INTO identity.role_permissions (role_code, permission_code) VALUES ({}, {}) ON CONFLICT DO NOTHING",
-                pg_quote(code),
-                pg_quote(p),
-            ));
+            let _ = pg.execute_params(
+                "INSERT INTO identity.role_permissions (role_code, permission_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                &[&code, &p],
+            );
         }
-        let uc = pg_count(
+        let uc = pg_count_params(
             pg,
-            &format!(
-                "SELECT COUNT(*) AS cnt FROM identity.user_roles WHERE role_code = {}",
-                pg_quote(code)
-            ),
+            "SELECT COUNT(*) AS cnt FROM identity.user_roles WHERE role_code = $1",
+            &[&code],
         );
         let perms_json: Vec<String> = perms.iter().map(|p| json_string(p)).collect();
         HttpResponse::json(
@@ -621,10 +617,10 @@ impl GatewayApp {
             None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
         };
         let check = pg
-            .query(&format!(
-                "SELECT is_system FROM identity.roles WHERE code = {} LIMIT 1",
-                pg_quote(code)
-            ))
+            .query_params(
+                "SELECT is_system FROM identity.roles WHERE code = $1 LIMIT 1",
+                &[&code],
+            )
             .unwrap_or_default();
         if check.is_empty() {
             return HttpResponse::error(404, "ROLE_NOT_FOUND", "role not found");
@@ -632,10 +628,10 @@ impl GatewayApp {
         if check[0].get_bool("is_system") {
             return HttpResponse::error(400, "SYSTEM_ROLE_LOCKED", "cannot delete system role");
         }
-        match pg.query(&format!(
-            "DELETE FROM identity.roles WHERE code = {} RETURNING code",
-            pg_quote(code)
-        )) {
+        match pg.query_params(
+            "DELETE FROM identity.roles WHERE code = $1 RETURNING code",
+            &[&code],
+        ) {
             Ok(_) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(400, "ROLE_DELETE_FAILED", &e),
         }

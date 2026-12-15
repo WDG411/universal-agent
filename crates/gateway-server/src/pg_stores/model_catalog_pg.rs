@@ -1,6 +1,6 @@
 //! PostgreSQL repository for `model_catalog.{platforms,models,role_bindings}`.
 
-use crate::pg::{pg_decode_bytea, pg_opt_quote, pg_quote, pg_quote_bytea, PgClient, PgRow};
+use crate::pg::{pg_decode_bytea, PgClient, PgRow};
 
 use super::model_catalog::{ModelCatalogStore, ModelPlatform, RoleBinding, UserModel};
 use super::parse_pg_user_id;
@@ -56,16 +56,13 @@ impl PgModelCatalogStore {
 impl ModelCatalogStore for PgModelCatalogStore {
     fn list_platforms(&self, user_id: &str) -> Result<Vec<ModelPlatform>, String> {
         let uid = parse_pg_user_id(user_id)?;
-        let sql = format!(
-            "SELECT id::text AS id, user_id::text AS user_id, name, provider, base_url, api_key_ciphertext, \
+        let sql = "SELECT id::text AS id, user_id::text AS user_id, name, provider, base_url, api_key_ciphertext, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
-             FROM model_catalog.platforms WHERE user_id = {} ORDER BY created_at ASC, id ASC",
-            uid
-        );
+             FROM model_catalog.platforms WHERE user_id = $1 ORDER BY created_at ASC, id ASC";
         Ok(self
             .pg
-            .query(&sql)?
+            .query_params(sql, &[&uid])?
             .iter()
             .map(Self::row_to_platform)
             .collect())
@@ -80,23 +77,16 @@ impl ModelCatalogStore for PgModelCatalogStore {
         api_key_encrypted: Option<&str>,
     ) -> Result<ModelPlatform, String> {
         let uid = parse_pg_user_id(user_id)?;
-        let key_expr = match api_key_encrypted {
-            Some(s) => pg_quote_bytea(s.as_bytes()),
-            None => "NULL".to_string(),
-        };
-        let sql = format!(
-            "INSERT INTO model_catalog.platforms (user_id, name, provider, base_url, api_key_ciphertext) \
-             VALUES ({}, {}, {}, {}, {}) \
+        let base_url_opt = base_url.map(str::trim).filter(|s| !s.is_empty());
+        let api_key_bytes: Option<&[u8]> = api_key_encrypted.map(str::as_bytes);
+        let sql = "INSERT INTO model_catalog.platforms (user_id, name, provider, base_url, api_key_ciphertext) \
+             VALUES ($1, $2, $3, $4, $5) \
              RETURNING id::text AS id, user_id::text AS user_id, name, provider, base_url, api_key_ciphertext, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-            uid,
-            pg_quote(name),
-            pg_quote(provider),
-            pg_opt_quote(base_url),
-            key_expr,
-        );
-        let rows = self.pg.query(&sql)?;
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+        let rows = self
+            .pg
+            .query_params(sql, &[&uid, &name, &provider, &base_url_opt, &api_key_bytes])?;
         rows.first()
             .map(Self::row_to_platform)
             .ok_or_else(|| "创建平台失败".to_string())
@@ -112,25 +102,46 @@ impl ModelCatalogStore for PgModelCatalogStore {
         api_key_update: Option<Option<&str>>,
     ) -> Result<ModelPlatform, String> {
         let uid = parse_pg_user_id(user_id)?;
-        let key_clause = match api_key_update {
-            None => String::new(),
-            Some(None) => ", api_key_ciphertext = NULL".to_string(),
-            Some(Some(s)) => format!(", api_key_ciphertext = {}", pg_quote_bytea(s.as_bytes())),
+        let base_url_opt = base_url.map(str::trim).filter(|s| !s.is_empty());
+        let rows = match api_key_update {
+            None => {
+                let sql = "UPDATE model_catalog.platforms SET name = $1, provider = $2, base_url = $3 \
+                     WHERE id::text = $4 AND user_id = $5 \
+                     RETURNING id::text AS id, user_id::text AS user_id, name, provider, base_url, api_key_ciphertext, \
+                     EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+                     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+                self.pg
+                    .query_params(sql, &[&name, &provider, &base_url_opt, &platform_id, &uid])?
+            }
+            Some(None) => {
+                let sql = "UPDATE model_catalog.platforms SET name = $1, provider = $2, base_url = $3, api_key_ciphertext = NULL \
+                     WHERE id::text = $4 AND user_id = $5 \
+                     RETURNING id::text AS id, user_id::text AS user_id, name, provider, base_url, api_key_ciphertext, \
+                     EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+                     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+                self.pg
+                    .query_params(sql, &[&name, &provider, &base_url_opt, &platform_id, &uid])?
+            }
+            Some(Some(s)) => {
+                let key_bytes = s.as_bytes();
+                let sql = "UPDATE model_catalog.platforms SET name = $1, provider = $2, base_url = $3, api_key_ciphertext = $4 \
+                     WHERE id::text = $5 AND user_id = $6 \
+                     RETURNING id::text AS id, user_id::text AS user_id, name, provider, base_url, api_key_ciphertext, \
+                     EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+                     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+                self.pg.query_params(
+                    sql,
+                    &[
+                        &name,
+                        &provider,
+                        &base_url_opt,
+                        &key_bytes,
+                        &platform_id,
+                        &uid,
+                    ],
+                )?
+            }
         };
-        let sql = format!(
-            "UPDATE model_catalog.platforms SET name = {}, provider = {}, base_url = {}{} \
-             WHERE id::text = {} AND user_id = {} \
-             RETURNING id::text AS id, user_id::text AS user_id, name, provider, base_url, api_key_ciphertext, \
-             EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-            pg_quote(name),
-            pg_quote(provider),
-            pg_opt_quote(base_url),
-            key_clause,
-            pg_quote(platform_id),
-            uid,
-        );
-        let rows = self.pg.query(&sql)?;
         rows.first()
             .map(Self::row_to_platform)
             .ok_or_else(|| "平台不存在".to_string())
@@ -138,75 +149,72 @@ impl ModelCatalogStore for PgModelCatalogStore {
 
     fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String> {
         let uid = parse_pg_user_id(user_id)?;
-        let sql = format!(
-            "DELETE FROM model_catalog.role_bindings WHERE user_id = {} AND model_id IN (\
-                SELECT id FROM model_catalog.models WHERE user_id = {} AND platform_id::text = {}\
-            ); \
-            DELETE FROM model_catalog.models WHERE user_id = {} AND platform_id::text = {}; \
-            DELETE FROM model_catalog.platforms WHERE user_id = {} AND id::text = {};",
-            uid,
-            uid,
-            pg_quote(platform_id),
-            uid,
-            pg_quote(platform_id),
-            uid,
-            pg_quote(platform_id),
-        );
-        self.pg.execute(&sql)
+        self.pg.execute_params(
+            "DELETE FROM model_catalog.role_bindings WHERE user_id = $1 AND model_id IN (\
+                SELECT id FROM model_catalog.models WHERE user_id = $1 AND platform_id::text = $2\
+            )",
+            &[&uid, &platform_id],
+        )?;
+        self.pg.execute_params(
+            "DELETE FROM model_catalog.models WHERE user_id = $1 AND platform_id::text = $2",
+            &[&uid, &platform_id],
+        )?;
+        self.pg.execute_params(
+            "DELETE FROM model_catalog.platforms WHERE user_id = $1 AND id::text = $2",
+            &[&uid, &platform_id],
+        )?;
+        Ok(())
     }
 
     fn list_models(&self, user_id: &str, include_disabled: bool) -> Result<Vec<UserModel>, String> {
         let uid = parse_pg_user_id(user_id)?;
-        let enabled_filter = if include_disabled {
-            ""
-        } else {
-            " AND enabled = true"
-        };
-        let sql = format!(
+        let sql = if include_disabled {
             "SELECT id, user_id::text AS user_id, display_name, upstream_name, platform_id::text AS platform_id, \
              kind, enabled, temperature, max_tokens, disable_thinking, dimensions, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
-             FROM model_catalog.models WHERE user_id = {}{} ORDER BY created_at ASC, id ASC",
-            uid, enabled_filter
-        );
-        Ok(self.pg.query(&sql)?.iter().map(Self::row_to_model).collect())
+             FROM model_catalog.models WHERE user_id = $1 ORDER BY created_at ASC, id ASC"
+        } else {
+            "SELECT id, user_id::text AS user_id, display_name, upstream_name, platform_id::text AS platform_id, \
+             kind, enabled, temperature, max_tokens, disable_thinking, dimensions, \
+             EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
+             FROM model_catalog.models WHERE user_id = $1 AND enabled = true ORDER BY created_at ASC, id ASC"
+        };
+        Ok(self
+            .pg
+            .query_params(sql, &[&uid])?
+            .iter()
+            .map(Self::row_to_model)
+            .collect())
     }
 
     fn create_model(&self, model: UserModel) -> Result<UserModel, String> {
         let uid = parse_pg_user_id(&model.user_id)?;
-        let temp_sql = model
-            .temperature
-            .map(|v| format!("{}", v))
-            .unwrap_or_else(|| "NULL".to_string());
-        let max_tok_sql = model
-            .max_tokens
-            .map(|v| format!("{}", v))
-            .unwrap_or_else(|| "NULL".to_string());
-        let dims_sql = model
-            .dimensions
-            .map(|v| format!("{}", v))
-            .unwrap_or_else(|| "NULL".to_string());
-        let sql = format!(
-            "INSERT INTO model_catalog.models \
+        let max_tokens = model.max_tokens.map(|v| v as i32);
+        let dimensions = model.dimensions.map(|v| v as i32);
+        let sql = "INSERT INTO model_catalog.models \
              (user_id, display_name, upstream_name, platform_id, kind, enabled, temperature, max_tokens, disable_thinking, dimensions) \
-             VALUES ({}, {}, {}, {}::uuid, {}, {}, {}, {}, {}, {}) \
+             VALUES ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10) \
              RETURNING id, user_id::text AS user_id, display_name, upstream_name, platform_id::text AS platform_id, \
              kind, enabled, temperature, max_tokens, disable_thinking, dimensions, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-            uid,
-            pg_quote(&model.display_name),
-            pg_quote(&model.upstream_name),
-            pg_quote(&model.platform_id),
-            pg_quote(&model.kind),
-            model.enabled,
-            temp_sql,
-            max_tok_sql,
-            model.disable_thinking,
-            dims_sql,
-        );
-        let rows = self.pg.query(&sql)?;
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+        let rows = self.pg.query_params(
+            sql,
+            &[
+                &uid,
+                &model.display_name,
+                &model.upstream_name,
+                &model.platform_id,
+                &model.kind,
+                &model.enabled,
+                &model.temperature,
+                &max_tokens,
+                &model.disable_thinking,
+                &dimensions,
+            ],
+        )?;
         rows.first()
             .map(Self::row_to_model)
             .ok_or_else(|| "创建模型失败".to_string())
@@ -214,39 +222,31 @@ impl ModelCatalogStore for PgModelCatalogStore {
 
     fn update_model(&self, model: UserModel) -> Result<UserModel, String> {
         let uid = parse_pg_user_id(&model.user_id)?;
-        let temp_sql = model
-            .temperature
-            .map(|v| format!("{}", v))
-            .unwrap_or_else(|| "NULL".to_string());
-        let max_tok_sql = model
-            .max_tokens
-            .map(|v| format!("{}", v))
-            .unwrap_or_else(|| "NULL".to_string());
-        let dims_sql = model
-            .dimensions
-            .map(|v| format!("{}", v))
-            .unwrap_or_else(|| "NULL".to_string());
-        let sql = format!(
-            "UPDATE model_catalog.models SET display_name = {}, upstream_name = {}, platform_id = {}::uuid, \
-             kind = {}, enabled = {}, temperature = {}, max_tokens = {}, disable_thinking = {}, dimensions = {} \
-             WHERE id = {} AND user_id = {} \
+        let max_tokens = model.max_tokens.map(|v| v as i32);
+        let dimensions = model.dimensions.map(|v| v as i32);
+        let sql = "UPDATE model_catalog.models SET display_name = $1, upstream_name = $2, platform_id = $3::uuid, \
+             kind = $4, enabled = $5, temperature = $6, max_tokens = $7, disable_thinking = $8, dimensions = $9 \
+             WHERE id = $10 AND user_id = $11 \
              RETURNING id, user_id::text AS user_id, display_name, upstream_name, platform_id::text AS platform_id, \
              kind, enabled, temperature, max_tokens, disable_thinking, dimensions, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-            pg_quote(&model.display_name),
-            pg_quote(&model.upstream_name),
-            pg_quote(&model.platform_id),
-            pg_quote(&model.kind),
-            model.enabled,
-            temp_sql,
-            max_tok_sql,
-            model.disable_thinking,
-            dims_sql,
-            pg_quote(&model.id),
-            uid,
-        );
-        let rows = self.pg.query(&sql)?;
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+        let rows = self.pg.query_params(
+            sql,
+            &[
+                &model.display_name,
+                &model.upstream_name,
+                &model.platform_id,
+                &model.kind,
+                &model.enabled,
+                &model.temperature,
+                &max_tokens,
+                &model.disable_thinking,
+                &dimensions,
+                &model.id,
+                &uid,
+            ],
+        )?;
         rows.first()
             .map(Self::row_to_model)
             .ok_or_else(|| "模型不存在".to_string())
@@ -259,17 +259,12 @@ impl ModelCatalogStore for PgModelCatalogStore {
         enabled: bool,
     ) -> Result<UserModel, String> {
         let uid = parse_pg_user_id(user_id)?;
-        let sql = format!(
-            "UPDATE model_catalog.models SET enabled = {} WHERE id = {} AND user_id = {} \
+        let sql = "UPDATE model_catalog.models SET enabled = $1 WHERE id = $2 AND user_id = $3 \
              RETURNING id, user_id::text AS user_id, display_name, upstream_name, platform_id::text AS platform_id, \
              kind, enabled, temperature, max_tokens, disable_thinking, dimensions, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-            enabled,
-            pg_quote(model_id),
-            uid,
-        );
-        let rows = self.pg.query(&sql)?;
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+        let rows = self.pg.query_params(sql, &[&enabled, &model_id, &uid])?;
         rows.first()
             .map(Self::row_to_model)
             .ok_or_else(|| "模型不存在".to_string())
@@ -277,26 +272,23 @@ impl ModelCatalogStore for PgModelCatalogStore {
 
     fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String> {
         let uid = parse_pg_user_id(user_id)?;
-        let sql = format!(
-            "DELETE FROM model_catalog.role_bindings WHERE user_id = {} AND model_id = {}; \
-             DELETE FROM model_catalog.models WHERE user_id = {} AND id = {};",
-            uid,
-            pg_quote(model_id),
-            uid,
-            pg_quote(model_id),
-        );
-        self.pg.execute(&sql)
+        self.pg.execute_params(
+            "DELETE FROM model_catalog.role_bindings WHERE user_id = $1 AND model_id = $2",
+            &[&uid, &model_id],
+        )?;
+        self.pg.execute_params(
+            "DELETE FROM model_catalog.models WHERE user_id = $1 AND id = $2",
+            &[&uid, &model_id],
+        )?;
+        Ok(())
     }
 
     fn list_role_bindings(&self, user_id: &str) -> Result<Vec<RoleBinding>, String> {
         let uid = parse_pg_user_id(user_id)?;
-        let sql = format!(
-            "SELECT role, model_id FROM model_catalog.role_bindings WHERE user_id = {}",
-            uid
-        );
+        let sql = "SELECT role, model_id FROM model_catalog.role_bindings WHERE user_id = $1";
         Ok(self
             .pg
-            .query(&sql)?
+            .query_params(sql, &[&uid])?
             .iter()
             .map(|r| RoleBinding {
                 role: r.get_str("role"),
@@ -307,22 +299,20 @@ impl ModelCatalogStore for PgModelCatalogStore {
 
     fn set_role_binding(&self, user_id: &str, role: &str, model_id: &str) -> Result<(), String> {
         let uid = parse_pg_user_id(user_id)?;
-        if model_id.trim().is_empty() {
-            let sql = format!(
-                "DELETE FROM model_catalog.role_bindings WHERE user_id = {} AND role = {}",
-                uid,
-                pg_quote(role)
-            );
-            return self.pg.execute(&sql);
+        let trimmed_model_id = model_id.trim();
+        if trimmed_model_id.is_empty() {
+            self.pg.execute_params(
+                "DELETE FROM model_catalog.role_bindings WHERE user_id = $1 AND role = $2",
+                &[&uid, &role],
+            )?;
+            return Ok(());
         }
-        let sql = format!(
+        self.pg.execute_params(
             "INSERT INTO model_catalog.role_bindings (user_id, role, model_id) \
-             VALUES ({}, {}, {}) \
+             VALUES ($1, $2, $3) \
              ON CONFLICT (user_id, role) DO UPDATE SET model_id = EXCLUDED.model_id, updated_at = now()",
-            uid,
-            pg_quote(role),
-            pg_quote(model_id.trim()),
-        );
-        self.pg.execute(&sql)
+            &[&uid, &role, &trimmed_model_id],
+        )?;
+        Ok(())
     }
 }

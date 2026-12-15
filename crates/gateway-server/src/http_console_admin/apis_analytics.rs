@@ -241,7 +241,7 @@ impl GatewayApp {
             let rrun = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'running'");
 
             let mk_rows = pg
-                .query("SELECT kind AS key, COUNT(*) AS cnt FROM llm.models GROUP BY kind ORDER BY cnt DESC")
+                .query_params("SELECT kind AS key, COUNT(*) AS cnt FROM llm.models GROUP BY kind ORDER BY cnt DESC", &[])
                 .unwrap_or_default();
             let mk_json: Vec<String> = mk_rows
                 .iter()
@@ -255,7 +255,7 @@ impl GatewayApp {
                 .collect();
 
             let pr_rows = pg
-                .query("SELECT provider AS key, COUNT(*) AS cnt FROM llm.platforms GROUP BY provider ORDER BY cnt DESC")
+                .query_params("SELECT provider AS key, COUNT(*) AS cnt FROM llm.platforms GROUP BY provider ORDER BY cnt DESC", &[])
                 .unwrap_or_default();
             let pr_json: Vec<String> = pr_rows
                 .iter()
@@ -269,12 +269,13 @@ impl GatewayApp {
                 .collect();
 
             let top_rows = pg
-                .query(
+                .query_params(
                     "SELECT u.id AS user_id, u.username, \
                      (SELECT COUNT(*) FROM chat.runs r WHERE r.user_id = u.id) AS run_count, \
                      (SELECT COUNT(*) FROM chat.threads t WHERE t.user_id = u.id) AS thread_count, \
                      (SELECT COUNT(*) FROM knowledge.bases kb WHERE kb.user_id = u.id) AS kb_count \
                      FROM identity.users u ORDER BY run_count DESC, thread_count DESC LIMIT 10",
+                    &[],
                 )
                 .unwrap_or_default();
             let top_json: Vec<String> = top_rows

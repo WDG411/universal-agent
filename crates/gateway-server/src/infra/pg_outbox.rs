@@ -1,7 +1,7 @@
 //! PostgreSQL-backed transactional outbox and idempotent consumer ledger
 //! (`infra.outbox_events` and `infra.consumed_events`).
 
-use crate::pg::{pg_quote, PgClient};
+use crate::pg::PgClient;
 
 #[derive(Debug, Clone)]
 pub struct PgOutboxRow {
@@ -29,15 +29,12 @@ impl PgOutboxStore {
         routing_key: &str,
         payload_json: &str,
     ) -> Result<(), String> {
-        let sql = format!(
-            "INSERT INTO infra.outbox_events (event_key, routing_key, payload) \
-             VALUES ({}, {}, {}::jsonb) \
-             ON CONFLICT (event_key) DO NOTHING",
-            pg_quote(event_key),
-            pg_quote(routing_key),
-            pg_quote(payload_json),
-        );
-        self.pg.execute(&sql)
+        let sql = "INSERT INTO infra.outbox_events (event_key, routing_key, payload) \
+             VALUES ($1, $2, $3::jsonb) \
+             ON CONFLICT (event_key) DO NOTHING";
+        self.pg
+            .execute_params(sql, &[&event_key, &routing_key, &payload_json])
+            .map(|_| ())
     }
 
     /// Atomically claims up to `batch_size` due or lease-expired outbox rows
@@ -50,27 +47,27 @@ impl PgOutboxStore {
         if batch_size == 0 {
             return Ok(Vec::new());
         }
-        let lease_secs = lease_secs.max(1);
-        let sql = format!(
-            "WITH claimed AS ( \
+        let limit_i64 = batch_size as i64;
+        let lease_secs_f64 = lease_secs.max(1) as f64;
+        let sql = "WITH claimed AS ( \
                 SELECT id \
                 FROM infra.outbox_events \
                 WHERE (status = 'pending' AND available_at <= NOW()) \
                    OR (status = 'processing' AND (locked_until IS NULL OR locked_until <= NOW())) \
                 ORDER BY available_at ASC, created_at ASC \
-                LIMIT {} \
+                LIMIT $1 \
                 FOR UPDATE SKIP LOCKED \
              ) \
              UPDATE infra.outbox_events o \
              SET status = 'processing', \
-                 locked_until = NOW() + make_interval(secs => {}) \
+                 locked_until = NOW() + make_interval(secs => $2) \
              FROM claimed \
              WHERE o.id = claimed.id \
              RETURNING o.id::text AS id, o.event_key, o.routing_key, \
-                       o.payload::text AS payload_json, o.attempts",
-            batch_size, lease_secs,
-        );
-        let rows = self.pg.query(&sql)?;
+                       o.payload::text AS payload_json, o.attempts";
+        let rows = self
+            .pg
+            .query_params(sql, &[&limit_i64, &lease_secs_f64])?;
         Ok(rows
             .into_iter()
             .map(|row| PgOutboxRow {
@@ -88,17 +85,13 @@ impl PgOutboxStore {
         if ids.is_empty() {
             return Ok(());
         }
-        let id_list = format_uuid_list(ids);
-        let sql = format!(
-            "UPDATE infra.outbox_events \
+        let sql = "UPDATE infra.outbox_events \
              SET status = 'published', \
                  published_at = NOW(), \
                  locked_until = NULL, \
                  last_error = NULL \
-             WHERE id IN ({})",
-            id_list,
-        );
-        self.pg.execute(&sql)
+             WHERE id = ANY($1::text[]::uuid[])";
+        self.pg.execute_params(sql, &[&ids]).map(|_| ())
     }
 
     /// Increments `attempts`, applies exponential backoff (capped at 300s), and
@@ -110,19 +103,16 @@ impl PgOutboxStore {
         error: &str,
     ) -> Result<(), String> {
         let max_attempts = max_attempts.max(1);
-        let sql = format!(
-            "UPDATE infra.outbox_events \
+        let sql = "UPDATE infra.outbox_events \
              SET attempts = attempts + 1, \
-                 last_error = {}, \
+                 last_error = $1, \
                  locked_until = NULL, \
-                 status = CASE WHEN attempts + 1 >= {} THEN 'failed' ELSE 'pending' END, \
+                 status = CASE WHEN attempts + 1 >= $2 THEN 'failed' ELSE 'pending' END, \
                  available_at = NOW() + make_interval(secs => LEAST(300, POWER(2, LEAST(attempts, 10))::int * 5)) \
-             WHERE id = {}::uuid",
-            pg_quote(error),
-            max_attempts,
-            pg_quote(id),
-        );
-        self.pg.execute(&sql)
+             WHERE id = $3::uuid";
+        self.pg
+            .execute_params(sql, &[&error, &max_attempts, &id])
+            .map(|_| ())
     }
 
     /// Releases active processing leases back to `'pending'`.
@@ -130,16 +120,12 @@ impl PgOutboxStore {
         if ids.is_empty() {
             return Ok(());
         }
-        let id_list = format_uuid_list(ids);
-        let sql = format!(
-            "UPDATE infra.outbox_events \
+        let sql = "UPDATE infra.outbox_events \
              SET status = 'pending', \
                  locked_until = NULL \
-             WHERE id IN ({}) \
-               AND status = 'processing'",
-            id_list,
-        );
-        self.pg.execute(&sql)
+             WHERE id = ANY($1::text[]::uuid[]) \
+               AND status = 'processing'";
+        self.pg.execute_params(sql, &[&ids]).map(|_| ())
     }
 
     /// Atomically acquires (or reclaims an expired) consumer processing lease.
@@ -151,58 +137,43 @@ impl PgOutboxStore {
         event_key: &str,
         lease_secs: i64,
     ) -> Result<bool, String> {
-        let lease_secs = lease_secs.max(1);
-        let sql = format!(
-            "INSERT INTO infra.consumed_events (consumer, event_key, status, lease_until, processed_at) \
-             VALUES ({}, {}, 'processing', NOW() + make_interval(secs => {}), NOW()) \
+        let lease_secs_f64 = lease_secs.max(1) as f64;
+        let sql = "INSERT INTO infra.consumed_events (consumer, event_key, status, lease_until, processed_at) \
+             VALUES ($1, $2, 'processing', NOW() + make_interval(secs => $3), NOW()) \
              ON CONFLICT (consumer, event_key) DO UPDATE \
              SET status = 'processing', \
-                 lease_until = NOW() + make_interval(secs => {}), \
+                 lease_until = NOW() + make_interval(secs => $3), \
                  processed_at = NOW() \
              WHERE infra.consumed_events.status = 'processing' \
                AND (infra.consumed_events.lease_until IS NULL OR infra.consumed_events.lease_until <= NOW()) \
-             RETURNING event_key",
-            pg_quote(consumer),
-            pg_quote(event_key),
-            lease_secs,
-            lease_secs,
-        );
-        let rows = self.pg.query(&sql)?;
+             RETURNING event_key";
+        let rows = self
+            .pg
+            .query_params(sql, &[&consumer, &event_key, &lease_secs_f64])?;
         Ok(!rows.is_empty())
     }
 
     /// Marks a consumed event as permanently completed for `(consumer, event_key)`.
     pub fn mark_consumed_completed(&self, consumer: &str, event_key: &str) -> Result<(), String> {
-        let sql = format!(
-            "INSERT INTO infra.consumed_events (consumer, event_key, status, lease_until, processed_at) \
-             VALUES ({}, {}, 'completed', NULL, NOW()) \
+        let sql = "INSERT INTO infra.consumed_events (consumer, event_key, status, lease_until, processed_at) \
+             VALUES ($1, $2, 'completed', NULL, NOW()) \
              ON CONFLICT (consumer, event_key) DO UPDATE \
              SET status = 'completed', \
                  lease_until = NULL, \
-                 processed_at = NOW()",
-            pg_quote(consumer),
-            pg_quote(event_key),
-        );
-        self.pg.execute(&sql)
+                 processed_at = NOW()";
+        self.pg
+            .execute_params(sql, &[&consumer, &event_key])
+            .map(|_| ())
     }
 
     /// Deletes a `'processing'` row so broker redelivery can retry consumption.
     pub fn release_consumed(&self, consumer: &str, event_key: &str) -> Result<(), String> {
-        let sql = format!(
-            "DELETE FROM infra.consumed_events \
-             WHERE consumer = {} \
-               AND event_key = {} \
-               AND status = 'processing'",
-            pg_quote(consumer),
-            pg_quote(event_key),
-        );
-        self.pg.execute(&sql)
+        let sql = "DELETE FROM infra.consumed_events \
+             WHERE consumer = $1 \
+               AND event_key = $2 \
+               AND status = 'processing'";
+        self.pg
+            .execute_params(sql, &[&consumer, &event_key])
+            .map(|_| ())
     }
-}
-
-fn format_uuid_list(ids: &[String]) -> String {
-    ids.iter()
-        .map(|id| format!("{}::uuid", pg_quote(id)))
-        .collect::<Vec<_>>()
-        .join(", ")
 }

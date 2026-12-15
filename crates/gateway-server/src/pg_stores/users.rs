@@ -1,7 +1,7 @@
 //! PostgreSQL repository for `identity.users` and `identity.user_roles`.
 
 use crate::auth::{AuthError, Role, UserRecord, UserStore};
-use crate::pg::{pg_quote, PgClient, PgRow};
+use crate::pg::{PgClient, PgRow};
 
 use super::parse_pg_user_id;
 
@@ -44,38 +44,37 @@ impl PgUserStore {
 
 impl UserStore for PgUserStore {
     fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
+        let username = user.username.trim();
         let email_lc = user.email.trim().to_ascii_lowercase();
         let role_code = match user.role {
             Role::Admin => "admin",
             Role::User => "user",
         };
         let key_ver = format!("v{}", user.password_key_version);
-        let sql = format!(
-            "WITH ins AS (\
+        let sql = "WITH ins AS (\
                 INSERT INTO identity.users (username, email, password_hash, password_key_version, status) \
-                VALUES ({}, {}, {}, {}, 'active') \
+                VALUES ($1, $2, $3, $4, 'active') \
                 RETURNING id, username, email, password_hash, password_key_version, status, \
                 EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
                 EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch\
             ), role_ins AS (\
                 INSERT INTO identity.user_roles (user_id, role_code) \
-                SELECT id, {} FROM ins ON CONFLICT DO NOTHING\
+                SELECT id, $5 FROM ins ON CONFLICT DO NOTHING\
             ) SELECT id::text AS id, username, email, password_hash, password_key_version, status, \
-              created_epoch, updated_epoch, ({} = 'admin') AS is_admin FROM ins",
-            pg_quote(user.username.trim()),
-            pg_quote(&email_lc),
-            pg_quote(&user.password_hash),
-            pg_quote(&key_ver),
-            pg_quote(role_code),
-            pg_quote(role_code),
-        );
-        let rows = self.pg.query(&sql).map_err(|e| {
-            if e.contains("duplicate key") || e.contains("unique constraint") {
-                AuthError::UserAlreadyExists(user.username.clone())
-            } else {
-                AuthError::InvalidInput(e)
-            }
-        })?;
+              created_epoch, updated_epoch, ($5 = 'admin') AS is_admin FROM ins";
+        let rows = self
+            .pg
+            .query_params(
+                sql,
+                &[&username, &email_lc, &user.password_hash, &key_ver, &role_code],
+            )
+            .map_err(|e| {
+                if e.contains("duplicate key") || e.contains("unique constraint") {
+                    AuthError::UserAlreadyExists(user.username.clone())
+                } else {
+                    AuthError::InvalidInput(e)
+                }
+            })?;
         rows.first()
             .map(Self::row_to_user)
             .ok_or_else(|| AuthError::InvalidInput("insert user returned no row".to_string()))
@@ -83,29 +82,30 @@ impl UserStore for PgUserStore {
 
     fn find_by_id(&self, user_id: &str) -> Option<UserRecord> {
         let uid = parse_pg_user_id(user_id).ok()?;
-        let sql = format!(
-            "SELECT u.id::text AS id, u.username, u.email, u.password_hash, u.password_key_version, u.status, \
+        let sql = "SELECT u.id::text AS id, u.username, u.email, u.password_hash, u.password_key_version, u.status, \
              EXTRACT(EPOCH FROM u.created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM u.updated_at)::bigint AS updated_epoch, \
              EXISTS(SELECT 1 FROM identity.user_roles ur WHERE ur.user_id = u.id AND ur.role_code = 'admin') AS is_admin \
-             FROM identity.users u WHERE u.id = {} LIMIT 1",
-            uid
-        );
-        self.pg.query(&sql).ok()?.first().map(Self::row_to_user)
+             FROM identity.users u WHERE u.id = $1 LIMIT 1";
+        self.pg
+            .query_params(sql, &[&uid])
+            .ok()?
+            .first()
+            .map(Self::row_to_user)
     }
 
     fn find_by_identifier(&self, username_or_email: &str) -> Option<UserRecord> {
         let needle = username_or_email.trim().to_ascii_lowercase();
-        let sql = format!(
-            "SELECT u.id::text AS id, u.username, u.email, u.password_hash, u.password_key_version, u.status, \
+        let sql = "SELECT u.id::text AS id, u.username, u.email, u.password_hash, u.password_key_version, u.status, \
              EXTRACT(EPOCH FROM u.created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM u.updated_at)::bigint AS updated_epoch, \
              EXISTS(SELECT 1 FROM identity.user_roles ur WHERE ur.user_id = u.id AND ur.role_code = 'admin') AS is_admin \
-             FROM identity.users u WHERE lower(u.username) = {} OR lower(u.email) = {} LIMIT 1",
-            pg_quote(&needle),
-            pg_quote(&needle),
-        );
-        self.pg.query(&sql).ok()?.first().map(Self::row_to_user)
+             FROM identity.users u WHERE lower(u.username) = $1 OR lower(u.email) = $1 LIMIT 1";
+        self.pg
+            .query_params(sql, &[&needle])
+            .ok()?
+            .first()
+            .map(Self::row_to_user)
     }
 
     fn list_users(&self) -> Vec<UserRecord> {
@@ -115,7 +115,7 @@ impl UserStore for PgUserStore {
              EXISTS(SELECT 1 FROM identity.user_roles ur WHERE ur.user_id = u.id AND ur.role_code = 'admin') AS is_admin \
              FROM identity.users u ORDER BY u.id ASC";
         self.pg
-            .query(sql)
+            .query_params(sql, &[])
             .unwrap_or_default()
             .iter()
             .map(Self::row_to_user)
@@ -132,15 +132,10 @@ impl UserStore for PgUserStore {
         let uid = parse_pg_user_id(user_id)
             .map_err(|_| AuthError::UserNotFound(user_id.to_string()))?;
         let kv = format!("v{}", key_version);
-        let sql = format!(
-            "UPDATE identity.users SET password_hash = {}, password_key_version = {}, updated_at = now() \
-             WHERE id = {}",
-            pg_quote(&new_password_hash),
-            pg_quote(&kv),
-            uid
-        );
+        let sql = "UPDATE identity.users SET password_hash = $1, password_key_version = $2, updated_at = now() \
+             WHERE id = $3";
         self.pg
-            .execute(&sql)
+            .execute_params(sql, &[&new_password_hash, &kv, &uid])
             .map_err(AuthError::InvalidInput)?;
         self.find_by_id(user_id)
             .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))
@@ -158,15 +153,17 @@ impl UserStore for PgUserStore {
             Role::Admin => "admin",
             Role::User => "user",
         };
-        let sql = format!(
-            "DELETE FROM identity.user_roles WHERE user_id = {}; \
-             INSERT INTO identity.user_roles (user_id, role_code) VALUES ({}, {}) ON CONFLICT DO NOTHING;",
-            uid,
-            uid,
-            pg_quote(role_code)
-        );
         self.pg
-            .execute(&sql)
+            .execute_params(
+                "DELETE FROM identity.user_roles WHERE user_id = $1",
+                &[&uid],
+            )
+            .map_err(AuthError::InvalidInput)?;
+        self.pg
+            .execute_params(
+                "INSERT INTO identity.user_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                &[&uid, &role_code],
+            )
             .map_err(AuthError::InvalidInput)?;
         self.find_by_id(user_id)
             .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))

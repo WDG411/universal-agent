@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use postgres::types::{FromSql, ToSql, Type};
-use postgres::{Config as PostgresConfig, NoTls, Row as PostgresRow, SimpleQueryMessage};
+use postgres::{Config as PostgresConfig, NoTls, Row as PostgresRow};
 use r2d2::Pool;
 use r2d2_postgres::PostgresConnectionManager;
 
@@ -160,37 +160,6 @@ impl PgRow {
     pub fn get_f64(&self, col: &str) -> Option<f64> {
         self.get(col).and_then(|s| s.parse::<f64>().ok())
     }
-}
-
-/// Safe SQL string literal quoting (`'...'` with `'` doubled and NUL stripped).
-pub fn pg_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\0' {
-            continue;
-        }
-        if ch == '\'' {
-            out.push('\'');
-            out.push('\'');
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-pub fn pg_opt_quote(s: Option<&str>) -> String {
-    match s {
-        Some(v) if !v.is_empty() => pg_quote(v),
-        _ => "NULL".to_string(),
-    }
-}
-
-/// Encode bytes as PostgreSQL hex bytea literal `'\x...'::bytea`.
-pub fn pg_quote_bytea(bytes: &[u8]) -> String {
-    format!("'\\x{}'::bytea", hex_encode(bytes))
 }
 
 /// Decode PostgreSQL hex bytea output (`\x...`) back into raw bytes.
@@ -430,37 +399,8 @@ impl PgClient {
     }
 
     pub fn ping(&self) -> Result<(), String> {
-        let _ = self.query("SELECT 1")?;
+        let _ = self.query_params("SELECT 1", &[])?;
         Ok(())
-    }
-
-    pub fn execute(&self, sql: &str) -> Result<(), String> {
-        let _ = self.query(sql)?;
-        Ok(())
-    }
-
-    pub fn query(&self, sql: &str) -> Result<Vec<PgRow>, String> {
-        let mut conn = self
-            .pool
-            .get()
-            .map_err(|e| format!("pg pool get {}:{}: {}", self.config.host, self.config.port, e))?;
-        let messages = conn.simple_query(sql).map_err(|e| format_pg_error(&e))?;
-
-        let mut rows = Vec::new();
-        for msg in messages {
-            if let SimpleQueryMessage::Row(row) = msg {
-                let columns: Vec<String> = row
-                    .columns()
-                    .iter()
-                    .map(|c| c.name().to_string())
-                    .collect();
-                let values: Vec<Option<String>> = (0..columns.len())
-                    .map(|idx| row.get(idx).map(|v| v.to_string()))
-                    .collect();
-                rows.push(PgRow { columns, values });
-            }
-        }
-        Ok(rows)
     }
 
     /// Execute a parameterized PostgreSQL Extended Query (`$1`, `$2`, ...) using
@@ -502,7 +442,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_postgres_urls_and_quotes_safely() {
+    fn parses_postgres_urls_and_decodes_bytea() {
         let cfg =
             PgConnConfig::from_url("postgresql+psycopg://agent:p%40ss@127.0.0.1:5432/agent_react")
                 .unwrap();
@@ -512,14 +452,6 @@ mod tests {
         assert_eq!(cfg.port, 5432);
         assert_eq!(cfg.database, "agent_react");
 
-        assert_eq!(pg_quote("a'b\0c"), "'a''bc'");
-        assert_eq!(pg_opt_quote(None), "NULL");
-        assert_eq!(pg_opt_quote(Some("")), "NULL");
-        assert_eq!(pg_opt_quote(Some("ok")), "'ok'");
-
-        let raw = b"hello\x00world";
-        let encoded = pg_quote_bytea(raw);
-        assert!(encoded.starts_with("'\\x"));
         assert_eq!(pg_decode_bytea("\\x68656c6c6f"), Some(b"hello".to_vec()));
     }
 

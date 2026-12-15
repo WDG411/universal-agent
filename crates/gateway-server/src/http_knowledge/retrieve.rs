@@ -12,7 +12,7 @@ use crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION;
 use crate::json::{json_string, parse_json};
 use crate::llm::UpstreamChatTarget;
 use crate::modules::knowledge_pg;
-use crate::pg::{pg_decode_bytea, pg_quote, PgClient};
+use crate::pg::{pg_decode_bytea, PgClient};
 
 const EMBEDDING_BATCH_SIZE: usize = 10;
 const EMBEDDING_HTTP_TIMEOUT_SECS: u64 = 30;
@@ -118,30 +118,27 @@ fn env_non_empty(key: &str) -> Option<String> {
 
 fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<ResolvedEmbeddingEndpoint> {
     let hint = model_hint.trim();
-    let hint_clause = if hint.is_empty() {
-        "m.kind = 'embedding'".to_string()
-    } else {
-        let q = pg_quote(hint);
-        format!(
-            "(m.kind = 'embedding' OR m.id = {q} OR m.upstream_name = {q})"
+    let rows = if hint.is_empty() {
+        pg.query_params(
+            "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
+             FROM model_catalog.models m \
+             JOIN model_catalog.platforms p ON p.id = m.platform_id \
+             WHERE m.enabled = true AND m.kind = 'embedding' \
+             ORDER BY m.updated_at DESC LIMIT 5",
+            &[],
         )
-    };
-    let order_clause = if hint.is_empty() {
-        "m.updated_at DESC".to_string()
+        .ok()?
     } else {
-        let q = pg_quote(hint);
-        format!(
-            "CASE WHEN m.id = {q} OR m.upstream_name = {q} THEN 0 ELSE 1 END ASC, m.updated_at DESC"
+        pg.query_params(
+            "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
+             FROM model_catalog.models m \
+             JOIN model_catalog.platforms p ON p.id = m.platform_id \
+             WHERE m.enabled = true AND (m.kind = 'embedding' OR m.id = $1 OR m.upstream_name = $1) \
+             ORDER BY CASE WHEN m.id = $1 OR m.upstream_name = $1 THEN 0 ELSE 1 END ASC, m.updated_at DESC LIMIT 5",
+            &[&hint],
         )
+        .ok()?
     };
-    let sql = format!(
-        "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
-         FROM model_catalog.models m \
-         JOIN model_catalog.platforms p ON p.id = m.platform_id \
-         WHERE m.enabled = true AND {hint_clause} \
-         ORDER BY {order_clause} LIMIT 5"
-    );
-    let rows = pg.query(&sql).ok()?;
     let secret = env_non_empty("APP_SECRET_KEY");
     let key_ver = env_non_empty("APP_SECRET_KEY_VERSION")
         .and_then(|v| v.parse::<u16>().ok())
@@ -399,7 +396,6 @@ impl GatewayApp {
                 }
             }
         }
-        let quoted_kbs: Vec<String> = kb_ids.iter().map(|id| pg_quote(id)).collect();
         let like_pattern = format!(
             "%{}%",
             query
@@ -407,20 +403,17 @@ impl GatewayApp {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        let sql = format!(
+        let top_k_i64 = top_k as i64;
+        let rows = match pg.query_params(
             "SELECT pc.id::text AS parent_id, d.kb_id::text AS kb_id, pc.doc_id::text AS doc_id, \
              d.file_name, pc.section_path::text AS section_path, pc.content \
              FROM knowledge.parent_chunks pc \
              JOIN knowledge.documents d ON d.id = pc.doc_id \
-             WHERE d.user_id = {} AND d.enabled = true AND d.kb_id::text IN ({}) \
-             AND pc.content ILIKE {} \
-             ORDER BY pc.chunk_index ASC LIMIT {}",
-            uid,
-            quoted_kbs.join(","),
-            pg_quote(&like_pattern),
-            top_k
-        );
-        let rows = match pg.query(&sql) {
+             WHERE d.user_id = $1 AND d.enabled = true AND d.kb_id::text = ANY($2) \
+             AND pc.content ILIKE $3 \
+             ORDER BY pc.chunk_index ASC LIMIT $4",
+            &[&uid, &kb_ids, &like_pattern, &top_k_i64],
+        ) {
             Ok(r) => r,
             Err(_) => return Vec::new(),
         };

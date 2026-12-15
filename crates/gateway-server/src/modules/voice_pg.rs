@@ -9,7 +9,7 @@ use crate::crypto::{
     base64url_decode, base64url_encode, constant_time_eq, hmac_sha256, unix_now_secs,
 };
 use crate::json::{json_string, parse_json, JsonValue};
-use crate::pg::{pg_opt_quote, pg_quote, PgClient, PgRow};
+use crate::pg::{PgClient, PgRow};
 
 pub const ALLOWED_VOICE_STATUSES: &[&str] = &["pending", "ready", "failed"];
 
@@ -63,21 +63,64 @@ fn row_to_voice_profile(row: &PgRow) -> VoiceProfileRecord {
 // identity.voice_profiles CRUD (Zero Fake Voices)
 // ============================================================================
 
+const CREATE_VOICE_PROFILE_SQL: &str =
+    "INSERT INTO identity.voice_profiles \
+     (user_id, model_id, name, upstream_voice_id, ref_audio_uri, speaker_embedding_uri, status) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7) \
+     RETURNING id::text AS id, user_id, model_id, name, upstream_voice_id, \
+     ref_audio_uri, speaker_embedding_uri, status, \
+     EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+
 /// List all voice profiles owned by `user_id` directly from `identity.voice_profiles`.
 /// Never synthesizes or injects hardcoded placeholder voices.
 pub fn list_voice_profiles(pg: &PgClient, user_id: i64) -> Result<Vec<VoiceProfileRecord>, String> {
-    let sql = format!(
+    let sql =
         "SELECT id::text AS id, user_id, model_id, name, upstream_voice_id, \
          ref_audio_uri, speaker_embedding_uri, status, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
          EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
          FROM identity.voice_profiles \
-         WHERE user_id = {} \
-         ORDER BY created_at DESC",
-        user_id
-    );
-    let rows = pg.query(&sql)?;
+         WHERE user_id = $1 \
+         ORDER BY created_at DESC";
+    let rows = pg.query_params(sql, &[&user_id])?;
     Ok(rows.iter().map(row_to_voice_profile).collect())
+}
+
+pub(crate) fn validate_create_voice_profile_inputs(
+    model_id: &str,
+    name: &str,
+    upstream_voice_id: &str,
+    ref_audio_uri: Option<&str>,
+    speaker_embedding_uri: Option<&str>,
+    status: &str,
+) -> Result<(String, String, String, Option<String>, Option<String>, String), String> {
+    let model_clean = validate_nonblank("model_id", model_id, 255)?;
+    let name_clean = validate_nonblank("name", name, 80)?;
+    let upstream_clean = validate_nonblank("upstream_voice_id", upstream_voice_id, 255)?;
+    let status_clean = status.trim();
+    if !ALLOWED_VOICE_STATUSES.contains(&status_clean) {
+        return Err(format!(
+            "invalid voice profile status '{}': must be pending, ready, or failed",
+            status_clean
+        ));
+    }
+    let ref_clean = ref_audio_uri
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let emb_clean = speaker_embedding_uri
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok((
+        model_clean,
+        name_clean,
+        upstream_clean,
+        ref_clean,
+        emb_clean,
+        status_clean.to_string(),
+    ))
 }
 
 /// Create a new cloned voice profile row in `identity.voice_profiles`.
@@ -91,70 +134,40 @@ pub fn create_voice_profile(
     speaker_embedding_uri: Option<&str>,
     status: &str,
 ) -> Result<VoiceProfileRecord, String> {
-    let sql = build_create_voice_profile_sql(
-        user_id,
-        model_id,
-        name,
-        upstream_voice_id,
-        ref_audio_uri,
-        speaker_embedding_uri,
-        status,
+    let (model_clean, name_clean, upstream_clean, ref_clean, emb_clean, status_clean) =
+        validate_create_voice_profile_inputs(
+            model_id,
+            name,
+            upstream_voice_id,
+            ref_audio_uri,
+            speaker_embedding_uri,
+            status,
+        )?;
+    let rows = pg.query_params(
+        CREATE_VOICE_PROFILE_SQL,
+        &[
+            &user_id,
+            &model_clean,
+            &name_clean,
+            &upstream_clean,
+            &ref_clean,
+            &emb_clean,
+            &status_clean,
+        ],
     )?;
-    let rows = pg.query(&sql)?;
     rows.first()
         .map(row_to_voice_profile)
         .ok_or_else(|| "create_voice_profile returned no row".to_string())
-}
-
-pub(crate) fn build_create_voice_profile_sql(
-    user_id: i64,
-    model_id: &str,
-    name: &str,
-    upstream_voice_id: &str,
-    ref_audio_uri: Option<&str>,
-    speaker_embedding_uri: Option<&str>,
-    status: &str,
-) -> Result<String, String> {
-    let model_clean = validate_nonblank("model_id", model_id, 255)?;
-    let name_clean = validate_nonblank("name", name, 80)?;
-    let upstream_clean = validate_nonblank("upstream_voice_id", upstream_voice_id, 255)?;
-    let status_clean = status.trim();
-    if !ALLOWED_VOICE_STATUSES.contains(&status_clean) {
-        return Err(format!(
-            "invalid voice profile status '{}': must be pending, ready, or failed",
-            status_clean
-        ));
-    }
-    Ok(format!(
-        "INSERT INTO identity.voice_profiles \
-         (user_id, model_id, name, upstream_voice_id, ref_audio_uri, speaker_embedding_uri, status) \
-         VALUES ({}, {}, {}, {}, {}, {}, {}) \
-         RETURNING id::text AS id, user_id, model_id, name, upstream_voice_id, \
-         ref_audio_uri, speaker_embedding_uri, status, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        user_id,
-        pg_quote(&model_clean),
-        pg_quote(&name_clean),
-        pg_quote(&upstream_clean),
-        pg_opt_quote(ref_audio_uri.map(|s| s.trim())),
-        pg_opt_quote(speaker_embedding_uri.map(|s| s.trim())),
-        pg_quote(status_clean),
-    ))
 }
 
 /// Delete a user-owned voice profile from `identity.voice_profiles`.
 /// Returns `true` if a row was deleted.
 pub fn delete_voice_profile(pg: &PgClient, user_id: i64, voice_id: &str) -> Result<bool, String> {
     let voice_id_clean = validate_nonblank("voice_id", voice_id, 64)?;
-    let sql = format!(
-        "DELETE FROM identity.voice_profiles \
-         WHERE id::text = {} AND user_id = {} \
-         RETURNING id::text AS id",
-        pg_quote(&voice_id_clean),
-        user_id
-    );
-    let rows = pg.query(&sql)?;
+    let sql = "DELETE FROM identity.voice_profiles \
+               WHERE id::text = $1 AND user_id = $2 \
+               RETURNING id::text AS id";
+    let rows = pg.query_params(sql, &[&voice_id_clean, &user_id])?;
     Ok(!rows.is_empty())
 }
 
@@ -324,22 +337,32 @@ mod tests {
 
     #[test]
     fn validates_voice_profile_sql_and_status_constraint() {
-        let sql = build_create_voice_profile_sql(
-            12,
-            "cosyvoice2-0.5b",
-            "My Cloned Voice",
-            "spk_user12_01",
-            Some("minio://voice-prompts/refs/12/v1.wav"),
-            Some("minio://voice-prompts/embeddings/12/v1.prompt.bin"),
-            "ready",
-        )
-        .expect("valid voice profile sql");
-        assert!(sql.contains("INSERT INTO identity.voice_profiles"));
-        assert!(sql.contains("'cosyvoice2-0.5b'"));
-        assert!(sql.contains("'ready'"));
+        let (model, name, upstream, ref_uri, emb_uri, status) =
+            validate_create_voice_profile_inputs(
+                "cosyvoice2-0.5b",
+                "My Cloned Voice",
+                "spk_user12_01",
+                Some("minio://voice-prompts/refs/12/v1.wav"),
+                Some("minio://voice-prompts/embeddings/12/v1.prompt.bin"),
+                "ready",
+            )
+            .expect("valid voice profile inputs");
+        assert!(CREATE_VOICE_PROFILE_SQL.contains("INSERT INTO identity.voice_profiles"));
+        assert!(CREATE_VOICE_PROFILE_SQL.contains("VALUES ($1, $2, $3, $4, $5, $6, $7)"));
+        assert_eq!(model, "cosyvoice2-0.5b");
+        assert_eq!(name, "My Cloned Voice");
+        assert_eq!(upstream, "spk_user12_01");
+        assert_eq!(
+            ref_uri.as_deref(),
+            Some("minio://voice-prompts/refs/12/v1.wav")
+        );
+        assert_eq!(
+            emb_uri.as_deref(),
+            Some("minio://voice-prompts/embeddings/12/v1.prompt.bin")
+        );
+        assert_eq!(status, "ready");
 
-        assert!(build_create_voice_profile_sql(
-            12,
+        assert!(validate_create_voice_profile_inputs(
             "cosyvoice2-0.5b",
             "Bad Status",
             "spk_1",

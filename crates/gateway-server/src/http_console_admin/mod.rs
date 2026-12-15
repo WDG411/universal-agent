@@ -26,7 +26,15 @@ pub const ALL_ADMIN_PERMISSIONS: &[(&str, &str, &str)] = &[
 ];
 
 pub(crate) fn pg_count(pg: &PgClient, sql: &str) -> i64 {
-    pg.query(sql)
+    pg_count_params(pg, sql, &[])
+}
+
+pub(crate) fn pg_count_params(
+    pg: &PgClient,
+    sql: &str,
+    params: &[&(dyn postgres::types::ToSql + Sync)],
+) -> i64 {
+    pg.query_params(sql, params)
         .ok()
         .and_then(|rows| rows.first().and_then(|r| r.get_i64("cnt")))
         .unwrap_or(0)

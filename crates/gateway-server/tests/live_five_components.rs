@@ -17,7 +17,7 @@ use gateway_server::infra::rabbitmq_worker::{
     QUEUE_RESOURCE_CLEANUP,
 };
 use gateway_server::infra::redis_pool::{RedisCache, RedisPool, RedisSessionStore};
-use gateway_server::pg::{pg_quote, PgClient};
+use gateway_server::pg::PgClient;
 
 #[test]
 #[ignore]
@@ -49,10 +49,10 @@ fn live_verify_all_five_components() {
         .latest_snapshot(&test_thread)
         .expect("load saved PG checkpoint");
     assert_eq!(loaded_ckpt.thread_id, test_thread);
-    let _ = pg.execute(&format!(
-        "DELETE FROM checkpoint.checkpoints WHERE thread_id = {}",
-        pg_quote(&test_thread)
-    ));
+    let _ = pg.execute_params(
+        "DELETE FROM checkpoint.checkpoints WHERE thread_id = $1",
+        &[&test_thread],
+    );
     println!("[1/5 PostgreSQL] Checkpoint persist/load/cleanup OK");
 
     // 2. Redis (r2d2 pool + RedisSessionStore + RedisCache + Streams)
@@ -192,10 +192,10 @@ fn live_verify_all_five_components() {
     let mut consumed = false;
     for _ in 0..16 {
         std::thread::sleep(Duration::from_millis(500));
-        if let Ok(rows) = pg.query(&format!(
-            "SELECT status FROM infra.consumed_events WHERE consumer = 'q.resource.cleanup' AND event_key = {}",
-            pg_quote(&cleanup_key)
-        )) {
+        if let Ok(rows) = pg.query_params(
+            "SELECT status FROM infra.consumed_events WHERE consumer = 'q.resource.cleanup' AND event_key = $1",
+            &[&cleanup_key],
+        ) {
             if rows.first().map(|r| r.get_str("status")).as_deref() == Some("completed") {
                 consumed = true;
                 break;
@@ -213,14 +213,14 @@ fn live_verify_all_five_components() {
     );
 
     // Clean up temporary smoke rows & Milvus test collection
-    let _ = pg.execute(&format!(
-        "DELETE FROM infra.outbox_events WHERE event_key = {}",
-        pg_quote(&cleanup_key)
-    ));
-    let _ = pg.execute(&format!(
-        "DELETE FROM infra.consumed_events WHERE event_key = {}",
-        pg_quote(&cleanup_key)
-    ));
+    let _ = pg.execute_params(
+        "DELETE FROM infra.outbox_events WHERE event_key = $1",
+        &[&cleanup_key],
+    );
+    let _ = pg.execute_params(
+        "DELETE FROM infra.consumed_events WHERE event_key = $1",
+        &[&cleanup_key],
+    );
     // Drop temporary Milvus smoke collection via v2 REST API
     let _ = reqwest::blocking::Client::new()
         .post(format!(

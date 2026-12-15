@@ -10,9 +10,11 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use postgres::types::ToSql;
+
 use crate::infra::ssrf::validate_outbound_url;
 use crate::json::{json_string, parse_json};
-use crate::pg::{pg_quote, PgClient, PgRow};
+use crate::pg::{PgClient, PgRow};
 use crate::pg_stores::{UserModel, ALLOWED_MODEL_KINDS};
 
 fn probe_http_client() -> &'static reqwest::blocking::Client {
@@ -41,6 +43,19 @@ pub struct ModelReference {
 /// Guard preventing deletion or disabling of a model while active references exist.
 pub struct ModelReferenceGuard;
 
+const REFERENCE_CHECK_SQL: &str =
+    "SELECT 'role_binding'::text AS ref_source, role::text AS ref_name \
+     FROM model_catalog.role_bindings \
+     WHERE user_id = $1 AND model_id = $2 \
+     UNION ALL \
+     SELECT 'knowledge_base_embedding'::text AS ref_source, name::text AS ref_name \
+     FROM knowledge.bases \
+     WHERE user_id = $1 AND embedding_model = $2 \
+     UNION ALL \
+     SELECT 'knowledge_base_rerank'::text AS ref_source, name::text AS ref_name \
+     FROM knowledge.bases \
+     WHERE user_id = $1 AND rerank_model = $2";
+
 impl ModelReferenceGuard {
     /// Checks `model_catalog.role_bindings` and `knowledge.bases` (`embedding_model` / `rerank_model`).
     /// Returns `Err("MODEL_IN_USE: ...")` if any reference exists, or `Ok(())` when safe.
@@ -49,8 +64,12 @@ impl ModelReferenceGuard {
         user_id: &str,
         model_id: &str,
     ) -> Result<(), String> {
-        let sql = build_reference_check_sql(user_id, model_id)?;
-        let rows = pg.query(&sql)?;
+        let uid = parse_pg_user_id(user_id)?;
+        let mid = model_id.trim();
+        if mid.is_empty() {
+            return Err("INVALID_INPUT: model_id cannot be empty".to_string());
+        }
+        let rows = pg.query_params(REFERENCE_CHECK_SQL, &[&uid, &mid])?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -63,29 +82,6 @@ impl ModelReferenceGuard {
             .collect();
         Err(format_model_in_use_error(&refs))
     }
-}
-
-pub fn build_reference_check_sql(user_id: &str, model_id: &str) -> Result<String, String> {
-    let uid = parse_pg_user_id(user_id)?;
-    let mid = model_id.trim();
-    if mid.is_empty() {
-        return Err("INVALID_INPUT: model_id cannot be empty".to_string());
-    }
-    let mid_q = pg_quote(mid);
-    Ok(format!(
-        "SELECT 'role_binding'::text AS ref_source, role::text AS ref_name \
-         FROM model_catalog.role_bindings \
-         WHERE user_id = {} AND model_id = {} \
-         UNION ALL \
-         SELECT 'knowledge_base_embedding'::text AS ref_source, name::text AS ref_name \
-         FROM knowledge.bases \
-         WHERE user_id = {} AND embedding_model = {} \
-         UNION ALL \
-         SELECT 'knowledge_base_rerank'::text AS ref_source, name::text AS ref_name \
-         FROM knowledge.bases \
-         WHERE user_id = {} AND rerank_model = {}",
-        uid, mid_q, uid, mid_q, uid, mid_q
-    ))
 }
 
 pub fn format_model_in_use_error(refs: &[ModelReference]) -> String {
@@ -123,95 +119,146 @@ pub struct PatchedModelResult {
     pub revision: u64,
 }
 
-/// Apply a partial update to `model_catalog.models` and atomically bump `model_catalog.revision`.
-pub fn patch_user_model(
-    pg: &PgClient,
-    user_id: &str,
-    patch: &ModelPatch,
-) -> Result<PatchedModelResult, String> {
-    let sql = build_patch_user_model_sql(user_id, patch)?;
-    let rows = pg.query(&sql)?;
-    let row = rows
-        .first()
-        .ok_or_else(|| "MODEL_NOT_FOUND".to_string())?;
-    let model = row_to_user_model(row);
-    let revision = row.get_u64("catalog_revision").unwrap_or(0);
-    Ok(PatchedModelResult { model, revision })
+struct ValidatedModelPatch {
+    uid: i64,
+    model_id: String,
+    display_name: Option<String>,
+    upstream_name: Option<String>,
+    platform_id: Option<String>,
+    kind: Option<String>,
+    enabled: Option<bool>,
+    temperature: Option<f64>,
+    max_tokens: Option<i32>,
+    disable_thinking: Option<bool>,
+    dimensions: Option<i32>,
+    sql: String,
 }
 
-pub fn build_patch_user_model_sql(user_id: &str, patch: &ModelPatch) -> Result<String, String> {
+fn prepare_patch_user_model(user_id: &str, patch: &ModelPatch) -> Result<ValidatedModelPatch, String> {
     let uid = parse_pg_user_id(user_id)?;
     let model_id = patch
         .id
         .as_deref()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "INVALID_INPUT: patch.id is required".to_string())?;
+        .ok_or_else(|| "INVALID_INPUT: patch.id is required".to_string())?
+        .to_string();
 
     let mut set_clauses: Vec<String> = Vec::new();
+    let mut next_param = 1usize;
 
-    if let Some(ref name) = patch.display_name {
+    let display_name = if let Some(ref name) = patch.display_name {
         let t = name.trim();
         if t.is_empty() {
             return Err("INVALID_MODEL: display_name cannot be blank".to_string());
         }
-        set_clauses.push(format!("display_name = {}", pg_quote(t)));
-    }
-    if let Some(ref upstream) = patch.upstream_name {
+        set_clauses.push(format!("display_name = ${}", next_param));
+        next_param += 1;
+        Some(t.to_string())
+    } else {
+        None
+    };
+
+    let upstream_name = if let Some(ref upstream) = patch.upstream_name {
         let t = upstream.trim();
         if t.is_empty() {
             return Err("INVALID_MODEL: upstream_name cannot be blank".to_string());
         }
-        set_clauses.push(format!("upstream_name = {}", pg_quote(t)));
-    }
-    if let Some(ref pid) = patch.platform_id {
+        set_clauses.push(format!("upstream_name = ${}", next_param));
+        next_param += 1;
+        Some(t.to_string())
+    } else {
+        None
+    };
+
+    let platform_id = if let Some(ref pid) = patch.platform_id {
         let t = pid.trim();
         if t.is_empty() {
             return Err("INVALID_MODEL: platform_id cannot be blank".to_string());
         }
-        set_clauses.push(format!("platform_id = {}::uuid", pg_quote(t)));
-    }
-    if let Some(ref kind) = patch.kind {
+        set_clauses.push(format!("platform_id = ${}::uuid", next_param));
+        next_param += 1;
+        Some(t.to_string())
+    } else {
+        None
+    };
+
+    let kind = if let Some(ref kind) = patch.kind {
         let k = kind.trim().to_ascii_lowercase();
         if !ALLOWED_MODEL_KINDS.contains(&k.as_str()) {
             return Err(format!("INVALID_MODEL: unsupported kind '{}'", k));
         }
-        set_clauses.push(format!("kind = {}", pg_quote(&k)));
-    }
-    if let Some(enabled) = patch.enabled {
-        set_clauses.push(format!("enabled = {}", enabled));
-    }
-    if let Some(temp) = patch.temperature {
+        set_clauses.push(format!("kind = ${}", next_param));
+        next_param += 1;
+        Some(k)
+    } else {
+        None
+    };
+
+    let enabled = if let Some(enabled) = patch.enabled {
+        set_clauses.push(format!("enabled = ${}", next_param));
+        next_param += 1;
+        Some(enabled)
+    } else {
+        None
+    };
+
+    let temperature = if let Some(temp) = patch.temperature {
         if !temp.is_finite() || !(0.0..=2.0).contains(&temp) {
             return Err("INVALID_MODEL: temperature must be between 0 and 2".to_string());
         }
-        set_clauses.push(format!("temperature = {}", temp));
-    }
-    if let Some(mt) = patch.max_tokens {
+        set_clauses.push(format!("temperature = ${}", next_param));
+        next_param += 1;
+        Some(temp)
+    } else {
+        None
+    };
+
+    let max_tokens = if let Some(mt) = patch.max_tokens {
         if mt == 0 {
             return Err("INVALID_MODEL: max_tokens must be > 0".to_string());
         }
-        set_clauses.push(format!("max_tokens = {}", mt));
-    }
-    if let Some(dt) = patch.disable_thinking {
-        set_clauses.push(format!("disable_thinking = {}", dt));
-    }
-    if let Some(dims) = patch.dimensions {
+        let mt_i32 = i32::try_from(mt)
+            .map_err(|_| "INVALID_MODEL: max_tokens overflow".to_string())?;
+        set_clauses.push(format!("max_tokens = ${}", next_param));
+        next_param += 1;
+        Some(mt_i32)
+    } else {
+        None
+    };
+
+    let disable_thinking = if let Some(dt) = patch.disable_thinking {
+        set_clauses.push(format!("disable_thinking = ${}", next_param));
+        next_param += 1;
+        Some(dt)
+    } else {
+        None
+    };
+
+    let dimensions = if let Some(dims) = patch.dimensions {
         if dims == 0 {
             return Err("INVALID_MODEL: dimensions must be > 0".to_string());
         }
-        set_clauses.push(format!("dimensions = {}", dims));
-    }
+        let dims_i32 = i32::try_from(dims)
+            .map_err(|_| "INVALID_MODEL: dimensions overflow".to_string())?;
+        set_clauses.push(format!("dimensions = ${}", next_param));
+        next_param += 1;
+        Some(dims_i32)
+    } else {
+        None
+    };
 
     if set_clauses.is_empty() {
         return Err("INVALID_INPUT: ModelPatch has no fields to update".to_string());
     }
 
-    Ok(format!(
+    let model_id_idx = next_param;
+    let uid_idx = next_param + 1;
+    let sql = format!(
         "WITH upd AS (\
             UPDATE model_catalog.models \
             SET {} \
-            WHERE id = {} AND user_id = {} \
+            WHERE id = ${} AND user_id = ${} \
             RETURNING id, user_id::text AS user_id, display_name, upstream_name, \
                       platform_id::text AS platform_id, kind, enabled, temperature, \
                       max_tokens, disable_thinking, dimensions, \
@@ -219,17 +266,79 @@ pub fn build_patch_user_model_sql(user_id: &str, patch: &ModelPatch) -> Result<S
                       EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch\
         ), rev AS (\
             INSERT INTO model_catalog.revision (user_id, version, updated_at) \
-            SELECT {}, 1, now() FROM upd \
+            SELECT ${}, 1, now() FROM upd \
             ON CONFLICT (user_id) DO UPDATE \
                 SET version = model_catalog.revision.version + 1, updated_at = now() \
             RETURNING version\
         ) \
         SELECT upd.*, COALESCE((SELECT version FROM rev LIMIT 1), 0) AS catalog_revision FROM upd",
         set_clauses.join(", "),
-        pg_quote(model_id),
+        model_id_idx,
+        uid_idx,
+        uid_idx,
+    );
+
+    Ok(ValidatedModelPatch {
         uid,
-        uid
-    ))
+        model_id,
+        display_name,
+        upstream_name,
+        platform_id,
+        kind,
+        enabled,
+        temperature,
+        max_tokens,
+        disable_thinking,
+        dimensions,
+        sql,
+    })
+}
+
+/// Apply a partial update to `model_catalog.models` and atomically bump `model_catalog.revision`.
+pub fn patch_user_model(
+    pg: &PgClient,
+    user_id: &str,
+    patch: &ModelPatch,
+) -> Result<PatchedModelResult, String> {
+    let p = prepare_patch_user_model(user_id, patch)?;
+    let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+    if let Some(ref v) = p.display_name {
+        params.push(v);
+    }
+    if let Some(ref v) = p.upstream_name {
+        params.push(v);
+    }
+    if let Some(ref v) = p.platform_id {
+        params.push(v);
+    }
+    if let Some(ref v) = p.kind {
+        params.push(v);
+    }
+    if let Some(ref v) = p.enabled {
+        params.push(v);
+    }
+    if let Some(ref v) = p.temperature {
+        params.push(v);
+    }
+    if let Some(ref v) = p.max_tokens {
+        params.push(v);
+    }
+    if let Some(ref v) = p.disable_thinking {
+        params.push(v);
+    }
+    if let Some(ref v) = p.dimensions {
+        params.push(v);
+    }
+    params.push(&p.model_id);
+    params.push(&p.uid);
+
+    let rows = pg.query_params(&p.sql, &params)?;
+    let row = rows
+        .first()
+        .ok_or_else(|| "MODEL_NOT_FOUND".to_string())?;
+    let model = row_to_user_model(row);
+    let revision = row.get_u64("catalog_revision").unwrap_or(0);
+    Ok(PatchedModelResult { model, revision })
 }
 
 fn row_to_user_model(r: &PgRow) -> UserModel {
@@ -262,6 +371,22 @@ pub struct ModelQuotaSnapshot {
     pub quota_exhausted: bool,
 }
 
+const RECORD_QUOTA_USAGE_SQL: &str =
+    "UPDATE model_catalog.models \
+     SET quota_used = quota_used + $1, \
+         quota_exhausted = CASE \
+             WHEN quota_total IS NOT NULL AND (quota_used + $1) >= quota_total THEN true \
+             ELSE quota_exhausted \
+         END \
+     WHERE user_id = $2 AND id = $3 \
+     RETURNING id, quota_total, quota_used, quota_exhausted";
+
+const MARK_QUOTA_EXHAUSTED_SQL: &str =
+    "UPDATE model_catalog.models \
+     SET quota_exhausted = true \
+     WHERE user_id = $1 AND id = $2 \
+     RETURNING id";
+
 /// Atomically add `tokens_delta` to `model_catalog.models.quota_used` and auto-mark
 /// `quota_exhausted = true` when `quota_total` is configured and reached.
 pub fn record_model_quota_usage(
@@ -270,8 +395,14 @@ pub fn record_model_quota_usage(
     model_id: &str,
     tokens_delta: u64,
 ) -> Result<ModelQuotaSnapshot, String> {
-    let sql = build_record_quota_usage_sql(user_id, model_id, tokens_delta)?;
-    let rows = pg.query(&sql)?;
+    let uid = parse_pg_user_id(user_id)?;
+    let mid = model_id.trim();
+    if mid.is_empty() {
+        return Err("INVALID_INPUT: model_id cannot be empty".to_string());
+    }
+    let delta_i64 = i64::try_from(tokens_delta)
+        .map_err(|_| "INVALID_INPUT: tokens_delta overflow".to_string())?;
+    let rows = pg.query_params(RECORD_QUOTA_USAGE_SQL, &[&delta_i64, &uid, &mid])?;
     let row = rows
         .first()
         .ok_or_else(|| "MODEL_NOT_FOUND".to_string())?;
@@ -289,54 +420,16 @@ pub fn mark_quota_exhausted(
     user_id: &str,
     model_id: &str,
 ) -> Result<(), String> {
-    let sql = build_mark_quota_exhausted_sql(user_id, model_id)?;
-    let rows = pg.query(&sql)?;
+    let uid = parse_pg_user_id(user_id)?;
+    let mid = model_id.trim();
+    if mid.is_empty() {
+        return Err("INVALID_INPUT: model_id cannot be empty".to_string());
+    }
+    let rows = pg.query_params(MARK_QUOTA_EXHAUSTED_SQL, &[&uid, &mid])?;
     if rows.is_empty() {
         return Err("MODEL_NOT_FOUND".to_string());
     }
     Ok(())
-}
-
-pub fn build_record_quota_usage_sql(
-    user_id: &str,
-    model_id: &str,
-    tokens_delta: u64,
-) -> Result<String, String> {
-    let uid = parse_pg_user_id(user_id)?;
-    let mid = model_id.trim();
-    if mid.is_empty() {
-        return Err("INVALID_INPUT: model_id cannot be empty".to_string());
-    }
-    Ok(format!(
-        "UPDATE model_catalog.models \
-         SET quota_used = quota_used + {}, \
-             quota_exhausted = CASE \
-                 WHEN quota_total IS NOT NULL AND (quota_used + {}) >= quota_total THEN true \
-                 ELSE quota_exhausted \
-             END \
-         WHERE user_id = {} AND id = {} \
-         RETURNING id, quota_total, quota_used, quota_exhausted",
-        tokens_delta,
-        tokens_delta,
-        uid,
-        pg_quote(mid)
-    ))
-}
-
-pub fn build_mark_quota_exhausted_sql(user_id: &str, model_id: &str) -> Result<String, String> {
-    let uid = parse_pg_user_id(user_id)?;
-    let mid = model_id.trim();
-    if mid.is_empty() {
-        return Err("INVALID_INPUT: model_id cannot be empty".to_string());
-    }
-    Ok(format!(
-        "UPDATE model_catalog.models \
-         SET quota_exhausted = true \
-         WHERE user_id = {} AND id = {} \
-         RETURNING id",
-        uid,
-        pg_quote(mid)
-    ))
 }
 
 // ============================================================================
@@ -495,11 +588,10 @@ mod tests {
 
     #[test]
     fn reference_guard_sql_checks_role_bindings_and_knowledge_bases() {
-        let sql = build_reference_check_sql("1001", "mdl_embed_1").unwrap();
-        assert!(sql.contains("FROM model_catalog.role_bindings"));
-        assert!(sql.contains("FROM knowledge.bases"));
-        assert!(sql.contains("embedding_model = 'mdl_embed_1'"));
-        assert!(sql.contains("rerank_model = 'mdl_embed_1'"));
+        assert!(REFERENCE_CHECK_SQL.contains("FROM model_catalog.role_bindings"));
+        assert!(REFERENCE_CHECK_SQL.contains("FROM knowledge.bases"));
+        assert!(REFERENCE_CHECK_SQL.contains("embedding_model = $2"));
+        assert!(REFERENCE_CHECK_SQL.contains("rerank_model = $2"));
 
         let err = format_model_in_use_error(&[
             ModelReference {
@@ -524,14 +616,17 @@ mod tests {
             enabled: Some(false),
             ..ModelPatch::default()
         };
-        let sql = build_patch_user_model_sql("42", &toggle_patch).unwrap();
-        assert!(sql.contains("SET enabled = false WHERE id = 'mdl_chat_1' AND user_id = 42"));
-        assert!(!sql.contains("display_name ="));
-        assert!(!sql.contains("upstream_name ="));
-        assert!(!sql.contains("platform_id ="));
-        assert!(!sql.contains("kind ="));
-        assert!(sql.contains("INSERT INTO model_catalog.revision"));
-        assert!(sql.contains("model_catalog.revision.version + 1"));
+        let p1 = prepare_patch_user_model("42", &toggle_patch).unwrap();
+        assert!(p1.sql.contains("SET enabled = $1 WHERE id = $2 AND user_id = $3"));
+        assert_eq!(p1.enabled, Some(false));
+        assert_eq!(p1.model_id, "mdl_chat_1");
+        assert_eq!(p1.uid, 42);
+        assert!(!p1.sql.contains("display_name ="));
+        assert!(!p1.sql.contains("upstream_name ="));
+        assert!(!p1.sql.contains("platform_id ="));
+        assert!(!p1.sql.contains("kind ="));
+        assert!(p1.sql.contains("INSERT INTO model_catalog.revision"));
+        assert!(p1.sql.contains("model_catalog.revision.version + 1"));
 
         // Multi-field patch validates and emits only provided columns.
         let multi_patch = ModelPatch {
@@ -541,15 +636,19 @@ mod tests {
             disable_thinking: Some(true),
             ..ModelPatch::default()
         };
-        let sql2 = build_patch_user_model_sql("42", &multi_patch).unwrap();
-        assert!(sql2.contains("display_name = 'DeepSeek V3'"));
-        assert!(sql2.contains("temperature = 0.6"));
-        assert!(sql2.contains("disable_thinking = true"));
-        assert!(!sql2.contains("upstream_name ="));
+        let p2 = prepare_patch_user_model("42", &multi_patch).unwrap();
+        assert!(p2.sql.contains("display_name = $1"));
+        assert!(p2.sql.contains("temperature = $2"));
+        assert!(p2.sql.contains("disable_thinking = $3"));
+        assert!(p2.sql.contains("WHERE id = $4 AND user_id = $5"));
+        assert!(!p2.sql.contains("upstream_name ="));
+        assert_eq!(p2.display_name.as_deref(), Some("DeepSeek V3"));
+        assert_eq!(p2.temperature, Some(0.6));
+        assert_eq!(p2.disable_thinking, Some(true));
 
         // Invalid patches rejected
-        assert!(build_patch_user_model_sql("42", &ModelPatch::default()).is_err());
-        assert!(build_patch_user_model_sql(
+        assert!(prepare_patch_user_model("42", &ModelPatch::default()).is_err());
+        assert!(prepare_patch_user_model(
             "42",
             &ModelPatch {
                 id: Some("mdl_1".to_string()),
@@ -557,7 +656,7 @@ mod tests {
             }
         )
         .is_err());
-        assert!(build_patch_user_model_sql(
+        assert!(prepare_patch_user_model(
             "42",
             &ModelPatch {
                 id: Some("mdl_1".to_string()),
@@ -566,7 +665,7 @@ mod tests {
             }
         )
         .is_err());
-        assert!(build_patch_user_model_sql(
+        assert!(prepare_patch_user_model(
             "42",
             &ModelPatch {
                 id: Some("mdl_1".to_string()),
@@ -575,7 +674,7 @@ mod tests {
             }
         )
         .is_err());
-        assert!(build_patch_user_model_sql(
+        assert!(prepare_patch_user_model(
             "42",
             &ModelPatch {
                 id: Some("mdl_1".to_string()),
@@ -588,15 +687,14 @@ mod tests {
 
     #[test]
     fn quota_sql_builders_align_with_schema() {
-        let usage_sql = build_record_quota_usage_sql("7", "mdl_qwen", 1500).unwrap();
-        assert!(usage_sql.contains("UPDATE model_catalog.models"));
-        assert!(usage_sql.contains("quota_used = quota_used + 1500"));
-        assert!(usage_sql.contains("quota_total IS NOT NULL AND (quota_used + 1500) >= quota_total"));
-        assert!(usage_sql.contains("WHERE user_id = 7 AND id = 'mdl_qwen'"));
+        assert!(RECORD_QUOTA_USAGE_SQL.contains("UPDATE model_catalog.models"));
+        assert!(RECORD_QUOTA_USAGE_SQL.contains("quota_used = quota_used + $1"));
+        assert!(RECORD_QUOTA_USAGE_SQL
+            .contains("quota_total IS NOT NULL AND (quota_used + $1) >= quota_total"));
+        assert!(RECORD_QUOTA_USAGE_SQL.contains("WHERE user_id = $2 AND id = $3"));
 
-        let exhaust_sql = build_mark_quota_exhausted_sql("7", "mdl_qwen").unwrap();
-        assert!(exhaust_sql.contains("SET quota_exhausted = true"));
-        assert!(exhaust_sql.contains("WHERE user_id = 7 AND id = 'mdl_qwen'"));
+        assert!(MARK_QUOTA_EXHAUSTED_SQL.contains("SET quota_exhausted = true"));
+        assert!(MARK_QUOTA_EXHAUSTED_SQL.contains("WHERE user_id = $1 AND id = $2"));
     }
 
     #[test]

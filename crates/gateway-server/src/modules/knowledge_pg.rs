@@ -5,9 +5,11 @@
 //! Every query enforces strict multi-tenant isolation by `user_id`, and
 //! `mineru_token` is always encrypted at rest via SEC-01 [`CipherEngine`] (never plaintext).
 
+use postgres::types::ToSql;
+
 use crate::crypto::CipherEngine;
 use crate::json::{parse_json, JsonValue};
-use crate::pg::{pg_decode_bytea, pg_opt_quote, pg_quote, pg_quote_bytea, PgClient, PgRow};
+use crate::pg::{pg_decode_bytea, PgClient, PgRow};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnowledgeBaseRecord {
@@ -272,20 +274,46 @@ fn row_to_user_settings(row: &PgRow) -> KnowledgeUserSettingsRecord {
 // knowledge.bases CRUD (strict user_id isolation)
 // ============================================================================
 
+const CREATE_BASE_SQL: &str =
+    "INSERT INTO knowledge.bases (user_id, name, description, embedding_model, config) \
+     VALUES ($1, $2, $3, $4, $5::jsonb) \
+     RETURNING id::text AS id, user_id, name, description, embedding_model, \
+     config::text AS config, rerank_model, \
+     EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+
 /// List all knowledge bases owned by `user_id`, ordered by recent activity.
 pub fn list_bases(pg: &PgClient, user_id: i64) -> Result<Vec<KnowledgeBaseRecord>, String> {
-    let sql = format!(
+    let sql =
         "SELECT id::text AS id, user_id, name, description, embedding_model, \
          config::text AS config, rerank_model, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
          EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
          FROM knowledge.bases \
-         WHERE user_id = {} \
-         ORDER BY updated_at DESC",
-        user_id
-    );
-    let rows = pg.query(&sql)?;
+         WHERE user_id = $1 \
+         ORDER BY updated_at DESC";
+    let rows = pg.query_params(sql, &[&user_id])?;
     Ok(rows.iter().map(row_to_base).collect())
+}
+
+pub(crate) fn validate_create_base_inputs(
+    name: &str,
+    description: &str,
+    embedding_model: &str,
+    config_json: &str,
+) -> Result<(String, String, String, String), String> {
+    let name_clean = validate_nonblank("name", name, 120)?;
+    let desc_clean = description.trim();
+    if desc_clean.chars().count() > 500 {
+        return Err("description exceeds maximum length of 500".to_string());
+    }
+    let cfg_clean = validate_json_object("config", config_json)?;
+    Ok((
+        name_clean,
+        desc_clean.to_string(),
+        embedding_model.trim().to_string(),
+        cfg_clean,
+    ))
 }
 
 /// Create a new knowledge base owned by `user_id`.
@@ -297,39 +325,77 @@ pub fn create_base(
     embedding_model: &str,
     config_json: &str,
 ) -> Result<KnowledgeBaseRecord, String> {
-    let sql = build_create_base_sql(user_id, name, description, embedding_model, config_json)?;
-    let rows = pg.query(&sql)?;
+    let (name_clean, desc_clean, emb_clean, cfg_clean) =
+        validate_create_base_inputs(name, description, embedding_model, config_json)?;
+    let rows = pg.query_params(
+        CREATE_BASE_SQL,
+        &[&user_id, &name_clean, &desc_clean, &emb_clean, &cfg_clean],
+    )?;
     rows.first()
         .map(row_to_base)
         .ok_or_else(|| "create_base returned no row".to_string())
 }
 
-pub(crate) fn build_create_base_sql(
-    user_id: i64,
+pub(crate) struct PreparedUpdateBase {
+    pub kb_id: String,
+    pub name: String,
+    pub description: String,
+    pub embedding_model: Option<String>,
+    pub config_json: Option<String>,
+    pub sql: String,
+}
+
+pub(crate) fn prepare_update_base(
+    kb_id: &str,
     name: &str,
     description: &str,
-    embedding_model: &str,
-    config_json: &str,
-) -> Result<String, String> {
+    embedding_model: Option<&str>,
+    config_json: Option<&str>,
+) -> Result<PreparedUpdateBase, String> {
+    let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
     let name_clean = validate_nonblank("name", name, 120)?;
     let desc_clean = description.trim();
     if desc_clean.chars().count() > 500 {
         return Err("description exceeds maximum length of 500".to_string());
     }
-    let cfg_clean = validate_json_object("config", config_json)?;
-    Ok(format!(
-        "INSERT INTO knowledge.bases (user_id, name, description, embedding_model, config) \
-         VALUES ({}, {}, {}, {}, {}::jsonb) \
+    let mut sets = vec!["name = $1".to_string(), "description = $2".to_string()];
+    let mut next_param = 3usize;
+    let emb_clean = if let Some(em) = embedding_model {
+        sets.push(format!("embedding_model = ${}", next_param));
+        next_param += 1;
+        Some(em.trim().to_string())
+    } else {
+        None
+    };
+    let cfg_clean = if let Some(cfg) = config_json {
+        let valid = validate_json_object("config", cfg)?;
+        sets.push(format!("config = ${}::jsonb", next_param));
+        next_param += 1;
+        Some(valid)
+    } else {
+        None
+    };
+    let kb_idx = next_param;
+    let uid_idx = next_param + 1;
+    let sql = format!(
+        "UPDATE knowledge.bases SET {} \
+         WHERE id::text = ${} AND user_id = ${} \
          RETURNING id::text AS id, user_id, name, description, embedding_model, \
          config::text AS config, rerank_model, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
          EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        user_id,
-        pg_quote(&name_clean),
-        pg_quote(desc_clean),
-        pg_quote(embedding_model.trim()),
-        pg_quote(&cfg_clean),
-    ))
+        sets.join(", "),
+        kb_idx,
+        uid_idx,
+    );
+    Ok(PreparedUpdateBase {
+        kb_id: kb_id_clean,
+        name: name_clean,
+        description: desc_clean.to_string(),
+        embedding_model: emb_clean,
+        config_json: cfg_clean,
+        sql,
+    })
 }
 
 /// Update a knowledge base owned by `user_id`. Returns error if not found or not owned.
@@ -342,73 +408,44 @@ pub fn update_base(
     embedding_model: Option<&str>,
     config_json: Option<&str>,
 ) -> Result<KnowledgeBaseRecord, String> {
-    let sql = build_update_base_sql(
-        user_id,
-        kb_id,
-        name,
-        description,
-        embedding_model,
-        config_json,
-    )?;
-    let rows = pg.query(&sql)?;
+    let prep = prepare_update_base(kb_id, name, description, embedding_model, config_json)?;
+    let mut params: Vec<&(dyn ToSql + Sync)> = vec![&prep.name, &prep.description];
+    if let Some(ref em) = prep.embedding_model {
+        params.push(em);
+    }
+    if let Some(ref cfg) = prep.config_json {
+        params.push(cfg);
+    }
+    params.push(&prep.kb_id);
+    params.push(&user_id);
+    let rows = pg.query_params(&prep.sql, &params)?;
     rows.first()
         .map(row_to_base)
         .ok_or_else(|| format!("knowledge base not found: {}", kb_id))
-}
-
-pub(crate) fn build_update_base_sql(
-    user_id: i64,
-    kb_id: &str,
-    name: &str,
-    description: &str,
-    embedding_model: Option<&str>,
-    config_json: Option<&str>,
-) -> Result<String, String> {
-    let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
-    let name_clean = validate_nonblank("name", name, 120)?;
-    let desc_clean = description.trim();
-    if desc_clean.chars().count() > 500 {
-        return Err("description exceeds maximum length of 500".to_string());
-    }
-    let mut sets = vec![
-        format!("name = {}", pg_quote(&name_clean)),
-        format!("description = {}", pg_quote(desc_clean)),
-    ];
-    if let Some(em) = embedding_model {
-        sets.push(format!("embedding_model = {}", pg_quote(em.trim())));
-    }
-    if let Some(cfg) = config_json {
-        let cfg_clean = validate_json_object("config", cfg)?;
-        sets.push(format!("config = {}::jsonb", pg_quote(&cfg_clean)));
-    }
-    Ok(format!(
-        "UPDATE knowledge.bases SET {} \
-         WHERE id::text = {} AND user_id = {} \
-         RETURNING id::text AS id, user_id, name, description, embedding_model, \
-         config::text AS config, rerank_model, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        sets.join(", "),
-        pg_quote(&kb_id_clean),
-        user_id,
-    ))
 }
 
 /// Delete a knowledge base and its logical child records (`parent_chunks`, `ingestion_jobs`, `documents`)
 /// strictly scoped to `user_id`. Returns `true` if a base was deleted.
 pub fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<bool, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
-    let q_kb = pg_quote(&kb_id_clean);
-    let sql = format!(
+    pg.execute_params(
         "DELETE FROM knowledge.parent_chunks \
-         WHERE doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = {} AND user_id = {}); \
-         DELETE FROM knowledge.ingestion_jobs \
-         WHERE user_id = {} AND doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = {} AND user_id = {}); \
-         DELETE FROM knowledge.documents WHERE kb_id::text = {} AND user_id = {}; \
-         DELETE FROM knowledge.bases WHERE id::text = {} AND user_id = {} RETURNING id::text AS id",
-        q_kb, user_id, user_id, q_kb, user_id, q_kb, user_id, q_kb, user_id
-    );
-    let rows = pg.query(&sql)?;
+         WHERE doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = $1 AND user_id = $2)",
+        &[&kb_id_clean, &user_id],
+    )?;
+    pg.execute_params(
+        "DELETE FROM knowledge.ingestion_jobs \
+         WHERE user_id = $1 AND doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = $2 AND user_id = $1)",
+        &[&user_id, &kb_id_clean],
+    )?;
+    pg.execute_params(
+        "DELETE FROM knowledge.documents WHERE kb_id::text = $1 AND user_id = $2",
+        &[&kb_id_clean, &user_id],
+    )?;
+    let rows = pg.query_params(
+        "DELETE FROM knowledge.bases WHERE id::text = $1 AND user_id = $2 RETURNING id::text AS id",
+        &[&kb_id_clean, &user_id],
+    )?;
     Ok(!rows.is_empty())
 }
 
@@ -423,18 +460,15 @@ pub fn list_documents(
     kb_id: &str,
 ) -> Result<Vec<KnowledgeDocumentRecord>, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
-    let sql = format!(
+    let sql =
         "SELECT id::text AS id, kb_id::text AS kb_id, user_id, file_name, file_type, \
          size_bytes, storage_path, enabled, status, parent_chunks, child_chunks, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
          EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
          FROM knowledge.documents \
-         WHERE kb_id::text = {} AND user_id = {} \
-         ORDER BY created_at DESC",
-        pg_quote(&kb_id_clean),
-        user_id
-    );
-    let rows = pg.query(&sql)?;
+         WHERE kb_id::text = $1 AND user_id = $2 \
+         ORDER BY created_at DESC";
+    let rows = pg.query_params(sql, &[&kb_id_clean, &user_id])?;
     Ok(rows.iter().map(row_to_document).collect())
 }
 
@@ -455,21 +489,24 @@ pub fn create_document(
     if size_bytes <= 0 {
         return Err("size_bytes must be greater than 0".to_string());
     }
-    let sql = format!(
+    let sql =
         "INSERT INTO knowledge.documents (kb_id, user_id, file_name, file_type, size_bytes, storage_path, enabled, status) \
-         VALUES ({}::uuid, {}, {}, {}, {}, {}, true, 'uploaded') \
+         VALUES ($1::uuid, $2, $3, $4, $5, $6, true, 'uploaded') \
          RETURNING id::text AS id, kb_id::text AS kb_id, user_id, file_name, file_type, \
          size_bytes, storage_path, enabled, status, parent_chunks, child_chunks, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        pg_quote(&kb_id_clean),
-        user_id,
-        pg_quote(&file_name_clean),
-        pg_quote(&file_type_clean),
-        size_bytes,
-        pg_quote(&storage_path_clean),
-    );
-    let rows = pg.query(&sql)?;
+         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+    let rows = pg.query_params(
+        sql,
+        &[
+            &kb_id_clean,
+            &user_id,
+            &file_name_clean,
+            &file_type_clean,
+            &size_bytes,
+            &storage_path_clean,
+        ],
+    )?;
     rows.first()
         .map(row_to_document)
         .ok_or_else(|| "create_document returned no row".to_string())
@@ -485,19 +522,22 @@ pub fn delete_document(
 ) -> Result<bool, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
     let doc_id_clean = validate_nonblank("doc_id", doc_id, 64)?;
-    let q_kb = pg_quote(&kb_id_clean);
-    let q_doc = pg_quote(&doc_id_clean);
-    let sql = format!(
+    pg.execute_params(
         "DELETE FROM knowledge.parent_chunks \
-         WHERE doc_id::text = {} AND EXISTS (SELECT 1 FROM knowledge.documents WHERE id::text = {} AND kb_id::text = {} AND user_id = {}); \
-         DELETE FROM knowledge.ingestion_jobs \
-         WHERE doc_id::text = {} AND user_id = {}; \
-         DELETE FROM knowledge.documents \
-         WHERE id::text = {} AND kb_id::text = {} AND user_id = {} \
+         WHERE doc_id::text = $1 AND EXISTS (SELECT 1 FROM knowledge.documents WHERE id::text = $1 AND kb_id::text = $2 AND user_id = $3)",
+        &[&doc_id_clean, &kb_id_clean, &user_id],
+    )?;
+    pg.execute_params(
+        "DELETE FROM knowledge.ingestion_jobs \
+         WHERE doc_id::text = $1 AND user_id = $2",
+        &[&doc_id_clean, &user_id],
+    )?;
+    let rows = pg.query_params(
+        "DELETE FROM knowledge.documents \
+         WHERE id::text = $1 AND kb_id::text = $2 AND user_id = $3 \
          RETURNING id::text AS id",
-        q_doc, q_doc, q_kb, user_id, q_doc, user_id, q_doc, q_kb, user_id
-    );
-    let rows = pg.query(&sql)?;
+        &[&doc_id_clean, &kb_id_clean, &user_id],
+    )?;
     Ok(!rows.is_empty())
 }
 
@@ -515,20 +555,23 @@ pub fn enqueue_ingestion_job(
     let doc_id_clean = validate_nonblank("doc_id", doc_id, 64)?;
     let emb_clean = validate_nonblank("embedding_model", embedding_model, 255)?;
     let chunking_clean = validate_json_object("chunking", chunking_json)?;
-    let catalog_expr = match catalog_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        Some(cid) => format!("{}::uuid", pg_quote(cid)),
-        None => "NULL".to_string(),
-    };
-    let q_doc = pg_quote(&doc_id_clean);
-    let sql = format!(
+    let catalog_clean: Option<String> = catalog_id
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    pg.execute_params(
         "UPDATE knowledge.documents \
          SET status = 'processing', parent_chunks = 0, child_chunks = 0 \
-         WHERE id::text = {} AND user_id = {}; \
-         INSERT INTO knowledge.ingestion_jobs \
+         WHERE id::text = $1 AND user_id = $2",
+        &[&doc_id_clean, &user_id],
+    )?;
+    let sql =
+        "INSERT INTO knowledge.ingestion_jobs \
          (doc_id, user_id, status, chunking, reuse_parent_chunks, embedding_model, catalog_id) \
-         SELECT id, user_id, 'queued', {}::jsonb, {}, {}, {} \
+         SELECT id, user_id, 'queued', $1::jsonb, $2, $3, $4::uuid \
          FROM knowledge.documents \
-         WHERE id::text = {} AND user_id = {} \
+         WHERE id::text = $5 AND user_id = $6 \
          RETURNING id, doc_id::text AS doc_id, user_id, status, chunking::text AS chunking, \
          reuse_parent_chunks, embedding_model, catalog_id::text AS catalog_id, \
          lease_token::text AS lease_token, \
@@ -536,17 +579,18 @@ pub fn enqueue_ingestion_job(
          error_message, \
          EXTRACT(EPOCH FROM queued_at)::bigint AS queued_epoch, \
          EXTRACT(EPOCH FROM started_at)::bigint AS started_epoch, \
-         EXTRACT(EPOCH FROM finished_at)::bigint AS finished_epoch",
-        q_doc,
-        user_id,
-        pg_quote(&chunking_clean),
-        if reuse_parent_chunks { "true" } else { "false" },
-        pg_quote(&emb_clean),
-        catalog_expr,
-        q_doc,
-        user_id,
-    );
-    let rows = pg.query(&sql)?;
+         EXTRACT(EPOCH FROM finished_at)::bigint AS finished_epoch";
+    let rows = pg.query_params(
+        sql,
+        &[
+            &chunking_clean,
+            &reuse_parent_chunks,
+            &emb_clean,
+            &catalog_clean,
+            &doc_id_clean,
+            &user_id,
+        ],
+    )?;
     rows.first()
         .map(row_to_ingestion_job)
         .ok_or_else(|| format!("document not found or not owned by user: {}", doc_id_clean))
@@ -559,18 +603,15 @@ pub fn list_parent_chunks(
     doc_id: &str,
 ) -> Result<Vec<ParentChunkRecord>, String> {
     let doc_id_clean = validate_nonblank("doc_id", doc_id, 64)?;
-    let sql = format!(
+    let sql =
         "SELECT pc.id::text AS id, pc.doc_id::text AS doc_id, pc.chunk_index, \
          pc.section_path::text AS section_path, pc.content, \
          EXTRACT(EPOCH FROM pc.created_at)::bigint AS created_epoch \
          FROM knowledge.parent_chunks pc \
          INNER JOIN knowledge.documents d ON d.id = pc.doc_id \
-         WHERE pc.doc_id::text = {} AND d.user_id = {} \
-         ORDER BY pc.chunk_index ASC",
-        pg_quote(&doc_id_clean),
-        user_id
-    );
-    let rows = pg.query(&sql)?;
+         WHERE pc.doc_id::text = $1 AND d.user_id = $2 \
+         ORDER BY pc.chunk_index ASC";
+    let rows = pg.query_params(sql, &[&doc_id_clean, &user_id])?;
     Ok(rows.iter().map(row_to_parent_chunk).collect())
 }
 
@@ -578,21 +619,27 @@ pub fn list_parent_chunks(
 // knowledge.user_settings (SEC-01 encrypted mineru_token_ciphertext)
 // ============================================================================
 
+const UPSERT_USER_SETTINGS_SQL: &str =
+    "INSERT INTO knowledge.user_settings (user_id, mineru_token_ciphertext) \
+     VALUES ($1, $2) \
+     ON CONFLICT (user_id) DO UPDATE SET mineru_token_ciphertext = EXCLUDED.mineru_token_ciphertext \
+     RETURNING user_id, mineru_token_ciphertext, \
+     EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+     EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+
 /// Fetch the user's knowledge parser settings (`knowledge.user_settings`).
 /// Returns a default empty record (`has_mineru_token = false`) if no row exists yet.
 pub fn get_user_settings(
     pg: &PgClient,
     user_id: i64,
 ) -> Result<KnowledgeUserSettingsRecord, String> {
-    let sql = format!(
+    let sql =
         "SELECT user_id, mineru_token_ciphertext, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
          EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
          FROM knowledge.user_settings \
-         WHERE user_id = {} LIMIT 1",
-        user_id
-    );
-    let rows = pg.query(&sql)?;
+         WHERE user_id = $1 LIMIT 1";
+    let rows = pg.query_params(sql, &[&user_id])?;
     match rows.first() {
         Some(row) => Ok(row_to_user_settings(row)),
         None => Ok(KnowledgeUserSettingsRecord {
@@ -605,6 +652,16 @@ pub fn get_user_settings(
     }
 }
 
+pub(crate) fn encode_optional_mineru_token(
+    cipher: &dyn CipherEngine,
+    raw_mineru_token: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
+    match raw_mineru_token.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(raw) => Ok(Some(encrypt_mineru_token(cipher, raw)?)),
+        None => Ok(None),
+    }
+}
+
 /// Upsert the user's MinerU token in `knowledge.user_settings`.
 /// - `Some(raw)` (non-blank): encrypts via SEC-01 [`CipherEngine`] and stores ciphertext bytes (never plaintext).
 /// - `None` or blank string: clears `mineru_token_ciphertext` to `NULL`.
@@ -614,34 +671,11 @@ pub fn upsert_user_settings(
     user_id: i64,
     raw_mineru_token: Option<&str>,
 ) -> Result<KnowledgeUserSettingsRecord, String> {
-    let sql = build_upsert_user_settings_sql(cipher, user_id, raw_mineru_token)?;
-    let rows = pg.query(&sql)?;
+    let ct_bytes = encode_optional_mineru_token(cipher, raw_mineru_token)?;
+    let rows = pg.query_params(UPSERT_USER_SETTINGS_SQL, &[&user_id, &ct_bytes])?;
     rows.first()
         .map(row_to_user_settings)
         .ok_or_else(|| "upsert_user_settings returned no row".to_string())
-}
-
-pub(crate) fn build_upsert_user_settings_sql(
-    cipher: &dyn CipherEngine,
-    user_id: i64,
-    raw_mineru_token: Option<&str>,
-) -> Result<String, String> {
-    let ct_expr = match raw_mineru_token.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let ct_bytes = encrypt_mineru_token(cipher, raw)?;
-            pg_quote_bytea(&ct_bytes)
-        }
-        None => pg_opt_quote(None),
-    };
-    Ok(format!(
-        "INSERT INTO knowledge.user_settings (user_id, mineru_token_ciphertext) \
-         VALUES ({}, {}) \
-         ON CONFLICT (user_id) DO UPDATE SET mineru_token_ciphertext = EXCLUDED.mineru_token_ciphertext \
-         RETURNING user_id, mineru_token_ciphertext, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        user_id, ct_expr
-    ))
 }
 
 #[cfg(test)]
@@ -659,11 +693,14 @@ mod tests {
         assert!(ct_str.starts_with("sec01:v1:"));
         assert!(!ct_str.contains(raw_token));
 
-        let sql = build_upsert_user_settings_sql(&cipher, 42, Some(raw_token)).expect("sql");
-        assert!(sql.contains("knowledge.user_settings"));
-        assert!(sql.contains("mineru_token_ciphertext"));
-        assert!(sql.contains("::bytea"));
-        assert!(!sql.contains(raw_token));
+        let encoded = encode_optional_mineru_token(&cipher, Some(raw_token))
+            .expect("encode")
+            .expect("some bytes");
+        let encoded_str = String::from_utf8(encoded).expect("utf8");
+        assert!(encoded_str.starts_with("sec01:v1:"));
+        assert!(!encoded_str.contains(raw_token));
+        assert!(UPSERT_USER_SETTINGS_SQL.contains("knowledge.user_settings"));
+        assert!(UPSERT_USER_SETTINGS_SQL.contains("VALUES ($1, $2)"));
 
         let settings = KnowledgeUserSettingsRecord {
             user_id: 42,
@@ -677,36 +714,40 @@ mod tests {
             Some(raw_token.to_string())
         );
 
-        let clear_sql = build_upsert_user_settings_sql(&cipher, 42, Some("   ")).expect("clear");
-        assert!(clear_sql.contains("VALUES (42, NULL)"));
+        let cleared = encode_optional_mineru_token(&cipher, Some("   ")).expect("clear");
+        assert!(cleared.is_none());
     }
 
     #[test]
     fn validates_base_inputs_and_enforces_user_id_scope_in_sql() {
-        assert!(build_create_base_sql(7, "   ", "", "", "{}").is_err());
-        assert!(build_create_base_sql(7, "Docs", "", "", "[1,2]").is_err());
+        assert!(validate_create_base_inputs("   ", "", "", "{}").is_err());
+        assert!(validate_create_base_inputs("Docs", "", "", "[1,2]").is_err());
 
-        let create_sql = build_create_base_sql(
-            7,
+        let (name, desc, emb, cfg) = validate_create_base_inputs(
             "Engineering Wiki",
             "Internal docs",
             "bge-m3",
             r#"{"top_k":6,"rerank_model":"bge-reranker"}"#,
         )
-        .expect("valid create sql");
-        assert!(create_sql.contains("INSERT INTO knowledge.bases"));
-        assert!(create_sql.contains("VALUES (7, 'Engineering Wiki'"));
+        .expect("valid create inputs");
+        assert!(CREATE_BASE_SQL.contains("INSERT INTO knowledge.bases"));
+        assert!(CREATE_BASE_SQL.contains("VALUES ($1, $2, $3, $4, $5::jsonb)"));
+        assert_eq!(name, "Engineering Wiki");
+        assert_eq!(desc, "Internal docs");
+        assert_eq!(emb, "bge-m3");
+        assert!(cfg.contains("bge-reranker"));
 
-        let update_sql = build_update_base_sql(
-            7,
+        let upd = prepare_update_base(
             "550e8400-e29b-41d4-a716-446655440000",
             "Renamed Wiki",
             "Updated",
             Some("text-embedding-3-large"),
             None,
         )
-        .expect("valid update sql");
-        assert!(update_sql.contains("WHERE id::text = '550e8400-e29b-41d4-a716-446655440000' AND user_id = 7"));
+        .expect("valid update plan");
+        assert!(upd.sql.contains("embedding_model = $3"));
+        assert!(upd.sql.contains("WHERE id::text = $4 AND user_id = $5"));
+        assert_eq!(upd.kb_id, "550e8400-e29b-41d4-a716-446655440000");
     }
 
     #[test]

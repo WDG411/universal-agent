@@ -436,8 +436,10 @@ impl GatewayApp {
         let pubkey_hdr = req.header("x-client-pubkey");
         let mut active_sessions_map: BTreeMap<String, i64> = BTreeMap::new();
         if let Some(ref pg) = self.pg {
-            if let Ok(srows) = pg.query(
-                "SELECT user_id::text AS uid, COUNT(*) AS cnt FROM identity.sessions                  WHERE revoked_at IS NULL AND expires_at > NOW() GROUP BY user_id",
+            if let Ok(srows) = pg.query_params(
+                "SELECT user_id::text AS uid, COUNT(*) AS cnt FROM identity.sessions \
+                 WHERE revoked_at IS NULL AND expires_at > NOW() GROUP BY user_id",
+                &[],
             ) {
                 for sr in &srows {
                     active_sessions_map.insert(sr.get_str("uid"), sr.get_i64("cnt").unwrap_or(0));

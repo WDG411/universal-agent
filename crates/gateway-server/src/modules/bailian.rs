@@ -10,7 +10,6 @@ use std::time::Duration;
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::infra::ssrf::validate_outbound_url;
 use crate::json::{json_opt_string, json_opt_u64, json_string, parse_json, JsonValue};
-use crate::pg::pg_quote;
 
 #[derive(Debug, Clone, Copy)]
 pub struct BailianModelPreset {
@@ -667,12 +666,8 @@ impl GatewayApp {
                     return HttpResponse::error(400, "INVALID_USER_ID", "invalid numeric user id")
                 }
             };
-            let sql = format!(
-                "DELETE FROM identity.voice_profiles WHERE user_id = {} AND model_id = {} RETURNING id::text AS id",
-                uid,
-                pg_quote(model_id),
-            );
-            match pg.query(&sql) {
+            let sql = "DELETE FROM identity.voice_profiles WHERE user_id = $1 AND model_id = $2 RETURNING id::text AS id";
+            match pg.query_params(sql, &[&uid, &model_id]) {
                 Ok(rows) => rows.len(),
                 Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
             }

@@ -9,7 +9,7 @@ use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
 use crate::http_aligned::{parse_pg_uid, serialize_json_value};
 use crate::json::{json_string, parse_json, JsonValue};
 use crate::modules::knowledge_pg;
-use crate::pg::{pg_quote, PgClient};
+use crate::pg::PgClient;
 
 fn build_kb_config_json(kb: &knowledge_pg::KnowledgeBaseRecord) -> String {
     let parsed = parse_json(&kb.config_json).unwrap_or(JsonValue::Null);
@@ -278,16 +278,14 @@ impl GatewayApp {
         uid: i64,
         doc_id: &str,
     ) -> Result<Option<knowledge_pg::KnowledgeDocumentRecord>, String> {
-        let sql = format!(
+        let rows = pg.query_params(
             "SELECT id::text AS id, kb_id::text AS kb_id, user_id, file_name, file_type, \
              size_bytes, storage_path, enabled, status, parent_chunks, child_chunks, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
-             FROM knowledge.documents WHERE id::text = {} AND user_id = {} LIMIT 1",
-            pg_quote(doc_id),
-            uid
-        );
-        let rows = pg.query(&sql)?;
+             FROM knowledge.documents WHERE id::text = $1 AND user_id = $2 LIMIT 1",
+            &[&doc_id, &uid],
+        )?;
         Ok(rows.first().map(|r| knowledge_pg::KnowledgeDocumentRecord {
             id: r.get_str("id"),
             kb_id: r.get_str("kb_id"),
@@ -327,13 +325,10 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let sql = format!(
-            "UPDATE knowledge.documents SET enabled = {} WHERE id::text = {} AND user_id = {} RETURNING id::text AS id",
-            if enabled { "true" } else { "false" },
-            pg_quote(doc_id),
-            uid,
-        );
-        match pg.query(&sql) {
+        match pg.query_params(
+            "UPDATE knowledge.documents SET enabled = $1 WHERE id::text = $2 AND user_id = $3 RETURNING id::text AS id",
+            &[&enabled, &doc_id, &uid],
+        ) {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "NOT_FOUND", "document not found")
             }

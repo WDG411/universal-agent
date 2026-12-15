@@ -4,7 +4,7 @@ use crate::conversations::{
     ComplianceStatus, Conversation, ConversationError, ConversationStore, HitlDecision, HitlRecord,
     MessageRecord, ToolCallRecord,
 };
-use crate::pg::{pg_quote, PgClient, PgRow};
+use crate::pg::{PgClient, PgRow};
 
 use super::parse_pg_user_id;
 
@@ -42,17 +42,18 @@ impl ConversationStore for PgConversationStore {
         } else {
             conv.title.trim()
         };
-        let sql = format!(
-            "INSERT INTO conversation.threads (user_id, title, title_source) \
-             VALUES ({}, {}, 'user') \
+        let sql = "INSERT INTO conversation.threads (user_id, title, title_source) \
+             VALUES ($1, $2, 'user') \
              RETURNING id::text AS id, user_id::text AS user_id, title, ''::text AS model_id, \
              EXTRACT(EPOCH FROM pinned_at)::bigint AS pinned_epoch, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-            uid,
-            pg_quote(title),
-        );
-        match self.pg.query(&sql).ok().and_then(|r| r.into_iter().next()) {
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
+        match self
+            .pg
+            .query_params(sql, &[&uid, &title])
+            .ok()
+            .and_then(|r| r.into_iter().next())
+        {
             Some(row) => {
                 let mut c = Self::row_to_conv(&row);
                 c.model_id = conv.model_id;
@@ -63,16 +64,17 @@ impl ConversationStore for PgConversationStore {
     }
 
     fn get(&self, id: &str) -> Option<Conversation> {
-        let sql = format!(
-            "SELECT t.id::text AS id, t.user_id::text AS user_id, t.title, \
+        let sql = "SELECT t.id::text AS id, t.user_id::text AS user_id, t.title, \
              COALESCE((SELECT m.model_id FROM conversation.messages m WHERE m.thread_id = t.id AND m.model_id IS NOT NULL ORDER BY m.created_at DESC LIMIT 1), '') AS model_id, \
              EXTRACT(EPOCH FROM t.pinned_at)::bigint AS pinned_epoch, \
              EXTRACT(EPOCH FROM t.created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM t.updated_at)::bigint AS updated_epoch \
-             FROM conversation.threads t WHERE t.id::text = {} LIMIT 1",
-            pg_quote(id),
-        );
-        self.pg.query(&sql).ok()?.first().map(Self::row_to_conv)
+             FROM conversation.threads t WHERE t.id::text = $1 LIMIT 1";
+        self.pg
+            .query_params(sql, &[&id])
+            .ok()?
+            .first()
+            .map(Self::row_to_conv)
     }
 
     fn list_by_user(&self, user_id: &str) -> Vec<Conversation> {
@@ -80,18 +82,15 @@ impl ConversationStore for PgConversationStore {
             Ok(v) => v,
             Err(_) => return Vec::new(),
         };
-        let sql = format!(
-            "SELECT t.id::text AS id, t.user_id::text AS user_id, t.title, \
+        let sql = "SELECT t.id::text AS id, t.user_id::text AS user_id, t.title, \
              COALESCE((SELECT m.model_id FROM conversation.messages m WHERE m.thread_id = t.id AND m.model_id IS NOT NULL ORDER BY m.created_at DESC LIMIT 1), '') AS model_id, \
              EXTRACT(EPOCH FROM t.pinned_at)::bigint AS pinned_epoch, \
              EXTRACT(EPOCH FROM t.created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM t.updated_at)::bigint AS updated_epoch \
-             FROM conversation.threads t WHERE t.user_id = {} \
-             ORDER BY t.pinned_at DESC NULLS LAST, t.updated_at DESC",
-            uid
-        );
+             FROM conversation.threads t WHERE t.user_id = $1 \
+             ORDER BY t.pinned_at DESC NULLS LAST, t.updated_at DESC";
         self.pg
-            .query(&sql)
+            .query_params(sql, &[&uid])
             .unwrap_or_default()
             .iter()
             .map(Self::row_to_conv)
@@ -99,34 +98,38 @@ impl ConversationStore for PgConversationStore {
     }
 
     fn update_title(&self, id: &str, title: String, _updated_at: u64) -> Option<Conversation> {
-        let sql = format!(
-            "UPDATE conversation.threads SET title = {}, title_source = 'user', updated_at = now() WHERE id::text = {}",
-            pg_quote(title.trim()),
-            pg_quote(id),
-        );
-        let _ = self.pg.execute(&sql);
+        let title_trimmed = title.trim();
+        let sql = "UPDATE conversation.threads SET title = $1, title_source = 'user', updated_at = now() WHERE id::text = $2";
+        let _ = self.pg.execute_params(sql, &[&title_trimmed, &id]);
         self.get(id)
     }
 
     fn set_pinned(&self, id: &str, pinned_at: Option<u64>, _updated_at: u64) -> Option<Conversation> {
-        let pin_expr = if pinned_at.is_some() { "now()" } else { "NULL" };
-        let sql = format!(
-            "UPDATE conversation.threads SET pinned_at = {}, updated_at = now() WHERE id::text = {}",
-            pin_expr,
-            pg_quote(id),
-        );
-        let _ = self.pg.execute(&sql);
+        let sql = if pinned_at.is_some() {
+            "UPDATE conversation.threads SET pinned_at = now(), updated_at = now() WHERE id::text = $1"
+        } else {
+            "UPDATE conversation.threads SET pinned_at = NULL, updated_at = now() WHERE id::text = $1"
+        };
+        let _ = self.pg.execute_params(sql, &[&id]);
         self.get(id)
     }
 
     fn delete(&self, id: &str) -> bool {
-        let sql = format!(
-            "DELETE FROM conversation.messages WHERE thread_id::text = {}; \
-             DELETE FROM conversation.threads WHERE id::text = {};",
-            pg_quote(id),
-            pg_quote(id),
-        );
-        self.pg.execute(&sql).is_ok()
+        let ok_msgs = self
+            .pg
+            .execute_params(
+                "DELETE FROM conversation.messages WHERE thread_id::text = $1",
+                &[&id],
+            )
+            .is_ok();
+        let ok_thread = self
+            .pg
+            .execute_params(
+                "DELETE FROM conversation.threads WHERE id::text = $1",
+                &[&id],
+            )
+            .is_ok();
+        ok_msgs && ok_thread
     }
 
     fn atomic_update_compliance_status(
@@ -148,33 +151,28 @@ impl ConversationStore for PgConversationStore {
     fn append_message(&self, msg: MessageRecord) {
         if let Some(conv) = self.get(&msg.conversation_id) {
             let uid = parse_pg_user_id(&conv.user_id).unwrap_or(0);
-            let sql = format!(
-                "WITH next_seq AS (\
-                    SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM conversation.messages WHERE thread_id = {}::uuid\
+            let insert_sql = "WITH next_seq AS (\
+                    SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM conversation.messages WHERE thread_id = $1::uuid\
                 ) INSERT INTO conversation.messages (thread_id, user_id, seq, role, content) \
-                SELECT {}::uuid, {}, s, {}, {} FROM next_seq; \
-                UPDATE conversation.threads SET updated_at = now() WHERE id = {}::uuid;",
-                pg_quote(&msg.conversation_id),
-                pg_quote(&msg.conversation_id),
-                uid,
-                pg_quote(&msg.role),
-                pg_quote(&msg.content),
-                pg_quote(&msg.conversation_id),
+                SELECT $1::uuid, $2, s, $3, $4 FROM next_seq";
+            let _ = self.pg.execute_params(
+                insert_sql,
+                &[&msg.conversation_id, &uid, &msg.role, &msg.content],
             );
-            let _ = self.pg.execute(&sql);
+            let _ = self.pg.execute_params(
+                "UPDATE conversation.threads SET updated_at = now() WHERE id = $1::uuid",
+                &[&msg.conversation_id],
+            );
         }
     }
 
     fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {
-        let sql = format!(
-            "SELECT id::text AS id, thread_id::text AS thread_id, role, content, \
+        let sql = "SELECT id::text AS id, thread_id::text AS thread_id, role, content, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
-             FROM conversation.messages WHERE thread_id::text = {} \
-             ORDER BY seq ASC, created_at ASC",
-            pg_quote(conversation_id),
-        );
+             FROM conversation.messages WHERE thread_id::text = $1 \
+             ORDER BY seq ASC, created_at ASC";
         self.pg
-            .query(&sql)
+            .query_params(sql, &[&conversation_id])
             .unwrap_or_default()
             .iter()
             .map(|r| MessageRecord {

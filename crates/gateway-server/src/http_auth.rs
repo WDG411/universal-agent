@@ -320,13 +320,17 @@ impl GatewayApp {
             let hash = crate::modules::auth_pg::hash_refresh_token(&raw_rt);
             if let Some(ref pg) = self.pg {
                 let store = crate::modules::auth_pg::PgRefreshSessionStore::new(pg.clone());
-                if let Ok(sql) = crate::modules::auth_pg::build_lookup_refresh_token_sql(&hash) {
-                    if let Ok(rows) = pg.query(&sql) {
-                        if let Some(r) = rows.first() {
-                            let sid = r.get_str("session_id");
-                            if !sid.is_empty() {
-                                let _ = store.revoke_session(&sid);
-                            }
+                if let Ok(rows) = pg.query_params(
+                    "SELECT rt.session_id::text AS session_id \
+                     FROM identity.refresh_tokens rt \
+                     WHERE rt.token_hash = decode($1, 'hex') \
+                     LIMIT 1",
+                    &[&hash],
+                ) {
+                    if let Some(r) = rows.first() {
+                        let sid = r.get_str("session_id");
+                        if !sid.is_empty() {
+                            let _ = store.revoke_session(&sid);
                         }
                     }
                 }

@@ -7,7 +7,7 @@
 //! Pure standard library (zero external crates, rustc 1.63.0 compatible).
 
 use crate::crypto::{constant_time_eq, hex_encode, hmac_sha256};
-use crate::pg::{pg_quote, PgClient, PgRow};
+use crate::pg::{PgClient, PgRow};
 
 /// Trusted release download hosts (exact host match only; HTTPS required).
 pub const TRUSTED_RELEASE_HOSTS: &[&str] = &[
@@ -228,19 +228,25 @@ fn row_to_release(row: &PgRow) -> AppReleaseRecord {
     }
 }
 
-/// Idempotently upsert a release into `system.app_releases` keyed by `(platform, version_code)`.
-pub fn upsert_release(
-    pg: &PgClient,
-    input: &UpsertReleaseInput,
-) -> Result<AppReleaseRecord, String> {
-    let sql = build_upsert_release_sql(input)?;
-    let rows = pg.query(&sql)?;
-    rows.first()
-        .map(row_to_release)
-        .ok_or_else(|| "upsert_release returned no row".to_string())
-}
+const UPSERT_RELEASE_SQL: &str =
+    "INSERT INTO system.app_releases \
+     (platform, version, version_code, download_url, sha256, release_notes, mandatory) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7) \
+     ON CONFLICT (platform, version_code) DO UPDATE SET \
+       version = EXCLUDED.version, \
+       download_url = EXCLUDED.download_url, \
+       sha256 = EXCLUDED.sha256, \
+       release_notes = EXCLUDED.release_notes, \
+       mandatory = EXCLUDED.mandatory, \
+       published_at = now() \
+     RETURNING id::text AS id, platform, version, version_code, download_url, sha256, \
+     release_notes, mandatory, \
+     EXTRACT(EPOCH FROM published_at)::bigint AS published_epoch, \
+     EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch";
 
-pub(crate) fn build_upsert_release_sql(input: &UpsertReleaseInput) -> Result<String, String> {
+pub(crate) fn validate_upsert_release_input(
+    input: &UpsertReleaseInput,
+) -> Result<(String, String, i32, String, String, String, bool), String> {
     let platform = input.platform.trim().to_ascii_lowercase();
     if platform != "android" {
         return Err(format!("unsupported platform '{}' (expected android)", platform));
@@ -260,30 +266,39 @@ pub(crate) fn build_upsert_release_sql(input: &UpsertReleaseInput) -> Result<Str
     if input.release_notes.chars().count() > 4000 {
         return Err("release_notes exceeds maximum length of 4000".to_string());
     }
-
-    Ok(format!(
-        "INSERT INTO system.app_releases \
-         (platform, version, version_code, download_url, sha256, release_notes, mandatory) \
-         VALUES ({}, {}, {}, {}, {}, {}, {}) \
-         ON CONFLICT (platform, version_code) DO UPDATE SET \
-           version = EXCLUDED.version, \
-           download_url = EXCLUDED.download_url, \
-           sha256 = EXCLUDED.sha256, \
-           release_notes = EXCLUDED.release_notes, \
-           mandatory = EXCLUDED.mandatory, \
-           published_at = now() \
-         RETURNING id::text AS id, platform, version, version_code, download_url, sha256, \
-         release_notes, mandatory, \
-         EXTRACT(EPOCH FROM published_at)::bigint AS published_epoch, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch",
-        pg_quote(&platform),
-        pg_quote(version),
+    Ok((
+        platform,
+        version.to_string(),
         input.version_code,
-        pg_quote(input.download_url.trim()),
-        pg_quote(&sha256),
-        pg_quote(&input.release_notes),
-        if input.mandatory { "true" } else { "false" },
+        input.download_url.trim().to_string(),
+        sha256,
+        input.release_notes.clone(),
+        input.mandatory,
     ))
+}
+
+/// Idempotently upsert a release into `system.app_releases` keyed by `(platform, version_code)`.
+pub fn upsert_release(
+    pg: &PgClient,
+    input: &UpsertReleaseInput,
+) -> Result<AppReleaseRecord, String> {
+    let (platform, version, version_code, download_url, sha256, release_notes, mandatory) =
+        validate_upsert_release_input(input)?;
+    let rows = pg.query_params(
+        UPSERT_RELEASE_SQL,
+        &[
+            &platform,
+            &version,
+            &version_code,
+            &download_url,
+            &sha256,
+            &release_notes,
+            &mandatory,
+        ],
+    )?;
+    rows.first()
+        .map(row_to_release)
+        .ok_or_else(|| "upsert_release returned no row".to_string())
 }
 
 /// Fetch the latest release for `platform` ordered by `version_code DESC, published_at DESC`.
@@ -292,18 +307,16 @@ pub fn get_latest_release(
     platform: &str,
 ) -> Result<Option<AppReleaseRecord>, String> {
     let platform_clean = platform.trim().to_ascii_lowercase();
-    let sql = format!(
+    let sql =
         "SELECT id::text AS id, platform, version, version_code, download_url, sha256, \
          release_notes, mandatory, \
          EXTRACT(EPOCH FROM published_at)::bigint AS published_epoch, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
          FROM system.app_releases \
-         WHERE platform = {} \
+         WHERE platform = $1 \
          ORDER BY version_code DESC, published_at DESC \
-         LIMIT 1",
-        pg_quote(&platform_clean)
-    );
-    let rows = pg.query(&sql)?;
+         LIMIT 1";
+    let rows = pg.query_params(sql, &[&platform_clean])?;
     Ok(rows.first().map(row_to_release))
 }
 
@@ -334,19 +347,18 @@ pub fn check_update(
     }
 
     let platform_clean = platform.trim().to_ascii_lowercase();
-    let sql = format!(
+    let sql =
         "SELECT EXISTS ( \
            SELECT 1 FROM system.app_releases \
-           WHERE platform = {} \
-             AND version_code > {} \
-             AND version_code <= {} \
+           WHERE platform = $1 \
+             AND version_code > $2 \
+             AND version_code <= $3 \
              AND mandatory = true \
-         ) AS has_mandatory",
-        pg_quote(&platform_clean),
-        current_version_code,
-        latest.version_code,
-    );
-    let rows = pg.query(&sql)?;
+         ) AS has_mandatory";
+    let rows = pg.query_params(
+        sql,
+        &[&platform_clean, &current_version_code, &latest.version_code],
+    )?;
     let force_update = rows
         .first()
         .map(|r| r.get_bool("has_mandatory"))
@@ -474,9 +486,15 @@ mod tests {
             release_notes: "Security fix".to_string(),
             mandatory: true,
         };
-        let sql = build_upsert_release_sql(&input).expect("valid upsert sql");
-        assert!(sql.contains("INSERT INTO system.app_releases"));
-        assert!(sql.contains("ON CONFLICT (platform, version_code) DO UPDATE"));
-        assert!(sql.contains(&"a".repeat(64)));
+        let (platform, version, version_code, _url, sha256, _notes, mandatory) =
+            validate_upsert_release_input(&input).expect("valid upsert input");
+        assert!(UPSERT_RELEASE_SQL.contains("INSERT INTO system.app_releases"));
+        assert!(UPSERT_RELEASE_SQL.contains("ON CONFLICT (platform, version_code) DO UPDATE"));
+        assert!(UPSERT_RELEASE_SQL.contains("VALUES ($1, $2, $3, $4, $5, $6, $7)"));
+        assert_eq!(platform, "android");
+        assert_eq!(version, "2.1.0");
+        assert_eq!(version_code, 210);
+        assert_eq!(sha256, "a".repeat(64));
+        assert!(mandatory);
     }
 }

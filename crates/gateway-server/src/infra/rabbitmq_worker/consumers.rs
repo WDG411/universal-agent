@@ -9,7 +9,7 @@ use crate::http_wire::send_smtp_verification_email;
 use crate::infra::pg_outbox::PgOutboxStore;
 use crate::llm::UpstreamChatTarget;
 use crate::modules::console_pg;
-use crate::pg::{pg_decode_bytea, pg_quote};
+use crate::pg::pg_decode_bytea;
 
 use super::{
     ComplianceCheckPayload, DEFAULT_MILVUS_KB_COLLECTION, MailSendPayload, MemoryExtractPayload,
@@ -96,13 +96,12 @@ pub(super) fn handle_chat_compliance(deps: &WorkerDeps, body: &[u8]) -> Result<(
         let Some(reason) = evaluate_compliance_with_settings_and_llm(deps, &payload) else {
             return Ok(());
         };
-        let update_sql = format!(
+        deps.pg.execute_params(
             "UPDATE conversation.messages SET compliance_status = 'flagged', \
-             compliance_reason = {}, compliance_checked_at = NOW() \
-             WHERE id::text = {} AND thread_id::text = {}",
-            pg_quote(&reason), pg_quote(&payload.message_id), pg_quote(&payload.conversation_id),
-        );
-        deps.pg.execute(&update_sql)?;
+             compliance_reason = $1, compliance_checked_at = NOW() \
+             WHERE id::text = $2 AND thread_id::text = $3",
+            &[&reason, &payload.message_id, &payload.conversation_id],
+        )?;
         if let Some(pool) = deps.redis_pool.as_ref() {
             let stream_key = format!("stream:chat:{}", payload.conversation_id);
             let json_payload = serde_json::json!({
@@ -142,11 +141,7 @@ pub(super) fn handle_memory_extract(deps: &WorkerDeps, body: &[u8]) -> Result<()
                 &payload.assistant_text,
             )
             .unwrap_or_else(|| extract_user_memory_facts(&payload.user_text));
-            let thread_id_sql = if is_valid_uuid(payload.conversation_id.trim()) {
-                format!("{}::uuid", pg_quote(payload.conversation_id.trim()))
-            } else {
-                "NULL".to_string()
-            };
+            let thread_id_opt = Some(payload.conversation_id.trim()).filter(|s| is_valid_uuid(s));
 
             for (fact_key, fact_value) in extracted {
                 deps.redis_cache
@@ -155,32 +150,27 @@ pub(super) fn handle_memory_extract(deps: &WorkerDeps, body: &[u8]) -> Result<()
                 if let Some(uid) = parsed_uid {
                     let category = memory_category_from_key(&fact_key);
                     let importance = memory_importance_for_category(category);
-                    let dedup_sql = format!(
+                    let existing = deps.pg.query_params(
                         "SELECT id::text AS id FROM memory.entries \
-                         WHERE user_id = {uid} AND category = {} AND content = {} \
+                         WHERE user_id = $1 AND category = $2 AND content = $3 \
                          LIMIT 1",
-                        pg_quote(category),
-                        pg_quote(&fact_value),
-                    );
-                    let existing = deps.pg.query(&dedup_sql)?;
+                        &[&uid, &category, &fact_value],
+                    )?;
                     if let Some(row) = existing.first() {
                         let entry_id = row.get_str("id");
-                        let update_sql = format!(
+                        deps.pg.execute_params(
                             "UPDATE memory.entries \
                              SET updated_at = NOW(), status = 'active' \
-                             WHERE id = {}::uuid",
-                            pg_quote(&entry_id),
-                        );
-                        deps.pg.execute(&update_sql)?;
+                             WHERE id = $1::uuid",
+                            &[&entry_id],
+                        )?;
                     } else {
-                        let insert_sql = format!(
+                        deps.pg.execute_params(
                             "INSERT INTO memory.entries \
                              (user_id, thread_id, source_message_id, category, content, importance, status) \
-                             VALUES ({uid}, {thread_id_sql}, NULL, {}, {}, {importance}, 'active')",
-                            pg_quote(category),
-                            pg_quote(&fact_value),
-                        );
-                        deps.pg.execute(&insert_sql)?;
+                             VALUES ($1, $2::uuid, NULL, $3, $4, $5, 'active')",
+                            &[&uid, &thread_id_opt, &category, &fact_value, &importance],
+                        )?;
                     }
                 }
             }
@@ -227,16 +217,27 @@ fn worker_llm_client() -> &'static reqwest::blocking::Client {
 }
 
 fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) -> Option<WorkerLlmEndpoint> {
-    let order = preferred_uid.map_or_else(
-        || "m.updated_at DESC".to_string(),
-        |uid| format!("CASE WHEN m.user_id = {uid} THEN 0 ELSE 1 END ASC, m.updated_at DESC"),
-    );
-    let sql = format!(
-        "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
-         FROM model_catalog.models m JOIN model_catalog.platforms p ON p.id = m.platform_id \
-         WHERE m.enabled = true AND m.kind = 'chat' ORDER BY {order} LIMIT 5"
-    );
-    let rows = deps.pg.query(&sql).ok()?;
+    let rows = if let Some(uid) = preferred_uid {
+        deps.pg
+            .query_params(
+                "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
+                 FROM model_catalog.models m JOIN model_catalog.platforms p ON p.id = m.platform_id \
+                 WHERE m.enabled = true AND m.kind = 'chat' \
+                 ORDER BY CASE WHEN m.user_id = $1 THEN 0 ELSE 1 END ASC, m.updated_at DESC LIMIT 5",
+                &[&uid],
+            )
+            .ok()?
+    } else {
+        deps.pg
+            .query_params(
+                "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
+                 FROM model_catalog.models m JOIN model_catalog.platforms p ON p.id = m.platform_id \
+                 WHERE m.enabled = true AND m.kind = 'chat' \
+                 ORDER BY m.updated_at DESC LIMIT 5",
+                &[],
+            )
+            .ok()?
+    };
     let cipher = StdCipherEngine::new(deps.config.active_key_version, deps.config.app_secret_key.as_bytes());
     for row in rows {
         let model = row.get_str("upstream_name");

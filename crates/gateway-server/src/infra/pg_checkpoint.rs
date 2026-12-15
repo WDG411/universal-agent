@@ -4,7 +4,7 @@ use ai_runtime::graph::{GraphCheckpointStore, GraphRunStatus, ThreadGraphSnapsho
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::pg::{pg_opt_quote, pg_quote, PgClient, PgRow};
+use crate::pg::{PgClient, PgRow};
 
 pub const GATEWAY_CHECKPOINT_NS: &str = "gateway_turn";
 const CHECKPOINT_TYPE: &str = "gateway_snapshot_v1";
@@ -67,9 +67,11 @@ pub struct PgCheckpointStore {
 
 impl PgCheckpointStore {
     pub fn new(pg: PgClient) -> Self {
-        if let Err(err) = pg.execute(
-            "CREATE SCHEMA IF NOT EXISTS checkpoint; \
-             CREATE TABLE IF NOT EXISTS checkpoint.checkpoints ( \
+        if let Err(err) = pg.execute_params("CREATE SCHEMA IF NOT EXISTS checkpoint", &[]) {
+            eprintln!("[pg_checkpoint] ensure schema failed: {}", err);
+        }
+        if let Err(err) = pg.execute_params(
+            "CREATE TABLE IF NOT EXISTS checkpoint.checkpoints ( \
                  thread_id text NOT NULL, \
                  checkpoint_ns text NOT NULL DEFAULT '', \
                  checkpoint_id text NOT NULL, \
@@ -78,25 +80,22 @@ impl PgCheckpointStore {
                  checkpoint jsonb NOT NULL, \
                  metadata jsonb NOT NULL DEFAULT '{}', \
                  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id) \
-             );",
+             )",
+            &[],
         ) {
-            eprintln!("[pg_checkpoint] ensure schema/table failed: {}", err);
+            eprintln!("[pg_checkpoint] ensure table failed: {}", err);
         }
         Self { pg }
     }
 
     fn latest_checkpoint_id(&self, thread_id: &str) -> Option<String> {
-        let sql = format!(
-            "SELECT checkpoint_id \
+        let sql = "SELECT checkpoint_id \
              FROM checkpoint.checkpoints \
-             WHERE thread_id = {} \
-               AND checkpoint_ns = {} \
+             WHERE thread_id = $1 \
+               AND checkpoint_ns = $2 \
              ORDER BY COALESCE((metadata->>'updated_at_epoch')::bigint, 0) DESC, checkpoint_id DESC \
-             LIMIT 1",
-            pg_quote(thread_id),
-            pg_quote(GATEWAY_CHECKPOINT_NS),
-        );
-        match self.pg.query(&sql) {
+             LIMIT 1";
+        match self.pg.query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS]) {
             Ok(rows) => rows
                 .into_iter()
                 .next()
@@ -113,17 +112,13 @@ impl PgCheckpointStore {
 
     /// Returns the most recent checkpoint snapshot for `thread_id` from PostgreSQL.
     pub fn latest_snapshot(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
-        let sql = format!(
-            "SELECT thread_id, checkpoint_id, checkpoint::text AS checkpoint_json \
+        let sql = "SELECT thread_id, checkpoint_id, checkpoint::text AS checkpoint_json \
              FROM checkpoint.checkpoints \
-             WHERE thread_id = {} \
-               AND checkpoint_ns = {} \
+             WHERE thread_id = $1 \
+               AND checkpoint_ns = $2 \
              ORDER BY COALESCE((metadata->>'updated_at_epoch')::bigint, 0) DESC, checkpoint_id DESC \
-             LIMIT 1",
-            pg_quote(thread_id),
-            pg_quote(GATEWAY_CHECKPOINT_NS),
-        );
-        match self.pg.query(&sql) {
+             LIMIT 1";
+        match self.pg.query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS]) {
             Ok(rows) => rows.into_iter().find_map(row_to_snapshot),
             Err(err) => {
                 eprintln!(
@@ -140,18 +135,17 @@ impl PgCheckpointStore {
         if limit == 0 {
             return Vec::new();
         }
-        let sql = format!(
-            "SELECT thread_id, checkpoint_id, checkpoint::text AS checkpoint_json \
+        let limit_i64 = limit as i64;
+        let sql = "SELECT thread_id, checkpoint_id, checkpoint::text AS checkpoint_json \
              FROM checkpoint.checkpoints \
-             WHERE thread_id = {} \
-               AND checkpoint_ns = {} \
+             WHERE thread_id = $1 \
+               AND checkpoint_ns = $2 \
              ORDER BY COALESCE((metadata->>'updated_at_epoch')::bigint, 0) DESC, checkpoint_id DESC \
-             LIMIT {}",
-            pg_quote(thread_id),
-            pg_quote(GATEWAY_CHECKPOINT_NS),
-            limit,
-        );
-        match self.pg.query(&sql) {
+             LIMIT $3";
+        match self
+            .pg
+            .query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS, &limit_i64])
+        {
             Ok(rows) => rows.into_iter().filter_map(row_to_snapshot).collect(),
             Err(err) => {
                 eprintln!(
@@ -190,25 +184,28 @@ impl GraphCheckpointStore for PgCheckpointStore {
         })
         .to_string();
 
-        let sql = format!(
-            "INSERT INTO checkpoint.checkpoints \
+        let parent_opt = parent_id.as_deref();
+        let sql = "INSERT INTO checkpoint.checkpoints \
                 (thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata) \
-             VALUES ({}, {}, {}, {}, {}, {}::jsonb, {}::jsonb) \
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb) \
              ON CONFLICT (thread_id, checkpoint_ns, checkpoint_id) DO UPDATE \
              SET parent_checkpoint_id = EXCLUDED.parent_checkpoint_id, \
                  type = EXCLUDED.type, \
                  checkpoint = EXCLUDED.checkpoint, \
-                 metadata = EXCLUDED.metadata",
-            pg_quote(&snapshot.thread_id),
-            pg_quote(GATEWAY_CHECKPOINT_NS),
-            pg_quote(&snapshot.checkpoint_id),
-            pg_opt_quote(parent_id.as_deref()),
-            pg_quote(CHECKPOINT_TYPE),
-            pg_quote(&checkpoint_json),
-            pg_quote(&metadata_json),
-        );
+                 metadata = EXCLUDED.metadata";
 
-        if let Err(err) = self.pg.execute(&sql) {
+        if let Err(err) = self.pg.execute_params(
+            sql,
+            &[
+                &snapshot.thread_id,
+                &GATEWAY_CHECKPOINT_NS,
+                &snapshot.checkpoint_id,
+                &parent_opt,
+                &CHECKPOINT_TYPE,
+                &checkpoint_json,
+                &metadata_json,
+            ],
+        ) {
             eprintln!(
                 "[pg_checkpoint] save_snapshot failed for thread={} ckpt={}: {}",
                 snapshot.thread_id, snapshot.checkpoint_id, err
