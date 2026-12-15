@@ -140,7 +140,7 @@ export function RoleManagement() {
         enableSorting: false,
         meta: { widthClass: 'w-[28%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <p className="mx-auto max-w-[260px] truncate text-xs text-on-surface-variant" title={row.original.description}>
+          <p className="w-full min-w-0 truncate text-xs text-on-surface-variant" title={row.original.description}>
             {row.original.description || '—'}
           </p>
         ),

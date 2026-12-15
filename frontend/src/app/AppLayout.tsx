@@ -4,9 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Menu, PanelRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
 import { AnnouncementBanner } from '@/features/console/AnnouncementBanner';
 import { ConversationWorkspace } from '@/features/conversations/ConversationWorkspace';
@@ -22,10 +20,8 @@ import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/atta
 import { useDiagnostics } from '@/features/diagnostics/controller';
 import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
 import { useAutoSelectDefaultRoles } from '@/features/models/useAutoSelectDefaultRoles';
-import { logoutAuthSession } from '@/shared/api/token';
 import { ThemeToggleButton } from '@/shared/components/ui/ThemeToggleButton';
 import { cn } from '@/shared/lib/cn';
-import { clearWorkspaceSession } from './session';
 
 const KnowledgeWorkspace = lazy(() =>
   import('@/features/knowledge/components/KnowledgeWorkspace').then((m) => ({ default: m.KnowledgeWorkspace })),
@@ -37,7 +33,6 @@ export function AppLayout() {
   const { threadId } = useParams<{ threadId?: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const activeSection: WorkspaceSection = location.pathname.startsWith('/knowledge') ? 'knowledge' : 'chat';
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -115,18 +110,6 @@ export function AppLayout() {
     }
   }
 
-  async function handleLogout() {
-    setMobileMenuOpen(false);
-    try {
-      await logoutAuthSession();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : '退出失败');
-      return;
-    }
-    clearWorkspaceSession(queryClient);
-    navigate('/login', { replace: true });
-  }
-
   const sidebarProps = {
     username: user?.username ?? '未知用户',
     activeSection,
@@ -142,17 +125,10 @@ export function AppLayout() {
     onRenameThread: (id: string, title: string) => void handleRenameThread(id, title),
     onPinThread: (id: string, pinned: boolean) => void handlePinThread(id, pinned),
     onDeleteThread: handleDeleteThread,
-    onOpenConsole: hasPermission(user, PERMISSIONS.CONSOLE_ACCESS)
-      ? () => {
-          setMobileMenuOpen(false);
-          navigate('/console', { state: { returnTo: location.pathname } });
-        }
-      : undefined,
     onOpenSettings: () => {
       setMobileMenuOpen(false);
       navigate('/settings', { state: { returnTo: location.pathname } });
     },
-    onLogout: handleLogout,
   };
 
   const mobileTitle =

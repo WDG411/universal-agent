@@ -135,7 +135,7 @@ export function MailManagement() {
           if (item.last_error) {
             return (
               <span
-                className="mx-auto block max-w-[150px] truncate rounded-full bg-error-container px-2 py-0.5 text-[11px] font-medium text-on-error-container"
+                className="mx-auto block max-w-full truncate rounded-full bg-error-container px-2 py-0.5 text-[11px] font-medium text-on-error-container"
                 title={item.last_error}
               >
                 失败：{item.last_error}

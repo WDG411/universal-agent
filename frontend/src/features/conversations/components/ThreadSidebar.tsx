@@ -36,9 +36,7 @@ interface ThreadSidebarProps {
   onRenameThread: (threadId: string, title: string) => void;
   onPinThread: (threadId: string, pinned: boolean) => void;
   onDeleteThread: (threadId: string) => void;
-  onOpenConsole?: () => void;
   onOpenSettings: () => void;
-  onLogout: () => void;
   className?: string;
 }
 
@@ -54,9 +52,7 @@ export function ThreadSidebar({
   onRenameThread,
   onPinThread,
   onDeleteThread,
-  onOpenConsole,
   onOpenSettings,
-  onLogout,
   className,
 }: ThreadSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -450,7 +446,7 @@ export function ThreadSidebar({
       </nav>
 
       <div className="border-t border-outline-variant p-3">
-        <AccountMenu username={username} onConsole={onOpenConsole} onSettings={onOpenSettings} onLogout={onLogout} />
+        <AccountMenu username={username} onSettings={onOpenSettings} />
       </div>
 
       {/* 单条删除确认弹窗 */}
