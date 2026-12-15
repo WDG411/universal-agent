@@ -34,22 +34,32 @@ jobs:
     # Pin to ubuntu-24.04 (glibc 2.39) for forward compatibility with Debian 13 (glibc 2.41)
     runs-on: ubuntu-24.04
     env:
-      CC: clang
-      CXX: clang++
+      CC: clang-21
+      CXX: clang++-21
+      LIBCLANG_PATH: /usr/lib/llvm-21/lib
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install native build dependencies for LiveKit WebRTC
+      - name: Install native build dependencies for LiveKit WebRTC (Clang 21+)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang \
-            libclang-dev \
+            ca-certificates \
+            curl \
+            gnupg \
             libssl-dev \
             pkg-config \
             libglib2.0-dev \
             libasound2-dev
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-21 \
+            libclang-21-dev
+          clang-21 --version
+          clang++-21 --version
 
       - name: Set up Rust stable
         uses: dtolnay/rust-toolchain@stable
