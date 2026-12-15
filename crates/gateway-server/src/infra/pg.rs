@@ -14,6 +14,14 @@ use tokio_postgres::{NoTls, Row as PostgresRow};
 
 use crate::crypto::hex_encode;
 
+/// Parse a string user ID into PostgreSQL `bigint` (`i64`).
+pub fn parse_pg_user_id(user_id: &str) -> Result<i64, String> {
+    user_id
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| format!("invalid bigint user_id: {}", user_id))
+}
+
 const DEFAULT_POOL_MAX_SIZE: usize = 32;
 const DEFAULT_CONNECTION_TIMEOUT_SECS: u64 = 5;
 

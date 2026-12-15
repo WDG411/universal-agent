@@ -7,9 +7,9 @@
 ```text
 Cargo.toml                # 全 Rust 后端 Cargo Workspace（产出 gateway-server 与 voice-media 两个独立二进制）
 crates/
-  gateway-server/         # Rust 控制面网关二进制（Auth/RBAC、SEC-01/SEC-02、会话、控制台、Redis Streams、Outbox Relay、MQ 清理、infra/{ssrf,internal_http,smtp} 与生产网络适配器）
-  ai-runtime/             # Rust 共享核心库（轻量无锁 Agent Loop、纯对话语音桥接、CosyVoice2-0.5B 克隆微切分、文字混合检索 RAG、RabbitMQ Workers、json_lite 与生产 HTTP/SSE 适配器）
-voice-media/              # Rust 独立 LiveKit WebRTC 语音媒体引擎（:18201，MemoryMax=3G；src/rtc/*、Silero VAD v5 + Paraformer + 双信号神经判停 :18202 + SenseVoiceSmall、两阶段打断、直连 LLM HTTP/2 SSE、CosyVoice2 /ws/tts 双向流）
+  gateway-server/         # Rust 控制面网关二进制（按 core/、infra/、domains/{auth,chat,knowledge,models,voice,console,updates}/、server/ 四层分域）
+  ai-runtime/             # Rust 共享核心库（对话路由状态图与上下文预算裁剪）
+  voice-media/            # Rust 独立 LiveKit WebRTC 语音媒体引擎（:18201，MemoryMax=3G；src/rtc/*、Silero VAD v5 + Paraformer + 双信号神经判停 :18202 + SenseVoiceSmall、两阶段打断、直连 LLM HTTP/2 SSE、本地 GPU /ws/tts 双向流）
 contracts/                # OpenAPI 3.1 + Protobuf（含 voice_signaling.proto）单一契约真相源
 frontend/                 # React 19 + TypeScript + Tailwind v4 Web 客户端（SEC-02 WebCrypto 信封解密与双端同构 9 态语音 FSM + VoiceTurnGate）
 deploy/                   # PostgreSQL 7-Schema 迁移（001_schema.sql）与 5 大中间件编排（docker-compose.yml）

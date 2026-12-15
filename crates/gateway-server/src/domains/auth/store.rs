@@ -1,9 +1,7 @@
 //! PostgreSQL repository for `identity.users` and `identity.user_roles`.
 
 use crate::auth::{AuthError, Role, UserRecord, UserStore};
-use crate::pg::{PgClient, PgRow};
-
-use super::parse_pg_user_id;
+use crate::pg::{parse_pg_user_id, PgClient, PgRow};
 
 fn parse_key_version_u16(s: &str) -> u16 {
     s.trim()

@@ -11,14 +11,14 @@
 
 ```text
 agent-react/
-├── Cargo.toml           # 全 Rust Cargo Workspace（crates/gateway-server, crates/ai-runtime, voice-media）
+├── Cargo.toml           # 全 Rust Cargo Workspace（crates/{gateway-server,ai-runtime,voice-media}）
 ├── crates/
-│   ├── gateway-server/  # Rust 控制面网关（:18000，MemoryMax=1536M）：Auth/RBAC、SEC-01/SEC-02、会话、模型目录、混合 RAG、控制台、Android 发版 Webhook、Redis Streams、Outbox Relay、MQ 消费者、/api/voice/* 与 /api/chat/voice-{prepare,commit}
-│   └── ai-runtime/      # Rust 共享核心库：无锁 Agent Loop、语音纯对话桥接、混合 RAG（MinerU + 父子切块 + Milvus Dense/Sparse + RRF + Reranker）、RabbitMQ Workers 与标准 Rust 生态生产协议适配器
-├── voice-media/         # Rust 独立 LiveKit WebRTC 语音媒体引擎（:18201，MemoryMax=3G）：src/rtc/* + SignalingBus、Silero VAD v5 + 后台流式 Paraformer + 双信号神经判停 + SenseVoiceSmall + 两阶段打断 + 持久 HTTP/2 直连 LLM + CosyVoice2 /ws/tts 双向流
+│   ├── gateway-server/  # Rust 控制面网关（:18000，MemoryMax=1536M），按 core/、infra/、domains/{auth,chat,knowledge,models,voice,console,updates}/、server/ 四层分域组织
+│   ├── ai-runtime/      # Rust 共享核心库：对话路由状态图（graph）与上下文裁剪（context）
+│   └── voice-media/     # Rust 独立 LiveKit WebRTC 语音媒体引擎（:18201，MemoryMax=3G）：src/rtc/* + SignalingBus、Silero VAD v5 + 后台流式 Paraformer + 双信号神经判停 + SenseVoiceSmall + 两阶段打断 + 持久 HTTP/2 直连 LLM + 本地 GPU /ws/tts 双向流
 ├── contracts/           # OpenAPI 3.1 与 Protobuf（含 agent/v2/voice_signaling.proto）单一契约真相源
 ├── frontend/            # React 19 + TypeScript (strict) + Vite 8 + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts + LiveKit Client（按需动态加载）
-├── deploy/              # Docker Compose（5 大中间件，全绑定 127.0.0.1）、PostgreSQL 7-Schema 迁移（deploy/migrations/001_schema.sql）
+├── deploy/              # Docker Compose（5 大中间件，全绑定 127.0.0.1）、PostgreSQL 唯一 7-Schema 基线（deploy/migrations/001_schema.sql）与种子模板（deploy/postgres/seed/）
 ├── docs/                # 架构蓝图（architecture.md / architecture-design.md）、语音 SSOT（voice/*）、模块文档（modules/*）、发布契约（deploy-contract.md）与代理规范（agents/）
 ├── scripts/             # 跨账号复用的自动化脚本：verify.py（本地只读验证）、gitee_mcp.py（发版与 GitHub 镜像同步）
 └── Makefile             # 标准化只读验证目标（verify / verify-rust / verify-frontend）
@@ -31,7 +31,7 @@ agent-react/
 
 ---
 
-## 2. 后端约束（Rust Workspace：`crates/` + `voice-media/`）
+## 2. 后端约束（Rust Workspace：`crates/`）
 
 - **Rust 工具链、生态依赖与单文件行数红线**：
   - 对齐 Cargo Workspace 稳定版 Rust 工具链，正常使用标准 Rust 生态 crate（`tokio`、`reqwest`、`serde`/`serde_json`、`r2d2_postgres`、`redis`、`lapin` 等），不设“零外部依赖”或旧版 `rustc` 限制。
