@@ -11,6 +11,20 @@ use crate::http_aligned::require_admin;
 use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 
 const TTS_SPEAKERS_CACHE_KEY: &str = "cache:cosyvoice:speakers";
+const TTS_SYSTEMD_UNIT: &str = "cosyvoice-tts.service";
+
+fn is_tts_service_active() -> Option<bool> {
+    let out = std::process::Command::new("/usr/bin/systemctl")
+        .args(["--user", "is-active", TTS_SYSTEMD_UNIT])
+        .output()
+        .ok()?;
+    let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    match state.as_str() {
+        "active" | "activating" | "reloading" => Some(true),
+        "inactive" | "failed" | "deactivating" => Some(false),
+        _ => None,
+    }
+}
 
 fn home_dir() -> PathBuf {
     std::env::var("HOME")
@@ -107,7 +121,12 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(500, "TTS_CONFIG_ERROR", &e),
         };
 
-        let mut live_status = "offline".to_string();
+        let mut service_active = is_tts_service_active().unwrap_or(true);
+        let mut live_status = if service_active {
+            "offline".to_string()
+        } else {
+            "stopped".to_string()
+        };
         let mut live_loaded = false;
         let mut live_engine: Option<String> = None;
         let mut live_model: Option<String> = None;
@@ -116,50 +135,58 @@ impl GatewayApp {
         let mut live_speakers: Vec<String> = Vec::new();
         let mut live_error: Option<String> = None;
 
-        if let Some(base) = self
-            .config
-            .cosyvoice_endpoint
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            let health_url = format!("{}/health", base.trim_end_matches('/'));
-            match crate::infra::internal_http::get_bytes(&health_url, &[], Duration::from_secs(2))
-                .await
+        if service_active {
+            if let Some(base) = self
+                .config
+                .cosyvoice_endpoint
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
             {
-                Ok(resp) if resp.is_success() => {
-                    let body = resp.text_lossy();
-                    if let Ok(val) = parse_json(&body) {
-                        live_status = val
-                            .get_str("status")
-                            .unwrap_or("ok")
-                            .to_string();
-                        live_loaded = val.get_bool("loaded").unwrap_or(false);
-                        live_engine = val.get_str("engine").map(ToOwned::to_owned);
-                        live_model = val.get_str("model").map(ToOwned::to_owned);
-                        if let Some(sr) = val.get_i64("sample_rate") {
-                            live_sample_rate = sr;
-                        }
-                        if let Some(nsr) = val.get_i64("native_sample_rate") {
-                            live_native_sample_rate = nsr;
-                        } else {
-                            live_native_sample_rate = live_sample_rate;
-                        }
-                        if let Some(JsonValue::Array(arr)) = val.get("speakers") {
-                            for item in arr {
-                                if let Some(s) = item.as_str() {
-                                    live_speakers.push(s.to_string());
+                let health_url = format!("{}/health", base.trim_end_matches('/'));
+                match crate::infra::internal_http::get_bytes(&health_url, &[], Duration::from_secs(2))
+                    .await
+                {
+                    Ok(resp) if resp.is_success() => {
+                        service_active = true;
+                        let body = resp.text_lossy();
+                        if let Ok(val) = parse_json(&body) {
+                            live_status = val
+                                .get_str("status")
+                                .unwrap_or("ok")
+                                .to_string();
+                            live_loaded = val.get_bool("loaded").unwrap_or(false);
+                            live_engine = val.get_str("engine").map(ToOwned::to_owned);
+                            live_model = val.get_str("model").map(ToOwned::to_owned);
+                            if let Some(sr) = val.get_i64("sample_rate") {
+                                live_sample_rate = sr;
+                            }
+                            if let Some(nsr) = val.get_i64("native_sample_rate") {
+                                live_native_sample_rate = nsr;
+                            } else {
+                                live_native_sample_rate = live_sample_rate;
+                            }
+                            if let Some(JsonValue::Array(arr)) = val.get("speakers") {
+                                for item in arr {
+                                    if let Some(s) = item.as_str() {
+                                        live_speakers.push(s.to_string());
+                                    }
                                 }
                             }
+                            live_error = val.get_str("error").map(ToOwned::to_owned);
                         }
-                        live_error = val.get_str("error").map(ToOwned::to_owned);
                     }
-                }
-                Ok(resp) => {
-                    live_status = "loading".to_string();
-                    live_error = Some(format!("HTTP {}", resp.status));
-                }
-                Err(_) => {
-                    live_status = "loading".to_string();
+                    Ok(resp) => {
+                        live_status = "loading".to_string();
+                        live_error = Some(format!("HTTP {}", resp.status));
+                    }
+                    Err(_) => {
+                        live_status = if is_tts_service_active() == Some(false) {
+                            service_active = false;
+                            "stopped".to_string()
+                        } else {
+                            "loading".to_string()
+                        };
+                    }
                 }
             }
         }
@@ -180,8 +207,9 @@ impl GatewayApp {
         HttpResponse::json(
             200,
             format!(
-                r#"{{"active_engine":{},"engines":[{}],"live":{{"status":{},"loaded":{},"engine":{},"model":{},"sample_rate":{},"native_sample_rate":{},"speakers":[{}],"error":{}}}}}"#,
+                r#"{{"active_engine":{},"service_active":{},"engines":[{}],"live":{{"status":{},"loaded":{},"engine":{},"model":{},"sample_rate":{},"native_sample_rate":{},"speakers":[{}],"error":{}}}}}"#,
                 json_string(&active_engine),
+                service_active,
                 engines_json.join(","),
                 json_string(&live_status),
                 live_loaded,
@@ -270,6 +298,88 @@ impl GatewayApp {
                 r#"{{"accepted":true,"engine":{},"message":{}}}"#,
                 json_string(&target),
                 json_string(&format!("已触发切换至 {}，预计 20-45 秒完成加载", target)),
+            ),
+        )
+    }
+
+    pub(crate) async fn handle_console_power_tts_engine(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        if let Err(resp) = require_admin(&principal) {
+            return resp;
+        }
+
+        let body = match parse_json(&req.body) {
+            Ok(v) => v,
+            Err(_) => return HttpResponse::error(400, "INVALID_JSON", "invalid request body"),
+        };
+        let action = body.get_str("action").unwrap_or("").trim().to_ascii_lowercase();
+        if action != "stop" && action != "start" {
+            return HttpResponse::error(400, "INVALID_ACTION", "action must be 'start' or 'stop'");
+        }
+
+        self.redis_cache.invalidate(TTS_SPEAKERS_CACHE_KEY).await;
+
+        if action == "stop" {
+            let out = std::process::Command::new("/usr/bin/systemctl")
+                .args(["--user", "stop", TTS_SYSTEMD_UNIT])
+                .output();
+            return match out {
+                Ok(res) if res.status.success() => {
+                    eprintln!("[gateway-tts] stopped {}", TTS_SYSTEMD_UNIT);
+                    HttpResponse::json(
+                        200,
+                        format!(
+                            r#"{{"accepted":true,"action":"stop","service_active":false,"message":{}}}"#,
+                            json_string("已停止本地语音引擎，显卡显存已释放"),
+                        ),
+                    )
+                }
+                Ok(res) => {
+                    let stderr = String::from_utf8_lossy(&res.stderr).trim().to_string();
+                    HttpResponse::error(
+                        500,
+                        "TTS_STOP_FAILED",
+                        &format!("停止本地语音引擎失败: {}", stderr),
+                    )
+                }
+                Err(err) => HttpResponse::error(
+                    500,
+                    "TTS_STOP_FAILED",
+                    &format!("无法执行 systemctl 停止服务: {}", err),
+                ),
+            };
+        }
+
+        std::thread::spawn(|| {
+            match std::process::Command::new("/usr/bin/systemctl")
+                .args(["--user", "start", TTS_SYSTEMD_UNIT])
+                .output()
+            {
+                Ok(res) if res.status.success() => {
+                    eprintln!("[gateway-tts] started {}", TTS_SYSTEMD_UNIT);
+                }
+                Ok(res) => {
+                    eprintln!(
+                        "[gateway-tts] start {} failed (status={}): {}",
+                        TTS_SYSTEMD_UNIT,
+                        res.status,
+                        String::from_utf8_lossy(&res.stderr).trim()
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[gateway-tts] failed to spawn systemctl start: {}", err);
+                }
+            }
+        });
+
+        HttpResponse::json(
+            202,
+            format!(
+                r#"{{"accepted":true,"action":"start","service_active":true,"message":{}}}"#,
+                json_string("已触发启动本地语音引擎，预计 20-45 秒完成加载"),
             ),
         )
     }

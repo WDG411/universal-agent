@@ -36,4 +36,4 @@ export {
   useToggleMailAccount,
   useUpdateMailAccount,
 } from './mail';
-export { useConsoleTtsEngines, useSwitchTtsEngine } from './tts';
+export { useConsoleTtsEngines, usePowerTtsEngine, useSwitchTtsEngine } from './tts';

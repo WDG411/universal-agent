@@ -82,7 +82,7 @@ agent-react/
 ## 5. 开发校验与发版规范
 
 1. **仓库放持久化工作区**：禁止放在 `/tmp` 等临时目录。
-2. **沙箱编译校验、禁止在 Dell 宿主机编译**：严禁在 Dell 生产宿主机（`debian-g15`）直接执行任何编译（`cargo build/test`、`tsc`/`vite build` 等）；变更合并前须在独立沙箱环境运行 `make verify`（底层调用 `python3 scripts/verify.py all`，涵盖契约校验、`cargo test --workspace` 与前端 `tsc -b` + `eslint` + `vitest run`），确保全绿后再推送与合入，由 GitHub Actions 统一构建产出发版。
+2. **沙箱校验 + 云端构建（重型业务禁止在 Dell 编译）**：常规重型业务构建（全量 Rust Workspace、前端生产构建等）禁止在 Dell 生产宿主机（`debian-g15`）直接执行，变更合并前须在独立沙箱环境运行 `make verify`（底层调用 `python3 scripts/verify.py all`，涵盖契约校验、`cargo test --workspace` 与前端 `tsc -b` + `eslint` + `vitest run`），全绿后再推送合入并由 GitHub Actions 统一构建发版；仅允许在 Dell 执行轻量编译或必须依赖本机硬件/CUDA 环境的构建（如本机 TensorRT `.plan` 引擎）。
 3. **单一主干 `main` 提 PR 合并**：所有改动基于 `origin/main` 切特性分支开发，通过 PR 审核后合并至 `main`；可使用标准 `git` 命令配合 Gitee MCP，或按需使用 `scripts/gitee_mcp.py` 辅助发版。
 4. **凭据与破坏性操作防护**：禁止在命令行或 URL 中拼接/回显明文 token；避免未经确认执行 `git reset --hard`、`git branch -D`、`git push --force`、`rm -rf` 等破坏性操作。
 5. **拉取外部资源优先国内镜像源**：容器镜像、PyPI/PyTorch、HuggingFace（`HF_ENDPOINT=https://hf-mirror.com`）、Debian APT、npm 与 Rust crates.io 均优先国内镜像源并保留上游回落。

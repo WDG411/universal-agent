@@ -338,6 +338,7 @@ impl GatewayApp {
             ("POST", "/api/console/apis/toggle") => self.handle_console_toggle_api(req).await,
             ("GET", "/api/console/tts/engines") => self.handle_console_list_tts_engines(req).await,
             ("POST", "/api/console/tts/switch") => self.handle_console_switch_tts_engine(req).await,
+            ("POST", "/api/console/tts/power") => self.handle_console_power_tts_engine(req).await,
             ("GET", "/api/console/analytics/overview") => {
                 self.handle_console_analytics_overview(req).await
             }

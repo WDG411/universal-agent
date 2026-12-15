@@ -228,6 +228,7 @@ export interface TtsLiveHealth {
 
 export interface TtsEnginesResponse {
   active_engine: string;
+  service_active?: boolean;
   engines: TtsEngineOption[];
   live: TtsLiveHealth;
 }
@@ -239,5 +240,16 @@ export interface SwitchTtsEngineRequest {
 export interface SwitchTtsEngineResponse {
   accepted: boolean;
   engine: string;
+  message: string;
+}
+
+export interface TtsPowerRequest {
+  action: 'start' | 'stop';
+}
+
+export interface TtsPowerResponse {
+  accepted: boolean;
+  action: 'start' | 'stop';
+  service_active: boolean;
   message: string;
 }
