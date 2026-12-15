@@ -2,8 +2,11 @@
 
 use std::time::Duration;
 
-use crate::infra::milvus_v2::{embed_texts_with_fallback, MilvusChunkRecord};
+use crate::crypto::StdCipherEngine;
+use crate::http::GatewayApp;
+use crate::infra::milvus_v2::MilvusChunkRecord;
 use crate::infra::redis_pool::RedisPool;
+use crate::modules::knowledge_pg;
 use crate::pg::{pg_quote, PgClient};
 
 use super::consumers::{run_idempotent, truncate_utf8};
@@ -78,8 +81,13 @@ fn execute_knowledge_ingest(
         .as_ref()
         .ok_or_else(|| "minio client unavailable for knowledge ingest".to_string())?;
     let raw_bytes = minio.get_object(&payload.bucket, &payload.object_key)?;
-    let extracted_text =
-        extract_document_text(&raw_bytes, &payload.file_name, &payload.mime_type)?;
+    let mineru_token = resolve_mineru_token(deps, payload.user_id);
+    let extracted_text = extract_document_text_with_token(
+        &raw_bytes,
+        &payload.file_name,
+        &payload.mime_type,
+        mineru_token.as_deref(),
+    )?;
     let parent_chunks = chunk_markdown_parent_child(&extracted_text, &payload.file_name);
 
     // Replace existing parent chunks for idempotent re-ingestion.
@@ -117,8 +125,12 @@ fn execute_knowledge_ingest(
     }
 
     let chunk_texts: Vec<String> = pending_chunks.iter().map(|(_, _, t)| t.clone()).collect();
-    let (vectors, vector_dim) =
-        embed_texts_with_fallback(Some(&deps.pg), &payload.embedding_model, &chunk_texts);
+    let (vectors, vector_dim) = GatewayApp::embed_texts_real(
+        Some(&deps.pg),
+        &payload.embedding_model,
+        &chunk_texts,
+    )
+    .map_err(|e| format!("知识库向量化失败: {e}"))?;
 
     let milvus_records: Vec<MilvusChunkRecord> = pending_chunks
         .into_iter()
@@ -249,11 +261,38 @@ fn is_binary_document(bytes: &[u8], file_name: &str, mime_type: &str) -> bool {
     ext_binary || mime_binary
 }
 
+fn resolve_mineru_token(deps: &WorkerDeps, user_id: i64) -> Option<String> {
+    if let Ok(settings) = knowledge_pg::get_user_settings(&deps.pg, user_id) {
+        let cipher = StdCipherEngine::new(
+            deps.config.active_key_version,
+            deps.config.app_secret_key.as_bytes(),
+        );
+        match knowledge_pg::decrypt_mineru_token(&cipher, &settings) {
+            Ok(Some(token)) if !token.trim().is_empty() => {
+                return Some(token.trim().to_string());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!(
+                    "[knowledge-ingest] failed to decrypt user {} mineru_token: {}",
+                    user_id, e
+                );
+            }
+        }
+    }
+    std::env::var("MINERU_API_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("MINERU_TOKEN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn call_mineru_parse_api(
     mineru_url: &str,
     raw_bytes: &[u8],
     file_name: &str,
     mime_type: &str,
+    mineru_token: Option<&str>,
 ) -> Result<String, String> {
     let boundary = "----AgentReactMinerUBoundary7f3e9a";
     let safe_file_name = if file_name.trim().is_empty() {
@@ -291,12 +330,18 @@ fn call_mineru_parse_api(
         )
         .body(body);
 
-    if let Some(token) = std::env::var("MINERU_API_TOKEN")
-        .ok()
-        .or_else(|| std::env::var("MINERU_TOKEN").ok())
-        .map(|s| s.trim().to_string())
+    let effective_token = mineru_token
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("MINERU_API_TOKEN")
+                .ok()
+                .or_else(|| std::env::var("MINERU_TOKEN").ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+    if let Some(token) = effective_token {
         req = req.header("authorization", format!("Bearer {token}"));
     }
 
@@ -340,10 +385,11 @@ fn call_mineru_parse_api(
     Ok(plain.replace("\r\n", "\n"))
 }
 
-pub(super) fn extract_document_text(
+fn extract_document_text_with_token(
     bytes: &[u8],
     file_name: &str,
     mime_type: &str,
+    mineru_token: Option<&str>,
 ) -> Result<String, String> {
     if is_binary_document(bytes, file_name, mime_type) {
         let mineru_url = std::env::var("MINERU_API_URL")
@@ -351,12 +397,21 @@ pub(super) fn extract_document_text(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         if let Some(url) = mineru_url {
-            return call_mineru_parse_api(&url, bytes, file_name, mime_type);
+            return call_mineru_parse_api(&url, bytes, file_name, mime_type, mineru_token);
         }
         return Err("PDF/Office 二进制解析需配置 MINERU_API_URL".to_string());
     }
     let lossy = String::from_utf8_lossy(bytes);
     Ok(lossy.replace('\0', "").replace("\r\n", "\n"))
+}
+
+#[cfg(test)]
+pub(super) fn extract_document_text(
+    bytes: &[u8],
+    file_name: &str,
+    mime_type: &str,
+) -> Result<String, String> {
+    extract_document_text_with_token(bytes, file_name, mime_type, None)
 }
 
 pub(super) fn chunk_markdown_parent_child(text: &str, file_name: &str) -> Vec<ParentChunkDraft> {

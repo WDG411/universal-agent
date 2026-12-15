@@ -55,8 +55,101 @@ use prod_adapters::HttpDependencyProbe;
 use streams::{EventStreamHub, InMemoryRedisStreamBackend, RedisStreamBackend};
 use updates::{InMemoryReleaseStore, UpdateService};
 
-/// Construct a [`GatewayApp`] wired from [`GatewayConfig`].
-/// Connects to real PostgreSQL (`DATABASE_URL`), Redis, MinIO, and Milvus when configured,
+/// Construct a production [`GatewayApp`] with strict fail-fast startup semantics.
+/// Every configured production component (`database_url`, `redis_url`, `minio_endpoint`,
+/// `milvus_api_endpoint`/`milvus_endpoint`) MUST initialize and pass its health/ping check;
+/// any failure immediately returns `Err(...)` instead of silently falling back to in-memory stores.
+pub fn build_production_app(config: GatewayConfig) -> Result<Arc<GatewayApp>, String> {
+    let pg_client = match config
+        .database_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(url) => {
+            let client = PgClient::from_url(url)
+                .map_err(|err| format!("invalid DATABASE_URL: {}", err))?;
+            client
+                .ping()
+                .map_err(|err| format!("PostgreSQL ping failed: {}", err))?;
+            eprintln!("gateway-server connected to PostgreSQL");
+            Some(client)
+        }
+        None => None,
+    };
+
+    let redis_pool = match config
+        .redis_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(url) => {
+            let pool = RedisPool::from_url(url)
+                .map_err(|err| format!("invalid REDIS_URL: {}", err))?;
+            pool.ping()
+                .map_err(|err| format!("Redis ping failed: {}", err))?;
+            eprintln!("gateway-server connected to Redis (r2d2 pool)");
+            Some(pool)
+        }
+        None => None,
+    };
+
+    let minio_s3 = match config
+        .minio_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(endpoint) => {
+            let client = MinioS3Client::new(
+                endpoint,
+                config.minio_access_key.as_deref().unwrap_or(""),
+                config.minio_secret_key.as_deref().unwrap_or(""),
+                "us-east-1",
+            );
+            client
+                .health_check()
+                .map_err(|err| format!("MinIO health_check failed ({}): {}", endpoint, err))?;
+            eprintln!("gateway-server connected to MinIO ({})", endpoint);
+            Some(client)
+        }
+        None => None,
+    };
+
+    let milvus_v2 = match config
+        .milvus_api_endpoint
+        .as_deref()
+        .or(config.milvus_endpoint.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(endpoint) => {
+            let client = MilvusV2Client::new(
+                endpoint,
+                config.milvus_endpoint.clone(),
+                config.milvus_token.clone(),
+            );
+            client
+                .health_check()
+                .map_err(|err| format!("Milvus health_check failed ({}): {}", endpoint, err))?;
+            eprintln!("gateway-server connected to Milvus ({})", endpoint);
+            Some(client)
+        }
+        None => None,
+    };
+
+    Ok(build_app_with_infra(
+        config,
+        pg_client,
+        redis_pool,
+        minio_s3,
+        milvus_v2,
+    ))
+}
+
+/// Construct a [`GatewayApp`] wired from [`GatewayConfig`] for offline unit tests.
+/// Connects to real PostgreSQL (`DATABASE_URL`), Redis, MinIO, and Milvus when reachable,
 /// and falls back to empty in-memory stores for offline unit tests (ZERO fake models/data).
 pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
     let pg_client = config
@@ -79,18 +172,6 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
             }
         });
 
-    let outbox = pg_client.clone().map(PgOutboxStore::new);
-    let graph_checkpoints: Arc<dyn ai_runtime::graph::GraphCheckpointStore> =
-        match pg_client.clone() {
-            Some(pg) => Arc::new(PgCheckpointStore::new(pg)),
-            None => Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
-        };
-
-    let users: Arc<dyn UserStore> = match pg_client.clone() {
-        Some(pg) => Arc::new(PgUserStore::new(pg)),
-        None => Arc::new(InMemoryUserStore::new()),
-    };
-
     let redis_pool = config
         .redis_url
         .as_deref()
@@ -110,6 +191,50 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
                 None
             }
         });
+
+    let minio_s3 = config.minio_endpoint.as_deref().map(|endpoint| {
+        MinioS3Client::new(
+            endpoint,
+            config.minio_access_key.as_deref().unwrap_or(""),
+            config.minio_secret_key.as_deref().unwrap_or(""),
+            "us-east-1",
+        )
+    });
+
+    let milvus_v2 = config
+        .milvus_api_endpoint
+        .as_deref()
+        .or(config.milvus_endpoint.as_deref())
+        .map(|endpoint| {
+            MilvusV2Client::new(
+                endpoint,
+                config.milvus_endpoint.clone(),
+                config.milvus_token.clone(),
+            )
+        });
+
+    build_app_with_infra(config, pg_client, redis_pool, minio_s3, milvus_v2)
+}
+
+fn build_app_with_infra(
+    config: GatewayConfig,
+    pg_client: Option<PgClient>,
+    redis_pool: Option<RedisPool>,
+    minio_s3: Option<MinioS3Client>,
+    milvus_v2: Option<MilvusV2Client>,
+) -> Arc<GatewayApp> {
+    let outbox = pg_client.clone().map(PgOutboxStore::new);
+    let graph_checkpoints: Arc<dyn ai_runtime::graph::GraphCheckpointStore> =
+        match pg_client.clone() {
+            Some(pg) => Arc::new(PgCheckpointStore::new(pg)),
+            None => Arc::new(ai_runtime::graph::InMemoryCheckpointStore::default()),
+        };
+
+    let users: Arc<dyn UserStore> = match pg_client.clone() {
+        Some(pg) => Arc::new(PgUserStore::new(pg)),
+        None => Arc::new(InMemoryUserStore::new()),
+    };
+
     let redis_cache = Arc::new(RedisCache::new(redis_pool.clone()));
 
     let sessions: Arc<dyn SessionStore> = match redis_pool.clone() {
@@ -127,30 +252,11 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
     };
     let streams = Arc::new(EventStreamHub::new(redis_backend, 1000));
 
-    let minio_s3 = config.minio_endpoint.as_deref().map(|endpoint| {
-        MinioS3Client::new(
-            endpoint,
-            config.minio_access_key.as_deref().unwrap_or(""),
-            config.minio_secret_key.as_deref().unwrap_or(""),
-            "us-east-1",
-        )
-    });
     let minio: Arc<dyn MinioClient> = match minio_s3.clone() {
         Some(client) => Arc::new(client),
         None => Arc::new(InMemoryMinioClient::new()),
     };
 
-    let milvus_v2 = config
-        .milvus_api_endpoint
-        .as_deref()
-        .or(config.milvus_endpoint.as_deref())
-        .map(|endpoint| {
-            MilvusV2Client::new(
-                endpoint,
-                config.milvus_endpoint.clone(),
-                config.milvus_token.clone(),
-            )
-        });
     let milvus: Arc<dyn MilvusClient> = match milvus_v2.clone() {
         Some(client) => Arc::new(client),
         None => Arc::new(InMemoryMilvusClient::new()),
@@ -164,13 +270,16 @@ pub fn build_default_app(config: GatewayConfig) -> Arc<GatewayApp> {
     )
     .map(Arc::new);
 
-    let auth = Arc::new(AuthService::new(
-        users.clone(),
-        sessions.clone(),
-        cipher.clone(),
-        config.app_secret_key.as_bytes().to_vec(),
-        config.jwt_ttl_secs,
-    ));
+    let auth = Arc::new(
+        AuthService::new(
+            users.clone(),
+            sessions.clone(),
+            cipher.clone(),
+            config.app_secret_key.as_bytes().to_vec(),
+            config.jwt_ttl_secs,
+        )
+        .with_redis_pool(redis_pool.clone()),
+    );
 
     if let (Some(username), Some(email), Some(password)) = (
         config.bootstrap_admin_username.as_deref(),
@@ -274,5 +383,32 @@ mod tests {
             .list_models(&login.user_id, true)
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn build_production_app_fails_fast_on_invalid_or_unreachable_dependencies() {
+        let mut cfg_pg = GatewayConfig::for_test();
+        cfg_pg.database_url = Some("not-a-valid-pg-url".to_string());
+        let err = build_production_app(cfg_pg).err().expect("must fail fast on invalid PG URL");
+        assert!(err.contains("DATABASE_URL"), "unexpected err: {}", err);
+
+        let mut cfg_redis = GatewayConfig::for_test();
+        cfg_redis.redis_url = Some("redis://127.0.0.1:1/0".to_string());
+        let err = build_production_app(cfg_redis).err().expect("must fail fast on unreachable Redis");
+        assert!(
+            err.contains("Redis") || err.contains("REDIS_URL"),
+            "unexpected err: {}",
+            err
+        );
+
+        let mut cfg_minio = GatewayConfig::for_test();
+        cfg_minio.minio_endpoint = Some("http://127.0.0.1:1".to_string());
+        let err = build_production_app(cfg_minio).err().expect("must fail fast on unreachable MinIO");
+        assert!(err.contains("MinIO"), "unexpected err: {}", err);
+
+        let mut cfg_milvus = GatewayConfig::for_test();
+        cfg_milvus.milvus_endpoint = Some("http://127.0.0.1:1".to_string());
+        let err = build_production_app(cfg_milvus).err().expect("must fail fast on unreachable Milvus");
+        assert!(err.contains("Milvus"), "unexpected err: {}", err);
     }
 }

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{InMemorySessionStore, Role, SessionRecord, SessionStore};
+use crate::auth::{Role, SessionRecord, SessionStore};
 use crate::crypto::{constant_time_eq, unix_now_secs};
 
 use super::RedisPool;
@@ -47,19 +47,15 @@ impl StoredSession {
     }
 }
 
-/// Redis-backed revocable [`SessionStore`] with an [`InMemorySessionStore`] fallback
-/// for graceful degradation during transient Redis blips.
+/// Redis-backed revocable [`SessionStore`].
+/// Strictly backed by Redis without any in-memory mirror or fallback.
 pub struct RedisSessionStore {
     pool: RedisPool,
-    fallback: InMemorySessionStore,
 }
 
 impl RedisSessionStore {
     pub fn new(pool: RedisPool) -> Self {
-        Self {
-            pool,
-            fallback: InMemorySessionStore::new(),
-        }
+        Self { pool }
     }
 
     fn active_key(session_id: &str) -> String {
@@ -77,26 +73,49 @@ impl RedisSessionStore {
 
 impl SessionStore for RedisSessionStore {
     fn save_session(&self, session: SessionRecord) {
-        self.fallback.save_session(session.clone());
-
         let now = unix_now_secs();
         let ttl = session.expires_at.saturating_sub(now).max(60);
 
-        if let Ok(payload) = serde_json::to_string(&StoredSession::from(&session)) {
-            let _ = self
-                .pool
-                .set_ex(&Self::active_key(&session.session_id), &payload, ttl);
-            let _ = self.pool.sadd(
-                &Self::user_sessions_key(&session.user_id),
-                &session.session_id,
-                Some(ttl),
+        let payload = match serde_json::to_string(&StoredSession::from(&session)) {
+            Ok(p) => p,
+            Err(err) => {
+                eprintln!(
+                    "[redis_session] serialize session {} failed: {}",
+                    session.session_id, err
+                );
+                return;
+            }
+        };
+
+        if let Err(err) =
+            self.pool
+                .set_ex(&Self::active_key(&session.session_id), &payload, ttl)
+        {
+            eprintln!(
+                "[redis_session] save_session active key failed for {}: {}",
+                session.session_id, err
             );
-            if let Some(revoked_at) = session.revoked_at {
-                let rev_ttl = ttl.max(DEFAULT_REVOKED_TTL_SECS);
-                let _ = self.pool.set_ex(
-                    &Self::revoked_key(&session.session_id),
-                    &revoked_at.to_string(),
-                    rev_ttl,
+        }
+        if let Err(err) = self.pool.sadd(
+            &Self::user_sessions_key(&session.user_id),
+            &session.session_id,
+            Some(ttl),
+        ) {
+            eprintln!(
+                "[redis_session] save_session user index failed for user={} sid={}: {}",
+                session.user_id, session.session_id, err
+            );
+        }
+        if let Some(revoked_at) = session.revoked_at {
+            let rev_ttl = ttl.max(DEFAULT_REVOKED_TTL_SECS);
+            if let Err(err) = self.pool.set_ex(
+                &Self::revoked_key(&session.session_id),
+                &revoked_at.to_string(),
+                rev_ttl,
+            ) {
+                eprintln!(
+                    "[redis_session] save_session revoked marker failed for {}: {}",
+                    session.session_id, err
                 );
             }
         }
@@ -117,10 +136,6 @@ impl SessionStore for RedisSessionStore {
                         return Some(rec);
                     }
                 }
-                if let Some(mut rec) = self.fallback.get_session(session_id) {
-                    rec.revoked_at = Some(revoked_ts);
-                    return Some(rec);
-                }
                 return Some(SessionRecord {
                     session_id: session_id.to_string(),
                     user_id: String::new(),
@@ -131,83 +146,135 @@ impl SessionStore for RedisSessionStore {
                 });
             }
             Ok(None) => {}
-            Err(_) => {
-                // Redis unreachable: degrade gracefully to in-memory fallback.
-                return self.fallback.get_session(session_id);
+            Err(err) => {
+                eprintln!(
+                    "[redis_session] get_session revoked check failed for {}: {}",
+                    session_id, err
+                );
+                return None;
             }
         }
 
         match self.pool.get(&active_key) {
             Ok(Some(raw)) => match serde_json::from_str::<StoredSession>(&raw) {
-                Ok(stored) => {
-                    let mut rec = stored.into_record();
-                    if rec.revoked_at.is_none() {
-                        if let Some(fb) = self.fallback.get_session(session_id) {
-                            if fb.revoked_at.is_some() {
-                                rec.revoked_at = fb.revoked_at;
-                            }
-                        }
-                    }
-                    Some(rec)
+                Ok(stored) => Some(stored.into_record()),
+                Err(err) => {
+                    eprintln!(
+                        "[redis_session] decode session {} failed: {}",
+                        session_id, err
+                    );
+                    None
                 }
-                Err(_) => self.fallback.get_session(session_id),
             },
             Ok(None) => None,
-            Err(_) => self.fallback.get_session(session_id),
+            Err(err) => {
+                eprintln!(
+                    "[redis_session] get_session active lookup failed for {}: {}",
+                    session_id, err
+                );
+                None
+            }
         }
     }
 
     fn revoke_session(&self, session_id: &str, revoked_at: u64) -> bool {
-        let fallback_revoked = self.fallback.revoke_session(session_id, revoked_at);
         let active_key = Self::active_key(session_id);
         let revoked_key = Self::revoked_key(session_id);
 
         let mut existed_in_redis = false;
         let mut rev_ttl = DEFAULT_REVOKED_TTL_SECS;
 
-        if let Ok(Some(raw)) = self.pool.get(&active_key) {
-            existed_in_redis = true;
-            if let Ok(stored) = serde_json::from_str::<StoredSession>(&raw) {
-                let now = unix_now_secs();
-                rev_ttl = stored
-                    .expires_at
-                    .saturating_sub(now)
-                    .max(DEFAULT_REVOKED_TTL_SECS);
-                let _ = self
-                    .pool
-                    .srem(&Self::user_sessions_key(&stored.user_id), session_id);
+        match self.pool.get(&active_key) {
+            Ok(Some(raw)) => {
+                existed_in_redis = true;
+                if let Ok(stored) = serde_json::from_str::<StoredSession>(&raw) {
+                    let now = unix_now_secs();
+                    rev_ttl = stored
+                        .expires_at
+                        .saturating_sub(now)
+                        .max(DEFAULT_REVOKED_TTL_SECS);
+                    if let Err(err) = self
+                        .pool
+                        .srem(&Self::user_sessions_key(&stored.user_id), session_id)
+                    {
+                        eprintln!(
+                            "[redis_session] revoke_session srem failed for user={} sid={}: {}",
+                            stored.user_id, session_id, err
+                        );
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!(
+                    "[redis_session] revoke_session lookup failed for {}: {}",
+                    session_id, err
+                );
+                return false;
             }
         }
 
-        let _ = self
+        if let Err(err) = self
             .pool
-            .set_ex(&revoked_key, &revoked_at.to_string(), rev_ttl);
-        let _ = self.pool.del(&active_key);
+            .set_ex(&revoked_key, &revoked_at.to_string(), rev_ttl)
+        {
+            eprintln!(
+                "[redis_session] revoke_session set revoked marker failed for {}: {}",
+                session_id, err
+            );
+            return false;
+        }
+        if let Err(err) = self.pool.del(&active_key) {
+            eprintln!(
+                "[redis_session] revoke_session del active key failed for {}: {}",
+                session_id, err
+            );
+        }
 
-        existed_in_redis || fallback_revoked
+        existed_in_redis
     }
 
     fn revoke_all_for_user(&self, user_id: &str, revoked_at: u64) -> usize {
-        let fallback_count = self.fallback.revoke_all_for_user(user_id, revoked_at);
         let user_key = Self::user_sessions_key(user_id);
 
         match self.pool.smembers(&user_key) {
             Ok(session_ids) => {
                 let mut redis_count = 0usize;
                 for sid in &session_ids {
-                    let _ = self.pool.set_ex(
+                    if let Err(err) = self.pool.set_ex(
                         &Self::revoked_key(sid),
                         &revoked_at.to_string(),
                         DEFAULT_REVOKED_TTL_SECS,
-                    );
-                    let _ = self.pool.del(&Self::active_key(sid));
-                    let _ = self.fallback.revoke_session(sid, revoked_at);
-                    redis_count += 1;
+                    ) {
+                        eprintln!(
+                            "[redis_session] revoke_all_for_user set revoked marker failed for user={} sid={}: {}",
+                            user_id, sid, err
+                        );
+                    } else {
+                        redis_count += 1;
+                    }
+                    if let Err(err) = self.pool.del(&Self::active_key(sid)) {
+                        eprintln!(
+                            "[redis_session] revoke_all_for_user del active key failed for user={} sid={}: {}",
+                            user_id, sid, err
+                        );
+                    }
                 }
-                let _ = self.pool.del(&user_key);
-                redis_count.max(fallback_count)
+                if let Err(err) = self.pool.del(&user_key) {
+                    eprintln!(
+                        "[redis_session] revoke_all_for_user del user set failed for user={}: {}",
+                        user_id, err
+                    );
+                }
+                redis_count
             }
-            Err(_) => fallback_count,
+            Err(err) => {
+                eprintln!(
+                    "[redis_session] revoke_all_for_user smembers failed for user={}: {}",
+                    user_id, err
+                );
+                0
+            }
         }
     }
 }

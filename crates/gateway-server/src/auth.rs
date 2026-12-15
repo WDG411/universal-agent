@@ -5,9 +5,12 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+use serde::{Deserialize, Serialize};
+
 use crate::crypto::{
     sign_jwt_hs256, unix_now_secs, verify_jwt_hs256, CipherEngine, CryptoError, JwtClaims,
 };
+use crate::infra::redis_pool::RedisPool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -334,6 +337,14 @@ struct EmailCodeEntry {
     failed_attempts: u8,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredRefreshToken {
+    session_id: String,
+    user_id: String,
+    expires_at: u64,
+    used: bool,
+}
+
 /// Core authentication & RBAC service.
 pub struct AuthService {
     users: Arc<dyn UserStore>,
@@ -342,6 +353,7 @@ pub struct AuthService {
     jwt_secret: Vec<u8>,
     jwt_ttl_secs: u64,
     id_seq: AtomicU64,
+    redis_pool: Option<RedisPool>,
     email_codes: RwLock<BTreeMap<String, EmailCodeEntry>>,
     mem_refresh_tokens: RwLock<BTreeMap<String, (String, String, u64, bool)>>,
     login_failures: RwLock<BTreeMap<String, (u32, u64)>>,
@@ -365,10 +377,46 @@ impl AuthService {
             jwt_secret,
             jwt_ttl_secs,
             id_seq: AtomicU64::new(1),
+            redis_pool: None,
             email_codes: RwLock::new(BTreeMap::new()),
             mem_refresh_tokens: RwLock::new(BTreeMap::new()),
             login_failures: RwLock::new(BTreeMap::new()),
         }
+    }
+
+    /// Attach a production [`RedisPool`]. When present, email verification codes and
+    /// refresh tokens strictly use Redis and never write to in-memory `RwLock<BTreeMap>` maps.
+    pub fn with_redis_pool(mut self, redis_pool: Option<RedisPool>) -> Self {
+        self.redis_pool = redis_pool;
+        self
+    }
+
+    pub fn has_redis_pool(&self) -> bool {
+        self.redis_pool.is_some()
+    }
+
+    fn redis_email_cooldown_key(email_norm: &str) -> String {
+        format!("auth:cooldown:{email_norm}")
+    }
+
+    fn redis_email_code_key(email_norm: &str) -> String {
+        format!("auth:email_code:{email_norm}")
+    }
+
+    fn redis_email_attempts_key(email_norm: &str) -> String {
+        format!("auth:email_code_attempts:{email_norm}")
+    }
+
+    fn redis_refresh_key(token_hash: &str) -> String {
+        format!("auth:refresh:{token_hash}")
+    }
+
+    fn redis_user_refresh_key(user_id: &str) -> String {
+        format!("auth:user_refresh:{user_id}")
+    }
+
+    fn redis_session_refresh_key(session_id: &str) -> String {
+        format!("auth:sess_refresh:{session_id}")
     }
 
     pub fn user_store(&self) -> &Arc<dyn UserStore> {
@@ -406,10 +454,45 @@ impl AuthService {
     }
 
     /// Issue a 6-digit email verification code (60s cooldown, 10min TTL).
+    /// When Redis is configured (`self.redis_pool.is_some()`), strictly uses Redis
+    /// without touching the in-memory `email_codes` map.
     pub fn issue_email_code(&self, email: &str) -> Result<String, AuthError> {
         let email_norm = email.trim().to_ascii_lowercase();
         if !email_norm.contains('@') || !email_norm.contains('.') || email_norm.len() < 5 {
             return Err(AuthError::InvalidInput("invalid email address".to_string()));
+        }
+        if let Some(ref pool) = self.redis_pool {
+            let cooldown_key = Self::redis_email_cooldown_key(&email_norm);
+            let code_key = Self::redis_email_code_key(&email_norm);
+            let attempts_key = Self::redis_email_attempts_key(&email_norm);
+            let code = Self::generate_random_6digit_code()?;
+            match pool.set_nx_ex(&cooldown_key, "1", 60) {
+                Ok(false) => return Err(AuthError::RateLimited(60)),
+                Ok(true) => {
+                    if let Err(err) = pool.set_ex(&code_key, &code, 600) {
+                        eprintln!(
+                            "[auth] redis set_ex email code failed for {}: {}",
+                            email_norm, err
+                        );
+                        return Err(AuthError::InvalidInput(format!(
+                            "verification code store unavailable: {}",
+                            err
+                        )));
+                    }
+                    let _ = pool.del(&attempts_key);
+                    return Ok(code);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[auth] redis set_nx_ex cooldown failed for {}: {}",
+                        email_norm, err
+                    );
+                    return Err(AuthError::InvalidInput(format!(
+                        "verification code store unavailable: {}",
+                        err
+                    )));
+                }
+            }
         }
         let now = unix_now_secs();
         let mut guard = self
@@ -437,12 +520,51 @@ impl AuthService {
     }
 
     /// Verify and consume a 6-digit email verification code.
+    /// When Redis is configured (`self.redis_pool.is_some()`), strictly uses Redis
+    /// without touching the in-memory `email_codes` map.
     pub fn verify_email_code(&self, email: &str, code: &str) -> Result<(), AuthError> {
         let email_norm = email.trim().to_ascii_lowercase();
         let code_norm = code.trim();
         if code_norm.is_empty() {
             return Err(AuthError::InvalidVerificationCode(
                 "verification code is required".to_string(),
+            ));
+        }
+        if let Some(ref pool) = self.redis_pool {
+            let code_key = Self::redis_email_code_key(&email_norm);
+            let attempts_key = Self::redis_email_attempts_key(&email_norm);
+            let stored = match pool.get(&code_key) {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    return Err(AuthError::InvalidVerificationCode(
+                        "code not found or expired".to_string(),
+                    ));
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[auth] redis get email code failed for {}: {}",
+                        email_norm, err
+                    );
+                    return Err(AuthError::InvalidVerificationCode(
+                        "verification service unavailable".to_string(),
+                    ));
+                }
+            };
+            if crate::crypto::constant_time_eq(stored.as_bytes(), code_norm.as_bytes()) {
+                let _ = pool.del(&code_key);
+                let _ = pool.del(&attempts_key);
+                return Ok(());
+            }
+            let attempts = pool.incr_with_ttl(&attempts_key, 600).unwrap_or(1);
+            if attempts >= i64::from(MAX_EMAIL_CODE_ATTEMPTS) {
+                let _ = pool.del(&code_key);
+                let _ = pool.del(&attempts_key);
+                return Err(AuthError::InvalidVerificationCode(
+                    "too many failed attempts; verification code invalidated".to_string(),
+                ));
+            }
+            return Err(AuthError::InvalidVerificationCode(
+                "incorrect verification code".to_string(),
             ));
         }
         let now = unix_now_secs();
@@ -647,9 +769,25 @@ impl AuthService {
         Ok(())
     }
 
-    /// Revoke all in-memory access and refresh sessions belonging to `user_id`.
+    /// Revoke all access and refresh sessions belonging to `user_id`.
     pub fn revoke_all_user_sessions(&self, user_id: &str) -> usize {
-        {
+        if let Some(ref pool) = self.redis_pool {
+            let user_key = Self::redis_user_refresh_key(user_id);
+            match pool.smembers(&user_key) {
+                Ok(hashes) => {
+                    for h in &hashes {
+                        let _ = pool.del(&Self::redis_refresh_key(h));
+                    }
+                    let _ = pool.del(&user_key);
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[auth] redis revoke_all_user_sessions smembers failed for user={}: {}",
+                        user_id, err
+                    );
+                }
+            }
+        } else {
             let mut map = self
                 .mem_refresh_tokens
                 .write()
@@ -753,6 +891,37 @@ impl AuthService {
         ttl_secs: u64,
     ) {
         let exp = unix_now_secs() + ttl_secs;
+        if let Some(ref pool) = self.redis_pool {
+            let record = StoredRefreshToken {
+                session_id: session_id.to_string(),
+                user_id: user_id.to_string(),
+                expires_at: exp,
+                used: false,
+            };
+            match serde_json::to_string(&record) {
+                Ok(payload) => {
+                    let ttl = ttl_secs.max(60);
+                    if let Err(err) =
+                        pool.set_ex(&Self::redis_refresh_key(token_hash), &payload, ttl)
+                    {
+                        eprintln!(
+                            "[auth] redis create refresh session failed for user={}: {}",
+                            user_id, err
+                        );
+                    }
+                    let _ = pool.sadd(&Self::redis_user_refresh_key(user_id), token_hash, Some(ttl));
+                    let _ = pool.sadd(
+                        &Self::redis_session_refresh_key(session_id),
+                        token_hash,
+                        Some(ttl),
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[auth] serialize refresh token failed: {}", err);
+                }
+            }
+            return;
+        }
         let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
         map.insert(
             token_hash.to_string(),
@@ -767,6 +936,60 @@ impl AuthService {
         ttl_secs: u64,
     ) -> Result<(String, String), String> {
         let now = unix_now_secs();
+        if let Some(ref pool) = self.redis_pool {
+            let old_key = Self::redis_refresh_key(old_hash);
+            let raw = match pool.get(&old_key) {
+                Ok(Some(v)) => v,
+                Ok(None) => return Err("INVALID_REFRESH_TOKEN".to_string()),
+                Err(err) => {
+                    eprintln!("[auth] redis rotate refresh token get failed: {}", err);
+                    return Err("REFRESH_STORE_UNAVAILABLE".to_string());
+                }
+            };
+            let mut record: StoredRefreshToken = serde_json::from_str(&raw)
+                .map_err(|_| "INVALID_REFRESH_TOKEN".to_string())?;
+            if record.used {
+                let sess_key = Self::redis_session_refresh_key(&record.session_id);
+                if let Ok(hashes) = pool.smembers(&sess_key) {
+                    for h in &hashes {
+                        let _ = pool.del(&Self::redis_refresh_key(h));
+                    }
+                }
+                let _ = pool.del(&sess_key);
+                self.sessions.revoke_session(&record.session_id, now);
+                return Err("REFRESH_REUSED".to_string());
+            }
+            if now >= record.expires_at {
+                let _ = pool.del(&old_key);
+                return Err("SESSION_EXPIRED".to_string());
+            }
+            let sid = record.session_id.clone();
+            let uid = record.user_id.clone();
+            let remaining_ttl = record.expires_at.saturating_sub(now).max(60);
+            record.used = true;
+            if let Ok(used_payload) = serde_json::to_string(&record) {
+                if let Err(err) = pool.set_ex(&old_key, &used_payload, remaining_ttl) {
+                    eprintln!("[auth] redis mark refresh token used failed: {}", err);
+                }
+            }
+            let new_record = StoredRefreshToken {
+                session_id: sid.clone(),
+                user_id: uid.clone(),
+                expires_at: now + ttl_secs,
+                used: false,
+            };
+            let new_payload = serde_json::to_string(&new_record)
+                .map_err(|e| format!("REFRESH_SERIALIZE_ERROR: {}", e))?;
+            let ttl = ttl_secs.max(60);
+            pool.set_ex(&Self::redis_refresh_key(new_hash), &new_payload, ttl)
+                .map_err(|err| {
+                    eprintln!("[auth] redis save rotated refresh token failed: {}", err);
+                    "REFRESH_STORE_UNAVAILABLE".to_string()
+                })?;
+            let _ = pool.sadd(&Self::redis_user_refresh_key(&uid), new_hash, Some(ttl));
+            let _ = pool.sadd(&Self::redis_session_refresh_key(&sid), new_hash, Some(ttl));
+            return Ok((sid, uid));
+        }
         let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
         let (sid, uid, exp, used) = match map.get(old_hash).cloned() {
             Some(v) => v,
@@ -792,6 +1015,30 @@ impl AuthService {
     }
 
     pub fn revoke_mem_refresh_token(&self, token_hash: &str) {
+        if let Some(ref pool) = self.redis_pool {
+            let key = Self::redis_refresh_key(token_hash);
+            match pool.get(&key) {
+                Ok(Some(raw)) => {
+                    let _ = pool.del(&key);
+                    if let Ok(record) = serde_json::from_str::<StoredRefreshToken>(&raw) {
+                        let sess_key = Self::redis_session_refresh_key(&record.session_id);
+                        if let Ok(hashes) = pool.smembers(&sess_key) {
+                            for h in &hashes {
+                                let _ = pool.del(&Self::redis_refresh_key(h));
+                            }
+                        }
+                        let _ = pool.del(&sess_key);
+                        self.sessions
+                            .revoke_session(&record.session_id, unix_now_secs());
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("[auth] redis revoke refresh token failed: {}", err);
+                }
+            }
+            return;
+        }
         let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
         if let Some((sid, _, _, _)) = map.remove(token_hash) {
             map.retain(|_, (s, _, _, _)| s != &sid);
@@ -952,5 +1199,24 @@ mod tests {
             Err(AuthError::RateLimited(secs)) => assert!(secs > 0 && secs <= LOGIN_LOCKOUT_SECS),
             other => panic!("expected RateLimited, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn redis_enabled_auth_never_writes_in_memory_email_or_refresh_maps() {
+        let pool = RedisPool::from_url_lazy("redis://127.0.0.1:1/0").expect("valid redis url");
+        let svc = setup_auth().with_redis_pool(Some(pool));
+        assert!(svc.has_redis_pool());
+
+        // Email code issue/verify must strictly use Redis and never populate `email_codes`.
+        assert!(svc.issue_email_code("prod@example.com").is_err());
+        assert!(svc.email_codes.read().unwrap().is_empty());
+        assert!(svc.verify_email_code("prod@example.com", "123456").is_err());
+        assert!(svc.email_codes.read().unwrap().is_empty());
+
+        // Refresh token creation/rotation must strictly use Redis and never populate `mem_refresh_tokens`.
+        svc.create_mem_refresh_session("u1", "s1", "hash_old", 3600);
+        assert!(svc.mem_refresh_tokens.read().unwrap().is_empty());
+        assert!(svc.rotate_mem_refresh_token("hash_old", "hash_new", 3600).is_err());
+        assert!(svc.mem_refresh_tokens.read().unwrap().is_empty());
     }
 }

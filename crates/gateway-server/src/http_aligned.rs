@@ -295,7 +295,7 @@ impl GatewayApp {
     }
 
     pub(crate) fn handle_chat_resume(&self, req: &HttpRequest) -> HttpResponse {
-        let _principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req) {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -307,20 +307,119 @@ impl GatewayApp {
             .get_str("interrupt_id")
             .or_else(|| json.get_str("approval_id"))
             .unwrap_or("")
-            .trim();
+            .trim()
+            .to_string();
         if interrupt_id.is_empty() {
             return HttpResponse::error(400, "INVALID_INTERRUPT_ID", "interrupt_id is required");
         }
-        let resp = self.handle_approval_decision(req, interrupt_id);
+        let resp = self.handle_approval_decision(req, &interrupt_id);
         if resp.status >= 400 {
             return resp;
         }
-        let run_id = format!("resume_{}", interrupt_id);
-        let sse = format!(
-            "id: 1-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"finish_reason\":\"stop\"}}\n\n",
-            json_string(&run_id),
-        );
-        HttpResponse::sse(200, sse)
+        let decision_json = parse_json(&resp.body).ok();
+        let resolved_id = decision_json
+            .as_ref()
+            .and_then(|j| j.get_str("id"))
+            .unwrap_or(&interrupt_id)
+            .to_string();
+        let status = decision_json
+            .as_ref()
+            .and_then(|j| j.get_str("status"))
+            .unwrap_or("unknown")
+            .to_string();
+        let thread_id = json
+            .get_str("thread_id")
+            .or_else(|| json.get_str("conversation_id"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let resume_prompt = json
+            .get_str("resume_prompt")
+            .or_else(|| json.get_str("content"))
+            .or_else(|| json.get_str("message"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let format_approval_event = |resumed: bool, detail: &str| -> String {
+            let thread_json = match thread_id.as_deref() {
+                Some(tid) => json_string(tid),
+                None => "null".to_string(),
+            };
+            format!(
+                "id: 1-0\nevent: approval_resolved\ndata: {{\"type\":\"approval_resolved\",\"interrupt_id\":{},\"approval_id\":{},\"status\":{},\"thread_id\":{},\"resumed\":{},\"detail\":{}}}\n\n",
+                json_string(&interrupt_id),
+                json_string(&resolved_id),
+                json_string(&status),
+                thread_json,
+                resumed,
+                json_string(detail),
+            )
+        };
+
+        if status != "approved" {
+            let detail = format!("approval recorded with status={}; run not resumed", status);
+            return HttpResponse::sse(200, format_approval_event(false, &detail));
+        }
+
+        let (Some(tid), Some(prompt)) = (thread_id.as_deref(), resume_prompt.as_deref()) else {
+            let detail = if thread_id.is_none() {
+                "approval approved; no thread_id provided for continuation"
+            } else {
+                "approval approved; no continuation prompt provided"
+            };
+            return HttpResponse::sse(200, format_approval_event(false, detail));
+        };
+
+        if let Err(e) = self.conversations.get_conversation_for_user(
+            tid,
+            &principal.user_id,
+            principal.role == Role::Admin,
+        ) {
+            let mut sse =
+                format_approval_event(false, "approval approved; conversation inaccessible");
+            sse.push_str(&format!(
+                "id: 2-0\nevent: error\ndata: {{\"type\":\"error\",\"code\":\"CONVERSATION_ACCESS_ERROR\",\"message\":{}}}\n\n",
+                json_string(&e.to_string()),
+            ));
+            return HttpResponse::sse(200, sse);
+        }
+
+        let mut cont_body = format!(r#"{{"content":{}"#, json_string(prompt));
+        if let Some(model_id) = json.get_str("model_id").filter(|s| !s.trim().is_empty()) {
+            cont_body.push_str(&format!(r#","model_id":{}"#, json_string(model_id)));
+        }
+        if let Some(models) = json.get("models") {
+            cont_body.push_str(&format!(r#","models":{}"#, serialize_json_value(models)));
+        }
+        if let Some(kb_ids) = json.get("kb_ids") {
+            cont_body.push_str(&format!(r#","kb_ids":{}"#, serialize_json_value(kb_ids)));
+        }
+        if let Some(sys_prompt) = json.get_str("system_prompt") {
+            cont_body.push_str(&format!(
+                r#","system_prompt":{}"#,
+                json_string(sys_prompt)
+            ));
+        }
+        cont_body.push('}');
+
+        let mut cont_req = HttpRequest::new("POST", "/api/chat/stream").with_body(&cont_body);
+        cont_req.headers = req.headers.clone();
+        let cont_resp = self.handle_stream_message(&cont_req, tid);
+        if cont_resp.status == 200 && cont_resp.content_type.contains("text/event-stream") {
+            let mut sse =
+                format_approval_event(true, "approval approved and continuation executed");
+            sse.push_str(&cont_resp.body);
+            HttpResponse::sse(200, sse)
+        } else {
+            let mut sse = format_approval_event(false, "approval approved; continuation failed");
+            sse.push_str(&format!(
+                "id: 2-0\nevent: error\ndata: {{\"type\":\"error\",\"status\":{},\"message\":{}}}\n\n",
+                cont_resp.status,
+                json_string(&cont_resp.body),
+            ));
+            HttpResponse::sse(200, sse)
+        }
     }
 
     pub(crate) fn handle_voice_preview(&self, req: &HttpRequest) -> HttpResponse {

@@ -11,6 +11,35 @@ use crate::modules::llm_stream::{
 
 use super::{PreparedChatTurn, TurnPersistMode, TurnPrepareContext};
 
+fn resolve_admin_system_prompt(
+    pg: &crate::pg::PgClient,
+    voice_mode: bool,
+    preferred_role: &str,
+) -> Option<String> {
+    let rec = crate::modules::console_pg::get_setting(pg, "system_prompts").ok()??;
+    let crate::json::JsonValue::Object(obj) = parse_json(&rec.value_json).ok()? else {
+        return None;
+    };
+    let candidates: &[&str] = if voice_mode {
+        &["voice"]
+    } else if preferred_role == "chitchat" {
+        &["chitchat", "chat", "normal"]
+    } else {
+        &["chat", "normal"]
+    };
+    for key in candidates {
+        if let Some(val) = obj
+            .get(*key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
 impl GatewayApp {
     pub(crate) fn prepare_chat_stream_turn(
         &self,
@@ -184,11 +213,61 @@ impl GatewayApp {
             .map(|m| m.role == "system")
             .unwrap_or(false);
         if !has_leading_system {
-            let mut sys_prompt =
-                ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt);
-            // Hot long-term memory recall from Redis (<5ms, fail-open; isolated from voice hot path).
+            let has_custom = custom_system_prompt
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some();
+            let admin_prompt = if !has_custom {
+                self.pg.as_ref().and_then(|pg| {
+                    resolve_admin_system_prompt(pg, voice_mode, &turn_state.preferred_role)
+                })
+            } else {
+                None
+            };
+            let mut sys_prompt = if let Some(admin_p) = admin_prompt {
+                admin_p
+            } else {
+                ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt)
+            };
+            // Hot long-term memory recall from Redis (<5ms) with PG fallback & cache backfill.
             if !voice_mode {
-                let memories = self.redis_cache.get_user_memories(&principal.user_id);
+                let mut memories = self.redis_cache.get_user_memories(&principal.user_id);
+                if memories.is_empty() {
+                    if let (Some(ref pg), Ok(uid)) = (
+                        self.pg.as_ref(),
+                        principal.user_id.trim().parse::<i64>(),
+                    ) {
+                        let sql = format!(
+                            "SELECT id::text AS id, category, content \
+                             FROM memory.entries \
+                             WHERE user_id = {uid} AND status = 'active' \
+                             ORDER BY importance DESC, updated_at DESC \
+                             LIMIT 6"
+                        );
+                        if let Ok(rows) = pg.query(&sql) {
+                            for (idx, row) in rows.iter().enumerate() {
+                                let category = row.get_str("category");
+                                let content_val = row.get_str("content");
+                                let trimmed = content_val.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let short_id: String = row.get_str("id").chars().take(8).collect();
+                                let fact_key = if short_id.is_empty() {
+                                    format!("{}.{}", category, idx + 1)
+                                } else {
+                                    format!("{}.{}", category, short_id)
+                                };
+                                self.redis_cache.put_user_memory(
+                                    &principal.user_id,
+                                    &fact_key,
+                                    trimmed,
+                                );
+                                memories.push((fact_key, trimmed.to_string()));
+                            }
+                        }
+                    }
+                }
                 if !memories.is_empty() {
                     sys_prompt.push_str("\n\n[用户长期记忆]\n");
                     for (k, v) in memories.into_iter().take(6) {
@@ -205,29 +284,40 @@ impl GatewayApp {
                     self.milvus_v2.as_ref(),
                     principal.user_id.trim().parse::<i64>(),
                 ) {
-                    let (vecs, _dim) = crate::infra::milvus_v2::embed_texts_with_fallback(
+                    match GatewayApp::embed_texts_real(
                         self.pg.as_ref(),
                         "",
                         &[content.to_string()],
-                    );
-                    let query_vec = vecs.into_iter().next().unwrap_or_default();
-                    if let Ok(hits) = milvus.search_chunks(
-                        crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
-                        uid,
-                        &kb_ids,
-                        &query_vec,
-                        4,
                     ) {
-                        if !hits.is_empty() {
-                            sys_prompt.push_str("\n\n[参考知识库片段]\n");
-                            for (idx, hit) in hits.iter().enumerate() {
-                                sys_prompt.push_str(&format!(
-                                    "[{}] (score={:.2}) {}\n",
-                                    idx + 1,
-                                    hit.score,
-                                    hit.chunk_text
-                                ));
+                        Ok((vecs, _dim)) => {
+                            if let Some(query_vec) =
+                                vecs.into_iter().next().filter(|v| !v.is_empty())
+                            {
+                                if let Ok(hits) = milvus.search_chunks(
+                                    crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
+                                    uid,
+                                    &kb_ids,
+                                    &query_vec,
+                                    4,
+                                ) {
+                                    if !hits.is_empty() {
+                                        sys_prompt.push_str("\n\n[参考知识库片段]\n");
+                                        for (idx, hit) in hits.iter().enumerate() {
+                                            sys_prompt.push_str(&format!(
+                                                "[{}] (score={:.2}) {}\n",
+                                                idx + 1,
+                                                hit.score,
+                                                hit.chunk_text
+                                            ));
+                                        }
+                                    }
+                                }
                             }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "[chat-rag] embedding failed, skipping Milvus RAG injection: {err}"
+                            );
                         }
                     }
                 }

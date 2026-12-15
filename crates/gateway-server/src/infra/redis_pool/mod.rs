@@ -17,15 +17,26 @@ pub struct RedisPool {
 
 impl RedisPool {
     /// Open a Redis client from `url` and build an `r2d2` connection pool
-    /// (`max_size = 16`, `connection_timeout = 3s`).
+    /// (`max_size = 64`, `connection_timeout = 3s`).
     pub fn from_url(url: &str) -> Result<Self, String> {
         let client = redis::Client::open(url)
             .map_err(|e| format!("failed to open redis client: {e}"))?;
         let pool = r2d2::Pool::builder()
-            .max_size(16)
+            .max_size(64)
             .connection_timeout(Duration::from_secs(3))
             .build(client)
             .map_err(|e| format!("failed to build redis connection pool: {e}"))?;
+        Ok(Self { pool })
+    }
+
+    #[cfg(test)]
+    pub fn from_url_lazy(url: &str) -> Result<Self, String> {
+        let client = redis::Client::open(url)
+            .map_err(|e| format!("failed to open redis client: {e}"))?;
+        let pool = r2d2::Pool::builder()
+            .max_size(4)
+            .connection_timeout(Duration::from_millis(200))
+            .build_unchecked(client);
         Ok(Self { pool })
     }
 
@@ -242,6 +253,55 @@ impl RedisPool {
                 }
             }
             out.push((entry.id, fields));
+        }
+        Ok(out)
+    }
+
+    /// Blocking Redis Stream read (`XREAD BLOCK <block_ms> COUNT <count> STREAMS <stream_key> <last_id>`)
+    /// returning `(id, Vec<(field, value)>)`. Returns an empty `Vec` on block timeout.
+    pub fn xread_block_raw(
+        &self,
+        stream_key: &str,
+        last_id: &str,
+        block_ms: usize,
+        count: usize,
+    ) -> Result<Vec<(String, Vec<(String, String)>)>, String> {
+        let mut conn = self.conn()?;
+        let cursor = match last_id.trim() {
+            "" => "$",
+            id => id,
+        };
+        let effective_count = count.max(1);
+        let read_timeout = Duration::from_millis((block_ms as u64).saturating_add(3_000));
+        let _ = conn.set_read_timeout(Some(read_timeout));
+
+        let mut cmd = redis::cmd("XREAD");
+        cmd.arg("BLOCK")
+            .arg(block_ms)
+            .arg("COUNT")
+            .arg(effective_count)
+            .arg("STREAMS")
+            .arg(stream_key)
+            .arg(cursor);
+
+        let reply: Result<Option<redis::streams::StreamReadReply>, redis::RedisError> =
+            cmd.query(&mut *conn);
+        let _ = conn.set_read_timeout(None);
+
+        let Some(stream_reply) = reply.map_err(|e| format!("redis XREAD BLOCK failed: {e}"))? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for key in stream_reply.keys {
+            for entry in key.ids {
+                let mut fields = Vec::with_capacity(entry.map.len());
+                for (k, v) in entry.map {
+                    if let Ok(val_str) = redis::from_redis_value::<String>(&v) {
+                        fields.push((k, val_str));
+                    }
+                }
+                out.push((entry.id, fields));
+            }
         }
         Ok(out)
     }

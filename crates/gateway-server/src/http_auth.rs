@@ -35,13 +35,8 @@ impl GatewayApp {
             }
             Err(e) => return HttpResponse::error(400, "INVALID_EMAIL", &e.to_string()),
         };
-        if let Err(cooldown) = self.redis_cache.set_email_code(email, &code, 60, 600) {
-            return HttpResponse::error(
-                429,
-                "RATE_LIMITED",
-                &format!("请等待 {} 秒后再重新获取验证码", cooldown),
-            );
-        }
+        // When Redis is enabled (`self.redis_pool.is_some()`), `self.auth.issue_email_code`
+        // already persisted both cooldown and code strictly in Redis (no in-memory bypass).
         // Prefer async RabbitMQ Outbox mail dispatch when broker + outbox are active;
         // fall back to synchronous SMTP otherwise.
         if let (Some(ref outbox), Some(_)) = (self.outbox.as_ref(), self.config.rabbitmq_url.as_ref()) {
@@ -108,13 +103,19 @@ impl GatewayApp {
             .unwrap_or(false);
         if smtp_enabled || verification_code.is_some() {
             let code_str = verification_code.unwrap_or("");
-            let redis_verified = matches!(
-                self.redis_cache.verify_email_code(email, code_str),
-                Ok(true)
-            );
-            if !redis_verified {
+            if self.redis_pool.is_some() {
                 if let Err(e) = self.auth.verify_email_code(email, code_str) {
                     return HttpResponse::error(400, "INVALID_VERIFICATION_CODE", &e.to_string());
+                }
+            } else {
+                let redis_verified = matches!(
+                    self.redis_cache.verify_email_code(email, code_str),
+                    Ok(true)
+                );
+                if !redis_verified {
+                    if let Err(e) = self.auth.verify_email_code(email, code_str) {
+                        return HttpResponse::error(400, "INVALID_VERIFICATION_CODE", &e.to_string());
+                    }
                 }
             }
         }

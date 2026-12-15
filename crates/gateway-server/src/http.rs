@@ -140,6 +140,38 @@ impl GatewayApp {
             .map_err(|e| HttpResponse::error(401, "UNAUTHORIZED", &e.to_string()))
     }
 
+    /// Reads admin-configured API switches from PG `system.settings` (`managed_apis` / `api_switches`,
+    /// plus `registration_enabled` for `auth_register`). Defaults to `true` when PG or key is absent.
+    pub(crate) fn is_api_switch_enabled(&self, key: &str) -> bool {
+        let Some(ref pg) = self.pg else {
+            return true;
+        };
+        let mut enabled = true;
+        for setting_key in ["managed_apis", "api_switches"] {
+            if let Ok(Some(rec)) = crate::modules::console_pg::get_setting(pg, setting_key) {
+                if let Ok(crate::json::JsonValue::Object(obj)) = parse_json(&rec.value_json) {
+                    if let Some(val) = obj.get(key).and_then(|v| v.as_bool()) {
+                        enabled = val;
+                    }
+                }
+            }
+        }
+        if key == "auth_register" {
+            if let Ok(false) = crate::modules::console_pg::is_registration_enabled(pg) {
+                enabled = false;
+            }
+        }
+        enabled
+    }
+
+    fn api_disabled_response(key: &str) -> HttpResponse {
+        HttpResponse::error(
+            403,
+            "API_DISABLED",
+            &format!("接口 {key} 已被管理员关闭"),
+        )
+    }
+
     /// Central HTTP route dispatcher.
     pub fn handle_request(&self, req: &HttpRequest) -> HttpResponse {
         let path = req.path.split('?').next().unwrap_or(req.path.as_str());
@@ -150,10 +182,20 @@ impl GatewayApp {
             ("GET", "/health/ready") => self.ready_response(),
             ("GET", "/api/auth/registration-status") => self.handle_registration_status(),
             ("GET", "/api/auth/check-availability") => self.handle_check_availability(req),
-            ("POST", "/api/auth/send-code") | ("POST", "/api/auth/send-email-code") => {
+            ("POST", "/api/auth/send-code")
+            | ("POST", "/api/auth/send-email-code")
+            | ("POST", "/api/auth/register/code") => {
+                if !self.is_api_switch_enabled("auth_send_code") {
+                    return Self::api_disabled_response("auth_send_code");
+                }
                 self.handle_send_code(req)
             }
-            ("POST", "/api/auth/register") => self.handle_register(req),
+            ("POST", "/api/auth/register") => {
+                if !self.is_api_switch_enabled("auth_register") {
+                    return Self::api_disabled_response("auth_register");
+                }
+                self.handle_register(req)
+            }
             ("POST", "/api/auth/login") => self.handle_login(req),
             ("POST", "/api/auth/refresh") => self.handle_auth_refresh(req),
             ("GET", "/api/auth/me") => self.handle_me(req),
@@ -197,7 +239,12 @@ impl GatewayApp {
             ("GET", "/api/chat/events") => self.handle_chat_events_sse(req),
             ("POST", "/api/chat/resume") => self.handle_chat_resume(req),
             ("GET", "/api/voice/voices") => self.handle_list_voices_real(req),
-            ("POST", "/api/voice/sessions") | ("POST", "/api/voice/webrtc/session") => {
+            ("POST", "/api/voice/sessions")
+            | ("POST", "/api/voice/session")
+            | ("POST", "/api/voice/webrtc/session") => {
+                if !self.is_api_switch_enabled("voice_sessions") {
+                    return Self::api_disabled_response("voice_sessions");
+                }
                 self.handle_create_voice_session_real(req)
             }
             ("POST", "/api/voice/delete") => self.handle_voice_delete(req),
@@ -220,7 +267,12 @@ impl GatewayApp {
             ("POST", "/api/knowledge/update") => self.handle_knowledge_update(req),
             ("POST", "/api/knowledge/update-config") => self.handle_knowledge_update_config(req),
             ("POST", "/api/knowledge/delete") => self.handle_knowledge_delete_post(req),
-            ("POST", "/api/knowledge/document-upload") => self.handle_knowledge_doc_upload(req),
+            ("POST", "/api/knowledge/document-upload") => {
+                if !self.is_api_switch_enabled("knowledge_upload") {
+                    return Self::api_disabled_response("knowledge_upload");
+                }
+                self.handle_knowledge_doc_upload(req)
+            }
             ("POST", "/api/knowledge/document-toggle") => self.handle_knowledge_doc_toggle(req),
             ("POST", "/api/knowledge/document-delete") => {
                 self.handle_knowledge_doc_delete_post(req)
@@ -362,23 +414,7 @@ impl GatewayApp {
                 ("DELETE", [kb_id, "documents", doc_id]) => {
                     self.handle_delete_knowledge_document(req, kb_id, doc_id)
                 }
-                ("POST", [kb_id, "search"]) => {
-                    if let Err(resp) = self.authenticate(req) {
-                        return resp;
-                    }
-                    let query = parse_json(&req.body)
-                        .ok()
-                        .and_then(|j| j.get_str("query").map(|s| s.to_string()))
-                        .unwrap_or_default();
-                    HttpResponse::json(
-                        200,
-                        format!(
-                            r#"{{"query":{},"kb_id":{},"elapsed_ms":1,"hits":[]}}"#,
-                            json_string(&query),
-                            json_string(kb_id)
-                        ),
-                    )
-                }
+                ("POST", [kb_id, "search"]) => self.handle_knowledge_base_search(req, kb_id),
                 _ => HttpResponse::error(404, "NOT_FOUND", "route not found"),
             }
         } else if let Some(topic) = path.strip_prefix("/api/streams/") {

@@ -3,7 +3,7 @@
 use std::env;
 use std::process;
 
-use gateway_server::build_default_app;
+use gateway_server::build_production_app;
 use gateway_server::config::GatewayConfig;
 use gateway_server::http::serve_blocking;
 
@@ -18,7 +18,13 @@ fn main() {
 
     let check_only = env::args().any(|arg| arg == "--check-config");
     let listen_addr = config.gateway_listen_addr.clone();
-    let app = build_default_app(config);
+    let app = match build_production_app(config) {
+        Ok(app) => app,
+        Err(err) => {
+            eprintln!("gateway-server startup failed: {}", err);
+            process::exit(1);
+        }
+    };
 
     if check_only {
         println!("{}", app.health_response().body);

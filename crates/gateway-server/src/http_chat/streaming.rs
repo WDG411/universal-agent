@@ -1,9 +1,6 @@
-//! Buffered and live incremental HTTP/1.1 SSE streaming handlers for [`GatewayApp`].
-
-use std::io::Write;
+//! Buffered and live incremental SSE streaming handlers for [`GatewayApp`].
 
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
-use crate::http_server::write_http_chunk;
 use crate::json::json_string;
 use crate::modules::llm_stream::{stream_chat_completion_incremental, LlmStreamEvent};
 
@@ -135,15 +132,18 @@ impl GatewayApp {
         HttpResponse::sse(200, sse)
     }
 
-    /// True incremental HTTP/1.1 chunked SSE streaming for live connections.
-    /// Returns `Ok(())` once the chunked SSE response has been written to `stream`,
-    /// or `Err(HttpResponse)` if validation/auth failed before headers were sent.
-    pub(crate) fn handle_stream_message_live<W: Write>(
+    /// True incremental SSE streaming for live connections via a pure SSE frame callback.
+    /// Returns `Ok(())` once the SSE stream finishes (or the client disconnects),
+    /// or `Err(HttpResponse)` if validation/auth failed before any frame was emitted.
+    pub(crate) fn handle_stream_message_live<F>(
         &self,
         req: &HttpRequest,
         conv_id: &str,
-        stream: &mut W,
-    ) -> Result<(), HttpResponse> {
+        mut on_frame: F,
+    ) -> Result<(), HttpResponse>
+    where
+        F: FnMut(&str) -> bool,
+    {
         let PreparedChatTurn {
             principal,
             chosen_model_id,
@@ -157,13 +157,9 @@ impl GatewayApp {
 
         let stream_msg_id = format!("msg_live_{}", user_msg_id.as_deref().unwrap_or("0"));
         let run_id = format!("run_{}", stream_msg_id);
-        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-        if stream.write_all(headers.as_bytes()).is_err() || stream.flush().is_err() {
-            return Ok(());
-        }
 
         let start_frame = Self::format_sse_run_started(&run_id, &stream_msg_id);
-        if write_http_chunk(stream, &start_frame).is_err() {
+        if !on_frame(&start_frame) {
             return Ok(());
         }
 
@@ -183,7 +179,7 @@ impl GatewayApp {
         );
         let state_start_frame =
             Self::format_sse_state_update(2, &run_id, &["llm_stream"], &start_values);
-        if write_http_chunk(stream, &state_start_frame).is_err() {
+        if !on_frame(&state_start_frame) {
             return Ok(());
         }
 
@@ -203,7 +199,7 @@ impl GatewayApp {
                 }
                 let frame = Self::format_sse_delta(seq, ev_type, &stream_msg_id, &text);
                 seq += 1;
-                if write_http_chunk(stream, &frame).is_err() {
+                if !on_frame(&frame) {
                     client_alive = false;
                     return false;
                 }
@@ -268,18 +264,17 @@ impl GatewayApp {
                     let state_done_frame =
                         Self::format_sse_state_update(seq, &run_id, &[], &done_values);
                     seq += 1;
-                    let _ = write_http_chunk(stream, &state_done_frame);
-                    let done_frame = Self::format_sse_run_completed(
-                        seq,
-                        &run_id,
-                        &final_msg_id,
-                        &summary.finish_reason,
-                        ttft_ms,
-                        duration_ms,
-                    );
-                    let _ = write_http_chunk(stream, &done_frame);
-                    let _ = stream.write_all(b"0\r\n\r\n");
-                    let _ = stream.flush();
+                    if on_frame(&state_done_frame) {
+                        let done_frame = Self::format_sse_run_completed(
+                            seq,
+                            &run_id,
+                            &final_msg_id,
+                            &summary.finish_reason,
+                            ttft_ms,
+                            duration_ms,
+                        );
+                        let _ = on_frame(&done_frame);
+                    }
                 }
             }
             Err(err) => {
@@ -290,9 +285,7 @@ impl GatewayApp {
                         json_string(&run_id),
                         json_string(&err),
                     );
-                    let _ = write_http_chunk(stream, &err_frame);
-                    let _ = stream.write_all(b"0\r\n\r\n");
-                    let _ = stream.flush();
+                    let _ = on_frame(&err_frame);
                 }
             }
         }

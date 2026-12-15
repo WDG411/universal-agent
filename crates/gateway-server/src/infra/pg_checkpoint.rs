@@ -1,9 +1,6 @@
-//! PostgreSQL-backed `GraphCheckpointStore` persisted to `checkpoint.checkpoints`
-//! with an automatic `InMemoryCheckpointStore` fallback when PostgreSQL is unavailable.
+//! PostgreSQL-backed `GraphCheckpointStore` persisted to `checkpoint.checkpoints`.
 
-use ai_runtime::graph::{
-    GraphCheckpointStore, GraphRunStatus, InMemoryCheckpointStore, ThreadGraphSnapshot,
-};
+use ai_runtime::graph::{GraphCheckpointStore, GraphRunStatus, ThreadGraphSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -61,17 +58,16 @@ fn parse_run_status(raw: &str) -> GraphRunStatus {
     }
 }
 
-/// PostgreSQL-persisted checkpoint store (`checkpoint.checkpoints`) with
-/// bounded in-memory fallback.
+/// PostgreSQL-persisted checkpoint store (`checkpoint.checkpoints`).
+/// Strictly backed by PostgreSQL without any in-memory mirror or fallback.
 #[derive(Debug)]
 pub struct PgCheckpointStore {
     pg: PgClient,
-    fallback: InMemoryCheckpointStore,
 }
 
 impl PgCheckpointStore {
     pub fn new(pg: PgClient) -> Self {
-        let _ = pg.execute(
+        if let Err(err) = pg.execute(
             "CREATE SCHEMA IF NOT EXISTS checkpoint; \
              CREATE TABLE IF NOT EXISTS checkpoint.checkpoints ( \
                  thread_id text NOT NULL, \
@@ -83,22 +79,39 @@ impl PgCheckpointStore {
                  metadata jsonb NOT NULL DEFAULT '{}', \
                  PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id) \
              );",
+        ) {
+            eprintln!("[pg_checkpoint] ensure schema/table failed: {}", err);
+        }
+        Self { pg }
+    }
+
+    fn latest_checkpoint_id(&self, thread_id: &str) -> Option<String> {
+        let sql = format!(
+            "SELECT checkpoint_id \
+             FROM checkpoint.checkpoints \
+             WHERE thread_id = {} \
+               AND checkpoint_ns = {} \
+             ORDER BY COALESCE((metadata->>'updated_at_epoch')::bigint, 0) DESC, checkpoint_id DESC \
+             LIMIT 1",
+            pg_quote(thread_id),
+            pg_quote(GATEWAY_CHECKPOINT_NS),
         );
-        Self {
-            pg,
-            fallback: InMemoryCheckpointStore::default(),
+        match self.pg.query(&sql) {
+            Ok(rows) => rows
+                .into_iter()
+                .next()
+                .and_then(|row| row.get("checkpoint_id").map(str::to_string)),
+            Err(err) => {
+                eprintln!(
+                    "[pg_checkpoint] latest_checkpoint_id failed for thread={}: {}",
+                    thread_id, err
+                );
+                None
+            }
         }
     }
 
-    pub fn with_fallback_capacity(pg: PgClient, max_entries: usize) -> Self {
-        Self {
-            pg,
-            fallback: InMemoryCheckpointStore::new(max_entries),
-        }
-    }
-
-    /// Returns the most recent checkpoint snapshot for `thread_id`, falling back
-    /// to `InMemoryCheckpointStore` if PostgreSQL is unreachable or has no row.
+    /// Returns the most recent checkpoint snapshot for `thread_id` from PostgreSQL.
     pub fn latest_snapshot(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
         let sql = format!(
             "SELECT thread_id, checkpoint_id, checkpoint::text AS checkpoint_json \
@@ -111,23 +124,18 @@ impl PgCheckpointStore {
             pg_quote(GATEWAY_CHECKPOINT_NS),
         );
         match self.pg.query(&sql) {
-            Ok(rows) => {
-                if let Some(snap) = rows.into_iter().find_map(row_to_snapshot) {
-                    return Some(snap);
-                }
-                self.fallback.get_latest(thread_id)
-            }
+            Ok(rows) => rows.into_iter().find_map(row_to_snapshot),
             Err(err) => {
                 eprintln!(
-                    "[pg_checkpoint] latest_snapshot fallback to memory for thread={}: {}",
+                    "[pg_checkpoint] latest_snapshot failed for thread={}: {}",
                     thread_id, err
                 );
-                self.fallback.get_latest(thread_id)
+                None
             }
         }
     }
 
-    /// Lists up to `limit` most recent checkpoint snapshots for `thread_id`.
+    /// Lists up to `limit` most recent checkpoint snapshots for `thread_id` from PostgreSQL.
     pub fn list_snapshots(&self, thread_id: &str, limit: usize) -> Vec<ThreadGraphSnapshot> {
         if limit == 0 {
             return Vec::new();
@@ -144,20 +152,13 @@ impl PgCheckpointStore {
             limit,
         );
         match self.pg.query(&sql) {
-            Ok(rows) => {
-                let snapshots: Vec<ThreadGraphSnapshot> =
-                    rows.into_iter().filter_map(row_to_snapshot).collect();
-                if !snapshots.is_empty() {
-                    return snapshots;
-                }
-                self.fallback.get_latest(thread_id).into_iter().collect()
-            }
+            Ok(rows) => rows.into_iter().filter_map(row_to_snapshot).collect(),
             Err(err) => {
                 eprintln!(
-                    "[pg_checkpoint] list_snapshots fallback to memory for thread={}: {}",
+                    "[pg_checkpoint] list_snapshots failed for thread={}: {}",
                     thread_id, err
                 );
-                self.fallback.get_latest(thread_id).into_iter().collect()
+                Vec::new()
             }
         }
     }
@@ -166,13 +167,8 @@ impl PgCheckpointStore {
 impl GraphCheckpointStore for PgCheckpointStore {
     fn save_snapshot(&self, snapshot: ThreadGraphSnapshot) {
         let parent_id = self
-            .fallback
-            .get_latest(&snapshot.thread_id)
-            .map(|prev| prev.checkpoint_id)
+            .latest_checkpoint_id(&snapshot.thread_id)
             .filter(|prev_id| prev_id != &snapshot.checkpoint_id);
-
-        // Always keep local fallback warm so reads remain available on transient PG failures.
-        self.fallback.save_snapshot(snapshot.clone());
 
         let payload = CheckpointPayload::from_snapshot(&snapshot);
         let checkpoint_json = match serde_json::to_string(&payload) {
@@ -214,7 +210,7 @@ impl GraphCheckpointStore for PgCheckpointStore {
 
         if let Err(err) = self.pg.execute(&sql) {
             eprintln!(
-                "[pg_checkpoint] save_snapshot fallback to memory for thread={} ckpt={}: {}",
+                "[pg_checkpoint] save_snapshot failed for thread={} ckpt={}: {}",
                 snapshot.thread_id, snapshot.checkpoint_id, err
             );
         }

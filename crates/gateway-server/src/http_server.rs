@@ -1,8 +1,8 @@
 //! Async HTTP server built on `axum 0.8` + `tokio`, with graceful shutdown,
-//! a pure in-memory `ChannelWriter` SSE bridge for live chat turns, and
-//! long-lived Redis-backed SSE streaming for `/api/knowledge/events`.
+//! direct SSE frame streaming for live chat turns, and blocking Redis `XREAD BLOCK`
+//! long-lived SSE streaming for `/api/knowledge/events`, `/api/chat/events`, and `/api/streams/{topic}`.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,28 +12,23 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::Router;
-use futures_util::stream;
+use futures_util::{stream, Stream, StreamExt};
 
+use crate::auth::Role;
+use crate::conversations::ConversationError;
 use crate::http::GatewayApp;
+use crate::http_aligned::extract_query_param;
 use crate::http_wire::{HttpRequest, HttpResponse};
+use crate::infra::redis_pool::RedisPool;
 use crate::json::parse_json;
+use crate::streams::EventStreamHub;
 
 const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
 const SSE_CHANNEL_CAPACITY: usize = 32;
-const MAX_BRIDGE_HEADER_BYTES: usize = 64 * 1024;
-const KNOWLEDGE_SSE_POLL_INTERVAL_MS: u64 = 400;
-const KNOWLEDGE_SSE_KEEPALIVE_SECS: u64 = 15;
-
-pub(crate) fn write_http_chunk<W: Write>(stream: &mut W, data: &str) -> io::Result<()> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    let header = format!("{:x}\r\n", data.len());
-    stream.write_all(header.as_bytes())?;
-    stream.write_all(data.as_bytes())?;
-    stream.write_all(b"\r\n")?;
-    stream.flush()
-}
+const SSE_BLOCK_MS: usize = 15_000;
+const SSE_KEEPALIVE_SECS: u64 = 15;
+const SSE_REPLAY_BATCH_LIMIT: usize = 200;
+const SSE_XREAD_COUNT: usize = 50;
 
 #[allow(dead_code)]
 pub(crate) fn read_chunked_body<R: BufRead>(
@@ -137,7 +132,6 @@ async fn shutdown_signal() {
             std::future::pending::<()>().await;
         }
     };
-
     #[cfg(unix)]
     let terminate = async {
         match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
@@ -150,14 +144,9 @@ async fn shutdown_signal() {
             }
         }
     };
-
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {}
-        _ = terminate => {}
-    }
+    tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
     eprintln!("[http] shutdown signal received, draining active connections");
 }
 
@@ -214,8 +203,19 @@ async fn handle_axum_request(State(app): State<Arc<GatewayApp>>, req: Request) -
     }
 
     let clean_path = http_req.path.split('?').next().unwrap_or(&http_req.path);
-    if http_req.method == "GET" && clean_path == "/api/knowledge/events" {
-        return stream_knowledge_events(app, http_req).await;
+    if http_req.method == "GET" {
+        if clean_path == "/api/knowledge/events" {
+            return stream_knowledge_events(app, http_req).await;
+        }
+        if clean_path == "/api/chat/events" {
+            return stream_chat_events(app, http_req).await;
+        }
+        if let Some(topic) = clean_path.strip_prefix("/api/streams/") {
+            if !topic.is_empty() && app.redis_pool.is_some() {
+                let topic_owned = topic.to_string();
+                return stream_topic_events(app, http_req, topic_owned).await;
+            }
+        }
     }
 
     if let Some(conv_id) = resolve_live_chat_stream_conv_id(&http_req) {
@@ -268,10 +268,10 @@ fn to_axum_response(resp: HttpResponse) -> Response {
     response
 }
 
-fn sse_response_from_rx(rx: tokio::sync::mpsc::Receiver<Result<Bytes, io::Error>>) -> Response {
-    let body_stream = stream::unfold(rx, |mut rx| async move {
-        rx.recv().await.map(|item| (item, rx))
-    });
+fn sse_response_from_stream<S>(body_stream: S) -> Response
+where
+    S: Stream<Item = Result<Bytes, io::Error>> + Send + 'static,
+{
     let mut response = Response::new(Body::from_stream(body_stream));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
@@ -287,60 +287,28 @@ fn sse_response_from_rx(rx: tokio::sync::mpsc::Receiver<Result<Bytes, io::Error>
     response
 }
 
-/// Pure in-memory `std::io::Write` adapter pushing written chunks directly into a bounded
-/// `tokio::sync::mpsc::Sender<Bytes>` without allocating any loopback TCP sockets.
-struct ChannelWriter {
-    tx: tokio::sync::mpsc::Sender<Bytes>,
+fn sse_response_from_rx(rx: tokio::sync::mpsc::Receiver<Result<Bytes, io::Error>>) -> Response {
+    let body_stream = stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    sse_response_from_stream(body_stream)
 }
 
-impl Write for ChannelWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        self.tx
-            .blocking_send(Bytes::copy_from_slice(buf))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "SSE client disconnected"))?;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Bridges `GatewayApp::handle_stream_message_live` onto an async `axum::body::Body` stream
-/// via an in-memory [`ChannelWriter`] so Tokio worker threads are never blocked and no
-/// loopback TCP sockets are consumed.
+/// Streams pure SSE frames directly from `GatewayApp::handle_stream_message_live` into an
+/// async `axum::body::Body` stream without manual HTTP/1.1 or chunked framing.
 async fn stream_live_chat(app: Arc<GatewayApp>, http_req: HttpRequest, conv_id: String) -> Response {
-    let (raw_tx, mut raw_rx) = tokio::sync::mpsc::channel::<Bytes>(SSE_CHANNEL_CAPACITY);
-    let mut writer = ChannelWriter { tx: raw_tx };
-
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(SSE_CHANNEL_CAPACITY);
     let handle = tokio::task::spawn_blocking(move || {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.handle_stream_message_live(&http_req, &conv_id, &mut writer)
+            app.handle_stream_message_live(&http_req, &conv_id, |frame| {
+                tx.blocking_send(Ok(Bytes::copy_from_slice(frame.as_bytes())))
+                    .is_ok()
+            })
         }))
     });
 
-    // Wait for either the HTTP/1.1 SSE headers (stream started) or EOF (pre-stream error/panic).
-    let mut buf = Vec::with_capacity(4096);
-    let header_end = loop {
-        if let Some(pos) = find_header_end(&buf) {
-            break Some(pos);
-        }
-        match raw_rx.recv().await {
-            Some(chunk) => {
-                buf.extend_from_slice(&chunk);
-                if buf.len() > MAX_BRIDGE_HEADER_BYTES {
-                    break None;
-                }
-            }
-            None => break None,
-        }
-    };
-
-    let Some(body_start) = header_end else {
-        drop(raw_rx);
+    // Wait for the first SSE frame (confirms pre-stream auth/validation passed) or channel close.
+    let Some(first_frame) = rx.recv().await else {
         return match handle.await {
             Ok(Ok(Err(resp))) => to_axum_response(resp),
             Ok(Err(_)) => to_axum_response(HttpResponse::error(
@@ -351,7 +319,7 @@ async fn stream_live_chat(app: Arc<GatewayApp>, http_req: HttpRequest, conv_id: 
             Ok(Ok(Ok(()))) => to_axum_response(HttpResponse::error(
                 500,
                 "INTERNAL_ERROR",
-                "gateway stream ended before sending headers",
+                "gateway stream ended before sending SSE frames",
             )),
             Err(_) => to_axum_response(HttpResponse::error(
                 500,
@@ -361,41 +329,28 @@ async fn stream_live_chat(app: Arc<GatewayApp>, http_req: HttpRequest, conv_id: 
         };
     };
 
-    // Strip the HTTP/1.1 response head and stream decoded chunked SSE frames to Axum.
-    buf.drain(..body_start);
     drop(handle);
-
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(SSE_CHANNEL_CAPACITY);
-    tokio::spawn(pump_chunked_sse(raw_rx, buf, tx));
-
-    sse_response_from_rx(rx)
+    let body_stream = stream::once(async move { first_frame }).chain(stream::unfold(
+        rx,
+        |mut rx| async move { rx.recv().await.map(|item| (item, rx)) },
+    ));
+    sse_response_from_stream(body_stream)
 }
 
-/// Long-lived Axum SSE stream for `GET /api/knowledge/events`.
-/// Authenticates the caller, sends an immediate `ready` event, then incrementally tails
-/// `stream:knowledge:{uid}` from Redis with 15s keepalive heartbeats until disconnect.
-async fn stream_knowledge_events(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
-    let app_auth = app.clone();
-    let req_auth = http_req.clone();
-    let principal = match tokio::task::spawn_blocking(move || app_auth.authenticate(&req_auth)).await
-    {
-        Ok(Ok(p)) => p,
-        Ok(Err(resp)) => return to_axum_response(resp),
-        Err(_) => {
-            return to_axum_response(HttpResponse::error(
-                500,
-                "INTERNAL_ERROR",
-                "knowledge events authentication task failed",
-            ));
-        }
-    };
-
-    let stream_key = format!("stream:knowledge:{}", principal.user_id);
-    let mut last_id: Option<String> = http_req
-        .header("last-event-id")
+fn extract_last_event_id(req: &HttpRequest) -> Option<String> {
+    req.header("last-event-id")
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+}
 
+/// Generic long-lived SSE subscription backed by Redis `XREAD BLOCK` (15s blocking wait +
+/// keepalive heartbeat on timeout, zero polling).
+fn stream_redis_sse(
+    redis_pool: Option<RedisPool>,
+    stream_key: String,
+    after_id: Option<String>,
+    default_event_name: &'static str,
+) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(SSE_CHANNEL_CAPACITY);
     tokio::spawn(async move {
         if tx
@@ -408,66 +363,217 @@ async fn stream_knowledge_events(app: Arc<GatewayApp>, http_req: HttpRequest) ->
             return;
         }
 
-        let poll_interval = Duration::from_millis(KNOWLEDGE_SSE_POLL_INTERVAL_MS);
-        let keepalive_interval = Duration::from_secs(KNOWLEDGE_SSE_KEEPALIVE_SECS);
-        let mut last_activity = tokio::time::Instant::now();
+        let Some(pool) = redis_pool else {
+            let keepalive = Duration::from_secs(SSE_KEEPALIVE_SECS);
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    _ = tokio::time::sleep(keepalive) => {
+                        if tx
+                            .send(Ok(Bytes::from_static(b": keepalive\n\n")))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            return;
+        };
+
+        let mut cursor = if let Some(last_id) = after_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            let replay_pool = pool.clone();
+            let replay_key = stream_key.clone();
+            let replay_after = last_id.clone();
+            let mut next_cursor = last_id;
+            let replay_res = tokio::select! {
+                _ = tx.closed() => return,
+                res = tokio::task::spawn_blocking(move || {
+                    replay_pool.xrange_raw(&replay_key, Some(&replay_after), SSE_REPLAY_BATCH_LIMIT)
+                }) => res,
+            };
+            if let Ok(Ok(events)) = replay_res {
+                for (id, fields) in events {
+                    next_cursor = id.clone();
+                    let frame = format_sse_stream_event(&id, &fields, default_event_name);
+                    if tx.send(Ok(Bytes::from(frame))).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            next_cursor
+        } else {
+            "$".to_string()
+        };
 
         loop {
             if tx.is_closed() {
                 break;
             }
+            let block_pool = pool.clone();
+            let block_key = stream_key.clone();
+            let block_cursor = cursor.clone();
+            let read_res = tokio::select! {
+                _ = tx.closed() => break,
+                res = tokio::task::spawn_blocking(move || {
+                    block_pool.xread_block_raw(&block_key, &block_cursor, SSE_BLOCK_MS, SSE_XREAD_COUNT)
+                }) => res,
+            };
 
-            let mut drained_full_batch = false;
-            if let Some(pool) = app.redis_pool.clone() {
-                let key = stream_key.clone();
-                let cursor = last_id.clone();
-                let poll_res = tokio::task::spawn_blocking(move || {
-                    pool.xrange_raw(&key, cursor.as_deref(), 50)
-                })
-                .await;
-
-                if let Ok(Ok(events)) = poll_res {
-                    drained_full_batch = events.len() >= 50;
+            match read_res {
+                Ok(Ok(events)) if !events.is_empty() => {
                     for (id, fields) in events {
-                        last_id = Some(id.clone());
-                        let frame = format_knowledge_sse_event(&id, &fields);
+                        cursor = id.clone();
+                        let frame = format_sse_stream_event(&id, &fields, default_event_name);
                         if tx.send(Ok(Bytes::from(frame))).await.is_err() {
                             return;
                         }
-                        last_activity = tokio::time::Instant::now();
                     }
                 }
-            }
-
-            if drained_full_batch {
-                continue;
-            }
-
-            if last_activity.elapsed() >= keepalive_interval {
-                if tx
-                    .send(Ok(Bytes::from_static(b": keepalive\n\n")))
-                    .await
-                    .is_err()
-                {
-                    return;
+                Ok(Ok(_)) => {
+                    if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).await.is_err() {
+                        return;
+                    }
                 }
-                last_activity = tokio::time::Instant::now();
+                Ok(Err(err)) => {
+                    eprintln!("[sse] xread_block_raw error stream={} err={}", stream_key, err);
+                    tokio::select! {
+                        _ = tx.closed() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    }
+                    if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).await.is_err() {
+                        return;
+                    }
+                }
+                Err(_) => break,
             }
-
-            tokio::time::sleep(poll_interval).await;
         }
     });
 
     sse_response_from_rx(rx)
 }
 
-fn format_knowledge_sse_event(id: &str, fields: &[(String, String)]) -> String {
+fn verify_conv_access(
+    app: &GatewayApp,
+    conv_id: &str,
+    user_id: &str,
+    is_admin: bool,
+) -> Result<(), HttpResponse> {
+    app.conversations
+        .get_conversation_for_user(conv_id, user_id, is_admin)
+        .map(|_| ())
+        .map_err(|e| {
+            let code = if matches!(e, ConversationError::Forbidden) {
+                403
+            } else {
+                404
+            };
+            HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string())
+        })
+}
+
+async fn resolve_and_stream_sse<F>(
+    app: Arc<GatewayApp>,
+    http_req: HttpRequest,
+    resolver: F,
+) -> Response
+where
+    F: FnOnce(&GatewayApp, &HttpRequest) -> Result<(String, &'static str), HttpResponse>
+        + Send
+        + 'static,
+{
+    let app_auth = app.clone();
+    let req_auth = http_req.clone();
+    let resolved = tokio::task::spawn_blocking(move || resolver(&app_auth, &req_auth)).await;
+    let (stream_key, default_event) = match resolved {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(resp)) => return to_axum_response(resp),
+        Err(_) => {
+            return to_axum_response(HttpResponse::error(
+                500,
+                "INTERNAL_ERROR",
+                "sse authentication task failed",
+            ));
+        }
+    };
+    stream_redis_sse(
+        app.redis_pool.clone(),
+        stream_key,
+        extract_last_event_id(&http_req),
+        default_event,
+    )
+}
+
+async fn stream_knowledge_events(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
+    resolve_and_stream_sse(app, http_req, |app, req| {
+        let principal = app.authenticate(req)?;
+        Ok((
+            format!("stream:knowledge:{}", principal.user_id),
+            "document_status",
+        ))
+    })
+    .await
+}
+
+async fn stream_chat_events(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
+    resolve_and_stream_sse(app, http_req, |app, req| {
+        let principal = app.authenticate(req)?;
+        let conv_id = extract_query_param(&req.path, "thread_id")
+            .or_else(|| extract_query_param(&req.path, "conversation_id"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let stream_key = if let Some(cid) = conv_id {
+            verify_conv_access(app, &cid, &principal.user_id, principal.role == Role::Admin)?;
+            EventStreamHub::chat_stream_key(&cid)
+        } else {
+            format!("stream:chat:user:{}", principal.user_id)
+        };
+        Ok((stream_key, "chat_event"))
+    })
+    .await
+}
+
+async fn stream_topic_events(
+    app: Arc<GatewayApp>,
+    http_req: HttpRequest,
+    topic: String,
+) -> Response {
+    resolve_and_stream_sse(app, http_req, move |app, req| match topic.as_str() {
+        "updates" => Ok((
+            EventStreamHub::STREAM_SYSTEM_UPDATES.to_string(),
+            "android_release",
+        )),
+        "config" => {
+            app.authenticate(req)?;
+            Ok((
+                EventStreamHub::STREAM_CONFIG_REFRESH.to_string(),
+                "config_refresh",
+            ))
+        }
+        conv_id => {
+            let principal = app.authenticate(req)?;
+            verify_conv_access(app, conv_id, &principal.user_id, principal.role == Role::Admin)?;
+            Ok((EventStreamHub::chat_stream_key(conv_id), "chat_event"))
+        }
+    })
+    .await
+}
+
+fn format_sse_stream_event(
+    id: &str,
+    fields: &[(String, String)],
+    default_event_name: &str,
+) -> String {
     let event_name = fields
         .iter()
         .find(|(k, _)| k == "event")
         .map(|(_, v)| v.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("document_status");
+        .unwrap_or(default_event_name);
     let data = if let Some((_, raw_data)) = fields.iter().find(|(k, _)| k == "data") {
         raw_data.clone()
     } else {
@@ -482,114 +588,49 @@ fn format_knowledge_sse_event(id: &str, fields: &[(String, String)]) -> String {
     format!("id: {id}\nevent: {event_name}\ndata: {data}\n\n")
 }
 
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|idx| idx + 4)
-}
-
-async fn pump_chunked_sse(
-    mut raw_rx: tokio::sync::mpsc::Receiver<Bytes>,
-    mut buf: Vec<u8>,
-    tx: tokio::sync::mpsc::Sender<Result<Bytes, io::Error>>,
-) {
-    loop {
-        let line_end = loop {
-            if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
-                break Some(pos);
-            }
-            match raw_rx.recv().await {
-                Some(chunk) => {
-                    buf.extend_from_slice(&chunk);
-                    if buf.len() > MAX_BRIDGE_HEADER_BYTES {
-                        break None;
-                    }
-                }
-                None => break None,
-            }
-        };
-        let Some(line_end) = line_end else {
-            break;
-        };
-
-        let size_line = String::from_utf8_lossy(&buf[..line_end]);
-        let hex = size_line.trim().split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(hex, 16) else {
-            break;
-        };
-        buf.drain(..line_end + 2);
-        if chunk_len == 0 {
-            break;
-        }
-
-        let needed = chunk_len + 2;
-        while buf.len() < needed {
-            match raw_rx.recv().await {
-                Some(chunk) => buf.extend_from_slice(&chunk),
-                None => break,
-            }
-        }
-
-        let available = buf.len().min(chunk_len);
-        if available > 0 {
-            let payload = Bytes::copy_from_slice(&buf[..available]);
-            if tx.send(Ok(payload)).await.is_err() {
-                // Client disconnected; dropping `raw_rx` closes the channel so
-                // `ChannelWriter::write` returns BrokenPipe and stops early.
-                return;
-            }
-        }
-        let drain_len = buf.len().min(needed);
-        buf.drain(..drain_len);
-        if available < chunk_len {
-            break;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn channel_writer_streams_and_detects_disconnect() {
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Bytes>(4);
-        let mut writer = ChannelWriter { tx };
-        write_http_chunk(&mut writer, "data: hi\n\n").unwrap();
-        let mut received = Vec::new();
-        while let Ok(chunk) = rx.try_recv() {
-            received.extend_from_slice(&chunk);
-        }
-        assert_eq!(received, b"a\r\ndata: hi\n\n\r\n");
+    fn direct_sse_frame_channel_streams_and_detects_disconnect() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(4);
+        assert!(tx
+            .blocking_send(Ok(Bytes::from_static(b"event: delta\ndata: hi\n\n")))
+            .is_ok());
+        let received = rx.try_recv().unwrap().unwrap();
+        assert_eq!(received.as_ref(), b"event: delta\ndata: hi\n\n");
 
         drop(rx);
-        let err = writer.write(b"more").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(tx
+            .blocking_send(Ok(Bytes::from_static(b"event: delta\ndata: more\n\n")))
+            .is_err());
     }
 
     #[test]
-    fn format_knowledge_sse_event_handles_data_and_flat_fields() {
-        let unified = format_knowledge_sse_event(
+    fn format_sse_stream_event_handles_data_flat_and_default_event() {
+        let unified = format_sse_stream_event(
             "1-0",
             &[
                 ("event".into(), "knowledge_ingest".into()),
                 ("data".into(), r#"{"status":"ready"}"#.into()),
             ],
+            "document_status",
         );
         assert_eq!(
             unified,
             "id: 1-0\nevent: knowledge_ingest\ndata: {\"status\":\"ready\"}\n\n"
         );
 
-        let flat = format_knowledge_sse_event(
+        let flat = format_sse_stream_event(
             "2-0",
             &[
-                ("event".into(), "knowledge_ingest".into()),
                 ("doc_id".into(), "d1".into()),
                 ("status".into(), "ready".into()),
             ],
+            "document_status",
         );
-        assert!(flat.starts_with("id: 2-0\nevent: knowledge_ingest\ndata: {"));
+        assert!(flat.starts_with("id: 2-0\nevent: document_status\ndata: {"));
         assert!(flat.contains("\"doc_id\":\"d1\""));
         assert!(flat.contains("\"status\":\"ready\""));
     }

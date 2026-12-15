@@ -1,10 +1,14 @@
 //! Pooled PostgreSQL client backed by `r2d2` + `r2d2_postgres` + `postgres`
-//! with SimpleQuery execution and safe SQL literal / bytea encoding helpers.
+//! with Extended Query (`$1/$2` parameter binding), SimpleQuery execution,
+//! and safe SQL literal / bytea encoding helpers.
 
+use std::error::Error as StdError;
 use std::fmt;
+use std::net::IpAddr;
 use std::time::Duration;
 
-use postgres::{Config as PostgresConfig, NoTls, SimpleQueryMessage};
+use postgres::types::{FromSql, ToSql, Type};
+use postgres::{Config as PostgresConfig, NoTls, Row as PostgresRow, SimpleQueryMessage};
 use r2d2::Pool;
 use r2d2_postgres::PostgresConnectionManager;
 
@@ -207,6 +211,184 @@ pub fn pg_decode_bytea(raw: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Wrapper implementing `postgres::types::FromSql` for all common PostgreSQL wire types,
+/// converting binary-encoded Extended Query column values into canonical [`PgRow`] strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PgTextCell(String);
+
+impl<'a> FromSql<'a> for PgTextCell {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn StdError + Sync + Send>> {
+        decode_pg_binary_value(ty, raw)
+            .map(Self)
+            .map_err(|msg| Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, msg)) as _)
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+const PG_EPOCH_UNIX_SECS: i128 = 946_684_800; // 2000-01-01T00:00:00Z
+const PG_EPOCH_UNIX_DAYS: i64 = 10_957;
+
+fn civil_from_unix_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+fn format_pg_timestamp_micros(pg_micros: i64, with_tz: bool) -> String {
+    let unix_micros = i128::from(pg_micros) + PG_EPOCH_UNIX_SECS * 1_000_000;
+    let total_secs = unix_micros.div_euclid(1_000_000);
+    let sub_micros = unix_micros.rem_euclid(1_000_000) as u32;
+    let unix_days = total_secs.div_euclid(86_400) as i64;
+    let secs_of_day = total_secs.rem_euclid(86_400) as u32;
+    let (year, month, day) = civil_from_unix_days(unix_days);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let tz = if with_tz { "Z" } else { "" };
+    if sub_micros == 0 {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}",
+            year, month, day, hour, minute, second, tz
+        )
+    } else {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}{}",
+            year, month, day, hour, minute, second, sub_micros, tz
+        )
+    }
+}
+
+fn format_pg_date_days(pg_days: i32) -> String {
+    let (year, month, day) = civil_from_unix_days(i64::from(pg_days) + PG_EPOCH_UNIX_DAYS);
+    format!("{:04}-{:02}-{:02}", year, month, day)
+}
+
+fn format_pg_uuid(raw: &[u8]) -> Result<String, String> {
+    if raw.len() != 16 {
+        return Err(format!("invalid uuid binary length: {}", raw.len()));
+    }
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        raw[0], raw[1], raw[2], raw[3],
+        raw[4], raw[5],
+        raw[6], raw[7],
+        raw[8], raw[9],
+        raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+    ))
+}
+
+/// Decode a PostgreSQL Extended Query binary column value into a [`PgRow`] string.
+pub(crate) fn decode_pg_binary_value(ty: &Type, raw: &[u8]) -> Result<String, String> {
+    match *ty {
+        Type::BOOL => {
+            let v = bool::from_sql(ty, raw).map_err(|e| format!("decode bool failed: {}", e))?;
+            Ok(if v { "t".to_string() } else { "f".to_string() })
+        }
+        Type::INT2 => i16::from_sql(ty, raw)
+            .map(|v| v.to_string())
+            .map_err(|e| format!("decode int2 failed: {}", e)),
+        Type::INT4 => i32::from_sql(ty, raw)
+            .map(|v| v.to_string())
+            .map_err(|e| format!("decode int4 failed: {}", e)),
+        Type::INT8 => i64::from_sql(ty, raw)
+            .map(|v| v.to_string())
+            .map_err(|e| format!("decode int8 failed: {}", e)),
+        Type::OID => u32::from_sql(ty, raw)
+            .map(|v| v.to_string())
+            .map_err(|e| format!("decode oid failed: {}", e)),
+        Type::FLOAT4 => f32::from_sql(ty, raw)
+            .map(|v| v.to_string())
+            .map_err(|e| format!("decode float4 failed: {}", e)),
+        Type::FLOAT8 => f64::from_sql(ty, raw)
+            .map(|v| v.to_string())
+            .map_err(|e| format!("decode float8 failed: {}", e)),
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN | Type::JSON => {
+            Ok(String::from_utf8_lossy(raw).into_owned())
+        }
+        Type::JSONB => {
+            // PostgreSQL binary JSONB prepends a 1-byte version tag (0x01) before UTF-8 JSON.
+            let body = if raw.first() == Some(&1) {
+                &raw[1..]
+            } else {
+                raw
+            };
+            Ok(String::from_utf8_lossy(body).into_owned())
+        }
+        Type::UUID => format_pg_uuid(raw),
+        Type::BYTEA => Ok(format!("\\x{}", hex_encode(raw))),
+        Type::TIMESTAMPTZ => {
+            let bytes: [u8; 8] = raw
+                .try_into()
+                .map_err(|_| format!("invalid timestamptz binary length: {}", raw.len()))?;
+            Ok(format_pg_timestamp_micros(i64::from_be_bytes(bytes), true))
+        }
+        Type::TIMESTAMP => {
+            let bytes: [u8; 8] = raw
+                .try_into()
+                .map_err(|_| format!("invalid timestamp binary length: {}", raw.len()))?;
+            Ok(format_pg_timestamp_micros(i64::from_be_bytes(bytes), false))
+        }
+        Type::DATE => {
+            let bytes: [u8; 4] = raw
+                .try_into()
+                .map_err(|_| format!("invalid date binary length: {}", raw.len()))?;
+            Ok(format_pg_date_days(i32::from_be_bytes(bytes)))
+        }
+        Type::INET => IpAddr::from_sql(ty, raw)
+            .map(|ip| ip.to_string())
+            .map_err(|e| format!("decode inet failed: {}", e)),
+        _ => match std::str::from_utf8(raw) {
+            Ok(s) => Ok(s.to_string()),
+            Err(_) => Ok(format!("\\x{}", hex_encode(raw))),
+        },
+    }
+}
+
+fn format_pg_error(e: &postgres::Error) -> String {
+    if let Some(db) = e.as_db_error() {
+        format!(
+            "pg query error ({}): {}{}",
+            db.code().code(),
+            db.message(),
+            db.detail()
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default()
+        )
+    } else {
+        format!("pg query error: {}", e)
+    }
+}
+
+fn postgres_row_to_pg_row(row: &PostgresRow) -> Result<PgRow, String> {
+    let cols = row.columns();
+    let mut columns = Vec::with_capacity(cols.len());
+    let mut values = Vec::with_capacity(cols.len());
+    for (idx, col) in cols.iter().enumerate() {
+        columns.push(col.name().to_string());
+        let cell: Option<PgTextCell> = row.try_get(idx).map_err(|e| {
+            format!(
+                "pg decode column '{}' ({}) failed: {}",
+                col.name(),
+                col.type_().name(),
+                e
+            )
+        })?;
+        values.push(cell.map(|c| c.0));
+    }
+    Ok(PgRow { columns, values })
+}
+
 /// Thread-safe pooled PostgreSQL client (`r2d2` + `r2d2_postgres`).
 #[derive(Clone)]
 pub struct PgClient {
@@ -262,20 +444,7 @@ impl PgClient {
             .pool
             .get()
             .map_err(|e| format!("pg pool get {}:{}: {}", self.config.host, self.config.port, e))?;
-        let messages = conn.simple_query(sql).map_err(|e| {
-            if let Some(db) = e.as_db_error() {
-                format!(
-                    "pg query error ({}): {}{}",
-                    db.code().code(),
-                    db.message(),
-                    db.detail()
-                        .map(|d| format!(" ({d})"))
-                        .unwrap_or_default()
-                )
-            } else {
-                format!("pg query error: {}", e)
-            }
-        })?;
+        let messages = conn.simple_query(sql).map_err(|e| format_pg_error(&e))?;
 
         let mut rows = Vec::new();
         for msg in messages {
@@ -292,6 +461,39 @@ impl PgClient {
             }
         }
         Ok(rows)
+    }
+
+    /// Execute a parameterized PostgreSQL Extended Query (`$1`, `$2`, ...) using
+    /// protocol-level parameter binding and return rows converted into [`PgRow`].
+    pub fn query_params(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<PgRow>, String> {
+        let mut conn = self
+            .pool
+            .get()
+            .map_err(|e| format!("pg pool get {}:{}: {}", self.config.host, self.config.port, e))?;
+        let pg_rows = conn.query(sql, params).map_err(|e| format_pg_error(&e))?;
+        let mut rows = Vec::with_capacity(pg_rows.len());
+        for row in pg_rows {
+            rows.push(postgres_row_to_pg_row(&row)?);
+        }
+        Ok(rows)
+    }
+
+    /// Execute a parameterized PostgreSQL Extended Query DML/DDL statement (`$1`, `$2`, ...)
+    /// and return the number of affected rows.
+    pub fn execute_params(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, String> {
+        let mut conn = self
+            .pool
+            .get()
+            .map_err(|e| format!("pg pool get {}:{}: {}", self.config.host, self.config.port, e))?;
+        conn.execute(sql, params).map_err(|e| format_pg_error(&e))
     }
 }
 
@@ -332,5 +534,86 @@ mod tests {
         let (connections, idle) = client.pool_status();
         assert_eq!(connections, 0);
         assert_eq!(idle, 0);
+    }
+
+    #[test]
+    fn decodes_extended_query_binary_types_into_pg_row_strings() {
+        assert_eq!(decode_pg_binary_value(&Type::BOOL, &[1]).unwrap(), "t");
+        assert_eq!(decode_pg_binary_value(&Type::BOOL, &[0]).unwrap(), "f");
+        assert_eq!(
+            decode_pg_binary_value(&Type::INT2, &42_i16.to_be_bytes()).unwrap(),
+            "42"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::INT4, &(-12345_i32).to_be_bytes()).unwrap(),
+            "-12345"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::INT8, &9_876_543_210_i64.to_be_bytes()).unwrap(),
+            "9876543210"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::FLOAT4, &1.5_f32.to_be_bytes()).unwrap(),
+            "1.5"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::FLOAT8, &3.25_f64.to_be_bytes()).unwrap(),
+            "3.25"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::TEXT, b"hello world").unwrap(),
+            "hello world"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::VARCHAR, b"varchar-val").unwrap(),
+            "varchar-val"
+        );
+
+        let uuid_bytes: [u8; 16] = [
+            0x55, 0x0e, 0x84, 0x00, 0xe2, 0x9b, 0x41, 0xd4, 0xa7, 0x16, 0x44, 0x66, 0x55, 0x44,
+            0x00, 0x00,
+        ];
+        assert_eq!(
+            decode_pg_binary_value(&Type::UUID, &uuid_bytes).unwrap(),
+            "550e8400-e29b-41d4-a716-446655440000"
+        );
+        assert!(decode_pg_binary_value(&Type::UUID, &[1, 2, 3]).is_err());
+
+        // JSON and JSONB (with 0x01 version prefix)
+        assert_eq!(
+            decode_pg_binary_value(&Type::JSON, br#"{"a":1}"#).unwrap(),
+            r#"{"a":1}"#
+        );
+        let mut jsonb_raw = vec![0x01];
+        jsonb_raw.extend_from_slice(br#"{"k":"v"}"#);
+        assert_eq!(
+            decode_pg_binary_value(&Type::JSONB, &jsonb_raw).unwrap(),
+            r#"{"k":"v"}"#
+        );
+
+        // BYTEA matches SimpleQuery `\x...` format and round-trips through pg_decode_bytea
+        let bytea_str = decode_pg_binary_value(&Type::BYTEA, b"\xde\xad\xbe\xef").unwrap();
+        assert_eq!(bytea_str, "\\xdeadbeef");
+        assert_eq!(pg_decode_bytea(&bytea_str), Some(vec![0xde, 0xad, 0xbe, 0xef]));
+
+        // TIMESTAMPTZ / TIMESTAMP / DATE (PG epoch 2000-01-01T00:00:00Z)
+        assert_eq!(
+            decode_pg_binary_value(&Type::TIMESTAMPTZ, &0_i64.to_be_bytes()).unwrap(),
+            "2000-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::TIMESTAMP, &1_500_000_i64.to_be_bytes()).unwrap(),
+            "2000-01-01T00:00:01.500000"
+        );
+        assert_eq!(
+            decode_pg_binary_value(&Type::DATE, &0_i32.to_be_bytes()).unwrap(),
+            "2000-01-01"
+        );
+
+        // PgTextCell accepts arbitrary PostgreSQL types and parses via FromSql
+        assert!(PgTextCell::accepts(&Type::JSONB));
+        assert!(PgTextCell::accepts(&Type::UUID));
+        let cell = PgTextCell::from_sql(&Type::INT4, &77_i32.to_be_bytes()).unwrap();
+        assert_eq!(cell.0, "77");
     }
 }
