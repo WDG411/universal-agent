@@ -68,12 +68,12 @@ fun TtsTab(
                             fontWeight = FontWeight.SemiBold,
                         )
                         ConsoleStatusPill(
-                            text = when {
+                            label = when {
                                 live?.loaded == true && !transitioning -> "运行中"
                                 transitioning -> "加载/切换中"
                                 else -> "未就绪"
                             },
-                            positive = live?.loaded == true && !transitioning,
+                            active = live?.loaded == true && !transitioning,
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -106,7 +106,7 @@ fun TtsTab(
 
         items(ttsEngines?.engines.orEmpty(), key = { it.id }) { engine ->
             val isConfigured = engine.id == activeEngine
-            val isLive = engine.id == live?.engine && live.loaded
+            val isLive = live?.loaded == true && engine.id == live.engine
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 tonalElevation = if (isConfigured) 3.dp else 1.dp,
