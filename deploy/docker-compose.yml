@@ -1,5 +1,5 @@
 # 本地与生产中间件编排栈：PostgreSQL 16、Redis 7、MinIO、Milvus（含 etcd）、RabbitMQ 3-management、LiveKit SFU。
-# 所有宿主机端口严格仅绑定 127.0.0.1 回环地址，每个服务均配置 healthcheck。
+# 所有宿主机端口严格仅绑定 127.0.0.1 回环地址，不启用容器定时轮询 healthcheck 以避免空载频繁唤醒 CPU。
 
 services:
   postgres:
@@ -14,11 +14,6 @@ services:
     volumes:
       - agent_react_pg_data:/var/lib/postgresql/data
       - ./migrations/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 5s
-      timeout: 5s
-      retries: 10
     restart: unless-stopped
     networks:
       - agent-react-net
@@ -34,11 +29,6 @@ services:
     command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     volumes:
       - agent_react_redis_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
     restart: unless-stopped
     networks:
       - agent-react-net
@@ -54,11 +44,6 @@ services:
     command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
     volumes:
       - agent_react_etcd_data:/etcd
-    healthcheck:
-      test: ["CMD", "etcdctl", "endpoint", "health"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
     restart: unless-stopped
     networks:
       - agent-react-net
@@ -75,11 +60,6 @@ services:
       - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - agent_react_minio_data:/minio_data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
     restart: unless-stopped
     networks:
       - agent-react-net
@@ -88,10 +68,8 @@ services:
     image: milvusdb/milvus:v3.0.0
     container_name: agent-react-milvus
     depends_on:
-      etcd:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+      - etcd
+      - minio
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
@@ -103,11 +81,6 @@ services:
       - "127.0.0.1:${MILVUS_HEALTH_PORT:-9091}:9091"
     volumes:
       - agent_react_milvus_data:/var/lib/milvus
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
-      interval: 15s
-      timeout: 10s
-      retries: 15
     restart: unless-stopped
     networks:
       - agent-react-net
@@ -123,11 +96,6 @@ services:
       - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     volumes:
       - agent_react_rabbitmq_data:/var/lib/rabbitmq
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
     restart: unless-stopped
     networks:
       - agent-react-net
@@ -142,11 +110,6 @@ services:
       - "127.0.0.1:${LIVEKIT_HTTP_PORT:-7880}:7880"
       - "127.0.0.1:${LIVEKIT_TCP_PORT:-7881}:7881"
       - "127.0.0.1:${LIVEKIT_UDP_PORT:-7882}:7882/udp"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:7880/ >/dev/null 2>&1 || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
     restart: unless-stopped
     networks:
       - agent-react-net
