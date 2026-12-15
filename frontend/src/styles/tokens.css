@@ -107,7 +107,7 @@
   --shadow-float: 0 12px 28px -6px rgb(0 0 0 / 0.42), 0 4px 10px -2px rgb(0 0 0 / 0.28);
 }
 
-@theme {
+@theme inline {
   /* Color Mappings */
   --color-primary: var(--color-primary);
   --color-on-primary: var(--color-on-primary);

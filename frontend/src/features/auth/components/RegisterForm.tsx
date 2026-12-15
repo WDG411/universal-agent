@@ -112,9 +112,9 @@ export function RegisterForm() {
   }
 
   return (
-    <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-4">
-      <div>
-        <label htmlFor="auth-username" className="mb-1.5 block text-xs font-medium text-on-surface">
+    <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <label htmlFor="auth-username" className="text-[12px] leading-[16px] font-medium text-on-surface">
           用户名
         </label>
         <div className="relative">
@@ -135,7 +135,7 @@ export function RegisterForm() {
             autoFocus
             autoComplete="username"
             className={cn(
-              'h-11 w-full rounded-xl border bg-surface-container-low/70 px-3.5 pr-9 text-sm text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-high',
+              'w-full rounded-[16px] border bg-surface-container-low py-3 pr-9 pl-4 text-[14px] leading-[20px] text-on-surface placeholder:text-on-surface-variant transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-lowest',
               inputToneClass(Boolean(fieldErrors.username), usernameStatus === 'available'),
             )}
           />
@@ -150,14 +150,14 @@ export function RegisterForm() {
         ) : null}
       </div>
 
-      <div>
-        <label htmlFor="auth-email" className="mb-1.5 block text-xs font-medium text-on-surface">
+      <div className="flex flex-col gap-1">
+        <label htmlFor="auth-email" className="text-[12px] leading-[16px] font-medium text-on-surface">
           邮箱
         </label>
         <div className="relative">
           <Mail
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-on-surface-variant"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-on-surface-variant"
           />
           <input
             id="auth-email"
@@ -176,7 +176,7 @@ export function RegisterForm() {
             placeholder="name@example.com"
             autoComplete="email"
             className={cn(
-              'h-11 w-full rounded-xl border bg-surface-container-low/70 pr-9 pl-10 text-sm text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-high',
+              'w-full rounded-[16px] border bg-surface-container-low py-3 pr-9 pl-9 text-[14px] leading-[20px] text-on-surface placeholder:text-on-surface-variant transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-lowest',
               inputToneClass(Boolean(fieldErrors.email), emailStatus === 'available'),
             )}
           />
@@ -193,11 +193,11 @@ export function RegisterForm() {
         ) : null}
       </div>
 
-      <div>
-        <label htmlFor="auth-email-code" className="mb-1.5 block text-xs font-medium text-on-surface">
+      <div className="flex flex-col gap-1">
+        <label htmlFor="auth-email-code" className="text-[12px] leading-[16px] font-medium text-on-surface">
           邮箱验证码
         </label>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
           <input
             id="auth-email-code"
             type="text"
@@ -214,7 +214,7 @@ export function RegisterForm() {
             maxLength={6}
             autoComplete="one-time-code"
             className={cn(
-              'h-11 min-w-0 flex-1 rounded-xl border bg-surface-container-low/70 px-3 font-mono text-sm tracking-widest text-on-surface placeholder:font-sans placeholder:tracking-normal placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 sm:px-3.5 dark:bg-surface-container dark:focus:bg-surface-container-high',
+              'min-w-0 flex-1 rounded-[16px] border bg-surface-container-low px-4 py-3 font-mono text-[13px] leading-[18px] tracking-widest text-on-surface placeholder:font-sans placeholder:tracking-normal placeholder:text-on-surface-variant transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-lowest',
               inputToneClass(Boolean(fieldErrors.emailCode)),
             )}
           />
@@ -228,7 +228,7 @@ export function RegisterForm() {
                 onFormError: setFormError,
               })
             }
-            className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-outline-variant bg-surface-container-lowest px-3 text-xs font-medium whitespace-nowrap text-primary transition-colors hover:border-primary hover:bg-primary/8 disabled:cursor-not-allowed disabled:bg-surface-container disabled:text-on-surface-variant/50 sm:px-3.5 dark:bg-surface-container"
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[16px] border border-outline-variant bg-surface-container-lowest px-4 py-3 text-[12px] leading-[16px] font-medium whitespace-nowrap text-primary transition-colors hover:border-primary hover:bg-secondary-container disabled:cursor-not-allowed disabled:bg-surface-container disabled:text-on-surface-variant/50 dark:bg-surface-container"
           >
             {sendingCode ? (
               <Loader2 className="size-3.5 animate-spin" />
@@ -287,7 +287,7 @@ export function RegisterForm() {
       <button
         type="submit"
         disabled={submitting || passwordMismatch || usernameStatus === 'taken' || emailStatus === 'taken'}
-        className="group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary text-[13px] font-medium text-on-primary shadow-subtle transition-colors duration-150 hover:bg-primary-container hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:bg-surface-container-high disabled:text-on-surface-variant/50"
+        className="group mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary px-6 py-3 text-[14px] leading-[20px] font-semibold text-on-primary transition-colors duration-150 hover:bg-primary-container hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:bg-surface-container-high disabled:text-on-surface-variant/50"
       >
         {submitting ? (
           <>

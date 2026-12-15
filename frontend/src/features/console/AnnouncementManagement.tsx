@@ -137,9 +137,9 @@ export function AnnouncementManagement() {
         enableSorting: false,
         meta: { widthClass: 'w-[40%]' } satisfies DataTableColumnMeta,
         cell: ({ row }) => (
-          <div className="mx-auto max-w-[340px] space-y-0.5 text-center">
-            <div className="truncate text-[13px] font-medium text-on-surface">{row.original.title}</div>
-            <div className="truncate text-xs text-on-surface-variant">{row.original.content}</div>
+          <div className="w-full min-w-0 space-y-0.5 text-center">
+            <div className="truncate text-[13px] font-medium text-on-surface" title={row.original.title}>{row.original.title}</div>
+            <div className="truncate text-xs text-on-surface-variant" title={row.original.content}>{row.original.content}</div>
           </div>
         ),
       },

@@ -69,11 +69,11 @@ export function PasswordField({
   const errorId = `${id}-error`;
 
   return (
-    <div>
-      <label htmlFor={id} className="mb-1.5 block text-xs font-medium text-on-surface">
+    <div className="flex flex-col gap-1">
+      <label htmlFor={id} className="text-[12px] leading-[16px] font-medium text-on-surface">
         {label}
       </label>
-      <div className="relative">
+      <div className="relative flex items-center">
         <input
           id={id}
           type={visible ? 'text' : 'password'}
@@ -85,7 +85,7 @@ export function PasswordField({
           placeholder={placeholder}
           autoComplete={autoComplete}
           className={cn(
-            'h-11 w-full rounded-xl border bg-surface-container-low/70 px-3.5 pr-10 text-sm text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-high',
+            'w-full rounded-[16px] border bg-surface-container-low py-3 pr-11 pl-4 text-[14px] leading-[20px] text-on-surface placeholder:text-on-surface-variant transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-lowest',
             inputToneClass(Boolean(error)),
           )}
         />
@@ -93,7 +93,7 @@ export function PasswordField({
           type="button"
           aria-label={visible ? toggleHideLabel : toggleShowLabel}
           onClick={() => setVisible((prev) => !prev)}
-          className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-on-surface-variant transition-colors hover:text-primary"
+          className="absolute right-2 inline-flex size-8 cursor-pointer items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container-high"
         >
           {visible ? <EyeOff className="size-4.5" /> : <Eye className="size-4.5" />}
         </button>

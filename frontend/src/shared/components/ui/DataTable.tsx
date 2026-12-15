@@ -1,6 +1,6 @@
-// 系统统一数据表格组件：严格遵循 border-separate border-spacing-0 网格分割线契约与暖纸面/暖炭黑令牌。
+// 系统统一数据表格组件：支持左右拖拽调整列宽（双击重置）、粘性表头、网格分割线与紧凑自然空态。
 
-import { useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import {
   flexRender,
   getCoreRowModel,
@@ -11,7 +11,7 @@ import {
   type PaginationState,
   type SortingState,
 } from '@tanstack/react-table';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Inbox, RotateCcw, Search } from 'lucide-react';
 import { cn } from '@/shared/lib/cn';
 import { ColumnFilter, type TableColumnFilter } from './ColumnFilter';
 import { Select } from './Select';
@@ -37,6 +37,8 @@ export interface DataTableProps<T> {
 
 const PAGE_SIZES = [10, 20, 50, 100] as const;
 const EMPTY_FILTERS: TableColumnFilter<never>[] = [];
+const MIN_COLUMN_WIDTH = 72;
+const MAX_COLUMN_WIDTH = 1200;
 
 function buildPageNumbers(current: number, totalPages: number): (number | 'ellipsis')[] {
   if (totalPages <= 7) {
@@ -84,7 +86,17 @@ export function DataTable<T>({
     pageIndex: 0,
     pageSize: defaultPageSize,
   });
+  const [columnWidths, setColumnWidths] = useState<Record<string, number> | null>(null);
+  const [resizingColumnId, setResizingColumnId] = useState<string | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const cleanupResizeRef = useRef<(() => void) | null>(null);
   const needle = searchText ? query.trim().toLocaleLowerCase() : '';
+
+  useEffect(() => {
+    return () => {
+      cleanupResizeRef.current?.();
+    };
+  }, []);
 
   const filterMap = useMemo(
     () => new Map(filters.map((filter) => [filter.column, filter])),
@@ -126,14 +138,90 @@ export function DataTable<T>({
     getRowId,
   });
 
+  const leafColumns = table.getAllLeafColumns();
+  const isResized = columnWidths !== null && leafColumns.every((column) => typeof columnWidths[column.id] === 'number');
+  const totalResizedWidth = isResized
+    ? leafColumns.reduce((sum, column) => sum + (columnWidths[column.id] ?? 120), 0)
+    : undefined;
+
+  const handleResetFilters = useCallback(() => {
+    setQuery('');
+    setSelectedFilters({});
+    setPagination((prev) => (prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 }));
+  }, []);
+
+  const handleResetColumnWidths = useCallback(() => {
+    setColumnWidths(null);
+  }, []);
+
+  const handleResizeStart = useCallback(
+    (columnId: string, event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      const tableEl = tableRef.current;
+      if (!tableEl) return;
+
+      const measured: Record<string, number> = {};
+      if (columnWidths && leafColumns.every((col) => typeof columnWidths[col.id] === 'number')) {
+        for (const col of leafColumns) {
+          measured[col.id] = columnWidths[col.id] ?? 140;
+        }
+      } else {
+        const headerCells = tableEl.querySelectorAll<HTMLTableCellElement>('thead tr:first-child th');
+        leafColumns.forEach((col, index) => {
+          const rectWidth = headerCells[index]?.getBoundingClientRect().width ?? 140;
+          measured[col.id] = Math.max(MIN_COLUMN_WIDTH, Math.round(rectWidth));
+        });
+      }
+
+      const startX = event.clientX;
+      const startWidth = measured[columnId] ?? 140;
+      setColumnWidths(measured);
+      setResizingColumnId(columnId);
+
+      const previousCursor = document.body.style.cursor;
+      const previousUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const handlePointerMove = (moveEvent: PointerEvent) => {
+        const delta = moveEvent.clientX - startX;
+        const nextWidth = Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, Math.round(startWidth + delta)));
+        setColumnWidths((prev) => ({
+          ...(prev ?? measured),
+          [columnId]: nextWidth,
+        }));
+      };
+
+      const stopResize = () => {
+        window.removeEventListener('pointermove', handlePointerMove);
+        window.removeEventListener('pointerup', stopResize);
+        window.removeEventListener('pointercancel', stopResize);
+        document.body.style.cursor = previousCursor;
+        document.body.style.userSelect = previousUserSelect;
+        setResizingColumnId(null);
+        cleanupResizeRef.current = null;
+      };
+
+      cleanupResizeRef.current?.();
+      cleanupResizeRef.current = stopResize;
+
+      window.addEventListener('pointermove', handlePointerMove);
+      window.addEventListener('pointerup', stopResize);
+      window.addEventListener('pointercancel', stopResize);
+    },
+    [columnWidths, leafColumns],
+  );
+
   const rows = table.getRowModel().rows;
   const pageItems = buildPageNumbers(currentPage, pageCount);
-  const showToolbar = Boolean(searchText || action);
+  const showToolbar = Boolean(searchText || action || isResized);
 
   return (
     <div
       className={cn(
-        'flex min-h-[340px] min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle sm:min-h-[420px] dark:bg-surface-container-low',
+        'flex min-w-0 flex-col overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle dark:bg-surface-container-low',
         maxHeightClass,
       )}
     >
@@ -160,16 +248,43 @@ export function DataTable<T>({
               />
             </label>
           )}
-          {action && <div className="shrink-0">{action}</div>}
+          <div className="flex shrink-0 items-center gap-2">
+            {isResized && (
+              <button
+                type="button"
+                onClick={handleResetColumnWidths}
+                title="恢复默认列宽"
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-outline-variant bg-surface-container-low px-2.5 text-xs font-medium text-on-surface-variant transition-colors hover:border-outline hover:bg-surface-container hover:text-on-surface"
+              >
+                <RotateCcw aria-hidden="true" className="size-3" />
+                <span>重置列宽</span>
+              </button>
+            )}
+            {action}
+          </div>
         </div>
       )}
 
       <div className="relative min-h-0 flex-1 overflow-auto overscroll-x-contain">
-        <table className={cn('w-full border-separate border-spacing-0 text-center', minTableWidthClass)}>
+        <table
+          ref={tableRef}
+          style={isResized && totalResizedWidth ? { width: `${totalResizedWidth}px`, minWidth: '100%' } : undefined}
+          className={cn(
+            'table-fixed border-separate border-spacing-0 text-center',
+            !isResized && cn('w-full', minTableWidthClass),
+          )}
+        >
           <colgroup>
-            {table.getAllLeafColumns().map((column) => {
+            {leafColumns.map((column) => {
               const meta = column.columnDef.meta as DataTableColumnMeta | undefined;
-              return <col key={column.id} className={meta?.widthClass} />;
+              const customWidth = isResized ? columnWidths[column.id] : undefined;
+              return (
+                <col
+                  key={column.id}
+                  className={isResized ? undefined : meta?.widthClass}
+                  style={customWidth ? { width: `${customWidth}px` } : undefined}
+                />
+              );
             })}
           </colgroup>
           <thead className="sticky top-0 z-10 bg-surface-container-low dark:bg-surface-container">
@@ -180,31 +295,32 @@ export function DataTable<T>({
                   const sortState = header.column.getIsSorted();
                   const columnFilter = filterMap.get(header.column.id);
                   const selected = selectedFilters[header.column.id] ?? [];
+                  const isResizing = resizingColumnId === header.column.id;
 
                   return (
                     <th
                       key={header.id}
                       scope="col"
-                      className="h-10 border-r border-b border-outline-variant px-2.5 text-center text-xs font-semibold whitespace-nowrap text-on-surface-variant select-none last:border-r-0 sm:h-11 sm:px-4"
+                      className="group/th relative h-10 overflow-hidden border-r border-b border-outline-variant px-2.5 text-center text-xs font-semibold whitespace-nowrap text-on-surface-variant select-none last:border-r-0 sm:h-11 sm:px-4"
                     >
-                      <div className="inline-flex items-center justify-center gap-1">
+                      <div className="inline-flex max-w-full items-center justify-center gap-1 overflow-hidden">
                         {canSort ? (
                           <button
                             type="button"
                             onClick={header.column.getToggleSortingHandler()}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-1 text-xs font-semibold text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface"
+                            className="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded px-1.5 py-1 text-xs font-semibold text-on-surface-variant transition-colors hover:bg-surface-container-high hover:text-on-surface"
                           >
-                            {flexRender(header.column.columnDef.header, header.getContext())}
+                            <span className="truncate">{flexRender(header.column.columnDef.header, header.getContext())}</span>
                             {sortState === 'asc' ? (
-                              <ArrowUp aria-hidden="true" className="size-3.5 text-primary" />
+                              <ArrowUp aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
                             ) : sortState === 'desc' ? (
-                              <ArrowDown aria-hidden="true" className="size-3.5 text-primary" />
+                              <ArrowDown aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
                             ) : (
-                              <ArrowUpDown aria-hidden="true" className="size-3.5 text-on-surface-variant/60" />
+                              <ArrowUpDown aria-hidden="true" className="size-3.5 shrink-0 text-on-surface-variant/60" />
                             )}
                           </button>
                         ) : (
-                          <span>{flexRender(header.column.columnDef.header, header.getContext())}</span>
+                          <span className="truncate">{flexRender(header.column.columnDef.header, header.getContext())}</span>
                         )}
                         {columnFilter && columnFilter.options.length > 0 && (
                           <ColumnFilter
@@ -217,6 +333,30 @@ export function DataTable<T>({
                             }}
                           />
                         )}
+                      </div>
+
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="左右拖动调整列宽，双击恢复默认宽度"
+                        title="左右拖动调整列宽（双击重置）"
+                        onPointerDown={(event) => handleResizeStart(header.column.id, event)}
+                        onDoubleClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          handleResetColumnWidths();
+                        }}
+                        className="group/resizer absolute top-0 right-0 z-20 flex h-full w-2.5 cursor-col-resize touch-none items-center justify-end select-none"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'h-full w-0.5 transition-colors duration-150',
+                            isResizing
+                              ? 'bg-primary'
+                              : 'bg-transparent group-hover/resizer:bg-primary/70',
+                          )}
+                        />
                       </div>
                     </th>
                   );
@@ -238,7 +378,7 @@ export function DataTable<T>({
                       <td
                         key={cell.id}
                         className={cn(
-                          'border-r border-outline-variant/80 px-2.5 py-2.5 text-center align-middle text-on-surface last:border-r-0 sm:px-4 sm:py-3',
+                          'overflow-hidden border-r border-outline-variant/80 px-2.5 py-2.5 text-center align-middle text-on-surface last:border-r-0 sm:px-4 sm:py-3',
                           !isLastRow && 'border-b',
                         )}
                       >
@@ -250,12 +390,32 @@ export function DataTable<T>({
               })
             ) : (
               <tr>
-                <td colSpan={columns.length} className="py-16 text-center align-middle sm:py-24">
-                  <div className="flex flex-col items-center justify-center gap-2 text-on-surface-variant/65">
-                    <Inbox aria-hidden="true" className="size-8 stroke-[1.5]" />
-                    <span className="text-xs font-medium">
-                      {hasActiveFilters ? `没有匹配的${label}` : `暂无${label}`}
+                <td
+                  colSpan={columns.length}
+                  className="bg-surface-container-low/45 px-6 py-12 text-center align-middle sm:py-16 dark:bg-surface-container/35"
+                >
+                  <div className="mx-auto flex max-w-xs flex-col items-center justify-center gap-2.5">
+                    <span className="inline-flex size-11 items-center justify-center rounded-full border border-outline-variant/70 bg-surface-container text-on-surface-variant/75">
+                      <Inbox aria-hidden="true" className="size-5 stroke-[1.6]" />
                     </span>
+                    <div className="space-y-1">
+                      <p className="text-[13px] font-medium text-on-surface">
+                        {hasActiveFilters ? `没有匹配的${label}` : `暂无${label}`}
+                      </p>
+                      <p className="text-xs text-on-surface-variant">
+                        {hasActiveFilters ? '可尝试调整搜索词或清除当前筛选条件' : '新增或同步数据后将在此展示'}
+                      </p>
+                    </div>
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={handleResetFilters}
+                        className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-3 py-1 text-xs font-medium text-primary transition-colors hover:border-primary hover:bg-secondary-container dark:bg-surface-container"
+                      >
+                        <RotateCcw aria-hidden="true" className="size-3" />
+                        <span>清空筛选条件</span>
+                      </button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -315,7 +475,7 @@ export function DataTable<T>({
             </button>
 
             <Select
-              ariaLabel="每页显示条数"
+              ariaLabel="每页条数"
               value={String(pagination.pageSize)}
               onValueChange={(value) => setPagination({ pageIndex: 0, pageSize: Number(value) })}
               options={PAGE_SIZES.map((size) => ({ value: String(size), label: `${size} 条/页` }))}

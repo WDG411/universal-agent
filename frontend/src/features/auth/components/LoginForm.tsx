@@ -43,8 +43,8 @@ export function LoginForm() {
 
   return (
     <form noValidate onSubmit={handleSubmit} className="flex flex-col gap-4">
-      <div>
-        <label htmlFor="auth-username" className="mb-1.5 block text-xs font-medium text-on-surface">
+      <div className="flex flex-col gap-1">
+        <label htmlFor="auth-username" className="text-[12px] leading-[16px] font-medium text-on-surface">
           用户名或邮箱
         </label>
         <input
@@ -68,7 +68,7 @@ export function LoginForm() {
           autoFocus
           autoComplete="username"
           className={cn(
-            'h-11 w-full rounded-xl border bg-surface-container-low/70 px-3.5 text-sm text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-high',
+            'w-full rounded-[16px] border bg-surface-container-low px-4 py-3 text-[14px] leading-[20px] text-on-surface placeholder:text-on-surface-variant transition-colors focus:bg-surface-container-lowest focus:outline-none focus:ring-2 dark:bg-surface-container dark:focus:bg-surface-container-lowest',
             inputToneClass(Boolean(usernameError)),
           )}
         />
@@ -100,7 +100,7 @@ export function LoginForm() {
       <button
         type="submit"
         disabled={submitting}
-        className="group mt-1 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary text-[13px] font-medium text-on-primary shadow-subtle transition-colors duration-150 hover:bg-primary-container hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:bg-surface-container-high disabled:text-on-surface-variant/50"
+        className="group mt-1 inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-primary px-6 py-3 text-[14px] leading-[20px] font-semibold text-on-primary transition-colors duration-150 hover:bg-primary-container hover:text-on-primary-container focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 disabled:cursor-not-allowed disabled:bg-surface-container-high disabled:text-on-surface-variant/50"
       >
         {submitting ? (
           <>
@@ -109,7 +109,7 @@ export function LoginForm() {
           </>
         ) : (
           <>
-            <span>登录</span>
+            <span>下一步</span>
             <ArrowRight className="size-4 transition-transform duration-150 group-hover:translate-x-0.5" />
           </>
         )}
