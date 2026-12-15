@@ -310,25 +310,42 @@ export function AccountSettingsPanel({ onLogout }: { onLogout: () => void }) {
   );
 }
 
-const THEME_MODES: ReadonlyArray<{
+const THEME_CARDS: ReadonlyArray<{
   mode: ThemeMode;
-  label: string;
+  title: string;
+  desc: string;
   icon: typeof Sun;
+  previewBg: string;
+  previewCard: string;
+  previewAccent: string;
 }> = [
-  { mode: 'system', label: '跟随系统', icon: Laptop },
-  { mode: 'light', label: '浅色 · 暖羊皮纸', icon: Sun },
-  { mode: 'dark', label: '深色 · 暖炭黑', icon: Moon },
-];
-
-const ACCENT_SWATCHES: ReadonlyArray<{
-  label: string;
-  dotClass: string;
-  active?: boolean;
-}> = [
-  { label: '赤陶', dotClass: 'bg-primary', active: true },
-  { label: '古铜', dotClass: 'bg-success' },
-  { label: '琥珀', dotClass: 'bg-warning' },
-  { label: '炭灰', dotClass: 'bg-secondary' },
+  {
+    mode: 'light',
+    title: '浅色 · 暖羊皮纸',
+    desc: '低眩光柔和暖纸面，搭配暖陶土强调色',
+    icon: Sun,
+    previewBg: 'bg-[#faf9f5] border-[#e6e1d8]',
+    previewCard: 'bg-[#ffffff] border-[#e6e1d8]',
+    previewAccent: 'bg-[#a8482a]',
+  },
+  {
+    mode: 'dark',
+    title: '深色 · 暖炭黑',
+    desc: '低蓝光深炭黑表面，减轻夜间长时间阅读疲劳',
+    icon: Moon,
+    previewBg: 'bg-[#1b1a17] border-[#3a3832]',
+    previewCard: 'bg-[#252420] border-[#3a3832]',
+    previewAccent: 'bg-[#e27d5e]',
+  },
+  {
+    mode: 'system',
+    title: '跟随系统',
+    desc: '自动响应操作系统浅色与深色模式切换',
+    icon: Laptop,
+    previewBg: 'bg-gradient-to-r from-[#faf9f5] via-[#faf9f5] to-[#1b1a17] border-outline-variant',
+    previewCard: 'bg-surface-container-lowest/90 border-outline-variant',
+    previewAccent: 'bg-primary',
+  },
 ];
 
 export function AppearanceSettingsPanel() {
@@ -337,77 +354,60 @@ export function AppearanceSettingsPanel() {
   const setMode = useThemeStore((s) => s.setMode);
 
   return (
-    <div className="flex flex-col gap-6">
-      {/* 界面语言 */}
-      <div className="flex flex-col gap-1.5">
-        <h2 className="px-2 text-[11px] leading-[14px] font-medium tracking-[0.3px] text-on-surface-variant">
-          界面语言
-        </h2>
-        <div className="divide-y divide-outline-variant/50 overflow-hidden rounded-[20px] border border-outline-variant bg-surface-container-lowest dark:bg-surface-container-low">
-          <div className="flex items-center justify-between px-6 py-3.5">
-            <span className="text-[15px] leading-[24px] text-on-surface">中文 (简体中文)</span>
-            <Check aria-hidden="true" className="size-4.5 text-primary" />
-          </div>
-        </div>
-      </div>
-
-      {/* 主题模式与主强调色 */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between px-2">
-          <h2 className="text-[11px] leading-[14px] font-medium tracking-[0.3px] text-on-surface-variant">
-            主题模式与主强调色
-          </h2>
+    <div className="space-y-4">
+      <section className="overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest shadow-subtle dark:bg-surface-container-low">
+        <div className="flex items-center justify-between gap-2 border-b border-outline-variant bg-surface-container-low/80 px-5 py-3 dark:bg-surface-container">
+          <h2 className="text-xs font-semibold tracking-wide text-on-surface-variant">主题与外观</h2>
           <span className="text-[11px] text-on-surface-variant">
-            当前生效：{resolved === 'dark' ? '深色 · 暖炭黑' : '浅色 · 暖羊皮纸'}
+            当前生效：{resolved === 'dark' ? '深色（暖炭黑）' : '浅色（暖羊皮纸）'}
           </span>
         </div>
 
-        <div className="flex flex-col gap-4 rounded-[20px] border border-outline-variant bg-surface-container-lowest p-6 dark:bg-surface-container-low">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" role="group" aria-label="主题模式">
-            {THEME_MODES.map((item) => {
-              const Icon = item.icon;
-              const active = mode === item.mode;
-              return (
-                <button
-                  key={item.mode}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setMode(item.mode)}
-                  className={cn(
-                    'flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[20px] border py-4 transition-colors',
-                    active
-                      ? 'border-primary bg-secondary-container text-primary'
-                      : 'border-outline-variant bg-surface-container-low text-on-surface-variant hover:bg-surface-container dark:bg-surface-container',
-                  )}
-                >
-                  <Icon aria-hidden="true" className="size-5" />
-                  <span className="text-[12px] leading-[16px] font-medium">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-col gap-2 border-t border-outline-variant/60 pt-4">
-            <span className="text-[12px] leading-[16px] font-medium text-on-surface">主强调色</span>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {ACCENT_SWATCHES.map((swatch) => (
-                <div
-                  key={swatch.label}
-                  className={cn(
-                    'flex items-center gap-2 rounded-[16px] border px-3 py-2',
-                    swatch.active
-                      ? 'border-primary bg-secondary-container text-primary'
-                      : 'border-outline-variant bg-surface-container-low text-on-surface-variant dark:bg-surface-container',
-                  )}
-                >
-                  <span className={cn('size-4 shrink-0 rounded-full', swatch.dotClass)} />
-                  <span className="text-[12px] leading-[16px] font-medium">{swatch.label}</span>
+        <div className="grid grid-cols-1 gap-3.5 p-5 sm:grid-cols-3">
+          {THEME_CARDS.map((item) => {
+            const Icon = item.icon;
+            const active = mode === item.mode;
+            return (
+              <button
+                key={item.mode}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setMode(item.mode)}
+                className={cn(
+                  'group flex cursor-pointer flex-col gap-3 rounded-2xl border p-3.5 text-left transition-all',
+                  active
+                    ? 'border-primary bg-primary/8 ring-1 ring-primary/25'
+                    : 'border-outline-variant bg-surface-container-low/50 hover:border-outline hover:bg-surface-container',
+                )}
+              >
+                <div className={cn('h-16 w-full overflow-hidden rounded-xl border p-2.5', item.previewBg)}>
+                  <div className={cn('flex h-full flex-col justify-between rounded-lg border p-2', item.previewCard)}>
+                    <div className={cn('h-1.5 w-10 rounded-full', item.previewAccent)} />
+                    <div className="flex items-center gap-1.5">
+                      <span className="h-1.5 w-8 rounded-full bg-outline-variant" />
+                      <span className="h-1.5 w-5 rounded-full bg-outline-variant/60" />
+                    </div>
+                  </div>
                 </div>
-              ))}
-            </div>
-          </div>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-on-surface">
+                      <Icon aria-hidden="true" className={cn('size-3.5', active ? 'text-primary' : 'text-on-surface-variant')} />
+                      <span>{item.title}</span>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-on-surface-variant">{item.desc}</p>
+                  </div>
+                  {active && (
+                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-on-primary">
+                      <Check aria-hidden="true" className="size-3 stroke-[2.5]" />
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
         </div>
-      </div>
+      </section>
     </div>
   );
 }
