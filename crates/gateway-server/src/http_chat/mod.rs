@@ -144,10 +144,16 @@ impl GatewayApp {
         );
     }
 
-    pub(crate) fn record_chat_quota_if_needed(&self, user_id: &str, model_id: &str, total_tokens: u64) {
+    pub(crate) async fn record_chat_quota_if_needed(
+        &self,
+        user_id: &str,
+        model_id: &str,
+        total_tokens: u64,
+    ) {
         if let Some(ref pg) = self.pg {
             if total_tokens > 0 {
-                let _ = models_ext::record_model_quota_usage(pg, user_id, model_id, total_tokens);
+                let _ = models_ext::record_model_quota_usage(pg, user_id, model_id, total_tokens)
+                    .await;
             }
         }
     }
@@ -155,7 +161,7 @@ impl GatewayApp {
     /// Enqueue asynchronous post-turn RabbitMQ outbox events:
     /// - `q.chat.compliance` for text messages (skipped on voice channel)
     /// - `q.memory.extract` for long-term user memory extraction & Redis hot-cache refresh
-    pub(crate) fn enqueue_post_turn_outbox(
+    pub(crate) async fn enqueue_post_turn_outbox(
         &self,
         user_id: &str,
         conv_id: &str,
@@ -178,11 +184,13 @@ impl GatewayApp {
                 text: assistant_text.to_string(),
             };
             if let Ok(json_str) = serde_json::to_string(&payload) {
-                let _ = outbox.enqueue_event(
-                    &event_key,
-                    crate::infra::rabbitmq_worker::QUEUE_CHAT_COMPLIANCE,
-                    &json_str,
-                );
+                let _ = outbox
+                    .enqueue_event(
+                        &event_key,
+                        crate::infra::rabbitmq_worker::QUEUE_CHAT_COMPLIANCE,
+                        &json_str,
+                    )
+                    .await;
             }
         }
         if !user_text.trim().is_empty() && !assistant_text.trim().is_empty() {
@@ -195,11 +203,13 @@ impl GatewayApp {
                 assistant_text: assistant_text.to_string(),
             };
             if let Ok(json_str) = serde_json::to_string(&payload) {
-                let _ = outbox.enqueue_event(
-                    &event_key,
-                    crate::infra::rabbitmq_worker::QUEUE_MEMORY_EXTRACT,
-                    &json_str,
-                );
+                let _ = outbox
+                    .enqueue_event(
+                        &event_key,
+                        crate::infra::rabbitmq_worker::QUEUE_MEMORY_EXTRACT,
+                        &json_str,
+                    )
+                    .await;
             }
         }
     }

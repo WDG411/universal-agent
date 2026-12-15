@@ -106,23 +106,17 @@ fn resolve_live_chat_stream_conv_id(req: &HttpRequest) -> Option<String> {
     None
 }
 
-/// Multi-threaded Tokio + Axum 0.8 HTTP server entry point with graceful shutdown.
-pub fn serve_blocking(app: Arc<GatewayApp>) -> io::Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+/// Native async Axum 0.8 HTTP server entry point with graceful shutdown.
+pub async fn serve(app: Arc<GatewayApp>) -> io::Result<()> {
+    let listen_addr = app.config.gateway_listen_addr.clone();
+    let listener = tokio::net::TcpListener::bind(&listen_addr).await?;
+    let router = Router::new()
+        .fallback(handle_axum_request)
+        .with_state(app);
 
-    runtime.block_on(async move {
-        let listen_addr = app.config.gateway_listen_addr.clone();
-        let listener = tokio::net::TcpListener::bind(&listen_addr).await?;
-        let router = Router::new()
-            .fallback(handle_axum_request)
-            .with_state(app);
-
-        axum::serve(listener, router)
-            .with_graceful_shutdown(shutdown_signal())
-            .await
-    })
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
 }
 
 async fn shutdown_signal() {
@@ -224,19 +218,7 @@ async fn handle_axum_request(State(app): State<Arc<GatewayApp>>, req: Request) -
 
     let log_method = http_req.method.clone();
     let log_path = http_req.path.clone();
-    let resp = match tokio::task::spawn_blocking(move || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.handle_request(&http_req)
-        }))
-    })
-    .await
-    {
-        Ok(Ok(r)) => r,
-        Ok(Err(_)) => {
-            HttpResponse::error(500, "INTERNAL_ERROR", "gateway request handler panicked")
-        }
-        Err(_) => HttpResponse::error(500, "INTERNAL_ERROR", "gateway request task failed"),
-    };
+    let resp = app.handle_request(&http_req).await;
 
     if log_path.starts_with("/api/auth/") || resp.status >= 500 {
         eprintln!("[http] {} {} -> {}", log_method, log_path, resp.status);
@@ -298,25 +280,15 @@ fn sse_response_from_rx(rx: tokio::sync::mpsc::Receiver<Result<Bytes, io::Error>
 /// async `axum::body::Body` stream without manual HTTP/1.1 or chunked framing.
 async fn stream_live_chat(app: Arc<GatewayApp>, http_req: HttpRequest, conv_id: String) -> Response {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(SSE_CHANNEL_CAPACITY);
-    let handle = tokio::task::spawn_blocking(move || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.handle_stream_message_live(&http_req, &conv_id, |frame| {
-                tx.blocking_send(Ok(Bytes::copy_from_slice(frame.as_bytes())))
-                    .is_ok()
-            })
-        }))
+    let handle = tokio::spawn(async move {
+        app.handle_stream_message_live(&http_req, &conv_id, tx).await
     });
 
     // Wait for the first SSE frame (confirms pre-stream auth/validation passed) or channel close.
     let Some(first_frame) = rx.recv().await else {
         return match handle.await {
-            Ok(Ok(Err(resp))) => to_axum_response(resp),
-            Ok(Err(_)) => to_axum_response(HttpResponse::error(
-                500,
-                "INTERNAL_ERROR",
-                "gateway stream handler panicked",
-            )),
-            Ok(Ok(Ok(()))) => to_axum_response(HttpResponse::error(
+            Ok(Err(resp)) => to_axum_response(resp),
+            Ok(Ok(())) => to_axum_response(HttpResponse::error(
                 500,
                 "INTERNAL_ERROR",
                 "gateway stream ended before sending SSE frames",
@@ -324,7 +296,7 @@ async fn stream_live_chat(app: Arc<GatewayApp>, http_req: HttpRequest, conv_id: 
             Err(_) => to_axum_response(HttpResponse::error(
                 500,
                 "INTERNAL_ERROR",
-                "gateway stream task failed",
+                "gateway stream task panicked",
             )),
         };
     };
@@ -386,17 +358,12 @@ fn stream_redis_sse(
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
         {
-            let replay_pool = pool.clone();
-            let replay_key = stream_key.clone();
-            let replay_after = last_id.clone();
-            let mut next_cursor = last_id;
+            let mut next_cursor = last_id.clone();
             let replay_res = tokio::select! {
                 _ = tx.closed() => return,
-                res = tokio::task::spawn_blocking(move || {
-                    replay_pool.xrange_raw(&replay_key, Some(&replay_after), SSE_REPLAY_BATCH_LIMIT)
-                }) => res,
+                res = pool.xrange_raw(&stream_key, Some(&last_id), SSE_REPLAY_BATCH_LIMIT) => res,
             };
-            if let Ok(Ok(events)) = replay_res {
+            if let Ok(events) = replay_res {
                 for (id, fields) in events {
                     next_cursor = id.clone();
                     let frame = format_sse_stream_event(&id, &fields, default_event_name);
@@ -414,18 +381,13 @@ fn stream_redis_sse(
             if tx.is_closed() {
                 break;
             }
-            let block_pool = pool.clone();
-            let block_key = stream_key.clone();
-            let block_cursor = cursor.clone();
             let read_res = tokio::select! {
                 _ = tx.closed() => break,
-                res = tokio::task::spawn_blocking(move || {
-                    block_pool.xread_block_raw(&block_key, &block_cursor, SSE_BLOCK_MS, SSE_XREAD_COUNT)
-                }) => res,
+                res = pool.xread_block_raw(&stream_key, &cursor, SSE_BLOCK_MS, SSE_XREAD_COUNT) => res,
             };
 
             match read_res {
-                Ok(Ok(events)) if !events.is_empty() => {
+                Ok(events) if !events.is_empty() => {
                     for (id, fields) in events {
                         cursor = id.clone();
                         let frame = format_sse_stream_event(&id, &fields, default_event_name);
@@ -434,12 +396,12 @@ fn stream_redis_sse(
                         }
                     }
                 }
-                Ok(Ok(_)) => {
+                Ok(_) => {
                     if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).await.is_err() {
                         return;
                     }
                 }
-                Ok(Err(err)) => {
+                Err(err) => {
                     eprintln!("[sse] xread_block_raw error stream={} err={}", stream_key, err);
                     tokio::select! {
                         _ = tx.closed() => break,
@@ -449,7 +411,6 @@ fn stream_redis_sse(
                         return;
                     }
                 }
-                Err(_) => break,
             }
         }
     });
@@ -457,7 +418,7 @@ fn stream_redis_sse(
     sse_response_from_rx(rx)
 }
 
-fn verify_conv_access(
+async fn verify_conv_access(
     app: &GatewayApp,
     conv_id: &str,
     user_id: &str,
@@ -465,6 +426,7 @@ fn verify_conv_access(
 ) -> Result<(), HttpResponse> {
     app.conversations
         .get_conversation_for_user(conv_id, user_id, is_admin)
+        .await
         .map(|_| ())
         .map_err(|e| {
             let code = if matches!(e, ConversationError::Forbidden) {
@@ -476,28 +438,81 @@ fn verify_conv_access(
         })
 }
 
-async fn resolve_and_stream_sse<F>(
+async fn stream_knowledge_events(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
+    let principal = match app.authenticate(&http_req).await {
+        Ok(p) => p,
+        Err(resp) => return to_axum_response(resp),
+    };
+    stream_redis_sse(
+        app.redis_pool.clone(),
+        format!("stream:knowledge:{}", principal.user_id),
+        extract_last_event_id(&http_req),
+        "document_status",
+    )
+}
+
+async fn stream_chat_events(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
+    let principal = match app.authenticate(&http_req).await {
+        Ok(p) => p,
+        Err(resp) => return to_axum_response(resp),
+    };
+    let conv_id = extract_query_param(&http_req.path, "thread_id")
+        .or_else(|| extract_query_param(&http_req.path, "conversation_id"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let stream_key = if let Some(cid) = conv_id {
+        if let Err(resp) =
+            verify_conv_access(&app, &cid, &principal.user_id, principal.role == Role::Admin).await
+        {
+            return to_axum_response(resp);
+        }
+        EventStreamHub::chat_stream_key(&cid)
+    } else {
+        format!("stream:chat:user:{}", principal.user_id)
+    };
+    stream_redis_sse(
+        app.redis_pool.clone(),
+        stream_key,
+        extract_last_event_id(&http_req),
+        "chat_event",
+    )
+}
+
+async fn stream_topic_events(
     app: Arc<GatewayApp>,
     http_req: HttpRequest,
-    resolver: F,
-) -> Response
-where
-    F: FnOnce(&GatewayApp, &HttpRequest) -> Result<(String, &'static str), HttpResponse>
-        + Send
-        + 'static,
-{
-    let app_auth = app.clone();
-    let req_auth = http_req.clone();
-    let resolved = tokio::task::spawn_blocking(move || resolver(&app_auth, &req_auth)).await;
-    let (stream_key, default_event) = match resolved {
-        Ok(Ok(pair)) => pair,
-        Ok(Err(resp)) => return to_axum_response(resp),
-        Err(_) => {
-            return to_axum_response(HttpResponse::error(
-                500,
-                "INTERNAL_ERROR",
-                "sse authentication task failed",
-            ));
+    topic: String,
+) -> Response {
+    let (stream_key, default_event) = match topic.as_str() {
+        "updates" => (
+            EventStreamHub::STREAM_SYSTEM_UPDATES.to_string(),
+            "android_release",
+        ),
+        "config" => {
+            if let Err(resp) = app.authenticate(&http_req).await {
+                return to_axum_response(resp);
+            }
+            (
+                EventStreamHub::STREAM_CONFIG_REFRESH.to_string(),
+                "config_refresh",
+            )
+        }
+        conv_id => {
+            let principal = match app.authenticate(&http_req).await {
+                Ok(p) => p,
+                Err(resp) => return to_axum_response(resp),
+            };
+            if let Err(resp) = verify_conv_access(
+                &app,
+                conv_id,
+                &principal.user_id,
+                principal.role == Role::Admin,
+            )
+            .await
+            {
+                return to_axum_response(resp);
+            }
+            (EventStreamHub::chat_stream_key(conv_id), "chat_event")
         }
     };
     stream_redis_sse(
@@ -506,61 +521,6 @@ where
         extract_last_event_id(&http_req),
         default_event,
     )
-}
-
-async fn stream_knowledge_events(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
-    resolve_and_stream_sse(app, http_req, |app, req| {
-        let principal = app.authenticate(req)?;
-        Ok((
-            format!("stream:knowledge:{}", principal.user_id),
-            "document_status",
-        ))
-    })
-    .await
-}
-
-async fn stream_chat_events(app: Arc<GatewayApp>, http_req: HttpRequest) -> Response {
-    resolve_and_stream_sse(app, http_req, |app, req| {
-        let principal = app.authenticate(req)?;
-        let conv_id = extract_query_param(&req.path, "thread_id")
-            .or_else(|| extract_query_param(&req.path, "conversation_id"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let stream_key = if let Some(cid) = conv_id {
-            verify_conv_access(app, &cid, &principal.user_id, principal.role == Role::Admin)?;
-            EventStreamHub::chat_stream_key(&cid)
-        } else {
-            format!("stream:chat:user:{}", principal.user_id)
-        };
-        Ok((stream_key, "chat_event"))
-    })
-    .await
-}
-
-async fn stream_topic_events(
-    app: Arc<GatewayApp>,
-    http_req: HttpRequest,
-    topic: String,
-) -> Response {
-    resolve_and_stream_sse(app, http_req, move |app, req| match topic.as_str() {
-        "updates" => Ok((
-            EventStreamHub::STREAM_SYSTEM_UPDATES.to_string(),
-            "android_release",
-        )),
-        "config" => {
-            app.authenticate(req)?;
-            Ok((
-                EventStreamHub::STREAM_CONFIG_REFRESH.to_string(),
-                "config_refresh",
-            ))
-        }
-        conv_id => {
-            let principal = app.authenticate(req)?;
-            verify_conv_access(app, conv_id, &principal.user_id, principal.role == Role::Admin)?;
-            Ok((EventStreamHub::chat_stream_key(conv_id), "chat_event"))
-        }
-    })
-    .await
 }
 
 fn format_sse_stream_event(
@@ -592,18 +552,20 @@ fn format_sse_stream_event(
 mod tests {
     use super::*;
 
-    #[test]
-    fn direct_sse_frame_channel_streams_and_detects_disconnect() {
+    #[tokio::test]
+    async fn direct_sse_frame_channel_streams_and_detects_disconnect() {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(4);
         assert!(tx
-            .blocking_send(Ok(Bytes::from_static(b"event: delta\ndata: hi\n\n")))
+            .send(Ok(Bytes::from_static(b"event: delta\ndata: hi\n\n")))
+            .await
             .is_ok());
         let received = rx.try_recv().unwrap().unwrap();
         assert_eq!(received.as_ref(), b"event: delta\ndata: hi\n\n");
 
         drop(rx);
         assert!(tx
-            .blocking_send(Ok(Bytes::from_static(b"event: delta\ndata: more\n\n")))
+            .send(Ok(Bytes::from_static(b"event: delta\ndata: more\n\n")))
+            .await
             .is_err());
     }
 

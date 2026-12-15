@@ -16,7 +16,7 @@ impl GatewayApp {
     // 03-Console Users Alignment (with Anti-Self-Lockout Guard)
     // ========================================================================
 
-    fn fetch_console_user_json(
+    async fn fetch_console_user_json(
         &self,
         pg: &PgClient,
         target_uid: i64,
@@ -29,14 +29,14 @@ impl GatewayApp {
              (SELECT COUNT(*) FROM identity.sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > NOW()) AS active_sessions \
              FROM identity.users u WHERE u.id = $1 LIMIT 1",
             &[&target_uid],
-        )?;
+        ).await?;
         let row = rows
             .first()
             .ok_or_else(|| format!("user {} not found", target_uid))?;
         let role_rows = pg.query_params(
             "SELECT role_code FROM identity.user_roles WHERE user_id = $1 ORDER BY role_code ASC",
             &[&target_uid],
-        )?;
+        ).await?;
         let mut roles: Vec<String> = role_rows.iter().map(|r| r.get_str("role_code")).collect();
         if roles.is_empty() {
             roles.push("user".to_string());
@@ -87,7 +87,7 @@ impl GatewayApp {
         ))
     }
 
-    fn count_active_admins(pg: &PgClient) -> (i64, Vec<i64>) {
+    async fn count_active_admins(pg: &PgClient) -> (i64, Vec<i64>) {
         let rows = pg
             .query_params(
                 "SELECT u.id FROM identity.users u \
@@ -95,13 +95,14 @@ impl GatewayApp {
                  WHERE ur.role_code = 'admin' AND u.status = 'active'",
                 &[],
             )
+            .await
             .unwrap_or_default();
         let ids: Vec<i64> = rows.iter().filter_map(|r| r.get_i64("id")).collect();
         (ids.len() as i64, ids)
     }
 
-    pub(crate) fn handle_console_user_update(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_user_update(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -139,7 +140,7 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let (active_admin_count, admin_ids) = Self::count_active_admins(pg);
+        let (active_admin_count, admin_ids) = Self::count_active_admins(pg).await;
         let target_is_admin = admin_ids.contains(&target_uid);
         let remaining_admins = if target_is_admin {
             (active_admin_count as usize).saturating_sub(1)
@@ -182,12 +183,12 @@ impl GatewayApp {
                  SET username = $1, email = $2, status = $3, password_hash = $4, password_key_version = $5 \
                  WHERE id = $6 RETURNING id",
                 &[&username, &email, &status, &enc, &ver_str, &target_uid],
-            )
+            ).await
         } else {
             pg.query_params(
                 "UPDATE identity.users SET username = $1, email = $2, status = $3 WHERE id = $4 RETURNING id",
                 &[&username, &email, &status, &target_uid],
-            )
+            ).await
         };
         match update_res {
             Ok(rows) if rows.is_empty() => {
@@ -200,30 +201,30 @@ impl GatewayApp {
         if let Err(e) = pg.execute_params(
             "DELETE FROM identity.user_roles WHERE user_id = $1",
             &[&target_uid],
-        ) {
+        ).await {
             return HttpResponse::error(400, "ROLE_ASSIGN_FAILED", &e);
         }
         if let Err(e) = pg.execute_params(
             "INSERT INTO identity.user_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
             &[&target_uid, &role_code],
-        ) {
+        ).await {
             return HttpResponse::error(400, "ROLE_ASSIGN_FAILED", &e);
         }
         let role_demoted = target_is_admin && role_code != "admin";
         if status == "disabled" || raw_password.is_some() || role_demoted {
             let target_uid_str = target_uid.to_string();
             let store = PgRefreshSessionStore::new(pg.clone());
-            let _ = store.revoke_all_user_sessions(&target_uid_str);
-            self.auth.revoke_all_user_sessions(&target_uid_str);
+            let _ = store.revoke_all_user_sessions(&target_uid_str).await;
+            self.auth.revoke_all_user_sessions(&target_uid_str).await;
         }
-        match self.fetch_console_user_json(pg, target_uid, req.header("x-client-pubkey")) {
+        match self.fetch_console_user_json(pg, target_uid, req.header("x-client-pubkey")).await {
             Ok(body) => HttpResponse::json(200, body),
             Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
         }
     }
 
-    pub(crate) fn handle_console_user_set_status(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_user_set_status(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -250,7 +251,7 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let (active_admin_count, admin_ids) = Self::count_active_admins(pg);
+        let (active_admin_count, admin_ids) = Self::count_active_admins(pg).await;
         let action = if status == "disabled" {
             AdminUserMutationAction::Disable
         } else {
@@ -272,7 +273,7 @@ impl GatewayApp {
         match pg.query_params(
             "UPDATE identity.users SET status = $1 WHERE id = $2 RETURNING id",
             &[&status, &target_uid],
-        ) {
+        ).await {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "USER_NOT_FOUND", "user not found");
             }
@@ -282,17 +283,17 @@ impl GatewayApp {
         if status == "disabled" {
             let target_uid_str = target_uid.to_string();
             let store = PgRefreshSessionStore::new(pg.clone());
-            let _ = store.revoke_all_user_sessions(&target_uid_str);
-            self.auth.revoke_all_user_sessions(&target_uid_str);
+            let _ = store.revoke_all_user_sessions(&target_uid_str).await;
+            self.auth.revoke_all_user_sessions(&target_uid_str).await;
         }
-        match self.fetch_console_user_json(pg, target_uid, req.header("x-client-pubkey")) {
+        match self.fetch_console_user_json(pg, target_uid, req.header("x-client-pubkey")).await {
             Ok(body) => HttpResponse::json(200, body),
             Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
         }
     }
 
-    pub(crate) fn handle_console_user_revoke_sessions(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_user_revoke_sessions(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -310,16 +311,16 @@ impl GatewayApp {
         let mut revoked: usize = 0;
         if let Some(ref pg) = self.pg {
             let store = PgRefreshSessionStore::new(pg.clone());
-            if let Ok(n) = store.revoke_all_user_sessions(&target_uid) {
+            if let Ok(n) = store.revoke_all_user_sessions(&target_uid).await {
                 revoked += n;
             }
         }
-        revoked += self.auth.revoke_all_user_sessions(&target_uid);
+        revoked += self.auth.revoke_all_user_sessions(&target_uid).await;
         HttpResponse::json(200, format!(r#"{{"ok":true,"revoked_sessions":{}}}"#, revoked))
     }
 
-    pub(crate) fn handle_console_user_delete(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_user_delete(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -342,7 +343,7 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let (active_admin_count, admin_ids) = Self::count_active_admins(pg);
+        let (active_admin_count, admin_ids) = Self::count_active_admins(pg).await;
         let remaining_admins = if admin_ids.contains(&target_uid) {
             (active_admin_count as usize).saturating_sub(1)
         } else {
@@ -358,12 +359,12 @@ impl GatewayApp {
         }
         let target_uid_str = target_uid.to_string();
         let store = PgRefreshSessionStore::new(pg.clone());
-        let _ = store.revoke_all_user_sessions(&target_uid_str);
-        self.auth.revoke_all_user_sessions(&target_uid_str);
+        let _ = store.revoke_all_user_sessions(&target_uid_str).await;
+        self.auth.revoke_all_user_sessions(&target_uid_str).await;
         match pg.query_params(
             "DELETE FROM identity.users WHERE id = $1 RETURNING id",
             &[&target_uid],
-        ) {
+        ).await {
             Ok(rows) if rows.is_empty() => HttpResponse::error(404, "USER_NOT_FOUND", "user not found"),
             Ok(_) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(400, "USER_DELETE_FAILED", &e),
@@ -374,8 +375,8 @@ impl GatewayApp {
     // 04-Console Roles & Permissions CRUD
     // ========================================================================
 
-    pub(crate) fn handle_console_list_roles_pg(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_list_roles_pg(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -384,17 +385,18 @@ impl GatewayApp {
         }
         let pg = match self.pg.as_ref() {
             Some(p) => p,
-            None => return self.handle_list_roles(req),
+            None => return self.handle_list_roles(req).await,
         };
-        let roles = match console_pg::list_roles_with_permissions(pg) {
+        let roles = match console_pg::list_roles_with_permissions(pg).await {
             Ok(r) => r,
-            Err(_) => return self.handle_list_roles(req),
+            Err(_) => return self.handle_list_roles(req).await,
         };
         let count_rows = pg
             .query_params(
                 "SELECT role_code, COUNT(*) AS cnt FROM identity.user_roles GROUP BY role_code",
                 &[],
             )
+            .await
             .unwrap_or_default();
         let mut counts: BTreeMap<String, i64> = BTreeMap::new();
         for row in &count_rows {
@@ -423,8 +425,8 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
 
-    pub(crate) fn handle_console_list_permissions(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_list_permissions(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -432,7 +434,7 @@ impl GatewayApp {
             return resp;
         }
         if let Some(ref pg) = self.pg {
-            if let Ok(perms) = console_pg::list_permissions(pg) {
+            if let Ok(perms) = console_pg::list_permissions(pg).await {
                 if !perms.is_empty() {
                     let rows: Vec<String> = perms
                         .iter()
@@ -464,8 +466,8 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
 
-    pub(crate) fn handle_console_create_role(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_create_role(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -499,14 +501,14 @@ impl GatewayApp {
         if let Err(e) = pg.query_params(
             "INSERT INTO identity.roles (code, name, description, is_system) VALUES ($1, $2, $3, false) RETURNING code",
             &[&code, &name, &description],
-        ) {
+        ).await {
             return HttpResponse::error(400, "ROLE_CREATE_FAILED", &e);
         }
         for p in &perms {
             let _ = pg.execute_params(
                 "INSERT INTO identity.role_permissions (role_code, permission_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
                 &[&code, &p],
-            );
+            ).await;
         }
         let perms_json: Vec<String> = perms.iter().map(|p| json_string(p)).collect();
         HttpResponse::json(
@@ -522,8 +524,8 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_console_update_role(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_update_role(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -558,7 +560,7 @@ impl GatewayApp {
             "UPDATE identity.roles SET name = $1, description = $2 WHERE code = $3 \
              RETURNING is_system, EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch",
             &[&name, &description, &code],
-        ) {
+        ).await {
             Ok(r) if r.is_empty() => return HttpResponse::error(404, "ROLE_NOT_FOUND", "role not found"),
             Ok(r) => r,
             Err(e) => return HttpResponse::error(400, "ROLE_UPDATE_FAILED", &e),
@@ -568,18 +570,18 @@ impl GatewayApp {
         let _ = pg.execute_params(
             "DELETE FROM identity.role_permissions WHERE role_code = $1",
             &[&code],
-        );
+        ).await;
         for p in &perms {
             let _ = pg.execute_params(
                 "INSERT INTO identity.role_permissions (role_code, permission_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
                 &[&code, &p],
-            );
+            ).await;
         }
         let uc = pg_count_params(
             pg,
             "SELECT COUNT(*) AS cnt FROM identity.user_roles WHERE role_code = $1",
             &[&code],
-        );
+        ).await;
         let perms_json: Vec<String> = perms.iter().map(|p| json_string(p)).collect();
         HttpResponse::json(
             200,
@@ -596,8 +598,8 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_console_delete_role(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_delete_role(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -621,6 +623,7 @@ impl GatewayApp {
                 "SELECT is_system FROM identity.roles WHERE code = $1 LIMIT 1",
                 &[&code],
             )
+            .await
             .unwrap_or_default();
         if check.is_empty() {
             return HttpResponse::error(404, "ROLE_NOT_FOUND", "role not found");
@@ -631,7 +634,7 @@ impl GatewayApp {
         match pg.query_params(
             "DELETE FROM identity.roles WHERE code = $1 RETURNING code",
             &[&code],
-        ) {
+        ).await {
             Ok(_) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(400, "ROLE_DELETE_FAILED", &e),
         }

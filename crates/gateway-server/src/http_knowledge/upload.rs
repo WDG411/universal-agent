@@ -218,8 +218,8 @@ fn infer_mime_from_filename(file_name: &str) -> &'static str {
 }
 
 impl GatewayApp {
-    pub(crate) fn handle_knowledge_doc_upload(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_doc_upload(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -347,10 +347,13 @@ impl GatewayApp {
         );
         if let Some(ref minio) = self.minio_s3 {
             let bucket = &self.config.minio_knowledge_bucket;
-            if let Err(err) = minio.ensure_bucket(bucket) {
+            if let Err(err) = minio.ensure_bucket(bucket).await {
                 return HttpResponse::error(502, "MINIO_BUCKET_ERROR", &err);
             }
-            if let Err(err) = minio.put_object(bucket, &object_key, &file_type, &raw_bytes) {
+            if let Err(err) = minio
+                .put_object(bucket, &object_key, &file_type, &raw_bytes)
+                .await
+            {
                 return HttpResponse::error(502, "MINIO_UPLOAD_ERROR", &err);
             }
         }
@@ -362,7 +365,9 @@ impl GatewayApp {
             &file_type,
             raw_bytes.len() as i64,
             &object_key,
-        ) {
+        )
+        .await
+        {
             Ok(d) => d,
             Err(e) => return HttpResponse::error(400, "DOC_CREATE_FAILED", &e),
         };
@@ -374,13 +379,18 @@ impl GatewayApp {
             "{}",
             false,
             None,
-        );
-        self.enqueue_knowledge_ingest_outbox(uid, &doc, &embedding_model);
+        )
+        .await;
+        self.enqueue_knowledge_ingest_outbox(uid, &doc, &embedding_model)
+            .await;
         HttpResponse::json(201, aligned_doc_dto_json(&doc))
     }
 
-    pub(crate) fn handle_knowledge_doc_ingest_or_retry(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_doc_ingest_or_retry(
+        &self,
+        req: &HttpRequest,
+    ) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -400,7 +410,7 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let doc = match Self::fetch_owned_document(pg, uid, doc_id) {
+        let doc = match Self::fetch_owned_document(pg, uid, doc_id).await {
             Ok(Some(d)) => d,
             Ok(None) => return HttpResponse::error(404, "NOT_FOUND", "document not found"),
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
@@ -421,19 +431,25 @@ impl GatewayApp {
             &chunking_json,
             false,
             None,
-        ) {
+        )
+        .await
+        {
             return HttpResponse::error(400, "INGEST_ENQUEUE_FAILED", &e);
         }
-        self.enqueue_knowledge_ingest_outbox(uid, &doc, embedding_model);
-        match Self::fetch_owned_document(pg, uid, doc_id) {
+        self.enqueue_knowledge_ingest_outbox(uid, &doc, embedding_model)
+            .await;
+        match Self::fetch_owned_document(pg, uid, doc_id).await {
             Ok(Some(updated)) => HttpResponse::json(200, aligned_doc_dto_json(&updated)),
             Ok(None) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
             Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
         }
     }
 
-    pub(crate) fn handle_knowledge_recommend_chunking(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_recommend_chunking(
+        &self,
+        req: &HttpRequest,
+    ) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -447,7 +463,7 @@ impl GatewayApp {
         let mut overlap = 80u64;
         let mut reason = "结构化文档推荐使用 Markdown 父子分段，保留章节层级上下文。";
         if let (Some(ref pg), Ok(uid)) = (self.pg.as_ref(), parse_pg_uid(&principal.user_id)) {
-            if let Ok(Some(doc)) = Self::fetch_owned_document(pg, uid, doc_id) {
+            if let Ok(Some(doc)) = Self::fetch_owned_document(pg, uid, doc_id).await {
                 let ft = doc.file_type.to_ascii_lowercase();
                 if ft.contains("txt") || ft.contains("plain") || ft.contains("csv") {
                     strategy = "recursive_character";

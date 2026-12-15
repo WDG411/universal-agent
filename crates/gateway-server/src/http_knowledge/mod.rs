@@ -98,8 +98,8 @@ impl GatewayApp {
     // 07-Knowledge Base Full Alignment (CRUD, Config, Delete, Outbox helpers)
     // ========================================================================
 
-    pub(crate) fn handle_knowledge_list_aligned(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_list_aligned(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -111,22 +111,22 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let bases = match knowledge_pg::list_bases(pg, uid) {
+        let bases = match knowledge_pg::list_bases(pg, uid).await {
             Ok(list) => list,
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
-        let rows: Vec<String> = bases
-            .iter()
-            .map(|kb| {
-                let docs = knowledge_pg::list_documents(pg, uid, &kb.id).unwrap_or_default();
-                aligned_kb_dto_json(kb, &docs)
-            })
-            .collect();
+        let mut rows = Vec::with_capacity(bases.len());
+        for kb in &bases {
+            let docs = knowledge_pg::list_documents(pg, uid, &kb.id)
+                .await
+                .unwrap_or_default();
+            rows.push(aligned_kb_dto_json(kb, &docs));
+        }
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
 
-    pub(crate) fn handle_knowledge_create_aligned(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_create_aligned(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -154,14 +154,14 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        match knowledge_pg::create_base(pg, uid, name, description, embedding_model, "{}") {
+        match knowledge_pg::create_base(pg, uid, name, description, embedding_model, "{}").await {
             Ok(kb) => HttpResponse::json(201, aligned_kb_dto_json(&kb, &[])),
             Err(e) => HttpResponse::error(400, "KB_CREATE_FAILED", &e),
         }
     }
 
-    pub(crate) fn handle_knowledge_update(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_update(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -187,9 +187,11 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        match knowledge_pg::update_base(pg, uid, kb_id, name, description, None, None) {
+        match knowledge_pg::update_base(pg, uid, kb_id, name, description, None, None).await {
             Ok(kb) => {
-                let docs = knowledge_pg::list_documents(pg, uid, &kb.id).unwrap_or_default();
+                let docs = knowledge_pg::list_documents(pg, uid, &kb.id)
+                    .await
+                    .unwrap_or_default();
                 HttpResponse::json(200, aligned_kb_dto_json(&kb, &docs))
             }
             Err(e) if e.contains("not found") => HttpResponse::error(404, "NOT_FOUND", &e),
@@ -197,8 +199,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_knowledge_update_config(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_update_config(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -226,7 +228,7 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let existing = match knowledge_pg::list_bases(pg, uid) {
+        let existing = match knowledge_pg::list_bases(pg, uid).await {
             Ok(list) => match list.into_iter().find(|b| b.id == kb_id) {
                 Some(b) => b,
                 None => return HttpResponse::error(404, "NOT_FOUND", "knowledge base not found"),
@@ -243,16 +245,20 @@ impl GatewayApp {
             &existing.description,
             emb_model,
             Some(&cfg_json),
-        ) {
+        )
+        .await
+        {
             Ok(kb) => {
-                let docs = knowledge_pg::list_documents(pg, uid, &kb.id).unwrap_or_default();
+                let docs = knowledge_pg::list_documents(pg, uid, &kb.id)
+                    .await
+                    .unwrap_or_default();
                 HttpResponse::json(200, aligned_kb_dto_json(&kb, &docs))
             }
             Err(e) => HttpResponse::error(400, "KB_CONFIG_UPDATE_FAILED", &e),
         }
     }
 
-    pub(crate) fn handle_knowledge_delete_post(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_knowledge_delete_post(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -265,7 +271,7 @@ impl GatewayApp {
         if kb_id.is_empty() {
             return HttpResponse::error(400, "INVALID_KB", "kb_id is required");
         }
-        let resp = self.handle_delete_knowledge_base(req, kb_id);
+        let resp = self.handle_delete_knowledge_base(req, kb_id).await;
         if resp.status == 200 {
             HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
         } else {
@@ -273,19 +279,21 @@ impl GatewayApp {
         }
     }
 
-    pub(super) fn fetch_owned_document(
+    pub(super) async fn fetch_owned_document(
         pg: &PgClient,
         uid: i64,
         doc_id: &str,
     ) -> Result<Option<knowledge_pg::KnowledgeDocumentRecord>, String> {
-        let rows = pg.query_params(
-            "SELECT id::text AS id, kb_id::text AS kb_id, user_id, file_name, file_type, \
-             size_bytes, storage_path, enabled, status, parent_chunks, child_chunks, \
-             EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
-             FROM knowledge.documents WHERE id::text = $1 AND user_id = $2 LIMIT 1",
-            &[&doc_id, &uid],
-        )?;
+        let rows = pg
+            .query_params(
+                "SELECT id::text AS id, kb_id::text AS kb_id, user_id, file_name, file_type, \
+                 size_bytes, storage_path, enabled, status, parent_chunks, child_chunks, \
+                 EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+                 EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
+                 FROM knowledge.documents WHERE id::text = $1 AND user_id = $2 LIMIT 1",
+                &[&doc_id, &uid],
+            )
+            .await?;
         Ok(rows.first().map(|r| knowledge_pg::KnowledgeDocumentRecord {
             id: r.get_str("id"),
             kb_id: r.get_str("kb_id"),
@@ -303,8 +311,8 @@ impl GatewayApp {
         }))
     }
 
-    pub(crate) fn handle_knowledge_doc_toggle(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_doc_toggle(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -325,25 +333,28 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        match pg.query_params(
-            "UPDATE knowledge.documents SET enabled = $1 WHERE id::text = $2 AND user_id = $3 RETURNING id::text AS id",
-            &[&enabled, &doc_id, &uid],
-        ) {
+        match pg
+            .query_params(
+                "UPDATE knowledge.documents SET enabled = $1 WHERE id::text = $2 AND user_id = $3 RETURNING id::text AS id",
+                &[&enabled, &doc_id, &uid],
+            )
+            .await
+        {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "NOT_FOUND", "document not found")
             }
             Ok(_) => {}
             Err(e) => return HttpResponse::error(400, "DOC_TOGGLE_FAILED", &e),
         }
-        match Self::fetch_owned_document(pg, uid, doc_id) {
+        match Self::fetch_owned_document(pg, uid, doc_id).await {
             Ok(Some(doc)) => HttpResponse::json(200, aligned_doc_dto_json(&doc)),
             Ok(None) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
             Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
         }
     }
 
-    pub(crate) fn handle_knowledge_doc_delete_post(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_doc_delete_post(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -363,12 +374,12 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let doc = match Self::fetch_owned_document(pg, uid, doc_id) {
+        let doc = match Self::fetch_owned_document(pg, uid, doc_id).await {
             Ok(Some(d)) => d,
             Ok(None) => return HttpResponse::error(404, "NOT_FOUND", "document not found"),
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
-        match knowledge_pg::delete_document(pg, uid, &doc.kb_id, &doc.id) {
+        match knowledge_pg::delete_document(pg, uid, &doc.kb_id, &doc.id).await {
             Ok(true) => {
                 self.enqueue_resource_cleanup_outbox(
                     &format!("cleanup:doc:{}", doc.id),
@@ -379,7 +390,8 @@ impl GatewayApp {
                     },
                     Some(doc.id.clone()),
                     Some(doc.kb_id.clone()),
-                );
+                )
+                .await;
                 HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
             }
             Ok(false) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
@@ -387,7 +399,7 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn enqueue_resource_cleanup_outbox(
+    pub(crate) async fn enqueue_resource_cleanup_outbox(
         &self,
         event_key: &str,
         object_keys: Vec<String>,
@@ -406,16 +418,18 @@ impl GatewayApp {
                 kb_id,
             };
             if let Ok(json_str) = serde_json::to_string(&payload) {
-                let _ = outbox.enqueue_event(
-                    event_key,
-                    crate::infra::rabbitmq_worker::QUEUE_RESOURCE_CLEANUP,
-                    &json_str,
-                );
+                let _ = outbox
+                    .enqueue_event(
+                        event_key,
+                        crate::infra::rabbitmq_worker::QUEUE_RESOURCE_CLEANUP,
+                        &json_str,
+                    )
+                    .await;
             }
         }
     }
 
-    pub(crate) fn enqueue_knowledge_ingest_outbox(
+    pub(crate) async fn enqueue_knowledge_ingest_outbox(
         &self,
         uid: i64,
         doc: &knowledge_pg::KnowledgeDocumentRecord,
@@ -436,11 +450,13 @@ impl GatewayApp {
                 embedding_model: embedding_model.to_string(),
             };
             if let Ok(json_str) = serde_json::to_string(&payload) {
-                let _ = outbox.enqueue_event(
-                    &event_key,
-                    crate::infra::rabbitmq_worker::QUEUE_KNOWLEDGE_INGEST,
-                    &json_str,
-                );
+                let _ = outbox
+                    .enqueue_event(
+                        &event_key,
+                        crate::infra::rabbitmq_worker::QUEUE_KNOWLEDGE_INGEST,
+                        &json_str,
+                    )
+                    .await;
             }
         }
     }

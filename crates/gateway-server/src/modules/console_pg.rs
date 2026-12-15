@@ -313,19 +313,21 @@ fn row_to_daily_metric(row: &PgRow) -> DailyMetricRecord {
 // ============================================================================
 
 /// List all announcements (including drafts) for the admin console.
-pub fn list_all_announcements(pg: &PgClient) -> Result<Vec<AnnouncementRecord>, String> {
+pub async fn list_all_announcements(pg: &PgClient) -> Result<Vec<AnnouncementRecord>, String> {
     let sql = "SELECT id::text AS id, title, content, level, published, created_by, \
                EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
                EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
                FROM system.announcements \
                ORDER BY updated_at DESC";
-    let rows = pg.query_params(sql, &[])?;
+    let rows = pg.query_params(sql, &[]).await?;
     Ok(rows.iter().map(row_to_announcement).collect())
 }
 
 /// Public-facing active announcement query: strictly returns ONLY `published = true`.
-pub fn list_published_announcements(pg: &PgClient) -> Result<Vec<AnnouncementRecord>, String> {
-    let rows = pg.query_params(build_list_published_announcements_sql(), &[])?;
+pub async fn list_published_announcements(pg: &PgClient) -> Result<Vec<AnnouncementRecord>, String> {
+    let rows = pg
+        .query_params(build_list_published_announcements_sql(), &[])
+        .await?;
     Ok(rows.iter().map(row_to_announcement).collect())
 }
 
@@ -339,7 +341,7 @@ pub(crate) fn build_list_published_announcements_sql() -> &'static str {
 }
 
 /// Create a new announcement in `system.announcements`.
-pub fn create_announcement(
+pub async fn create_announcement(
     pg: &PgClient,
     title: &str,
     content: &str,
@@ -356,21 +358,23 @@ pub fn create_announcement(
             level_clean
         ));
     }
-    let rows = pg.query_params(
-        "INSERT INTO system.announcements (title, content, level, published, created_by) \
-         VALUES ($1, $2, $3, $4, $5) \
-         RETURNING id::text AS id, title, content, level, published, created_by, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        &[&title_clean, &content_clean, &level_clean, &published, &created_by],
-    )?;
+    let rows = pg
+        .query_params(
+            "INSERT INTO system.announcements (title, content, level, published, created_by) \
+             VALUES ($1, $2, $3, $4, $5) \
+             RETURNING id::text AS id, title, content, level, published, created_by, \
+             EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
+            &[&title_clean, &content_clean, &level_clean, &published, &created_by],
+        )
+        .await?;
     rows.first()
         .map(row_to_announcement)
         .ok_or_else(|| "create_announcement returned no row".to_string())
 }
 
 /// Update an existing announcement in `system.announcements`.
-pub fn update_announcement(
+pub async fn update_announcement(
     pg: &PgClient,
     id: &str,
     title: &str,
@@ -385,27 +389,31 @@ pub fn update_announcement(
     if !ALLOWED_ANNOUNCEMENT_LEVELS.contains(&level_clean) {
         return Err(format!("invalid announcement level '{}'", level_clean));
     }
-    let rows = pg.query_params(
-        "UPDATE system.announcements \
-         SET title = $1, content = $2, level = $3, published = $4 \
-         WHERE id::text = $5 \
-         RETURNING id::text AS id, title, content, level, published, created_by, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        &[&title_clean, &content_clean, &level_clean, &published, &id_clean],
-    )?;
+    let rows = pg
+        .query_params(
+            "UPDATE system.announcements \
+             SET title = $1, content = $2, level = $3, published = $4 \
+             WHERE id::text = $5 \
+             RETURNING id::text AS id, title, content, level, published, created_by, \
+             EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
+            &[&title_clean, &content_clean, &level_clean, &published, &id_clean],
+        )
+        .await?;
     rows.first()
         .map(row_to_announcement)
         .ok_or_else(|| format!("announcement not found: {}", id_clean))
 }
 
 /// Delete an announcement by ID. Returns `true` if deleted.
-pub fn delete_announcement(pg: &PgClient, id: &str) -> Result<bool, String> {
+pub async fn delete_announcement(pg: &PgClient, id: &str) -> Result<bool, String> {
     let id_clean = validate_nonblank("id", id, 64)?;
-    let rows = pg.query_params(
-        "DELETE FROM system.announcements WHERE id::text = $1 RETURNING id::text AS id",
-        &[&id_clean],
-    )?;
+    let rows = pg
+        .query_params(
+            "DELETE FROM system.announcements WHERE id::text = $1 RETURNING id::text AS id",
+            &[&id_clean],
+        )
+        .await?;
     Ok(!rows.is_empty())
 }
 
@@ -414,19 +422,21 @@ pub fn delete_announcement(pg: &PgClient, id: &str) -> Result<bool, String> {
 // ============================================================================
 
 /// Read a single setting from `system.settings`.
-pub fn get_setting(pg: &PgClient, key: &str) -> Result<Option<SystemSettingRecord>, String> {
+pub async fn get_setting(pg: &PgClient, key: &str) -> Result<Option<SystemSettingRecord>, String> {
     let key_clean = validate_nonblank("key", key, 80)?;
-    let rows = pg.query_params(
-        "SELECT key, value::text AS value, updated_by, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
-         FROM system.settings WHERE key = $1 LIMIT 1",
-        &[&key_clean],
-    )?;
+    let rows = pg
+        .query_params(
+            "SELECT key, value::text AS value, updated_by, \
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
+             FROM system.settings WHERE key = $1 LIMIT 1",
+            &[&key_clean],
+        )
+        .await?;
     Ok(rows.first().map(row_to_setting))
 }
 
 /// Upsert a JSON value in `system.settings`.
-pub fn upsert_setting(
+pub async fn upsert_setting(
     pg: &PgClient,
     key: &str,
     value_json: &str,
@@ -435,22 +445,24 @@ pub fn upsert_setting(
     let key_clean = validate_nonblank("key", key, 80)?;
     let trimmed_val = value_json.trim();
     parse_json(trimmed_val).map_err(|e| format!("setting value must be valid JSON: {}", e))?;
-    let rows = pg.query_params(
-        "INSERT INTO system.settings (key, value, updated_by) \
-         VALUES ($1, $2::jsonb, $3) \
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by \
-         RETURNING key, value::text AS value, updated_by, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        &[&key_clean, &trimmed_val, &updated_by],
-    )?;
+    let rows = pg
+        .query_params(
+            "INSERT INTO system.settings (key, value, updated_by) \
+             VALUES ($1, $2::jsonb, $3) \
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by \
+             RETURNING key, value::text AS value, updated_by, \
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
+            &[&key_clean, &trimmed_val, &updated_by],
+        )
+        .await?;
     rows.first()
         .map(row_to_setting)
         .ok_or_else(|| "upsert_setting returned no row".to_string())
 }
 
 /// Convenience helper for checking `system.settings['registration_enabled']` (defaults to `true`).
-pub fn is_registration_enabled(pg: &PgClient) -> Result<bool, String> {
-    match get_setting(pg, "registration_enabled")? {
+pub async fn is_registration_enabled(pg: &PgClient) -> Result<bool, String> {
+    match get_setting(pg, "registration_enabled").await? {
         Some(rec) => Ok(parse_json(&rec.value_json)
             .ok()
             .and_then(|v| v.as_bool())
@@ -464,18 +476,18 @@ pub fn is_registration_enabled(pg: &PgClient) -> Result<bool, String> {
 // ============================================================================
 
 /// List all system prompts ordered by key.
-pub fn list_system_prompts(pg: &PgClient) -> Result<Vec<SystemPromptRecord>, String> {
+pub async fn list_system_prompts(pg: &PgClient) -> Result<Vec<SystemPromptRecord>, String> {
     let sql = "SELECT key, name, content, version, updated_by, \
                EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
                EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
                FROM system.system_prompts \
                ORDER BY key ASC";
-    let rows = pg.query_params(sql, &[])?;
+    let rows = pg.query_params(sql, &[]).await?;
     Ok(rows.iter().map(row_to_prompt).collect())
 }
 
 /// Insert or update a system prompt, atomically incrementing `version` on update.
-pub fn upsert_system_prompt(
+pub async fn upsert_system_prompt(
     pg: &PgClient,
     key: &str,
     name: &str,
@@ -487,19 +499,21 @@ pub fn upsert_system_prompt(
     if content.trim().is_empty() {
         return Err("system prompt content cannot be empty".to_string());
     }
-    let rows = pg.query_params(
-        "INSERT INTO system.system_prompts (key, name, content, version, updated_by) \
-         VALUES ($1, $2, $3, 1, $4) \
-         ON CONFLICT (key) DO UPDATE SET \
-           name = EXCLUDED.name, \
-           content = EXCLUDED.content, \
-           version = system.system_prompts.version + 1, \
-           updated_by = EXCLUDED.updated_by \
-         RETURNING key, name, content, version, updated_by, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
-         EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        &[&key_clean, &name_clean, &content, &updated_by],
-    )?;
+    let rows = pg
+        .query_params(
+            "INSERT INTO system.system_prompts (key, name, content, version, updated_by) \
+             VALUES ($1, $2, $3, 1, $4) \
+             ON CONFLICT (key) DO UPDATE SET \
+               name = EXCLUDED.name, \
+               content = EXCLUDED.content, \
+               version = system.system_prompts.version + 1, \
+               updated_by = EXCLUDED.updated_by \
+             RETURNING key, name, content, version, updated_by, \
+             EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
+             EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
+            &[&key_clean, &name_clean, &content, &updated_by],
+        )
+        .await?;
     rows.first()
         .map(row_to_prompt)
         .ok_or_else(|| "upsert_system_prompt returned no row".to_string())
@@ -510,7 +524,7 @@ pub fn upsert_system_prompt(
 // ============================================================================
 
 /// List SMTP mail accounts ordered by dispatch priority (`priority ASC, last_used_at ASC NULLS FIRST`).
-pub fn list_mail_accounts(pg: &PgClient) -> Result<Vec<MailAccountRecord>, String> {
+pub async fn list_mail_accounts(pg: &PgClient) -> Result<Vec<MailAccountRecord>, String> {
     let sql = "SELECT id::text AS id, name, smtp_host, smtp_port, use_tls, username, \
                password_ciphertext, from_email, from_name, enabled, priority, \
                EXTRACT(EPOCH FROM last_used_at)::bigint AS last_used_epoch, \
@@ -519,7 +533,7 @@ pub fn list_mail_accounts(pg: &PgClient) -> Result<Vec<MailAccountRecord>, Strin
                EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
                FROM system.mail_accounts \
                ORDER BY priority ASC, last_used_at ASC NULLS FIRST, created_at ASC";
-    let rows = pg.query_params(sql, &[])?;
+    let rows = pg.query_params(sql, &[]).await?;
     Ok(rows.iter().map(row_to_mail_account).collect())
 }
 
@@ -549,27 +563,29 @@ const CREATE_MAIL_ACCOUNT_SQL: &str = "INSERT INTO system.mail_accounts \
      EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
 
 /// Create a new SMTP mail account with SEC-01 encrypted `password_ciphertext`.
-pub fn create_mail_account(
+pub async fn create_mail_account(
     pg: &PgClient,
     cipher: &dyn CipherEngine,
     input: &CreateMailAccountInput,
 ) -> Result<MailAccountRecord, String> {
     let prepared = prepare_create_mail_account(cipher, input)?;
-    let rows = pg.query_params(
-        CREATE_MAIL_ACCOUNT_SQL,
-        &[
-            &prepared.name,
-            &prepared.smtp_host,
-            &prepared.smtp_port,
-            &prepared.use_tls,
-            &prepared.username,
-            &prepared.password_ciphertext,
-            &prepared.from_email,
-            &prepared.from_name,
-            &prepared.enabled,
-            &prepared.priority,
-        ],
-    )?;
+    let rows = pg
+        .query_params(
+            CREATE_MAIL_ACCOUNT_SQL,
+            &[
+                &prepared.name,
+                &prepared.smtp_host,
+                &prepared.smtp_port,
+                &prepared.use_tls,
+                &prepared.username,
+                &prepared.password_ciphertext,
+                &prepared.from_email,
+                &prepared.from_name,
+                &prepared.enabled,
+                &prepared.priority,
+            ],
+        )
+        .await?;
     rows.first()
         .map(row_to_mail_account)
         .ok_or_else(|| "create_mail_account returned no row".to_string())
@@ -621,12 +637,14 @@ pub(crate) fn prepare_create_mail_account(
 }
 
 /// Delete an SMTP mail account by ID. Returns `true` if deleted.
-pub fn delete_mail_account(pg: &PgClient, id: &str) -> Result<bool, String> {
+pub async fn delete_mail_account(pg: &PgClient, id: &str) -> Result<bool, String> {
     let id_clean = validate_nonblank("id", id, 64)?;
-    let rows = pg.query_params(
-        "DELETE FROM system.mail_accounts WHERE id::text = $1 RETURNING id::text AS id",
-        &[&id_clean],
-    )?;
+    let rows = pg
+        .query_params(
+            "DELETE FROM system.mail_accounts WHERE id::text = $1 RETURNING id::text AS id",
+            &[&id_clean],
+        )
+        .await?;
     Ok(!rows.is_empty())
 }
 
@@ -646,23 +664,25 @@ pub fn decrypt_mail_account_password(
 // ============================================================================
 
 /// Query daily metrics for the most recent `days` days (clamped to `1..=365`).
-pub fn list_daily_metrics(pg: &PgClient, days: u32) -> Result<Vec<DailyMetricRecord>, String> {
+pub async fn list_daily_metrics(pg: &PgClient, days: u32) -> Result<Vec<DailyMetricRecord>, String> {
     let limit = days.max(1).min(365) as i64;
-    let rows = pg.query_params(
-        "SELECT metric_date::text AS metric_date, active_users, new_users, chat_runs, \
-         chat_runs_completed, chat_runs_failed, documents_uploaded, mail_sent, mail_failed, \
-         api_requests, EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
-         FROM system.daily_metrics \
-         ORDER BY metric_date DESC \
-         LIMIT $1",
-        &[&limit],
-    )?;
+    let rows = pg
+        .query_params(
+            "SELECT metric_date::text AS metric_date, active_users, new_users, chat_runs, \
+             chat_runs_completed, chat_runs_failed, documents_uploaded, mail_sent, mail_failed, \
+             api_requests, EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
+             FROM system.daily_metrics \
+             ORDER BY metric_date DESC \
+             LIMIT $1",
+            &[&limit],
+        )
+        .await?;
     Ok(rows.iter().map(row_to_daily_metric).collect())
 }
 
 /// Idempotent `GREATEST(...)` flush into `system.daily_metrics` so concurrent replicas
 /// or replays never overwrite higher counters.
-pub fn upsert_daily_metrics_greatest(
+pub async fn upsert_daily_metrics_greatest(
     pg: &PgClient,
     metric: &DailyMetricRecord,
 ) -> Result<DailyMetricRecord, String> {
@@ -676,37 +696,39 @@ pub fn upsert_daily_metrics_greatest(
     let mail_sent = metric.mail_sent.max(0);
     let mail_failed = metric.mail_failed.max(0);
     let api_requests = metric.api_requests.max(0);
-    let rows = pg.query_params(
-        "INSERT INTO system.daily_metrics \
-         (metric_date, active_users, new_users, chat_runs, chat_runs_completed, \
-          chat_runs_failed, documents_uploaded, mail_sent, mail_failed, api_requests) \
-         VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-         ON CONFLICT (metric_date) DO UPDATE SET \
-           active_users = GREATEST(EXCLUDED.active_users, system.daily_metrics.active_users), \
-           new_users = GREATEST(EXCLUDED.new_users, system.daily_metrics.new_users), \
-           chat_runs = GREATEST(EXCLUDED.chat_runs, system.daily_metrics.chat_runs), \
-           chat_runs_completed = GREATEST(EXCLUDED.chat_runs_completed, system.daily_metrics.chat_runs_completed), \
-           chat_runs_failed = GREATEST(EXCLUDED.chat_runs_failed, system.daily_metrics.chat_runs_failed), \
-           documents_uploaded = GREATEST(EXCLUDED.documents_uploaded, system.daily_metrics.documents_uploaded), \
-           mail_sent = GREATEST(EXCLUDED.mail_sent, system.daily_metrics.mail_sent), \
-           mail_failed = GREATEST(EXCLUDED.mail_failed, system.daily_metrics.mail_failed), \
-           api_requests = GREATEST(EXCLUDED.api_requests, system.daily_metrics.api_requests) \
-         RETURNING metric_date::text AS metric_date, active_users, new_users, chat_runs, \
-         chat_runs_completed, chat_runs_failed, documents_uploaded, mail_sent, mail_failed, \
-         api_requests, EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
-        &[
-            &date_clean,
-            &active_users,
-            &new_users,
-            &chat_runs,
-            &chat_runs_completed,
-            &chat_runs_failed,
-            &documents_uploaded,
-            &mail_sent,
-            &mail_failed,
-            &api_requests,
-        ],
-    )?;
+    let rows = pg
+        .query_params(
+            "INSERT INTO system.daily_metrics \
+             (metric_date, active_users, new_users, chat_runs, chat_runs_completed, \
+              chat_runs_failed, documents_uploaded, mail_sent, mail_failed, api_requests) \
+             VALUES ($1::date, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             ON CONFLICT (metric_date) DO UPDATE SET \
+               active_users = GREATEST(EXCLUDED.active_users, system.daily_metrics.active_users), \
+               new_users = GREATEST(EXCLUDED.new_users, system.daily_metrics.new_users), \
+               chat_runs = GREATEST(EXCLUDED.chat_runs, system.daily_metrics.chat_runs), \
+               chat_runs_completed = GREATEST(EXCLUDED.chat_runs_completed, system.daily_metrics.chat_runs_completed), \
+               chat_runs_failed = GREATEST(EXCLUDED.chat_runs_failed, system.daily_metrics.chat_runs_failed), \
+               documents_uploaded = GREATEST(EXCLUDED.documents_uploaded, system.daily_metrics.documents_uploaded), \
+               mail_sent = GREATEST(EXCLUDED.mail_sent, system.daily_metrics.mail_sent), \
+               mail_failed = GREATEST(EXCLUDED.mail_failed, system.daily_metrics.mail_failed), \
+               api_requests = GREATEST(EXCLUDED.api_requests, system.daily_metrics.api_requests) \
+             RETURNING metric_date::text AS metric_date, active_users, new_users, chat_runs, \
+             chat_runs_completed, chat_runs_failed, documents_uploaded, mail_sent, mail_failed, \
+             api_requests, EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch",
+            &[
+                &date_clean,
+                &active_users,
+                &new_users,
+                &chat_runs,
+                &chat_runs_completed,
+                &chat_runs_failed,
+                &documents_uploaded,
+                &mail_sent,
+                &mail_failed,
+                &api_requests,
+            ],
+        )
+        .await?;
     rows.first()
         .map(row_to_daily_metric)
         .ok_or_else(|| "upsert_daily_metrics_greatest returned no row".to_string())
@@ -717,18 +739,22 @@ pub fn upsert_daily_metrics_greatest(
 // ============================================================================
 
 /// List all RBAC roles with their bound permission codes.
-pub fn list_roles_with_permissions(pg: &PgClient) -> Result<Vec<RoleRecord>, String> {
-    let role_rows = pg.query_params(
-        "SELECT code, name, description, is_system, \
-         EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
-         FROM identity.roles ORDER BY is_system DESC, code ASC",
-        &[],
-    )?;
-    let perm_rows = pg.query_params(
-        "SELECT role_code, permission_code FROM identity.role_permissions \
-         ORDER BY role_code ASC, permission_code ASC",
-        &[],
-    )?;
+pub async fn list_roles_with_permissions(pg: &PgClient) -> Result<Vec<RoleRecord>, String> {
+    let role_rows = pg
+        .query_params(
+            "SELECT code, name, description, is_system, \
+             EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
+             FROM identity.roles ORDER BY is_system DESC, code ASC",
+            &[],
+        )
+        .await?;
+    let perm_rows = pg
+        .query_params(
+            "SELECT role_code, permission_code FROM identity.role_permissions \
+             ORDER BY role_code ASC, permission_code ASC",
+            &[],
+        )
+        .await?;
 
     let mut perms_by_role: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for row in &perm_rows {
@@ -754,12 +780,14 @@ pub fn list_roles_with_permissions(pg: &PgClient) -> Result<Vec<RoleRecord>, Str
 }
 
 /// List all RBAC permission definitions from `identity.permissions`.
-pub fn list_permissions(pg: &PgClient) -> Result<Vec<PermissionRecord>, String> {
-    let rows = pg.query_params(
-        "SELECT code, description, EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
-         FROM identity.permissions ORDER BY code ASC",
-        &[],
-    )?;
+pub async fn list_permissions(pg: &PgClient) -> Result<Vec<PermissionRecord>, String> {
+    let rows = pg
+        .query_params(
+            "SELECT code, description, EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
+             FROM identity.permissions ORDER BY code ASC",
+            &[],
+        )
+        .await?;
     Ok(rows
         .iter()
         .map(|row| PermissionRecord {

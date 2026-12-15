@@ -80,7 +80,7 @@ impl PgRefreshSessionStore {
 
     /// Create a new row in `identity.sessions` and its initial row in `identity.refresh_tokens`
     /// atomically in a single CTE statement.
-    pub fn create_session(
+    pub async fn create_session(
         &self,
         user_id: &str,
         refresh_token_hash: &str,
@@ -90,10 +90,13 @@ impl PgRefreshSessionStore {
     ) -> Result<CreatedSession, String> {
         let (uid, ip_addr, ua_clean, ttl_i64, hash_bytes) =
             validate_create_session_inputs(user_id, refresh_token_hash, ttl_secs, user_agent, ip)?;
-        let rows = self.pg.query_params(
-            CREATE_SESSION_SQL,
-            &[&uid, &ip_addr, &ua_clean, &ttl_i64, &hash_bytes],
-        )?;
+        let rows = self
+            .pg
+            .query_params(
+                CREATE_SESSION_SQL,
+                &[&uid, &ip_addr, &ua_clean, &ttl_i64, &hash_bytes],
+            )
+            .await?;
         let row = rows
             .first()
             .ok_or_else(|| "create_session returned no row".to_string())?;
@@ -112,7 +115,7 @@ impl PgRefreshSessionStore {
     /// - If the session has expired => `Err("SESSION_REVOKED")`.
     /// - Otherwise marks the old token used (`used_at = now()`), inserts `new_token_hash`,
     ///   and updates `identity.sessions.last_seen_at` under `FOR UPDATE` row lock.
-    pub fn rotate_refresh_token(
+    pub async fn rotate_refresh_token(
         &self,
         old_token_hash: &str,
         new_token_hash: &str,
@@ -125,7 +128,8 @@ impl PgRefreshSessionStore {
 
         let rows = self
             .pg
-            .query_params(LOOKUP_REFRESH_TOKEN_SQL, &[&old_bytes])?;
+            .query_params(LOOKUP_REFRESH_TOKEN_SQL, &[&old_bytes])
+            .await?;
         let row = rows
             .first()
             .ok_or_else(|| "INVALID_REFRESH_TOKEN".to_string())?;
@@ -141,7 +145,7 @@ impl PgRefreshSessionStore {
             Ok(()) => {}
             Err(code) if code == "REFRESH_REUSED" => {
                 // Immediately revoke the entire session family on replay detection.
-                let _ = self.revoke_session(&session_id);
+                let _ = self.revoke_session(&session_id).await;
                 return Err("REFRESH_REUSED".to_string());
             }
             Err(code) => return Err(code),
@@ -153,10 +157,11 @@ impl PgRefreshSessionStore {
         }
         let updated = self
             .pg
-            .query_params(ROTATE_REFRESH_TOKEN_SQL, &[&sid, &old_bytes, &new_bytes])?;
+            .query_params(ROTATE_REFRESH_TOKEN_SQL, &[&sid, &old_bytes, &new_bytes])
+            .await?;
         if updated.is_empty() {
             // Concurrent rotation consumed the token first -> treat as replay and revoke family.
-            let _ = self.revoke_session(&session_id);
+            let _ = self.revoke_session(&session_id).await;
             return Err("REFRESH_REUSED".to_string());
         }
 
@@ -168,24 +173,27 @@ impl PgRefreshSessionStore {
     }
 
     /// Revoke a single session (`identity.sessions.revoked_at = COALESCE(revoked_at, now())`).
-    pub fn revoke_session(&self, session_id: &str) -> Result<bool, String> {
+    pub async fn revoke_session(&self, session_id: &str) -> Result<bool, String> {
         let sid = session_id.trim();
         if sid.is_empty() {
             return Err("INVALID_INPUT: session_id cannot be empty".to_string());
         }
-        let rows = self.pg.query_params(REVOKE_SESSION_SQL, &[&sid])?;
+        let rows = self.pg.query_params(REVOKE_SESSION_SQL, &[&sid]).await?;
         Ok(!rows.is_empty())
     }
 
     /// Revoke all active sessions belonging to `user_id`. Returns the count of revoked sessions.
-    pub fn revoke_all_user_sessions(&self, user_id: &str) -> Result<usize, String> {
+    pub async fn revoke_all_user_sessions(&self, user_id: &str) -> Result<usize, String> {
         let uid = parse_pg_user_id(user_id)?;
-        let rows = self.pg.query_params(REVOKE_ALL_USER_SESSIONS_SQL, &[&uid])?;
+        let rows = self
+            .pg
+            .query_params(REVOKE_ALL_USER_SESSIONS_SQL, &[&uid])
+            .await?;
         Ok(rows.len())
     }
 
     /// Update a user's display/username in `identity.users` (`username` column in `001_schema.sql`).
-    pub fn update_user_profile(
+    pub async fn update_user_profile(
         &self,
         user_id: &str,
         display_name: &str,
@@ -194,6 +202,7 @@ impl PgRefreshSessionStore {
         let rows = self
             .pg
             .query_params(UPDATE_USER_PROFILE_SQL, &[&trimmed, &uid])
+            .await
             .map_err(|e| {
                 if e.contains("duplicate key") || e.contains("unique constraint") {
                     "USERNAME_ALREADY_EXISTS".to_string()
@@ -213,7 +222,7 @@ impl PgRefreshSessionStore {
     }
 
     /// Persist a new SEC-01 encrypted `password_hash` and `password_key_version` on `identity.users`.
-    pub fn change_user_password(
+    pub async fn change_user_password(
         &self,
         user_id: &str,
         new_password_hash: &str,
@@ -221,10 +230,10 @@ impl PgRefreshSessionStore {
     ) -> Result<(), String> {
         let (uid, hash_trimmed, ver_label) =
             validate_change_user_password_inputs(user_id, new_password_hash, key_version)?;
-        let rows = self.pg.query_params(
-            CHANGE_USER_PASSWORD_SQL,
-            &[&hash_trimmed, &ver_label, &uid],
-        )?;
+        let rows = self
+            .pg
+            .query_params(CHANGE_USER_PASSWORD_SQL, &[&hash_trimmed, &ver_label, &uid])
+            .await?;
         if rows.is_empty() {
             return Err("USER_NOT_FOUND".to_string());
         }
@@ -232,7 +241,7 @@ impl PgRefreshSessionStore {
     }
 
     /// Encrypt `new_plaintext_password` with `cipher` under its active key version and update `identity.users`.
-    pub fn change_user_password_with_cipher(
+    pub async fn change_user_password_with_cipher(
         &self,
         user_id: &str,
         new_plaintext_password: &str,
@@ -245,7 +254,7 @@ impl PgRefreshSessionStore {
         let encrypted = cipher
             .encrypt_reversible(ver, new_plaintext_password.as_bytes())
             .map_err(|e| format!("crypto error: {}", e))?;
-        self.change_user_password(user_id, &encrypted, ver)?;
+        self.change_user_password(user_id, &encrypted, ver).await?;
         Ok(ver)
     }
 }

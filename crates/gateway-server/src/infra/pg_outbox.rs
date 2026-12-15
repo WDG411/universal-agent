@@ -23,7 +23,7 @@ impl PgOutboxStore {
     }
 
     /// Enqueues an event idempotently (`ON CONFLICT (event_key) DO NOTHING`).
-    pub fn enqueue_event(
+    pub async fn enqueue_event(
         &self,
         event_key: &str,
         routing_key: &str,
@@ -34,12 +34,13 @@ impl PgOutboxStore {
              ON CONFLICT (event_key) DO NOTHING";
         self.pg
             .execute_params(sql, &[&event_key, &routing_key, &payload_json])
+            .await
             .map(|_| ())
     }
 
     /// Atomically claims up to `batch_size` due or lease-expired outbox rows
     /// using `FOR UPDATE SKIP LOCKED`.
-    pub fn claim_batch(
+    pub async fn claim_batch(
         &self,
         batch_size: usize,
         lease_secs: i64,
@@ -67,7 +68,8 @@ impl PgOutboxStore {
                        o.payload::text AS payload_json, o.attempts";
         let rows = self
             .pg
-            .query_params(sql, &[&limit_i64, &lease_secs_f64])?;
+            .query_params(sql, &[&limit_i64, &lease_secs_f64])
+            .await?;
         Ok(rows
             .into_iter()
             .map(|row| PgOutboxRow {
@@ -81,7 +83,7 @@ impl PgOutboxStore {
     }
 
     /// Marks the given outbox row IDs as published.
-    pub fn mark_published(&self, ids: &[String]) -> Result<(), String> {
+    pub async fn mark_published(&self, ids: &[String]) -> Result<(), String> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -91,12 +93,12 @@ impl PgOutboxStore {
                  locked_until = NULL, \
                  last_error = NULL \
              WHERE id = ANY($1::text[]::uuid[])";
-        self.pg.execute_params(sql, &[&ids]).map(|_| ())
+        self.pg.execute_params(sql, &[&ids]).await.map(|_| ())
     }
 
     /// Increments `attempts`, applies exponential backoff (capped at 300s), and
     /// transitions to `'failed'` once `attempts + 1 >= max_attempts` (otherwise `'pending'`).
-    pub fn mark_retry_or_failed(
+    pub async fn mark_retry_or_failed(
         &self,
         id: &str,
         max_attempts: i32,
@@ -112,11 +114,12 @@ impl PgOutboxStore {
              WHERE id = $3::uuid";
         self.pg
             .execute_params(sql, &[&error, &max_attempts, &id])
+            .await
             .map(|_| ())
     }
 
     /// Releases active processing leases back to `'pending'`.
-    pub fn release_leases(&self, ids: &[String]) -> Result<(), String> {
+    pub async fn release_leases(&self, ids: &[String]) -> Result<(), String> {
         if ids.is_empty() {
             return Ok(());
         }
@@ -125,13 +128,13 @@ impl PgOutboxStore {
                  locked_until = NULL \
              WHERE id = ANY($1::text[]::uuid[]) \
                AND status = 'processing'";
-        self.pg.execute_params(sql, &[&ids]).map(|_| ())
+        self.pg.execute_params(sql, &[&ids]).await.map(|_| ())
     }
 
     /// Atomically acquires (or reclaims an expired) consumer processing lease.
     /// Returns `true` if this caller owns the lease, or `false` if already
     /// `'completed'` or actively `'processing'` by another worker.
-    pub fn try_acquire_consumed(
+    pub async fn try_acquire_consumed(
         &self,
         consumer: &str,
         event_key: &str,
@@ -149,12 +152,13 @@ impl PgOutboxStore {
              RETURNING event_key";
         let rows = self
             .pg
-            .query_params(sql, &[&consumer, &event_key, &lease_secs_f64])?;
+            .query_params(sql, &[&consumer, &event_key, &lease_secs_f64])
+            .await?;
         Ok(!rows.is_empty())
     }
 
     /// Marks a consumed event as permanently completed for `(consumer, event_key)`.
-    pub fn mark_consumed_completed(&self, consumer: &str, event_key: &str) -> Result<(), String> {
+    pub async fn mark_consumed_completed(&self, consumer: &str, event_key: &str) -> Result<(), String> {
         let sql = "INSERT INTO infra.consumed_events (consumer, event_key, status, lease_until, processed_at) \
              VALUES ($1, $2, 'completed', NULL, NOW()) \
              ON CONFLICT (consumer, event_key) DO UPDATE \
@@ -163,17 +167,19 @@ impl PgOutboxStore {
                  processed_at = NOW()";
         self.pg
             .execute_params(sql, &[&consumer, &event_key])
+            .await
             .map(|_| ())
     }
 
     /// Deletes a `'processing'` row so broker redelivery can retry consumption.
-    pub fn release_consumed(&self, consumer: &str, event_key: &str) -> Result<(), String> {
+    pub async fn release_consumed(&self, consumer: &str, event_key: &str) -> Result<(), String> {
         let sql = "DELETE FROM infra.consumed_events \
              WHERE consumer = $1 \
                AND event_key = $2 \
                AND status = 'processing'";
         self.pg
             .execute_params(sql, &[&consumer, &event_key])
+            .await
             .map(|_| ())
     }
 }

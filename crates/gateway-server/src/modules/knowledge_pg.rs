@@ -5,7 +5,7 @@
 //! Every query enforces strict multi-tenant isolation by `user_id`, and
 //! `mineru_token` is always encrypted at rest via SEC-01 [`CipherEngine`] (never plaintext).
 
-use postgres::types::ToSql;
+use tokio_postgres::types::ToSql;
 
 use crate::crypto::CipherEngine;
 use crate::json::{parse_json, JsonValue};
@@ -283,7 +283,7 @@ const CREATE_BASE_SQL: &str =
      EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
 
 /// List all knowledge bases owned by `user_id`, ordered by recent activity.
-pub fn list_bases(pg: &PgClient, user_id: i64) -> Result<Vec<KnowledgeBaseRecord>, String> {
+pub async fn list_bases(pg: &PgClient, user_id: i64) -> Result<Vec<KnowledgeBaseRecord>, String> {
     let sql =
         "SELECT id::text AS id, user_id, name, description, embedding_model, \
          config::text AS config, rerank_model, \
@@ -292,7 +292,7 @@ pub fn list_bases(pg: &PgClient, user_id: i64) -> Result<Vec<KnowledgeBaseRecord
          FROM knowledge.bases \
          WHERE user_id = $1 \
          ORDER BY updated_at DESC";
-    let rows = pg.query_params(sql, &[&user_id])?;
+    let rows = pg.query_params(sql, &[&user_id]).await?;
     Ok(rows.iter().map(row_to_base).collect())
 }
 
@@ -317,7 +317,7 @@ pub(crate) fn validate_create_base_inputs(
 }
 
 /// Create a new knowledge base owned by `user_id`.
-pub fn create_base(
+pub async fn create_base(
     pg: &PgClient,
     user_id: i64,
     name: &str,
@@ -327,10 +327,12 @@ pub fn create_base(
 ) -> Result<KnowledgeBaseRecord, String> {
     let (name_clean, desc_clean, emb_clean, cfg_clean) =
         validate_create_base_inputs(name, description, embedding_model, config_json)?;
-    let rows = pg.query_params(
-        CREATE_BASE_SQL,
-        &[&user_id, &name_clean, &desc_clean, &emb_clean, &cfg_clean],
-    )?;
+    let rows = pg
+        .query_params(
+            CREATE_BASE_SQL,
+            &[&user_id, &name_clean, &desc_clean, &emb_clean, &cfg_clean],
+        )
+        .await?;
     rows.first()
         .map(row_to_base)
         .ok_or_else(|| "create_base returned no row".to_string())
@@ -399,7 +401,7 @@ pub(crate) fn prepare_update_base(
 }
 
 /// Update a knowledge base owned by `user_id`. Returns error if not found or not owned.
-pub fn update_base(
+pub async fn update_base(
     pg: &PgClient,
     user_id: i64,
     kb_id: &str,
@@ -418,7 +420,7 @@ pub fn update_base(
     }
     params.push(&prep.kb_id);
     params.push(&user_id);
-    let rows = pg.query_params(&prep.sql, &params)?;
+    let rows = pg.query_params(&prep.sql, &params).await?;
     rows.first()
         .map(row_to_base)
         .ok_or_else(|| format!("knowledge base not found: {}", kb_id))
@@ -426,26 +428,31 @@ pub fn update_base(
 
 /// Delete a knowledge base and its logical child records (`parent_chunks`, `ingestion_jobs`, `documents`)
 /// strictly scoped to `user_id`. Returns `true` if a base was deleted.
-pub fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<bool, String> {
+pub async fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<bool, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
     pg.execute_params(
         "DELETE FROM knowledge.parent_chunks \
          WHERE doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = $1 AND user_id = $2)",
         &[&kb_id_clean, &user_id],
-    )?;
+    )
+    .await?;
     pg.execute_params(
         "DELETE FROM knowledge.ingestion_jobs \
          WHERE user_id = $1 AND doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = $2 AND user_id = $1)",
         &[&user_id, &kb_id_clean],
-    )?;
+    )
+    .await?;
     pg.execute_params(
         "DELETE FROM knowledge.documents WHERE kb_id::text = $1 AND user_id = $2",
         &[&kb_id_clean, &user_id],
-    )?;
-    let rows = pg.query_params(
-        "DELETE FROM knowledge.bases WHERE id::text = $1 AND user_id = $2 RETURNING id::text AS id",
-        &[&kb_id_clean, &user_id],
-    )?;
+    )
+    .await?;
+    let rows = pg
+        .query_params(
+            "DELETE FROM knowledge.bases WHERE id::text = $1 AND user_id = $2 RETURNING id::text AS id",
+            &[&kb_id_clean, &user_id],
+        )
+        .await?;
     Ok(!rows.is_empty())
 }
 
@@ -454,7 +461,7 @@ pub fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<bool, Str
 // ============================================================================
 
 /// List all documents in `kb_id` belonging to `user_id`.
-pub fn list_documents(
+pub async fn list_documents(
     pg: &PgClient,
     user_id: i64,
     kb_id: &str,
@@ -468,12 +475,12 @@ pub fn list_documents(
          FROM knowledge.documents \
          WHERE kb_id::text = $1 AND user_id = $2 \
          ORDER BY created_at DESC";
-    let rows = pg.query_params(sql, &[&kb_id_clean, &user_id])?;
+    let rows = pg.query_params(sql, &[&kb_id_clean, &user_id]).await?;
     Ok(rows.iter().map(row_to_document).collect())
 }
 
 /// Insert a newly uploaded document (`status = 'uploaded'`) into `knowledge.documents`.
-pub fn create_document(
+pub async fn create_document(
     pg: &PgClient,
     user_id: i64,
     kb_id: &str,
@@ -496,17 +503,19 @@ pub fn create_document(
          size_bytes, storage_path, enabled, status, parent_chunks, child_chunks, \
          EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
          EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
-    let rows = pg.query_params(
-        sql,
-        &[
-            &kb_id_clean,
-            &user_id,
-            &file_name_clean,
-            &file_type_clean,
-            &size_bytes,
-            &storage_path_clean,
-        ],
-    )?;
+    let rows = pg
+        .query_params(
+            sql,
+            &[
+                &kb_id_clean,
+                &user_id,
+                &file_name_clean,
+                &file_type_clean,
+                &size_bytes,
+                &storage_path_clean,
+            ],
+        )
+        .await?;
     rows.first()
         .map(row_to_document)
         .ok_or_else(|| "create_document returned no row".to_string())
@@ -514,7 +523,7 @@ pub fn create_document(
 
 /// Delete a document and its logical child records (`parent_chunks`, `ingestion_jobs`)
 /// strictly scoped to `(kb_id, doc_id, user_id)`. Returns `true` if deleted.
-pub fn delete_document(
+pub async fn delete_document(
     pg: &PgClient,
     user_id: i64,
     kb_id: &str,
@@ -526,24 +535,28 @@ pub fn delete_document(
         "DELETE FROM knowledge.parent_chunks \
          WHERE doc_id::text = $1 AND EXISTS (SELECT 1 FROM knowledge.documents WHERE id::text = $1 AND kb_id::text = $2 AND user_id = $3)",
         &[&doc_id_clean, &kb_id_clean, &user_id],
-    )?;
+    )
+    .await?;
     pg.execute_params(
         "DELETE FROM knowledge.ingestion_jobs \
          WHERE doc_id::text = $1 AND user_id = $2",
         &[&doc_id_clean, &user_id],
-    )?;
-    let rows = pg.query_params(
-        "DELETE FROM knowledge.documents \
-         WHERE id::text = $1 AND kb_id::text = $2 AND user_id = $3 \
-         RETURNING id::text AS id",
-        &[&doc_id_clean, &kb_id_clean, &user_id],
-    )?;
+    )
+    .await?;
+    let rows = pg
+        .query_params(
+            "DELETE FROM knowledge.documents \
+             WHERE id::text = $1 AND kb_id::text = $2 AND user_id = $3 \
+             RETURNING id::text AS id",
+            &[&doc_id_clean, &kb_id_clean, &user_id],
+        )
+        .await?;
     Ok(!rows.is_empty())
 }
 
 /// Enqueue a new asynchronous ingestion job in `knowledge.ingestion_jobs` (`status = 'queued'`)
 /// and transition the owned document to `status = 'processing'`.
-pub fn enqueue_ingestion_job(
+pub async fn enqueue_ingestion_job(
     pg: &PgClient,
     user_id: i64,
     doc_id: &str,
@@ -565,7 +578,8 @@ pub fn enqueue_ingestion_job(
          SET status = 'processing', parent_chunks = 0, child_chunks = 0 \
          WHERE id::text = $1 AND user_id = $2",
         &[&doc_id_clean, &user_id],
-    )?;
+    )
+    .await?;
     let sql =
         "INSERT INTO knowledge.ingestion_jobs \
          (doc_id, user_id, status, chunking, reuse_parent_chunks, embedding_model, catalog_id) \
@@ -580,24 +594,26 @@ pub fn enqueue_ingestion_job(
          EXTRACT(EPOCH FROM queued_at)::bigint AS queued_epoch, \
          EXTRACT(EPOCH FROM started_at)::bigint AS started_epoch, \
          EXTRACT(EPOCH FROM finished_at)::bigint AS finished_epoch";
-    let rows = pg.query_params(
-        sql,
-        &[
-            &chunking_clean,
-            &reuse_parent_chunks,
-            &emb_clean,
-            &catalog_clean,
-            &doc_id_clean,
-            &user_id,
-        ],
-    )?;
+    let rows = pg
+        .query_params(
+            sql,
+            &[
+                &chunking_clean,
+                &reuse_parent_chunks,
+                &emb_clean,
+                &catalog_clean,
+                &doc_id_clean,
+                &user_id,
+            ],
+        )
+        .await?;
     rows.first()
         .map(row_to_ingestion_job)
         .ok_or_else(|| format!("document not found or not owned by user: {}", doc_id_clean))
 }
 
 /// List parent chunks for `doc_id`, enforcing ownership against `knowledge.documents.user_id`.
-pub fn list_parent_chunks(
+pub async fn list_parent_chunks(
     pg: &PgClient,
     user_id: i64,
     doc_id: &str,
@@ -611,7 +627,7 @@ pub fn list_parent_chunks(
          INNER JOIN knowledge.documents d ON d.id = pc.doc_id \
          WHERE pc.doc_id::text = $1 AND d.user_id = $2 \
          ORDER BY pc.chunk_index ASC";
-    let rows = pg.query_params(sql, &[&doc_id_clean, &user_id])?;
+    let rows = pg.query_params(sql, &[&doc_id_clean, &user_id]).await?;
     Ok(rows.iter().map(row_to_parent_chunk).collect())
 }
 
@@ -629,7 +645,7 @@ const UPSERT_USER_SETTINGS_SQL: &str =
 
 /// Fetch the user's knowledge parser settings (`knowledge.user_settings`).
 /// Returns a default empty record (`has_mineru_token = false`) if no row exists yet.
-pub fn get_user_settings(
+pub async fn get_user_settings(
     pg: &PgClient,
     user_id: i64,
 ) -> Result<KnowledgeUserSettingsRecord, String> {
@@ -639,7 +655,7 @@ pub fn get_user_settings(
          EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch \
          FROM knowledge.user_settings \
          WHERE user_id = $1 LIMIT 1";
-    let rows = pg.query_params(sql, &[&user_id])?;
+    let rows = pg.query_params(sql, &[&user_id]).await?;
     match rows.first() {
         Some(row) => Ok(row_to_user_settings(row)),
         None => Ok(KnowledgeUserSettingsRecord {
@@ -665,14 +681,16 @@ pub(crate) fn encode_optional_mineru_token(
 /// Upsert the user's MinerU token in `knowledge.user_settings`.
 /// - `Some(raw)` (non-blank): encrypts via SEC-01 [`CipherEngine`] and stores ciphertext bytes (never plaintext).
 /// - `None` or blank string: clears `mineru_token_ciphertext` to `NULL`.
-pub fn upsert_user_settings(
+pub async fn upsert_user_settings(
     pg: &PgClient,
     cipher: &dyn CipherEngine,
     user_id: i64,
     raw_mineru_token: Option<&str>,
 ) -> Result<KnowledgeUserSettingsRecord, String> {
     let ct_bytes = encode_optional_mineru_token(cipher, raw_mineru_token)?;
-    let rows = pg.query_params(UPSERT_USER_SETTINGS_SQL, &[&user_id, &ct_bytes])?;
+    let rows = pg
+        .query_params(UPSERT_USER_SETTINGS_SQL, &[&user_id, &ct_bytes])
+        .await?;
     rows.first()
         .map(row_to_user_settings)
         .ok_or_else(|| "upsert_user_settings returned no row".to_string())

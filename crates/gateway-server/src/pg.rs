@@ -1,22 +1,21 @@
-//! Pooled PostgreSQL client backed by `r2d2` + `r2d2_postgres` + `postgres`
-//! with Extended Query (`$1/$2` parameter binding), SimpleQuery execution,
-//! and safe SQL literal / bytea encoding helpers.
+//! Async pooled PostgreSQL client backed by `deadpool-postgres` + `tokio-postgres`
+//! with Extended Query (`$1/$2` parameter binding) and canonical [`PgRow`] decoding.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::IpAddr;
 use std::time::Duration;
 
-use postgres::types::{FromSql, ToSql, Type};
-use postgres::{Config as PostgresConfig, NoTls, Row as PostgresRow};
-use r2d2::Pool;
-use r2d2_postgres::PostgresConnectionManager;
+use deadpool_postgres::{
+    Config as DeadpoolPgConfig, ManagerConfig, Pool, PoolConfig, RecyclingMethod, Runtime, Timeouts,
+};
+use tokio_postgres::types::{FromSql, ToSql, Type};
+use tokio_postgres::{NoTls, Row as PostgresRow};
 
 use crate::crypto::hex_encode;
 
-const DEFAULT_POOL_MAX_SIZE: u32 = 16;
+const DEFAULT_POOL_MAX_SIZE: usize = 32;
 const DEFAULT_CONNECTION_TIMEOUT_SECS: u64 = 5;
-const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgConnConfig {
@@ -84,16 +83,28 @@ impl PgConnConfig {
         })
     }
 
-    fn to_postgres_config(&self) -> PostgresConfig {
-        let mut cfg = PostgresConfig::new();
-        cfg.host(&self.host)
-            .port(self.port)
-            .user(&self.user)
-            .dbname(&self.database)
-            .connect_timeout(Duration::from_secs(DEFAULT_CONNECTION_TIMEOUT_SECS));
+    fn to_deadpool_config(&self) -> DeadpoolPgConfig {
+        let mut cfg = DeadpoolPgConfig::new();
+        cfg.host = Some(self.host.clone());
+        cfg.port = Some(self.port);
+        cfg.user = Some(self.user.clone());
         if !self.password.is_empty() {
-            cfg.password(&self.password);
+            cfg.password = Some(self.password.clone());
         }
+        cfg.dbname = Some(self.database.clone());
+        cfg.connect_timeout = Some(Duration::from_secs(DEFAULT_CONNECTION_TIMEOUT_SECS));
+        cfg.manager = Some(ManagerConfig {
+            recycling_method: RecyclingMethod::Fast,
+        });
+        cfg.pool = Some(PoolConfig {
+            max_size: DEFAULT_POOL_MAX_SIZE,
+            timeouts: Timeouts {
+                wait: Some(Duration::from_secs(DEFAULT_CONNECTION_TIMEOUT_SECS)),
+                create: Some(Duration::from_secs(DEFAULT_CONNECTION_TIMEOUT_SECS)),
+                recycle: Some(Duration::from_secs(DEFAULT_CONNECTION_TIMEOUT_SECS)),
+            },
+            ..Default::default()
+        });
         cfg
     }
 }
@@ -324,7 +335,7 @@ pub(crate) fn decode_pg_binary_value(ty: &Type, raw: &[u8]) -> Result<String, St
     }
 }
 
-fn format_pg_error(e: &postgres::Error) -> String {
+fn format_pg_error(e: &tokio_postgres::Error) -> String {
     if let Some(db) = e.as_db_error() {
         format!(
             "pg query error ({}): {}{}",
@@ -358,11 +369,11 @@ fn postgres_row_to_pg_row(row: &PostgresRow) -> Result<PgRow, String> {
     Ok(PgRow { columns, values })
 }
 
-/// Thread-safe pooled PostgreSQL client (`r2d2` + `r2d2_postgres`).
+/// Thread-safe async pooled PostgreSQL client (`deadpool-postgres` + `tokio-postgres`).
 #[derive(Clone)]
 pub struct PgClient {
     config: PgConnConfig,
-    pool: Pool<PostgresConnectionManager<NoTls>>,
+    pool: Pool,
 }
 
 impl fmt::Debug for PgClient {
@@ -382,39 +393,90 @@ impl fmt::Debug for PgClient {
 impl PgClient {
     pub fn from_url(url: &str) -> Result<Self, String> {
         let config = PgConnConfig::from_url(url)?;
-        let manager = PostgresConnectionManager::new(config.to_postgres_config(), NoTls);
-        let pool = Pool::builder()
-            .max_size(DEFAULT_POOL_MAX_SIZE)
-            .min_idle(Some(0))
-            .connection_timeout(Duration::from_secs(DEFAULT_CONNECTION_TIMEOUT_SECS))
-            .idle_timeout(Some(Duration::from_secs(DEFAULT_IDLE_TIMEOUT_SECS)))
-            .build_unchecked(manager);
+        let pool = config
+            .to_deadpool_config()
+            .create_pool(Some(Runtime::Tokio1), NoTls)
+            .map_err(|e| format!("pg create pool {}:{}: {}", config.host, config.port, e))?;
         Ok(Self { config, pool })
     }
 
-    /// Returns `(connections, idle_connections)` from the underlying `r2d2` pool.
+    /// Returns `(connections, idle_connections)` from the underlying `deadpool-postgres` pool.
     pub fn pool_status(&self) -> (u32, u32) {
-        let state = self.pool.state();
-        (state.connections, state.idle_connections)
+        let state = self.pool.status();
+        (state.size as u32, state.available.max(0) as u32)
     }
 
-    pub fn ping(&self) -> Result<(), String> {
-        let _ = self.query_params("SELECT 1", &[])?;
+    pub async fn ping(&self) -> Result<(), String> {
+        let _ = self.query_params("SELECT 1", &[]).await?;
         Ok(())
     }
 
+/// Rewrites `$N::uuid`, `$N::jsonb`, and `$N::timestamptz` into `$N::text::...` so PostgreSQL
+/// Extended Query infers parameter `$N` as `TEXT` (matching Rust `&str`/`&String`/`Option<&str>`),
+/// then casts server-side to the target type without altering `$N::text[]::uuid[]` or string literals.
+fn normalize_text_casts(sql: &str) -> std::borrow::Cow<'_, str> {
+    if !sql.contains("::uuid") && !sql.contains("::jsonb") && !sql.contains("::timestamptz") {
+        return std::borrow::Cow::Borrowed(sql);
+    }
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len() + 32);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let start = i;
+            i += 1;
+            let digits_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i > digits_start && sql[i..].starts_with("::") {
+                let rest = &sql[i + 2..];
+                let matched_cast = ["timestamptz", "jsonb", "uuid"].into_iter().find(|cast| {
+                    if let Some(after) = rest.strip_prefix(cast) {
+                        !after
+                            .bytes()
+                            .next()
+                            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'[')
+                    } else {
+                        false
+                    }
+                });
+                if let Some(cast) = matched_cast {
+                    out.push_str(&sql[start..i]);
+                    out.push_str("::text::");
+                    out.push_str(cast);
+                    i += 2 + cast.len();
+                    continue;
+                }
+            }
+            out.push_str(&sql[start..i]);
+        } else {
+            let ch = sql[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
     /// Execute a parameterized PostgreSQL Extended Query (`$1`, `$2`, ...) using
     /// protocol-level parameter binding and return rows converted into [`PgRow`].
-    pub fn query_params(
+    pub async fn query_params(
         &self,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<PgRow>, String> {
-        let mut conn = self
-            .pool
-            .get()
-            .map_err(|e| format!("pg pool get {}:{}: {}", self.config.host, self.config.port, e))?;
-        let pg_rows = conn.query(sql, params).map_err(|e| format_pg_error(&e))?;
+        let conn = self.pool.get().await.map_err(|e| {
+            format!(
+                "pg pool get {}:{}: {}",
+                self.config.host, self.config.port, e
+            )
+        })?;
+        let effective_sql = Self::normalize_text_casts(sql);
+        let pg_rows = conn
+            .query(effective_sql.as_ref(), params)
+            .await
+            .map_err(|e| format_pg_error(&e))?;
         let mut rows = Vec::with_capacity(pg_rows.len());
         for row in pg_rows {
             rows.push(postgres_row_to_pg_row(&row)?);
@@ -424,16 +486,21 @@ impl PgClient {
 
     /// Execute a parameterized PostgreSQL Extended Query DML/DDL statement (`$1`, `$2`, ...)
     /// and return the number of affected rows.
-    pub fn execute_params(
+    pub async fn execute_params(
         &self,
         sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, String> {
-        let mut conn = self
-            .pool
-            .get()
-            .map_err(|e| format!("pg pool get {}:{}: {}", self.config.host, self.config.port, e))?;
-        conn.execute(sql, params).map_err(|e| format_pg_error(&e))
+        let conn = self.pool.get().await.map_err(|e| {
+            format!(
+                "pg pool get {}:{}: {}",
+                self.config.host, self.config.port, e
+            )
+        })?;
+        let effective_sql = Self::normalize_text_casts(sql);
+        conn.execute(effective_sql.as_ref(), params)
+            .await
+            .map_err(|e| format_pg_error(&e))
     }
 }
 

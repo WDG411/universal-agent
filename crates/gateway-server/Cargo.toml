@@ -14,18 +14,19 @@ path = "src/main.rs"
 
 [dependencies]
 ai-runtime = { path = "../ai-runtime" }
+async-trait = "0.1"
 axum = "0.8"
+deadpool-postgres = "0.14"
+deadpool-redis = "0.18"
 futures-util = "0.3"
 lapin = "2"
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls"] }
-postgres = "0.19"
-r2d2 = "0.8"
-r2d2_postgres = "0.18"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1", "tokio1-rustls-tls"] }
 rand = "0.8"
-redis = { version = "0.27", features = ["r2d2", "streams"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
+redis = { version = "0.27", features = ["tokio-comp", "streams"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 rsa = { version = "0.9", features = ["sha2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "signal"] }
+tokio-postgres = "0.7"

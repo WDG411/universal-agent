@@ -1,5 +1,9 @@
 //! Buffered and live incremental SSE streaming handlers for [`GatewayApp`].
 
+use std::io;
+
+use axum::body::Bytes;
+
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::json_string;
 use crate::modules::llm_stream::{stream_chat_completion_incremental, LlmStreamEvent};
@@ -7,7 +11,11 @@ use crate::modules::llm_stream::{stream_chat_completion_incremental, LlmStreamEv
 use super::PreparedChatTurn;
 
 impl GatewayApp {
-    pub(crate) fn handle_stream_message(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
+    pub(crate) async fn handle_stream_message(
+        &self,
+        req: &HttpRequest,
+        conv_id: &str,
+    ) -> HttpResponse {
         let PreparedChatTurn {
             principal,
             chosen_model_id,
@@ -17,7 +25,7 @@ impl GatewayApp {
             mut turn_state,
             mut visited_nodes,
             ..
-        } = match self.prepare_chat_stream_turn(req, conv_id) {
+        } = match self.prepare_chat_stream_turn(req, conv_id).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -42,17 +50,21 @@ impl GatewayApp {
                 _ => {}
             }
             true
-        }) {
+        })
+        .await
+        {
             Ok(s) => s,
             Err(err) => return HttpResponse::error(502, "UPSTREAM_LLM_ERROR", &err),
         };
         let duration_ms = Some(started_at.elapsed().as_millis() as u64);
 
-        self.record_chat_quota_if_needed(&principal.user_id, &chosen_model_id, summary.total_tokens);
+        self.record_chat_quota_if_needed(&principal.user_id, &chosen_model_id, summary.total_tokens)
+            .await;
 
         let assistant_msg = match self
             .conversations
             .add_message(conv_id, "assistant", &summary.content)
+            .await
         {
             Ok(m) => m,
             Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
@@ -64,7 +76,8 @@ impl GatewayApp {
             "text",
             &user_text,
             &summary.content,
-        );
+        )
+        .await;
         if is_first_turn {
             self.maybe_spawn_auto_title(
                 &principal.user_id,
@@ -132,18 +145,15 @@ impl GatewayApp {
         HttpResponse::sse(200, sse)
     }
 
-    /// True incremental SSE streaming for live connections via a pure SSE frame callback.
+    /// True incremental async SSE streaming for live connections via a Tokio mpsc channel.
     /// Returns `Ok(())` once the SSE stream finishes (or the client disconnects),
     /// or `Err(HttpResponse)` if validation/auth failed before any frame was emitted.
-    pub(crate) fn handle_stream_message_live<F>(
+    pub async fn handle_stream_message_live(
         &self,
         req: &HttpRequest,
         conv_id: &str,
-        mut on_frame: F,
-    ) -> Result<(), HttpResponse>
-    where
-        F: FnMut(&str) -> bool,
-    {
+        tx: tokio::sync::mpsc::Sender<Result<Bytes, io::Error>>,
+    ) -> Result<(), HttpResponse> {
         let PreparedChatTurn {
             principal,
             chosen_model_id,
@@ -153,13 +163,13 @@ impl GatewayApp {
             stream_req,
             mut turn_state,
             mut visited_nodes,
-        } = self.prepare_chat_stream_turn(req, conv_id)?;
+        } = self.prepare_chat_stream_turn(req, conv_id).await?;
 
         let stream_msg_id = format!("msg_live_{}", user_msg_id.as_deref().unwrap_or("0"));
         let run_id = format!("run_{}", stream_msg_id);
 
         let start_frame = Self::format_sse_run_started(&run_id, &stream_msg_id);
-        if !on_frame(&start_frame) {
+        if tx.send(Ok(Bytes::from(start_frame))).await.is_err() {
             return Ok(());
         }
 
@@ -179,33 +189,46 @@ impl GatewayApp {
         );
         let state_start_frame =
             Self::format_sse_state_update(2, &run_id, &["llm_stream"], &start_values);
-        if !on_frame(&state_start_frame) {
+        if tx.send(Ok(Bytes::from(state_start_frame))).await.is_err() {
             return Ok(());
         }
 
         let started_at = std::time::Instant::now();
         let mut ttft_ms: Option<u64> = None;
         let mut seq: usize = 3;
-        let mut client_alive = true;
-        let stream_result = stream_chat_completion_incremental(&stream_req, |ev| {
-            let maybe_frame = match ev {
-                LlmStreamEvent::ReasoningDelta(r) if !r.is_empty() => Some(("reasoning", r)),
-                LlmStreamEvent::ContentDelta(c) if !c.is_empty() => Some(("delta", c)),
-                _ => None,
-            };
-            if let Some((ev_type, text)) = maybe_frame {
-                if ttft_ms.is_none() {
-                    ttft_ms = Some(started_at.elapsed().as_millis() as u64);
-                }
-                let frame = Self::format_sse_delta(seq, ev_type, &stream_msg_id, &text);
-                seq += 1;
-                if !on_frame(&frame) {
-                    client_alive = false;
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let forward_fut = async {
+            while let Some(frame) = ev_rx.recv().await {
+                if tx.send(Ok(Bytes::from(frame))).await.is_err() {
                     return false;
                 }
             }
             true
-        });
+        };
+        let stream_fut = async {
+            let res = stream_chat_completion_incremental(&stream_req, |ev| {
+                let maybe_frame = match ev {
+                    LlmStreamEvent::ReasoningDelta(r) if !r.is_empty() => Some(("reasoning", r)),
+                    LlmStreamEvent::ContentDelta(c) if !c.is_empty() => Some(("delta", c)),
+                    _ => None,
+                };
+                if let Some((ev_type, text)) = maybe_frame {
+                    if ttft_ms.is_none() {
+                        ttft_ms = Some(started_at.elapsed().as_millis() as u64);
+                    }
+                    let frame = Self::format_sse_delta(seq, ev_type, &stream_msg_id, &text);
+                    seq += 1;
+                    if ev_tx.send(frame).is_err() {
+                        return false;
+                    }
+                }
+                true
+            })
+            .await;
+            drop(ev_tx);
+            res
+        };
+        let (stream_result, client_alive) = tokio::join!(stream_fut, forward_fut);
         let duration_ms = Some(started_at.elapsed().as_millis() as u64);
 
         match stream_result {
@@ -214,10 +237,12 @@ impl GatewayApp {
                     &principal.user_id,
                     &chosen_model_id,
                     summary.total_tokens,
-                );
+                )
+                .await;
                 let final_msg_id = if !summary.content.is_empty() {
                     self.conversations
                         .add_message(conv_id, "assistant", &summary.content)
+                        .await
                         .map(|m| m.id)
                         .unwrap_or_else(|_| stream_msg_id.clone())
                 } else {
@@ -230,7 +255,8 @@ impl GatewayApp {
                     "text",
                     &user_text,
                     &summary.content,
-                );
+                )
+                .await;
                 if is_first_turn {
                     self.maybe_spawn_auto_title(
                         &principal.user_id,
@@ -264,7 +290,7 @@ impl GatewayApp {
                     let state_done_frame =
                         Self::format_sse_state_update(seq, &run_id, &[], &done_values);
                     seq += 1;
-                    if on_frame(&state_done_frame) {
+                    if tx.send(Ok(Bytes::from(state_done_frame))).await.is_ok() {
                         let done_frame = Self::format_sse_run_completed(
                             seq,
                             &run_id,
@@ -273,7 +299,7 @@ impl GatewayApp {
                             ttft_ms,
                             duration_ms,
                         );
-                        let _ = on_frame(&done_frame);
+                        let _ = tx.send(Ok(Bytes::from(done_frame))).await;
                     }
                 }
             }
@@ -285,7 +311,7 @@ impl GatewayApp {
                         json_string(&run_id),
                         json_string(&err),
                     );
-                    let _ = on_frame(&err_frame);
+                    let _ = tx.send(Ok(Bytes::from(err_frame))).await;
                 }
             }
         }

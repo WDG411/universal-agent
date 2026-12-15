@@ -1,56 +1,75 @@
-//! Pooled Redis client (`r2d2` + `redis 0.27`), [`RedisStreamBackend`] implementation,
-//! and re-exports for [`RedisSessionStore`] and [`RedisCache`].
+//! Async pooled Redis client (`deadpool-redis` + `redis 0.27 tokio-comp`),
+//! [`RedisStreamBackend`] implementation, and re-exports for [`RedisSessionStore`] and [`RedisCache`].
 
 mod session_cache;
 
 use std::time::Duration;
 
+use deadpool_redis::{Config as DeadpoolRedisConfig, Connection, Pool, PoolConfig, Runtime, Timeouts};
+
 use crate::streams::{EventKind, RedisStreamBackend, StreamError, StreamEvent, StreamId};
 
 pub use session_cache::{RedisCache, RedisSessionStore};
 
-/// Thread-safe pooled Redis client backed by `r2d2::Pool<redis::Client>`.
+const DEFAULT_REDIS_POOL_MAX_SIZE: usize = 64;
+const DEFAULT_REDIS_TIMEOUT_SECS: u64 = 3;
+
+/// Thread-safe async pooled Redis client backed by `deadpool_redis::Pool`.
 #[derive(Clone)]
 pub struct RedisPool {
-    pool: r2d2::Pool<redis::Client>,
+    pool: Pool,
 }
 
 impl RedisPool {
-    /// Open a Redis client from `url` and build an `r2d2` connection pool
-    /// (`max_size = 64`, `connection_timeout = 3s`).
+    /// Open a Redis async pool from `url` (`max_size = 64`, `timeout = 3s`).
     pub fn from_url(url: &str) -> Result<Self, String> {
-        let client = redis::Client::open(url)
-            .map_err(|e| format!("failed to open redis client: {e}"))?;
-        let pool = r2d2::Pool::builder()
-            .max_size(64)
-            .connection_timeout(Duration::from_secs(3))
-            .build(client)
-            .map_err(|e| format!("failed to build redis connection pool: {e}"))?;
+        let mut cfg = DeadpoolRedisConfig::from_url(url);
+        cfg.pool = Some(PoolConfig {
+            max_size: DEFAULT_REDIS_POOL_MAX_SIZE,
+            timeouts: Timeouts {
+                wait: Some(Duration::from_secs(DEFAULT_REDIS_TIMEOUT_SECS)),
+                create: Some(Duration::from_secs(DEFAULT_REDIS_TIMEOUT_SECS)),
+                recycle: Some(Duration::from_secs(DEFAULT_REDIS_TIMEOUT_SECS)),
+            },
+            ..Default::default()
+        });
+        let pool = cfg
+            .create_pool(Some(Runtime::Tokio1))
+            .map_err(|e| format!("failed to build redis async pool: {e}"))?;
         Ok(Self { pool })
     }
 
     #[cfg(test)]
     pub fn from_url_lazy(url: &str) -> Result<Self, String> {
-        let client = redis::Client::open(url)
-            .map_err(|e| format!("failed to open redis client: {e}"))?;
-        let pool = r2d2::Pool::builder()
-            .max_size(4)
-            .connection_timeout(Duration::from_millis(200))
-            .build_unchecked(client);
+        let mut cfg = DeadpoolRedisConfig::from_url(url);
+        cfg.pool = Some(PoolConfig {
+            max_size: 4,
+            timeouts: Timeouts {
+                wait: Some(Duration::from_millis(200)),
+                create: Some(Duration::from_millis(200)),
+                recycle: Some(Duration::from_millis(200)),
+            },
+            ..Default::default()
+        });
+        let pool = cfg
+            .create_pool(Some(Runtime::Tokio1))
+            .map_err(|e| format!("failed to build lazy redis async pool: {e}"))?;
         Ok(Self { pool })
     }
 
-    fn conn(&self) -> Result<r2d2::PooledConnection<redis::Client>, String> {
+    async fn conn(&self) -> Result<Connection, String> {
         self.pool
             .get()
+            .await
             .map_err(|e| format!("failed to acquire redis connection from pool: {e}"))
     }
 
-    /// Execute `PING` against a pooled connection.
-    pub fn ping(&self) -> Result<(), String> {
-        let mut conn = self.conn()?;
+    /// Execute `PING` against a pooled async connection.
+    pub async fn ping(&self) -> Result<(), String> {
+        let mut conn = self.conn().await?;
         let pong: String = redis::cmd("PING")
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis PING failed: {e}"))?;
         if pong.eq_ignore_ascii_case("PONG") {
             Ok(())
@@ -60,30 +79,32 @@ impl RedisPool {
     }
 
     /// `GET key`
-    pub fn get(&self, key: &str) -> Result<Option<String>, String> {
-        let mut conn = self.conn()?;
+    pub async fn get(&self, key: &str) -> Result<Option<String>, String> {
+        let mut conn = self.conn().await?;
         redis::cmd("GET")
             .arg(key)
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis GET failed: {e}"))
     }
 
     /// `SET key value EX ttl_secs`
-    pub fn set_ex(&self, key: &str, value: &str, ttl_secs: u64) -> Result<(), String> {
-        let mut conn = self.conn()?;
+    pub async fn set_ex(&self, key: &str, value: &str, ttl_secs: u64) -> Result<(), String> {
+        let mut conn = self.conn().await?;
         let ttl = ttl_secs.max(1);
         redis::cmd("SET")
             .arg(key)
             .arg(value)
             .arg("EX")
             .arg(ttl)
-            .query::<()>(&mut *conn)
+            .query_async::<()>(&mut *conn)
+            .await
             .map_err(|e| format!("redis SET EX failed: {e}"))
     }
 
     /// Atomic `SET key value NX EX ttl_secs`. Returns `true` if the key was set.
-    pub fn set_nx_ex(&self, key: &str, value: &str, ttl_secs: u64) -> Result<bool, String> {
-        let mut conn = self.conn()?;
+    pub async fn set_nx_ex(&self, key: &str, value: &str, ttl_secs: u64) -> Result<bool, String> {
+        let mut conn = self.conn().await?;
         let ttl = ttl_secs.max(1);
         let res: Option<String> = redis::cmd("SET")
             .arg(key)
@@ -91,106 +112,117 @@ impl RedisPool {
             .arg("NX")
             .arg("EX")
             .arg(ttl)
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis SET NX EX failed: {e}"))?;
         Ok(res.is_some())
     }
 
     /// `DEL key`
-    pub fn del(&self, key: &str) -> Result<(), String> {
-        let mut conn = self.conn()?;
+    pub async fn del(&self, key: &str) -> Result<(), String> {
+        let mut conn = self.conn().await?;
         redis::cmd("DEL")
             .arg(key)
-            .query::<()>(&mut *conn)
+            .query_async::<()>(&mut *conn)
+            .await
             .map_err(|e| format!("redis DEL failed: {e}"))
     }
 
     /// Increment counter with `INCR` and apply `EXPIRE key ttl_secs` when `count == 1`.
-    pub fn incr_with_ttl(&self, key: &str, ttl_secs: u64) -> Result<i64, String> {
-        let mut conn = self.conn()?;
+    pub async fn incr_with_ttl(&self, key: &str, ttl_secs: u64) -> Result<i64, String> {
+        let mut conn = self.conn().await?;
         let count: i64 = redis::cmd("INCR")
             .arg(key)
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis INCR failed: {e}"))?;
         if count == 1 {
             let ttl = ttl_secs.max(1);
             redis::cmd("EXPIRE")
                 .arg(key)
                 .arg(ttl)
-                .query::<()>(&mut *conn)
+                .query_async::<()>(&mut *conn)
+                .await
                 .map_err(|e| format!("redis EXPIRE failed: {e}"))?;
         }
         Ok(count)
     }
 
     /// `SADD key member` with optional `EXPIRE key ttl_secs`.
-    pub fn sadd(&self, key: &str, member: &str, ttl_secs: Option<u64>) -> Result<(), String> {
-        let mut conn = self.conn()?;
+    pub async fn sadd(&self, key: &str, member: &str, ttl_secs: Option<u64>) -> Result<(), String> {
+        let mut conn = self.conn().await?;
         redis::cmd("SADD")
             .arg(key)
             .arg(member)
-            .query::<()>(&mut *conn)
+            .query_async::<()>(&mut *conn)
+            .await
             .map_err(|e| format!("redis SADD failed: {e}"))?;
         if let Some(ttl) = ttl_secs {
             redis::cmd("EXPIRE")
                 .arg(key)
                 .arg(ttl.max(1))
-                .query::<()>(&mut *conn)
+                .query_async::<()>(&mut *conn)
+                .await
                 .map_err(|e| format!("redis EXPIRE failed: {e}"))?;
         }
         Ok(())
     }
 
     /// `SMEMBERS key`
-    pub fn smembers(&self, key: &str) -> Result<Vec<String>, String> {
-        let mut conn = self.conn()?;
+    pub async fn smembers(&self, key: &str) -> Result<Vec<String>, String> {
+        let mut conn = self.conn().await?;
         redis::cmd("SMEMBERS")
             .arg(key)
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis SMEMBERS failed: {e}"))
     }
 
     /// `SREM key member`
-    pub fn srem(&self, key: &str, member: &str) -> Result<(), String> {
-        let mut conn = self.conn()?;
+    pub async fn srem(&self, key: &str, member: &str) -> Result<(), String> {
+        let mut conn = self.conn().await?;
         redis::cmd("SREM")
             .arg(key)
             .arg(member)
-            .query::<()>(&mut *conn)
+            .query_async::<()>(&mut *conn)
+            .await
             .map_err(|e| format!("redis SREM failed: {e}"))
     }
 
     /// `HSET key field value` with optional `EXPIRE key ttl_secs`.
-    pub fn hset(
+    pub async fn hset(
         &self,
         key: &str,
         field: &str,
         value: &str,
         ttl_secs: Option<u64>,
     ) -> Result<(), String> {
-        let mut conn = self.conn()?;
+        let mut conn = self.conn().await?;
         redis::cmd("HSET")
             .arg(key)
             .arg(field)
             .arg(value)
-            .query::<()>(&mut *conn)
+            .query_async::<()>(&mut *conn)
+            .await
             .map_err(|e| format!("redis HSET failed: {e}"))?;
         if let Some(ttl) = ttl_secs {
             redis::cmd("EXPIRE")
                 .arg(key)
                 .arg(ttl.max(1))
-                .query::<()>(&mut *conn)
+                .query_async::<()>(&mut *conn)
+                .await
                 .map_err(|e| format!("redis EXPIRE failed: {e}"))?;
         }
         Ok(())
     }
 
     /// `HGETALL key` returned as `(field, value)` pairs.
-    pub fn hgetall(&self, key: &str) -> Result<Vec<(String, String)>, String> {
-        let mut conn = self.conn()?;
+    pub async fn hgetall(&self, key: &str) -> Result<Vec<(String, String)>, String> {
+        let mut conn = self.conn().await?;
         let flat: Vec<String> = redis::cmd("HGETALL")
             .arg(key)
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis HGETALL failed: {e}"))?;
         let mut pairs = Vec::with_capacity(flat.len() / 2);
         let mut iter = flat.into_iter();
@@ -202,13 +234,13 @@ impl RedisPool {
 
     /// Raw `XADD stream_key [MAXLEN ~ max_len] * field1 value1 ...`
     /// (used for `compliance_violation`, `stream:knowledge:<uid>`, etc.).
-    pub fn xadd_raw(
+    pub async fn xadd_raw(
         &self,
         stream_key: &str,
         fields: &[(&str, &str)],
         max_len: Option<usize>,
     ) -> Result<String, String> {
-        let mut conn = self.conn()?;
+        let mut conn = self.conn().await?;
         let mut cmd = redis::cmd("XADD");
         cmd.arg(stream_key);
         if let Some(limit) = max_len {
@@ -220,18 +252,19 @@ impl RedisPool {
         for (field, value) in fields {
             cmd.arg(*field).arg(*value);
         }
-        cmd.query(&mut *conn)
+        cmd.query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis XADD failed: {e}"))
     }
 
     /// Read raw Redis Stream entries (`XRANGE key start + COUNT limit`) returning `(id, Vec<(field, value)>)`.
-    pub fn xrange_raw(
+    pub async fn xrange_raw(
         &self,
         stream_key: &str,
         after_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<(String, Vec<(String, String)>)>, String> {
-        let mut conn = self.conn()?;
+        let mut conn = self.conn().await?;
         let start = match after_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => format!("({id}"),
             None => "-".to_string(),
@@ -242,7 +275,8 @@ impl RedisPool {
             cmd.arg("COUNT").arg(limit);
         }
         let reply: redis::streams::StreamRangeReply = cmd
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| format!("redis XRANGE failed: {e}"))?;
         let mut out = Vec::with_capacity(reply.ids.len());
         for entry in reply.ids {
@@ -257,23 +291,22 @@ impl RedisPool {
         Ok(out)
     }
 
-    /// Blocking Redis Stream read (`XREAD BLOCK <block_ms> COUNT <count> STREAMS <stream_key> <last_id>`)
-    /// returning `(id, Vec<(field, value)>)`. Returns an empty `Vec` on block timeout.
-    pub fn xread_block_raw(
+    /// Async non-blocking Redis Stream read (`XREAD BLOCK <block_ms> COUNT <count> STREAMS <stream_key> <last_id>`)
+    /// returning `(id, Vec<(field, value)>)`. Returns an empty `Vec` on block timeout without blocking any OS thread.
+    pub async fn xread_block_raw(
         &self,
         stream_key: &str,
         last_id: &str,
         block_ms: usize,
         count: usize,
     ) -> Result<Vec<(String, Vec<(String, String)>)>, String> {
-        let mut conn = self.conn()?;
+        let mut conn = self.conn().await?;
         let cursor = match last_id.trim() {
             "" => "$",
             id => id,
         };
         let effective_count = count.max(1);
         let read_timeout = Duration::from_millis((block_ms as u64).saturating_add(3_000));
-        let _ = conn.set_read_timeout(Some(read_timeout));
 
         let mut cmd = redis::cmd("XREAD");
         cmd.arg("BLOCK")
@@ -284,11 +317,13 @@ impl RedisPool {
             .arg(stream_key)
             .arg(cursor);
 
-        let reply: Result<Option<redis::streams::StreamReadReply>, redis::RedisError> =
-            cmd.query(&mut *conn);
-        let _ = conn.set_read_timeout(None);
+        let reply: Option<redis::streams::StreamReadReply> =
+            match tokio::time::timeout(read_timeout, cmd.query_async(&mut *conn)).await {
+                Ok(res) => res.map_err(|e| format!("redis XREAD BLOCK failed: {e}"))?,
+                Err(_) => return Ok(Vec::new()),
+            };
 
-        let Some(stream_reply) = reply.map_err(|e| format!("redis XREAD BLOCK failed: {e}"))? else {
+        let Some(stream_reply) = reply else {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
@@ -305,27 +340,15 @@ impl RedisPool {
         }
         Ok(out)
     }
-}
 
-fn parse_event_kind(raw: &str) -> Option<EventKind> {
-    match raw.trim() {
-        "chat_delta" => Some(EventKind::ChatDelta),
-        "chat_done" => Some(EventKind::ChatDone),
-        "compliance_violation" => Some(EventKind::ComplianceViolation),
-        "android_release" => Some(EventKind::AndroidRelease),
-        "config_refresh" => Some(EventKind::ConfigRefresh),
-        _ => None,
-    }
-}
-
-impl RedisStreamBackend for RedisPool {
-    fn xadd(
+    /// Typed `XADD` appending a [`StreamEvent`] to `stream_key`.
+    pub async fn xadd(
         &self,
         stream_key: &str,
         event: EventKind,
         data_json: String,
     ) -> Result<StreamEvent, StreamError> {
-        let mut conn = self.conn().map_err(StreamError::BackendUnavailable)?;
+        let mut conn = self.conn().await.map_err(StreamError::BackendUnavailable)?;
         let raw_id: String = redis::cmd("XADD")
             .arg(stream_key)
             .arg("*")
@@ -333,7 +356,8 @@ impl RedisStreamBackend for RedisPool {
             .arg(event.as_str())
             .arg("data")
             .arg(&data_json)
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| StreamError::BackendUnavailable(format!("redis XADD failed: {e}")))?;
         let id = StreamId::parse(&raw_id)?;
         Ok(StreamEvent {
@@ -344,13 +368,14 @@ impl RedisStreamBackend for RedisPool {
         })
     }
 
-    fn xrange_after(
+    /// Typed `XRANGE` returning all events strictly after `after_id`.
+    pub async fn xrange_after(
         &self,
         stream_key: &str,
         after_id: Option<StreamId>,
         limit: usize,
     ) -> Result<Vec<StreamEvent>, StreamError> {
-        let mut conn = self.conn().map_err(StreamError::BackendUnavailable)?;
+        let mut conn = self.conn().await.map_err(StreamError::BackendUnavailable)?;
         let start = match after_id {
             Some(cursor) => {
                 if cursor.seq == u64::MAX {
@@ -369,7 +394,8 @@ impl RedisStreamBackend for RedisPool {
         }
 
         let reply: redis::streams::StreamRangeReply = cmd
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| StreamError::BackendUnavailable(format!("redis XRANGE failed: {e}")))?;
 
         let mut events = Vec::with_capacity(reply.ids.len());
@@ -402,20 +428,58 @@ impl RedisStreamBackend for RedisPool {
         Ok(events)
     }
 
-    fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
-        let mut conn = self.conn().map_err(StreamError::BackendUnavailable)?;
+    /// Typed `XTRIM MAXLEN ~ max_len`.
+    pub async fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
+        let mut conn = self.conn().await.map_err(StreamError::BackendUnavailable)?;
         let trimmed: usize = redis::cmd("XTRIM")
             .arg(stream_key)
             .arg("MAXLEN")
             .arg("~")
             .arg(max_len)
-            .query(&mut *conn)
+            .query_async(&mut *conn)
+            .await
             .map_err(|e| StreamError::BackendUnavailable(format!("redis XTRIM failed: {e}")))?;
         Ok(trimmed)
     }
+}
 
-    fn ping(&self) -> Result<(), String> {
-        RedisPool::ping(self)
+fn parse_event_kind(raw: &str) -> Option<EventKind> {
+    match raw.trim() {
+        "chat_delta" => Some(EventKind::ChatDelta),
+        "chat_done" => Some(EventKind::ChatDone),
+        "compliance_violation" => Some(EventKind::ComplianceViolation),
+        "android_release" => Some(EventKind::AndroidRelease),
+        "config_refresh" => Some(EventKind::ConfigRefresh),
+        _ => None,
+    }
+}
+
+#[async_trait::async_trait]
+impl RedisStreamBackend for RedisPool {
+    async fn xadd(
+        &self,
+        stream_key: &str,
+        event: EventKind,
+        data_json: String,
+    ) -> Result<StreamEvent, StreamError> {
+        RedisPool::xadd(self, stream_key, event, data_json).await
+    }
+
+    async fn xrange_after(
+        &self,
+        stream_key: &str,
+        after_id: Option<StreamId>,
+        limit: usize,
+    ) -> Result<Vec<StreamEvent>, StreamError> {
+        RedisPool::xrange_after(self, stream_key, after_id, limit).await
+    }
+
+    async fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
+        RedisPool::xtrim(self, stream_key, max_len).await
+    }
+
+    async fn ping(&self) -> Result<(), String> {
+        RedisPool::ping(self).await
     }
 }
 

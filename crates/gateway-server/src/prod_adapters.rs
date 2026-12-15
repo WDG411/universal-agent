@@ -6,9 +6,12 @@
 //! when a pool handle is absent (e.g., loopback mock tests).
 
 use std::fmt;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::BufRead;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::OnceLock;
 use std::time::Duration;
+
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 use crate::config::GatewayConfig;
 use crate::infra::milvus_v2::MilvusV2Client;
@@ -58,12 +61,27 @@ fn normalize_http_base(raw: &str, default_port: u16) -> Result<String, String> {
     }
 }
 
-fn build_blocking_http(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
-        .no_proxy()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| format!("build http client failed: {}", e))
+fn shared_async_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .map_err(|e| format!("build async http client failed: {}", e))
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+async fn connect_async_with_timeout(
+    addr: &str,
+    timeout: Duration,
+) -> Result<tokio::net::TcpStream, String> {
+    tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr))
+        .await
+        .map_err(|_| format!("connect '{}' timed out after {:?}", addr, timeout))?
+        .map_err(|e| format!("connect '{}' failed: {}", addr, e))
 }
 
 // ============================================================================
@@ -185,66 +203,95 @@ impl HttpDependencyProbe {
     }
 
     /// Probe PostgreSQL via pooled [`PgClient::ping`], falling back to TCP + SSLRequest.
-    pub fn probe_postgres(&self) -> Result<(), String> {
+    pub async fn probe_postgres(&self) -> Result<(), String> {
         if let Some(ref pg) = self.pg_client {
-            return pg.ping();
+            return pg.ping().await;
         }
         let Some(ref addr) = self.postgres_addr else { return Ok(()) };
-        let mut stream = connect_with_timeout(addr, self.timeout)?;
-        stream.write_all(&POSTGRES_SSL_REQUEST).and_then(|_| stream.flush())
-            .map_err(|e| format!("postgres startup probe write failed: {}", e))?;
-        let mut reply = [0u8; 1];
-        match stream.read(&mut reply) {
-            Ok(1) if reply[0] == b'S' || reply[0] == b'N' => Ok(()),
-            Ok(1) => Err(format!("postgres startup probe unexpected response byte: 0x{:02x}", reply[0])),
-            Ok(0) => Err("postgres closed connection during startup probe".to_string()),
-            Ok(_) => Ok(()),
-            Err(e) => Err(format!("postgres startup probe read failed: {}", e)),
-        }
+        let mut stream = connect_async_with_timeout(addr, self.timeout).await?;
+        tokio::time::timeout(self.timeout, async {
+            stream
+                .write_all(&POSTGRES_SSL_REQUEST)
+                .await
+                .map_err(|e| format!("postgres startup probe write failed: {}", e))?;
+            stream
+                .flush()
+                .await
+                .map_err(|e| format!("postgres startup probe flush failed: {}", e))?;
+            let mut reply = [0u8; 1];
+            match stream.read(&mut reply).await {
+                Ok(1) if reply[0] == b'S' || reply[0] == b'N' => Ok(()),
+                Ok(1) => Err(format!(
+                    "postgres startup probe unexpected response byte: 0x{:02x}",
+                    reply[0]
+                )),
+                Ok(0) => Err("postgres closed connection during startup probe".to_string()),
+                Ok(_) => Ok(()),
+                Err(e) => Err(format!("postgres startup probe read failed: {}", e)),
+            }
+        })
+        .await
+        .map_err(|_| format!("postgres startup probe timed out after {:?}", self.timeout))?
     }
 
     /// Probe Redis via pooled [`RedisPool::ping`], falling back to direct RESP2 `PING`.
-    pub fn probe_redis(&self) -> Result<(), String> {
+    pub async fn probe_redis(&self) -> Result<(), String> {
         if let Some(ref pool) = self.redis_pool {
-            return pool.ping();
+            return pool.ping().await;
         }
         let Some(ref url) = self.redis_url else { return Ok(()) };
-        TcpRedisStreamBackend::from_url(url)?.with_timeout(self.timeout).ping()
+        TcpRedisStreamBackend::from_url(url)?
+            .with_timeout(self.timeout)
+            .ping()
+            .await
     }
 
     /// Probe MinIO via pooled [`MinioS3Client`] (`GET /minio/health/live`).
-    pub fn probe_minio(&self) -> Result<(), String> {
+    pub async fn probe_minio(&self) -> Result<(), String> {
         if let Some(ref client) = self.minio_s3 {
-            return client.health_check();
+            return client.health_check().await;
         }
         let Some(ref ep) = self.minio_endpoint else { return Ok(()) };
-        HttpMinioClient::new(ep).with_timeout(self.timeout).health_check()
+        HttpMinioClient::new(ep)
+            .with_timeout(self.timeout)
+            .health_check()
+            .await
     }
 
     /// Probe Milvus via pooled [`MilvusV2Client`] (`GET /healthz`).
-    pub fn probe_milvus(&self) -> Result<(), String> {
+    pub async fn probe_milvus(&self) -> Result<(), String> {
         if let Some(ref client) = self.milvus_v2 {
-            return client.health_check();
+            return client.health_check().await;
         }
         let Some(ref ep) = self.milvus_endpoint else { return Ok(()) };
-        HttpMilvusClient::new(ep).with_timeout(self.timeout).health_check()
+        HttpMilvusClient::new(ep)
+            .with_timeout(self.timeout)
+            .health_check()
+            .await
     }
 
     /// Probe RabbitMQ via TCP connect check.
-    pub fn probe_rabbitmq(&self) -> Result<(), String> {
+    pub async fn probe_rabbitmq(&self) -> Result<(), String> {
         let Some(ref addr) = self.rabbitmq_addr else { return Ok(()) };
-        let _stream = connect_with_timeout(addr, self.timeout)?;
+        let _stream = connect_async_with_timeout(addr, self.timeout).await?;
         Ok(())
     }
 
-    /// Execute all 5 dependency checks and return a structured report.
-    pub fn check_all(&self) -> DependencyProbeReport {
+    /// Execute all 5 dependency checks concurrently and return a structured report.
+    pub async fn check_all(&self) -> DependencyProbeReport {
+        let (postgres, redis, minio, milvus, rabbitmq) = tokio::join!(
+            self.probe_postgres(),
+            self.probe_redis(),
+            self.probe_minio(),
+            self.probe_milvus(),
+            self.probe_rabbitmq(),
+        );
         DependencyProbeReport {
-            postgres: self.probe_postgres(),
-            redis: self.probe_redis(),
-            minio: self.probe_minio(),
-            milvus: self.probe_milvus(),
-            rabbitmq: self.probe_rabbitmq(),
+            postgres,
+            redis,
+            minio,
+            milvus,
+            rabbitmq,
         }
     }
 }
@@ -371,41 +418,163 @@ impl TcpRedisStreamBackend {
         self
     }
 
-    fn execute_command(&self, args: &[&str]) -> Result<RespValue, String> {
-        let mut stream = connect_with_timeout(&self.config.addr, self.config.timeout)?;
-        let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("redis stream clone failed: {}", e))?);
-        let send = |s: &mut TcpStream, r: &mut BufReader<TcpStream>, cmd: &[&str]| {
-            s.write_all(&encode_resp_command(cmd)).and_then(|_| s.flush()).map_err(|e| format!("redis {} write failed: {}", cmd[0], e))?;
-            decode_resp(r)
-        };
+    async fn decode_resp_async<R: tokio::io::AsyncBufRead + Unpin + Send>(
+        reader: &mut R,
+    ) -> Result<RespValue, String> {
+        Box::pin(async move {
+            let mut line = Vec::new();
+            let n = reader
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|e| format!("RESP2 read failed: {}", e))?;
+            if n == 0 {
+                return Err("unexpected EOF while reading RESP2 frame".to_string());
+            }
+            if line.ends_with(b"\r\n") {
+                line.truncate(line.len() - 2);
+            } else if line.ends_with(b"\n") {
+                line.truncate(line.len() - 1);
+            }
+            let (prefix, rest) = line
+                .split_first()
+                .ok_or_else(|| "empty RESP2 frame".to_string())?;
+            let payload = std::str::from_utf8(rest)
+                .map_err(|e| format!("invalid UTF-8 in RESP2 header: {}", e))?;
+            match *prefix {
+                b'+' => Ok(RespValue::SimpleString(payload.to_string())),
+                b'-' => Ok(RespValue::Error(payload.to_string())),
+                b':' => payload
+                    .parse::<i64>()
+                    .map(RespValue::Integer)
+                    .map_err(|_| format!("invalid RESP2 integer: '{}'", payload)),
+                b'$' => {
+                    let len = payload
+                        .parse::<i64>()
+                        .map_err(|_| format!("invalid RESP2 bulk length: '{}'", payload))?;
+                    if len < 0 {
+                        return Ok(RespValue::Null);
+                    }
+                    let mut buf = vec![0u8; len as usize];
+                    if len > 0 {
+                        reader
+                            .read_exact(&mut buf)
+                            .await
+                            .map_err(|e| format!("RESP2 bulk read failed: {}", e))?;
+                    }
+                    let mut crlf = [0u8; 2];
+                    reader
+                        .read_exact(&mut crlf)
+                        .await
+                        .map_err(|e| format!("RESP2 bulk CRLF read failed: {}", e))?;
+                    if crlf != *b"\r\n" {
+                        return Err("RESP2 bulk string missing CRLF terminator".to_string());
+                    }
+                    Ok(RespValue::BulkString(buf))
+                }
+                b'*' => {
+                    let len = payload
+                        .parse::<i64>()
+                        .map_err(|_| format!("invalid RESP2 array length: '{}'", payload))?;
+                    if len < 0 {
+                        return Ok(RespValue::Null);
+                    }
+                    let mut items = Vec::with_capacity(len as usize);
+                    for _ in 0..len {
+                        items.push(Self::decode_resp_async(reader).await?);
+                    }
+                    Ok(RespValue::Array(items))
+                }
+                other => Err(format!("unknown RESP2 type byte: 0x{:02x}", other)),
+            }
+        })
+        .await
+    }
+
+    async fn execute_command_async(&self, args: Vec<String>) -> Result<RespValue, String> {
+        let timeout = self.config.timeout;
+        let addr = self.config.addr.clone();
+        let stream = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(&addr))
+            .await
+            .map_err(|_| format!("redis connect timeout ({})", addr))?
+            .map_err(|e| format!("redis connect {} failed: {}", addr, e))?;
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = tokio::io::BufReader::new(read_half);
+
+        async fn send_cmd(
+            w: &mut tokio::net::tcp::OwnedWriteHalf,
+            r: &mut tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+            timeout: Duration,
+            cmd: &[&str],
+        ) -> Result<RespValue, String> {
+            let encoded = encode_resp_command(cmd);
+            tokio::time::timeout(timeout, async {
+                w.write_all(&encoded)
+                    .await
+                    .map_err(|e| format!("redis {} write failed: {}", cmd[0], e))?;
+                w.flush()
+                    .await
+                    .map_err(|e| format!("redis {} flush failed: {}", cmd[0], e))?;
+                TcpRedisStreamBackend::decode_resp_async(r).await
+            })
+            .await
+            .map_err(|_| format!("redis {} timeout", cmd[0]))?
+        }
+
         if let Some(ref password) = self.config.password {
             let reply = match self.config.username {
-                Some(ref u) => send(&mut stream, &mut reader, &["AUTH", u.as_str(), password]),
-                None => send(&mut stream, &mut reader, &["AUTH", password]),
-            }?;
-            if let RespValue::Error(err) = reply { return Err(format!("redis AUTH error: {}", err)); }
+                Some(ref u) => {
+                    send_cmd(&mut write_half, &mut reader, timeout, &["AUTH", u.as_str(), password])
+                        .await?
+                }
+                None => send_cmd(&mut write_half, &mut reader, timeout, &["AUTH", password]).await?,
+            };
+            if let RespValue::Error(err) = reply {
+                return Err(format!("redis AUTH error: {}", err));
+            }
         }
         if let Some(db) = self.config.db.filter(|&d| d > 0) {
             let db_str = db.to_string();
-            if let RespValue::Error(err) = send(&mut stream, &mut reader, &["SELECT", &db_str])? {
+            if let RespValue::Error(err) =
+                send_cmd(&mut write_half, &mut reader, timeout, &["SELECT", &db_str]).await?
+            {
                 return Err(format!("redis SELECT error: {}", err));
             }
         }
-        send(&mut stream, &mut reader, args)
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        send_cmd(&mut write_half, &mut reader, timeout, &refs).await
     }
 
-    pub fn xread(&self, stream_key: &str, last_event_id: Option<&str>, count: usize) -> Result<Vec<StreamEvent>, StreamError> {
+    pub async fn xread(
+        &self,
+        stream_key: &str,
+        last_event_id: Option<&str>,
+        count: usize,
+    ) -> Result<Vec<StreamEvent>, StreamError> {
         let start_id = match last_event_id {
             Some(raw) if !raw.trim().is_empty() => StreamId::parse(raw)?.to_string(),
             _ => "0-0".to_string(),
         };
-        let count_str = count.to_string();
-        let resp = if count > 0 {
-            self.execute_command(&["XREAD", "COUNT", &count_str, "STREAMS", stream_key, &start_id])
+        let args = if count > 0 {
+            vec![
+                "XREAD".to_string(),
+                "COUNT".to_string(),
+                count.to_string(),
+                "STREAMS".to_string(),
+                stream_key.to_string(),
+                start_id,
+            ]
         } else {
-            self.execute_command(&["XREAD", "STREAMS", stream_key, &start_id])
-        }
-        .map_err(StreamError::BackendUnavailable)?;
+            vec![
+                "XREAD".to_string(),
+                "STREAMS".to_string(),
+                stream_key.to_string(),
+                start_id,
+            ]
+        };
+        let resp = self
+            .execute_command_async(args)
+            .await
+            .map_err(StreamError::BackendUnavailable)?;
         parse_xread_response(stream_key, resp)
     }
 }
@@ -454,43 +623,94 @@ fn parse_xread_response(default_key: &str, resp: RespValue) -> Result<Vec<Stream
     }
 }
 
+#[async_trait::async_trait]
 impl RedisStreamBackend for TcpRedisStreamBackend {
-    fn xadd(&self, stream_key: &str, event: EventKind, data_json: String) -> Result<StreamEvent, StreamError> {
-        let resp = self.execute_command(&["XADD", stream_key, "*", "event", event.as_str(), "data", &data_json])
+    async fn xadd(
+        &self,
+        stream_key: &str,
+        event: EventKind,
+        data_json: String,
+    ) -> Result<StreamEvent, StreamError> {
+        let args = vec![
+            "XADD".to_string(),
+            stream_key.to_string(),
+            "*".to_string(),
+            "event".to_string(),
+            event.as_str().to_string(),
+            "data".to_string(),
+            data_json.clone(),
+        ];
+        let resp = self
+            .execute_command_async(args)
+            .await
             .map_err(StreamError::BackendUnavailable)?;
         match resp {
             RespValue::Error(e) => Err(StreamError::BackendUnavailable(format!("XADD error: {}", e))),
             val => {
-                let id_str = val.as_str().ok_or_else(|| StreamError::BackendUnavailable(format!("unexpected XADD reply: {:?}", val)))?;
-                Ok(StreamEvent { id: StreamId::parse(id_str)?, stream_key: stream_key.to_string(), event, data_json })
+                let id_str = val.as_str().ok_or_else(|| {
+                    StreamError::BackendUnavailable(format!("unexpected XADD reply: {:?}", val))
+                })?;
+                Ok(StreamEvent {
+                    id: StreamId::parse(id_str)?,
+                    stream_key: stream_key.to_string(),
+                    event,
+                    data_json,
+                })
             }
         }
     }
 
-    fn xrange_after(&self, stream_key: &str, after_id: Option<StreamId>, limit: usize) -> Result<Vec<StreamEvent>, StreamError> {
+    async fn xrange_after(
+        &self,
+        stream_key: &str,
+        after_id: Option<StreamId>,
+        limit: usize,
+    ) -> Result<Vec<StreamEvent>, StreamError> {
         self.xread(stream_key, after_id.map(|id| id.to_string()).as_deref(), limit)
+            .await
     }
 
-    fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
-        let max_len_str = max_len.to_string();
-        match self.execute_command(&["XTRIM", stream_key, "MAXLEN", "~", &max_len_str]).map_err(StreamError::BackendUnavailable)? {
+    async fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
+        let args = vec![
+            "XTRIM".to_string(),
+            stream_key.to_string(),
+            "MAXLEN".to_string(),
+            "~".to_string(),
+            max_len.to_string(),
+        ];
+        match self
+            .execute_command_async(args)
+            .await
+            .map_err(StreamError::BackendUnavailable)?
+        {
             RespValue::Integer(n) if n >= 0 => Ok(n as usize),
-            RespValue::Error(e) => Err(StreamError::BackendUnavailable(format!("XTRIM error: {}", e))),
-            other => Err(StreamError::BackendUnavailable(format!("unexpected XTRIM reply: {:?}", other))),
+            RespValue::Error(e) => {
+                Err(StreamError::BackendUnavailable(format!("XTRIM error: {}", e)))
+            }
+            other => Err(StreamError::BackendUnavailable(format!(
+                "unexpected XTRIM reply: {:?}",
+                other
+            ))),
         }
     }
 
-    fn ping(&self) -> Result<(), String> {
-        match self.execute_command(&["PING"])? {
+    async fn ping(&self) -> Result<(), String> {
+        match self.execute_command_async(vec!["PING".to_string()]).await? {
             RespValue::SimpleString(s) if s.eq_ignore_ascii_case("PONG") => Ok(()),
-            RespValue::BulkString(b) if std::str::from_utf8(&b).map(|s| s.eq_ignore_ascii_case("PONG")).unwrap_or(false) => Ok(()),
+            RespValue::BulkString(b)
+                if std::str::from_utf8(&b)
+                    .map(|s| s.eq_ignore_ascii_case("PONG"))
+                    .unwrap_or(false) =>
+            {
+                Ok(())
+            }
             RespValue::Error(e) => Err(format!("redis PING error: {}", e)),
             other => Err(format!("unexpected redis PING reply: {:?}", other)),
         }
     }
 }
 
-/// Legacy MinIO HTTP client backed by `reqwest::blocking` (production uses [`MinioS3Client`]).
+/// Legacy MinIO HTTP client backed by shared async `reqwest::Client` (production uses [`MinioS3Client`]).
 #[derive(Debug, Clone)]
 pub struct HttpMinioClient {
     endpoint: String,
@@ -511,38 +731,44 @@ impl HttpMinioClient {
     }
 }
 
+#[async_trait::async_trait]
 impl MinioClient for HttpMinioClient {
-    fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
+    async fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
         if keys.is_empty() { return Ok(0); }
         let bucket_clean = bucket.trim_matches('/');
         if bucket_clean.is_empty() { return Err("minio bucket name cannot be empty".to_string()); }
         let base = normalize_http_base(&self.endpoint, 9000)?;
-        let http = build_blocking_http(self.timeout)?;
+        let http = shared_async_http_client()?;
         let mut deleted = 0usize;
         for key in keys {
             let path = format!("/{}/{}", bucket_clean, key.trim_start_matches('/'));
-            let mut req = http.delete(format!("{}{}", base, path));
+            let mut req = http.delete(format!("{}{}", base, path)).timeout(self.timeout);
             if let Some(ref ak) = self.access_key { req = req.header("X-Minio-Access-Key", ak.as_str()); }
-            let resp = req.send().map_err(|e| format!("minio DELETE {} failed: {}", path, e))?;
+            let resp = req.send().await.map_err(|e| format!("minio DELETE {} failed: {}", path, e))?;
             let status = resp.status().as_u16();
             if (200..=299).contains(&status) { deleted += 1; }
             else if status != 404 {
-                return Err(format!("minio DELETE {} failed with HTTP {}: {}", path, status, resp.text().unwrap_or_default().trim()));
+                let body = resp.text().await.unwrap_or_default();
+                return Err(format!("minio DELETE {} failed with HTTP {}: {}", path, status, body.trim()));
             }
         }
         Ok(deleted)
     }
 
-    fn health_check(&self) -> Result<(), String> {
+    async fn health_check(&self) -> Result<(), String> {
         let base = normalize_http_base(&self.endpoint, 9000)?;
-        let resp = build_blocking_http(self.timeout)?.get(format!("{}/minio/health/live", base)).send()
+        let resp = shared_async_http_client()?
+            .get(format!("{}/minio/health/live", base))
+            .timeout(self.timeout)
+            .send()
+            .await
             .map_err(|e| format!("minio /minio/health/live failed: {}", e))?;
         let status = resp.status().as_u16();
         if (200..=299).contains(&status) { Ok(()) } else { Err(format!("minio /minio/health/live returned HTTP {}", status)) }
     }
 }
 
-/// Legacy Milvus HTTP client backed by `reqwest::blocking` (production uses [`MilvusV2Client`]).
+/// Legacy Milvus HTTP client backed by shared async `reqwest::Client` (production uses [`MilvusV2Client`]).
 #[derive(Debug, Clone)]
 pub struct HttpMilvusClient {
     endpoint: String,
@@ -559,21 +785,23 @@ impl HttpMilvusClient {
     pub fn with_timeout(mut self, timeout: Duration) -> Self { self.timeout = timeout; self }
 }
 
+#[async_trait::async_trait]
 impl MilvusClient for HttpMilvusClient {
-    fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
+    async fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
         if ids.is_empty() { return Ok(0); }
         if collection.trim().is_empty() { return Err("milvus collection name cannot be empty".to_string()); }
         let id_list = format!("[{}]", ids.iter().map(|id| json_string(id)).collect::<Vec<_>>().join(","));
         let payload = format!(r#"{{"collectionName":{},"filter":{}}}"#, json_string(collection), json_string(&format!("id in {}", id_list)));
         let base = normalize_http_base(&self.endpoint, 19530)?;
-        let mut req = build_blocking_http(self.timeout)?
+        let mut req = shared_async_http_client()?
             .post(format!("{}/v2/vectordb/entities/delete", base))
+            .timeout(self.timeout)
             .header("Content-Type", "application/json")
             .body(payload);
         if let Some(ref token) = self.token { req = req.header("Authorization", format!("Bearer {}", token)); }
-        let resp = req.send().map_err(|e| format!("milvus delete_entities failed: {}", e))?;
+        let resp = req.send().await.map_err(|e| format!("milvus delete_entities failed: {}", e))?;
         let status = resp.status().as_u16();
-        let body = resp.text().unwrap_or_default();
+        let body = resp.text().await.unwrap_or_default();
         if !(200..=299).contains(&status) {
             return Err(format!("milvus delete_entities returned HTTP {}: {}", status, body.trim()));
         }
@@ -588,9 +816,13 @@ impl MilvusClient for HttpMilvusClient {
         Ok(ids.len())
     }
 
-    fn health_check(&self) -> Result<(), String> {
+    async fn health_check(&self) -> Result<(), String> {
         let base = normalize_http_base(self.health_endpoint.as_deref().unwrap_or(self.endpoint.as_str()), 9091)?;
-        let resp = build_blocking_http(self.timeout)?.get(format!("{}/healthz", base)).send()
+        let resp = shared_async_http_client()?
+            .get(format!("{}/healthz", base))
+            .timeout(self.timeout)
+            .send()
+            .await
             .map_err(|e| format!("milvus /healthz failed: {}", e))?;
         let status = resp.status().as_u16();
         if (200..=299).contains(&status) { Ok(()) } else { Err(format!("milvus /healthz returned HTTP {}", status)) }

@@ -5,9 +5,10 @@ use std::process;
 
 use gateway_server::build_production_app;
 use gateway_server::config::GatewayConfig;
-use gateway_server::http::serve_blocking;
+use gateway_server::http::serve;
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let config = match GatewayConfig::from_env() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -18,7 +19,7 @@ fn main() {
 
     let check_only = env::args().any(|arg| arg == "--check-config");
     let listen_addr = config.gateway_listen_addr.clone();
-    let app = match build_production_app(config) {
+    let app = match build_production_app(config).await {
         Ok(app) => app,
         Err(err) => {
             eprintln!("gateway-server startup failed: {}", err);
@@ -50,7 +51,7 @@ fn main() {
     }
 
     eprintln!("gateway-server listening on {}", listen_addr);
-    if let Err(err) = serve_blocking(app) {
+    if let Err(err) = serve(app).await {
         eprintln!("gateway-server fatal error: {}", err);
         process::exit(1);
     }

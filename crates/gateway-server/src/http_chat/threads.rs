@@ -27,28 +27,28 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_list_conversations(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_list_conversations(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        let items = self.conversations.list_conversations(&principal.user_id);
+        let items = self.conversations.list_conversations(&principal.user_id).await;
         let serialized: Vec<String> = items.iter().map(Self::conversation_dto_json).collect();
         HttpResponse::json(200, format!("[{}]", serialized.join(",")))
     }
 
-    pub(crate) fn handle_android_chat_thread_list(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_android_chat_thread_list(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        let items = self.conversations.list_conversations(&principal.user_id);
+        let items = self.conversations.list_conversations(&principal.user_id).await;
         let serialized: Vec<String> = items.iter().map(Self::conversation_dto_json).collect();
         HttpResponse::json(200, format!(r#"{{"threads":[{}]}}"#, serialized.join(",")))
     }
 
-    pub(crate) fn handle_create_conversation(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_create_conversation(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -60,12 +60,13 @@ impl GatewayApp {
         let model_id = json.get_str("model_id").unwrap_or("deepseek-v3-chat");
         let c = self
             .conversations
-            .create_conversation(&principal.user_id, title, model_id, None);
+            .create_conversation(&principal.user_id, title, model_id, None)
+            .await;
         HttpResponse::json(201, Self::conversation_dto_json(&c))
     }
 
-    pub(crate) fn handle_update_compliance(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_update_compliance(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -89,6 +90,7 @@ impl GatewayApp {
         match self
             .conversations
             .update_compliance_status(conv_id, expected, status, reason)
+            .await
         {
             Ok(c) => HttpResponse::json(
                 200,
@@ -106,8 +108,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_delete_conversation(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_delete_conversation(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -115,6 +117,7 @@ impl GatewayApp {
         match self
             .conversations
             .delete_conversation(conv_id, &principal.user_id, is_admin)
+            .await
         {
             Ok(()) => HttpResponse::json(200, r#"{"deleted":true}"#.to_string()),
             Err(ConversationError::Forbidden) => {
@@ -124,8 +127,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_list_messages(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_list_messages(&self, req: &HttpRequest, conv_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -133,6 +136,7 @@ impl GatewayApp {
         if let Err(e) =
             self.conversations
                 .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
+                .await
         {
             let code = if matches!(e, ConversationError::Forbidden) {
                 403
@@ -144,6 +148,7 @@ impl GatewayApp {
         let msgs: Vec<String> = self
             .conversations
             .get_messages(conv_id)
+            .await
             .iter()
             .map(|m| {
                 format!(
@@ -159,7 +164,7 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", msgs.join(",")))
     }
 
-    pub(crate) fn handle_android_chat_thread_pin(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_android_chat_thread_pin(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -168,10 +173,10 @@ impl GatewayApp {
             .get_str("thread_id")
             .or_else(|| json.get_str("id"))
             .unwrap_or("");
-        self.handle_patch_conversation(req, conv_id)
+        self.handle_patch_conversation(req, conv_id).await
     }
 
-    pub(crate) fn handle_android_chat_thread_delete(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_android_chat_thread_delete(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -180,10 +185,10 @@ impl GatewayApp {
             .get_str("thread_id")
             .or_else(|| json.get_str("id"))
             .unwrap_or("");
-        self.handle_delete_conversation(req, conv_id)
+        self.handle_delete_conversation(req, conv_id).await
     }
 
-    pub(crate) fn handle_android_chat_thread_messages(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_android_chat_thread_messages(&self, req: &HttpRequest) -> HttpResponse {
         let conv_id = req
             .path
             .split_once('?')
@@ -192,6 +197,6 @@ impl GatewayApp {
                     .find_map(|kv| kv.strip_prefix("thread_id="))
             })
             .unwrap_or("");
-        self.handle_list_messages(req, conv_id)
+        self.handle_list_messages(req, conv_id).await
     }
 }

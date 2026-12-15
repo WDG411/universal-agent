@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use postgres::types::ToSql;
+use tokio_postgres::types::ToSql;
 
 use crate::json::parse_json;
 use crate::pg::{PgClient, PgConnConfig, PgRow};
@@ -702,7 +702,7 @@ pub struct PgConversationExt;
 impl PgConversationExt {
     /// Updates `pinned_at` ONLY (`CASE WHEN ... THEN now() ELSE NULL END`), strictly preserving
     /// `updated_at` so unpinning restores the thread's original activity position.
-    pub fn set_pinned_preserving_updated_at(
+    pub async fn set_pinned_preserving_updated_at(
         pg: &PgClient,
         user_id: i64,
         thread_id: &str,
@@ -711,6 +711,7 @@ impl PgConversationExt {
         let tid = validate_non_empty(thread_id, "thread_id")?;
         let rows = pg
             .query_params(SET_PINNED_SQL, &[&pinned, &tid, &user_id])
+            .await
             .map_err(PgStoreError::Db)?;
         rows.first()
             .map(row_to_thread)
@@ -718,7 +719,7 @@ impl PgConversationExt {
     }
 
     /// Renames a thread and locks `title_source = 'user'` (never overwritten by auto-title).
-    pub fn rename_thread(
+    pub async fn rename_thread(
         pg: &PgClient,
         user_id: i64,
         thread_id: &str,
@@ -728,6 +729,7 @@ impl PgConversationExt {
         let clean = validate_title(title)?;
         let rows = pg
             .query_params(RENAME_THREAD_SQL, &[&clean, &tid, &user_id])
+            .await
             .map_err(PgStoreError::Db)?;
         rows.first()
             .map(row_to_thread)
@@ -736,7 +738,7 @@ impl PgConversationExt {
 
     /// Atomically applies an AI-generated title ONLY when `title_source = 'default'`.
     /// Returns `Ok(true)` if updated to `'auto'`, `Ok(false)` if already `'auto'`/`'user'` or absent.
-    pub fn apply_auto_title(
+    pub async fn apply_auto_title(
         pg: &PgClient,
         user_id: i64,
         thread_id: &str,
@@ -746,13 +748,14 @@ impl PgConversationExt {
         let clean = validate_title(title)?;
         let rows = pg
             .query_params(APPLY_AUTO_TITLE_SQL, &[&clean, &tid, &user_id])
+            .await
             .map_err(PgStoreError::Db)?;
         Ok(!rows.is_empty())
     }
 
     /// Lock-free single-row CAS update of `conversation.messages.compliance_status` using
     /// `001_schema.sql`'s exact enum `('pending', 'passed', 'flagged', 'blocked')`.
-    pub fn atomic_update_compliance_pg(
+    pub async fn atomic_update_compliance_pg(
         pg: &PgClient,
         message_id: &str,
         expected_status: Option<PgComplianceStatus>,
@@ -767,10 +770,11 @@ impl PgConversationExt {
             replacement_text,
             None,
         )
+        .await
     }
 
     /// Lock-free single-row CAS update with optional `compliance_reason`.
-    pub fn atomic_update_compliance_pg_with_reason(
+    pub async fn atomic_update_compliance_pg_with_reason(
         pg: &PgClient,
         message_id: &str,
         expected_status: Option<PgComplianceStatus>,
@@ -796,7 +800,10 @@ impl PgConversationExt {
                 vec![&new_status_str, &reason_opt, &replacement_text, &mid],
             )
         };
-        let rows = pg.query_params(sql, &params).map_err(PgStoreError::Db)?;
+        let rows = pg
+            .query_params(sql, &params)
+            .await
+            .map_err(PgStoreError::Db)?;
         if let Some(row) = rows.first() {
             return Ok(ComplianceUpdateResult {
                 message_id: row.get_str("id"),
@@ -812,6 +819,7 @@ impl PgConversationExt {
         // Distinguish NotFound vs CAS conflict without swallowing errors.
         let existing = pg
             .query_params(CHECK_MESSAGE_COMPLIANCE_SQL, &[&mid])
+            .await
             .map_err(PgStoreError::Db)?;
         if let Some(row) = existing.first() {
             return Err(PgStoreError::CasConflict {
@@ -827,7 +835,7 @@ impl PgConversationExt {
     /// Inserts a full message row with `run_id`, `reasoning_content`, `model_id`, `metadata`,
     /// and `compliance_status`, returning the real PostgreSQL UUID via `RETURNING id::text`.
     /// Propagates all DB errors — never fabricates auto-increment IDs or swallows failures.
-    pub fn append_message_full(
+    pub async fn append_message_full(
         pg: &PgClient,
         input: &PgMessageFullInput,
     ) -> Result<PgMessageFullRecord, PgStoreError> {
@@ -852,6 +860,7 @@ impl PgConversationExt {
                     &comp_str,
                 ],
             )
+            .await
             .map_err(PgStoreError::Db)?;
         rows.first()
             .map(row_to_message)
@@ -876,7 +885,7 @@ impl PgRunTrackingStore {
     }
 
     /// Creates a new `conversation.run_attempts` record in `running` state.
-    pub fn create_run_attempt(
+    pub async fn create_run_attempt(
         &self,
         thread_id: &str,
         user_id: i64,
@@ -892,6 +901,7 @@ impl PgRunTrackingStore {
         let rows = self
             .pg
             .query_params(CREATE_RUN_ATTEMPT_SQL, &[&tid, &user_id, &ver, &op_str])
+            .await
             .map_err(PgStoreError::Db)?;
         rows.first().map(row_to_run_attempt).ok_or_else(|| {
             PgStoreError::Db("INSERT conversation.run_attempts returned no row".to_string())
@@ -900,7 +910,7 @@ impl PgRunTrackingStore {
 
     /// Idempotently transitions a `running` attempt into a terminal state
     /// (`completed` | `interrupted` | `cancelled` | `error`) with `finished_at >= created_at`.
-    pub fn finish_run_attempt(
+    pub async fn finish_run_attempt(
         &self,
         run_id: &str,
         status: RunTerminalStatus,
@@ -921,12 +931,13 @@ impl PgRunTrackingStore {
                 FINISH_RUN_ATTEMPT_SQL,
                 &[&status_str, &code_opt, &msg_opt, &rid],
             )
+            .await
             .map_err(PgStoreError::Db)?;
         Ok(!rows.is_empty())
     }
 
     /// Persists a tool call execution record into `conversation.tool_calls`.
-    pub fn record_tool_call(
+    pub async fn record_tool_call(
         &self,
         input: &NewToolCallInput,
     ) -> Result<PgToolCallRecord, PgStoreError> {
@@ -965,6 +976,7 @@ impl PgRunTrackingStore {
                     &is_terminal,
                 ],
             )
+            .await
             .map_err(PgStoreError::Db)?;
         rows.first().map(row_to_tool_call).ok_or_else(|| {
             PgStoreError::Db("INSERT conversation.tool_calls returned no row".to_string())
@@ -972,7 +984,7 @@ impl PgRunTrackingStore {
     }
 
     /// Lists all tool calls for a thread ordered chronologically.
-    pub fn list_tool_calls_for_thread(
+    pub async fn list_tool_calls_for_thread(
         &self,
         thread_id: &str,
     ) -> Result<Vec<PgToolCallRecord>, PgStoreError> {
@@ -980,12 +992,13 @@ impl PgRunTrackingStore {
         let rows = self
             .pg
             .query_params(LIST_TOOL_CALLS_FOR_THREAD_SQL, &[&tid])
+            .await
             .map_err(PgStoreError::Db)?;
         Ok(rows.iter().map(row_to_tool_call).collect())
     }
 
     /// Creates a new pending HITL approval request in `conversation.hitl_requests`.
-    pub fn create_hitl_request(
+    pub async fn create_hitl_request(
         &self,
         input: &NewHitlRequestInput,
     ) -> Result<PgHitlRequestRecord, PgStoreError> {
@@ -1009,6 +1022,7 @@ impl PgRunTrackingStore {
                     &payload,
                 ],
             )
+            .await
             .map_err(PgStoreError::Db)?;
         rows.first().map(row_to_hitl).ok_or_else(|| {
             PgStoreError::Db("INSERT conversation.hitl_requests returned no row".to_string())
@@ -1017,7 +1031,7 @@ impl PgRunTrackingStore {
 
     /// Atomically records a user's HITL decision.
     /// Verifies ownership (`user_id`) and `status = 'pending'` state machine; never returns fake success.
-    pub fn decide_hitl_request(
+    pub async fn decide_hitl_request(
         &self,
         user_id: i64,
         approval_id: &str,
@@ -1035,6 +1049,7 @@ impl PgRunTrackingStore {
                 DECIDE_HITL_REQUEST_SQL,
                 &[&dec_str, &user_id, &note_opt, &aid],
             )
+            .await
             .map_err(PgStoreError::Db)?;
         if let Some(row) = rows.first() {
             return Ok(row_to_hitl(row));
@@ -1044,6 +1059,7 @@ impl PgRunTrackingStore {
         let existing = self
             .pg
             .query_params(CHECK_HITL_REQUEST_SQL, &[&aid])
+            .await
             .map_err(PgStoreError::Db)?;
         if let Some(row) = existing.first() {
             let owner_id = row.get_i64("user_id").unwrap_or(-1);
@@ -1066,7 +1082,7 @@ impl PgRunTrackingStore {
     }
 
     /// Lists all pending HITL requests for a thread (newest first).
-    pub fn list_pending_hitl_for_thread(
+    pub async fn list_pending_hitl_for_thread(
         &self,
         thread_id: &str,
     ) -> Result<Vec<PgHitlRequestRecord>, PgStoreError> {
@@ -1074,6 +1090,7 @@ impl PgRunTrackingStore {
         let rows = self
             .pg
             .query_params(LIST_PENDING_HITL_FOR_THREAD_SQL, &[&tid])
+            .await
             .map_err(PgStoreError::Db)?;
         Ok(rows.iter().map(row_to_hitl).collect())
     }

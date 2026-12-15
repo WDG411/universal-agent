@@ -15,9 +15,9 @@ impl GatewayApp {
     // 07-Console: Published-Only Public Announcements, Admin CRUD, Settings, Mail Pool
     // ========================================================================
 
-    pub(crate) fn handle_list_public_announcements(&self) -> HttpResponse {
+    pub(crate) async fn handle_list_public_announcements(&self) -> HttpResponse {
         if let Some(ref pg) = self.pg {
-            match console_pg::list_published_announcements(pg) {
+            match console_pg::list_published_announcements(pg).await {
                 Ok(list) => {
                     let rows: Vec<String> = list.iter().map(pg_announcement_dto_json).collect();
                     HttpResponse::json(200, format!("[{}]", rows.join(",")))
@@ -35,8 +35,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_list_announcements(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_admin_list_announcements(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -44,7 +44,7 @@ impl GatewayApp {
             return resp;
         }
         if let Some(ref pg) = self.pg {
-            match console_pg::list_all_announcements(pg) {
+            match console_pg::list_all_announcements(pg).await {
                 Ok(list) => {
                     let rows: Vec<String> = list.iter().map(pg_announcement_dto_json).collect();
                     HttpResponse::json(200, format!("[{}]", rows.join(",")))
@@ -62,8 +62,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_create_announcement_pg(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_admin_create_announcement_pg(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -92,7 +92,7 @@ impl GatewayApp {
 
         if let Some(ref pg) = self.pg {
             let actor_uid = principal.user_id.trim().parse::<i64>().ok();
-            match console_pg::create_announcement(pg, title, body, level, published, actor_uid) {
+            match console_pg::create_announcement(pg, title, body, level, published, actor_uid).await {
                 Ok(a) => HttpResponse::json(201, pg_announcement_dto_json(&a)),
                 Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e),
             }
@@ -100,6 +100,7 @@ impl GatewayApp {
             match self
                 .console
                 .admin_create_announcement(&principal, title, body, published)
+                .await
             {
                 Ok(a) => HttpResponse::json(201, Self::announcement_dto_json(&a)),
                 Err(ConsoleError::Forbidden) => {
@@ -110,12 +111,12 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_update_announcement_pg(
+    pub(crate) async fn handle_admin_update_announcement_pg(
         &self,
         req: &HttpRequest,
         ann_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -128,7 +129,7 @@ impl GatewayApp {
         };
         let published = json.get_bool("published");
         if let Some(ref pg) = self.pg {
-            let existing = match console_pg::list_all_announcements(pg) {
+            let existing = match console_pg::list_all_announcements(pg).await {
                 Ok(list) => list.into_iter().find(|a| a.id == ann_id),
                 Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
             };
@@ -154,7 +155,7 @@ impl GatewayApp {
                 content,
                 level,
                 next_published,
-            ) {
+            ).await {
                 Ok(a) => HttpResponse::json(200, pg_announcement_dto_json(&a)),
                 Err(e) if e.contains("not found") => HttpResponse::error(404, "NOT_FOUND", &e),
                 Err(e) => HttpResponse::error(400, "INVALID_ANNOUNCEMENT", &e),
@@ -175,12 +176,12 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_delete_announcement_pg(
+    pub(crate) async fn handle_admin_delete_announcement_pg(
         &self,
         req: &HttpRequest,
         ann_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -188,7 +189,7 @@ impl GatewayApp {
             return resp;
         }
         if let Some(ref pg) = self.pg {
-            match console_pg::delete_announcement(pg, ann_id) {
+            match console_pg::delete_announcement(pg, ann_id).await {
                 Ok(true) => HttpResponse::json(200, r#"{"deleted":true}"#.to_string()),
                 Ok(false) => HttpResponse::error(404, "NOT_FOUND", "announcement not found"),
                 Err(e) => HttpResponse::error(400, "DELETE_FAILED", &e),
@@ -198,8 +199,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_get_settings(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_admin_get_settings(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -207,8 +208,9 @@ impl GatewayApp {
             return resp;
         }
         if let Some(ref pg) = self.pg {
-            let enabled = console_pg::is_registration_enabled(pg).unwrap_or(true);
+            let enabled = console_pg::is_registration_enabled(pg).await.unwrap_or(true);
             let updated_iso = console_pg::get_setting(pg, "registration_enabled")
+                .await
                 .ok()
                 .flatten()
                 .filter(|s| s.updated_at > 0)
@@ -229,8 +231,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_patch_settings(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_admin_patch_settings(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -254,7 +256,7 @@ impl GatewayApp {
         if let Some(ref pg) = self.pg {
             let actor_uid = principal.user_id.trim().parse::<i64>().ok();
             let val_json = if enabled { "true" } else { "false" };
-            match console_pg::upsert_setting(pg, "registration_enabled", val_json, actor_uid) {
+            match console_pg::upsert_setting(pg, "registration_enabled", val_json, actor_uid).await {
                 Ok(rec) => HttpResponse::json(
                     200,
                     format!(
@@ -276,8 +278,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_create_mail_account(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_admin_create_mail_account(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -301,7 +303,7 @@ impl GatewayApp {
             priority: json.get_u64("priority").unwrap_or(100) as i32,
         };
         if let Some(ref pg) = self.pg {
-            match console_pg::create_mail_account(pg, self.auth.cipher().as_ref(), &input) {
+            match console_pg::create_mail_account(pg, self.auth.cipher().as_ref(), &input).await {
                 Ok(rec) => HttpResponse::json(201, mail_account_dto_json(&rec)),
                 Err(e) => HttpResponse::error(400, "MAIL_ACCOUNT_INVALID", &e),
             }
@@ -310,12 +312,12 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_admin_delete_mail_account(
+    pub(crate) async fn handle_admin_delete_mail_account(
         &self,
         req: &HttpRequest,
         acc_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -323,7 +325,7 @@ impl GatewayApp {
             return resp;
         }
         if let Some(ref pg) = self.pg {
-            match console_pg::delete_mail_account(pg, acc_id) {
+            match console_pg::delete_mail_account(pg, acc_id).await {
                 Ok(true) => HttpResponse::json(200, r#"{"deleted":true}"#.to_string()),
                 Ok(false) => HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
                 Err(e) => HttpResponse::error(400, "DELETE_FAILED", &e),
@@ -337,7 +339,7 @@ impl GatewayApp {
     // 08-App-Updates: HMAC-SHA256 / Secret + GitHub/Gitee Allowlist + PG Persistence
     // ========================================================================
 
-    pub(crate) fn handle_android_webhook_real(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_android_webhook_real(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -397,7 +399,7 @@ impl GatewayApp {
                 release_notes: release_notes.to_string(),
                 mandatory,
             };
-            match updates_pg::upsert_release(pg, &input) {
+            match updates_pg::upsert_release(pg, &input).await {
                 Ok(rel) => {
                     let payload = format!(
                         r#"{{"version":{},"version_code":{},"download_url":{},"sha256":{},"mandatory":{}}}"#,
@@ -411,7 +413,7 @@ impl GatewayApp {
                         crate::streams::EventStreamHub::STREAM_SYSTEM_UPDATES,
                         crate::streams::EventKind::AndroidRelease,
                         payload.clone(),
-                    );
+                    ).await;
                     HttpResponse::json(201, payload)
                 }
                 Err(e) => HttpResponse::error(400, "WEBHOOK_ERROR", &e),
@@ -425,7 +427,7 @@ impl GatewayApp {
                 download_url,
                 sha256,
                 release_notes,
-            ) {
+            ).await {
                 Ok(rel) => HttpResponse::json(
                     201,
                     format!(
@@ -442,7 +444,7 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_android_latest_real(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_android_latest_real(&self, req: &HttpRequest) -> HttpResponse {
         let current_vc = req
             .path
             .split_once('?')
@@ -454,7 +456,7 @@ impl GatewayApp {
 
         if let Some(ref pg) = self.pg {
             if let Some(vc) = current_vc {
-                return match updates_pg::check_update(pg, "android", vc) {
+                return match updates_pg::check_update(pg, "android", vc).await {
                     Ok(res) => match res.latest {
                         Some(rel) => HttpResponse::json(
                             200,
@@ -480,7 +482,7 @@ impl GatewayApp {
                     Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
                 };
             }
-            match updates_pg::get_latest_release(pg, "android") {
+            match updates_pg::get_latest_release(pg, "android").await {
                 Ok(Some(rel)) => HttpResponse::json(
                     200,
                     format!(

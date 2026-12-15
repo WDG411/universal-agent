@@ -24,7 +24,7 @@ const WORKER_LLM_TIMEOUT_SECS: u64 = 10;
 // Idempotency Wrapper
 // ============================================================================
 
-pub(super) fn run_idempotent<F>(
+pub(super) async fn run_idempotent<F, Fut>(
     outbox: &PgOutboxStore,
     consumer: &str,
     event_key: &str,
@@ -32,25 +32,28 @@ pub(super) fn run_idempotent<F>(
     work: F,
 ) -> Result<(), String>
 where
-    F: FnOnce() -> Result<(), String>,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
 {
     let key = event_key.trim();
     if key.is_empty() {
-        return work();
+        return work().await;
     }
 
-    let acquired = outbox.try_acquire_consumed(consumer, key, lease_secs)?;
+    let acquired = outbox
+        .try_acquire_consumed(consumer, key, lease_secs)
+        .await?;
     if !acquired {
         return Ok(());
     }
 
-    match work() {
+    match work().await {
         Ok(()) => {
-            outbox.mark_consumed_completed(consumer, key)?;
+            outbox.mark_consumed_completed(consumer, key).await?;
             Ok(())
         }
         Err(err) => {
-            let _ = outbox.release_consumed(consumer, key);
+            let _ = outbox.release_consumed(consumer, key).await;
             Err(err)
         }
     }
@@ -60,66 +63,93 @@ where
 // Consumer 1: q.resource.cleanup
 // ============================================================================
 
-pub(super) fn handle_resource_cleanup(deps: &WorkerDeps, body: &[u8]) -> Result<(), String> {
-    let payload: ResourceCleanupPayload = serde_json::from_slice(body)
+pub(super) async fn handle_resource_cleanup(deps: WorkerDeps, body: Vec<u8>) -> Result<(), String> {
+    let payload: ResourceCleanupPayload = serde_json::from_slice(&body)
         .map_err(|e| format!("malformed payload: ResourceCleanupPayload: {e}"))?;
-    run_idempotent(&deps.outbox, QUEUE_RESOURCE_CLEANUP, &payload.event_key, CONSUMER_LEASE_SECS, || {
-        if let (Some(minio), Some(bucket)) = (
-            deps.minio.as_ref(),
-            payload.bucket.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        ) {
-            for key in payload.object_keys.iter().map(|k| k.trim()).filter(|k| !k.is_empty()) {
-                let _ = minio.delete_object(bucket, key)?;
+    run_idempotent(
+        &deps.outbox,
+        QUEUE_RESOURCE_CLEANUP,
+        &payload.event_key,
+        CONSUMER_LEASE_SECS,
+        || async {
+            if let (Some(minio), Some(bucket)) = (
+                deps.minio.as_ref(),
+                payload.bucket.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            ) {
+                for key in payload.object_keys.iter().map(|k| k.trim()).filter(|k| !k.is_empty()) {
+                    let _ = minio.delete_object(bucket, key).await?;
+                }
             }
-        }
-        if let Some(milvus) = deps.milvus.as_ref() {
-            let collection = payload.milvus_collection.as_deref().map(str::trim)
-                .filter(|s| !s.is_empty()).unwrap_or(DEFAULT_MILVUS_KB_COLLECTION);
-            if let Some(doc_id) = payload.doc_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let _ = milvus.delete_by_doc_id(collection, doc_id)?;
+            if let Some(milvus) = deps.milvus.as_ref() {
+                let collection = payload
+                    .milvus_collection
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(DEFAULT_MILVUS_KB_COLLECTION);
+                if let Some(doc_id) = payload.doc_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let _ = milvus.delete_by_doc_id(collection, doc_id).await?;
+                }
+                if let Some(kb_id) = payload.kb_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let _ = milvus.delete_by_kb_id(collection, kb_id).await?;
+                }
             }
-            if let Some(kb_id) = payload.kb_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                let _ = milvus.delete_by_kb_id(collection, kb_id)?;
-            }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
+    .await
 }
 
-pub(super) fn handle_chat_compliance(deps: &WorkerDeps, body: &[u8]) -> Result<(), String> {
-    let payload: ComplianceCheckPayload = serde_json::from_slice(body)
+pub(super) async fn handle_chat_compliance(deps: WorkerDeps, body: Vec<u8>) -> Result<(), String> {
+    let payload: ComplianceCheckPayload = serde_json::from_slice(&body)
         .map_err(|e| format!("malformed payload: ComplianceCheckPayload: {e}"))?;
     if payload.channel.trim().eq_ignore_ascii_case("voice") {
         return Ok(());
     }
-    run_idempotent(&deps.outbox, QUEUE_CHAT_COMPLIANCE, &payload.event_key, CONSUMER_LEASE_SECS, || {
-        let Some(reason) = evaluate_compliance_with_settings_and_llm(deps, &payload) else {
-            return Ok(());
-        };
-        deps.pg.execute_params(
-            "UPDATE conversation.messages SET compliance_status = 'flagged', \
-             compliance_reason = $1, compliance_checked_at = NOW() \
-             WHERE id::text = $2 AND thread_id::text = $3",
-            &[&reason, &payload.message_id, &payload.conversation_id],
-        )?;
-        if let Some(pool) = deps.redis_pool.as_ref() {
-            let stream_key = format!("stream:chat:{}", payload.conversation_id);
-            let json_payload = serde_json::json!({
-                "user_id": payload.user_id, "conversation_id": payload.conversation_id,
-                "message_id": payload.message_id, "channel": payload.channel, "reason": reason,
-            }).to_string();
-            let _ = pool.xadd_raw(&stream_key, &[("event", "compliance_violation"), ("data", &json_payload)], Some(1000));
-        }
-        Ok(())
-    })
+    run_idempotent(
+        &deps.outbox,
+        QUEUE_CHAT_COMPLIANCE,
+        &payload.event_key,
+        CONSUMER_LEASE_SECS,
+        || async {
+            let Some(reason) = evaluate_compliance_with_settings_and_llm(&deps, &payload).await else {
+                return Ok(());
+            };
+            deps.pg
+                .execute_params(
+                    "UPDATE conversation.messages SET compliance_status = 'flagged', \
+                     compliance_reason = $1, compliance_checked_at = NOW() \
+                     WHERE id::text = $2 AND thread_id::text = $3",
+                    &[&reason, &payload.message_id, &payload.conversation_id],
+                )
+                .await?;
+            if let Some(pool) = deps.redis_pool.as_ref() {
+                let stream_key = format!("stream:chat:{}", payload.conversation_id);
+                let json_payload = serde_json::json!({
+                    "user_id": payload.user_id, "conversation_id": payload.conversation_id,
+                    "message_id": payload.message_id, "channel": payload.channel, "reason": reason,
+                })
+                .to_string();
+                let _ = pool
+                    .xadd_raw(
+                        &stream_key,
+                        &[("event", "compliance_violation"), ("data", &json_payload)],
+                        Some(1000),
+                    )
+                    .await;
+            }
+            Ok(())
+        },
+    )
+    .await
 }
 
 // ============================================================================
 // Consumer 4: q.memory.extract
 // ============================================================================
 
-pub(super) fn handle_memory_extract(deps: &WorkerDeps, body: &[u8]) -> Result<(), String> {
-    let payload: MemoryExtractPayload = serde_json::from_slice(body)
+pub(super) async fn handle_memory_extract(deps: WorkerDeps, body: Vec<u8>) -> Result<(), String> {
+    let payload: MemoryExtractPayload = serde_json::from_slice(&body)
         .map_err(|e| format!("malformed payload: MemoryExtractPayload: {e}"))?;
 
     run_idempotent(
@@ -127,7 +157,7 @@ pub(super) fn handle_memory_extract(deps: &WorkerDeps, body: &[u8]) -> Result<()
         QUEUE_MEMORY_EXTRACT,
         &payload.event_key,
         CONSUMER_LEASE_SECS,
-        || {
+        || async {
             let user_id = payload.user_id.trim();
             if user_id.is_empty() {
                 return Ok(());
@@ -135,56 +165,66 @@ pub(super) fn handle_memory_extract(deps: &WorkerDeps, body: &[u8]) -> Result<()
 
             let parsed_uid = user_id.parse::<i64>().ok();
             let extracted = extract_user_memory_facts_with_llm(
-                deps,
+                &deps,
                 parsed_uid,
                 &payload.user_text,
                 &payload.assistant_text,
             )
+            .await
             .unwrap_or_else(|| extract_user_memory_facts(&payload.user_text));
             let thread_id_opt = Some(payload.conversation_id.trim()).filter(|s| is_valid_uuid(s));
 
             for (fact_key, fact_value) in extracted {
                 deps.redis_cache
-                    .put_user_memory(user_id, &fact_key, &fact_value);
+                    .put_user_memory(user_id, &fact_key, &fact_value)
+                    .await;
 
                 if let Some(uid) = parsed_uid {
                     let category = memory_category_from_key(&fact_key);
                     let importance = memory_importance_for_category(category);
-                    let existing = deps.pg.query_params(
-                        "SELECT id::text AS id FROM memory.entries \
-                         WHERE user_id = $1 AND category = $2 AND content = $3 \
-                         LIMIT 1",
-                        &[&uid, &category, &fact_value],
-                    )?;
+                    let existing = deps
+                        .pg
+                        .query_params(
+                            "SELECT id::text AS id FROM memory.entries \
+                             WHERE user_id = $1 AND category = $2 AND content = $3 \
+                             LIMIT 1",
+                            &[&uid, &category, &fact_value],
+                        )
+                        .await?;
                     if let Some(row) = existing.first() {
                         let entry_id = row.get_str("id");
-                        deps.pg.execute_params(
-                            "UPDATE memory.entries \
-                             SET updated_at = NOW(), status = 'active' \
-                             WHERE id = $1::uuid",
-                            &[&entry_id],
-                        )?;
+                        deps.pg
+                            .execute_params(
+                                "UPDATE memory.entries \
+                                 SET updated_at = NOW(), status = 'active' \
+                                 WHERE id = $1::uuid",
+                                &[&entry_id],
+                            )
+                            .await?;
                     } else {
-                        deps.pg.execute_params(
-                            "INSERT INTO memory.entries \
-                             (user_id, thread_id, source_message_id, category, content, importance, status) \
-                             VALUES ($1, $2::uuid, NULL, $3, $4, $5, 'active')",
-                            &[&uid, &thread_id_opt, &category, &fact_value, &importance],
-                        )?;
+                        deps.pg
+                            .execute_params(
+                                "INSERT INTO memory.entries \
+                                 (user_id, thread_id, source_message_id, category, content, importance, status) \
+                                 VALUES ($1, $2::uuid, NULL, $3, $4, $5, 'active')",
+                                &[&uid, &thread_id_opt, &category, &fact_value, &importance],
+                            )
+                            .await?;
                     }
                 }
             }
             Ok(())
         },
     )
+    .await
 }
 
 // ============================================================================
 // Consumer 5: q.mail.send
 // ============================================================================
 
-pub(super) fn handle_mail_send(deps: &WorkerDeps, body: &[u8]) -> Result<(), String> {
-    let payload: MailSendPayload = serde_json::from_slice(body)
+pub(super) async fn handle_mail_send(deps: WorkerDeps, body: Vec<u8>) -> Result<(), String> {
+    let payload: MailSendPayload = serde_json::from_slice(&body)
         .map_err(|e| format!("malformed payload: MailSendPayload: {e}"))?;
 
     run_idempotent(
@@ -192,8 +232,9 @@ pub(super) fn handle_mail_send(deps: &WorkerDeps, body: &[u8]) -> Result<(), Str
         QUEUE_MAIL_SEND,
         &payload.event_key,
         CONSUMER_LEASE_SECS,
-        || send_smtp_verification_email(&deps.config, &payload.email, &payload.code),
+        || async { send_smtp_verification_email(&deps.config, &payload.email, &payload.code).await },
     )
+    .await
 }
 
 // ============================================================================
@@ -206,17 +247,17 @@ struct WorkerLlmEndpoint {
     model: String,
 }
 
-fn worker_llm_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+fn worker_llm_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        reqwest::Client::builder()
             .timeout(Duration::from_secs(WORKER_LLM_TIMEOUT_SECS))
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new())
+            .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 
-fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) -> Option<WorkerLlmEndpoint> {
+async fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) -> Option<WorkerLlmEndpoint> {
     let rows = if let Some(uid) = preferred_uid {
         deps.pg
             .query_params(
@@ -226,6 +267,7 @@ fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) -> Opt
                  ORDER BY CASE WHEN m.user_id = $1 THEN 0 ELSE 1 END ASC, m.updated_at DESC LIMIT 5",
                 &[&uid],
             )
+            .await
             .ok()?
     } else {
         deps.pg
@@ -236,6 +278,7 @@ fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) -> Opt
                  ORDER BY m.updated_at DESC LIMIT 5",
                 &[],
             )
+            .await
             .ok()?
     };
     let cipher = StdCipherEngine::new(deps.config.active_key_version, deps.config.app_secret_key.as_bytes());
@@ -269,7 +312,7 @@ fn resolve_worker_chat_llm(deps: &WorkerDeps, preferred_uid: Option<i64>) -> Opt
     None
 }
 
-fn call_worker_llm_json(ep: &WorkerLlmEndpoint, sys: &str, user: &str) -> Option<String> {
+async fn call_worker_llm_json(ep: &WorkerLlmEndpoint, sys: &str, user: &str) -> Option<String> {
     let base = ep.base_url.trim().trim_end_matches('/');
     let url = if base.ends_with("/chat/completions") {
         base.to_string()
@@ -290,11 +333,11 @@ fn call_worker_llm_json(ep: &WorkerLlmEndpoint, sys: &str, user: &str) -> Option
     if !ep.api_key.trim().is_empty() {
         req = req.header("authorization", format!("Bearer {}", ep.api_key.trim()));
     }
-    let resp = req.send().ok()?;
+    let resp = req.send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
-    let parsed: serde_json::Value = serde_json::from_str(&resp.text().ok()?).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&resp.text().await.ok()?).ok()?;
     parsed.pointer("/choices/0/message/content")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
@@ -339,7 +382,7 @@ fn parse_llm_memory_json(raw: &str) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-fn extract_user_memory_facts_with_llm(
+async fn extract_user_memory_facts_with_llm(
     deps: &WorkerDeps,
     preferred_uid: Option<i64>,
     user_text: &str,
@@ -348,10 +391,10 @@ fn extract_user_memory_facts_with_llm(
     if user_text.trim().chars().count() < 4 {
         return None;
     }
-    let ep = resolve_worker_chat_llm(deps, preferred_uid)?;
+    let ep = resolve_worker_chat_llm(deps, preferred_uid).await?;
     let sys = "你是长期记忆提炼器。仅提取用户明确表达且值得跨会话长期记住的稳定事实/偏好，只输出 JSON 数组，每项格式：{\"category\":\"profile|preference|fact|project|instruction\",\"key\":\"简短英文键\",\"content\":\"精炼中文事实\"}，无信息输出 []。";
     let user = format!("用户输入：{}\n助手回复：{}", truncate_utf8(user_text.trim(), 800), truncate_utf8(assistant_text.trim(), 300));
-    parse_llm_memory_json(&call_worker_llm_json(&ep, sys, &user)?)
+    parse_llm_memory_json(&call_worker_llm_json(&ep, sys, &user).await?)
 }
 
 fn parse_llm_compliance_json(raw: &str) -> Option<Option<String>> {
@@ -365,18 +408,18 @@ fn parse_llm_compliance_json(raw: &str) -> Option<Option<String>> {
     Some(Some(truncate_utf8(reason, 200)))
 }
 
-fn evaluate_compliance_with_settings_and_llm(deps: &WorkerDeps, payload: &ComplianceCheckPayload) -> Option<String> {
+async fn evaluate_compliance_with_settings_and_llm(deps: &WorkerDeps, payload: &ComplianceCheckPayload) -> Option<String> {
     if let Some(base_reason) = evaluate_compliance_violation(&payload.text) {
         return Some(base_reason.to_string());
     }
     let (mut reviewer_prompt, mut custom_rules, mut keywords) = (String::new(), String::new(), Vec::new());
-    if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "system_prompts") {
+    if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "system_prompts").await {
         if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(&rec.value_json) {
             reviewer_prompt = obj.get("reviewer").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
             custom_rules = obj.get("reviewer_rules").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         }
     }
-    if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "compliance_rules") {
+    if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "compliance_rules").await {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&rec.value_json) {
             if let Some(arr) = val.as_array().or_else(|| val.get("keywords").and_then(|v| v.as_array())) {
                 keywords.extend(arr.iter().filter_map(|k| k.as_str().map(|s| s.trim().to_lowercase())).filter(|s| !s.is_empty()));
@@ -391,7 +434,7 @@ fn evaluate_compliance_with_settings_and_llm(deps: &WorkerDeps, payload: &Compli
     if let Some(kw) = keywords.iter().find(|kw| lower.contains(kw.as_str())) {
         return Some(format!("custom_compliance_keyword:{kw}"));
     }
-    if let Some(ep) = resolve_worker_chat_llm(deps, payload.user_id.trim().parse::<i64>().ok()) {
+    if let Some(ep) = resolve_worker_chat_llm(deps, payload.user_id.trim().parse::<i64>().ok()).await {
         let base = if reviewer_prompt.is_empty() {
             "你是对话内容合规审核员，判断是否包含违法暴力、诈骗、自残等违规内容。"
         } else {
@@ -402,7 +445,7 @@ fn evaluate_compliance_with_settings_and_llm(deps: &WorkerDeps, payload: &Compli
         } else {
             format!("{base}\n附加规则：\n{custom_rules}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。")
         };
-        if let Some(raw) = call_worker_llm_json(&ep, &sys, &truncate_utf8(payload.text.trim(), 1200)) {
+        if let Some(raw) = call_worker_llm_json(&ep, &sys, &truncate_utf8(payload.text.trim(), 1200)).await {
             if let Some(verdict) = parse_llm_compliance_json(&raw) {
                 return verdict;
             }

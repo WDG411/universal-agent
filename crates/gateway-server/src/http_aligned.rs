@@ -92,16 +92,16 @@ impl GatewayApp {
     // 01-Auth Alignment: Registration Status, Availability Check, Refresh
     // ========================================================================
 
-    pub(crate) fn handle_registration_status(&self) -> HttpResponse {
+    pub(crate) async fn handle_registration_status(&self) -> HttpResponse {
         let enabled = if let Some(ref pg) = self.pg {
-            console_pg::is_registration_enabled(pg).unwrap_or(true)
+            console_pg::is_registration_enabled(pg).await.unwrap_or(true)
         } else {
             true
         };
         HttpResponse::json(200, format!(r#"{{"registration_enabled":{}}}"#, enabled))
     }
 
-    pub(crate) fn handle_check_availability(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_check_availability(&self, req: &HttpRequest) -> HttpResponse {
         let username = extract_query_param(&req.path, "username")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -109,29 +109,33 @@ impl GatewayApp {
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
 
-        let username_available: Option<bool> = username.as_deref().map(|u| {
-            if let Some(ref pg) = self.pg {
+        let username_available: Option<bool> = if let Some(u) = username.as_deref() {
+            Some(if let Some(ref pg) = self.pg {
                 pg_count_params(
                     pg,
                     "SELECT COUNT(*) AS cnt FROM identity.users WHERE LOWER(username) = LOWER($1)",
                     &[&u],
-                ) == 0
+                ).await == 0
             } else {
-                self.auth.user_store().find_by_identifier(u).is_none()
-            }
-        });
+                self.auth.user_store().find_by_identifier(u).await.is_none()
+            })
+        } else {
+            None
+        };
 
-        let email_available: Option<bool> = email.as_deref().map(|e| {
-            if let Some(ref pg) = self.pg {
+        let email_available: Option<bool> = if let Some(e) = email.as_deref() {
+            Some(if let Some(ref pg) = self.pg {
                 pg_count_params(
                     pg,
                     "SELECT COUNT(*) AS cnt FROM identity.users WHERE LOWER(email) = LOWER($1)",
                     &[&e],
-                ) == 0
+                ).await == 0
             } else {
-                self.auth.user_store().find_by_identifier(e).is_none()
-            }
-        });
+                self.auth.user_store().find_by_identifier(e).await.is_none()
+            })
+        } else {
+            None
+        };
 
         let fmt_opt_bool = |v: Option<bool>| match v {
             Some(true) => "true",
@@ -148,7 +152,7 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_auth_refresh(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_auth_refresh(&self, req: &HttpRequest) -> HttpResponse {
         let raw_cookie = req.extract_cookie("agent_refresh").or_else(|| {
             parse_json(&req.body)
                 .ok()
@@ -171,9 +175,10 @@ impl GatewayApp {
             let store = PgRefreshSessionStore::new(pg.clone());
             store
                 .rotate_refresh_token(&old_hash, &new_hash, ttl)
+                .await
                 .map(|r| (r.session_id, r.user_id))
         } else {
-            self.auth.rotate_mem_refresh_token(&old_hash, &new_hash, ttl)
+            self.auth.rotate_mem_refresh_token(&old_hash, &new_hash, ttl).await
         };
 
         let (session_id, user_id) = match rotated {
@@ -184,7 +189,7 @@ impl GatewayApp {
             }
         };
 
-        let user = match self.auth.user_store().find_by_id(&user_id) {
+        let user = match self.auth.user_store().find_by_id(&user_id).await {
             Some(u) if u.is_active => u,
             _ => {
                 return HttpResponse::error(401, "USER_DISABLED", "account is inactive or missing")
@@ -194,7 +199,8 @@ impl GatewayApp {
 
         let resp = self
             .auth
-            .issue_access_token_for_user(&user, Some(&session_id));
+            .issue_access_token_for_user(&user, Some(&session_id))
+            .await;
         let user_json = Self::user_dto_json(&user);
         HttpResponse::json(
             200,
@@ -218,7 +224,7 @@ impl GatewayApp {
     // 02-Conversations Alignment: Rename, State, /api/chat/stream
     // ========================================================================
 
-    pub(crate) fn handle_chat_thread_rename(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_chat_thread_rename(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -227,11 +233,11 @@ impl GatewayApp {
             .get_str("thread_id")
             .or_else(|| json.get_str("id"))
             .unwrap_or("");
-        self.handle_patch_conversation(req, conv_id)
+        self.handle_patch_conversation(req, conv_id).await
     }
 
-    pub(crate) fn handle_chat_thread_state(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_chat_thread_state(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -244,7 +250,7 @@ impl GatewayApp {
             &thread_id,
             &principal.user_id,
             is_admin,
-        ) {
+        ).await {
             let code = if matches!(e, crate::conversations::ConversationError::Forbidden) {
                 403
             } else {
@@ -258,7 +264,7 @@ impl GatewayApp {
         ) {
             return HttpResponse::json(200, snap.to_state_response_json());
         }
-        let messages = self.conversations.get_messages(&thread_id);
+        let messages = self.conversations.get_messages(&thread_id).await;
         let last_role = messages.last().map(|m| m.role.as_str()).unwrap_or("none");
         HttpResponse::json(
             200,
@@ -271,7 +277,7 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_chat_stream_alias(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_chat_stream_alias(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -283,18 +289,18 @@ impl GatewayApp {
         if conv_id.is_empty() {
             return HttpResponse::error(400, "INVALID_THREAD_ID", "thread_id is required");
         }
-        self.handle_stream_message(req, conv_id)
+        self.handle_stream_message(req, conv_id).await
     }
 
-    pub(crate) fn handle_chat_events_sse(&self, req: &HttpRequest) -> HttpResponse {
-        if let Err(resp) = self.authenticate(req) {
+    pub(crate) async fn handle_chat_events_sse(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req).await {
             return resp;
         }
         HttpResponse::sse(200, "event: ready\ndata: {\"status\":\"connected\"}\n\n".to_string())
     }
 
-    pub(crate) fn handle_chat_resume(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_chat_resume(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -311,7 +317,7 @@ impl GatewayApp {
         if interrupt_id.is_empty() {
             return HttpResponse::error(400, "INVALID_INTERRUPT_ID", "interrupt_id is required");
         }
-        let resp = self.handle_approval_decision(req, &interrupt_id);
+        let resp = self.handle_approval_decision(req, &interrupt_id).await;
         if resp.status >= 400 {
             return resp;
         }
@@ -374,7 +380,7 @@ impl GatewayApp {
             tid,
             &principal.user_id,
             principal.role == Role::Admin,
-        ) {
+        ).await {
             let mut sse =
                 format_approval_event(false, "approval approved; conversation inaccessible");
             sse.push_str(&format!(
@@ -404,7 +410,7 @@ impl GatewayApp {
 
         let mut cont_req = HttpRequest::new("POST", "/api/chat/stream").with_body(&cont_body);
         cont_req.headers = req.headers.clone();
-        let cont_resp = self.handle_stream_message(&cont_req, tid);
+        let cont_resp = self.handle_stream_message(&cont_req, tid).await;
         if cont_resp.status == 200 && cont_resp.content_type.contains("text/event-stream") {
             let mut sse =
                 format_approval_event(true, "approval approved and continuation executed");
@@ -421,8 +427,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_voice_preview(&self, req: &HttpRequest) -> HttpResponse {
-        if let Err(resp) = self.authenticate(req) {
+    pub(crate) async fn handle_voice_preview(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req).await {
             return resp;
         }
         let endpoint = self
@@ -513,7 +519,7 @@ impl GatewayApp {
             ],
             payload.as_bytes(),
             std::time::Duration::from_secs(90),
-        );
+        ).await;
         match resp {
             Ok(r) if r.is_success() && !r.body.is_empty() => {
                 HttpResponse::bytes(200, content_type, r.body)
@@ -572,8 +578,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_voice_compat_endpoint(&self, req: &HttpRequest) -> HttpResponse {
-        if let Err(resp) = self.authenticate(req) {
+    pub(crate) async fn handle_voice_compat_endpoint(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req).await {
             return resp;
         }
         let path = req.path.split('?').next().unwrap_or(&req.path);
@@ -591,8 +597,8 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_voice_asr_model(&self, req: &HttpRequest) -> HttpResponse {
-        if let Err(resp) = self.authenticate(req) {
+    pub(crate) async fn handle_voice_asr_model(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req).await {
             return resp;
         }
         let path = req.path.split('?').next().unwrap_or(&req.path);
@@ -605,7 +611,7 @@ impl GatewayApp {
                 &health_url,
                 &[],
                 std::time::Duration::from_secs(3),
-            ) {
+            ).await {
                 Ok(r) if r.is_success() => match parse_json(&r.text_lossy()) {
                     Ok(health_json) => {
                         let sensevoice_ready =
@@ -673,8 +679,8 @@ impl GatewayApp {
     // 08-Voice Alignment: Delete Profile & WebRTC Session Alias
     // ========================================================================
 
-    pub(crate) fn handle_voice_delete(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_voice_delete(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -698,7 +704,7 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        match voice_pg::delete_voice_profile(pg, uid, voice_id) {
+        match voice_pg::delete_voice_profile(pg, uid, voice_id).await {
             Ok(true) => HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string()),
             Ok(false) => HttpResponse::error(404, "NOT_FOUND", "voice profile not found"),
             Err(e) => HttpResponse::error(400, "VOICE_DELETE_FAILED", &e),
@@ -722,7 +728,7 @@ mod tests {
     use crate::updates::{InMemoryReleaseStore, UpdateService};
     use std::sync::Arc;
 
-    fn build_aligned_test_app() -> (GatewayApp, String) {
+    async fn build_aligned_test_app() -> (GatewayApp, String) {
         let cfg = GatewayConfig::for_test();
         let users = Arc::new(InMemoryUserStore::new());
         let sessions = Arc::new(InMemorySessionStore::new());
@@ -742,9 +748,11 @@ mod tests {
             cfg.jwt_ttl_secs,
         ));
         auth.register("admin", "admin@example.com", "AdminPass!123", Role::Admin)
+            .await
             .expect("register admin");
         let token = auth
             .login("admin", "AdminPass!123")
+            .await
             .expect("login admin")
             .access_token;
         let app = GatewayApp {
@@ -786,17 +794,17 @@ mod tests {
         (app, token)
     }
 
-    #[test]
-    fn auth_alignment_routes_work() {
-        let (app, token) = build_aligned_test_app();
-        let reg = app.handle_request(&HttpRequest::new("GET", "/api/auth/registration-status"));
+    #[tokio::test]
+    async fn auth_alignment_routes_work() {
+        let (app, token) = build_aligned_test_app().await;
+        let reg = app.handle_request(&HttpRequest::new("GET", "/api/auth/registration-status")).await;
         assert_eq!(reg.status, 200);
         assert!(reg.body.contains("\"registration_enabled\":true"));
 
         let avail = app.handle_request(&HttpRequest::new(
             "GET",
             "/api/auth/check-availability?username=admin&email=fresh@example.com",
-        ));
+        )).await;
         assert_eq!(avail.status, 200);
         assert!(avail.body.contains("\"username_available\":false"));
         assert!(avail.body.contains("\"email_available\":true"));
@@ -804,60 +812,60 @@ mod tests {
         let me = app.handle_request(
             &HttpRequest::new("GET", "/api/auth/me")
                 .with_header("Authorization", &format!("Bearer {}", token)),
-        );
+        ).await;
         assert_eq!(me.status, 200);
         assert!(me.body.contains("\"roles\":[\"admin\"]"));
         assert!(me.body.contains("console:analytics:read"));
 
-        let refresh = app.handle_request(&HttpRequest::new("POST", "/api/auth/refresh"));
+        let refresh = app.handle_request(&HttpRequest::new("POST", "/api/auth/refresh")).await;
         assert_eq!(refresh.status, 401);
     }
 
-    #[test]
-    fn console_prompts_apis_permissions_and_analytics_work() {
-        let (app, token) = build_aligned_test_app();
+    #[tokio::test]
+    async fn console_prompts_apis_permissions_and_analytics_work() {
+        let (app, token) = build_aligned_test_app().await;
         let auth_hdr = format!("Bearer {}", token);
 
         let perms = app.handle_request(
             &HttpRequest::new("GET", "/api/console/permissions")
                 .with_header("Authorization", &auth_hdr),
-        );
+        ).await;
         assert_eq!(perms.status, 200);
         assert!(perms.body.contains("console:users:write"));
 
         let prompts = app.handle_request(
             &HttpRequest::new("GET", "/api/console/prompts")
                 .with_header("Authorization", &auth_hdr),
-        );
+        ).await;
         assert_eq!(prompts.status, 200);
         assert!(prompts.body.contains("\"key\":\"normal\""));
 
         let apis = app.handle_request(
             &HttpRequest::new("GET", "/api/console/apis")
                 .with_header("Authorization", &auth_hdr),
-        );
+        ).await;
         assert_eq!(apis.status, 200);
         assert!(apis.body.contains("\"key\":\"auth_register\""));
 
         let overview = app.handle_request(
             &HttpRequest::new("GET", "/api/console/analytics/overview?days=14")
                 .with_header("Authorization", &auth_hdr),
-        );
+        ).await;
         assert_eq!(overview.status, 200);
         assert!(overview.body.contains("\"days\":14"));
         assert!(overview.body.contains("\"total_users\":1"));
     }
 
-    #[test]
-    fn conversation_and_knowledge_alignment_routes_work() {
-        let (app, token) = build_aligned_test_app();
+    #[tokio::test]
+    async fn conversation_and_knowledge_alignment_routes_work() {
+        let (app, token) = build_aligned_test_app().await;
         let auth_hdr = format!("Bearer {}", token);
 
         let created = app.handle_request(
             &HttpRequest::new("POST", "/api/chat-thread/create")
                 .with_header("Authorization", &auth_hdr)
                 .with_body(r#"{"title":"Init"}"#),
-        );
+        ).await;
         assert_eq!(created.status, 201);
         assert!(created.body.contains("\"thread_id\":"));
         assert!(created.body.contains("\"is_pinned\":false"));
@@ -868,21 +876,21 @@ mod tests {
             &HttpRequest::new("POST", "/api/chat-thread/rename")
                 .with_header("Authorization", &auth_hdr)
                 .with_body(&format!(r#"{{"thread_id":"{}","title":"Renamed"}}"#, tid)),
-        );
+        ).await;
         assert_eq!(renamed.status, 200);
         assert!(renamed.body.contains("\"title\":\"Renamed\""));
 
         let state = app.handle_request(
             &HttpRequest::new("GET", &format!("/api/chat-thread/state?thread_id={}", tid))
                 .with_header("Authorization", &auth_hdr),
-        );
+        ).await;
         assert_eq!(state.status, 200);
         assert!(state.body.contains("\"next_nodes\":[]"));
 
         let kbs = app.handle_request(
             &HttpRequest::new("GET", "/api/knowledge/list")
                 .with_header("Authorization", &auth_hdr),
-        );
+        ).await;
         assert_eq!(kbs.status, 200);
         assert_eq!(kbs.body, "[]");
 
@@ -890,20 +898,20 @@ mod tests {
             &HttpRequest::new("POST", "/api/knowledge/document-recommend-chunking")
                 .with_header("Authorization", &auth_hdr)
                 .with_body(r#"{"doc_id":"d1"}"#),
-        );
+        ).await;
         assert_eq!(rec.status, 200);
         assert!(rec.body.contains("parent_child_markdown"));
     }
 
-    #[test]
-    fn six_feature_alignment_regressions_pass() {
-        let (app, _token) = build_aligned_test_app();
+    #[tokio::test]
+    async fn six_feature_alignment_regressions_pass() {
+        let (app, _token) = build_aligned_test_app().await;
 
         // 1 & 2: Login issues Set-Cookie: agent_refresh=... and refresh rotates cleanly
         let login = app.handle_request(
             &HttpRequest::new("POST", "/api/auth/login")
                 .with_body(r#"{"identifier":"admin","password":"AdminPass!123"}"#),
-        );
+        ).await;
         assert_eq!(login.status, 200);
         let set_cookie = login
             .extra_headers
@@ -926,7 +934,7 @@ mod tests {
         let ref1 = app.handle_request(
             &HttpRequest::new("POST", "/api/auth/refresh")
                 .with_header("Cookie", &format!("agent_refresh={}", raw_rt1)),
-        );
+        ).await;
         assert_eq!(ref1.status, 200);
         let ref1_json = parse_json(&ref1.body).unwrap();
         let fresh_access = ref1_json.get_str("access_token").unwrap().to_string();
@@ -950,14 +958,14 @@ mod tests {
         let replay = app.handle_request(
             &HttpRequest::new("POST", "/api/auth/refresh")
                 .with_header("Cookie", &format!("agent_refresh={}", raw_rt1)),
-        );
+        ).await;
         assert_eq!(replay.status, 401);
 
         // Fresh login for remaining checks
         let login2 = app.handle_request(
             &HttpRequest::new("POST", "/api/auth/login")
                 .with_body(r#"{"identifier":"admin","password":"AdminPass!123"}"#),
-        );
+        ).await;
         let tok2 = parse_json(&login2.body)
             .unwrap()
             .get_str("access_token")
@@ -970,7 +978,7 @@ mod tests {
         let vcfg = app.handle_request(
             &HttpRequest::new("GET", "/api/voice/config")
                 .with_header("Authorization", &bearer2),
-        );
+        ).await;
         assert_eq!(vcfg.status, 200);
         assert!(vcfg.body.contains("local:sensevoice-small"));
         assert!(vcfg.body.contains("SenseVoiceSmall"));
@@ -984,7 +992,7 @@ mod tests {
             &HttpRequest::new("GET", "/api/console/users")
                 .with_header("Authorization", &bearer2)
                 .with_header("X-Client-Pubkey", &pk),
-        );
+        ).await;
         assert_eq!(users.status, 200);
         assert!(users.body.contains(r#""password":"enc:v1:"#));
         assert!(users.body.contains(r#""status":"active""#));
@@ -993,7 +1001,7 @@ mod tests {
         let prompts = app.handle_request(
             &HttpRequest::new("GET", "/api/console/prompts")
                 .with_header("Authorization", &bearer2),
-        );
+        ).await;
         assert_eq!(prompts.status, 200);
         assert!(prompts.body.contains(r#""key":"reviewer_rules""#));
         assert!(prompts.body.contains("合规规则与使用条款"));
@@ -1003,7 +1011,7 @@ mod tests {
         let meta = app.handle_request(
             &HttpRequest::new("GET", "/api/meta/models")
                 .with_header("Authorization", &bearer2),
-        );
+        ).await;
         assert_eq!(meta.status, 200);
         assert!(meta.body.contains(r#""role":"query_expansion","label":"检索查询扩展","kind":"chat","group":"knowledge""#));
         assert!(!meta.body.contains(r#""role":"document_repair""#));

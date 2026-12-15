@@ -362,15 +362,15 @@ where
 // Integration Tests
 // ============================================================================
 
-#[test]
-fn resp2_auth_ping_xadd_xread_and_last_event_id_resume() {
+#[tokio::test]
+async fn resp2_auth_ping_xadd_xread_and_last_event_id_resume() {
     let (redis_addr, stop_redis) = spawn_mock_redis(Some("prod-pass-123"));
 
     // 1. Wrong password must fail AUTH
     let bad_client = TcpRedisStreamBackend::from_url(&format!("redis://:wrong@{}", redis_addr))
         .unwrap()
         .with_timeout(Duration::from_secs(2));
-    let auth_err = bad_client.ping().unwrap_err();
+    let auth_err = bad_client.ping().await.unwrap_err();
     assert!(auth_err.contains("WRONGPASS"), "unexpected err: {}", auth_err);
 
     // 2. Valid password: PING succeeds
@@ -379,22 +379,25 @@ fn resp2_auth_ping_xadd_xread_and_last_event_id_resume() {
             .unwrap()
             .with_timeout(Duration::from_secs(2)),
     );
-    client.ping().expect("redis PING should succeed");
+    client.ping().await.expect("redis PING should succeed");
 
     // 3. XADD via EventStreamHub + XREAD resume with Last-Event-ID
     let hub = EventStreamHub::new(client.clone(), 100);
     let e1 = hub
         .publish_chat_delta("conv_42", r#"{"delta":"hello"}"#.to_string())
+        .await
         .unwrap();
     let e2 = hub
         .publish_chat_delta("conv_42", r#"{"delta":" world"}"#.to_string())
+        .await
         .unwrap();
     let e3 = hub
         .publish_compliance_violation("conv_42", r#"{"status":"blocked"}"#.to_string())
+        .await
         .unwrap();
 
     let stream_key = EventStreamHub::chat_stream_key("conv_42");
-    let all = client.xread(&stream_key, None, 10).unwrap();
+    let all = client.xread(&stream_key, None, 10).await.unwrap();
     assert_eq!(all.len(), 3);
     assert_eq!(all[0].id, e1.id);
     assert_eq!(all[2].event, EventKind::ComplianceViolation);
@@ -402,6 +405,7 @@ fn resp2_auth_ping_xadd_xread_and_last_event_id_resume() {
     // Resume strictly after e1
     let resumed = hub
         .replay_from(&stream_key, Some(&e1.id.to_string()), 10)
+        .await
         .unwrap();
     assert_eq!(resumed.len(), 2);
     assert_eq!(resumed[0].id, e2.id);
@@ -410,6 +414,7 @@ fn resp2_auth_ping_xadd_xread_and_last_event_id_resume() {
     // SSE format resume strictly after e2
     let sse = hub
         .replay_as_sse(&stream_key, Some(&e2.id.to_string()), 10)
+        .await
         .unwrap();
     assert!(sse.contains(&format!("id: {}\n", e3.id)));
     assert!(sse.contains("event: compliance_violation\n"));
@@ -417,18 +422,19 @@ fn resp2_auth_ping_xadd_xread_and_last_event_id_resume() {
     // Caught up after e3 => empty replay
     let empty = hub
         .replay_from(&stream_key, Some(&e3.id.to_string()), 10)
+        .await
         .unwrap();
     assert!(empty.is_empty());
 
     // XTRIM keeps at most 2 newest entries
-    let trimmed = client.xtrim(&stream_key, 2).unwrap();
+    let trimmed = client.xtrim(&stream_key, 2).await.unwrap();
     assert_eq!(trimmed, 1);
 
     stop_redis.store(false, Ordering::Relaxed);
 }
 
-#[test]
-fn http_dependency_probe_all_green_200_and_single_point_failure_503() {
+#[tokio::test]
+async fn http_dependency_probe_all_green_200_and_single_point_failure_503() {
     let pg_ok = Arc::new(AtomicBool::new(true));
     let minio_ok = Arc::new(AtomicBool::new(true));
     let milvus_ok = Arc::new(AtomicBool::new(true));
@@ -470,10 +476,12 @@ fn http_dependency_probe_all_green_200_and_single_point_failure_503() {
     cfg.milvus_endpoint = Some(milvus_ep);
     cfg.rabbitmq_addr = Some(rmq_addr);
 
-    let app = build_default_app(cfg);
+    let app = build_default_app(cfg).await;
 
     // 1. All 5 dependencies healthy => HTTP 200
-    let ok_resp = app.handle_request(&HttpRequest::new("GET", "/health/ready"));
+    let ok_resp = app
+        .handle_request(&HttpRequest::new("GET", "/health/ready"))
+        .await;
     assert_eq!(ok_resp.status, 200, "body: {}", ok_resp.body);
     let ok_json = parse_json(&ok_resp.body).unwrap();
     assert_eq!(ok_json.get_str("status"), Some("ok"));
@@ -486,7 +494,9 @@ fn http_dependency_probe_all_green_200_and_single_point_failure_503() {
 
     // 2. Single-point failure: MinIO 503 => /health/ready returns 503 degraded
     minio_ok.store(false, Ordering::Relaxed);
-    let deg_minio = app.handle_request(&HttpRequest::new("GET", "/health/ready"));
+    let deg_minio = app
+        .handle_request(&HttpRequest::new("GET", "/health/ready"))
+        .await;
     assert_eq!(deg_minio.status, 503);
     let deg_json = parse_json(&deg_minio.body).unwrap();
     assert_eq!(deg_json.get_str("status"), Some("degraded"));
@@ -500,7 +510,9 @@ fn http_dependency_probe_all_green_200_and_single_point_failure_503() {
     // 3. Restore MinIO, fail Milvus => /health/ready returns 503 degraded
     minio_ok.store(true, Ordering::Relaxed);
     milvus_ok.store(false, Ordering::Relaxed);
-    let deg_milvus = app.handle_request(&HttpRequest::new("GET", "/health/ready"));
+    let deg_milvus = app
+        .handle_request(&HttpRequest::new("GET", "/health/ready"))
+        .await;
     assert_eq!(deg_milvus.status, 503);
     let deg_m_json = parse_json(&deg_milvus.body).unwrap();
     assert!(deg_m_json
@@ -516,7 +528,7 @@ fn http_dependency_probe_all_green_200_and_single_point_failure_503() {
     drop(dead_listener);
     let probe = HttpDependencyProbe::new(None, None, None, None, Some(dead_port_addr))
         .with_timeout(Duration::from_millis(500));
-    let report = probe.check_all();
+    let report = probe.check_all().await;
     assert!(!report.is_all_ok());
     assert!(report.rabbitmq.is_err());
 
@@ -527,8 +539,8 @@ fn http_dependency_probe_all_green_200_and_single_point_failure_503() {
     stop_milvus.store(false, Ordering::Relaxed);
 }
 
-#[test]
-fn http_minio_and_milvus_cleanup_requests_and_idempotency() {
+#[tokio::test]
+async fn http_minio_and_milvus_cleanup_requests_and_idempotency() {
     let (minio_ep, stop_minio, minio_reqs) = spawn_mock_http_server(|req| {
         if req.method == "GET" && req.path == "/minio/health/live" {
             (200, "ok".to_string())
@@ -561,8 +573,8 @@ fn http_minio_and_milvus_cleanup_requests_and_idempotency() {
             .with_token(Some("milvus-token".to_string()))
             .with_timeout(Duration::from_secs(2)),
     );
-    minio.health_check().unwrap();
-    milvus.health_check().unwrap();
+    minio.health_check().await.unwrap();
+    milvus.health_check().await.unwrap();
 
     let idempotency = Arc::new(InMemoryIdempotencyStore::new());
     let consumer = ResourceCleanupConsumer::new(milvus.clone(), minio.clone(), idempotency);
@@ -580,7 +592,10 @@ fn http_minio_and_milvus_cleanup_requests_and_idempotency() {
         ],
     };
 
-    let outcome = consumer.handle_task(&task).expect("cleanup should succeed");
+    let outcome = consumer
+        .handle_task(&task)
+        .await
+        .expect("cleanup should succeed");
     assert_eq!(
         outcome,
         CleanupOutcome::Executed {
@@ -590,7 +605,7 @@ fn http_minio_and_milvus_cleanup_requests_and_idempotency() {
     );
 
     // Duplicate delivery must be skipped without issuing new HTTP requests
-    let dup = consumer.handle_task(&task).expect("idempotent skip");
+    let dup = consumer.handle_task(&task).await.expect("idempotent skip");
     assert_eq!(dup, CleanupOutcome::DuplicateSkipped);
 
     // Verify MinIO HTTP DELETE calls

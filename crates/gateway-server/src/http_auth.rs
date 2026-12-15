@@ -5,7 +5,7 @@ use crate::http::{format_unix_iso, json_user_id, send_smtp_verification_email, G
 use crate::json::{json_string, parse_json};
 
 impl GatewayApp {
-    pub(crate) fn handle_send_code(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_send_code(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -16,6 +16,7 @@ impl GatewayApp {
             if let Err(wait_secs) =
                 self.redis_cache
                     .check_rate_limit(&format!("send_code:{}", email_norm), 10, 3600)
+                    .await
             {
                 return HttpResponse::error(
                     429,
@@ -24,7 +25,7 @@ impl GatewayApp {
                 );
             }
         }
-        let code = match self.auth.issue_email_code(email) {
+        let code = match self.auth.issue_email_code(email).await {
             Ok(c) => c,
             Err(AuthError::RateLimited(secs)) => {
                 return HttpResponse::error(
@@ -53,6 +54,7 @@ impl GatewayApp {
                         crate::infra::rabbitmq_worker::QUEUE_MAIL_SEND,
                         &json_str,
                     )
+                    .await
                     .is_ok()
                 {
                     return HttpResponse::json(
@@ -63,7 +65,7 @@ impl GatewayApp {
                 }
             }
         }
-        if let Err(err) = send_smtp_verification_email(&self.config, email.trim(), &code) {
+        if let Err(err) = send_smtp_verification_email(&self.config, email.trim(), &code).await {
             return HttpResponse::error(502, "MAIL_SEND_FAILED", &err);
         }
         HttpResponse::json(
@@ -72,7 +74,7 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_register(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_register(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -85,7 +87,7 @@ impl GatewayApp {
             .or_else(|| json.get_str("email_code"))
             .or_else(|| json.get_str("code"));
         if let Some(ref pg) = self.pg {
-            if !crate::modules::console_pg::is_registration_enabled(pg).unwrap_or(false) {
+            if !crate::modules::console_pg::is_registration_enabled(pg).await.unwrap_or(false) {
                 return HttpResponse::error(
                     403,
                     "REGISTRATION_DISABLED",
@@ -104,27 +106,27 @@ impl GatewayApp {
         if smtp_enabled || verification_code.is_some() {
             let code_str = verification_code.unwrap_or("");
             if self.redis_pool.is_some() {
-                if let Err(e) = self.auth.verify_email_code(email, code_str) {
+                if let Err(e) = self.auth.verify_email_code(email, code_str).await {
                     return HttpResponse::error(400, "INVALID_VERIFICATION_CODE", &e.to_string());
                 }
             } else {
                 let redis_verified = matches!(
-                    self.redis_cache.verify_email_code(email, code_str),
+                    self.redis_cache.verify_email_code(email, code_str).await,
                     Ok(true)
                 );
                 if !redis_verified {
-                    if let Err(e) = self.auth.verify_email_code(email, code_str) {
+                    if let Err(e) = self.auth.verify_email_code(email, code_str).await {
                         return HttpResponse::error(400, "INVALID_VERIFICATION_CODE", &e.to_string());
                     }
                 }
             }
         }
 
-        match self.auth.register(username, email, password, role) {
+        match self.auth.register(username, email, password, role).await {
             Ok(u) => {
                 let user_json = Self::user_dto_json(&u);
-                if let Ok(resp) = self.auth.login(username, password) {
-                    let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id);
+                if let Ok(resp) = self.auth.login(username, password).await {
+                    let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id).await;
                     HttpResponse::json(
                         201,
                         format!(
@@ -185,7 +187,7 @@ impl GatewayApp {
         ]
     }
 
-    pub(crate) fn issue_refresh_cookie_headers(
+    pub(crate) async fn issue_refresh_cookie_headers(
         &self,
         req: &HttpRequest,
         user_id: &str,
@@ -201,10 +203,11 @@ impl GatewayApp {
                 .header("x-forwarded-for")
                 .and_then(|s| s.split(',').next())
                 .map(|s| s.trim());
-            let _ = store.create_session(user_id, &token_hash, ttl, ua, ip);
+            let _ = store.create_session(user_id, &token_hash, ttl, ua, ip).await;
         } else {
             self.auth
-                .create_mem_refresh_session(user_id, fallback_session_id, &token_hash, ttl);
+                .create_mem_refresh_session(user_id, fallback_session_id, &token_hash, ttl)
+                .await;
         }
         vec![
             (
@@ -240,7 +243,7 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_login(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_login(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -252,12 +255,13 @@ impl GatewayApp {
             .unwrap_or("");
         let password = json.get_str("password").unwrap_or("");
 
-        match self.auth.login(identifier, password) {
+        match self.auth.login(identifier, password).await {
             Ok(resp) => {
                 let user_json = self
                     .auth
                     .user_store()
                     .find_by_id(&resp.user_id)
+                    .await
                     .map(|u| Self::user_dto_json(&u))
                     .unwrap_or_else(|| {
                         format!(
@@ -268,7 +272,7 @@ impl GatewayApp {
                             json_string(resp.role.as_str())
                         )
                     });
-                let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id);
+                let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id).await;
                 HttpResponse::json(
                     200,
                     format!(
@@ -297,12 +301,12 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_me(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_me(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        match self.auth.user_store().find_by_id(&principal.user_id) {
+        match self.auth.user_store().find_by_id(&principal.user_id).await {
             Some(u) => HttpResponse::json(200, Self::user_dto_json(&u)),
             None => HttpResponse::error(404, "USER_NOT_FOUND", "user not found"),
         }
@@ -310,12 +314,12 @@ impl GatewayApp {
 
 
 
-    pub(crate) fn handle_logout(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_logout(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        self.auth.logout(&principal.session_id);
+        self.auth.logout(&principal.session_id).await;
         if let Some(raw_rt) = req.extract_cookie("agent_refresh") {
             let hash = crate::modules::auth_pg::hash_refresh_token(&raw_rt);
             if let Some(ref pg) = self.pg {
@@ -326,16 +330,16 @@ impl GatewayApp {
                      WHERE rt.token_hash = decode($1, 'hex') \
                      LIMIT 1",
                     &[&hash],
-                ) {
+                ).await {
                     if let Some(r) = rows.first() {
                         let sid = r.get_str("session_id");
                         if !sid.is_empty() {
-                            let _ = store.revoke_session(&sid);
+                            let _ = store.revoke_session(&sid).await;
                         }
                     }
                 }
             } else {
-                self.auth.revoke_mem_refresh_token(&hash);
+                self.auth.revoke_mem_refresh_token(&hash).await;
             }
         }
         HttpResponse::json(200, r#"{"revoked":true,"ok":true}"#.to_string())

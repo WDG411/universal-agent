@@ -103,8 +103,9 @@ impl fmt::Display for StreamError {
 impl std::error::Error for StreamError {}
 
 /// Storage abstraction for Redis Streams (`XADD` / `XRANGE` / `XTRIM` / `PING`).
+#[async_trait::async_trait]
 pub trait RedisStreamBackend: Send + Sync {
-    fn xadd(
+    async fn xadd(
         &self,
         stream_key: &str,
         event: EventKind,
@@ -112,7 +113,7 @@ pub trait RedisStreamBackend: Send + Sync {
     ) -> Result<StreamEvent, StreamError>;
 
     /// Return all events with `id > after_id` (or from the beginning when `after_id` is `None`).
-    fn xrange_after(
+    async fn xrange_after(
         &self,
         stream_key: &str,
         after_id: Option<StreamId>,
@@ -120,10 +121,10 @@ pub trait RedisStreamBackend: Send + Sync {
     ) -> Result<Vec<StreamEvent>, StreamError>;
 
     /// Trim stream to keep at most `max_len` newest entries.
-    fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError>;
+    async fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError>;
 
     /// Readiness probe for `/health/ready`.
-    fn ping(&self) -> Result<(), String>;
+    async fn ping(&self) -> Result<(), String>;
 }
 
 /// Thread-safe in-memory Redis Streams backend for tests and local development.
@@ -172,8 +173,9 @@ impl Default for InMemoryRedisStreamBackend {
     }
 }
 
+#[async_trait::async_trait]
 impl RedisStreamBackend for InMemoryRedisStreamBackend {
-    fn xadd(
+    async fn xadd(
         &self,
         stream_key: &str,
         event: EventKind,
@@ -194,7 +196,7 @@ impl RedisStreamBackend for InMemoryRedisStreamBackend {
         Ok(entry)
     }
 
-    fn xrange_after(
+    async fn xrange_after(
         &self,
         stream_key: &str,
         after_id: Option<StreamId>,
@@ -221,7 +223,7 @@ impl RedisStreamBackend for InMemoryRedisStreamBackend {
         Ok(out)
     }
 
-    fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
+    async fn xtrim(&self, stream_key: &str, max_len: usize) -> Result<usize, StreamError> {
         let mut streams = self.streams.write().unwrap_or_else(|e| e.into_inner());
         if let Some(entries) = streams.get_mut(stream_key) {
             if entries.len() > max_len {
@@ -233,7 +235,7 @@ impl RedisStreamBackend for InMemoryRedisStreamBackend {
         Ok(0)
     }
 
-    fn ping(&self) -> Result<(), String> {
+    async fn ping(&self) -> Result<(), String> {
         self.healthy
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -262,20 +264,20 @@ impl EventStreamHub {
         format!("stream:chat:{}", conversation_id)
     }
 
-    pub fn publish(
+    pub async fn publish(
         &self,
         stream_key: &str,
         event: EventKind,
         data_json: String,
     ) -> Result<StreamEvent, StreamError> {
-        let entry = self.backend.xadd(stream_key, event, data_json)?;
+        let entry = self.backend.xadd(stream_key, event, data_json).await?;
         if self.max_stream_len > 0 {
-            let _ = self.backend.xtrim(stream_key, self.max_stream_len);
+            let _ = self.backend.xtrim(stream_key, self.max_stream_len).await;
         }
         Ok(entry)
     }
 
-    pub fn publish_chat_delta(
+    pub async fn publish_chat_delta(
         &self,
         conversation_id: &str,
         data_json: String,
@@ -285,9 +287,10 @@ impl EventStreamHub {
             EventKind::ChatDelta,
             data_json,
         )
+        .await
     }
 
-    pub fn publish_compliance_violation(
+    pub async fn publish_compliance_violation(
         &self,
         conversation_id: &str,
         data_json: String,
@@ -297,26 +300,35 @@ impl EventStreamHub {
             EventKind::ComplianceViolation,
             data_json,
         )
+        .await
     }
 
-    pub fn publish_android_release(&self, data_json: String) -> Result<StreamEvent, StreamError> {
+    pub async fn publish_android_release(
+        &self,
+        data_json: String,
+    ) -> Result<StreamEvent, StreamError> {
         self.publish(
             Self::STREAM_SYSTEM_UPDATES,
             EventKind::AndroidRelease,
             data_json,
         )
+        .await
     }
 
-    pub fn publish_config_refresh(&self, data_json: String) -> Result<StreamEvent, StreamError> {
+    pub async fn publish_config_refresh(
+        &self,
+        data_json: String,
+    ) -> Result<StreamEvent, StreamError> {
         self.publish(
             Self::STREAM_CONFIG_REFRESH,
             EventKind::ConfigRefresh,
             data_json,
         )
+        .await
     }
 
     /// Replay missed frames strictly after `last_event_id` for SSE reconnect resume.
-    pub fn replay_from(
+    pub async fn replay_from(
         &self,
         stream_key: &str,
         last_event_id: Option<&str>,
@@ -326,17 +338,17 @@ impl EventStreamHub {
             Some(raw) if !raw.trim().is_empty() => Some(StreamId::parse(raw)?),
             _ => None,
         };
-        self.backend.xrange_after(stream_key, cursor, limit)
+        self.backend.xrange_after(stream_key, cursor, limit).await
     }
 
     /// Format replayed events as concatenated SSE frames.
-    pub fn replay_as_sse(
+    pub async fn replay_as_sse(
         &self,
         stream_key: &str,
         last_event_id: Option<&str>,
         limit: usize,
     ) -> Result<String, StreamError> {
-        let events = self.replay_from(stream_key, last_event_id, limit)?;
+        let events = self.replay_from(stream_key, last_event_id, limit).await?;
         let mut out = String::new();
         for ev in events {
             out.push_str(&ev.to_sse_frame());
@@ -344,8 +356,8 @@ impl EventStreamHub {
         Ok(out)
     }
 
-    pub fn ping(&self) -> Result<(), String> {
-        self.backend.ping()
+    pub async fn ping(&self) -> Result<(), String> {
+        self.backend.ping().await
     }
 }
 
@@ -353,19 +365,22 @@ impl EventStreamHub {
 mod tests {
     use super::*;
 
-    #[test]
-    fn replay_with_last_event_id_and_trim() {
+    #[tokio::test]
+    async fn replay_with_last_event_id_and_trim() {
         let backend = Arc::new(InMemoryRedisStreamBackend::new());
         let hub = EventStreamHub::new(backend, 100);
 
         let e1 = hub
             .publish_chat_delta("conv_1", r#"{"delta":"hello"}"#.to_string())
+            .await
             .unwrap();
         let e2 = hub
             .publish_chat_delta("conv_1", r#"{"delta":" world"}"#.to_string())
+            .await
             .unwrap();
         let e3 = hub
             .publish_compliance_violation("conv_1", r#"{"status":"blocked"}"#.to_string())
+            .await
             .unwrap();
 
         assert!(e1.id < e2.id && e2.id < e3.id);
@@ -376,6 +391,7 @@ mod tests {
                 Some(&e1.id.to_string()),
                 50,
             )
+            .await
             .unwrap();
         assert_eq!(resumed.len(), 2);
         assert_eq!(resumed[0].id, e2.id);
@@ -387,12 +403,14 @@ mod tests {
                 Some(&e2.id.to_string()),
                 50,
             )
+            .await
             .unwrap();
         assert!(sse.contains("event: compliance_violation\n"));
         assert!(sse.contains(&format!("id: {}\n", e3.id)));
 
         assert!(hub
             .replay_from(&EventStreamHub::chat_stream_key("conv_1"), Some("bad-id"), 10)
+            .await
             .is_err());
     }
 }

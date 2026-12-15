@@ -66,7 +66,7 @@ const DEFAULT_SYSTEM_PROMPTS: &[PromptDefaultSpec] = &[
     },
 ];
 
-fn send_smtp_test_email(
+async fn send_smtp_test_email(
     host: &str,
     port: i32,
     use_tls: bool,
@@ -92,7 +92,7 @@ fn send_smtp_test_email(
             subject: "Universal Agent SMTP Test",
             body: "This is a connectivity test email from Universal Agent console.",
         },
-    )
+    ).await
 }
 
 impl GatewayApp {
@@ -100,7 +100,7 @@ impl GatewayApp {
     // 05-Console Announcements, Mail Accounts & System Prompts
     // ========================================================================
 
-    pub(crate) fn handle_console_announcement_update_post(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_console_announcement_update_post(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -109,10 +109,10 @@ impl GatewayApp {
         if ann_id.is_empty() {
             return HttpResponse::error(400, "INVALID_ANNOUNCEMENT", "id is required");
         }
-        self.handle_admin_update_announcement_pg(req, ann_id)
+        self.handle_admin_update_announcement_pg(req, ann_id).await
     }
 
-    pub(crate) fn handle_console_announcement_delete_post(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_console_announcement_delete_post(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -121,7 +121,7 @@ impl GatewayApp {
         if ann_id.is_empty() {
             return HttpResponse::error(400, "INVALID_ANNOUNCEMENT", "id is required");
         }
-        let resp = self.handle_admin_delete_announcement_pg(req, ann_id);
+        let resp = self.handle_admin_delete_announcement_pg(req, ann_id).await;
         if resp.status == 200 {
             HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
         } else {
@@ -163,8 +163,8 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_console_mail_update(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_mail_update(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -221,7 +221,7 @@ impl GatewayApp {
                     &enc_bytes,
                     &id,
                 ],
-            )
+            ).await
         } else {
             pg.query_params(
                 "UPDATE system.mail_accounts \
@@ -240,7 +240,7 @@ impl GatewayApp {
                     &priority,
                     &id,
                 ],
-            )
+            ).await
         };
         match update_res {
             Ok(rows) if rows.is_empty() => {
@@ -249,7 +249,7 @@ impl GatewayApp {
             Ok(_) => {}
             Err(e) => return HttpResponse::error(400, "MAIL_UPDATE_FAILED", &e),
         }
-        match console_pg::list_mail_accounts(pg) {
+        match console_pg::list_mail_accounts(pg).await {
             Ok(list) => match list.into_iter().find(|m| m.id == id) {
                 Some(m) => HttpResponse::json(200, self.format_mail_account_json(&m, req.header("x-client-pubkey"))),
                 None => HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
@@ -258,8 +258,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_console_mail_toggle(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_mail_toggle(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -282,14 +282,14 @@ impl GatewayApp {
         match pg.query_params(
             "UPDATE system.mail_accounts SET enabled = $1 WHERE id::text = $2 RETURNING id::text AS id",
             &[&enabled, &id],
-        ) {
+        ).await {
             Ok(rows) if rows.is_empty() => {
                 return HttpResponse::error(404, "NOT_FOUND", "mail account not found");
             }
             Ok(_) => {}
             Err(e) => return HttpResponse::error(400, "MAIL_TOGGLE_FAILED", &e),
         }
-        match console_pg::list_mail_accounts(pg) {
+        match console_pg::list_mail_accounts(pg).await {
             Ok(list) => match list.into_iter().find(|m| m.id == id) {
                 Some(m) => HttpResponse::json(200, self.format_mail_account_json(&m, req.header("x-client-pubkey"))),
                 None => HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
@@ -298,7 +298,7 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_console_mail_delete_post(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_console_mail_delete_post(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
@@ -307,7 +307,7 @@ impl GatewayApp {
         if id.is_empty() {
             return HttpResponse::error(400, "MAIL_ACCOUNT_INVALID", "id is required");
         }
-        let resp = self.handle_admin_delete_mail_account(req, id);
+        let resp = self.handle_admin_delete_mail_account(req, id).await;
         if resp.status == 200 {
             HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
         } else {
@@ -315,8 +315,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_console_mail_test(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_mail_test(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -336,7 +336,7 @@ impl GatewayApp {
             Some(p) => p,
             None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
         };
-        let acc = match console_pg::list_mail_accounts(pg) {
+        let acc = match console_pg::list_mail_accounts(pg).await {
             Ok(list) => match list.into_iter().find(|m| m.id == id) {
                 Some(m) => m,
                 None => return HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
@@ -356,23 +356,23 @@ impl GatewayApp {
             &acc.from_email,
             &acc.from_name,
             to_email,
-        );
+        ).await;
         match send_res {
             Ok(()) => {
                 let _ = pg.execute_params(
                     "UPDATE system.mail_accounts SET last_used_at = NOW(), last_error = NULL WHERE id::text = $1",
                     &[&id],
-                );
+                ).await;
             }
             Err(ref err) => {
                 let _ = pg.execute_params(
                     "UPDATE system.mail_accounts SET last_error = $1 WHERE id::text = $2",
                     &[&err, &id],
-                );
+                ).await;
                 return HttpResponse::error(502, "MAIL_TEST_FAILED", err);
             }
         }
-        match console_pg::list_mail_accounts(pg) {
+        match console_pg::list_mail_accounts(pg).await {
             Ok(list) => match list.into_iter().find(|m| m.id == id) {
                 Some(m) => HttpResponse::json(200, self.format_mail_account_json(&m, req.header("x-client-pubkey"))),
                 None => HttpResponse::error(404, "NOT_FOUND", "mail account not found"),
@@ -381,8 +381,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_console_list_mail_accounts_aligned(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_list_mail_accounts_aligned(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -390,7 +390,7 @@ impl GatewayApp {
             return resp;
         }
         if let Some(ref pg) = self.pg {
-            match console_pg::list_mail_accounts(pg) {
+            match console_pg::list_mail_accounts(pg).await {
                 Ok(list) => {
                     let pubkey = req.header("x-client-pubkey");
                     let rows: Vec<String> = list
@@ -406,11 +406,11 @@ impl GatewayApp {
         }
     }
 
-    fn load_prompt_overrides(&self) -> (BTreeMap<String, String>, Option<String>) {
+    async fn load_prompt_overrides(&self) -> (BTreeMap<String, String>, Option<String>) {
         let mut map = BTreeMap::new();
         let mut updated_iso = None;
         if let Some(ref pg) = self.pg {
-            if let Ok(Some(rec)) = console_pg::get_setting(pg, "system_prompts") {
+            if let Ok(Some(rec)) = console_pg::get_setting(pg, "system_prompts").await {
                 if rec.updated_at > 0 {
                     updated_iso = Some(format_unix_iso(rec.updated_at));
                 }
@@ -448,15 +448,15 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_console_list_prompts(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_list_prompts(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
         if let Err(resp) = require_admin(&principal) {
             return resp;
         }
-        let (overrides, updated_iso) = self.load_prompt_overrides();
+        let (overrides, updated_iso) = self.load_prompt_overrides().await;
         let rows: Vec<String> = DEFAULT_SYSTEM_PROMPTS
             .iter()
             .map(|spec| {
@@ -470,8 +470,8 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
 
-    pub(crate) fn handle_console_update_prompt(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_update_prompt(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -491,7 +491,7 @@ impl GatewayApp {
         if normalized.is_empty() && !spec.allow_empty {
             return HttpResponse::error(422, "SYSTEM_PROMPT_EMPTY", "该提示词不能为空");
         }
-        let (mut overrides, _) = self.load_prompt_overrides();
+        let (mut overrides, _) = self.load_prompt_overrides().await;
         if normalized == spec.default_content.trim() {
             overrides.remove(spec.key);
         } else {
@@ -505,7 +505,7 @@ impl GatewayApp {
         let mut updated_iso = Some(format_unix_iso(unix_now_secs()));
         if let Some(ref pg) = self.pg {
             let actor_uid = principal.user_id.trim().parse::<i64>().ok();
-            match console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid) {
+            match console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid).await {
                 Ok(rec) => {
                     if rec.updated_at > 0 {
                         updated_iso = Some(format_unix_iso(rec.updated_at));
@@ -524,8 +524,8 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_console_reset_prompt(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_reset_prompt(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -541,7 +541,7 @@ impl GatewayApp {
             Some(s) => s,
             None => return HttpResponse::error(404, "SYSTEM_PROMPT_NOT_FOUND", "系统提示词配置不存在"),
         };
-        let (mut overrides, _) = self.load_prompt_overrides();
+        let (mut overrides, _) = self.load_prompt_overrides().await;
         overrides.remove(spec.key);
         let pairs: Vec<String> = overrides
             .iter()
@@ -550,7 +550,7 @@ impl GatewayApp {
         let json_body = format!("{{{}}}", pairs.join(","));
         if let Some(ref pg) = self.pg {
             let actor_uid = principal.user_id.trim().parse::<i64>().ok();
-            let _ = console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid);
+            let _ = console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid).await;
         }
         HttpResponse::json(200, Self::format_prompt_item_json(spec, None, None))
     }

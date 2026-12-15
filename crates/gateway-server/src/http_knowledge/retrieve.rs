@@ -17,17 +17,17 @@ use crate::pg::{pg_decode_bytea, PgClient};
 const EMBEDDING_BATCH_SIZE: usize = 10;
 const EMBEDDING_HTTP_TIMEOUT_SECS: u64 = 30;
 
-fn embedding_http_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+fn embedding_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        reqwest::Client::builder()
             .timeout(Duration::from_secs(EMBEDDING_HTTP_TIMEOUT_SECS))
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new())
+            .unwrap_or_else(|_| reqwest::Client::new())
     })
 }
 
-fn call_openai_embeddings(
+async fn call_openai_embeddings(
     base_url: &str,
     api_key: &str,
     model: &str,
@@ -59,9 +59,10 @@ fn call_openai_embeddings(
 
     let resp = req
         .send()
+        .await
         .map_err(|e| format!("embeddings request to {url} failed: {e}"))?;
     let status = resp.status().as_u16();
-    let text = resp.text().unwrap_or_default();
+    let text = resp.text().await.unwrap_or_default();
     if !(200..300).contains(&status) {
         return Err(format!("embeddings API {url} returned HTTP {status}: {text}"));
     }
@@ -116,7 +117,7 @@ fn env_non_empty(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<ResolvedEmbeddingEndpoint> {
+async fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<ResolvedEmbeddingEndpoint> {
     let hint = model_hint.trim();
     let rows = if hint.is_empty() {
         pg.query_params(
@@ -127,6 +128,7 @@ fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<Resolved
              ORDER BY m.updated_at DESC LIMIT 5",
             &[],
         )
+        .await
         .ok()?
     } else {
         pg.query_params(
@@ -137,6 +139,7 @@ fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<Resolved
              ORDER BY CASE WHEN m.id = $1 OR m.upstream_name = $1 THEN 0 ELSE 1 END ASC, m.updated_at DESC LIMIT 5",
             &[&hint],
         )
+        .await
         .ok()?
     };
     let secret = env_non_empty("APP_SECRET_KEY");
@@ -189,7 +192,7 @@ fn resolve_embedding_from_pg(pg: &PgClient, model_hint: &str) -> Option<Resolved
     None
 }
 
-fn resolve_embedding_endpoint(
+async fn resolve_embedding_endpoint(
     pg: Option<&PgClient>,
     model_hint: &str,
 ) -> Option<ResolvedEmbeddingEndpoint> {
@@ -210,7 +213,7 @@ fn resolve_embedding_endpoint(
     }
 
     if let Some(pg_client) = pg {
-        if let Some(ep) = resolve_embedding_from_pg(pg_client, hint) {
+        if let Some(ep) = resolve_embedding_from_pg(pg_client, hint).await {
             return Some(ep);
         }
     }
@@ -243,7 +246,7 @@ fn resolve_embedding_endpoint(
 /// Embed `texts` using a configured OpenAI-compatible embedding endpoint (env or PG `model_catalog`),
 /// returning `Ok((vectors, dimension))`. Returns `Err(...)` honestly when no real embedding endpoint
 /// is configured or the upstream call fails — never falls back to deterministic hash fake vectors.
-pub(crate) fn embed_texts_real(
+pub async fn embed_texts_real(
     pg: Option<&PgClient>,
     model_hint: &str,
     texts: &[String],
@@ -252,7 +255,7 @@ pub(crate) fn embed_texts_real(
         return Ok((Vec::new(), 0));
     }
 
-    let ep = resolve_embedding_endpoint(pg, model_hint).ok_or_else(|| {
+    let ep = resolve_embedding_endpoint(pg, model_hint).await.ok_or_else(|| {
         format!(
             "未配置可用的 Embedding 模型或向量化端点 (hint='{}')",
             model_hint.trim()
@@ -261,7 +264,7 @@ pub(crate) fn embed_texts_real(
 
     let mut all_vectors: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
     for batch in texts.chunks(EMBEDDING_BATCH_SIZE) {
-        let vecs = call_openai_embeddings(&ep.base_url, &ep.api_key, &ep.model, batch)?;
+        let vecs = call_openai_embeddings(&ep.base_url, &ep.api_key, &ep.model, batch).await?;
         all_vectors.extend(vecs);
     }
 
@@ -285,12 +288,12 @@ pub(crate) fn embed_texts_real(
 
 /// Legacy compatibility shim kept solely for `http_knowledge::embed_texts_with_fallback` re-export.
 /// Delegates strictly to [`embed_texts_real`] and returns empty vectors on error (zero fake vectors).
-pub fn embed_texts_with_fallback(
+pub async fn embed_texts_with_fallback(
     pg: Option<&PgClient>,
     model_hint: &str,
     texts: &[String],
 ) -> (Vec<Vec<f32>>, usize) {
-    match embed_texts_real(pg, model_hint, texts) {
+    match embed_texts_real(pg, model_hint, texts).await {
         Ok(res) => res,
         Err(err) => {
             eprintln!("[embedding] real embedding failed (no fake fallback): {err}");
@@ -326,15 +329,15 @@ pub(crate) fn format_knowledge_sse_data(fields: &[(String, String)]) -> String {
 }
 
 impl GatewayApp {
-    pub(crate) fn embed_texts_real(
+    pub(crate) async fn embed_texts_real(
         pg: Option<&PgClient>,
         model_hint: &str,
         texts: &[String],
     ) -> Result<(Vec<Vec<f32>>, usize), String> {
-        embed_texts_real(pg, model_hint, texts)
+        embed_texts_real(pg, model_hint, texts).await
     }
 
-    fn search_knowledge_hits(
+    async fn search_knowledge_hits(
         &self,
         pg: &PgClient,
         uid: i64,
@@ -345,6 +348,7 @@ impl GatewayApp {
         // Prefer Milvus v2 vector similarity search when configured and real embeddings succeed.
         if let Some(ref milvus) = self.milvus_v2 {
             let model_hint = knowledge_pg::list_bases(pg, uid)
+                .await
                 .ok()
                 .and_then(|bases| {
                     bases
@@ -353,37 +357,39 @@ impl GatewayApp {
                         .map(|b| b.embedding_model)
                 })
                 .unwrap_or_default();
-            match embed_texts_real(Some(pg), &model_hint, &[query.to_string()]) {
+            match embed_texts_real(Some(pg), &model_hint, &[query.to_string()]).await {
                 Ok((vecs, _dim)) => {
                     if let Some(query_vec) = vecs.first().filter(|v| !v.is_empty()) {
-                        if let Ok(milvus_hits) = milvus.search_chunks(
-                            DEFAULT_MILVUS_KB_COLLECTION,
-                            uid,
-                            kb_ids,
-                            query_vec,
-                            top_k as usize,
-                        ) {
+                        if let Ok(milvus_hits) = milvus
+                            .search_chunks(
+                                DEFAULT_MILVUS_KB_COLLECTION,
+                                uid,
+                                kb_ids,
+                                query_vec,
+                                top_k as usize,
+                            )
+                            .await
+                        {
                             if !milvus_hits.is_empty() {
-                                return milvus_hits
-                                    .iter()
-                                    .map(|h| {
-                                        let file_name =
-                                            Self::fetch_owned_document(pg, uid, &h.doc_id)
-                                                .ok()
-                                                .flatten()
-                                                .map(|d| d.file_name)
-                                                .unwrap_or_default();
-                                        format!(
-                                            r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[],"content":{},"score":{:.4}}}"#,
-                                            json_string(&h.parent_id),
-                                            json_string(&h.kb_id),
-                                            json_string(&h.doc_id),
-                                            json_string(&file_name),
-                                            json_string(&h.chunk_text),
-                                            h.score,
-                                        )
-                                    })
-                                    .collect();
+                                let mut out = Vec::with_capacity(milvus_hits.len());
+                                for h in &milvus_hits {
+                                    let file_name = Self::fetch_owned_document(pg, uid, &h.doc_id)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .map(|d| d.file_name)
+                                        .unwrap_or_default();
+                                    out.push(format!(
+                                        r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[],"content":{},"score":{:.4}}}"#,
+                                        json_string(&h.parent_id),
+                                        json_string(&h.kb_id),
+                                        json_string(&h.doc_id),
+                                        json_string(&file_name),
+                                        json_string(&h.chunk_text),
+                                        h.score,
+                                    ));
+                                }
+                                return out;
                             }
                         }
                     }
@@ -404,16 +410,19 @@ impl GatewayApp {
                 .replace('_', "\\_")
         );
         let top_k_i64 = top_k as i64;
-        let rows = match pg.query_params(
-            "SELECT pc.id::text AS parent_id, d.kb_id::text AS kb_id, pc.doc_id::text AS doc_id, \
-             d.file_name, pc.section_path::text AS section_path, pc.content \
-             FROM knowledge.parent_chunks pc \
-             JOIN knowledge.documents d ON d.id = pc.doc_id \
-             WHERE d.user_id = $1 AND d.enabled = true AND d.kb_id::text = ANY($2) \
-             AND pc.content ILIKE $3 \
-             ORDER BY pc.chunk_index ASC LIMIT $4",
-            &[&uid, &kb_ids, &like_pattern, &top_k_i64],
-        ) {
+        let rows = match pg
+            .query_params(
+                "SELECT pc.id::text AS parent_id, d.kb_id::text AS kb_id, pc.doc_id::text AS doc_id, \
+                 d.file_name, pc.section_path::text AS section_path, pc.content \
+                 FROM knowledge.parent_chunks pc \
+                 JOIN knowledge.documents d ON d.id = pc.doc_id \
+                 WHERE d.user_id = $1 AND d.enabled = true AND d.kb_id::text = ANY($2) \
+                 AND pc.content ILIKE $3 \
+                 ORDER BY pc.chunk_index ASC LIMIT $4",
+                &[&uid, &kb_ids, &like_pattern, &top_k_i64],
+            )
+            .await
+        {
             Ok(r) => r,
             Err(_) => return Vec::new(),
         };
@@ -437,8 +446,8 @@ impl GatewayApp {
             .collect()
     }
 
-    pub(crate) fn handle_knowledge_retrieve(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_retrieve(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -470,16 +479,18 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
-        let hits = self.search_knowledge_hits(pg, uid, &kb_ids, query, top_k);
+        let hits = self
+            .search_knowledge_hits(pg, uid, &kb_ids, query, top_k)
+            .await;
         HttpResponse::json(200, format!("[{}]", hits.join(",")))
     }
 
-    pub(crate) fn handle_knowledge_base_search(
+    pub(crate) async fn handle_knowledge_base_search(
         &self,
         req: &HttpRequest,
         kb_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -501,6 +512,7 @@ impl GatewayApp {
             match (self.pg.as_ref(), parse_pg_uid(&principal.user_id)) {
                 (Some(pg), Ok(uid)) => {
                     self.search_knowledge_hits(pg, uid, &[kb_id.to_string()], &query, top_k)
+                        .await
                 }
                 _ => Vec::new(),
             }
@@ -520,8 +532,8 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_knowledge_events_sse(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_knowledge_events_sse(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -529,7 +541,7 @@ impl GatewayApp {
         if let Some(ref redis) = self.redis_pool {
             let stream_key = format!("stream:knowledge:{}", principal.user_id);
             let after_id = req.header("last-event-id");
-            if let Ok(events) = redis.xrange_raw(&stream_key, after_id, 50) {
+            if let Ok(events) = redis.xrange_raw(&stream_key, after_id, 50).await {
                 for (id, fields) in events {
                     let event_name = fields
                         .iter()

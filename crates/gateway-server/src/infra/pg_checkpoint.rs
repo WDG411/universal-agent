@@ -60,42 +60,52 @@ fn parse_run_status(raw: &str) -> GraphRunStatus {
 
 /// PostgreSQL-persisted checkpoint store (`checkpoint.checkpoints`).
 /// Strictly backed by PostgreSQL without any in-memory mirror or fallback.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PgCheckpointStore {
     pg: PgClient,
 }
 
 impl PgCheckpointStore {
-    pub fn new(pg: PgClient) -> Self {
-        if let Err(err) = pg.execute_params("CREATE SCHEMA IF NOT EXISTS checkpoint", &[]) {
+    pub async fn new(pg: PgClient) -> Self {
+        if let Err(err) = pg
+            .execute_params("CREATE SCHEMA IF NOT EXISTS checkpoint", &[])
+            .await
+        {
             eprintln!("[pg_checkpoint] ensure schema failed: {}", err);
         }
-        if let Err(err) = pg.execute_params(
-            "CREATE TABLE IF NOT EXISTS checkpoint.checkpoints ( \
-                 thread_id text NOT NULL, \
-                 checkpoint_ns text NOT NULL DEFAULT '', \
-                 checkpoint_id text NOT NULL, \
-                 parent_checkpoint_id text, \
-                 type text, \
-                 checkpoint jsonb NOT NULL, \
-                 metadata jsonb NOT NULL DEFAULT '{}', \
-                 PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id) \
-             )",
-            &[],
-        ) {
+        if let Err(err) = pg
+            .execute_params(
+                "CREATE TABLE IF NOT EXISTS checkpoint.checkpoints ( \
+                     thread_id text NOT NULL, \
+                     checkpoint_ns text NOT NULL DEFAULT '', \
+                     checkpoint_id text NOT NULL, \
+                     parent_checkpoint_id text, \
+                     type text, \
+                     checkpoint jsonb NOT NULL, \
+                     metadata jsonb NOT NULL DEFAULT '{}', \
+                     PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id) \
+                 )",
+                &[],
+            )
+            .await
+        {
             eprintln!("[pg_checkpoint] ensure table failed: {}", err);
         }
         Self { pg }
     }
 
-    fn latest_checkpoint_id(&self, thread_id: &str) -> Option<String> {
+    async fn latest_checkpoint_id(&self, thread_id: &str) -> Option<String> {
         let sql = "SELECT checkpoint_id \
              FROM checkpoint.checkpoints \
              WHERE thread_id = $1 \
                AND checkpoint_ns = $2 \
              ORDER BY COALESCE((metadata->>'updated_at_epoch')::bigint, 0) DESC, checkpoint_id DESC \
              LIMIT 1";
-        match self.pg.query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS]) {
+        match self
+            .pg
+            .query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS])
+            .await
+        {
             Ok(rows) => rows
                 .into_iter()
                 .next()
@@ -111,14 +121,18 @@ impl PgCheckpointStore {
     }
 
     /// Returns the most recent checkpoint snapshot for `thread_id` from PostgreSQL.
-    pub fn latest_snapshot(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
+    pub async fn latest_snapshot(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
         let sql = "SELECT thread_id, checkpoint_id, checkpoint::text AS checkpoint_json \
              FROM checkpoint.checkpoints \
              WHERE thread_id = $1 \
                AND checkpoint_ns = $2 \
              ORDER BY COALESCE((metadata->>'updated_at_epoch')::bigint, 0) DESC, checkpoint_id DESC \
              LIMIT 1";
-        match self.pg.query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS]) {
+        match self
+            .pg
+            .query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS])
+            .await
+        {
             Ok(rows) => rows.into_iter().find_map(row_to_snapshot),
             Err(err) => {
                 eprintln!(
@@ -131,7 +145,7 @@ impl PgCheckpointStore {
     }
 
     /// Lists up to `limit` most recent checkpoint snapshots for `thread_id` from PostgreSQL.
-    pub fn list_snapshots(&self, thread_id: &str, limit: usize) -> Vec<ThreadGraphSnapshot> {
+    pub async fn list_snapshots(&self, thread_id: &str, limit: usize) -> Vec<ThreadGraphSnapshot> {
         if limit == 0 {
             return Vec::new();
         }
@@ -145,6 +159,7 @@ impl PgCheckpointStore {
         match self
             .pg
             .query_params(sql, &[&thread_id, &GATEWAY_CHECKPOINT_NS, &limit_i64])
+            .await
         {
             Ok(rows) => rows.into_iter().filter_map(row_to_snapshot).collect(),
             Err(err) => {
@@ -156,12 +171,12 @@ impl PgCheckpointStore {
             }
         }
     }
-}
 
-impl GraphCheckpointStore for PgCheckpointStore {
-    fn save_snapshot(&self, snapshot: ThreadGraphSnapshot) {
+    /// Native async persistence of a checkpoint snapshot into PostgreSQL.
+    pub async fn save_snapshot_async(&self, snapshot: ThreadGraphSnapshot) {
         let parent_id = self
             .latest_checkpoint_id(&snapshot.thread_id)
+            .await
             .filter(|prev_id| prev_id != &snapshot.checkpoint_id);
 
         let payload = CheckpointPayload::from_snapshot(&snapshot);
@@ -194,27 +209,61 @@ impl GraphCheckpointStore for PgCheckpointStore {
                  checkpoint = EXCLUDED.checkpoint, \
                  metadata = EXCLUDED.metadata";
 
-        if let Err(err) = self.pg.execute_params(
-            sql,
-            &[
-                &snapshot.thread_id,
-                &GATEWAY_CHECKPOINT_NS,
-                &snapshot.checkpoint_id,
-                &parent_opt,
-                &CHECKPOINT_TYPE,
-                &checkpoint_json,
-                &metadata_json,
-            ],
-        ) {
+        if let Err(err) = self
+            .pg
+            .execute_params(
+                sql,
+                &[
+                    &snapshot.thread_id,
+                    &GATEWAY_CHECKPOINT_NS,
+                    &snapshot.checkpoint_id,
+                    &parent_opt,
+                    &CHECKPOINT_TYPE,
+                    &checkpoint_json,
+                    &metadata_json,
+                ],
+            )
+            .await
+        {
             eprintln!(
                 "[pg_checkpoint] save_snapshot failed for thread={} ckpt={}: {}",
                 snapshot.thread_id, snapshot.checkpoint_id, err
             );
         }
     }
+}
+
+impl GraphCheckpointStore for PgCheckpointStore {
+    fn save_snapshot(&self, snapshot: ThreadGraphSnapshot) {
+        let store = self.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                store.save_snapshot_async(snapshot).await;
+            });
+        } else if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            rt.block_on(store.save_snapshot_async(snapshot));
+        } else {
+            eprintln!(
+                "[pg_checkpoint] save_snapshot skipped (no tokio runtime) for thread={}",
+                snapshot.thread_id
+            );
+        }
+    }
 
     fn get_latest(&self, thread_id: &str) -> Option<ThreadGraphSnapshot> {
-        self.latest_snapshot(thread_id)
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            tokio::task::block_in_place(|| handle.block_on(self.latest_snapshot(thread_id)))
+        } else if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            rt.block_on(self.latest_snapshot(thread_id))
+        } else {
+            None
+        }
     }
 }
 

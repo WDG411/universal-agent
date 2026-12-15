@@ -1,22 +1,23 @@
-//! Real OpenAI-compatible upstream LLM streaming client using user-configured
+//! Real async OpenAI-compatible upstream LLM streaming client using user-configured
 //! platform `base_url` + decrypted `api_key`. Zero hardcoded/fake models or replies.
 
-use std::io::{BufRead, BufReader};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use futures_util::StreamExt;
+
 use crate::json::{json_string, parse_json};
 
-fn llm_http_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+fn llm_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(8)
             .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(30))
             .build()
-            .expect("failed to initialize llm reqwest blocking client")
+            .expect("failed to initialize llm reqwest async client")
     })
 }
 
@@ -68,7 +69,7 @@ impl UpstreamChatTarget {
 /// Calls the user's configured upstream OpenAI-compatible `/chat/completions` endpoint
 /// with `"stream": true`, invoking `on_delta` for each streamed text chunk and returning
 /// the concatenated assistant text.
-pub fn stream_chat_completion<F>(
+pub async fn stream_chat_completion<F>(
     target: &UpstreamChatTarget,
     messages: &[LlmChatMessage],
     mut on_delta: F,
@@ -117,11 +118,12 @@ where
     let resp = req_builder
         .body(payload)
         .send()
+        .await
         .map_err(|e| format!("上游模型请求失败: {}", e))?;
 
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().unwrap_or_default();
+        let body = resp.text().await.unwrap_or_default();
         if let Ok(val) = parse_json(body.trim()) {
             if let Some(err_obj) = val.get("error") {
                 let msg = err_obj
@@ -138,23 +140,21 @@ where
         });
     }
 
-    let reader = BufReader::new(resp);
+    let mut stream = resp.bytes_stream();
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut full_text = String::new();
     let mut raw_non_sse = String::new();
+    let mut reached_done = false;
 
-    for line_res in reader.lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(e) => return Err(format!("读取上游流失败: {}", e)),
-        };
+    let mut process_line = |line: &str| -> Result<bool, String> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            continue;
+            return Ok(false);
         }
         if let Some(data) = trimmed.strip_prefix("data:") {
             let data = data.trim();
             if data == "[DONE]" {
-                break;
+                return Ok(true);
             }
             if let Ok(val) = parse_json(data) {
                 if let Some(err_obj) = val.get("error") {
@@ -174,6 +174,27 @@ where
             raw_non_sse.push_str(trimmed);
             raw_non_sse.push('\n');
         }
+        Ok(false)
+    };
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("读取上游流失败: {}", e))?;
+        line_buf.extend_from_slice(&chunk);
+        while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = line_buf.drain(..=nl_pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            if process_line(&line)? {
+                reached_done = true;
+                break;
+            }
+        }
+        if reached_done {
+            break;
+        }
+    }
+    if !reached_done && !line_buf.is_empty() {
+        let line = String::from_utf8_lossy(&line_buf);
+        let _ = process_line(&line)?;
     }
 
     // Handle non-streaming JSON fallback or upstream JSON error envelope

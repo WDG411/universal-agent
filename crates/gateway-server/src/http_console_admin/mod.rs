@@ -25,16 +25,17 @@ pub const ALL_ADMIN_PERMISSIONS: &[(&str, &str, &str)] = &[
     ("system:settings:write", "system", "修改系统全局设置与提示词"),
 ];
 
-pub(crate) fn pg_count(pg: &PgClient, sql: &str) -> i64 {
-    pg_count_params(pg, sql, &[])
+pub(crate) async fn pg_count(pg: &PgClient, sql: &str) -> i64 {
+    pg_count_params(pg, sql, &[]).await
 }
 
-pub(crate) fn pg_count_params(
+pub(crate) async fn pg_count_params(
     pg: &PgClient,
     sql: &str,
-    params: &[&(dyn postgres::types::ToSql + Sync)],
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
 ) -> i64 {
     pg.query_params(sql, params)
+        .await
         .ok()
         .and_then(|rows| rows.first().and_then(|r| r.get_i64("cnt")))
         .unwrap_or(0)

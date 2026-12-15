@@ -1,5 +1,6 @@
 //! Consumer 2 (`q.knowledge.ingest`) and Markdown parent-child chunking helpers.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::crypto::StdCipherEngine;
@@ -23,8 +24,8 @@ const MINERU_TIMEOUT_SECS: u64 = 120;
 // Consumer 2: q.knowledge.ingest
 // ============================================================================
 
-pub(super) fn handle_knowledge_ingest(deps: &WorkerDeps, body: &[u8]) -> Result<(), String> {
-    let payload: KnowledgeIngestPayload = serde_json::from_slice(body)
+pub(super) async fn handle_knowledge_ingest(deps: WorkerDeps, body: Vec<u8>) -> Result<(), String> {
+    let payload: KnowledgeIngestPayload = serde_json::from_slice(&body)
         .map_err(|e| format!("malformed payload: KnowledgeIngestPayload: {e}"))?;
 
     run_idempotent(
@@ -32,9 +33,9 @@ pub(super) fn handle_knowledge_ingest(deps: &WorkerDeps, body: &[u8]) -> Result<
         QUEUE_KNOWLEDGE_INGEST,
         &payload.event_key,
         INGEST_LEASE_SECS,
-        || {
-            if let Err(err) = execute_knowledge_ingest(deps, &payload) {
-                let _ = mark_document_ingest_failed(&deps.pg, &payload, &err);
+        || async {
+            if let Err(err) = execute_knowledge_ingest(&deps, &payload).await {
+                let _ = mark_document_ingest_failed(&deps.pg, &payload, &err).await;
                 push_knowledge_stream_event(
                     deps.redis_pool.as_ref(),
                     &payload,
@@ -42,32 +43,38 @@ pub(super) fn handle_knowledge_ingest(deps: &WorkerDeps, body: &[u8]) -> Result<
                     0,
                     0,
                     Some(&err),
-                );
+                )
+                .await;
                 return Err(err);
             }
             Ok(())
         },
     )
+    .await
 }
 
-fn execute_knowledge_ingest(
+async fn execute_knowledge_ingest(
     deps: &WorkerDeps,
     payload: &KnowledgeIngestPayload,
 ) -> Result<(), String> {
     // `knowledge.documents.status` CHECK allows ('uploaded','processing','ready','failed');
     // `knowledge.ingestion_jobs.status` CHECK allows ('queued','parsing','indexing','succeeded','failed').
-    deps.pg.execute_params(
-        "UPDATE knowledge.documents \
-         SET status = 'processing', parent_chunks = 0, child_chunks = 0 \
-         WHERE id::text = $1 AND user_id = $2",
-        &[&payload.doc_id, &payload.user_id],
-    )?;
-    deps.pg.execute_params(
-        "UPDATE knowledge.ingestion_jobs \
-         SET status = 'indexing', started_at = COALESCE(started_at, NOW()) \
-         WHERE doc_id::text = $1 AND user_id = $2 AND status IN ('queued', 'parsing', 'indexing')",
-        &[&payload.doc_id, &payload.user_id],
-    )?;
+    deps.pg
+        .execute_params(
+            "UPDATE knowledge.documents \
+             SET status = 'processing', parent_chunks = 0, child_chunks = 0 \
+             WHERE id::text = $1 AND user_id = $2",
+            &[&payload.doc_id, &payload.user_id],
+        )
+        .await?;
+    deps.pg
+        .execute_params(
+            "UPDATE knowledge.ingestion_jobs \
+             SET status = 'indexing', started_at = COALESCE(started_at, NOW()) \
+             WHERE doc_id::text = $1 AND user_id = $2 AND status IN ('queued', 'parsing', 'indexing')",
+            &[&payload.doc_id, &payload.user_id],
+        )
+        .await?;
     push_knowledge_stream_event(
         deps.redis_pool.as_ref(),
         payload,
@@ -75,44 +82,51 @@ fn execute_knowledge_ingest(
         0,
         0,
         None,
-    );
+    )
+    .await;
 
     let minio = deps
         .minio
         .as_ref()
         .ok_or_else(|| "minio client unavailable for knowledge ingest".to_string())?;
-    let raw_bytes = minio.get_object(&payload.bucket, &payload.object_key)?;
-    let mineru_token = resolve_mineru_token(deps, payload.user_id);
+    let raw_bytes = minio.get_object(&payload.bucket, &payload.object_key).await?;
+    let mineru_token = resolve_mineru_token(deps, payload.user_id).await;
     let extracted_text = extract_document_text_with_token(
         &raw_bytes,
         &payload.file_name,
         &payload.mime_type,
         mineru_token.as_deref(),
-    )?;
+    )
+    .await?;
     let parent_chunks = chunk_markdown_parent_child(&extracted_text, &payload.file_name);
 
     // Replace existing parent chunks for idempotent re-ingestion.
-    deps.pg.execute_params(
-        "DELETE FROM knowledge.parent_chunks WHERE doc_id = $1::uuid",
-        &[&payload.doc_id],
-    )?;
+    deps.pg
+        .execute_params(
+            "DELETE FROM knowledge.parent_chunks WHERE doc_id = $1::uuid",
+            &[&payload.doc_id],
+        )
+        .await?;
 
     let mut pending_chunks: Vec<(String, String, String)> = Vec::new();
     let mut global_child_idx: usize = 0;
 
     for (p_idx, parent) in parent_chunks.iter().enumerate() {
         let chunk_index = p_idx as i32;
-        let rows = deps.pg.query_params(
-            "INSERT INTO knowledge.parent_chunks (doc_id, chunk_index, section_path, content) \
-             VALUES ($1::uuid, $2, $3, $4) \
-             RETURNING id::text AS id",
-            &[
-                &payload.doc_id,
-                &chunk_index,
-                &parent.section_path,
-                &parent.content,
-            ],
-        )?;
+        let rows = deps
+            .pg
+            .query_params(
+                "INSERT INTO knowledge.parent_chunks (doc_id, chunk_index, section_path, content) \
+                 VALUES ($1::uuid, $2, $3, $4) \
+                 RETURNING id::text AS id",
+                &[
+                    &payload.doc_id,
+                    &chunk_index,
+                    &parent.section_path,
+                    &parent.content,
+                ],
+            )
+            .await?;
         let parent_id = rows
             .first()
             .map(|r| r.get_str("id"))
@@ -133,6 +147,7 @@ fn execute_knowledge_ingest(
         &payload.embedding_model,
         &chunk_texts,
     )
+    .await
     .map_err(|e| format!("知识库向量化失败: {e}"))?;
 
     let milvus_records: Vec<MilvusChunkRecord> = pending_chunks
@@ -150,28 +165,38 @@ fn execute_knowledge_ingest(
         .collect();
 
     if let Some(milvus) = deps.milvus.as_ref() {
-        milvus.ensure_collection(DEFAULT_MILVUS_KB_COLLECTION, vector_dim)?;
-        let _ = milvus.delete_by_doc_id(DEFAULT_MILVUS_KB_COLLECTION, &payload.doc_id);
+        milvus
+            .ensure_collection(DEFAULT_MILVUS_KB_COLLECTION, vector_dim)
+            .await?;
+        let _ = milvus
+            .delete_by_doc_id(DEFAULT_MILVUS_KB_COLLECTION, &payload.doc_id)
+            .await;
         for batch in milvus_records.chunks(MILVUS_UPSERT_BATCH_SIZE) {
-            let _ = milvus.upsert_chunks(DEFAULT_MILVUS_KB_COLLECTION, batch)?;
+            let _ = milvus
+                .upsert_chunks(DEFAULT_MILVUS_KB_COLLECTION, batch)
+                .await?;
         }
     }
 
     let parent_count = parent_chunks.len().max(1) as i32;
     let child_count = milvus_records.len().max(1) as i32;
-    deps.pg.execute_params(
-        "UPDATE knowledge.documents \
-         SET status = 'ready', parent_chunks = $1, child_chunks = $2 \
-         WHERE id::text = $3 AND user_id = $4",
-        &[&parent_count, &child_count, &payload.doc_id, &payload.user_id],
-    )?;
-    deps.pg.execute_params(
-        "UPDATE knowledge.ingestion_jobs \
-         SET status = 'succeeded', lease_token = NULL, lease_until = NULL, \
-             error_message = NULL, finished_at = NOW() \
-         WHERE doc_id::text = $1 AND user_id = $2 AND status IN ('queued', 'parsing', 'indexing')",
-        &[&payload.doc_id, &payload.user_id],
-    )?;
+    deps.pg
+        .execute_params(
+            "UPDATE knowledge.documents \
+             SET status = 'ready', parent_chunks = $1, child_chunks = $2 \
+             WHERE id::text = $3 AND user_id = $4",
+            &[&parent_count, &child_count, &payload.doc_id, &payload.user_id],
+        )
+        .await?;
+    deps.pg
+        .execute_params(
+            "UPDATE knowledge.ingestion_jobs \
+             SET status = 'succeeded', lease_token = NULL, lease_until = NULL, \
+                 error_message = NULL, finished_at = NOW() \
+             WHERE doc_id::text = $1 AND user_id = $2 AND status IN ('queued', 'parsing', 'indexing')",
+            &[&payload.doc_id, &payload.user_id],
+        )
+        .await?;
 
     push_knowledge_stream_event(
         deps.redis_pool.as_ref(),
@@ -180,12 +205,13 @@ fn execute_knowledge_ingest(
         parent_count,
         child_count,
         None,
-    );
+    )
+    .await;
 
     Ok(())
 }
 
-fn mark_document_ingest_failed(
+async fn mark_document_ingest_failed(
     pg: &PgClient,
     payload: &KnowledgeIngestPayload,
     error: &str,
@@ -196,18 +222,20 @@ fn mark_document_ingest_failed(
          SET status = 'failed', parent_chunks = 0, child_chunks = 0 \
          WHERE id::text = $1 AND user_id = $2",
         &[&payload.doc_id, &payload.user_id],
-    )?;
+    )
+    .await?;
     pg.execute_params(
         "UPDATE knowledge.ingestion_jobs \
          SET status = 'failed', lease_token = NULL, lease_until = NULL, \
              error_message = $1, finished_at = NOW() \
          WHERE doc_id::text = $2 AND user_id = $3 AND status IN ('queued', 'parsing', 'indexing')",
         &[&err_trimmed, &payload.doc_id, &payload.user_id],
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
-fn push_knowledge_stream_event(
+async fn push_knowledge_stream_event(
     redis_pool: Option<&RedisPool>,
     payload: &KnowledgeIngestPayload,
     status: &str,
@@ -230,7 +258,7 @@ fn push_knowledge_stream_event(
     })
     .to_string();
     let fields: [(&str, &str); 2] = [("event", "document_status"), ("data", &json_payload)];
-    let _ = pool.xadd_raw(&stream_key, &fields, Some(500));
+    let _ = pool.xadd_raw(&stream_key, &fields, Some(500)).await;
 }
 
 // ============================================================================
@@ -266,8 +294,18 @@ fn is_binary_document(bytes: &[u8], file_name: &str, mime_type: &str) -> bool {
     ext_binary || mime_binary
 }
 
-fn resolve_mineru_token(deps: &WorkerDeps, user_id: i64) -> Option<String> {
-    let settings = knowledge_pg::get_user_settings(&deps.pg, user_id).ok()?;
+fn mineru_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(MINERU_TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+async fn resolve_mineru_token(deps: &WorkerDeps, user_id: i64) -> Option<String> {
+    let settings = knowledge_pg::get_user_settings(&deps.pg, user_id).await.ok()?;
     let cipher = StdCipherEngine::new(
         deps.config.active_key_version,
         deps.config.app_secret_key.as_bytes(),
@@ -285,7 +323,7 @@ fn resolve_mineru_token(deps: &WorkerDeps, user_id: i64) -> Option<String> {
     }
 }
 
-fn call_mineru_parse_api(
+async fn call_mineru_parse_api(
     mineru_url: &str,
     raw_bytes: &[u8],
     file_name: &str,
@@ -320,13 +358,9 @@ fn call_mineru_parse_api(
     body.extend_from_slice(raw_bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(MINERU_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| format!("failed to build MinerU HTTP client: {e}"))?;
-
-    let req = client
+    let req = mineru_http_client()
         .post(mineru_url.trim())
+        .timeout(Duration::from_secs(MINERU_TIMEOUT_SECS))
         .header(
             "content-type",
             format!("multipart/form-data; boundary={boundary}"),
@@ -336,9 +370,10 @@ fn call_mineru_parse_api(
 
     let resp = req
         .send()
+        .await
         .map_err(|e| format!("MinerU request failed: {e}"))?;
     let status = resp.status().as_u16();
-    let resp_text = resp.text().unwrap_or_default();
+    let resp_text = resp.text().await.unwrap_or_default();
     if !(200..300).contains(&status) {
         return Err(format!("MinerU returned HTTP {status}: {resp_text}"));
     }
@@ -374,7 +409,7 @@ fn call_mineru_parse_api(
     Ok(plain.replace("\r\n", "\n"))
 }
 
-fn extract_document_text_with_token(
+async fn extract_document_text_with_token(
     bytes: &[u8],
     file_name: &str,
     mime_type: &str,
@@ -390,19 +425,19 @@ fn extract_document_text_with_token(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "未配置个人 MinerU Token，请先在知识库设置中填写".to_string())?;
-        return call_mineru_parse_api(&mineru_url, bytes, file_name, mime_type, token);
+        return call_mineru_parse_api(&mineru_url, bytes, file_name, mime_type, token).await;
     }
     let lossy = String::from_utf8_lossy(bytes);
     Ok(lossy.replace('\0', "").replace("\r\n", "\n"))
 }
 
 #[cfg(test)]
-pub(super) fn extract_document_text(
+pub(super) async fn extract_document_text(
     bytes: &[u8],
     file_name: &str,
     mime_type: &str,
 ) -> Result<String, String> {
-    extract_document_text_with_token(bytes, file_name, mime_type, None)
+    extract_document_text_with_token(bytes, file_name, mime_type, None).await
 }
 
 pub(super) fn chunk_markdown_parent_child(text: &str, file_name: &str) -> Vec<ParentChunkDraft> {
@@ -529,15 +564,17 @@ fn split_by_char_window(text: &str, max_chars: usize, overlap_chars: usize) -> V
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_extract_document_text_allows_plain_markdown() {
+    #[tokio::test]
+    async fn test_extract_document_text_allows_plain_markdown() {
         let md = b"# Title\r\nHello world\r\n";
-        let text = extract_document_text(md, "notes.md", "text/markdown").expect("plain md");
+        let text = extract_document_text(md, "notes.md", "text/markdown")
+            .await
+            .expect("plain md");
         assert_eq!(text, "# Title\nHello world\n");
     }
 
-    #[test]
-    fn test_extract_document_text_rejects_binary_pdf_and_docx_without_mineru() {
+    #[tokio::test]
+    async fn test_extract_document_text_rejects_binary_pdf_and_docx_without_mineru() {
         if std::env::var("MINERU_API_URL")
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false)
@@ -545,6 +582,7 @@ mod tests {
             return;
         }
         let pdf_err = extract_document_text(b"%PDF-1.7\n\xFF\xFE", "report.pdf", "application/pdf")
+            .await
             .expect_err("pdf without mineru must error");
         assert!(pdf_err.contains("MINERU_API_URL"));
 
@@ -553,12 +591,13 @@ mod tests {
             "doc.docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
+        .await
         .expect_err("docx without mineru must error");
         assert!(docx_err.contains("MINERU_API_URL"));
     }
 
-    #[test]
-    fn test_call_mineru_parse_api_rejects_empty_personal_token() {
+    #[tokio::test]
+    async fn test_call_mineru_parse_api_rejects_empty_personal_token() {
         let err = call_mineru_parse_api(
             "http://127.0.0.1:9/parse",
             b"%PDF-1.7",
@@ -566,6 +605,7 @@ mod tests {
             "application/pdf",
             "   ",
         )
+        .await
         .expect_err("empty personal token must error");
         assert!(err.contains("未配置个人 MinerU Token"));
     }

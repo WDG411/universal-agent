@@ -1,6 +1,6 @@
-//! Unified internal HTTP client backed by a shared `reqwest::blocking::Client`.
+//! Unified internal async HTTP client backed by a shared `reqwest::Client`.
 //!
-//! - Uses a process-wide pooled `reqwest::blocking::Client` (HTTP/1.1 keep-alive & connection
+//! - Uses a process-wide pooled `reqwest::Client` (HTTP/1.1 keep-alive & connection
 //!   reuse, rustls TLS for `https://`, and direct connections bypassing ambient HTTP proxies)
 //!   for both plaintext `http://` (or `host:port`) endpoints such as local `cosyvoice-tts :19880`
 //!   and `voice-media`, as well as `https://` endpoints.
@@ -11,9 +11,8 @@ use std::str::FromStr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use reqwest::blocking::Client;
 use reqwest::header::{HeaderName, HeaderValue};
-use reqwest::Method;
+use reqwest::{Client, Method};
 
 /// Binary-safe HTTP response returned by the internal HTTP client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,33 +41,33 @@ fn shared_client() -> Result<&'static Client, String> {
                 .tcp_keepalive(Duration::from_secs(30))
                 .no_proxy()
                 .build()
-                .map_err(|e| format!("failed to initialize reqwest blocking client: {}", e))
+                .map_err(|e| format!("failed to initialize reqwest async client: {}", e))
         })
         .as_ref()
         .map_err(|e| e.clone())
 }
 
 /// Execute an HTTP `GET` request returning raw response bytes.
-pub fn get_bytes(
+pub async fn get_bytes(
     url: &str,
     headers: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<InternalHttpResponse, String> {
-    request_bytes("GET", url, headers, None, timeout)
+    request_bytes("GET", url, headers, None, timeout).await
 }
 
 /// Execute an HTTP `POST` request with a raw byte payload, returning raw response bytes.
-pub fn post_bytes(
+pub async fn post_bytes(
     url: &str,
     headers: &[(&str, &str)],
     body: &[u8],
     timeout: Duration,
 ) -> Result<InternalHttpResponse, String> {
-    request_bytes("POST", url, headers, Some(body), timeout)
+    request_bytes("POST", url, headers, Some(body), timeout).await
 }
 
-/// Execute an HTTP request using the shared pooled `reqwest::blocking::Client`.
-pub fn request_bytes(
+/// Execute an HTTP request using the shared pooled `reqwest::Client`.
+pub async fn request_bytes(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
@@ -106,10 +105,12 @@ pub fn request_bytes(
 
     let resp = req
         .send()
+        .await
         .map_err(|e| format!("HTTP {} {} failed: {}", method, normalized, e))?;
     let status = resp.status().as_u16();
     let bytes = resp
         .bytes()
+        .await
         .map_err(|e| format!("failed to read HTTP response body from {}: {}", normalized, e))?;
 
     Ok(InternalHttpResponse {
@@ -125,8 +126,8 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-    #[test]
-    fn pure_std_http_get_and_binary_post_work_over_loopback() {
+    #[tokio::test]
+    async fn pure_std_http_get_and_binary_post_work_over_loopback() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().unwrap();
 
@@ -181,6 +182,7 @@ mod tests {
             &[],
             Duration::from_secs(2),
         )
+        .await
         .expect("loopback GET");
         assert_eq!(get_resp.status, 200);
         assert!(get_resp.text_lossy().contains("my_voice"));
@@ -191,6 +193,7 @@ mod tests {
             br#"{"text":"hi"}"#,
             Duration::from_secs(2),
         )
+        .await
         .expect("loopback POST");
         assert_eq!(post_resp.status, 200);
         assert_eq!(
@@ -201,8 +204,8 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[test]
-    fn reuses_keep_alive_connection_across_requests() {
+    #[tokio::test]
+    async fn reuses_keep_alive_connection_across_requests() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().unwrap();
 
@@ -237,6 +240,7 @@ mod tests {
             &[],
             Duration::from_secs(2),
         )
+        .await
         .expect("first keep-alive GET");
         assert!(r1.is_success());
         assert_eq!(r1.text_lossy(), "pong1");
@@ -246,6 +250,7 @@ mod tests {
             &[],
             Duration::from_secs(2),
         )
+        .await
         .expect("second keep-alive GET");
         assert!(r2.is_success());
         assert_eq!(r2.text_lossy(), "pong2");
@@ -253,9 +258,11 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[test]
-    fn rejects_empty_url() {
-        let err = get_bytes("   ", &[], Duration::from_secs(1)).unwrap_err();
+    #[tokio::test]
+    async fn rejects_empty_url() {
+        let err = get_bytes("   ", &[], Duration::from_secs(1))
+            .await
+            .unwrap_err();
         assert!(err.contains("empty HTTP request URL"));
     }
 }

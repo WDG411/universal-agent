@@ -29,7 +29,7 @@ impl GatewayApp {
     /// `force_disable_thinking=true`, `chitchat` role binding), persists user message, and
     /// returns the resolved upstream URL + OpenAI payload so `voice-media` can stream directly
     /// over its persistent HTTP/2 keep-alive connection pool without spawning `curl`.
-    pub(crate) fn handle_voice_prepare(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_voice_prepare(&self, req: &HttpRequest) -> HttpResponse {
         if let Err(resp) = self.verify_internal_secret(req) {
             return resp;
         }
@@ -44,20 +44,23 @@ impl GatewayApp {
             .trim()
             .to_string();
         if json.get_bool("warmup").unwrap_or(false) {
-            return self.handle_voice_warmup(req, &json, &conv_id);
+            return self.handle_voice_warmup(req, &json, &conv_id).await;
         }
         if conv_id.is_empty() {
             return HttpResponse::error(400, "MISSING_THREAD_ID", "thread_id is required");
         }
-        let prepared = match self.prepare_chat_turn_from_json(
-            req,
-            &json,
-            TurnPrepareContext {
-                conv_id: &conv_id,
-                persist_mode: TurnPersistMode::PersistUserMessage,
-                force_voice_mode: false,
-            },
-        ) {
+        let prepared = match self
+            .prepare_chat_turn_from_json(
+                req,
+                &json,
+                TurnPrepareContext {
+                    conv_id: &conv_id,
+                    persist_mode: TurnPersistMode::PersistUserMessage,
+                    force_voice_mode: false,
+                },
+            )
+            .await
+        {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -86,21 +89,24 @@ impl GatewayApp {
 
     /// Side-effect-free voice warmup prepare: shares the unified turn builder (auth, routing graph,
     /// model resolution, and voice history trimming) with `TurnPersistMode::DryRunWarmup`.
-    fn handle_voice_warmup(
+    async fn handle_voice_warmup(
         &self,
         req: &HttpRequest,
         json: &crate::json::JsonValue,
         conv_id: &str,
     ) -> HttpResponse {
-        let prepared = match self.prepare_chat_turn_from_json(
-            req,
-            json,
-            TurnPrepareContext {
-                conv_id,
-                persist_mode: TurnPersistMode::DryRunWarmup,
-                force_voice_mode: true,
-            },
-        ) {
+        let prepared = match self
+            .prepare_chat_turn_from_json(
+                req,
+                json,
+                TurnPrepareContext {
+                    conv_id,
+                    persist_mode: TurnPersistMode::DryRunWarmup,
+                    force_voice_mode: true,
+                },
+            )
+            .await
+        {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -126,11 +132,11 @@ impl GatewayApp {
     /// Internal voice turn persistence endpoint: commits the final assistant reply (and optional
     /// user greeting text for greeting fast-path turns), records token quota usage, and triggers
     /// auto-title generation on the first voice turn when the conversation still has a default title.
-    pub(crate) fn handle_voice_commit(&self, req: &HttpRequest) -> HttpResponse {
+    pub(crate) async fn handle_voice_commit(&self, req: &HttpRequest) -> HttpResponse {
         if let Err(resp) = self.verify_internal_secret(req) {
             return resp;
         }
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -150,6 +156,7 @@ impl GatewayApp {
         let conv = match self
             .conversations
             .get_conversation_for_user(conv_id, &principal.user_id, is_admin)
+            .await
         {
             Ok(c) => c,
             Err(e) => {
@@ -166,7 +173,11 @@ impl GatewayApp {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
         if let Some(user_text) = user_text_opt {
-            if let Err(e) = self.conversations.add_message(&conv.id, "user", user_text) {
+            if let Err(e) = self
+                .conversations
+                .add_message(&conv.id, "user", user_text)
+                .await
+            {
                 return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string());
             }
         }
@@ -175,6 +186,7 @@ impl GatewayApp {
             let assistant_msg_id = match self
                 .conversations
                 .add_message(&conv.id, "assistant", assistant_text)
+                .await
             {
                 Ok(m) => m.id,
                 Err(e) => return HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()),
@@ -187,7 +199,8 @@ impl GatewayApp {
                     "voice",
                     u_text,
                     assistant_text,
-                );
+                )
+                .await;
             }
         }
         let model_id_opt = json
@@ -196,7 +209,8 @@ impl GatewayApp {
         let total_tokens = json.get_u64("total_tokens").unwrap_or(0);
         if total_tokens > 0 {
             if let Some(model_id) = model_id_opt {
-                self.record_chat_quota_if_needed(&principal.user_id, model_id, total_tokens);
+                self.record_chat_quota_if_needed(&principal.user_id, model_id, total_tokens)
+                    .await;
             }
         }
 
@@ -206,7 +220,7 @@ impl GatewayApp {
                 "新对话" | "新语音对话" | "语音对话" | "New Chat" | "New Conversation" | "Untitled"
             );
         if !assistant_text.is_empty() && is_default_title {
-            let msgs = self.conversations.get_messages(&conv.id);
+            let msgs = self.conversations.get_messages(&conv.id).await;
             let non_system_count = msgs.iter().filter(|m| m.role != "system").count();
             let is_first_turn = json
                 .get_bool("is_first_turn")
@@ -222,6 +236,7 @@ impl GatewayApp {
                     if let Ok((_chosen, target)) = self
                         .model_catalog
                         .resolve_chat_target(&principal.user_id, model_id_opt)
+                        .await
                     {
                         let base_req = StreamChatRequest::from_target(&target, Vec::new(), true);
                         self.maybe_spawn_auto_title(

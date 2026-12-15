@@ -1,10 +1,9 @@
-//! Production MinIO / S3-compatible object storage client using `reqwest::blocking::Client`
+//! Production async MinIO / S3-compatible object storage client using `reqwest::Client`
 //! and standard AWS Signature Version 4 (`AWS4-HMAC-SHA256`) request signing.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use reqwest::blocking::Client;
-use reqwest::Method;
+use reqwest::{Client, Method, Response};
 
 use crate::crypto::{hex_encode, hmac_sha256, sha256};
 use crate::mq::MinioClient;
@@ -12,7 +11,7 @@ use crate::mq::MinioClient;
 const DEFAULT_TIMEOUT_SECS: u64 = 15;
 const AWS_SERVICE_S3: &str = "s3";
 
-/// Production MinIO / S3 client backed by a persistent `reqwest::blocking::Client` pool
+/// Production MinIO / S3 client backed by a persistent async `reqwest::Client` pool
 /// and AWS SigV4 (`AWS4-HMAC-SHA256`) authentication.
 #[derive(Clone)]
 pub struct MinioS3Client {
@@ -57,32 +56,34 @@ impl MinioS3Client {
     }
 
     /// Ensure that `bucket` exists (`HEAD /<bucket>`; if 404 then `PUT /<bucket>`, treating 409 as Ok).
-    pub fn ensure_bucket(&self, bucket: &str) -> Result<(), String> {
+    pub async fn ensure_bucket(&self, bucket: &str) -> Result<(), String> {
         let bucket = bucket.trim().trim_matches('/');
         if bucket.is_empty() {
             return Err("bucket name must not be empty".to_string());
         }
         let path = format!("/{}", bucket);
 
-        let head_resp = self.send_signed(Method::HEAD, &path, "", None, &[])?;
+        let head_resp = self
+            .send_signed(Method::HEAD, &path, "", None, &[])
+            .await?;
         let head_status = head_resp.status().as_u16();
         if (200..300).contains(&head_status) {
             return Ok(());
         }
         if head_status != 404 {
-            let body = head_resp.text().unwrap_or_default();
+            let body = head_resp.text().await.unwrap_or_default();
             return Err(format!(
                 "HEAD {} failed with status {}: {}",
                 path, head_status, body
             ));
         }
 
-        let put_resp = self.send_signed(Method::PUT, &path, "", None, &[])?;
+        let put_resp = self.send_signed(Method::PUT, &path, "", None, &[]).await?;
         let put_status = put_resp.status().as_u16();
         if (200..300).contains(&put_status) || put_status == 409 {
             return Ok(());
         }
-        let body = put_resp.text().unwrap_or_default();
+        let body = put_resp.text().await.unwrap_or_default();
         Err(format!(
             "PUT {} failed with status {}: {}",
             path, put_status, body
@@ -90,7 +91,7 @@ impl MinioS3Client {
     }
 
     /// Upload an object to `bucket/key` with the given `content_type` and raw `bytes`.
-    pub fn put_object(
+    pub async fn put_object(
         &self,
         bucket: &str,
         key: &str,
@@ -103,12 +104,14 @@ impl MinioS3Client {
         } else {
             content_type
         };
-        let resp = self.send_signed(Method::PUT, &path, "", Some(ct), bytes)?;
+        let resp = self
+            .send_signed(Method::PUT, &path, "", Some(ct), bytes)
+            .await?;
         let status = resp.status().as_u16();
         if (200..300).contains(&status) {
             Ok(())
         } else {
-            let body = resp.text().unwrap_or_default();
+            let body = resp.text().await.unwrap_or_default();
             Err(format!(
                 "PUT {} failed with status {}: {}",
                 path, status, body
@@ -117,16 +120,17 @@ impl MinioS3Client {
     }
 
     /// Download an object from `bucket/key`.
-    pub fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
+    pub async fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>, String> {
         let path = object_path(bucket, key)?;
-        let resp = self.send_signed(Method::GET, &path, "", None, &[])?;
+        let resp = self.send_signed(Method::GET, &path, "", None, &[]).await?;
         let status = resp.status().as_u16();
         if (200..300).contains(&status) {
             resp.bytes()
+                .await
                 .map(|b| b.to_vec())
                 .map_err(|e| format!("failed reading response body for GET {}: {}", path, e))
         } else {
-            let body = resp.text().unwrap_or_default();
+            let body = resp.text().await.unwrap_or_default();
             Err(format!(
                 "GET {} failed with status {}: {}",
                 path, status, body
@@ -135,16 +139,18 @@ impl MinioS3Client {
     }
 
     /// Delete an object at `bucket/key`. Returns `Ok(true)` on 2xx and `Ok(false)` on 404.
-    pub fn delete_object(&self, bucket: &str, key: &str) -> Result<bool, String> {
+    pub async fn delete_object(&self, bucket: &str, key: &str) -> Result<bool, String> {
         let path = object_path(bucket, key)?;
-        let resp = self.send_signed(Method::DELETE, &path, "", None, &[])?;
+        let resp = self
+            .send_signed(Method::DELETE, &path, "", None, &[])
+            .await?;
         let status = resp.status().as_u16();
         if (200..300).contains(&status) {
             Ok(true)
         } else if status == 404 {
             Ok(false)
         } else {
-            let body = resp.text().unwrap_or_default();
+            let body = resp.text().await.unwrap_or_default();
             Err(format!(
                 "DELETE {} failed with status {}: {}",
                 path, status, body
@@ -152,14 +158,46 @@ impl MinioS3Client {
         }
     }
 
-    fn send_signed(
+    /// Delete multiple objects under `bucket`, returning the count of objects actually deleted.
+    pub async fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
+        let mut deleted = 0usize;
+        for key in keys {
+            if self.delete_object(bucket, key).await? {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Probe `/minio/health/live` asynchronously.
+    pub async fn health_check(&self) -> Result<(), String> {
+        let url = format!("{}/minio/health/live", self.endpoint);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("minio health check failed ({}): {}", url, e))?;
+        let status = resp.status().as_u16();
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            let body = resp.text().await.unwrap_or_default();
+            Err(format!(
+                "minio health check returned status {}: {}",
+                status, body
+            ))
+        }
+    }
+
+    async fn send_signed(
         &self,
         method: Method,
         raw_path: &str,
         raw_query: &str,
         content_type: Option<&str>,
         payload: &[u8],
-    ) -> Result<reqwest::blocking::Response, String> {
+    ) -> Result<Response, String> {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -206,38 +244,19 @@ impl MinioS3Client {
         }
 
         req.send()
+            .await
             .map_err(|e| format!("S3 {} {} request failed: {}", method, url, e))
     }
 }
 
+#[async_trait::async_trait]
 impl MinioClient for MinioS3Client {
-    fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
-        let mut deleted = 0usize;
-        for key in keys {
-            if self.delete_object(bucket, key)? {
-                deleted += 1;
-            }
-        }
-        Ok(deleted)
+    async fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
+        MinioS3Client::delete_objects(self, bucket, keys).await
     }
 
-    fn health_check(&self) -> Result<(), String> {
-        let url = format!("{}/minio/health/live", self.endpoint);
-        let resp = self
-            .http
-            .get(&url)
-            .send()
-            .map_err(|e| format!("minio health check failed ({}): {}", url, e))?;
-        let status = resp.status().as_u16();
-        if (200..300).contains(&status) {
-            Ok(())
-        } else {
-            let body = resp.text().unwrap_or_default();
-            Err(format!(
-                "minio health check returned status {}: {}",
-                status, body
-            ))
-        }
+    async fn health_check(&self) -> Result<(), String> {
+        MinioS3Client::health_check(self).await
     }
 }
 

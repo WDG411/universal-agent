@@ -193,16 +193,22 @@ impl fmt::Display for ConversationError {
 impl std::error::Error for ConversationError {}
 
 /// PostgreSQL repository abstraction for conversations, messages, tool calls, and HITL records.
+#[async_trait::async_trait]
 pub trait ConversationStore: Send + Sync {
-    fn create(&self, conv: Conversation) -> Conversation;
-    fn get(&self, id: &str) -> Option<Conversation>;
-    fn list_by_user(&self, user_id: &str) -> Vec<Conversation>;
-    fn update_title(&self, id: &str, title: String, updated_at: u64) -> Option<Conversation>;
-    fn set_pinned(&self, id: &str, pinned_at: Option<u64>, updated_at: u64) -> Option<Conversation>;
-    fn delete(&self, id: &str) -> bool;
+    async fn create(&self, conv: Conversation) -> Conversation;
+    async fn get(&self, id: &str) -> Option<Conversation>;
+    async fn list_by_user(&self, user_id: &str) -> Vec<Conversation>;
+    async fn update_title(&self, id: &str, title: String, updated_at: u64) -> Option<Conversation>;
+    async fn set_pinned(
+        &self,
+        id: &str,
+        pinned_at: Option<u64>,
+        updated_at: u64,
+    ) -> Option<Conversation>;
+    async fn delete(&self, id: &str) -> bool;
 
     /// Lock-free atomic compliance status update (zero write-lock on conversation checkpoint).
-    fn atomic_update_compliance_status(
+    async fn atomic_update_compliance_status(
         &self,
         id: &str,
         expected: Option<ComplianceStatus>,
@@ -210,14 +216,14 @@ pub trait ConversationStore: Send + Sync {
         reason: Option<String>,
     ) -> Result<Conversation, ConversationError>;
 
-    fn append_message(&self, msg: MessageRecord);
-    fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord>;
+    async fn append_message(&self, msg: MessageRecord);
+    async fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord>;
 
-    fn append_tool_call(&self, call: ToolCallRecord);
-    fn list_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord>;
+    async fn append_tool_call(&self, call: ToolCallRecord);
+    async fn list_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord>;
 
-    fn append_hitl(&self, hitl: HitlRecord);
-    fn decide_hitl(
+    async fn append_hitl(&self, hitl: HitlRecord);
+    async fn decide_hitl(
         &self,
         conversation_id: &str,
         hitl_id: &str,
@@ -225,7 +231,7 @@ pub trait ConversationStore: Send + Sync {
         decided_by: String,
         decided_at: u64,
     ) -> Option<HitlRecord>;
-    fn list_hitl(&self, conversation_id: &str) -> Vec<HitlRecord>;
+    async fn list_hitl(&self, conversation_id: &str) -> Vec<HitlRecord>;
 }
 
 /// Thread-safe in-memory conversation store with lock-free per-conversation compliance slots.
@@ -279,8 +285,9 @@ impl Default for InMemoryConversationStore {
     }
 }
 
+#[async_trait::async_trait]
 impl ConversationStore for InMemoryConversationStore {
-    fn create(&self, conv: Conversation) -> Conversation {
+    async fn create(&self, conv: Conversation) -> Conversation {
         let id = conv.id.clone();
         let initial_status = conv.compliance_status;
         self.compliance_slots
@@ -298,7 +305,7 @@ impl ConversationStore for InMemoryConversationStore {
         conv
     }
 
-    fn get(&self, id: &str) -> Option<Conversation> {
+    async fn get(&self, id: &str) -> Option<Conversation> {
         let conv = self
             .conversations
             .read()
@@ -308,7 +315,7 @@ impl ConversationStore for InMemoryConversationStore {
         Some(self.hydrate_compliance(conv))
     }
 
-    fn list_by_user(&self, user_id: &str) -> Vec<Conversation> {
+    async fn list_by_user(&self, user_id: &str) -> Vec<Conversation> {
         let mut items: Vec<Conversation> = self
             .conversations
             .read()
@@ -332,7 +339,7 @@ impl ConversationStore for InMemoryConversationStore {
         items
     }
 
-    fn update_title(&self, id: &str, title: String, updated_at: u64) -> Option<Conversation> {
+    async fn update_title(&self, id: &str, title: String, updated_at: u64) -> Option<Conversation> {
         let mut guard = self
             .conversations
             .write()
@@ -345,7 +352,12 @@ impl ConversationStore for InMemoryConversationStore {
         Some(self.hydrate_compliance(cloned))
     }
 
-    fn set_pinned(&self, id: &str, pinned_at: Option<u64>, updated_at: u64) -> Option<Conversation> {
+    async fn set_pinned(
+        &self,
+        id: &str,
+        pinned_at: Option<u64>,
+        updated_at: u64,
+    ) -> Option<Conversation> {
         let mut guard = self
             .conversations
             .write()
@@ -358,7 +370,7 @@ impl ConversationStore for InMemoryConversationStore {
         Some(self.hydrate_compliance(cloned))
     }
 
-    fn delete(&self, id: &str) -> bool {
+    async fn delete(&self, id: &str) -> bool {
         let removed = self
             .conversations
             .write()
@@ -390,7 +402,7 @@ impl ConversationStore for InMemoryConversationStore {
         removed
     }
 
-    fn atomic_update_compliance_status(
+    async fn atomic_update_compliance_status(
         &self,
         id: &str,
         expected: Option<ComplianceStatus>,
@@ -419,10 +431,11 @@ impl ConversationStore for InMemoryConversationStore {
                 .insert(id.to_string(), Some(r));
         }
         self.get(id)
+            .await
             .ok_or_else(|| ConversationError::NotFound(id.to_string()))
     }
 
-    fn append_message(&self, msg: MessageRecord) {
+    async fn append_message(&self, msg: MessageRecord) {
         self.messages
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -431,7 +444,7 @@ impl ConversationStore for InMemoryConversationStore {
             .push(msg);
     }
 
-    fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {
+    async fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {
         self.messages
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -440,7 +453,7 @@ impl ConversationStore for InMemoryConversationStore {
             .unwrap_or_default()
     }
 
-    fn append_tool_call(&self, call: ToolCallRecord) {
+    async fn append_tool_call(&self, call: ToolCallRecord) {
         self.tool_calls
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -449,7 +462,7 @@ impl ConversationStore for InMemoryConversationStore {
             .push(call);
     }
 
-    fn list_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord> {
+    async fn list_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord> {
         self.tool_calls
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -458,7 +471,7 @@ impl ConversationStore for InMemoryConversationStore {
             .unwrap_or_default()
     }
 
-    fn append_hitl(&self, hitl: HitlRecord) {
+    async fn append_hitl(&self, hitl: HitlRecord) {
         self.hitl_records
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -467,7 +480,7 @@ impl ConversationStore for InMemoryConversationStore {
             .push(hitl);
     }
 
-    fn decide_hitl(
+    async fn decide_hitl(
         &self,
         conversation_id: &str,
         hitl_id: &str,
@@ -484,7 +497,7 @@ impl ConversationStore for InMemoryConversationStore {
         Some(item.clone())
     }
 
-    fn list_hitl(&self, conversation_id: &str) -> Vec<HitlRecord> {
+    async fn list_hitl(&self, conversation_id: &str) -> Vec<HitlRecord> {
         self.hitl_records
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -510,7 +523,7 @@ impl ConversationService {
         }
     }
 
-    pub fn create_conversation(
+    pub async fn create_conversation(
         &self,
         user_id: &str,
         title: &str,
@@ -531,10 +544,10 @@ impl ConversationService {
             created_at: now,
             updated_at: now,
         };
-        self.store.create(conv)
+        self.store.create(conv).await
     }
 
-    pub fn get_conversation_for_user(
+    pub async fn get_conversation_for_user(
         &self,
         conversation_id: &str,
         user_id: &str,
@@ -543,6 +556,7 @@ impl ConversationService {
         let conv = self
             .store
             .get(conversation_id)
+            .await
             .ok_or_else(|| ConversationError::NotFound(conversation_id.to_string()))?;
         if !is_admin && conv.user_id != user_id {
             return Err(ConversationError::Forbidden);
@@ -550,45 +564,50 @@ impl ConversationService {
         Ok(conv)
     }
 
-    pub fn list_conversations(&self, user_id: &str) -> Vec<Conversation> {
-        self.store.list_by_user(user_id)
+    pub async fn list_conversations(&self, user_id: &str) -> Vec<Conversation> {
+        self.store.list_by_user(user_id).await
     }
 
-    pub fn pin_conversation(
+    pub async fn pin_conversation(
         &self,
         conversation_id: &str,
         user_id: &str,
         pinned: bool,
         now_override: Option<u64>,
     ) -> Result<Conversation, ConversationError> {
-        self.get_conversation_for_user(conversation_id, user_id, false)?;
+        self.get_conversation_for_user(conversation_id, user_id, false)
+            .await?;
         let now = now_override.unwrap_or_else(unix_now_secs);
         let pinned_at = if pinned { Some(now) } else { None };
         self.store
             .set_pinned(conversation_id, pinned_at, now)
+            .await
             .ok_or_else(|| ConversationError::NotFound(conversation_id.to_string()))
     }
 
-    pub fn rename_conversation(
+    pub async fn rename_conversation(
         &self,
         conversation_id: &str,
         user_id: &str,
         new_title: &str,
     ) -> Result<Conversation, ConversationError> {
-        self.get_conversation_for_user(conversation_id, user_id, false)?;
+        self.get_conversation_for_user(conversation_id, user_id, false)
+            .await?;
         self.store
             .update_title(conversation_id, new_title.to_string(), unix_now_secs())
+            .await
             .ok_or_else(|| ConversationError::NotFound(conversation_id.to_string()))
     }
 
-    pub fn delete_conversation(
+    pub async fn delete_conversation(
         &self,
         conversation_id: &str,
         user_id: &str,
         is_admin: bool,
     ) -> Result<(), ConversationError> {
-        self.get_conversation_for_user(conversation_id, user_id, is_admin)?;
-        if self.store.delete(conversation_id) {
+        self.get_conversation_for_user(conversation_id, user_id, is_admin)
+            .await?;
+        if self.store.delete(conversation_id).await {
             Ok(())
         } else {
             Err(ConversationError::NotFound(conversation_id.to_string()))
@@ -597,19 +616,17 @@ impl ConversationService {
 
     /// Lock-free atomic update of `compliance_status`. Emits `compliance_violation` to
     /// `EventStreamHub` automatically when transitioning into `Flagged` or `Blocked`.
-    pub fn update_compliance_status(
+    pub async fn update_compliance_status(
         &self,
         conversation_id: &str,
         expected: Option<ComplianceStatus>,
         new_status: ComplianceStatus,
         reason: Option<String>,
     ) -> Result<Conversation, ConversationError> {
-        let updated = self.store.atomic_update_compliance_status(
-            conversation_id,
-            expected,
-            new_status,
-            reason.clone(),
-        )?;
+        let updated = self
+            .store
+            .atomic_update_compliance_status(conversation_id, expected, new_status, reason.clone())
+            .await?;
         if new_status.is_violation() {
             let payload = format!(
                 r#"{{"conversation_id":{},"status":{},"version":{},"reason":{}}}"#,
@@ -620,18 +637,19 @@ impl ConversationService {
             );
             let _ = self
                 .streams
-                .publish_compliance_violation(&updated.id, payload);
+                .publish_compliance_violation(&updated.id, payload)
+                .await;
         }
         Ok(updated)
     }
 
-    pub fn add_message(
+    pub async fn add_message(
         &self,
         conversation_id: &str,
         role: &str,
         content: &str,
     ) -> Result<MessageRecord, ConversationError> {
-        if self.store.get(conversation_id).is_none() {
+        if self.store.get(conversation_id).await.is_none() {
             return Err(ConversationError::NotFound(conversation_id.to_string()));
         }
         let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
@@ -642,11 +660,11 @@ impl ConversationService {
             content: content.to_string(),
             created_at: unix_now_secs(),
         };
-        self.store.append_message(msg.clone());
+        self.store.append_message(msg.clone()).await;
         Ok(msg)
     }
 
-    pub fn add_tool_call(
+    pub async fn add_tool_call(
         &self,
         conversation_id: &str,
         message_id: &str,
@@ -655,7 +673,7 @@ impl ConversationService {
         result_json: Option<String>,
         status: &str,
     ) -> Result<ToolCallRecord, ConversationError> {
-        if self.store.get(conversation_id).is_none() {
+        if self.store.get(conversation_id).await.is_none() {
             return Err(ConversationError::NotFound(conversation_id.to_string()));
         }
         let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
@@ -669,17 +687,17 @@ impl ConversationService {
             status: status.to_string(),
             created_at: unix_now_secs(),
         };
-        self.store.append_tool_call(call.clone());
+        self.store.append_tool_call(call.clone()).await;
         Ok(call)
     }
 
-    pub fn add_hitl_request(
+    pub async fn add_hitl_request(
         &self,
         conversation_id: &str,
         tool_call_id: &str,
         prompt: &str,
     ) -> Result<HitlRecord, ConversationError> {
-        if self.store.get(conversation_id).is_none() {
+        if self.store.get(conversation_id).await.is_none() {
             return Err(ConversationError::NotFound(conversation_id.to_string()));
         }
         let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
@@ -693,11 +711,11 @@ impl ConversationService {
             created_at: unix_now_secs(),
             decided_at: None,
         };
-        self.store.append_hitl(rec.clone());
+        self.store.append_hitl(rec.clone()).await;
         Ok(rec)
     }
 
-    pub fn resolve_hitl(
+    pub async fn resolve_hitl(
         &self,
         conversation_id: &str,
         hitl_id: &str,
@@ -712,19 +730,20 @@ impl ConversationService {
                 decided_by.to_string(),
                 unix_now_secs(),
             )
+            .await
             .ok_or_else(|| ConversationError::NotFound(hitl_id.to_string()))
     }
 
-    pub fn get_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {
-        self.store.list_messages(conversation_id)
+    pub async fn get_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {
+        self.store.list_messages(conversation_id).await
     }
 
-    pub fn get_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord> {
-        self.store.list_tool_calls(conversation_id)
+    pub async fn get_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord> {
+        self.store.list_tool_calls(conversation_id).await
     }
 
-    pub fn get_hitl_records(&self, conversation_id: &str) -> Vec<HitlRecord> {
-        self.store.list_hitl(conversation_id)
+    pub async fn get_hitl_records(&self, conversation_id: &str) -> Vec<HitlRecord> {
+        self.store.list_hitl(conversation_id).await
     }
 }
 
@@ -733,8 +752,8 @@ mod tests {
     use super::*;
     use crate::streams::{EventKind, InMemoryRedisStreamBackend};
 
-    #[test]
-    fn pinned_ordering_and_plaintext_history_queries() {
+    #[tokio::test]
+    async fn pinned_ordering_and_plaintext_history_queries() {
         let store = Arc::new(InMemoryConversationStore::new());
         let streams = Arc::new(EventStreamHub::new(
             Arc::new(InMemoryRedisStreamBackend::new()),
@@ -742,20 +761,30 @@ mod tests {
         ));
         let svc = ConversationService::new(store, streams);
 
-        let c1 = svc.create_conversation("u1", "Old Chat", "deepseek-v3", Some(100));
-        let c2 = svc.create_conversation("u1", "Mid Chat", "deepseek-v3", Some(200));
-        let c3 = svc.create_conversation("u1", "New Chat", "deepseek-v3", Some(300));
+        let c1 = svc
+            .create_conversation("u1", "Old Chat", "deepseek-v3", Some(100))
+            .await;
+        let c2 = svc
+            .create_conversation("u1", "Mid Chat", "deepseek-v3", Some(200))
+            .await;
+        let c3 = svc
+            .create_conversation("u1", "New Chat", "deepseek-v3", Some(300))
+            .await;
 
         // Pin c1 at t=400, c2 at t=500 => order must be [c2, c1, c3]
-        svc.pin_conversation(&c1.id, "u1", true, Some(400)).unwrap();
-        svc.pin_conversation(&c2.id, "u1", true, Some(500)).unwrap();
+        svc.pin_conversation(&c1.id, "u1", true, Some(400))
+            .await
+            .unwrap();
+        svc.pin_conversation(&c2.id, "u1", true, Some(500))
+            .await
+            .unwrap();
 
-        let list = svc.list_conversations("u1");
+        let list = svc.list_conversations("u1").await;
         let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec![c2.id.as_str(), c1.id.as_str(), c3.id.as_str()]);
 
         // Plaintext messages, tool calls, and HITL records
-        let msg = svc.add_message(&c1.id, "user", "Run SQL audit").unwrap();
+        let msg = svc.add_message(&c1.id, "user", "Run SQL audit").await.unwrap();
         let tc = svc
             .add_tool_call(
                 &c1.id,
@@ -765,28 +794,36 @@ mod tests {
                 Some(r#"{"rows":1}"#.to_string()),
                 "completed",
             )
+            .await
             .unwrap();
         let hitl = svc
             .add_hitl_request(&c1.id, &tc.id, "Approve production query?")
+            .await
             .unwrap();
         let decided = svc
             .resolve_hitl(&c1.id, &hitl.id, HitlDecision::Approved, "admin_1")
+            .await
             .unwrap();
         assert_eq!(decided.decision, HitlDecision::Approved);
-        assert_eq!(svc.get_messages(&c1.id).len(), 1);
-        assert_eq!(svc.get_tool_calls(&c1.id).len(), 1);
-        assert_eq!(svc.get_hitl_records(&c1.id)[0].decision, HitlDecision::Approved);
+        assert_eq!(svc.get_messages(&c1.id).await.len(), 1);
+        assert_eq!(svc.get_tool_calls(&c1.id).await.len(), 1);
+        assert_eq!(
+            svc.get_hitl_records(&c1.id).await[0].decision,
+            HitlDecision::Approved
+        );
     }
 
-    #[test]
-    fn lock_free_atomic_compliance_update_and_stream_event() {
+    #[tokio::test]
+    async fn lock_free_atomic_compliance_update_and_stream_event() {
         let store = Arc::new(InMemoryConversationStore::new());
         let streams = Arc::new(EventStreamHub::new(
             Arc::new(InMemoryRedisStreamBackend::new()),
             100,
         ));
         let svc = Arc::new(ConversationService::new(store, streams.clone()));
-        let conv = svc.create_conversation("u1", "Audit Chat", "gpt-4o", Some(100));
+        let conv = svc
+            .create_conversation("u1", "Audit Chat", "gpt-4o", Some(100))
+            .await;
 
         // CAS mismatch fails cleanly without locking
         let err = svc
@@ -796,6 +833,7 @@ mod tests {
                 ComplianceStatus::Blocked,
                 Some("mismatch".to_string()),
             )
+            .await
             .unwrap_err();
         assert!(matches!(
             err,
@@ -813,12 +851,14 @@ mod tests {
                 ComplianceStatus::Blocked,
                 Some("PII leak detected".to_string()),
             )
+            .await
             .unwrap();
         assert_eq!(updated.compliance_status, ComplianceStatus::Blocked);
         assert_eq!(updated.compliance_version, 2);
 
         let events = streams
             .replay_from(&EventStreamHub::chat_stream_key(&conv.id), None, 10)
+            .await
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event, EventKind::ComplianceViolation);

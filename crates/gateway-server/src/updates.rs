@@ -154,7 +154,7 @@ impl UpdateService {
     /// 1. Verify `X-Webhook-Secret` in constant time
     /// 2. Validate trusted GitHub HTTPS download URL & required metadata
     /// 3. Store release and publish `android_release` event to `EventStreamHub`
-    pub fn ingest_android_webhook(
+    pub async fn ingest_android_webhook(
         &self,
         provided_secret: Option<&str>,
         version: &str,
@@ -204,7 +204,7 @@ impl UpdateService {
             json_string(&release.sha256),
             release.published_at,
         );
-        let _ = self.streams.publish_android_release(payload);
+        let _ = self.streams.publish_android_release(payload).await;
 
         Ok(release)
     }
@@ -219,8 +219,8 @@ mod tests {
     use super::*;
     use crate::streams::{EventKind, InMemoryRedisStreamBackend};
 
-    #[test]
-    fn webhook_validates_secret_and_trusted_github_url_and_emits_stream_event() {
+    #[tokio::test]
+    async fn webhook_validates_secret_and_trusted_github_url_and_emits_stream_event() {
         let streams = Arc::new(EventStreamHub::new(
             Arc::new(InMemoryRedisStreamBackend::new()),
             100,
@@ -241,7 +241,8 @@ mod tests {
                 "https://github.com/org/repo/releases/download/v2.1.0/app.apk",
                 &good_sha,
                 "notes",
-            ),
+            )
+            .await,
             Err(UpdateError::UnauthorizedSecret)
         );
 
@@ -260,7 +261,8 @@ mod tests {
                     bad_url,
                     &good_sha,
                     "notes",
-                ),
+                )
+                .await,
                 Err(UpdateError::UntrustedDownloadUrl(_))
             ));
         }
@@ -275,11 +277,13 @@ mod tests {
                 &good_sha,
                 "Added offline cache",
             )
+            .await
             .expect("valid webhook");
         assert_eq!(svc.latest_release(), Some(rel));
 
         let events = streams
             .replay_from(EventStreamHub::STREAM_SYSTEM_UPDATES, None, 10)
+            .await
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event, EventKind::AndroidRelease);

@@ -119,21 +119,26 @@ impl From<CryptoError> for AuthError {
 }
 
 /// PostgreSQL repository abstraction for `identity.users`.
+#[async_trait::async_trait]
 pub trait UserStore: Send + Sync {
-    fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
-    fn find_by_id(&self, user_id: &str) -> Option<UserRecord>;
-    fn find_by_identifier(&self, username_or_email: &str) -> Option<UserRecord>;
-    fn list_users(&self) -> Vec<UserRecord>;
-    fn update_password(
+    async fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
+    async fn find_by_id(&self, user_id: &str) -> Option<UserRecord>;
+    async fn find_by_identifier(&self, username_or_email: &str) -> Option<UserRecord>;
+    async fn list_users(&self) -> Vec<UserRecord>;
+    async fn update_password(
         &self,
         user_id: &str,
         new_password_hash: String,
         key_version: u16,
         updated_at: u64,
     ) -> Result<UserRecord, AuthError>;
-    fn update_role(&self, user_id: &str, role: Role, updated_at: u64)
-        -> Result<UserRecord, AuthError>;
-    fn ping(&self) -> Result<(), String>;
+    async fn update_role(
+        &self,
+        user_id: &str,
+        role: Role,
+        updated_at: u64,
+    ) -> Result<UserRecord, AuthError>;
+    async fn ping(&self) -> Result<(), String>;
 }
 
 /// In-memory PostgreSQL `identity.users` store for unit tests.
@@ -172,8 +177,9 @@ impl Default for InMemoryUserStore {
     }
 }
 
+#[async_trait::async_trait]
 impl UserStore for InMemoryUserStore {
-    fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
+    async fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
         let mut guard = self.users.write().unwrap_or_else(|e| e.into_inner());
         let uname_lc = user.username.to_ascii_lowercase();
         let email_lc = user.email.to_ascii_lowercase();
@@ -189,7 +195,7 @@ impl UserStore for InMemoryUserStore {
         Ok(user)
     }
 
-    fn find_by_id(&self, user_id: &str) -> Option<UserRecord> {
+    async fn find_by_id(&self, user_id: &str) -> Option<UserRecord> {
         self.users
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -197,7 +203,7 @@ impl UserStore for InMemoryUserStore {
             .cloned()
     }
 
-    fn find_by_identifier(&self, username_or_email: &str) -> Option<UserRecord> {
+    async fn find_by_identifier(&self, username_or_email: &str) -> Option<UserRecord> {
         let needle = username_or_email.trim().to_ascii_lowercase();
         self.users
             .read()
@@ -209,7 +215,7 @@ impl UserStore for InMemoryUserStore {
             .cloned()
     }
 
-    fn list_users(&self) -> Vec<UserRecord> {
+    async fn list_users(&self) -> Vec<UserRecord> {
         let mut list: Vec<UserRecord> = self
             .users
             .read()
@@ -221,7 +227,7 @@ impl UserStore for InMemoryUserStore {
         list
     }
 
-    fn update_password(
+    async fn update_password(
         &self,
         user_id: &str,
         new_password_hash: String,
@@ -238,7 +244,7 @@ impl UserStore for InMemoryUserStore {
         Ok(user.clone())
     }
 
-    fn update_role(
+    async fn update_role(
         &self,
         user_id: &str,
         role: Role,
@@ -253,7 +259,7 @@ impl UserStore for InMemoryUserStore {
         Ok(user.clone())
     }
 
-    fn ping(&self) -> Result<(), String> {
+    async fn ping(&self) -> Result<(), String> {
         self.healthy
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -262,11 +268,12 @@ impl UserStore for InMemoryUserStore {
 }
 
 /// Revocable session store abstraction (backed by Redis/PostgreSQL in production).
+#[async_trait::async_trait]
 pub trait SessionStore: Send + Sync {
-    fn save_session(&self, session: SessionRecord);
-    fn get_session(&self, session_id: &str) -> Option<SessionRecord>;
-    fn revoke_session(&self, session_id: &str, revoked_at: u64) -> bool;
-    fn revoke_all_for_user(&self, user_id: &str, revoked_at: u64) -> usize;
+    async fn save_session(&self, session: SessionRecord);
+    async fn get_session(&self, session_id: &str) -> Option<SessionRecord>;
+    async fn revoke_session(&self, session_id: &str, revoked_at: u64) -> bool;
+    async fn revoke_all_for_user(&self, user_id: &str, revoked_at: u64) -> usize;
 }
 
 /// Thread-safe in-memory revocable session store.
@@ -288,13 +295,14 @@ impl Default for InMemorySessionStore {
     }
 }
 
+#[async_trait::async_trait]
 impl SessionStore for InMemorySessionStore {
-    fn save_session(&self, session: SessionRecord) {
+    async fn save_session(&self, session: SessionRecord) {
         let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         guard.insert(session.session_id.clone(), session);
     }
 
-    fn get_session(&self, session_id: &str) -> Option<SessionRecord> {
+    async fn get_session(&self, session_id: &str) -> Option<SessionRecord> {
         self.sessions
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -302,7 +310,7 @@ impl SessionStore for InMemorySessionStore {
             .cloned()
     }
 
-    fn revoke_session(&self, session_id: &str, revoked_at: u64) -> bool {
+    async fn revoke_session(&self, session_id: &str, revoked_at: u64) -> bool {
         let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         if let Some(sess) = guard.get_mut(session_id) {
             if sess.revoked_at.is_none() {
@@ -314,7 +322,7 @@ impl SessionStore for InMemorySessionStore {
         }
     }
 
-    fn revoke_all_for_user(&self, user_id: &str, revoked_at: u64) -> usize {
+    async fn revoke_all_for_user(&self, user_id: &str, revoked_at: u64) -> usize {
         let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         let mut count = 0usize;
         for sess in guard.values_mut() {
@@ -456,7 +464,7 @@ impl AuthService {
     /// Issue a 6-digit email verification code (60s cooldown, 10min TTL).
     /// When Redis is configured (`self.redis_pool.is_some()`), strictly uses Redis
     /// without touching the in-memory `email_codes` map.
-    pub fn issue_email_code(&self, email: &str) -> Result<String, AuthError> {
+    pub async fn issue_email_code(&self, email: &str) -> Result<String, AuthError> {
         let email_norm = email.trim().to_ascii_lowercase();
         if !email_norm.contains('@') || !email_norm.contains('.') || email_norm.len() < 5 {
             return Err(AuthError::InvalidInput("invalid email address".to_string()));
@@ -466,10 +474,10 @@ impl AuthService {
             let code_key = Self::redis_email_code_key(&email_norm);
             let attempts_key = Self::redis_email_attempts_key(&email_norm);
             let code = Self::generate_random_6digit_code()?;
-            match pool.set_nx_ex(&cooldown_key, "1", 60) {
+            match pool.set_nx_ex(&cooldown_key, "1", 60).await {
                 Ok(false) => return Err(AuthError::RateLimited(60)),
                 Ok(true) => {
-                    if let Err(err) = pool.set_ex(&code_key, &code, 600) {
+                    if let Err(err) = pool.set_ex(&code_key, &code, 600).await {
                         eprintln!(
                             "[auth] redis set_ex email code failed for {}: {}",
                             email_norm, err
@@ -479,7 +487,7 @@ impl AuthService {
                             err
                         )));
                     }
-                    let _ = pool.del(&attempts_key);
+                    let _ = pool.del(&attempts_key).await;
                     return Ok(code);
                 }
                 Err(err) => {
@@ -522,7 +530,7 @@ impl AuthService {
     /// Verify and consume a 6-digit email verification code.
     /// When Redis is configured (`self.redis_pool.is_some()`), strictly uses Redis
     /// without touching the in-memory `email_codes` map.
-    pub fn verify_email_code(&self, email: &str, code: &str) -> Result<(), AuthError> {
+    pub async fn verify_email_code(&self, email: &str, code: &str) -> Result<(), AuthError> {
         let email_norm = email.trim().to_ascii_lowercase();
         let code_norm = code.trim();
         if code_norm.is_empty() {
@@ -533,7 +541,7 @@ impl AuthService {
         if let Some(ref pool) = self.redis_pool {
             let code_key = Self::redis_email_code_key(&email_norm);
             let attempts_key = Self::redis_email_attempts_key(&email_norm);
-            let stored = match pool.get(&code_key) {
+            let stored = match pool.get(&code_key).await {
                 Ok(Some(v)) => v,
                 Ok(None) => {
                     return Err(AuthError::InvalidVerificationCode(
@@ -551,14 +559,14 @@ impl AuthService {
                 }
             };
             if crate::crypto::constant_time_eq(stored.as_bytes(), code_norm.as_bytes()) {
-                let _ = pool.del(&code_key);
-                let _ = pool.del(&attempts_key);
+                let _ = pool.del(&code_key).await;
+                let _ = pool.del(&attempts_key).await;
                 return Ok(());
             }
-            let attempts = pool.incr_with_ttl(&attempts_key, 600).unwrap_or(1);
+            let attempts = pool.incr_with_ttl(&attempts_key, 600).await.unwrap_or(1);
             if attempts >= i64::from(MAX_EMAIL_CODE_ATTEMPTS) {
-                let _ = pool.del(&code_key);
-                let _ = pool.del(&attempts_key);
+                let _ = pool.del(&code_key).await;
+                let _ = pool.del(&attempts_key).await;
                 return Err(AuthError::InvalidVerificationCode(
                     "too many failed attempts; verification code invalidated".to_string(),
                 ));
@@ -604,7 +612,7 @@ impl AuthService {
     }
 
     /// Register a new user with SEC-01 reversible encrypted password storage.
-    pub fn register(
+    pub async fn register(
         &self,
         username: &str,
         email: &str,
@@ -645,7 +653,7 @@ impl AuthService {
             created_at: now,
             updated_at: now,
         };
-        self.users.insert_user(record)
+        self.users.insert_user(record).await
     }
 
     /// Authenticate by username or email, issuing an HS256 JWT backed by a revocable session.
@@ -692,7 +700,7 @@ impl AuthService {
         guard.remove(key);
     }
 
-    pub fn login(
+    pub async fn login(
         &self,
         username_or_email: &str,
         password: &str,
@@ -701,7 +709,7 @@ impl AuthService {
         let lock_key = username_or_email.trim().to_ascii_lowercase();
         self.check_login_lockout(&lock_key, now_check)?;
 
-        let user = match self.users.find_by_identifier(username_or_email) {
+        let user = match self.users.find_by_identifier(username_or_email).await {
             Some(u) => u,
             None => {
                 self.record_login_failure(&lock_key, now_check);
@@ -724,14 +732,16 @@ impl AuthService {
         let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
         let session_id = format!("sess_{:06}_{}", seq, now);
 
-        self.sessions.save_session(SessionRecord {
-            session_id: session_id.clone(),
-            user_id: user.id.clone(),
-            role: user.role,
-            issued_at: now,
-            expires_at: exp,
-            revoked_at: None,
-        });
+        self.sessions
+            .save_session(SessionRecord {
+                session_id: session_id.clone(),
+                user_id: user.id.clone(),
+                role: user.role,
+                issued_at: now,
+                expires_at: exp,
+                revoked_at: None,
+            })
+            .await;
 
         let claims = JwtClaims {
             sub: user.id.clone(),
@@ -754,10 +764,11 @@ impl AuthService {
 
     /// Verify a plaintext password directly against the user's stored SEC-01 ciphertext
     /// without creating a new session.
-    pub fn verify_user_password(&self, user_id: &str, password: &str) -> Result<(), AuthError> {
+    pub async fn verify_user_password(&self, user_id: &str, password: &str) -> Result<(), AuthError> {
         let user = self
             .users
             .find_by_id(user_id)
+            .await
             .ok_or(AuthError::InvalidCredentials)?;
         if !user.is_active {
             return Err(AuthError::UserDisabled);
@@ -770,15 +781,15 @@ impl AuthService {
     }
 
     /// Revoke all access and refresh sessions belonging to `user_id`.
-    pub fn revoke_all_user_sessions(&self, user_id: &str) -> usize {
+    pub async fn revoke_all_user_sessions(&self, user_id: &str) -> usize {
         if let Some(ref pool) = self.redis_pool {
             let user_key = Self::redis_user_refresh_key(user_id);
-            match pool.smembers(&user_key) {
+            match pool.smembers(&user_key).await {
                 Ok(hashes) => {
                     for h in &hashes {
-                        let _ = pool.del(&Self::redis_refresh_key(h));
+                        let _ = pool.del(&Self::redis_refresh_key(h)).await;
                     }
-                    let _ = pool.del(&user_key);
+                    let _ = pool.del(&user_key).await;
                 }
                 Err(err) => {
                     eprintln!(
@@ -794,18 +805,21 @@ impl AuthService {
                 .unwrap_or_else(|e| e.into_inner());
             map.retain(|_, (_, uid, _, _)| uid != user_id);
         }
-        self.sessions.revoke_all_for_user(user_id, unix_now_secs())
+        self.sessions
+            .revoke_all_for_user(user_id, unix_now_secs())
+            .await
     }
 
     /// Verify JWT, ensure its backing session has not been revoked, and confirm
     /// the user still exists and is active (reflecting their current role).
-    pub fn verify_token(&self, token: &str) -> Result<AuthPrincipal, AuthError> {
+    pub async fn verify_token(&self, token: &str) -> Result<AuthPrincipal, AuthError> {
         let now = unix_now_secs();
         let claims = verify_jwt_hs256(token, &self.jwt_secret, now)
             .map_err(|e| AuthError::InvalidToken(e.to_string()))?;
         let sess = self
             .sessions
             .get_session(&claims.jti)
+            .await
             .ok_or(AuthError::SessionRevoked)?;
         if sess.revoked_at.is_some() || now >= sess.expires_at {
             return Err(AuthError::SessionRevoked);
@@ -813,6 +827,7 @@ impl AuthService {
         let user = self
             .users
             .find_by_id(&claims.sub)
+            .await
             .ok_or_else(|| AuthError::InvalidToken("user no longer exists".to_string()))?;
         if !user.is_active {
             return Err(AuthError::UserDisabled);
@@ -843,7 +858,7 @@ impl AuthService {
     }
 
     /// Issue a fresh HS256 access token + backing session record for an already-verified user.
-    pub fn issue_access_token_for_user(
+    pub async fn issue_access_token_for_user(
         &self,
         user: &UserRecord,
         explicit_session_id: Option<&str>,
@@ -857,14 +872,16 @@ impl AuthService {
                 format!("sess_{:06}_{}", seq, now)
             }
         };
-        self.sessions.save_session(SessionRecord {
-            session_id: session_id.clone(),
-            user_id: user.id.clone(),
-            role: user.role,
-            issued_at: now,
-            expires_at: exp,
-            revoked_at: None,
-        });
+        self.sessions
+            .save_session(SessionRecord {
+                session_id: session_id.clone(),
+                user_id: user.id.clone(),
+                role: user.role,
+                issued_at: now,
+                expires_at: exp,
+                revoked_at: None,
+            })
+            .await;
         let claims = JwtClaims {
             sub: user.id.clone(),
             jti: session_id.clone(),
@@ -883,7 +900,7 @@ impl AuthService {
         }
     }
 
-    pub fn create_mem_refresh_session(
+    pub async fn create_mem_refresh_session(
         &self,
         user_id: &str,
         session_id: &str,
@@ -901,20 +918,25 @@ impl AuthService {
             match serde_json::to_string(&record) {
                 Ok(payload) => {
                     let ttl = ttl_secs.max(60);
-                    if let Err(err) =
-                        pool.set_ex(&Self::redis_refresh_key(token_hash), &payload, ttl)
+                    if let Err(err) = pool
+                        .set_ex(&Self::redis_refresh_key(token_hash), &payload, ttl)
+                        .await
                     {
                         eprintln!(
                             "[auth] redis create refresh session failed for user={}: {}",
                             user_id, err
                         );
                     }
-                    let _ = pool.sadd(&Self::redis_user_refresh_key(user_id), token_hash, Some(ttl));
-                    let _ = pool.sadd(
-                        &Self::redis_session_refresh_key(session_id),
-                        token_hash,
-                        Some(ttl),
-                    );
+                    let _ = pool
+                        .sadd(&Self::redis_user_refresh_key(user_id), token_hash, Some(ttl))
+                        .await;
+                    let _ = pool
+                        .sadd(
+                            &Self::redis_session_refresh_key(session_id),
+                            token_hash,
+                            Some(ttl),
+                        )
+                        .await;
                 }
                 Err(err) => {
                     eprintln!("[auth] serialize refresh token failed: {}", err);
@@ -929,7 +951,7 @@ impl AuthService {
         );
     }
 
-    pub fn rotate_mem_refresh_token(
+    pub async fn rotate_mem_refresh_token(
         &self,
         old_hash: &str,
         new_hash: &str,
@@ -938,7 +960,7 @@ impl AuthService {
         let now = unix_now_secs();
         if let Some(ref pool) = self.redis_pool {
             let old_key = Self::redis_refresh_key(old_hash);
-            let raw = match pool.get(&old_key) {
+            let raw = match pool.get(&old_key).await {
                 Ok(Some(v)) => v,
                 Ok(None) => return Err("INVALID_REFRESH_TOKEN".to_string()),
                 Err(err) => {
@@ -950,17 +972,17 @@ impl AuthService {
                 .map_err(|_| "INVALID_REFRESH_TOKEN".to_string())?;
             if record.used {
                 let sess_key = Self::redis_session_refresh_key(&record.session_id);
-                if let Ok(hashes) = pool.smembers(&sess_key) {
+                if let Ok(hashes) = pool.smembers(&sess_key).await {
                     for h in &hashes {
-                        let _ = pool.del(&Self::redis_refresh_key(h));
+                        let _ = pool.del(&Self::redis_refresh_key(h)).await;
                     }
                 }
-                let _ = pool.del(&sess_key);
-                self.sessions.revoke_session(&record.session_id, now);
+                let _ = pool.del(&sess_key).await;
+                self.sessions.revoke_session(&record.session_id, now).await;
                 return Err("REFRESH_REUSED".to_string());
             }
             if now >= record.expires_at {
-                let _ = pool.del(&old_key);
+                let _ = pool.del(&old_key).await;
                 return Err("SESSION_EXPIRED".to_string());
             }
             let sid = record.session_id.clone();
@@ -968,7 +990,7 @@ impl AuthService {
             let remaining_ttl = record.expires_at.saturating_sub(now).max(60);
             record.used = true;
             if let Ok(used_payload) = serde_json::to_string(&record) {
-                if let Err(err) = pool.set_ex(&old_key, &used_payload, remaining_ttl) {
+                if let Err(err) = pool.set_ex(&old_key, &used_payload, remaining_ttl).await {
                     eprintln!("[auth] redis mark refresh token used failed: {}", err);
                 }
             }
@@ -982,54 +1004,66 @@ impl AuthService {
                 .map_err(|e| format!("REFRESH_SERIALIZE_ERROR: {}", e))?;
             let ttl = ttl_secs.max(60);
             pool.set_ex(&Self::redis_refresh_key(new_hash), &new_payload, ttl)
+                .await
                 .map_err(|err| {
                     eprintln!("[auth] redis save rotated refresh token failed: {}", err);
                     "REFRESH_STORE_UNAVAILABLE".to_string()
                 })?;
-            let _ = pool.sadd(&Self::redis_user_refresh_key(&uid), new_hash, Some(ttl));
-            let _ = pool.sadd(&Self::redis_session_refresh_key(&sid), new_hash, Some(ttl));
+            let _ = pool
+                .sadd(&Self::redis_user_refresh_key(&uid), new_hash, Some(ttl))
+                .await;
+            let _ = pool
+                .sadd(&Self::redis_session_refresh_key(&sid), new_hash, Some(ttl))
+                .await;
             return Ok((sid, uid));
         }
-        let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
-        let (sid, uid, exp, used) = match map.get(old_hash).cloned() {
-            Some(v) => v,
-            None => return Err("INVALID_REFRESH_TOKEN".to_string()),
+        let reused_sid = {
+            let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
+            let (sid, uid, exp, used) = match map.get(old_hash).cloned() {
+                Some(v) => v,
+                None => return Err("INVALID_REFRESH_TOKEN".to_string()),
+            };
+            if used {
+                map.retain(|_, (s, _, _, _)| s != &sid);
+                Some(sid)
+            } else {
+                if now >= exp {
+                    map.remove(old_hash);
+                    return Err("SESSION_EXPIRED".to_string());
+                }
+                if let Some(entry) = map.get_mut(old_hash) {
+                    entry.3 = true;
+                }
+                map.insert(
+                    new_hash.to_string(),
+                    (sid.clone(), uid.clone(), now + ttl_secs, false),
+                );
+                return Ok((sid, uid));
+            }
         };
-        if used {
-            map.retain(|_, (s, _, _, _)| s != &sid);
-            self.sessions.revoke_session(&sid, now);
-            return Err("REFRESH_REUSED".to_string());
+        if let Some(sid) = reused_sid {
+            self.sessions.revoke_session(&sid, now).await;
         }
-        if now >= exp {
-            map.remove(old_hash);
-            return Err("SESSION_EXPIRED".to_string());
-        }
-        if let Some(entry) = map.get_mut(old_hash) {
-            entry.3 = true;
-        }
-        map.insert(
-            new_hash.to_string(),
-            (sid.clone(), uid.clone(), now + ttl_secs, false),
-        );
-        Ok((sid, uid))
+        Err("REFRESH_REUSED".to_string())
     }
 
-    pub fn revoke_mem_refresh_token(&self, token_hash: &str) {
+    pub async fn revoke_mem_refresh_token(&self, token_hash: &str) {
         if let Some(ref pool) = self.redis_pool {
             let key = Self::redis_refresh_key(token_hash);
-            match pool.get(&key) {
+            match pool.get(&key).await {
                 Ok(Some(raw)) => {
-                    let _ = pool.del(&key);
+                    let _ = pool.del(&key).await;
                     if let Ok(record) = serde_json::from_str::<StoredRefreshToken>(&raw) {
                         let sess_key = Self::redis_session_refresh_key(&record.session_id);
-                        if let Ok(hashes) = pool.smembers(&sess_key) {
+                        if let Ok(hashes) = pool.smembers(&sess_key).await {
                             for h in &hashes {
-                                let _ = pool.del(&Self::redis_refresh_key(h));
+                                let _ = pool.del(&Self::redis_refresh_key(h)).await;
                             }
                         }
-                        let _ = pool.del(&sess_key);
+                        let _ = pool.del(&sess_key).await;
                         self.sessions
-                            .revoke_session(&record.session_id, unix_now_secs());
+                            .revoke_session(&record.session_id, unix_now_secs())
+                            .await;
                     }
                 }
                 Ok(None) => {}
@@ -1039,15 +1073,24 @@ impl AuthService {
             }
             return;
         }
-        let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
-        if let Some((sid, _, _, _)) = map.remove(token_hash) {
-            map.retain(|_, (s, _, _, _)| s != &sid);
-            self.sessions.revoke_session(&sid, unix_now_secs());
+        let sid_to_revoke = {
+            let mut map = self.mem_refresh_tokens.write().unwrap_or_else(|e| e.into_inner());
+            if let Some((sid, _, _, _)) = map.remove(token_hash) {
+                map.retain(|_, (s, _, _, _)| s != &sid);
+                Some(sid)
+            } else {
+                None
+            }
+        };
+        if let Some(sid) = sid_to_revoke {
+            self.sessions.revoke_session(&sid, unix_now_secs()).await;
         }
     }
 
-    pub fn logout(&self, session_id: &str) -> bool {
-        self.sessions.revoke_session(session_id, unix_now_secs())
+    pub async fn logout(&self, session_id: &str) -> bool {
+        self.sessions
+            .revoke_session(session_id, unix_now_secs())
+            .await
     }
 
     /// RBAC guard: `Admin` satisfies both `User` and `Admin`; `User` satisfies only `User`.
@@ -1072,39 +1115,44 @@ mod tests {
         AuthService::new(users, sessions, cipher, b"jwt-secret-32bytes-test-key!!!!!".to_vec(), 3600)
     }
 
-    #[test]
-    fn register_login_username_and_email_and_revoke_session() {
+    #[tokio::test]
+    async fn register_login_username_and_email_and_revoke_session() {
         let auth = setup_auth();
         let u = auth
             .register("alice", "alice@example.com", "Secret123!", Role::User)
+            .await
             .expect("register");
         assert!(u.password_hash.starts_with("sec01:v1:"));
 
         // Login with username
-        let l1 = auth.login("alice", "Secret123!").expect("login username");
-        let p1 = auth.verify_token(&l1.access_token).expect("verify");
+        let l1 = auth
+            .login("alice", "Secret123!")
+            .await
+            .expect("login username");
+        let p1 = auth.verify_token(&l1.access_token).await.expect("verify");
         assert_eq!(p1.user_id, u.id);
         assert_eq!(p1.role, Role::User);
 
         // Login with email
         let l2 = auth
             .login("ALICE@example.com", "Secret123!")
+            .await
             .expect("login email");
-        assert!(auth.verify_token(&l2.access_token).is_ok());
+        assert!(auth.verify_token(&l2.access_token).await.is_ok());
 
         // Wrong password fails
         assert_eq!(
-            auth.login("alice", "WrongPass"),
+            auth.login("alice", "WrongPass").await,
             Err(AuthError::InvalidCredentials)
         );
 
         // Revoke session 1 => token 1 immediately rejected while token 2 remains valid
-        assert!(auth.logout(&l1.session_id));
+        assert!(auth.logout(&l1.session_id).await);
         assert_eq!(
-            auth.verify_token(&l1.access_token),
+            auth.verify_token(&l1.access_token).await,
             Err(AuthError::SessionRevoked)
         );
-        assert!(auth.verify_token(&l2.access_token).is_ok());
+        assert!(auth.verify_token(&l2.access_token).await.is_ok());
     }
 
     #[test]
@@ -1129,8 +1177,8 @@ mod tests {
         assert!(AuthService::require_role(&admin_p, Role::Admin).is_ok());
     }
 
-    #[test]
-    fn disabled_user_jwt_rejected_and_role_changes_reflected() {
+    #[tokio::test]
+    async fn disabled_user_jwt_rejected_and_role_changes_reflected() {
         let users = Arc::new(InMemoryUserStore::new());
         let sessions = Arc::new(InMemorySessionStore::new());
         let cipher = Arc::new(StdCipherEngine::new(1, b"sec01-test-master-key-32bytes!!!"));
@@ -1144,31 +1192,40 @@ mod tests {
 
         let u = auth
             .register("bob", "bob@example.com", "Secret123!", Role::Admin)
+            .await
             .expect("register");
-        let login = auth.login("bob", "Secret123!").expect("login");
-        let p = auth.verify_token(&login.access_token).expect("active admin");
+        let login = auth.login("bob", "Secret123!").await.expect("login");
+        let p = auth
+            .verify_token(&login.access_token)
+            .await
+            .expect("active admin");
         assert_eq!(p.role, Role::Admin);
 
         // Role demotion is reflected immediately without trusting stale JWT claims.role
         users
             .update_role(&u.id, Role::User, unix_now_secs())
+            .await
             .expect("demote");
-        let p2 = auth.verify_token(&login.access_token).expect("demoted");
+        let p2 = auth
+            .verify_token(&login.access_token)
+            .await
+            .expect("demoted");
         assert_eq!(p2.role, Role::User);
 
         // Disabling the user immediately rejects previously issued JWTs
         assert!(users.set_active(&u.id, false));
         assert_eq!(
-            auth.verify_token(&login.access_token),
+            auth.verify_token(&login.access_token).await,
             Err(AuthError::UserDisabled)
         );
     }
 
-    #[test]
-    fn email_otp_five_attempt_lockout_invalidates_code() {
+    #[tokio::test]
+    async fn email_otp_five_attempt_lockout_invalidates_code() {
         let auth = setup_auth();
         let code = auth
             .issue_email_code("otp-user@example.com")
+            .await
             .expect("issue code");
         assert_eq!(code.len(), 6);
         assert!(code.chars().all(|c| c.is_ascii_digit()));
@@ -1176,47 +1233,59 @@ mod tests {
         let wrong_code = if code == "000000" { "999999" } else { "000000" };
         for _ in 0..5 {
             assert!(matches!(
-                auth.verify_email_code("otp-user@example.com", wrong_code),
+                auth.verify_email_code("otp-user@example.com", wrong_code).await,
                 Err(AuthError::InvalidVerificationCode(_))
             ));
         }
 
         // After 5 failed attempts, even the real code must be rejected
         assert!(matches!(
-            auth.verify_email_code("otp-user@example.com", &code),
+            auth.verify_email_code("otp-user@example.com", &code).await,
             Err(AuthError::InvalidVerificationCode(_))
         ));
     }
 
-    #[test]
-    fn login_locks_out_after_repeated_failures() {
+    #[tokio::test]
+    async fn login_locks_out_after_repeated_failures() {
         let svc = setup_auth();
-        svc.register("bob", "bob@example.com", "correct123", Role::User).unwrap();
+        svc.register("bob", "bob@example.com", "correct123", Role::User)
+            .await
+            .unwrap();
         for _ in 0..LOGIN_MAX_FAILURES {
-            assert_eq!(svc.login("bob", "wrongpass").unwrap_err(), AuthError::InvalidCredentials);
+            assert_eq!(
+                svc.login("bob", "wrongpass").await.unwrap_err(),
+                AuthError::InvalidCredentials
+            );
         }
-        match svc.login("bob", "correct123") {
+        match svc.login("bob", "correct123").await {
             Err(AuthError::RateLimited(secs)) => assert!(secs > 0 && secs <= LOGIN_LOCKOUT_SECS),
             other => panic!("expected RateLimited, got {:?}", other),
         }
     }
 
-    #[test]
-    fn redis_enabled_auth_never_writes_in_memory_email_or_refresh_maps() {
+    #[tokio::test]
+    async fn redis_enabled_auth_never_writes_in_memory_email_or_refresh_maps() {
         let pool = RedisPool::from_url_lazy("redis://127.0.0.1:1/0").expect("valid redis url");
         let svc = setup_auth().with_redis_pool(Some(pool));
         assert!(svc.has_redis_pool());
 
         // Email code issue/verify must strictly use Redis and never populate `email_codes`.
-        assert!(svc.issue_email_code("prod@example.com").is_err());
+        assert!(svc.issue_email_code("prod@example.com").await.is_err());
         assert!(svc.email_codes.read().unwrap().is_empty());
-        assert!(svc.verify_email_code("prod@example.com", "123456").is_err());
+        assert!(svc
+            .verify_email_code("prod@example.com", "123456")
+            .await
+            .is_err());
         assert!(svc.email_codes.read().unwrap().is_empty());
 
         // Refresh token creation/rotation must strictly use Redis and never populate `mem_refresh_tokens`.
-        svc.create_mem_refresh_session("u1", "s1", "hash_old", 3600);
+        svc.create_mem_refresh_session("u1", "s1", "hash_old", 3600)
+            .await;
         assert!(svc.mem_refresh_tokens.read().unwrap().is_empty());
-        assert!(svc.rotate_mem_refresh_token("hash_old", "hash_new", 3600).is_err());
+        assert!(svc
+            .rotate_mem_refresh_token("hash_old", "hash_new", 3600)
+            .await
+            .is_err());
         assert!(svc.mem_refresh_tokens.read().unwrap().is_empty());
     }
 }

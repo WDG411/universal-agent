@@ -337,7 +337,7 @@ impl ConsoleService {
     }
 
     /// Admin-only user list with SEC-02 Fail-Closed encrypted password inspection.
-    pub fn admin_list_users(
+    pub async fn admin_list_users(
         &self,
         principal: &AuthPrincipal,
         client_pubkey_header: Option<&str>,
@@ -345,7 +345,7 @@ impl ConsoleService {
         AuthService::require_role(principal, Role::Admin)?;
         let pubkey_opt = parse_client_pubkey_header(client_pubkey_header)?;
 
-        let users = self.users.list_users();
+        let users = self.users.list_users().await;
         let mut out = Vec::with_capacity(users.len());
         for u in users {
             let password_encrypted = match pubkey_opt.as_ref() {
@@ -374,7 +374,7 @@ impl ConsoleService {
 
 
     /// Admin-only SEC-02 single-user password reveal.
-    pub fn admin_reveal_user_password(
+    pub async fn admin_reveal_user_password(
         &self,
         principal: &AuthPrincipal,
         target_user_id: &str,
@@ -385,6 +385,7 @@ impl ConsoleService {
         let user = self
             .users
             .find_by_id(target_user_id)
+            .await
             .ok_or_else(|| ConsoleError::NotFound(format!("user {}", target_user_id)))?;
         let envelope = match pubkey_opt.as_ref() {
             None => None,
@@ -419,7 +420,7 @@ impl ConsoleService {
 
     /// Admin-assisted password reset: re-encrypts under active SEC-01 key version and revokes
     /// all active sessions for the target user.
-    pub fn admin_reset_user_password(
+    pub async fn admin_reset_user_password(
         &self,
         principal: &AuthPrincipal,
         target_user_id: &str,
@@ -437,12 +438,13 @@ impl ConsoleService {
             .encrypt_reversible(ver, new_password.as_bytes())?;
         let now = unix_now_secs();
         self.users
-            .update_password(target_user_id, new_hash, ver, now)?;
-        let revoked = self.sessions.revoke_all_for_user(target_user_id, now);
+            .update_password(target_user_id, new_hash, ver, now)
+            .await?;
+        let revoked = self.sessions.revoke_all_for_user(target_user_id, now).await;
         Ok(revoked)
     }
 
-    pub fn admin_upsert_role(
+    pub async fn admin_upsert_role(
         &self,
         principal: &AuthPrincipal,
         name: &str,
@@ -462,14 +464,17 @@ impl ConsoleService {
             updated_at: unix_now_secs(),
         };
         self.store.upsert_role(def.clone());
-        let _ = self.streams.publish_config_refresh(format!(
-            r#"{{"kind":"role_updated","role":{}}}"#,
-            json_string(&def.name)
-        ));
+        let _ = self
+            .streams
+            .publish_config_refresh(format!(
+                r#"{{"kind":"role_updated","role":{}}}"#,
+                json_string(&def.name)
+            ))
+            .await;
         Ok(def)
     }
 
-    pub fn admin_assign_user_role(
+    pub async fn admin_assign_user_role(
         &self,
         principal: &AuthPrincipal,
         target_user_id: &str,
@@ -477,7 +482,8 @@ impl ConsoleService {
     ) -> Result<(), ConsoleError> {
         AuthService::require_role(principal, Role::Admin)?;
         self.users
-            .update_role(target_user_id, new_role, unix_now_secs())?;
+            .update_role(target_user_id, new_role, unix_now_secs())
+            .await?;
         Ok(())
     }
 
@@ -485,7 +491,7 @@ impl ConsoleService {
         self.store.list_roles()
     }
 
-    pub fn admin_create_announcement(
+    pub async fn admin_create_announcement(
         &self,
         principal: &AuthPrincipal,
         title: &str,
@@ -509,10 +515,13 @@ impl ConsoleService {
             created_at: unix_now_secs(),
         };
         self.store.save_announcement(ann.clone());
-        let _ = self.streams.publish_config_refresh(format!(
-            r#"{{"kind":"announcement_published","announcement_id":{}}}"#,
-            json_string(&ann.id)
-        ));
+        let _ = self
+            .streams
+            .publish_config_refresh(format!(
+                r#"{{"kind":"announcement_published","announcement_id":{}}}"#,
+                json_string(&ann.id)
+            ))
+            .await;
         Ok(ann)
     }
 
@@ -528,8 +537,8 @@ mod tests {
     use crate::crypto::{make_test_spki_pubkey_b64, StdCipherEngine};
     use crate::streams::InMemoryRedisStreamBackend;
 
-    #[test]
-    fn sec02_credentials_and_admin_password_view_and_reset() {
+    #[tokio::test]
+    async fn sec02_credentials_and_admin_password_view_and_reset() {
         let users = Arc::new(InMemoryUserStore::new());
         let sessions = Arc::new(InMemorySessionStore::new());
         let cipher = Arc::new(StdCipherEngine::new(1, b"sec01-master-key-32bytes!!!!!!!!"));
@@ -555,15 +564,17 @@ mod tests {
 
         let alice = auth
             .register("alice", "alice@test.io", "AlicePass#1", Role::User)
+            .await
             .unwrap();
         let admin = auth
             .register("root", "root@test.io", "AdminPass#1", Role::Admin)
+            .await
             .unwrap();
-        let alice_login = auth.login("alice", "AlicePass#1").unwrap();
-        let admin_login = auth.login("root", "AdminPass#1").unwrap();
+        let alice_login = auth.login("alice", "AlicePass#1").await.unwrap();
+        let admin_login = auth.login("root", "AdminPass#1").await.unwrap();
 
-        let alice_p = auth.verify_token(&alice_login.access_token).unwrap();
-        let admin_p = auth.verify_token(&admin_login.access_token).unwrap();
+        let alice_p = auth.verify_token(&alice_login.access_token).await.unwrap();
+        let admin_p = auth.verify_token(&admin_login.access_token).await.unwrap();
 
         // Save personal credential
         console
@@ -597,17 +608,18 @@ mod tests {
 
         // Non-admin blocked from admin_list_users
         assert_eq!(
-            console.admin_list_users(&alice_p, None),
+            console.admin_list_users(&alice_p, None).await,
             Err(ConsoleError::Forbidden)
         );
 
         // Admin views users with Fail-Closed pubkey & encrypted password
-        let admin_no_pk = console.admin_list_users(&admin_p, None).unwrap();
+        let admin_no_pk = console.admin_list_users(&admin_p, None).await.unwrap();
         assert_eq!(admin_no_pk.len(), 2);
         assert!(admin_no_pk.iter().all(|u| u.password_encrypted.is_none()));
 
         let admin_with_pk = console
             .admin_list_users(&admin_p, Some(&pub_b64))
+            .await
             .unwrap();
         let alice_view = admin_with_pk.iter().find(|u| u.id == alice.id).unwrap();
         let pwd_env = alice_view.password_encrypted.as_ref().unwrap();
@@ -619,22 +631,25 @@ mod tests {
         // Admin resets Alice's password => revokes Alice's active session & new password works
         let revoked = console
             .admin_reset_user_password(&admin_p, &alice.id, "ResetPass#2")
+            .await
             .unwrap();
         assert_eq!(revoked, 1);
         assert_eq!(
-            auth.verify_token(&alice_login.access_token),
+            auth.verify_token(&alice_login.access_token).await,
             Err(AuthError::SessionRevoked)
         );
-        assert!(auth.login("alice", "ResetPass#2").is_ok());
+        assert!(auth.login("alice", "ResetPass#2").await.is_ok());
 
         // Role & announcement trigger config_refresh events
         console
             .admin_create_announcement(&admin_p, "Maintenance", "Window at 02:00", true)
+            .await
             .unwrap();
         assert_eq!(console.list_announcements(true).len(), 1);
         assert_eq!(admin.role, Role::Admin);
         let cfg_events = streams
             .replay_from(EventStreamHub::STREAM_CONFIG_REFRESH, None, 10)
+            .await
             .unwrap();
         assert_eq!(cfg_events.len(), 1);
     }

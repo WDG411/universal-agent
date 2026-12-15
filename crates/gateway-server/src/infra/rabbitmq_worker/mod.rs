@@ -296,13 +296,14 @@ async fn supervise_outbox_relay(amqp_url: String, outbox: PgOutboxStore) {
     }
 }
 
-async fn supervise_queue_consumer<F>(
+async fn supervise_queue_consumer<F, Fut>(
     amqp_url: String,
     queue_name: &'static str,
     deps: WorkerDeps,
     handler: F,
 ) where
-    F: Fn(&WorkerDeps, &[u8]) -> Result<(), String> + Send + Sync + Copy + 'static,
+    F: Fn(WorkerDeps, Vec<u8>) -> Fut + Send + Sync + Copy + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
     let mut backoff_secs = RECONNECT_MIN_BACKOFF_SECS;
     loop {
@@ -344,12 +345,9 @@ async fn run_outbox_relay(channel: Channel, outbox: PgOutboxStore) -> Result<(),
     let poll_interval = Duration::from_millis(OUTBOX_POLL_INTERVAL_MS);
 
     loop {
-        let outbox_claim = outbox.clone();
-        let claimed = tokio::task::spawn_blocking(move || {
-            outbox_claim.claim_batch(OUTBOX_BATCH_SIZE, OUTBOX_LEASE_SECS)
-        })
-        .await
-        .map_err(|e| format!("outbox claim_batch join error: {e}"))?;
+        let claimed = outbox
+            .claim_batch(OUTBOX_BATCH_SIZE, OUTBOX_LEASE_SECS)
+            .await;
 
         let rows = match claimed {
             Ok(rows) => rows,
@@ -412,30 +410,23 @@ async fn run_outbox_relay(channel: Channel, outbox: PgOutboxStore) -> Result<(),
             }
         }
 
-        let outbox_writeback = outbox.clone();
-        let writeback_res = tokio::task::spawn_blocking(move || {
-            if !published_ids.is_empty() {
-                if let Err(err) = outbox_writeback.mark_published(&published_ids) {
-                    eprintln!("[rabbitmq-workers] outbox mark_published failed: {err}");
-                }
+        if !published_ids.is_empty() {
+            if let Err(err) = outbox.mark_published(&published_ids).await {
+                eprintln!("[rabbitmq-workers] outbox mark_published failed: {err}");
             }
-            for (id, err_msg) in rejected_rows {
-                if let Err(err) =
-                    outbox_writeback.mark_retry_or_failed(&id, OUTBOX_MAX_ATTEMPTS, &err_msg)
-                {
-                    eprintln!("[rabbitmq-workers] outbox mark_retry_or_failed({id}) failed: {err}");
-                }
+        }
+        for (id, err_msg) in rejected_rows {
+            if let Err(err) = outbox
+                .mark_retry_or_failed(&id, OUTBOX_MAX_ATTEMPTS, &err_msg)
+                .await
+            {
+                eprintln!("[rabbitmq-workers] outbox mark_retry_or_failed({id}) failed: {err}");
             }
-            if !release_ids.is_empty() {
-                if let Err(err) = outbox_writeback.release_leases(&release_ids) {
-                    eprintln!("[rabbitmq-workers] outbox release_leases failed: {err}");
-                }
+        }
+        if !release_ids.is_empty() {
+            if let Err(err) = outbox.release_leases(&release_ids).await {
+                eprintln!("[rabbitmq-workers] outbox release_leases failed: {err}");
             }
-        })
-        .await;
-
-        if let Err(err) = writeback_res {
-            eprintln!("[rabbitmq-workers] outbox writeback join error: {err}");
         }
 
         if let Some(err) = connection_err {
@@ -474,14 +465,15 @@ fn retry_routing_key_for_attempt(queue_name: &str, retry_count: u32) -> Option<S
     Some(format!("{prefix}.{queue_name}"))
 }
 
-async fn run_queue_consumer<F>(
+async fn run_queue_consumer<F, Fut>(
     channel: Channel,
     queue_name: &'static str,
     deps: WorkerDeps,
     handler: F,
 ) -> Result<(), String>
 where
-    F: Fn(&WorkerDeps, &[u8]) -> Result<(), String> + Send + Sync + Copy + 'static,
+    F: Fn(WorkerDeps, Vec<u8>) -> Fut + Send + Sync + Copy + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
     let consumer_tag = format!("gateway-{queue_name}");
     let mut consumer = channel
@@ -499,19 +491,16 @@ where
             .map_err(|e| format!("consumer stream error on {queue_name}: {e}"))?;
         let payload_bytes = delivery.data.clone();
         let retry_count = extract_retry_count(&delivery.properties);
-        let deps_cloned = deps.clone();
-        let handler_payload = payload_bytes.clone();
 
-        let exec_res =
-            tokio::task::spawn_blocking(move || handler(&deps_cloned, &handler_payload)).await;
+        let exec_res = handler(deps.clone(), payload_bytes.clone()).await;
 
         match exec_res {
-            Ok(Ok(())) => {
+            Ok(()) => {
                 if let Err(err) = delivery.ack(BasicAckOptions::default()).await {
                     return Err(format!("basic_ack({queue_name}) failed: {err}"));
                 }
             }
-            Ok(Err(err)) => {
+            Err(err) => {
                 let is_malformed = err.starts_with("malformed payload:");
                 if !is_malformed && retry_count < MAX_CONSUMER_RETRIES {
                     if let Some(retry_rk) = retry_routing_key_for_attempt(queue_name, retry_count) {
@@ -559,12 +548,6 @@ where
                 {
                     return Err(format!("basic_nack({queue_name}) failed: {nack_err}"));
                 }
-            }
-            Err(join_err) => {
-                eprintln!("[rabbitmq-workers][{queue_name}] worker panicked: {join_err}");
-                let _ = delivery
-                    .nack(BasicNackOptions { multiple: false, requeue: false })
-                    .await;
             }
         }
     }

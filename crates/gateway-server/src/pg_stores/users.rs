@@ -42,8 +42,9 @@ impl PgUserStore {
     }
 }
 
+#[async_trait::async_trait]
 impl UserStore for PgUserStore {
-    fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
+    async fn insert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
         let username = user.username.trim();
         let email_lc = user.email.trim().to_ascii_lowercase();
         let role_code = match user.role {
@@ -68,6 +69,7 @@ impl UserStore for PgUserStore {
                 sql,
                 &[&username, &email_lc, &user.password_hash, &key_ver, &role_code],
             )
+            .await
             .map_err(|e| {
                 if e.contains("duplicate key") || e.contains("unique constraint") {
                     AuthError::UserAlreadyExists(user.username.clone())
@@ -80,7 +82,7 @@ impl UserStore for PgUserStore {
             .ok_or_else(|| AuthError::InvalidInput("insert user returned no row".to_string()))
     }
 
-    fn find_by_id(&self, user_id: &str) -> Option<UserRecord> {
+    async fn find_by_id(&self, user_id: &str) -> Option<UserRecord> {
         let uid = parse_pg_user_id(user_id).ok()?;
         let sql = "SELECT u.id::text AS id, u.username, u.email, u.password_hash, u.password_key_version, u.status, \
              EXTRACT(EPOCH FROM u.created_at)::bigint AS created_epoch, \
@@ -89,12 +91,13 @@ impl UserStore for PgUserStore {
              FROM identity.users u WHERE u.id = $1 LIMIT 1";
         self.pg
             .query_params(sql, &[&uid])
+            .await
             .ok()?
             .first()
             .map(Self::row_to_user)
     }
 
-    fn find_by_identifier(&self, username_or_email: &str) -> Option<UserRecord> {
+    async fn find_by_identifier(&self, username_or_email: &str) -> Option<UserRecord> {
         let needle = username_or_email.trim().to_ascii_lowercase();
         let sql = "SELECT u.id::text AS id, u.username, u.email, u.password_hash, u.password_key_version, u.status, \
              EXTRACT(EPOCH FROM u.created_at)::bigint AS created_epoch, \
@@ -103,12 +106,13 @@ impl UserStore for PgUserStore {
              FROM identity.users u WHERE lower(u.username) = $1 OR lower(u.email) = $1 LIMIT 1";
         self.pg
             .query_params(sql, &[&needle])
+            .await
             .ok()?
             .first()
             .map(Self::row_to_user)
     }
 
-    fn list_users(&self) -> Vec<UserRecord> {
+    async fn list_users(&self) -> Vec<UserRecord> {
         let sql = "SELECT u.id::text AS id, u.username, u.email, u.password_hash, u.password_key_version, u.status, \
              EXTRACT(EPOCH FROM u.created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM u.updated_at)::bigint AS updated_epoch, \
@@ -116,13 +120,14 @@ impl UserStore for PgUserStore {
              FROM identity.users u ORDER BY u.id ASC";
         self.pg
             .query_params(sql, &[])
+            .await
             .unwrap_or_default()
             .iter()
             .map(Self::row_to_user)
             .collect()
     }
 
-    fn update_password(
+    async fn update_password(
         &self,
         user_id: &str,
         new_password_hash: String,
@@ -136,12 +141,14 @@ impl UserStore for PgUserStore {
              WHERE id = $3";
         self.pg
             .execute_params(sql, &[&new_password_hash, &kv, &uid])
+            .await
             .map_err(AuthError::InvalidInput)?;
         self.find_by_id(user_id)
+            .await
             .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))
     }
 
-    fn update_role(
+    async fn update_role(
         &self,
         user_id: &str,
         role: Role,
@@ -158,18 +165,21 @@ impl UserStore for PgUserStore {
                 "DELETE FROM identity.user_roles WHERE user_id = $1",
                 &[&uid],
             )
+            .await
             .map_err(AuthError::InvalidInput)?;
         self.pg
             .execute_params(
                 "INSERT INTO identity.user_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
                 &[&uid, &role_code],
             )
+            .await
             .map_err(AuthError::InvalidInput)?;
         self.find_by_id(user_id)
+            .await
             .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))
     }
 
-    fn ping(&self) -> Result<(), String> {
-        self.pg.ping()
+    async fn ping(&self) -> Result<(), String> {
+        self.pg.ping().await
     }
 }

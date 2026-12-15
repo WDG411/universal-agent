@@ -1,32 +1,34 @@
-//! Incremental OpenAI-compatible SSE streaming client backed by `reqwest::blocking::Client`.
+//! Incremental async OpenAI-compatible SSE streaming client backed by `reqwest::Client`
+//! and `futures_util::StreamExt`.
 //!
 //! Features:
-//! - True line-by-line incremental SSE parsing via `reqwest::blocking::Response` + `BufReader::lines()`.
+//! - True line-by-line incremental SSE parsing via `reqwest::Response::bytes_stream()`.
 //! - Strict separation of `delta.reasoning_content` (`ReasoningDelta`), `delta.content`
 //!   (`ContentDelta`), `delta.tool_calls` (`ToolCallDelta`), `usage` (`Usage`), and `Done`.
 //! - Hard cancellation: when `on_event` returns `false`, immediately breaks and drops the
-//!   reader/response and returns a cancelled [`StreamChatSummary`].
+//!   stream/response and returns a cancelled [`StreamChatSummary`].
 //! - Full parameter passthrough: `temperature`, `max_tokens`, `disable_thinking`, and optional
 //!   OpenAI `tools` JSON definitions.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
 use std::sync::OnceLock;
 use std::time::Duration;
+
+use futures_util::StreamExt;
 
 use crate::json::{json_string, parse_json, JsonValue};
 use crate::llm::{LlmChatMessage, UpstreamChatTarget};
 
-fn stream_http_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+fn stream_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(8)
             .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(30))
             .build()
-            .expect("failed to initialize llm_stream reqwest blocking client")
+            .expect("failed to initialize llm_stream reqwest async client")
     })
 }
 
@@ -411,12 +413,13 @@ fn apply_event_to_state(
     }
 }
 
-/// Streams an OpenAI-compatible `/chat/completions` response incrementally line-by-line.
+/// Streams an OpenAI-compatible `/chat/completions` response incrementally line-by-line
+/// over async `reqwest::Response::bytes_stream()`.
 ///
 /// Calls `on_event` immediately as each SSE `data:` frame is received. If `on_event` returns
-/// `false`, the underlying `curl` child process is immediately killed (hard cancel) and a
-/// [`StreamChatSummary`] with `cancelled = true` is returned.
-pub fn stream_chat_completion_incremental<F>(
+/// `false`, the stream is immediately dropped (hard cancel) and a [`StreamChatSummary`] with
+/// `cancelled = true` is returned.
+pub async fn stream_chat_completion_incremental<F>(
     req: &StreamChatRequest,
     mut on_event: F,
 ) -> Result<StreamChatSummary, String>
@@ -447,11 +450,12 @@ where
     let resp = req_builder
         .body(payload)
         .send()
+        .await
         .map_err(|e| format!("上游模型请求失败: {}", e))?;
 
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().unwrap_or_default();
+        let body = resp.text().await.unwrap_or_default();
         if let Ok(val) = parse_json(body.trim()) {
             if let Some(err_msg) = extract_upstream_error(&val) {
                 return Err(format!("上游模型报错: {}", err_msg));
@@ -465,7 +469,8 @@ where
         });
     }
 
-    let reader = BufReader::new(resp);
+    let mut stream = resp.bytes_stream();
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
 
     let mut content = String::new();
     let mut reasoning_content = String::new();
@@ -476,13 +481,10 @@ where
     let mut finish_reason = String::new();
     let mut done_emitted = false;
     let mut cancelled = false;
+    let mut reached_done = false;
     let mut raw_non_sse = String::new();
 
-    for line_res in reader.lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(e) => return Err(format!("读取上游流失败: {}", e)),
-        };
+    let mut process_line = |line: &str| -> Result<(bool, bool), String> {
         let trimmed = line.trim();
         if trimmed.is_empty()
             || trimmed.starts_with(':')
@@ -490,9 +492,11 @@ where
             || trimmed.starts_with("id:")
             || trimmed.starts_with("retry:")
         {
-            continue;
+            return Ok((false, false));
         }
 
+        let mut line_cancelled = false;
+        let mut line_done = false;
         if let Some(data_raw) = trimmed.strip_prefix("data:") {
             let data = data_raw.trim();
             if data != "[DONE]" {
@@ -522,22 +526,42 @@ where
                     &mut finish_reason,
                 );
                 if !on_event(ev) {
-                    cancelled = true;
+                    line_cancelled = true;
                     break;
                 }
             }
 
-            if cancelled {
-                break;
-            }
-
             if data == "[DONE]" {
-                break;
+                line_done = true;
             }
         } else {
             raw_non_sse.push_str(trimmed);
             raw_non_sse.push('\n');
         }
+        Ok((line_cancelled, line_done))
+    };
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("读取上游流失败: {}", e))?;
+        line_buf.extend_from_slice(&chunk);
+        while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = line_buf.drain(..=nl_pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            let (c, d) = process_line(&line)?;
+            cancelled |= c;
+            reached_done |= d;
+            if cancelled || reached_done {
+                break;
+            }
+        }
+        if cancelled || reached_done {
+            break;
+        }
+    }
+    if !cancelled && !reached_done && !line_buf.is_empty() {
+        let line = String::from_utf8_lossy(&line_buf);
+        let (c, _) = process_line(&line)?;
+        cancelled |= c;
     }
 
     if cancelled {

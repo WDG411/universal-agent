@@ -11,12 +11,14 @@ use crate::modules::llm_stream::{
 
 use super::{PreparedChatTurn, TurnPersistMode, TurnPrepareContext};
 
-fn resolve_admin_system_prompt(
+async fn resolve_admin_system_prompt(
     pg: &crate::pg::PgClient,
     voice_mode: bool,
     preferred_role: &str,
 ) -> Option<String> {
-    let rec = crate::modules::console_pg::get_setting(pg, "system_prompts").ok()??;
+    let rec = crate::modules::console_pg::get_setting(pg, "system_prompts")
+        .await
+        .ok()??;
     let crate::json::JsonValue::Object(obj) = parse_json(&rec.value_json).ok()? else {
         return None;
     };
@@ -41,7 +43,7 @@ fn resolve_admin_system_prompt(
 }
 
 impl GatewayApp {
-    pub(crate) fn prepare_chat_stream_turn(
+    pub(crate) async fn prepare_chat_stream_turn(
         &self,
         req: &HttpRequest,
         conv_id: &str,
@@ -57,26 +59,27 @@ impl GatewayApp {
                 force_voice_mode: false,
             },
         )
+        .await
     }
 
-    pub(crate) fn prepare_chat_turn_from_json(
+    pub(crate) async fn prepare_chat_turn_from_json(
         &self,
         req: &HttpRequest,
         json: &crate::json::JsonValue,
         ctx: TurnPrepareContext<'_>,
     ) -> Result<PreparedChatTurn, HttpResponse> {
-        let principal = self.authenticate(req)?;
+        let principal = self.authenticate(req).await?;
         let is_admin = principal.role == Role::Admin;
         let check_conv = match ctx.persist_mode {
             TurnPersistMode::PersistUserMessage => true,
             TurnPersistMode::DryRunWarmup => !ctx.conv_id.is_empty(),
         };
         if check_conv {
-            if let Err(e) = self.conversations.get_conversation_for_user(
-                ctx.conv_id,
-                &principal.user_id,
-                is_admin,
-            ) {
+            if let Err(e) = self
+                .conversations
+                .get_conversation_for_user(ctx.conv_id, &principal.user_id, is_admin)
+                .await
+            {
                 let code = if matches!(e, ConversationError::Forbidden) {
                     403
                 } else {
@@ -139,6 +142,7 @@ impl GatewayApp {
         let bindings = self
             .model_catalog
             .list_role_bindings(&principal.user_id)
+            .await
             .unwrap_or_default();
         let chitchat_model_id = bindings
             .iter()
@@ -183,6 +187,7 @@ impl GatewayApp {
         let (chosen_model, target) = self
             .model_catalog
             .resolve_chat_target(&principal.user_id, effective_requested)
+            .await
             .map_err(|msg| HttpResponse::error(400, "NO_MODEL_CONFIGURED", &msg))?;
 
         let (user_msg_id, raw_messages, is_first_turn) = match ctx.persist_mode {
@@ -190,8 +195,9 @@ impl GatewayApp {
                 let user_msg = self
                     .conversations
                     .add_message(ctx.conv_id, "user", content)
+                    .await
                     .map_err(|e| HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()))?;
-                let raw = self.conversations.get_messages(ctx.conv_id);
+                let raw = self.conversations.get_messages(ctx.conv_id).await;
                 let first = raw.len() <= 2;
                 (Some(user_msg.id), raw, first)
             }
@@ -199,7 +205,7 @@ impl GatewayApp {
                 let raw = if ctx.conv_id.is_empty() {
                     Vec::new()
                 } else {
-                    self.conversations.get_messages(ctx.conv_id)
+                    self.conversations.get_messages(ctx.conv_id).await
                 };
                 (None, raw, false)
             }
@@ -218,9 +224,11 @@ impl GatewayApp {
                 .filter(|s| !s.is_empty())
                 .is_some();
             let admin_prompt = if !has_custom {
-                self.pg.as_ref().and_then(|pg| {
-                    resolve_admin_system_prompt(pg, voice_mode, &turn_state.preferred_role)
-                })
+                if let Some(pg) = self.pg.as_ref() {
+                    resolve_admin_system_prompt(pg, voice_mode, &turn_state.preferred_role).await
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -231,20 +239,23 @@ impl GatewayApp {
             };
             // Hot long-term memory recall from Redis (<5ms) with PG fallback & cache backfill.
             if !voice_mode {
-                let mut memories = self.redis_cache.get_user_memories(&principal.user_id);
+                let mut memories = self.redis_cache.get_user_memories(&principal.user_id).await;
                 if memories.is_empty() {
                     if let (Some(ref pg), Ok(uid)) = (
                         self.pg.as_ref(),
                         principal.user_id.trim().parse::<i64>(),
                     ) {
-                        if let Ok(rows) = pg.query_params(
-                            "SELECT id::text AS id, category, content \
-                             FROM memory.entries \
-                             WHERE user_id = $1 AND status = 'active' \
-                             ORDER BY importance DESC, updated_at DESC \
-                             LIMIT 6",
-                            &[&uid],
-                        ) {
+                        if let Ok(rows) = pg
+                            .query_params(
+                                "SELECT id::text AS id, category, content \
+                                 FROM memory.entries \
+                                 WHERE user_id = $1 AND status = 'active' \
+                                 ORDER BY importance DESC, updated_at DESC \
+                                 LIMIT 6",
+                                &[&uid],
+                            )
+                            .await
+                        {
                             for (idx, row) in rows.iter().enumerate() {
                                 let category = row.get_str("category");
                                 let content_val = row.get_str("content");
@@ -258,11 +269,9 @@ impl GatewayApp {
                                 } else {
                                     format!("{}.{}", category, short_id)
                                 };
-                                self.redis_cache.put_user_memory(
-                                    &principal.user_id,
-                                    &fact_key,
-                                    trimmed,
-                                );
+                                self.redis_cache
+                                    .put_user_memory(&principal.user_id, &fact_key, trimmed)
+                                    .await;
                                 memories.push((fact_key, trimmed.to_string()));
                             }
                         }
@@ -288,18 +297,23 @@ impl GatewayApp {
                         self.pg.as_ref(),
                         "",
                         &[content.to_string()],
-                    ) {
+                    )
+                    .await
+                    {
                         Ok((vecs, _dim)) => {
                             if let Some(query_vec) =
                                 vecs.into_iter().next().filter(|v| !v.is_empty())
                             {
-                                if let Ok(hits) = milvus.search_chunks(
-                                    crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
-                                    uid,
-                                    &kb_ids,
-                                    &query_vec,
-                                    4,
-                                ) {
+                                if let Ok(hits) = milvus
+                                    .search_chunks(
+                                        crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
+                                        uid,
+                                        &kb_ids,
+                                        &query_vec,
+                                        4,
+                                    )
+                                    .await
+                                {
                                     if !hits.is_empty() {
                                         sys_prompt.push_str("\n\n[参考知识库片段]\n");
                                         for (idx, hit) in hits.iter().enumerate() {
@@ -401,21 +415,25 @@ impl GatewayApp {
         title_req.timeout_secs = 20;
 
         let conv_id_owned = conv_id.to_string();
-        let _ = std::thread::Builder::new()
-            .name("auto-title".to_string())
-            .spawn(move || {
-                if let Ok(summary) = stream_chat_completion_incremental(&title_req, |_| true) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Ok(summary) =
+                    stream_chat_completion_incremental(&title_req, |_| true).await
+                {
                     if let Some(title) =
                         ai_runtime::context::sanitize_generated_title(&summary.content)
                     {
-                        let _ = crate::modules::conversations_pg::PgConversationExt::apply_auto_title(
-                            &pg,
-                            uid,
-                            &conv_id_owned,
-                            &title,
-                        );
+                        let _ =
+                            crate::modules::conversations_pg::PgConversationExt::apply_auto_title(
+                                &pg,
+                                uid,
+                                &conv_id_owned,
+                                &title,
+                            )
+                            .await;
                     }
                 }
             });
+        }
     }
 }

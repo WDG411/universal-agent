@@ -1,10 +1,10 @@
-//! Production Milvus v2 REST API client (`/v2/vectordb/...`) using `reqwest::blocking::Client`
+//! Production async Milvus v2 REST API client (`/v2/vectordb/...`) using `reqwest::Client`
 //! with multi-tenant collection management, vector search, OpenAI-compatible embeddings,
 //! and a deterministic L2-normalized n-gram embedding fallback.
 
 use std::time::Duration;
 
-use reqwest::blocking::Client;
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -37,7 +37,7 @@ pub struct MilvusSearchHit {
     pub score: f32,
 }
 
-/// Production Milvus v2 REST client backed by a persistent `reqwest::blocking::Client` pool.
+/// Production Milvus v2 REST client backed by a persistent async `reqwest::Client` pool.
 #[derive(Clone)]
 pub struct MilvusV2Client {
     http: Client,
@@ -95,7 +95,7 @@ impl MilvusV2Client {
 
     /// Ensure the collection exists with the standard multi-tenant chunk schema,
     /// AUTOINDEX COSINE index on `dense_vector`, and is loaded into memory.
-    pub fn ensure_collection(&self, collection: &str, dim: usize) -> Result<(), String> {
+    pub async fn ensure_collection(&self, collection: &str, dim: usize) -> Result<(), String> {
         if collection.trim().is_empty() {
             return Err("milvus collection name must not be empty".to_string());
         }
@@ -103,10 +103,12 @@ impl MilvusV2Client {
             return Err("milvus vector dimension must be greater than 0".to_string());
         }
 
-        let has_resp = self.post_json(
-            "/v2/vectordb/collections/has",
-            &json!({ "collectionName": collection }),
-        )?;
+        let has_resp = self
+            .post_json(
+                "/v2/vectordb/collections/has",
+                &json!({ "collectionName": collection }),
+            )
+            .await?;
         let exists = has_resp
             .get("data")
             .and_then(|d| d.get("has"))
@@ -169,16 +171,18 @@ impl MilvusV2Client {
             ]
         });
 
-        self.post_json("/v2/vectordb/collections/create", &create_body)?;
+        self.post_json("/v2/vectordb/collections/create", &create_body)
+            .await?;
         self.post_json(
             "/v2/vectordb/collections/load",
             &json!({ "collectionName": collection }),
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
     /// Upsert document chunk records into `collection`.
-    pub fn upsert_chunks(
+    pub async fn upsert_chunks(
         &self,
         collection: &str,
         records: &[MilvusChunkRecord],
@@ -190,7 +194,9 @@ impl MilvusV2Client {
             "collectionName": collection,
             "data": records,
         });
-        let resp = self.post_json("/v2/vectordb/entities/upsert", &body)?;
+        let resp = self
+            .post_json("/v2/vectordb/entities/upsert", &body)
+            .await?;
         let count = resp
             .get("data")
             .and_then(|d| d.get("upsertCount"))
@@ -201,7 +207,7 @@ impl MilvusV2Client {
     }
 
     /// Perform multi-tenant vector search filtered strictly by `user_id` and `kb_ids`.
-    pub fn search_chunks(
+    pub async fn search_chunks(
         &self,
         collection: &str,
         user_id: i64,
@@ -231,7 +237,9 @@ impl MilvusV2Client {
             }
         });
 
-        let resp = self.post_json("/v2/vectordb/entities/search", &body)?;
+        let resp = self
+            .post_json("/v2/vectordb/entities/search", &body)
+            .await?;
         let rows = resp
             .get("data")
             .and_then(Value::as_array)
@@ -289,7 +297,7 @@ impl MilvusV2Client {
     }
 
     /// Delete entities matching an arbitrary Milvus filter expression.
-    pub fn delete_by_filter(&self, collection: &str, filter: &str) -> Result<usize, String> {
+    pub async fn delete_by_filter(&self, collection: &str, filter: &str) -> Result<usize, String> {
         if filter.trim().is_empty() {
             return Err("milvus delete filter must not be empty".to_string());
         }
@@ -297,7 +305,9 @@ impl MilvusV2Client {
             "collectionName": collection,
             "filter": filter,
         });
-        let resp = self.post_json("/v2/vectordb/entities/delete", &body)?;
+        let resp = self
+            .post_json("/v2/vectordb/entities/delete", &body)
+            .await?;
         let count = resp
             .get("data")
             .and_then(|d| d.get("deleteCount"))
@@ -308,15 +318,15 @@ impl MilvusV2Client {
     }
 
     /// Delete all chunks belonging to a specific document ID.
-    pub fn delete_by_doc_id(&self, collection: &str, doc_id: &str) -> Result<usize, String> {
+    pub async fn delete_by_doc_id(&self, collection: &str, doc_id: &str) -> Result<usize, String> {
         let filter = format!("doc_id == \"{}\"", escape_milvus_str(doc_id));
-        self.delete_by_filter(collection, &filter)
+        self.delete_by_filter(collection, &filter).await
     }
 
     /// Delete all chunks belonging to a specific knowledge base ID.
-    pub fn delete_by_kb_id(&self, collection: &str, kb_id: &str) -> Result<usize, String> {
+    pub async fn delete_by_kb_id(&self, collection: &str, kb_id: &str) -> Result<usize, String> {
         let filter = format!("kb_id == \"{}\"", escape_milvus_str(kb_id));
-        self.delete_by_filter(collection, &filter)
+        self.delete_by_filter(collection, &filter).await
     }
 
     /// Associated helper forwarding to [`deterministic_text_embedding`].
@@ -325,7 +335,7 @@ impl MilvusV2Client {
     }
 
     /// Generate dense embeddings via an OpenAI / DashScope-compatible `/v1/embeddings` API.
-    pub fn embed_texts_openai(
+    pub async fn embed_texts_openai(
         &self,
         base_url: &str,
         api_key: &str,
@@ -360,9 +370,10 @@ impl MilvusV2Client {
 
         let resp = req
             .send()
+            .await
             .map_err(|e| format!("embeddings request to {} failed: {}", url, e))?;
         let status = resp.status().as_u16();
-        let text = resp.text().unwrap_or_default();
+        let text = resp.text().await.unwrap_or_default();
         if !(200..300).contains(&status) {
             return Err(format!(
                 "embeddings API {} returned status {}: {}",
@@ -406,7 +417,54 @@ impl MilvusV2Client {
         Ok(vectors)
     }
 
-    fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
+    /// Delete entities by primary ID list asynchronously.
+    pub async fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let quoted: Vec<String> = ids
+            .iter()
+            .map(|id| format!("\"{}\"", escape_milvus_str(id)))
+            .collect();
+        let filter = format!("id in [{}]", quoted.join(", "));
+        let body = json!({
+            "collectionName": collection,
+            "filter": filter,
+        });
+        let resp = self
+            .post_json("/v2/vectordb/entities/delete", &body)
+            .await?;
+        let count = resp
+            .get("data")
+            .and_then(|d| d.get("deleteCount"))
+            .and_then(Value::as_u64)
+            .map(|c| c as usize)
+            .unwrap_or(ids.len());
+        Ok(count)
+    }
+
+    /// Probe `/healthz` asynchronously.
+    pub async fn health_check(&self) -> Result<(), String> {
+        let url = format!("{}/healthz", self.health_endpoint);
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("milvus health check failed ({}): {}", url, e))?;
+        let status = resp.status().as_u16();
+        if (200..300).contains(&status) {
+            Ok(())
+        } else {
+            let body = resp.text().await.unwrap_or_default();
+            Err(format!(
+                "milvus health check returned status {}: {}",
+                status, body
+            ))
+        }
+    }
+
+    async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
         let url = format!("{}{}", self.api_endpoint, path);
         let mut req = self
             .http
@@ -420,9 +478,10 @@ impl MilvusV2Client {
 
         let resp = req
             .send()
+            .await
             .map_err(|e| format!("milvus POST {} failed: {}", url, e))?;
         let status = resp.status().as_u16();
-        let raw = resp.text().unwrap_or_default();
+        let raw = resp.text().await.unwrap_or_default();
         if !(200..300).contains(&status) {
             return Err(format!(
                 "milvus POST {} returned HTTP {}: {}",
@@ -448,58 +507,25 @@ impl MilvusV2Client {
     }
 }
 
+#[async_trait::async_trait]
 impl MilvusClient for MilvusV2Client {
-    fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
-        if ids.is_empty() {
-            return Ok(0);
-        }
-        let quoted: Vec<String> = ids
-            .iter()
-            .map(|id| format!("\"{}\"", escape_milvus_str(id)))
-            .collect();
-        let filter = format!("id in [{}]", quoted.join(", "));
-        let body = json!({
-            "collectionName": collection,
-            "filter": filter,
-        });
-        let resp = self.post_json("/v2/vectordb/entities/delete", &body)?;
-        let count = resp
-            .get("data")
-            .and_then(|d| d.get("deleteCount"))
-            .and_then(Value::as_u64)
-            .map(|c| c as usize)
-            .unwrap_or(ids.len());
-        Ok(count)
+    async fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
+        MilvusV2Client::delete_entities(self, collection, ids).await
     }
 
-    fn health_check(&self) -> Result<(), String> {
-        let url = format!("{}/healthz", self.health_endpoint);
-        let resp = self
-            .http
-            .get(&url)
-            .send()
-            .map_err(|e| format!("milvus health check failed ({}): {}", url, e))?;
-        let status = resp.status().as_u16();
-        if (200..300).contains(&status) {
-            Ok(())
-        } else {
-            let body = resp.text().unwrap_or_default();
-            Err(format!(
-                "milvus health check returned status {}: {}",
-                status, body
-            ))
-        }
+    async fn health_check(&self) -> Result<(), String> {
+        MilvusV2Client::health_check(self).await
     }
 }
 
 /// Resolve a configured OpenAI-compatible embedding endpoint (env or PG `model_catalog`)
 /// and embed `texts`, returning `(vectors, dimension)` with deterministic fallback.
-pub fn embed_texts_with_fallback(
+pub async fn embed_texts_with_fallback(
     pg: Option<&crate::pg::PgClient>,
     model_hint: &str,
     texts: &[String],
 ) -> (Vec<Vec<f32>>, usize) {
-    crate::http_knowledge::embed_texts_with_fallback(pg, model_hint, texts)
+    crate::http_knowledge::embed_texts_with_fallback(pg, model_hint, texts).await
 }
 
 /// Deterministic L2-normalized hashed n-gram text embedding fallback.

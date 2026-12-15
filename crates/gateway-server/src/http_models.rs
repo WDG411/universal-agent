@@ -34,20 +34,22 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_list_models(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_list_models(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
         let platforms = self
             .model_catalog
             .list_platforms(&principal.user_id)
+            .await
             .unwrap_or_default();
         let pmap: std::collections::BTreeMap<_, _> =
             platforms.into_iter().map(|p| (p.id.clone(), p)).collect();
         let items: Vec<String> = self
             .model_catalog
             .list_models(&principal.user_id, false)
+            .await
             .unwrap_or_default()
             .iter()
             .filter(|m| m.kind == "chat")
@@ -56,8 +58,8 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", items.join(",")))
     }
 
-    pub(crate) fn handle_admin_list_models(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_admin_list_models(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -67,12 +69,14 @@ impl GatewayApp {
         let platforms = self
             .model_catalog
             .list_platforms(&principal.user_id)
+            .await
             .unwrap_or_default();
         let pmap: std::collections::BTreeMap<_, _> =
             platforms.into_iter().map(|p| (p.id.clone(), p)).collect();
         let items: Vec<String> = self
             .model_catalog
             .list_models(&principal.user_id, true)
+            .await
             .unwrap_or_default()
             .iter()
             .map(|m| Self::user_model_web_json(m, &pmap))
@@ -80,8 +84,8 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", items.join(",")))
     }
 
-    pub(crate) fn handle_admin_toggle_model(&self, req: &HttpRequest, model_id: &str) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_admin_toggle_model(&self, req: &HttpRequest, model_id: &str) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -93,20 +97,22 @@ impl GatewayApp {
         let platforms = self
             .model_catalog
             .list_platforms(&principal.user_id)
+            .await
             .unwrap_or_default();
         let pmap: std::collections::BTreeMap<_, _> =
             platforms.into_iter().map(|p| (p.id.clone(), p)).collect();
         match self
             .model_catalog
             .set_model_enabled(&principal.user_id, model_id, enabled)
+            .await
         {
             Ok(m) => HttpResponse::json(200, Self::user_model_web_json(&m, &pmap)),
             Err(e) => HttpResponse::error(404, "MODEL_NOT_FOUND", &e),
         }
     }
 
-    pub(crate) fn handle_models_console_list(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_models_console_list(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -120,17 +126,18 @@ impl GatewayApp {
             None
         };
 
-        let platforms = match self.model_catalog.list_platforms(&principal.user_id) {
+        let platforms = match self.model_catalog.list_platforms(&principal.user_id).await {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
-        let models = match self.model_catalog.list_models(&principal.user_id, true) {
+        let models = match self.model_catalog.list_models(&principal.user_id, true).await {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
         let bindings = self
             .model_catalog
             .list_role_bindings(&principal.user_id)
+            .await
             .unwrap_or_default();
         let binding_map: std::collections::BTreeMap<String, String> = bindings
             .into_iter()
@@ -232,18 +239,20 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_meta_models(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_meta_models(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
         let models = self
             .model_catalog
             .list_models(&principal.user_id, false)
+            .await
             .unwrap_or_default();
         let bindings = self
             .model_catalog
             .list_role_bindings(&principal.user_id)
+            .await
             .unwrap_or_default();
         let binding_map: std::collections::BTreeMap<String, String> = bindings
             .into_iter()
@@ -297,8 +306,8 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn handle_platform_create(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_platform_create(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -323,13 +332,16 @@ impl GatewayApp {
             None
         };
         let api_key = json.get_str("api_key");
-        match self.model_catalog.create_platform(
-            &principal.user_id,
-            name,
-            provider,
-            validated_url.as_deref(),
-            api_key,
-        )
+        match self
+            .model_catalog
+            .create_platform(
+                &principal.user_id,
+                name,
+                provider,
+                validated_url.as_deref(),
+                api_key,
+            )
+            .await
         {
             Ok(p) => HttpResponse::json(
                 201,
@@ -346,8 +358,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_platform_update(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_platform_update(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -377,14 +389,18 @@ impl GatewayApp {
             Some(crate::json::JsonValue::Null) => Some(None),
             Some(v) => Some(v.as_str()),
         };
-        match self.model_catalog.update_platform(
-            &principal.user_id,
-            id,
-            name,
-            provider,
-            validated_url.as_deref(),
-            api_key_update,
-        ) {
+        match self
+            .model_catalog
+            .update_platform(
+                &principal.user_id,
+                id,
+                name,
+                provider,
+                validated_url.as_deref(),
+                api_key_update,
+            )
+            .await
+        {
             Ok(p) => HttpResponse::json(
                 200,
                 format!(
@@ -400,8 +416,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_platform_delete(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_platform_delete(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -410,14 +426,14 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
         let id = json.get_str("id").unwrap_or("");
-        match self.model_catalog.delete_platform(&principal.user_id, id) {
+        match self.model_catalog.delete_platform(&principal.user_id, id).await {
             Ok(()) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(404, "PLATFORM_NOT_FOUND", &e),
         }
     }
 
-    pub(crate) fn handle_model_create(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_model_create(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -434,18 +450,22 @@ impl GatewayApp {
         let max_tokens = json.get_u64("max_tokens").map(|v| v as u32);
         let disable_thinking = json.get_bool("disable_thinking").unwrap_or(false);
         let dimensions = json.get_u64("dimensions").map(|v| v as u32);
-        match self.model_catalog.create_model(
-            &principal.user_id,
-            display_name,
-            upstream_name,
-            platform_id,
-            kind,
-            enabled,
-            temperature,
-            max_tokens,
-            disable_thinking,
-            dimensions,
-        ) {
+        match self
+            .model_catalog
+            .create_model(
+                &principal.user_id,
+                display_name,
+                upstream_name,
+                platform_id,
+                kind,
+                enabled,
+                temperature,
+                max_tokens,
+                disable_thinking,
+                dimensions,
+            )
+            .await
+        {
             Ok(m) => HttpResponse::json(
                 201,
                 format!(
@@ -462,8 +482,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_model_update(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_model_update(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -490,7 +510,7 @@ impl GatewayApp {
         if let Some(ref pg) = self.pg {
             if patch.enabled == Some(false) {
                 if let Err(err) =
-                    ModelReferenceGuard::check_can_delete_or_disable(pg, &principal.user_id, id)
+                    ModelReferenceGuard::check_can_delete_or_disable(pg, &principal.user_id, id).await
                 {
                     if err.starts_with("MODEL_IN_USE") {
                         return HttpResponse::error(409, "MODEL_IN_USE", &err);
@@ -498,7 +518,7 @@ impl GatewayApp {
                     return HttpResponse::error(500, "DB_ERROR", &err);
                 }
             }
-            return match models_ext::patch_user_model(pg, &principal.user_id, &patch) {
+            return match models_ext::patch_user_model(pg, &principal.user_id, &patch).await {
                 Ok(res) => HttpResponse::json(
                     200,
                     format!(
@@ -525,6 +545,7 @@ impl GatewayApp {
                 return match self
                     .model_catalog
                     .set_model_enabled(&principal.user_id, id, en)
+                    .await
                 {
                     Ok(m) => HttpResponse::json(
                         200,
@@ -539,19 +560,23 @@ impl GatewayApp {
                 };
             }
         }
-        match self.model_catalog.update_model(
-            &principal.user_id,
-            id,
-            patch.display_name.as_deref().unwrap_or(""),
-            patch.upstream_name.as_deref().unwrap_or(""),
-            patch.platform_id.as_deref().unwrap_or(""),
-            patch.kind.as_deref().unwrap_or("chat"),
-            patch.enabled.unwrap_or(true),
-            patch.temperature,
-            patch.max_tokens,
-            patch.disable_thinking.unwrap_or(false),
-            patch.dimensions,
-        ) {
+        match self
+            .model_catalog
+            .update_model(
+                &principal.user_id,
+                id,
+                patch.display_name.as_deref().unwrap_or(""),
+                patch.upstream_name.as_deref().unwrap_or(""),
+                patch.platform_id.as_deref().unwrap_or(""),
+                patch.kind.as_deref().unwrap_or("chat"),
+                patch.enabled.unwrap_or(true),
+                patch.temperature,
+                patch.max_tokens,
+                patch.disable_thinking.unwrap_or(false),
+                patch.dimensions,
+            )
+            .await
+        {
             Ok(m) => HttpResponse::json(
                 200,
                 format!(
@@ -565,8 +590,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_model_delete(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_model_delete(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -577,7 +602,7 @@ impl GatewayApp {
         let id = json.get_str("id").unwrap_or("");
         if let Some(ref pg) = self.pg {
             if let Err(err) =
-                ModelReferenceGuard::check_can_delete_or_disable(pg, &principal.user_id, id)
+                ModelReferenceGuard::check_can_delete_or_disable(pg, &principal.user_id, id).await
             {
                 if err.starts_with("MODEL_IN_USE") {
                     return HttpResponse::error(409, "MODEL_IN_USE", &err);
@@ -585,14 +610,14 @@ impl GatewayApp {
                 return HttpResponse::error(500, "DB_ERROR", &err);
             }
         }
-        match self.model_catalog.delete_model(&principal.user_id, id) {
+        match self.model_catalog.delete_model(&principal.user_id, id).await {
             Ok(()) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(404, "MODEL_NOT_FOUND", &e),
         }
     }
 
-    pub(crate) fn handle_model_set_role(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_model_set_role(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -605,14 +630,15 @@ impl GatewayApp {
         match self
             .model_catalog
             .set_role_binding(&principal.user_id, role, model_id)
+            .await
         {
             Ok(()) => HttpResponse::json(200, r#"{"ok":true}"#.to_string()),
             Err(e) => HttpResponse::error(400, "INVALID_ROLE", &e),
         }
     }
 
-    pub(crate) fn handle_save_credential(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_save_credential(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -641,8 +667,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_get_credentials(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_get_credentials(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };

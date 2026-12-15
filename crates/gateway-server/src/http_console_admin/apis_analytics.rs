@@ -56,11 +56,11 @@ impl GatewayApp {
     // 05-Console Managed APIs
     // ========================================================================
 
-    fn load_managed_api_states(&self) -> (BTreeMap<String, bool>, Option<String>) {
+    async fn load_managed_api_states(&self) -> (BTreeMap<String, bool>, Option<String>) {
         let mut map = BTreeMap::new();
         let mut updated_iso = None;
         if let Some(ref pg) = self.pg {
-            if let Ok(Some(rec)) = console_pg::get_setting(pg, "managed_apis") {
+            if let Ok(Some(rec)) = console_pg::get_setting(pg, "managed_apis").await {
                 if rec.updated_at > 0 {
                     updated_iso = Some(format_unix_iso(rec.updated_at));
                 }
@@ -72,22 +72,22 @@ impl GatewayApp {
                     }
                 }
             }
-            if let Ok(reg_enabled) = console_pg::is_registration_enabled(pg) {
+            if let Ok(reg_enabled) = console_pg::is_registration_enabled(pg).await {
                 map.insert("auth_register".to_string(), reg_enabled);
             }
         }
         (map, updated_iso)
     }
 
-    pub(crate) fn handle_console_list_apis(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_list_apis(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
         if let Err(resp) = require_admin(&principal) {
             return resp;
         }
-        let (overrides, updated_iso) = self.load_managed_api_states();
+        let (overrides, updated_iso) = self.load_managed_api_states().await;
         let rows: Vec<String> = DEFAULT_MANAGED_APIS
             .iter()
             .map(|spec| {
@@ -107,8 +107,8 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
 
-    pub(crate) fn handle_console_toggle_api(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_toggle_api(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -128,7 +128,7 @@ impl GatewayApp {
             Some(s) => s,
             None => return HttpResponse::error(404, "API_NOT_FOUND", "unknown managed api key"),
         };
-        let (mut states, _) = self.load_managed_api_states();
+        let (mut states, _) = self.load_managed_api_states().await;
         states.insert(spec.key.to_string(), enabled);
         let mut updated_iso = Some(format_unix_iso(unix_now_secs()));
         if let Some(ref pg) = self.pg {
@@ -138,7 +138,7 @@ impl GatewayApp {
                 .map(|(k, v)| format!("{}:{}", json_string(k), if *v { "true" } else { "false" }))
                 .collect();
             let val_json = format!("{{{}}}", pairs.join(","));
-            if let Ok(rec) = console_pg::upsert_setting(pg, "managed_apis", &val_json, actor_uid) {
+            if let Ok(rec) = console_pg::upsert_setting(pg, "managed_apis", &val_json, actor_uid).await {
                 updated_iso = Some(format_unix_iso(rec.updated_at));
             }
             if spec.key == "auth_register" {
@@ -147,7 +147,7 @@ impl GatewayApp {
                     "registration_enabled",
                     if enabled { "true" } else { "false" },
                     actor_uid,
-                );
+                ).await;
             }
         }
         HttpResponse::json(
@@ -169,8 +169,8 @@ impl GatewayApp {
     // 06-Console Analytics Dashboard (Real PG Aggregates)
     // ========================================================================
 
-    pub(crate) fn handle_console_analytics_overview(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_console_analytics_overview(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -182,7 +182,7 @@ impl GatewayApp {
             .filter(|d| *d == 7 || *d == 14 || *d == 30)
             .unwrap_or(7);
         let generated_at = format_unix_iso(unix_now_secs());
-        let redis_connected = self.streams.ping().is_ok();
+        let redis_connected = self.streams.ping().await.is_ok();
 
         let (
             total_users,
@@ -213,35 +213,36 @@ impl GatewayApp {
             top_users_json,
             daily_series_json,
         ) = if let Some(ref pg) = self.pg {
-            let tu = pg_count(pg, "SELECT COUNT(*) AS cnt FROM identity.users");
-            let au = pg_count(pg, "SELECT COUNT(*) AS cnt FROM identity.users WHERE status = 'active'");
+            let tu = pg_count(pg, "SELECT COUNT(*) AS cnt FROM identity.users").await;
+            let au = pg_count(pg, "SELECT COUNT(*) AS cnt FROM identity.users WHERE status = 'active'").await;
             let asess = pg_count(
                 pg,
                 "SELECT COUNT(*) AS cnt FROM identity.refresh_sessions WHERE revoked_at IS NULL AND expires_at > NOW()",
-            );
-            let tth = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.threads");
-            let truns = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs");
-            let tkbs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.bases");
-            let tdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents");
-            let rdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'ready'");
-            let pdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'processing'");
-            let udocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'uploaded'");
-            let fdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'failed'");
-            let email = pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.mail_accounts WHERE enabled = true");
-            let pann = pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.announcements WHERE published = true");
-            let pchunks = pg_count(pg, "SELECT COALESCE(SUM(parent_chunks), 0)::bigint AS cnt FROM knowledge.documents");
-            let cchunks = pg_count(pg, "SELECT COALESCE(SUM(child_chunks), 0)::bigint AS cnt FROM knowledge.documents");
-            let sbytes = pg_count(pg, "SELECT COALESCE(SUM(size_bytes), 0)::bigint AS cnt FROM knowledge.documents");
-            let tmodels = pg_count(pg, "SELECT COUNT(*) AS cnt FROM llm.models");
-            let tplats = pg_count(pg, "SELECT COUNT(*) AS cnt FROM llm.platforms");
-            let rcomp = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'completed'");
-            let rint = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'interrupted'");
-            let rcan = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'cancelled'");
-            let rerr = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'error'");
-            let rrun = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'running'");
+            ).await;
+            let tth = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.threads").await;
+            let truns = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs").await;
+            let tkbs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.bases").await;
+            let tdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents").await;
+            let rdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'ready'").await;
+            let pdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'processing'").await;
+            let udocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'uploaded'").await;
+            let fdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'failed'").await;
+            let email = pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.mail_accounts WHERE enabled = true").await;
+            let pann = pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.announcements WHERE published = true").await;
+            let pchunks = pg_count(pg, "SELECT COALESCE(SUM(parent_chunks), 0)::bigint AS cnt FROM knowledge.documents").await;
+            let cchunks = pg_count(pg, "SELECT COALESCE(SUM(child_chunks), 0)::bigint AS cnt FROM knowledge.documents").await;
+            let sbytes = pg_count(pg, "SELECT COALESCE(SUM(size_bytes), 0)::bigint AS cnt FROM knowledge.documents").await;
+            let tmodels = pg_count(pg, "SELECT COUNT(*) AS cnt FROM llm.models").await;
+            let tplats = pg_count(pg, "SELECT COUNT(*) AS cnt FROM llm.platforms").await;
+            let rcomp = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'completed'").await;
+            let rint = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'interrupted'").await;
+            let rcan = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'cancelled'").await;
+            let rerr = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'error'").await;
+            let rrun = pg_count(pg, "SELECT COUNT(*) AS cnt FROM chat.runs WHERE status = 'running'").await;
 
             let mk_rows = pg
                 .query_params("SELECT kind AS key, COUNT(*) AS cnt FROM llm.models GROUP BY kind ORDER BY cnt DESC", &[])
+                .await
                 .unwrap_or_default();
             let mk_json: Vec<String> = mk_rows
                 .iter()
@@ -256,6 +257,7 @@ impl GatewayApp {
 
             let pr_rows = pg
                 .query_params("SELECT provider AS key, COUNT(*) AS cnt FROM llm.platforms GROUP BY provider ORDER BY cnt DESC", &[])
+                .await
                 .unwrap_or_default();
             let pr_json: Vec<String> = pr_rows
                 .iter()
@@ -277,6 +279,7 @@ impl GatewayApp {
                      FROM identity.users u ORDER BY run_count DESC, thread_count DESC LIMIT 10",
                     &[],
                 )
+                .await
                 .unwrap_or_default();
             let top_json: Vec<String> = top_rows
                 .iter()
@@ -292,7 +295,7 @@ impl GatewayApp {
                 })
                 .collect();
 
-            let mut metrics = console_pg::list_daily_metrics(pg, days).unwrap_or_default();
+            let mut metrics = console_pg::list_daily_metrics(pg, days).await.unwrap_or_default();
             metrics.reverse();
             let daily_json: Vec<String> = metrics
                 .iter()
@@ -322,7 +325,7 @@ impl GatewayApp {
                 daily_json.join(","),
             )
         } else {
-            let users = self.auth.user_store().list_users();
+            let users = self.auth.user_store().list_users().await;
             let tu = users.len() as i64;
             let au = users.iter().filter(|u| u.is_active).count() as i64;
             (

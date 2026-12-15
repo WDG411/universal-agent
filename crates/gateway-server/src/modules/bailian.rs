@@ -258,26 +258,27 @@ struct RemoteLimitInfo {
     workspace_usage_limit: Option<u64>,
 }
 
-fn bailian_http_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+fn bailian_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(8)
             .tcp_keepalive(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(8))
             .build()
-            .expect("failed to initialize bailian reqwest blocking client")
+            .expect("failed to initialize bailian reqwest client")
     })
 }
 
-fn http_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static str, String)> {
+async fn http_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static str, String)> {
     let resp = bailian_http_client()
         .get(url)
         .timeout(Duration::from_secs(20))
         .header("Authorization", format!("Bearer {}", api_key.trim()))
         .header("Content-Type", "application/json")
         .send()
+        .await
         .map_err(|e| {
             (
                 502,
@@ -302,7 +303,7 @@ fn http_get_json(url: &str, api_key: &str) -> Result<JsonValue, (u16, &'static s
         ));
     }
 
-    let body = resp.text().map_err(|e| {
+    let body = resp.text().await.map_err(|e| {
         (
             502,
             "BAILIAN_CATALOG_UNREACHABLE",
@@ -361,7 +362,7 @@ fn parse_prices_json(raw_prices: Option<&JsonValue>) -> String {
     format!("[{}]", entries.join(","))
 }
 
-fn fetch_remote_models(
+async fn fetch_remote_models(
     root: &str,
     api_key: &str,
 ) -> Result<BTreeMap<String, RemoteModelInfo>, (u16, &'static str, String)> {
@@ -371,7 +372,7 @@ fn fetch_remote_models(
             "{}/api/v1/models?page_no={}&page_size=100&language=zh-CN",
             root, page
         );
-        let data = http_get_json(&url, api_key)?;
+        let data = http_get_json(&url, api_key).await?;
         let output = match data.get("output") {
             Some(o) => o,
             None => break,
@@ -411,7 +412,7 @@ fn fetch_remote_models(
     Ok(out)
 }
 
-fn fetch_remote_limits(
+async fn fetch_remote_limits(
     root: &str,
     api_key: &str,
 ) -> Result<BTreeMap<String, RemoteLimitInfo>, (u16, &'static str, String)> {
@@ -421,7 +422,7 @@ fn fetch_remote_limits(
             "{}/api/v1/models/limits?page_no={}&page_size=100",
             root, page
         );
-        let data = http_get_json(&url, api_key)?;
+        let data = http_get_json(&url, api_key).await?;
         let output = match data.get("output") {
             Some(o) => o,
             None => break,
@@ -462,12 +463,12 @@ fn fetch_remote_limits(
 
 impl GatewayApp {
     /// `POST /api/models/platforms/import-bailian` and `POST /api/models/platforms/import-bailian-speech`
-    pub(crate) fn handle_import_bailian(
+    pub(crate) async fn handle_import_bailian(
         &self,
         req: &HttpRequest,
         speech_only: bool,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -480,7 +481,7 @@ impl GatewayApp {
             return HttpResponse::error(400, "INVALID_PLATFORM", "平台 ID 不能为空");
         }
 
-        let platforms = match self.model_catalog.list_platforms(&principal.user_id) {
+        let platforms = match self.model_catalog.list_platforms(&principal.user_id).await {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
@@ -492,7 +493,7 @@ impl GatewayApp {
             return HttpResponse::error(422, "INVALID_MODEL_PROVIDER", "请选择 DashScope 平台");
         }
 
-        let existing = match self.model_catalog.list_models(&principal.user_id, true) {
+        let existing = match self.model_catalog.list_models(&principal.user_id, true).await {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
@@ -509,18 +510,22 @@ impl GatewayApp {
             if existing_lower.contains(&key) {
                 continue;
             }
-            match self.model_catalog.create_model(
-                &principal.user_id,
-                preset.upstream_name,
-                preset.upstream_name,
-                &platform.id,
-                preset.kind,
-                true,
-                None,
-                None,
-                false,
-                preset.dimensions,
-            ) {
+            match self
+                .model_catalog
+                .create_model(
+                    &principal.user_id,
+                    preset.upstream_name,
+                    preset.upstream_name,
+                    &platform.id,
+                    preset.kind,
+                    true,
+                    None,
+                    None,
+                    false,
+                    preset.dimensions,
+                )
+                .await
+            {
                 Ok(_) => {
                     existing_lower.insert(key);
                     added_models += 1;
@@ -536,8 +541,8 @@ impl GatewayApp {
     }
 
     /// `POST /api/models/platforms/quotas`
-    pub(crate) fn handle_bailian_quotas(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_bailian_quotas(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -550,7 +555,7 @@ impl GatewayApp {
             return HttpResponse::error(400, "INVALID_PLATFORM", "平台 ID 不能为空");
         }
 
-        let platforms = match self.model_catalog.list_platforms(&principal.user_id) {
+        let platforms = match self.model_catalog.list_platforms(&principal.user_id).await {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
@@ -583,11 +588,11 @@ impl GatewayApp {
             return HttpResponse::error(400, "INVALID_BASE_URL", &e);
         }
 
-        let remote_models = match fetch_remote_models(&root, &api_key) {
+        let remote_models = match fetch_remote_models(&root, &api_key).await {
             Ok(m) => m,
             Err((status, code, msg)) => return HttpResponse::error(status, code, &msg),
         };
-        let remote_limits = match fetch_remote_limits(&root, &api_key) {
+        let remote_limits = match fetch_remote_limits(&root, &api_key).await {
             Ok(l) => l,
             Err((status, code, msg)) => return HttpResponse::error(status, code, &msg),
         };
@@ -595,6 +600,7 @@ impl GatewayApp {
         let saved_names: BTreeSet<String> = self
             .model_catalog
             .list_models(&principal.user_id, true)
+            .await
             .unwrap_or_default()
             .into_iter()
             .filter(|m| m.platform_id == platform.id)
@@ -645,8 +651,8 @@ impl GatewayApp {
     }
 
     /// `POST /api/models/clear-local-voice-profiles`
-    pub(crate) fn handle_clear_local_voice_profiles(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_clear_local_voice_profiles(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -667,7 +673,7 @@ impl GatewayApp {
                 }
             };
             let sql = "DELETE FROM identity.voice_profiles WHERE user_id = $1 AND model_id = $2 RETURNING id::text AS id";
-            match pg.query_params(sql, &[&uid, &model_id]) {
+            match pg.query_params(sql, &[&uid, &model_id]).await {
                 Ok(rows) => rows.len(),
                 Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
             }

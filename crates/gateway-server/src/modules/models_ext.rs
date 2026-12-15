@@ -10,23 +10,23 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use postgres::types::ToSql;
+use tokio_postgres::types::ToSql;
 
 use crate::infra::ssrf::validate_outbound_url;
 use crate::json::{json_string, parse_json};
 use crate::pg::{PgClient, PgRow};
 use crate::pg_stores::{UserModel, ALLOWED_MODEL_KINDS};
 
-fn probe_http_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+fn probe_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(8)
             .tcp_keepalive(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .expect("failed to initialize probe reqwest blocking client")
+            .expect("failed to initialize probe reqwest client")
     })
 }
 
@@ -59,7 +59,7 @@ const REFERENCE_CHECK_SQL: &str =
 impl ModelReferenceGuard {
     /// Checks `model_catalog.role_bindings` and `knowledge.bases` (`embedding_model` / `rerank_model`).
     /// Returns `Err("MODEL_IN_USE: ...")` if any reference exists, or `Ok(())` when safe.
-    pub fn check_can_delete_or_disable(
+    pub async fn check_can_delete_or_disable(
         pg: &PgClient,
         user_id: &str,
         model_id: &str,
@@ -69,7 +69,7 @@ impl ModelReferenceGuard {
         if mid.is_empty() {
             return Err("INVALID_INPUT: model_id cannot be empty".to_string());
         }
-        let rows = pg.query_params(REFERENCE_CHECK_SQL, &[&uid, &mid])?;
+        let rows = pg.query_params(REFERENCE_CHECK_SQL, &[&uid, &mid]).await?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -295,7 +295,7 @@ fn prepare_patch_user_model(user_id: &str, patch: &ModelPatch) -> Result<Validat
 }
 
 /// Apply a partial update to `model_catalog.models` and atomically bump `model_catalog.revision`.
-pub fn patch_user_model(
+pub async fn patch_user_model(
     pg: &PgClient,
     user_id: &str,
     patch: &ModelPatch,
@@ -332,7 +332,7 @@ pub fn patch_user_model(
     params.push(&p.model_id);
     params.push(&p.uid);
 
-    let rows = pg.query_params(&p.sql, &params)?;
+    let rows = pg.query_params(&p.sql, &params).await?;
     let row = rows
         .first()
         .ok_or_else(|| "MODEL_NOT_FOUND".to_string())?;
@@ -389,7 +389,7 @@ const MARK_QUOTA_EXHAUSTED_SQL: &str =
 
 /// Atomically add `tokens_delta` to `model_catalog.models.quota_used` and auto-mark
 /// `quota_exhausted = true` when `quota_total` is configured and reached.
-pub fn record_model_quota_usage(
+pub async fn record_model_quota_usage(
     pg: &PgClient,
     user_id: &str,
     model_id: &str,
@@ -402,7 +402,9 @@ pub fn record_model_quota_usage(
     }
     let delta_i64 = i64::try_from(tokens_delta)
         .map_err(|_| "INVALID_INPUT: tokens_delta overflow".to_string())?;
-    let rows = pg.query_params(RECORD_QUOTA_USAGE_SQL, &[&delta_i64, &uid, &mid])?;
+    let rows = pg
+        .query_params(RECORD_QUOTA_USAGE_SQL, &[&delta_i64, &uid, &mid])
+        .await?;
     let row = rows
         .first()
         .ok_or_else(|| "MODEL_NOT_FOUND".to_string())?;
@@ -415,7 +417,7 @@ pub fn record_model_quota_usage(
 }
 
 /// Immediately mark a model's quota as exhausted (e.g. on DashScope `403 AllocationQuota.FreeTierOnly`).
-pub fn mark_quota_exhausted(
+pub async fn mark_quota_exhausted(
     pg: &PgClient,
     user_id: &str,
     model_id: &str,
@@ -425,7 +427,9 @@ pub fn mark_quota_exhausted(
     if mid.is_empty() {
         return Err("INVALID_INPUT: model_id cannot be empty".to_string());
     }
-    let rows = pg.query_params(MARK_QUOTA_EXHAUSTED_SQL, &[&uid, &mid])?;
+    let rows = pg
+        .query_params(MARK_QUOTA_EXHAUSTED_SQL, &[&uid, &mid])
+        .await?;
     if rows.is_empty() {
         return Err("MODEL_NOT_FOUND".to_string());
     }
@@ -447,19 +451,19 @@ pub struct ConnectionProbeResult {
 
 /// Probe an upstream platform or specific model after validating `base_url` with `validate_outbound_url`.
 /// Uses strict SSRF defaults (`allow_local_ollama = false`).
-pub fn test_platform_connection(
+pub async fn test_platform_connection(
     base_url: &str,
     api_key: Option<&str>,
     upstream_model: Option<&str>,
 ) -> Result<ConnectionProbeResult, String> {
-    test_platform_connection_with_options(base_url, api_key, upstream_model, false)
+    test_platform_connection_with_options(base_url, api_key, upstream_model, false).await
 }
 
 /// Probe an upstream platform or specific model with explicit `allow_local_ollama` control.
 /// - When `upstream_model` is `Some(non_empty)`, sends a 1-token `POST /chat/completions` probe.
 /// - Otherwise sends a lightweight `GET /models` probe.
 /// - Redirects are disabled (`--max-redirs 0`) to prevent 3xx SSRF bypasses.
-pub fn test_platform_connection_with_options(
+pub async fn test_platform_connection_with_options(
     base_url: &str,
     api_key: Option<&str>,
     upstream_model: Option<&str>,
@@ -510,7 +514,7 @@ pub fn test_platform_connection_with_options(
         req_builder = req_builder.body(body);
     }
 
-    let resp = match req_builder.send() {
+    let resp = match req_builder.send().await {
         Ok(r) => r,
         Err(e) => {
             let latency_ms = started.elapsed().as_millis() as u64;
@@ -530,7 +534,7 @@ pub fn test_platform_connection_with_options(
     };
 
     let status_code = resp.status().as_u16();
-    let body_part = resp.text().unwrap_or_default();
+    let body_part = resp.text().await.unwrap_or_default();
     let latency_ms = started.elapsed().as_millis() as u64;
 
     let ok = (200..300).contains(&status_code);
@@ -697,12 +701,20 @@ mod tests {
         assert!(MARK_QUOTA_EXHAUSTED_SQL.contains("WHERE user_id = $1 AND id = $2"));
     }
 
-    #[test]
-    fn test_platform_connection_blocks_ssrf_before_network() {
-        assert!(test_platform_connection("http://169.254.169.254/latest", None, None).is_err());
-        assert!(test_platform_connection("http://127.0.0.1:11434/v1", None, None).is_err());
-        assert!(test_platform_connection("http://10.0.0.1/v1", Some("sk-x"), Some("gpt")).is_err());
-        assert!(test_platform_connection("file:///etc/passwd", None, None).is_err());
+    #[tokio::test]
+    async fn test_platform_connection_blocks_ssrf_before_network() {
+        assert!(test_platform_connection("http://169.254.169.254/latest", None, None)
+            .await
+            .is_err());
+        assert!(test_platform_connection("http://127.0.0.1:11434/v1", None, None)
+            .await
+            .is_err());
+        assert!(test_platform_connection("http://10.0.0.1/v1", Some("sk-x"), Some("gpt"))
+            .await
+            .is_err());
+        assert!(test_platform_connection("file:///etc/passwd", None, None)
+            .await
+            .is_err());
     }
 
     #[test]

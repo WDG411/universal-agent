@@ -64,8 +64,9 @@ impl fmt::Display for BrokerError {
 impl std::error::Error for BrokerError {}
 
 /// PostgreSQL Outbox table repository abstraction (`SELECT ... FOR UPDATE SKIP LOCKED` in prod).
+#[async_trait::async_trait]
 pub trait OutboxStore: Send + Sync {
-    fn enqueue(
+    async fn enqueue(
         &self,
         aggregate_type: &str,
         aggregate_id: &str,
@@ -76,7 +77,7 @@ pub trait OutboxStore: Send + Sync {
     ) -> OutboxEvent;
 
     /// Phase 1: Atomically claim up to `batch_size` pending or expired-lease events.
-    fn claim_lease(
+    async fn claim_lease(
         &self,
         worker_id: &str,
         batch_size: usize,
@@ -85,14 +86,15 @@ pub trait OutboxStore: Send + Sync {
     ) -> Vec<OutboxEvent>;
 
     /// Phase 3: Apply batch write-back outcomes in a single storage operation.
-    fn apply_write_backs(&self, updates: &[OutboxWriteBack]);
+    async fn apply_write_backs(&self, updates: &[OutboxWriteBack]);
 
-    fn get(&self, id: u64) -> Option<OutboxEvent>;
+    async fn get(&self, id: u64) -> Option<OutboxEvent>;
 }
 
 /// RabbitMQ publisher abstraction (`lapin::Channel::basic_publish` in production).
+#[async_trait::async_trait]
 pub trait MessageBroker: Send + Sync {
-    fn publish(&self, routing_key: &str, payload: &[u8]) -> Result<(), BrokerError>;
+    async fn publish(&self, routing_key: &str, payload: &[u8]) -> Result<(), BrokerError>;
 }
 
 /// In-memory PostgreSQL Outbox store.
@@ -116,8 +118,9 @@ impl Default for InMemoryOutboxStore {
     }
 }
 
+#[async_trait::async_trait]
 impl OutboxStore for InMemoryOutboxStore {
-    fn enqueue(
+    async fn enqueue(
         &self,
         aggregate_type: &str,
         aggregate_id: &str,
@@ -149,7 +152,7 @@ impl OutboxStore for InMemoryOutboxStore {
         ev
     }
 
-    fn claim_lease(
+    async fn claim_lease(
         &self,
         worker_id: &str,
         batch_size: usize,
@@ -177,7 +180,7 @@ impl OutboxStore for InMemoryOutboxStore {
         claimed
     }
 
-    fn apply_write_backs(&self, updates: &[OutboxWriteBack]) {
+    async fn apply_write_backs(&self, updates: &[OutboxWriteBack]) {
         let mut guard = self.events.write().unwrap_or_else(|e| e.into_inner());
         for upd in updates {
             match upd {
@@ -216,7 +219,7 @@ impl OutboxStore for InMemoryOutboxStore {
         }
     }
 
-    fn get(&self, id: u64) -> Option<OutboxEvent> {
+    async fn get(&self, id: u64) -> Option<OutboxEvent> {
         self.events
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -248,7 +251,7 @@ impl OutboxRelay {
         Self { store, broker }
     }
 
-    pub fn run_once(
+    pub async fn run_once(
         &self,
         worker_id: &str,
         batch_size: usize,
@@ -258,7 +261,8 @@ impl OutboxRelay {
         // Phase 1: Lease claim
         let batch = self
             .store
-            .claim_lease(worker_id, batch_size, lease_ttl_secs, now);
+            .claim_lease(worker_id, batch_size, lease_ttl_secs, now)
+            .await;
         let claimed = batch.len();
         if claimed == 0 {
             return RelayTickStats {
@@ -281,6 +285,7 @@ impl OutboxRelay {
             match self
                 .broker
                 .publish(&ev.routing_key, ev.payload_json.as_bytes())
+                .await
             {
                 Ok(()) => {
                     published += 1;
@@ -313,7 +318,7 @@ impl OutboxRelay {
         }
 
         // Phase 3: Batch write-back
-        self.store.apply_write_backs(&write_backs);
+        self.store.apply_write_backs(&write_backs).await;
 
         RelayTickStats {
             claimed,
@@ -366,21 +371,24 @@ impl fmt::Display for CleanupError {
 impl std::error::Error for CleanupError {}
 
 /// Milvus vector store abstraction.
+#[async_trait::async_trait]
 pub trait MilvusClient: Send + Sync {
-    fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String>;
-    fn health_check(&self) -> Result<(), String>;
+    async fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String>;
+    async fn health_check(&self) -> Result<(), String>;
 }
 
 /// MinIO object storage abstraction.
+#[async_trait::async_trait]
 pub trait MinioClient: Send + Sync {
-    fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String>;
-    fn health_check(&self) -> Result<(), String>;
+    async fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String>;
+    async fn health_check(&self) -> Result<(), String>;
 }
 
 /// Idempotency ledger abstraction (backed by PostgreSQL / Redis `SET NX` in production).
+#[async_trait::async_trait]
 pub trait IdempotencyStore: Send + Sync {
-    fn is_processed(&self, event_id: &str) -> bool;
-    fn mark_processed(&self, event_id: &str);
+    async fn is_processed(&self, event_id: &str) -> bool;
+    async fn mark_processed(&self, event_id: &str);
 }
 
 /// In-memory Milvus client for tests and readiness probes.
@@ -433,9 +441,10 @@ impl Default for InMemoryMilvusClient {
     }
 }
 
+#[async_trait::async_trait]
 impl MilvusClient for InMemoryMilvusClient {
-    fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
-        self.health_check()?;
+    async fn delete_entities(&self, collection: &str, ids: &[String]) -> Result<usize, String> {
+        self.health_check().await?;
         self.delete_calls.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.collections.write().unwrap_or_else(|e| e.into_inner());
         let mut removed = 0usize;
@@ -449,7 +458,7 @@ impl MilvusClient for InMemoryMilvusClient {
         Ok(removed)
     }
 
-    fn health_check(&self) -> Result<(), String> {
+    async fn health_check(&self) -> Result<(), String> {
         self.healthy
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -505,9 +514,10 @@ impl Default for InMemoryMinioClient {
     }
 }
 
+#[async_trait::async_trait]
 impl MinioClient for InMemoryMinioClient {
-    fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
-        self.health_check()?;
+    async fn delete_objects(&self, bucket: &str, keys: &[String]) -> Result<usize, String> {
+        self.health_check().await?;
         self.delete_calls.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.buckets.write().unwrap_or_else(|e| e.into_inner());
         let mut removed = 0usize;
@@ -521,7 +531,7 @@ impl MinioClient for InMemoryMinioClient {
         Ok(removed)
     }
 
-    fn health_check(&self) -> Result<(), String> {
+    async fn health_check(&self) -> Result<(), String> {
         self.healthy.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
@@ -544,15 +554,16 @@ impl Default for InMemoryIdempotencyStore {
     }
 }
 
+#[async_trait::async_trait]
 impl IdempotencyStore for InMemoryIdempotencyStore {
-    fn is_processed(&self, event_id: &str) -> bool {
+    async fn is_processed(&self, event_id: &str) -> bool {
         self.done
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(event_id)
     }
 
-    fn mark_processed(&self, event_id: &str) {
+    async fn mark_processed(&self, event_id: &str) {
         self.done
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -584,8 +595,8 @@ impl ResourceCleanupConsumer {
         QUEUE_RESOURCE_CLEANUP
     }
 
-    pub fn handle_task(&self, task: &CleanupTask) -> Result<CleanupOutcome, CleanupError> {
-        if self.idempotency.is_processed(&task.event_id) {
+    pub async fn handle_task(&self, task: &CleanupTask) -> Result<CleanupOutcome, CleanupError> {
+        if self.idempotency.is_processed(&task.event_id).await {
             return Ok(CleanupOutcome::DuplicateSkipped);
         }
 
@@ -595,6 +606,7 @@ impl ResourceCleanupConsumer {
                 milvus_deleted = self
                     .milvus
                     .delete_entities(collection, &task.milvus_ids)
+                    .await
                     .map_err(CleanupError::Milvus)?;
             }
         }
@@ -605,12 +617,13 @@ impl ResourceCleanupConsumer {
                 minio_deleted = self
                     .minio
                     .delete_objects(bucket, &task.minio_keys)
+                    .await
                     .map_err(CleanupError::Minio)?;
             }
         }
 
         // Only mark processed once BOTH Milvus and MinIO succeeded.
-        self.idempotency.mark_processed(&task.event_id);
+        self.idempotency.mark_processed(&task.event_id).await;
         Ok(CleanupOutcome::Executed {
             milvus_deleted,
             minio_deleted,
@@ -638,8 +651,9 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl MessageBroker for FlakyBroker {
-        fn publish(&self, routing_key: &str, payload: &[u8]) -> Result<(), BrokerError> {
+        async fn publish(&self, routing_key: &str, payload: &[u8]) -> Result<(), BrokerError> {
             let idx = self.attempts.fetch_add(1, Ordering::SeqCst) as usize;
             if *self.fail_on_index.read().unwrap() == Some(idx) {
                 return Err(BrokerError::Connection("AMQP socket reset".to_string()));
@@ -652,18 +666,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn outbox_relay_three_phase_and_connection_short_circuit() {
+    #[tokio::test]
+    async fn outbox_relay_three_phase_and_connection_short_circuit() {
         let store = Arc::new(InMemoryOutboxStore::new());
-        let e1 = store.enqueue("doc", "d1", QUEUE_RESOURCE_CLEANUP, r#"{"id":1}"#.into(), 3, 100);
-        let e2 = store.enqueue("doc", "d2", QUEUE_RESOURCE_CLEANUP, r#"{"id":2}"#.into(), 3, 100);
-        let e3 = store.enqueue("doc", "d3", QUEUE_RESOURCE_CLEANUP, r#"{"id":3}"#.into(), 3, 100);
+        let e1 = store
+            .enqueue("doc", "d1", QUEUE_RESOURCE_CLEANUP, r#"{"id":1}"#.into(), 3, 100)
+            .await;
+        let e2 = store
+            .enqueue("doc", "d2", QUEUE_RESOURCE_CLEANUP, r#"{"id":2}"#.into(), 3, 100)
+            .await;
+        let e3 = store
+            .enqueue("doc", "d3", QUEUE_RESOURCE_CLEANUP, r#"{"id":3}"#.into(), 3, 100)
+            .await;
 
         // Fail connection on 2nd message (index 1) => e1 published, e2 retried, e3 short-circuited & released
         let broker = Arc::new(FlakyBroker::new(Some(1)));
         let relay = OutboxRelay::new(store.clone(), broker.clone());
 
-        let stats = relay.run_once("worker-1", 10, 30, 101);
+        let stats = relay.run_once("worker-1", 10, 30, 101).await;
         assert_eq!(stats.claimed, 3);
         assert_eq!(stats.published, 1);
         assert!(stats.short_circuited);
@@ -671,24 +691,33 @@ mod tests {
         // Broker was called only twice (index 0 succeeded, index 1 failed, index 2 never attempted)
         assert_eq!(broker.attempts.load(Ordering::SeqCst), 2);
 
-        assert_eq!(store.get(e1.id).unwrap().status, OutboxStatus::Published);
-        assert_eq!(store.get(e2.id).unwrap().status, OutboxStatus::Pending);
-        assert_eq!(store.get(e2.id).unwrap().attempts, 1);
-        assert_eq!(store.get(e3.id).unwrap().status, OutboxStatus::Pending);
-        assert_eq!(store.get(e3.id).unwrap().attempts, 0);
+        assert_eq!(
+            store.get(e1.id).await.unwrap().status,
+            OutboxStatus::Published
+        );
+        assert_eq!(store.get(e2.id).await.unwrap().status, OutboxStatus::Pending);
+        assert_eq!(store.get(e2.id).await.unwrap().attempts, 1);
+        assert_eq!(store.get(e3.id).await.unwrap().status, OutboxStatus::Pending);
+        assert_eq!(store.get(e3.id).await.unwrap().attempts, 0);
 
         // Broker recovers => next tick publishes remaining 2 events cleanly
         *broker.fail_on_index.write().unwrap() = None;
-        let stats2 = relay.run_once("worker-1", 10, 30, 105);
+        let stats2 = relay.run_once("worker-1", 10, 30, 105).await;
         assert_eq!(stats2.claimed, 2);
         assert_eq!(stats2.published, 2);
         assert!(!stats2.short_circuited);
-        assert_eq!(store.get(e2.id).unwrap().status, OutboxStatus::Published);
-        assert_eq!(store.get(e3.id).unwrap().status, OutboxStatus::Published);
+        assert_eq!(
+            store.get(e2.id).await.unwrap().status,
+            OutboxStatus::Published
+        );
+        assert_eq!(
+            store.get(e3.id).await.unwrap().status,
+            OutboxStatus::Published
+        );
     }
 
-    #[test]
-    fn resource_cleanup_consumer_is_idempotent_and_retries_on_partial_failure() {
+    #[tokio::test]
+    async fn resource_cleanup_consumer_is_idempotent_and_retries_on_partial_failure() {
         let milvus = Arc::new(InMemoryMilvusClient::new());
         let minio = Arc::new(InMemoryMinioClient::new());
         let idem = Arc::new(InMemoryIdempotencyStore::new());
@@ -711,7 +740,7 @@ mod tests {
         // Simulate transient MinIO outage: Milvus runs, MinIO fails => NOT marked processed
         minio.set_health(Err("minio timeout".to_string()));
         assert!(matches!(
-            consumer.handle_task(&task),
+            consumer.handle_task(&task).await,
             Err(CleanupError::Minio(_))
         ));
         assert_eq!(milvus.remaining_count("kb_chunks"), 0);
@@ -719,7 +748,7 @@ mod tests {
 
         // MinIO recovers => retry succeeds and marks processed
         minio.set_health(Ok(()));
-        let outcome = consumer.handle_task(&task).expect("retry succeeds");
+        let outcome = consumer.handle_task(&task).await.expect("retry succeeds");
         assert_eq!(
             outcome,
             CleanupOutcome::Executed {
@@ -733,7 +762,7 @@ mod tests {
         let milvus_calls_before = milvus.delete_call_count();
         let minio_calls_before = minio.delete_call_count();
         assert_eq!(
-            consumer.handle_task(&task).unwrap(),
+            consumer.handle_task(&task).await.unwrap(),
             CleanupOutcome::DuplicateSkipped
         );
         assert_eq!(milvus.delete_call_count(), milvus_calls_before);

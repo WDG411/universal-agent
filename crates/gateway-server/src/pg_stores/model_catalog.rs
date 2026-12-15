@@ -59,9 +59,10 @@ pub const ALLOWED_ROLES: &[(&str, &str, &str, &str)] = &[
     ("chunking_advisor", "分块策略建议", "chat", "knowledge"),
 ];
 
+#[async_trait::async_trait]
 pub trait ModelCatalogStore: Send + Sync {
-    fn list_platforms(&self, user_id: &str) -> Result<Vec<ModelPlatform>, String>;
-    fn create_platform(
+    async fn list_platforms(&self, user_id: &str) -> Result<Vec<ModelPlatform>, String>;
+    async fn create_platform(
         &self,
         user_id: &str,
         name: &str,
@@ -69,7 +70,7 @@ pub trait ModelCatalogStore: Send + Sync {
         base_url: Option<&str>,
         api_key_encrypted: Option<&str>,
     ) -> Result<ModelPlatform, String>;
-    fn update_platform(
+    async fn update_platform(
         &self,
         user_id: &str,
         platform_id: &str,
@@ -78,21 +79,30 @@ pub trait ModelCatalogStore: Send + Sync {
         base_url: Option<&str>,
         api_key_update: Option<Option<&str>>, // None = keep existing, Some(None) = clear, Some(Some(enc)) = replace
     ) -> Result<ModelPlatform, String>;
-    fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String>;
+    async fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String>;
 
-    fn list_models(&self, user_id: &str, include_disabled: bool) -> Result<Vec<UserModel>, String>;
-    fn create_model(&self, model: UserModel) -> Result<UserModel, String>;
-    fn update_model(&self, model: UserModel) -> Result<UserModel, String>;
-    fn set_model_enabled(
+    async fn list_models(
+        &self,
+        user_id: &str,
+        include_disabled: bool,
+    ) -> Result<Vec<UserModel>, String>;
+    async fn create_model(&self, model: UserModel) -> Result<UserModel, String>;
+    async fn update_model(&self, model: UserModel) -> Result<UserModel, String>;
+    async fn set_model_enabled(
         &self,
         user_id: &str,
         model_id: &str,
         enabled: bool,
     ) -> Result<UserModel, String>;
-    fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String>;
+    async fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String>;
 
-    fn list_role_bindings(&self, user_id: &str) -> Result<Vec<RoleBinding>, String>;
-    fn set_role_binding(&self, user_id: &str, role: &str, model_id: &str) -> Result<(), String>;
+    async fn list_role_bindings(&self, user_id: &str) -> Result<Vec<RoleBinding>, String>;
+    async fn set_role_binding(
+        &self,
+        user_id: &str,
+        role: &str,
+        model_id: &str,
+    ) -> Result<(), String>;
 }
 
 /// High-level service managing user-configured platforms (with encrypted API keys), models,
@@ -107,8 +117,8 @@ impl UserModelCatalogService {
         Self { store, cipher }
     }
 
-    pub fn list_platforms(&self, user_id: &str) -> Result<Vec<ModelPlatform>, String> {
-        self.store.list_platforms(user_id)
+    pub async fn list_platforms(&self, user_id: &str) -> Result<Vec<ModelPlatform>, String> {
+        self.store.list_platforms(user_id).await
     }
 
     pub fn decrypt_platform_key(&self, platform: &ModelPlatform) -> Result<Option<String>, String> {
@@ -126,7 +136,7 @@ impl UserModelCatalogService {
         }
     }
 
-    pub fn create_platform(
+    pub async fn create_platform(
         &self,
         user_id: &str,
         name: &str,
@@ -156,9 +166,10 @@ impl UserModelCatalogService {
         let clean_url = base_url.map(|s| s.trim()).filter(|s| !s.is_empty());
         self.store
             .create_platform(user_id, name, &provider, clean_url, encrypted.as_deref())
+            .await
     }
 
-    pub fn update_platform(
+    pub async fn update_platform(
         &self,
         user_id: &str,
         platform_id: &str,
@@ -197,22 +208,23 @@ impl UserModelCatalogService {
         let clean_url = base_url.map(|s| s.trim()).filter(|s| !s.is_empty());
         self.store
             .update_platform(user_id, platform_id, name, &provider, clean_url, key_update)
+            .await
     }
 
-    pub fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String> {
-        self.store.delete_platform(user_id, platform_id)
+    pub async fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String> {
+        self.store.delete_platform(user_id, platform_id).await
     }
 
-    pub fn list_models(
+    pub async fn list_models(
         &self,
         user_id: &str,
         include_disabled: bool,
     ) -> Result<Vec<UserModel>, String> {
-        self.store.list_models(user_id, include_disabled)
+        self.store.list_models(user_id, include_disabled).await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn create_model(
+    pub async fn create_model(
         &self,
         user_id: &str,
         display_name: &str,
@@ -259,11 +271,11 @@ impl UserModelCatalogService {
             created_at: now,
             updated_at: now,
         };
-        self.store.create_model(model)
+        self.store.create_model(model).await
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn update_model(
+    pub async fn update_model(
         &self,
         user_id: &str,
         model_id: &str,
@@ -306,41 +318,46 @@ impl UserModelCatalogService {
             created_at: now,
             updated_at: now,
         };
-        self.store.update_model(model)
+        self.store.update_model(model).await
     }
 
-    pub fn set_model_enabled(
+    pub async fn set_model_enabled(
         &self,
         user_id: &str,
         model_id: &str,
         enabled: bool,
     ) -> Result<UserModel, String> {
-        self.store.set_model_enabled(user_id, model_id, enabled)
+        self.store.set_model_enabled(user_id, model_id, enabled).await
     }
 
-    pub fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String> {
-        self.store.delete_model(user_id, model_id)
+    pub async fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String> {
+        self.store.delete_model(user_id, model_id).await
     }
 
-    pub fn list_role_bindings(&self, user_id: &str) -> Result<Vec<RoleBinding>, String> {
-        self.store.list_role_bindings(user_id)
+    pub async fn list_role_bindings(&self, user_id: &str) -> Result<Vec<RoleBinding>, String> {
+        self.store.list_role_bindings(user_id).await
     }
 
-    pub fn set_role_binding(&self, user_id: &str, role: &str, model_id: &str) -> Result<(), String> {
+    pub async fn set_role_binding(
+        &self,
+        user_id: &str,
+        role: &str,
+        model_id: &str,
+    ) -> Result<(), String> {
         if !ALLOWED_ROLES.iter().any(|(r, _, _, _)| *r == role) {
             return Err(format!("不支持的职责类型: {}", role));
         }
-        self.store.set_role_binding(user_id, role, model_id)
+        self.store.set_role_binding(user_id, role, model_id).await
     }
 
     /// Resolve a user's selected (or default) chat model + platform + decrypted API key
     /// for real upstream LLM streaming. Fails explicitly if user has not configured a model.
-    pub fn resolve_chat_target(
+    pub async fn resolve_chat_target(
         &self,
         user_id: &str,
         requested_model_id: Option<&str>,
     ) -> Result<(UserModel, UpstreamChatTarget), String> {
-        let models = self.store.list_models(user_id, false)?;
+        let models = self.store.list_models(user_id, false).await?;
         let chat_models: Vec<UserModel> = models.into_iter().filter(|m| m.kind == "chat").collect();
         if chat_models.is_empty() {
             return Err(
@@ -355,7 +372,11 @@ impl UserModelCatalogService {
                 .cloned()
                 .ok_or_else(|| format!("未找到已启用的模型 `{}`，请先在模型控制台确认", req_id))?
         } else {
-            let bindings = self.store.list_role_bindings(user_id).unwrap_or_default();
+            let bindings = self
+                .store
+                .list_role_bindings(user_id)
+                .await
+                .unwrap_or_default();
             let bound_id = bindings
                 .iter()
                 .find(|b| b.role == "normal")
@@ -366,7 +387,7 @@ impl UserModelCatalogService {
                 .unwrap_or_else(|| chat_models[0].clone())
         };
 
-        let platforms = self.store.list_platforms(user_id)?;
+        let platforms = self.store.list_platforms(user_id).await?;
         let platform = platforms
             .into_iter()
             .find(|p| p.id == chosen.platform_id)
@@ -417,8 +438,9 @@ impl Default for InMemoryModelCatalogStore {
     }
 }
 
+#[async_trait::async_trait]
 impl ModelCatalogStore for InMemoryModelCatalogStore {
-    fn list_platforms(&self, user_id: &str) -> Result<Vec<ModelPlatform>, String> {
+    async fn list_platforms(&self, user_id: &str) -> Result<Vec<ModelPlatform>, String> {
         Ok(self
             .platforms
             .read()
@@ -429,7 +451,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
             .collect())
     }
 
-    fn create_platform(
+    async fn create_platform(
         &self,
         user_id: &str,
         name: &str,
@@ -457,7 +479,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(p)
     }
 
-    fn update_platform(
+    async fn update_platform(
         &self,
         user_id: &str,
         platform_id: &str,
@@ -482,7 +504,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(p.clone())
     }
 
-    fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String> {
+    async fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String> {
         let mut guard = self.platforms.write().unwrap_or_else(|e| e.into_inner());
         if guard
             .get(platform_id)
@@ -500,7 +522,11 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         }
     }
 
-    fn list_models(&self, user_id: &str, include_disabled: bool) -> Result<Vec<UserModel>, String> {
+    async fn list_models(
+        &self,
+        user_id: &str,
+        include_disabled: bool,
+    ) -> Result<Vec<UserModel>, String> {
         Ok(self
             .models
             .read()
@@ -511,7 +537,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
             .collect())
     }
 
-    fn create_model(&self, mut model: UserModel) -> Result<UserModel, String> {
+    async fn create_model(&self, mut model: UserModel) -> Result<UserModel, String> {
         if model.id.is_empty() {
             model.id = format!("mdl_{:06}", self.seq.fetch_add(1, Ordering::Relaxed));
         }
@@ -522,7 +548,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(model)
     }
 
-    fn update_model(&self, model: UserModel) -> Result<UserModel, String> {
+    async fn update_model(&self, model: UserModel) -> Result<UserModel, String> {
         let mut guard = self.models.write().unwrap_or_else(|e| e.into_inner());
         if !guard
             .get(&model.id)
@@ -535,7 +561,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(model)
     }
 
-    fn set_model_enabled(
+    async fn set_model_enabled(
         &self,
         user_id: &str,
         model_id: &str,
@@ -551,7 +577,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         Ok(m.clone())
     }
 
-    fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String> {
+    async fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String> {
         let mut guard = self.models.write().unwrap_or_else(|e| e.into_inner());
         if guard
             .get(model_id)
@@ -565,7 +591,7 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
         }
     }
 
-    fn list_role_bindings(&self, user_id: &str) -> Result<Vec<RoleBinding>, String> {
+    async fn list_role_bindings(&self, user_id: &str) -> Result<Vec<RoleBinding>, String> {
         Ok(self
             .roles
             .read()
@@ -579,7 +605,12 @@ impl ModelCatalogStore for InMemoryModelCatalogStore {
             .collect())
     }
 
-    fn set_role_binding(&self, user_id: &str, role: &str, model_id: &str) -> Result<(), String> {
+    async fn set_role_binding(
+        &self,
+        user_id: &str,
+        role: &str,
+        model_id: &str,
+    ) -> Result<(), String> {
         let mut guard = self.roles.write().unwrap_or_else(|e| e.into_inner());
         if model_id.trim().is_empty() {
             guard.remove(&(user_id.to_string(), role.to_string()));

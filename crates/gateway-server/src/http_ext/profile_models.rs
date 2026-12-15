@@ -18,8 +18,8 @@ impl GatewayApp {
     // 01-Auth: Profile Update & Password Change
     // ========================================================================
 
-    pub(crate) fn handle_update_profile(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_update_profile(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -37,7 +37,7 @@ impl GatewayApp {
         }
         if let Some(ref pg) = self.pg {
             let store = PgRefreshSessionStore::new(pg.clone());
-            match store.update_user_profile(&principal.user_id, display_name) {
+            match store.update_user_profile(&principal.user_id, display_name).await {
                 Ok(updated) => HttpResponse::json(
                     200,
                     format!(
@@ -63,8 +63,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_change_password(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_change_password(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -88,7 +88,7 @@ impl GatewayApp {
                 "new_password must be at least 8 characters",
             );
         }
-        match self.auth.verify_user_password(&principal.user_id, old_password) {
+        match self.auth.verify_user_password(&principal.user_id, old_password).await {
             Ok(()) => {}
             Err(AuthError::UserDisabled) => {
                 return HttpResponse::error(401, "ACCOUNT_DISABLED", "user account is disabled");
@@ -103,10 +103,10 @@ impl GatewayApp {
                 &principal.user_id,
                 new_password,
                 self.auth.cipher().as_ref(),
-            ) {
+            ).await {
                 Ok(key_ver) => {
-                    let _ = store.revoke_all_user_sessions(&principal.user_id);
-                    self.auth.revoke_all_user_sessions(&principal.user_id);
+                    let _ = store.revoke_all_user_sessions(&principal.user_id).await;
+                    self.auth.revoke_all_user_sessions(&principal.user_id).await;
                     HttpResponse::json(
                         200,
                         format!(r#"{{"changed":true,"password_key_version":{}}}"#, key_ver),
@@ -127,8 +127,8 @@ impl GatewayApp {
                         enc,
                         ver,
                         unix_now_secs(),
-                    );
-                    self.auth.revoke_all_user_sessions(&principal.user_id);
+                    ).await;
+                    self.auth.revoke_all_user_sessions(&principal.user_id).await;
                     HttpResponse::json(
                         200,
                         format!(r#"{{"changed":true,"password_key_version":{}}}"#, ver),
@@ -143,8 +143,8 @@ impl GatewayApp {
     // 02-Models: Connection Probe (`POST /api/models/test-connection`)
     // ========================================================================
 
-    pub(crate) fn handle_test_model_connection(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_test_model_connection(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -160,7 +160,7 @@ impl GatewayApp {
         if platform_id.is_empty() {
             return HttpResponse::error(400, "INVALID_REQUEST", "platform_id is required");
         }
-        let platforms = match self.model_catalog.list_platforms(&principal.user_id) {
+        let platforms = match self.model_catalog.list_platforms(&principal.user_id).await {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
@@ -201,7 +201,7 @@ impl GatewayApp {
             api_key.as_deref(),
             upstream_name,
             allow_local,
-        ) {
+        ).await {
             Ok(probe) => HttpResponse::json(
                 200,
                 format!(
@@ -226,12 +226,12 @@ impl GatewayApp {
     // 03-Conversations & 04-Runs: Rename, Pin (preserving updated_at), HITL
     // ========================================================================
 
-    pub(crate) fn handle_patch_conversation(
+    pub(crate) async fn handle_patch_conversation(
         &self,
         req: &HttpRequest,
         conv_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -251,13 +251,13 @@ impl GatewayApp {
                     Ok(u) => u,
                     Err(resp) => return resp,
                 };
-                match PgConversationExt::rename_thread(pg, uid, conv_id, title) {
+                match PgConversationExt::rename_thread(pg, uid, conv_id, title).await {
                     Ok(_) => {
                         if let Ok(c) = self.conversations.get_conversation_for_user(
                             conv_id,
                             &principal.user_id,
                             principal.role == Role::Admin,
-                        ) {
+                        ).await {
                             return HttpResponse::json(200, Self::conversation_dto_json(&c));
                         }
                         return HttpResponse::json(
@@ -278,6 +278,7 @@ impl GatewayApp {
             return match self
                 .conversations
                 .rename_conversation(conv_id, &principal.user_id, title)
+                .await
             {
                 Ok(c) => HttpResponse::json(200, Self::conversation_dto_json(&c)),
                 Err(ConversationError::Forbidden) => {
@@ -294,13 +295,13 @@ impl GatewayApp {
                 Ok(u) => u,
                 Err(resp) => return resp,
             };
-            match PgConversationExt::set_pinned_preserving_updated_at(pg, uid, conv_id, pinned) {
+            match PgConversationExt::set_pinned_preserving_updated_at(pg, uid, conv_id, pinned).await {
                 Ok(_) => {
                     if let Ok(c) = self.conversations.get_conversation_for_user(
                         conv_id,
                         &principal.user_id,
                         principal.role == Role::Admin,
-                    ) {
+                    ).await {
                         return HttpResponse::json(200, Self::conversation_dto_json(&c));
                     }
                     return HttpResponse::json(
@@ -317,6 +318,7 @@ impl GatewayApp {
         match self
             .conversations
             .pin_conversation(conv_id, &principal.user_id, pinned, None)
+            .await
         {
             Ok(c) => HttpResponse::json(200, Self::conversation_dto_json(&c)),
             Err(ConversationError::Forbidden) => {
@@ -326,12 +328,12 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_approval_decision(
+    pub(crate) async fn handle_approval_decision(
         &self,
         req: &HttpRequest,
         approval_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -357,7 +359,7 @@ impl GatewayApp {
                 Err(resp) => return resp,
             };
             let store = PgRunTrackingStore::new(pg.clone());
-            match store.decide_hitl_request(uid, approval_id, decision, comment) {
+            match store.decide_hitl_request(uid, approval_id, decision, comment).await {
                 Ok(rec) => HttpResponse::json(
                     200,
                     format!(

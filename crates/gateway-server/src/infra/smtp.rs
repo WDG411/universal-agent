@@ -1,4 +1,4 @@
-//! Unified SMTP delivery adapter (native `lettre` transport behind [`SmtpTransport`]).
+//! Unified async SMTP delivery adapter (native `lettre` `AsyncSmtpTransport` behind [`SmtpTransport`]).
 //!
 //! Centralizes RFC 5322 message formatting, CRLF header-injection sanitization,
 //! and TLS/SMTPS transport selection for both registration verification codes and
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use lettre::message::{header::ContentType, Mailbox};
 use lettre::transport::smtp::authentication::Credentials;
-use lettre::{Address, Message, Transport as _};
+use lettre::{Address, AsyncSmtpTransport, AsyncTransport as _, Message, Tokio1Executor};
 
 /// SMTP server and authentication parameters.
 #[derive(Debug, Clone)]
@@ -44,12 +44,13 @@ pub struct SmtpMessage<'a> {
     pub body: &'a str,
 }
 
-/// Abstract SMTP transport interface (Adapter pattern).
-pub trait SmtpTransport {
-    fn send(&self, cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String>;
+/// Abstract async SMTP transport interface (Adapter pattern).
+#[async_trait::async_trait]
+pub trait SmtpTransport: Send + Sync {
+    async fn send(&self, cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String>;
 }
 
-/// Production SMTP transport backed by native `lettre` (`rustls-tls`).
+/// Production async SMTP transport backed by native `lettre` (`tokio1-rustls-tls`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CurlSmtpTransport;
 
@@ -80,8 +81,9 @@ pub fn format_rfc5322_message(msg: &SmtpMessage<'_>) -> String {
     )
 }
 
+#[async_trait::async_trait]
 impl SmtpTransport for CurlSmtpTransport {
-    fn send(&self, cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String> {
+    async fn send(&self, cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String> {
         let from_email = sanitize_header_value(msg.from_email);
         let to_email = sanitize_header_value(msg.to_email);
         let host = cfg.host.trim();
@@ -125,14 +127,14 @@ impl SmtpTransport for CurlSmtpTransport {
 
         let builder = if cfg.use_tls {
             if cfg.scheme() == "smtps" {
-                lettre::SmtpTransport::relay(host)
+                AsyncSmtpTransport::<Tokio1Executor>::relay(host)
                     .map_err(|e| format!("failed to configure SMTPS transport: {}", e))?
             } else {
-                lettre::SmtpTransport::starttls_relay(host)
+                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)
                     .map_err(|e| format!("failed to configure STARTTLS transport: {}", e))?
             }
         } else {
-            lettre::SmtpTransport::builder_dangerous(host)
+            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
         };
 
         let transport = builder
@@ -145,15 +147,16 @@ impl SmtpTransport for CurlSmtpTransport {
             .build();
 
         transport
-            .send(&email)
+            .send(email)
+            .await
             .map(|_| ())
             .map_err(|e| format!("SMTP send failed: {}", e))
     }
 }
 
-/// Convenience helper sending an email via the default [`CurlSmtpTransport`].
-pub fn send_email(cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String> {
-    CurlSmtpTransport.send(cfg, msg)
+/// Convenience helper sending an email asynchronously via the default [`CurlSmtpTransport`].
+pub async fn send_email(cfg: &SmtpConfig<'_>, msg: &SmtpMessage<'_>) -> Result<(), String> {
+    CurlSmtpTransport.send(cfg, msg).await
 }
 
 #[cfg(test)]

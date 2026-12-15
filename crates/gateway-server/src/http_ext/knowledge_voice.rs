@@ -11,12 +11,12 @@ impl GatewayApp {
     // 05-Knowledge: Bases, Documents & Encrypted MinerU Settings
     // ========================================================================
 
-    pub(crate) fn handle_delete_knowledge_base(
+    pub(crate) async fn handle_delete_knowledge_base(
         &self,
         req: &HttpRequest,
         kb_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -26,19 +26,20 @@ impl GatewayApp {
                 Err(resp) => return resp,
             };
             let object_keys: Vec<String> = knowledge_pg::list_documents(pg, uid, kb_id)
+                .await
                 .unwrap_or_default()
                 .into_iter()
                 .map(|d| d.storage_path)
                 .filter(|s| !s.trim().is_empty())
                 .collect();
-            match knowledge_pg::delete_base(pg, uid, kb_id) {
+            match knowledge_pg::delete_base(pg, uid, kb_id).await {
                 Ok(true) => {
                     self.enqueue_resource_cleanup_outbox(
                         &format!("cleanup:kb:{}", kb_id),
                         object_keys,
                         None,
                         Some(kb_id.to_string()),
-                    );
+                    ).await;
                     HttpResponse::json(200, r#"{"deleted":true}"#.to_string())
                 }
                 Ok(false) => HttpResponse::error(404, "NOT_FOUND", "knowledge base not found"),
@@ -49,12 +50,12 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_list_knowledge_documents(
+    pub(crate) async fn handle_list_knowledge_documents(
         &self,
         req: &HttpRequest,
         kb_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -63,7 +64,7 @@ impl GatewayApp {
                 Ok(u) => u,
                 Err(resp) => return resp,
             };
-            match knowledge_pg::list_documents(pg, uid, kb_id) {
+            match knowledge_pg::list_documents(pg, uid, kb_id).await {
                 Ok(docs) => {
                     let rows: Vec<String> = docs.iter().map(doc_dto_json).collect();
                     HttpResponse::json(200, format!("[{}]", rows.join(",")))
@@ -75,13 +76,13 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_delete_knowledge_document(
+    pub(crate) async fn handle_delete_knowledge_document(
         &self,
         req: &HttpRequest,
         kb_id: &str,
         doc_id: &str,
     ) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -91,19 +92,20 @@ impl GatewayApp {
                 Err(resp) => return resp,
             };
             let storage_path = knowledge_pg::list_documents(pg, uid, kb_id)
+                .await
                 .unwrap_or_default()
                 .into_iter()
                 .find(|d| d.id == doc_id)
                 .map(|d| d.storage_path)
                 .filter(|s| !s.trim().is_empty());
-            match knowledge_pg::delete_document(pg, uid, kb_id, doc_id) {
+            match knowledge_pg::delete_document(pg, uid, kb_id, doc_id).await {
                 Ok(true) => {
                     self.enqueue_resource_cleanup_outbox(
                         &format!("cleanup:doc:{}", doc_id),
                         storage_path.into_iter().collect(),
                         Some(doc_id.to_string()),
                         Some(kb_id.to_string()),
-                    );
+                    ).await;
                     HttpResponse::json(200, r#"{"deleted":true}"#.to_string())
                 }
                 Ok(false) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
@@ -114,8 +116,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_get_knowledge_settings(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_get_knowledge_settings(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -128,7 +130,7 @@ impl GatewayApp {
                 Ok(u) => u,
                 Err(resp) => return resp,
             };
-            match knowledge_pg::get_user_settings(pg, uid) {
+            match knowledge_pg::get_user_settings(pg, uid).await {
                 Ok(settings) => {
                     let sealed = if let (Some(ref pk), Ok(Some(plain))) = (
                         pubkey_opt.as_ref(),
@@ -165,8 +167,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_update_knowledge_settings(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_update_knowledge_settings(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -185,7 +187,7 @@ impl GatewayApp {
                 self.auth.cipher().as_ref(),
                 uid,
                 raw_token,
-            ) {
+            ).await {
                 Ok(settings) => {
                     let updated_iso = if settings.updated_at > 0 {
                         Some(format_unix_iso(settings.updated_at))
@@ -218,8 +220,8 @@ impl GatewayApp {
     // 06-Voice: ZERO Fake Voices & Real LiveKit HS256 JWT
     // ========================================================================
 
-    pub(crate) fn handle_list_voices_real(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_list_voices_real(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -228,7 +230,7 @@ impl GatewayApp {
                 Ok(u) => u,
                 Err(resp) => return resp,
             };
-            match voice_pg::list_voice_profiles(pg, uid) {
+            match voice_pg::list_voice_profiles(pg, uid).await {
                 Ok(profiles) => {
                     let rows: Vec<String> = profiles
                         .iter()
@@ -253,14 +255,15 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_android_voice_config_real(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_android_voice_config_real(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
         let enabled_models = self
             .model_catalog
             .list_models(&principal.user_id, false)
+            .await
             .unwrap_or_default();
         let mut asr_rows: Vec<String> = Vec::new();
         asr_rows.push(
@@ -282,25 +285,31 @@ impl GatewayApp {
             .filter(|s| !s.trim().is_empty())
         {
             const COSYVOICE_SPEAKERS_CACHE_KEY: &str = "cache:cosyvoice:speakers";
-            let health_json = self
+            let health_json = if let Some(cached) = self
                 .redis_cache
                 .get_cached(COSYVOICE_SPEAKERS_CACHE_KEY)
-                .or_else(|| {
-                    let health_url = format!("{}/health", base.trim_end_matches('/'));
-                    crate::infra::internal_http::get_bytes(
-                        &health_url,
-                        &[],
-                        std::time::Duration::from_secs(2),
-                    )
-                    .ok()
-                    .filter(|resp| resp.is_success())
-                    .map(|resp| {
+                .await
+            {
+                Some(cached)
+            } else {
+                let health_url = format!("{}/health", base.trim_end_matches('/'));
+                match crate::infra::internal_http::get_bytes(
+                    &health_url,
+                    &[],
+                    std::time::Duration::from_secs(2),
+                )
+                .await
+                {
+                    Ok(resp) if resp.is_success() => {
                         let body = resp.text_lossy();
                         self.redis_cache
-                            .set_cached(COSYVOICE_SPEAKERS_CACHE_KEY, &body, 30);
-                        body
-                    })
-                });
+                            .set_cached(COSYVOICE_SPEAKERS_CACHE_KEY, &body, 30)
+                            .await;
+                        Some(body)
+                    }
+                    _ => None,
+                }
+            };
             if let Some(raw_json) = health_json {
                 if let Ok(val) = parse_json(&raw_json) {
                     if let Some(crate::json::JsonValue::Array(speakers)) = val.get("speakers") {
@@ -353,7 +362,7 @@ impl GatewayApp {
                 Ok(u) => u,
                 Err(resp) => return resp,
             };
-            match voice_pg::list_voice_profiles(pg, uid) {
+            match voice_pg::list_voice_profiles(pg, uid).await {
                 Ok(profiles) => {
                     let default_voice = profiles
                         .iter()
@@ -415,8 +424,8 @@ impl GatewayApp {
         }
     }
 
-    pub(crate) fn handle_create_voice_session_real(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req) {
+    pub(crate) async fn handle_create_voice_session_real(&self, req: &HttpRequest) -> HttpResponse {
+        let principal = match self.authenticate(req).await {
             Ok(p) => p,
             Err(resp) => return resp,
         };
@@ -492,7 +501,7 @@ impl GatewayApp {
             &voice_cfg.voice_media_http_url,
             &self.config.app_secret_key,
             &join_payload,
-        ) {
+        ).await {
             eprintln!(
                 "[gateway] failed to dispatch voice-media join for room={} url={}: {}",
                 room_name, voice_cfg.voice_media_http_url, err
@@ -518,7 +527,7 @@ impl GatewayApp {
     }
 }
 
-fn dispatch_voice_media_join(base_url: &str, secret: &str, body: &str) -> Result<(), String> {
+async fn dispatch_voice_media_join(base_url: &str, secret: &str, body: &str) -> Result<(), String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         format!("{}/v1/sessions/join", trimmed)
@@ -533,7 +542,7 @@ fn dispatch_voice_media_join(base_url: &str, secret: &str, body: &str) -> Result
         ],
         body.as_bytes(),
         std::time::Duration::from_secs(3),
-    )?;
+    ).await?;
     if resp.status != 200 && resp.status != 202 {
         return Err(format!("voice-media returned HTTP {}", resp.status));
     }

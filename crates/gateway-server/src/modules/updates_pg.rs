@@ -278,31 +278,33 @@ pub(crate) fn validate_upsert_release_input(
 }
 
 /// Idempotently upsert a release into `system.app_releases` keyed by `(platform, version_code)`.
-pub fn upsert_release(
+pub async fn upsert_release(
     pg: &PgClient,
     input: &UpsertReleaseInput,
 ) -> Result<AppReleaseRecord, String> {
     let (platform, version, version_code, download_url, sha256, release_notes, mandatory) =
         validate_upsert_release_input(input)?;
-    let rows = pg.query_params(
-        UPSERT_RELEASE_SQL,
-        &[
-            &platform,
-            &version,
-            &version_code,
-            &download_url,
-            &sha256,
-            &release_notes,
-            &mandatory,
-        ],
-    )?;
+    let rows = pg
+        .query_params(
+            UPSERT_RELEASE_SQL,
+            &[
+                &platform,
+                &version,
+                &version_code,
+                &download_url,
+                &sha256,
+                &release_notes,
+                &mandatory,
+            ],
+        )
+        .await?;
     rows.first()
         .map(row_to_release)
         .ok_or_else(|| "upsert_release returned no row".to_string())
 }
 
 /// Fetch the latest release for `platform` ordered by `version_code DESC, published_at DESC`.
-pub fn get_latest_release(
+pub async fn get_latest_release(
     pg: &PgClient,
     platform: &str,
 ) -> Result<Option<AppReleaseRecord>, String> {
@@ -316,18 +318,18 @@ pub fn get_latest_release(
          WHERE platform = $1 \
          ORDER BY version_code DESC, published_at DESC \
          LIMIT 1";
-    let rows = pg.query_params(sql, &[&platform_clean])?;
+    let rows = pg.query_params(sql, &[&platform_clean]).await?;
     Ok(rows.first().map(row_to_release))
 }
 
 /// Check whether an update is available for `current_version_code` on `platform`,
 /// including cross-version `mandatory` force-update detection over `(current, latest]`.
-pub fn check_update(
+pub async fn check_update(
     pg: &PgClient,
     platform: &str,
     current_version_code: i32,
 ) -> Result<UpdateCheckResult, String> {
-    let latest = match get_latest_release(pg, platform)? {
+    let latest = match get_latest_release(pg, platform).await? {
         Some(r) => r,
         None => {
             return Ok(UpdateCheckResult {
@@ -355,10 +357,12 @@ pub fn check_update(
              AND version_code <= $3 \
              AND mandatory = true \
          ) AS has_mandatory";
-    let rows = pg.query_params(
-        sql,
-        &[&platform_clean, &current_version_code, &latest.version_code],
-    )?;
+    let rows = pg
+        .query_params(
+            sql,
+            &[&platform_clean, &current_version_code, &latest.version_code],
+        )
+        .await?;
     let force_update = rows
         .first()
         .map(|r| r.get_bool("has_mandatory"))

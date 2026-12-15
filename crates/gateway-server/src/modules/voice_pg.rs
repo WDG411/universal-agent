@@ -74,7 +74,7 @@ const CREATE_VOICE_PROFILE_SQL: &str =
 
 /// List all voice profiles owned by `user_id` directly from `identity.voice_profiles`.
 /// Never synthesizes or injects hardcoded placeholder voices.
-pub fn list_voice_profiles(pg: &PgClient, user_id: i64) -> Result<Vec<VoiceProfileRecord>, String> {
+pub async fn list_voice_profiles(pg: &PgClient, user_id: i64) -> Result<Vec<VoiceProfileRecord>, String> {
     let sql =
         "SELECT id::text AS id, user_id, model_id, name, upstream_voice_id, \
          ref_audio_uri, speaker_embedding_uri, status, \
@@ -83,7 +83,7 @@ pub fn list_voice_profiles(pg: &PgClient, user_id: i64) -> Result<Vec<VoiceProfi
          FROM identity.voice_profiles \
          WHERE user_id = $1 \
          ORDER BY created_at DESC";
-    let rows = pg.query_params(sql, &[&user_id])?;
+    let rows = pg.query_params(sql, &[&user_id]).await?;
     Ok(rows.iter().map(row_to_voice_profile).collect())
 }
 
@@ -124,7 +124,7 @@ pub(crate) fn validate_create_voice_profile_inputs(
 }
 
 /// Create a new cloned voice profile row in `identity.voice_profiles`.
-pub fn create_voice_profile(
+pub async fn create_voice_profile(
     pg: &PgClient,
     user_id: i64,
     model_id: &str,
@@ -143,18 +143,20 @@ pub fn create_voice_profile(
             speaker_embedding_uri,
             status,
         )?;
-    let rows = pg.query_params(
-        CREATE_VOICE_PROFILE_SQL,
-        &[
-            &user_id,
-            &model_clean,
-            &name_clean,
-            &upstream_clean,
-            &ref_clean,
-            &emb_clean,
-            &status_clean,
-        ],
-    )?;
+    let rows = pg
+        .query_params(
+            CREATE_VOICE_PROFILE_SQL,
+            &[
+                &user_id,
+                &model_clean,
+                &name_clean,
+                &upstream_clean,
+                &ref_clean,
+                &emb_clean,
+                &status_clean,
+            ],
+        )
+        .await?;
     rows.first()
         .map(row_to_voice_profile)
         .ok_or_else(|| "create_voice_profile returned no row".to_string())
@@ -162,12 +164,16 @@ pub fn create_voice_profile(
 
 /// Delete a user-owned voice profile from `identity.voice_profiles`.
 /// Returns `true` if a row was deleted.
-pub fn delete_voice_profile(pg: &PgClient, user_id: i64, voice_id: &str) -> Result<bool, String> {
+pub async fn delete_voice_profile(
+    pg: &PgClient,
+    user_id: i64,
+    voice_id: &str,
+) -> Result<bool, String> {
     let voice_id_clean = validate_nonblank("voice_id", voice_id, 64)?;
     let sql = "DELETE FROM identity.voice_profiles \
                WHERE id::text = $1 AND user_id = $2 \
                RETURNING id::text AS id";
-    let rows = pg.query_params(sql, &[&voice_id_clean, &user_id])?;
+    let rows = pg.query_params(sql, &[&voice_id_clean, &user_id]).await?;
     Ok(!rows.is_empty())
 }
 

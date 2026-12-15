@@ -29,7 +29,7 @@ pub(crate) fn format_unix_iso(ts: u64) -> String {
     )
 }
 
-pub(crate) fn send_smtp_verification_email(
+pub(crate) async fn send_smtp_verification_email(
     cfg: &GatewayConfig,
     to_email: &str,
     code: &str,
@@ -64,6 +64,7 @@ pub(crate) fn send_smtp_verification_email(
             body: &body,
         },
     )
+    .await
 }
 
 #[derive(Debug, Clone)]
