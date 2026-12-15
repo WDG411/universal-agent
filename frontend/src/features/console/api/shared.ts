@@ -18,6 +18,7 @@ export const consoleQueryKeys = {
   announcements: ['console', 'announcements'] as const,
   activeAnnouncements: ['announcements', 'active'] as const,
   mailAccounts: ['console', 'mail-accounts'] as const,
+  ttsEngines: ['console', 'tts-engines'] as const,
 };
 
 export async function getSecretList<T extends { password?: string | null }>(

@@ -208,3 +208,36 @@ export interface TestMailAccountRequest {
   id: string;
   to_email: string;
 }
+
+export interface TtsEngineOption {
+  id: string;
+  label: string;
+  available: boolean;
+}
+
+export interface TtsLiveHealth {
+  status: string;
+  loaded: boolean;
+  engine?: string | null;
+  model?: string | null;
+  sample_rate: number;
+  native_sample_rate: number;
+  speakers: string[];
+  error?: string | null;
+}
+
+export interface TtsEnginesResponse {
+  active_engine: string;
+  engines: TtsEngineOption[];
+  live: TtsLiveHealth;
+}
+
+export interface SwitchTtsEngineRequest {
+  engine: string;
+}
+
+export interface SwitchTtsEngineResponse {
+  accepted: boolean;
+  engine: string;
+  message: string;
+}

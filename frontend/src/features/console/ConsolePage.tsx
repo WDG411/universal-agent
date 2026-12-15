@@ -1,7 +1,7 @@
 // 控制台独立于会话侧栏。桌面端左侧导航、移动端顶部横向滑动菜单，按权限表驱动动态过滤与渲染。
 
 import { lazy, Suspense, type ComponentType } from 'react';
-import { ArrowLeft, BarChart3, FileText, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
+import { ArrowLeft, AudioLines, BarChart3, FileText, Mail, Megaphone, Plug, Shield, ShieldAlert, Users } from 'lucide-react';
 import { matchPath, Navigate, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
@@ -24,6 +24,9 @@ const PromptManagement = lazy(() =>
 );
 const RoleManagement = lazy(() =>
   import('./RoleManagement').then((m) => ({ default: m.RoleManagement })),
+);
+const TtsEngineManagement = lazy(() =>
+  import('./TtsEngineManagement').then((m) => ({ default: m.TtsEngineManagement })),
 );
 const UserManagement = lazy(() =>
   import('./UserManagement').then((m) => ({ default: m.UserManagement })),
@@ -92,6 +95,16 @@ const SECTIONS: readonly ConsoleSection[] = [
     layout: 'scroll',
     maxWidthClass: 'max-w-6xl px-3 py-4 sm:px-6 sm:py-8',
     Component: PromptManagement,
+  },
+  {
+    key: 'tts',
+    to: '/console/tts',
+    label: '语音引擎',
+    icon: AudioLines,
+    permission: PERMISSIONS.SYSTEM_SETTINGS_WRITE,
+    layout: 'scroll',
+    maxWidthClass: 'max-w-5xl px-3 py-4 sm:px-6 sm:py-8',
+    Component: TtsEngineManagement,
   },
   {
     key: 'mail',

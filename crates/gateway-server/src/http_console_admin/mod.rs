@@ -4,6 +4,7 @@
 
 mod apis_analytics;
 mod mail_prompts;
+mod tts_engines;
 mod users_roles;
 
 use crate::pg::PgClient;

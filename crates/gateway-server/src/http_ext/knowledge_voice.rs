@@ -312,19 +312,23 @@ impl GatewayApp {
             };
             if let Some(raw_json) = health_json {
                 if let Ok(val) = parse_json(&raw_json) {
+                    let model_tag = val
+                        .get_str("model")
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("本地 GPU");
                     if let Some(crate::json::JsonValue::Array(speakers)) = val.get("speakers") {
                         for item in speakers {
                             if let Some(spk) = item.as_str() {
                                 let label = match spk {
-                                    "my_voice" => "专属音色 · 自然对话（CosyVoice2 GPU）",
-                                    "my_voice_calm" => "专属音色 · 舒缓讲述（CosyVoice2 GPU）",
-                                    "my_voice_bright" => "专属音色 · 明亮清晰（CosyVoice2 GPU）",
-                                    other => other,
+                                    "my_voice" => format!("专属音色 · 自然对话（{}）", model_tag),
+                                    "my_voice_calm" => format!("专属音色 · 舒缓讲述（{}）", model_tag),
+                                    "my_voice_bright" => format!("专属音色 · 明亮清晰（{}）", model_tag),
+                                    other => other.to_string(),
                                 };
                                 system_voice_rows.push(format!(
                                     r#"{{"id":{},"label":{},"is_free":true}}"#,
                                     json_string(&format!("local:cosyvoice2:{}", spk)),
-                                    json_string(label),
+                                    json_string(&label),
                                 ));
                             }
                         }

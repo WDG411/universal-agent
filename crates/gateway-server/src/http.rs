@@ -336,6 +336,8 @@ impl GatewayApp {
             ("POST", "/api/console/prompts/reset") => self.handle_console_reset_prompt(req).await,
             ("GET", "/api/console/apis") => self.handle_console_list_apis(req).await,
             ("POST", "/api/console/apis/toggle") => self.handle_console_toggle_api(req).await,
+            ("GET", "/api/console/tts/engines") => self.handle_console_list_tts_engines(req).await,
+            ("POST", "/api/console/tts/switch") => self.handle_console_switch_tts_engine(req).await,
             ("GET", "/api/console/analytics/overview") => {
                 self.handle_console_analytics_overview(req).await
             }
