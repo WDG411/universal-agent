@@ -296,6 +296,7 @@ data class TtsLiveHealth(
 @Serializable
 data class TtsEnginesResponse(
     @SerialName("active_engine") val activeEngine: String = "",
+    @SerialName("service_active") val serviceActive: Boolean = true,
     val engines: List<TtsEngineOption> = emptyList(),
     val live: TtsLiveHealth = TtsLiveHealth(),
 )
@@ -309,5 +310,18 @@ data class SwitchTtsEngineRequest(
 data class SwitchTtsEngineResponse(
     val accepted: Boolean = true,
     val engine: String = "",
+    val message: String = "",
+)
+
+@Serializable
+data class TtsPowerRequest(
+    val action: String,
+)
+
+@Serializable
+data class TtsPowerResponse(
+    val accepted: Boolean = true,
+    val action: String = "",
+    @SerialName("service_active") val serviceActive: Boolean = false,
     val message: String = "",
 )

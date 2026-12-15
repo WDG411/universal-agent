@@ -32,6 +32,7 @@ fun TtsTab(
     loading: Boolean,
     busy: Boolean,
     onSwitchEngine: (String) -> Unit,
+    onPowerEngine: (String) -> Unit,
 ) {
     if (loading && ttsEngines == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -42,7 +43,8 @@ fun TtsTab(
 
     val live = ttsEngines?.live
     val activeEngine = ttsEngines?.activeEngine.orEmpty()
-    val transitioning = ttsEngines != null && (
+    val stopped = ttsEngines != null && (!ttsEngines.serviceActive || live?.status == "stopped")
+    val transitioning = ttsEngines != null && !stopped && (
         live == null || !live.loaded || (live.engine != null && live.engine != activeEngine)
     )
 
@@ -69,16 +71,17 @@ fun TtsTab(
                         )
                         ConsoleStatusPill(
                             label = when {
-                                live?.loaded == true && !transitioning -> "运行中"
+                                live?.loaded == true && !transitioning && !stopped -> "运行中"
+                                stopped -> "已停止"
                                 transitioning -> "加载/切换中"
                                 else -> "未就绪"
                             },
-                            active = live?.loaded == true && !transitioning,
+                            active = live?.loaded == true && !transitioning && !stopped,
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "单卡独占运行，切换将平滑重启本地 TTS 服务（约 20-45 秒），完成后音色名自动同步。",
+                        text = "本地 GPU 运行，平时不用语音可停止服务释放显存；启动或切换约需 20-45 秒。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -99,6 +102,24 @@ fun TtsTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (stopped) {
+                        Button(
+                            onClick = { onPowerEngine("start") },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("启动语音引擎")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onPowerEngine("stop") },
+                            enabled = !busy && ttsEngines != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("停止服务（释放显存）")
+                        }
                     }
                 }
             }
@@ -141,9 +162,16 @@ fun TtsTab(
                         }
                     }
 
-                    if (isLive) {
+                    if (isLive && !stopped) {
                         OutlinedButton(onClick = {}, enabled = false) {
                             Text("正在运行")
+                        }
+                    } else if (isConfigured && stopped) {
+                        Button(
+                            onClick = { onPowerEngine("start") },
+                            enabled = engine.available && !busy,
+                        ) {
+                            Text("启动")
                         }
                     } else if (isConfigured) {
                         OutlinedButton(onClick = {}, enabled = false) {

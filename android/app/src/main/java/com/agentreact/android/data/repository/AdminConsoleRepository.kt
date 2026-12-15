@@ -25,6 +25,8 @@ import com.agentreact.android.core.network.TestMailAccountRequest
 import com.agentreact.android.core.network.ToggleMailAccountRequest
 import com.agentreact.android.core.network.ToggleManagedApiRequest
 import com.agentreact.android.core.network.TtsEnginesResponse
+import com.agentreact.android.core.network.TtsPowerRequest
+import com.agentreact.android.core.network.TtsPowerResponse
 import com.agentreact.android.core.network.UpdateAnnouncementRequest
 import com.agentreact.android.core.network.UpdateMailAccountRequest
 import com.agentreact.android.core.network.UpdateRoleRequest
@@ -154,4 +156,7 @@ class AdminConsoleRepository(
 
     suspend fun switchTtsEngine(engine: String): SwitchTtsEngineResponse =
         transport.postJson("/console/tts/switch", SwitchTtsEngineRequest(engine = engine))
+
+    suspend fun powerTtsEngine(action: String): TtsPowerResponse =
+        transport.postJson("/console/tts/power", TtsPowerRequest(action = action))
 }

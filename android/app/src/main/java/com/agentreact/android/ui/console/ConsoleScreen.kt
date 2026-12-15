@@ -240,6 +240,7 @@ fun ConsoleScreen(
                         loading = uiState.loading,
                         busy = uiState.action.busy,
                         onSwitchEngine = viewModel::switchTtsEngine,
+                        onPowerEngine = viewModel::powerTtsEngine,
                     )
 
                     ConsoleTab.MAIL -> MailTab(

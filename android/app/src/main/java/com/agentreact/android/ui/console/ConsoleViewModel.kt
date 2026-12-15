@@ -514,6 +514,24 @@ class ConsoleViewModel(
         }
     }
 
+    fun powerTtsEngine(action: String) {
+        val fallback = if (action == "stop") "停止本地语音引擎失败" else "启动本地语音引擎失败"
+        runAction(fallback) {
+            val res = repository.powerTtsEngine(action)
+            val refreshed = runCatching { repository.fetchTtsEngines() }.getOrNull()
+            _state.update { cur ->
+                cur.copy(
+                    ttsEngines = refreshed ?: cur.ttsEngines,
+                    action = cur.action.copy(
+                        transientNotice = res.message.ifBlank {
+                            if (action == "stop") "已停止本地语音引擎" else "已触发启动本地语音引擎"
+                        },
+                    ),
+                )
+            }
+        }
+    }
+
     private fun runAction(errorFallback: String, block: suspend () -> Unit) {
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
