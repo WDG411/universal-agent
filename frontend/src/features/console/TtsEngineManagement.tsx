@@ -1,28 +1,41 @@
-import { AudioLines, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
+import { AudioLines, CheckCircle2, Loader2, Power, PowerOff, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { getErrorMessage } from '@/shared/api/error';
 import { Button } from '@/shared/components/ui/Button';
 import { cn } from '@/shared/lib/cn';
-import { useConsoleTtsEngines, useSwitchTtsEngine } from './api';
+import { useConsoleTtsEngines, usePowerTtsEngine, useSwitchTtsEngine } from './api';
 
 export function TtsEngineManagement() {
   const { data, isLoading, isFetching, isError, error, refetch } = useConsoleTtsEngines();
   const switchMutation = useSwitchTtsEngine();
+  const powerMutation = usePowerTtsEngine();
 
   const live = data?.live;
   const activeEngine = data?.active_engine ?? '';
+  const isStopped = Boolean(data && (data.service_active === false || live?.status === 'stopped'));
   const isTransitioning = Boolean(
-    data && (!live?.loaded || (live?.engine && live.engine !== activeEngine)),
+    data && !isStopped && (!live?.loaded || (live?.engine && live.engine !== activeEngine)),
   );
+  const isBusy = switchMutation.isPending || powerMutation.isPending;
 
   async function handleSwitch(engineId: string) {
-    if (engineId === activeEngine && live?.loaded) return;
+    if (engineId === activeEngine && live?.loaded && !isStopped) return;
     try {
       const res = await switchMutation.mutateAsync({ engine: engineId });
       toast.success(res.message || `已触发切换至 ${engineId}`);
       void refetch();
     } catch (err) {
       toast.error(getErrorMessage(err, '切换语音引擎失败'));
+    }
+  }
+
+  async function handlePower(action: 'start' | 'stop') {
+    try {
+      const res = await powerMutation.mutateAsync({ action });
+      toast.success(res.message || (action === 'stop' ? '已停止语音引擎' : '已触发启动语音引擎'));
+      void refetch();
+    } catch (err) {
+      toast.error(getErrorMessage(err, action === 'stop' ? '停止语音引擎失败' : '启动语音引擎失败'));
     }
   }
 
@@ -34,15 +47,19 @@ export function TtsEngineManagement() {
             <span
               className={cn(
                 'flex size-9 shrink-0 items-center justify-center rounded-lg',
-                live?.loaded
+                live?.loaded && !isStopped
                   ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                  : isTransitioning
-                    ? 'bg-[#FEF3C7] text-[#B45309]'
-                    : 'bg-[#FEE2E2] text-[#DC2626]',
+                  : isStopped
+                    ? 'bg-[#F1F5F9] text-[#64748B]'
+                    : isTransitioning
+                      ? 'bg-[#FEF3C7] text-[#B45309]'
+                      : 'bg-[#FEE2E2] text-[#DC2626]',
               )}
             >
               {isTransitioning ? (
                 <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+              ) : isStopped ? (
+                <PowerOff aria-hidden="true" className="size-4" />
               ) : (
                 <AudioLines aria-hidden="true" className="size-4" />
               )}
@@ -55,35 +72,63 @@ export function TtsEngineManagement() {
                 <span
                   className={cn(
                     'rounded-full px-2 py-0.5 text-[11px] font-medium',
-                    live?.loaded && !isTransitioning
+                    live?.loaded && !isTransitioning && !isStopped
                       ? 'bg-[#DCFCE7] text-[#15803D]'
-                      : isTransitioning
-                        ? 'bg-[#FEF3C7] text-[#B45309]'
-                        : 'bg-[#FEE2E2] text-[#DC2626]',
+                      : isStopped
+                        ? 'bg-[#F1F5F9] text-[#475569]'
+                        : isTransitioning
+                          ? 'bg-[#FEF3C7] text-[#B45309]'
+                          : 'bg-[#FEE2E2] text-[#DC2626]',
                   )}
                 >
-                  {live?.loaded && !isTransitioning
+                  {live?.loaded && !isTransitioning && !isStopped
                     ? '运行中'
-                    : isTransitioning
-                      ? '加载/切换中...'
-                      : '未就绪'}
+                    : isStopped
+                      ? '已停止（显存已释放）'
+                      : isTransitioning
+                        ? '加载/切换中...'
+                        : '未就绪'}
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-[#64748B]">
-                本地 GPU 运行，切换引擎将平滑重启本地 TTS 服务（约 20–45 秒），完成后音色名称自动同步。
+                本地 GPU 运行，平时不用实时语音可随时停止服务释放显卡显存；启动或切换约需 20–45 秒。
               </p>
             </div>
           </div>
 
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={isFetching}
-            onClick={() => void refetch()}
-          >
-            <RefreshCw className={cn('mr-1.5 size-3.5', isFetching && 'animate-spin')} />
-            刷新状态
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isStopped ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={isBusy}
+                onClick={() => void handlePower('start')}
+              >
+                <Power className="mr-1.5 size-3.5" />
+                {powerMutation.isPending ? '启动中...' : '启动服务'}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                disabled={isBusy || !data}
+                onClick={() => void handlePower('stop')}
+              >
+                <PowerOff className="mr-1.5 size-3.5" />
+                {powerMutation.isPending ? '停止中...' : '停止释放显存'}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isFetching}
+              onClick={() => void refetch()}
+            >
+              <RefreshCw className={cn('mr-1.5 size-3.5', isFetching && 'animate-spin')} />
+              刷新状态
+            </Button>
+          </div>
         </div>
 
         {isError ? (
@@ -145,10 +190,15 @@ export function TtsEngineManagement() {
                       <span className="font-mono text-sm font-semibold text-[#0F172A]">
                         {eng.id}
                       </span>
-                      {isLive ? (
+                      {isLive && !isStopped ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[11px] font-medium text-[#15803D]">
                           <CheckCircle2 className="size-3" />
                           当前在线
+                        </span>
+                      ) : isConfigured && isStopped ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-medium text-[#475569]">
+                          <PowerOff className="size-3" />
+                          已停止
                         </span>
                       ) : isConfigured ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-medium text-[#B45309]">
@@ -168,20 +218,24 @@ export function TtsEngineManagement() {
                   <div className="mt-4">
                     <Button
                       size="sm"
-                      variant={isConfigured ? 'outline' : 'primary'}
+                      variant={isConfigured && !isStopped ? 'outline' : 'primary'}
                       className="w-full"
                       disabled={
                         !eng.available ||
-                        switchMutation.isPending ||
-                        (isConfigured && Boolean(live?.loaded))
+                        isBusy ||
+                        (isConfigured && !isStopped)
                       }
-                      onClick={() => void handleSwitch(eng.id)}
+                      onClick={() =>
+                        void (isConfigured && isStopped ? handlePower('start') : handleSwitch(eng.id))
+                      }
                     >
-                      {isLive
+                      {isLive && !isStopped
                         ? '正在运行'
-                        : isConfigured
-                          ? '正在加载...'
-                          : '切换至此引擎'}
+                        : isConfigured && isStopped
+                          ? '启动此引擎'
+                          : isConfigured
+                            ? '正在加载...'
+                            : '切换至此引擎'}
                     </Button>
                   </div>
                 </div>

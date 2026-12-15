@@ -26,7 +26,7 @@ services:
       REDISCLI_AUTH: ${REDIS_PASSWORD:-CHANGE_ME_REDIS_PASSWORD}
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
-    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    command: ["sh", "-c", "exec redis-server --appendonly yes --hz 1 --requirepass \"$$REDIS_PASSWORD\""]
     volumes:
       - agent_react_redis_data:/data
     restart: unless-stopped
@@ -75,6 +75,7 @@ services:
       MINIO_ADDRESS: minio:9000
       MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-agent}
       MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-CHANGE_ME_MINIO_PASSWORD}
+      LOG_LEVEL: warn
     command: milvus run standalone
     ports:
       - "127.0.0.1:${MILVUS_PORT:-19530}:19530"
