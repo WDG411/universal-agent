@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Refresh
@@ -61,6 +62,7 @@ import com.agentreact.android.ui.console.tabs.ApisTab
 import com.agentreact.android.ui.console.tabs.MailTab
 import com.agentreact.android.ui.console.tabs.PromptsTab
 import com.agentreact.android.ui.console.tabs.RolesTab
+import com.agentreact.android.ui.console.tabs.TtsTab
 import com.agentreact.android.ui.console.tabs.UsersTab
 import com.agentreact.android.ui.theme.FeedbackBanners
 import com.agentreact.android.ui.theme.FlEmptyState
@@ -74,6 +76,7 @@ private fun ConsoleTab.icon(): ImageVector = when (this) {
     ConsoleTab.ROLES -> Icons.Rounded.AdminPanelSettings
     ConsoleTab.APIS -> Icons.Rounded.Api
     ConsoleTab.PROMPTS -> Icons.Rounded.Description
+    ConsoleTab.TTS -> Icons.Rounded.GraphicEq
     ConsoleTab.MAIL -> Icons.Rounded.Email
     ConsoleTab.ANNOUNCEMENTS -> Icons.Rounded.Campaign
 }
@@ -230,6 +233,13 @@ fun ConsoleScreen(
                         onDraftChange = viewModel::updatePromptDraft,
                         onResetPrompt = viewModel::resetPrompt,
                         onSavePrompt = viewModel::updatePrompt,
+                    )
+
+                    ConsoleTab.TTS -> TtsTab(
+                        ttsEngines = uiState.ttsEngines,
+                        loading = uiState.loading,
+                        busy = uiState.action.busy,
+                        onSwitchEngine = viewModel::switchTtsEngine,
                     )
 
                     ConsoleTab.MAIL -> MailTab(

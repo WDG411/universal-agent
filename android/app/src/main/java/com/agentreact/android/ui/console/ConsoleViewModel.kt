@@ -11,6 +11,7 @@ import com.agentreact.android.core.network.CreateRoleRequest
 import com.agentreact.android.core.network.MailAccountItem
 import com.agentreact.android.core.network.ManagedApiItem
 import com.agentreact.android.core.network.SystemPromptItem
+import com.agentreact.android.core.network.TtsEnginesResponse
 import com.agentreact.android.core.network.UpdateAnnouncementRequest
 import com.agentreact.android.core.network.UpdateMailAccountRequest
 import com.agentreact.android.core.network.UpdateRoleRequest
@@ -33,6 +34,7 @@ enum class ConsoleTab(
     ROLES("角色管理", "console:roles:read"),
     APIS("接口管理", "console:apis:read"),
     PROMPTS("提示词管理", "system:settings:write"),
+    TTS("语音引擎", "system:settings:write"),
     MAIL("邮箱管理", "console:mail:read"),
     ANNOUNCEMENTS("公告管理", "console:announcements:read"),
 }
@@ -73,6 +75,7 @@ data class ConsoleUiState(
     val promptDrafts: Map<String, String> = emptyMap(),
     val mailAccounts: List<MailAccountItem> = emptyList(),
     val announcements: List<AnnouncementItem> = emptyList(),
+    val ttsEngines: TtsEnginesResponse? = null,
 )
 
 /**
@@ -170,6 +173,10 @@ class ConsoleViewModel(
                     ConsoleTab.ANNOUNCEMENTS -> {
                         val list = repository.fetchAnnouncements()
                         _state.update { it.copy(announcements = list) }
+                    }
+                    ConsoleTab.TTS -> {
+                        val data = repository.fetchTtsEngines()
+                        _state.update { it.copy(ttsEngines = data) }
                     }
                 }
             }.onFailure { err ->
@@ -488,6 +495,21 @@ class ConsoleViewModel(
             repository.deleteAnnouncement(target.id)
             _state.update { cur ->
                 cur.copy(announcements = cur.announcements.filterNot { it.id == target.id })
+            }
+        }
+    }
+
+    fun switchTtsEngine(engine: String) {
+        runAction("切换本地语音引擎失败") {
+            val res = repository.switchTtsEngine(engine)
+            val refreshed = runCatching { repository.fetchTtsEngines() }.getOrNull()
+            _state.update { cur ->
+                cur.copy(
+                    ttsEngines = refreshed ?: cur.ttsEngines,
+                    action = cur.action.copy(
+                        transientNotice = res.message.ifBlank { "已触发切换至 $engine" },
+                    ),
+                )
             }
         }
     }

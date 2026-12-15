@@ -18,10 +18,13 @@ import com.agentreact.android.core.network.ResetSystemPromptRequest
 import com.agentreact.android.core.network.RevokeSessionsResponse
 import com.agentreact.android.core.network.RevokeUserSessionsRequest
 import com.agentreact.android.core.network.SetUserStatusRequest
+import com.agentreact.android.core.network.SwitchTtsEngineRequest
+import com.agentreact.android.core.network.SwitchTtsEngineResponse
 import com.agentreact.android.core.network.SystemPromptItem
 import com.agentreact.android.core.network.TestMailAccountRequest
 import com.agentreact.android.core.network.ToggleMailAccountRequest
 import com.agentreact.android.core.network.ToggleManagedApiRequest
+import com.agentreact.android.core.network.TtsEnginesResponse
 import com.agentreact.android.core.network.UpdateAnnouncementRequest
 import com.agentreact.android.core.network.UpdateMailAccountRequest
 import com.agentreact.android.core.network.UpdateRoleRequest
@@ -145,4 +148,10 @@ class AdminConsoleRepository(
 
     suspend fun deleteAnnouncement(id: String): OkResponse =
         transport.deleteJson("/admin/announcements/${encodeSegment(id)}")
+
+    suspend fun fetchTtsEngines(): TtsEnginesResponse =
+        transport.getJson("/console/tts/engines")
+
+    suspend fun switchTtsEngine(engine: String): SwitchTtsEngineResponse =
+        transport.postJson("/console/tts/switch", SwitchTtsEngineRequest(engine = engine))
 }

@@ -273,3 +273,41 @@ data class ToggleAnnouncementRequest(
 data class DeleteAnnouncementRequest(
     val id: String,
 )
+
+@Serializable
+data class TtsEngineOption(
+    val id: String,
+    val label: String = "",
+    val available: Boolean = true,
+)
+
+@Serializable
+data class TtsLiveHealth(
+    val status: String = "offline",
+    val loaded: Boolean = false,
+    val engine: String? = null,
+    val model: String? = null,
+    @SerialName("sample_rate") val sampleRate: Int = 24000,
+    @SerialName("native_sample_rate") val nativeSampleRate: Int = 24000,
+    val speakers: List<String> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class TtsEnginesResponse(
+    @SerialName("active_engine") val activeEngine: String = "",
+    val engines: List<TtsEngineOption> = emptyList(),
+    val live: TtsLiveHealth = TtsLiveHealth(),
+)
+
+@Serializable
+data class SwitchTtsEngineRequest(
+    val engine: String,
+)
+
+@Serializable
+data class SwitchTtsEngineResponse(
+    val accepted: Boolean = true,
+    val engine: String = "",
+    val message: String = "",
+)
