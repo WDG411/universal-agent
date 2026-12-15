@@ -46,7 +46,8 @@ async fn live_verify_all_five_components() {
             values_json: r#"{"ok":true}"#.to_string(),
             updated_at_epoch: ts,
         })
-        .await;
+        .await
+        .expect("save PG checkpoint");
     let loaded_ckpt = ckpt_store
         .latest_snapshot(&test_thread)
         .await

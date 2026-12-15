@@ -2,6 +2,6 @@
 members = [
     "crates/gateway-server",
     "crates/ai-runtime",
-    "voice-media",
+    "crates/voice-media",
 ]
 resolver = "2"

@@ -4,9 +4,7 @@ use crate::conversations::{
     ComplianceStatus, Conversation, ConversationError, ConversationStore, HitlDecision, HitlRecord,
     MessageRecord, ToolCallRecord,
 };
-use crate::pg::{PgClient, PgRow};
-
-use super::parse_pg_user_id;
+use crate::pg::{parse_pg_user_id, PgClient, PgRow};
 
 /// Real PostgreSQL `conversation.threads` + `conversation.messages` store.
 pub struct PgConversationStore {

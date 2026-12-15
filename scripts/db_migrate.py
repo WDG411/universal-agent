@@ -21,8 +21,8 @@ from typing import Any
 from urllib.parse import quote_plus
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MIGRATIONS_DIR = REPO_ROOT / "deploy" / "postgres" / "migrations"
-DEFAULT_ENV_FILE = REPO_ROOT / "backend" / ".env"
+DEFAULT_MIGRATIONS_DIR = REPO_ROOT / "deploy" / "migrations"
+DEFAULT_ENV_FILE = REPO_ROOT / "deploy" / ".env"
 MIGRATION_NAME_RE = re.compile(r"^(\d{3,}_[a-z0-9_]+)\.sql$")
 
 ENSURE_MIGRATIONS_TABLE_SQL = """

@@ -1,9 +1,8 @@
 //! PostgreSQL repository for `model_catalog.{platforms,models,role_bindings}`.
 
-use crate::pg::{pg_decode_bytea, PgClient, PgRow};
+use crate::pg::{parse_pg_user_id, pg_decode_bytea, PgClient, PgRow};
 
-use super::model_catalog::{ModelCatalogStore, ModelPlatform, RoleBinding, UserModel};
-use super::parse_pg_user_id;
+use super::catalog::{ModelCatalogStore, ModelPlatform, RoleBinding, UserModel};
 
 /// Real PostgreSQL `model_catalog.{platforms,models,role_bindings}` store.
 pub struct PgModelCatalogStore {

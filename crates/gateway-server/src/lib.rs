@@ -1,38 +1,56 @@
 //! Core `gateway-server` production library entrypoint.
 //!
-//! Backed strictly by real infrastructure:
-//! - PostgreSQL (`deadpool-postgres`)
-//! - Redis (`deadpool-redis` + dedicated non-pooled SSE subscriber connections)
-//! - MinIO S3 (AWS SigV4)
-//! - Milvus v2 REST API
-//! - RabbitMQ AMQP (`lapin` + `tokio`)
+//! Organized strictly into 4 bounded architectural layers:
+//! - [`core`]: configuration, SEC-01/AES-GCM crypto, JSON facade, and HTTP wire types
+//! - [`infra`]: PostgreSQL (`deadpool-postgres`), Redis (`deadpool-redis` + dedicated SSE),
+//!   MinIO S3 (SigV4), Milvus v2, RabbitMQ (`lapin`), SMTP, SSRF, and health probes
+//! - [`domains`]: bounded business contexts (`auth`, `chat`, `knowledge`, `models`, `voice`, `console`, `updates`)
+//! - [`server`]: Axum HTTP runtime, central router, compatibility alignment, and extension handlers
 //!
 //! Zero in-memory fallback stores exist in this crate.
 
-pub mod aes_gcm;
-pub mod auth;
-pub mod config;
-pub mod console;
-pub mod conversations;
-pub mod crypto;
-pub mod http;
-pub mod http_aligned;
-pub mod http_auth;
-pub mod http_chat;
-pub mod http_console_admin;
-pub mod http_ext;
-pub mod http_knowledge;
-pub mod http_models;
-pub mod http_server;
-pub mod http_wire;
+pub mod core;
+pub mod domains;
 pub mod infra;
-pub mod json;
-pub mod llm;
-pub mod modules;
-pub mod mq;
-pub mod pg;
-pub mod pg_stores;
-pub mod streams;
+pub mod server;
+
+// Clean crate-root facades preserving stable module paths for internal submodules & integration tests.
+pub use core::{aes_gcm, config, crypto, http_wire, json};
+pub use domains::auth::http as http_auth;
+pub use domains::auth::service as auth;
+pub use domains::chat::http as http_chat;
+pub use domains::chat::service as conversations;
+pub use domains::console::http as http_console_admin;
+pub use domains::console::service as console;
+pub use domains::knowledge::http as http_knowledge;
+pub use domains::models::http as http_models;
+pub use infra::{llm, mq, pg, streams};
+pub use server::aligned as http_aligned;
+pub use server::ext as http_ext;
+pub use server::http_server;
+pub use server::router as http;
+
+pub mod modules {
+    pub use crate::domains::auth::pg as auth_pg;
+    pub use crate::domains::chat::llm_stream;
+    pub use crate::domains::chat::pg as conversations_pg;
+    pub use crate::domains::console::pg as console_pg;
+    pub use crate::domains::knowledge::pg as knowledge_pg;
+    pub use crate::domains::models::bailian;
+    pub use crate::domains::models::ext as models_ext;
+    pub use crate::domains::updates::pg as updates_pg;
+    pub use crate::domains::voice::pg as voice_pg;
+}
+
+pub mod pg_stores {
+    pub use crate::domains::auth::store::PgUserStore;
+    pub use crate::domains::chat::store::PgConversationStore;
+    pub use crate::domains::models::catalog::{
+        ModelCatalogStore, ModelPlatform, RoleBinding, UserModel, UserModelCatalogService,
+        ALLOWED_MODEL_KINDS, ALLOWED_PROVIDERS, ALLOWED_ROLES,
+    };
+    pub use crate::domains::models::catalog_pg::PgModelCatalogStore;
+}
 
 use std::sync::Arc;
 
