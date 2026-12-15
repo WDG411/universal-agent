@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -100,6 +101,10 @@ fun ConsoleScreen(
     LaunchedEffect(activeTab, uiState.analyticsDays) {
         val tab = activeTab ?: return@LaunchedEffect
         viewModel.loadTab(tab, forceRefresh = false)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.stopTtsPolling() }
     }
 
     Scaffold(

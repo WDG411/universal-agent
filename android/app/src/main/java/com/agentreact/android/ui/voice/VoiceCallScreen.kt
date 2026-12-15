@@ -107,6 +107,7 @@ fun VoiceCallScreen(
     selectedVoiceId: String,
     selectedVoiceIsSystem: Boolean,
     onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
+    onRefreshVoiceConfig: () -> Unit = {},
     onToggleMute: () -> Unit,
     onCycleAudioRoute: (allowBluetooth: Boolean) -> Unit,
     onManualInterrupt: () -> Unit,
@@ -500,6 +501,9 @@ fun VoiceCallScreen(
     }
 
     if (showVoiceSheet) {
+        LaunchedEffect(Unit) {
+            onRefreshVoiceConfig()
+        }
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showVoiceSheet = false },

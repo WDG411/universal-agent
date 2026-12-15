@@ -33,6 +33,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +96,7 @@ data class SettingsUiState(
 data class SettingsActions(
     val onBack: () -> Unit,
     val onRefreshAll: () -> Unit,
+    val onRefreshVoiceConfig: () -> Unit = onRefreshAll,
     val onSaveServerUrl: (String) -> Unit,
     val onLogout: () -> Unit,
     val onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
@@ -179,6 +181,14 @@ fun SettingsScreen(
         leaveSubPage()
     }
 
+    // Auto-refresh voice list when entering the Voice sub-page so newly switched TTS engines
+    // appear immediately without restarting the app.
+    LaunchedEffect(activeSubPage) {
+        if (activeSubPage == SettingsSubPage.VOICE) {
+            actions.onRefreshVoiceConfig()
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -218,13 +228,21 @@ fun SettingsScreen(
                     )
                 },
                 actions = {
-                    if (activeSubPage == SettingsSubPage.MODELS || activeSubPage == SettingsSubPage.KNOWLEDGE) {
+                    if (
+                        activeSubPage == SettingsSubPage.MODELS ||
+                        activeSubPage == SettingsSubPage.KNOWLEDGE ||
+                        activeSubPage == SettingsSubPage.VOICE
+                    ) {
                         IconButton(
                             onClick = {
-                                if (activeSubPage == SettingsSubPage.MODELS) {
-                                    modelsRefreshTick += 1
+                                when (activeSubPage) {
+                                    SettingsSubPage.MODELS -> {
+                                        modelsRefreshTick += 1
+                                        actions.onRefreshAll()
+                                    }
+                                    SettingsSubPage.VOICE -> actions.onRefreshVoiceConfig()
+                                    else -> actions.onRefreshAll()
                                 }
-                                actions.onRefreshAll()
                             },
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "刷新")

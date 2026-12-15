@@ -12,6 +12,7 @@ import com.agentreact.android.core.network.MailAccountItem
 import com.agentreact.android.core.network.ManagedApiItem
 import com.agentreact.android.core.network.SystemPromptItem
 import com.agentreact.android.core.network.TtsEnginesResponse
+import com.agentreact.android.core.network.TtsLiveHealth
 import com.agentreact.android.core.network.UpdateAnnouncementRequest
 import com.agentreact.android.core.network.UpdateMailAccountRequest
 import com.agentreact.android.core.network.UpdateRoleRequest
@@ -19,6 +20,8 @@ import com.agentreact.android.core.network.UpdateUserRequest
 import com.agentreact.android.data.repository.AdminConsoleRepository
 import com.agentreact.android.ui.theme.AsyncActionState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,9 +88,20 @@ data class ConsoleUiState(
 class ConsoleViewModel(
     private val repository: AdminConsoleRepository,
     private val scope: CoroutineScope,
+    private val onVoiceConfigChanged: () -> Unit = {},
 ) {
+    companion object {
+        private const val TTS_POLL_INTERVAL_MS = 2_500L
+        private const val TTS_POLL_MAX_ATTEMPTS = 72
+    }
+
     private val _state = MutableStateFlow(ConsoleUiState())
     val state: StateFlow<ConsoleUiState> = _state.asStateFlow()
+
+    private var activeTab: ConsoleTab? = null
+    private var ttsPollJob: Job? = null
+    private var lastSettledTtsSignature: String? = null
+    private var pendingSwitchTarget: String? = null
 
     fun openDialog(dialog: ConsoleDialogState) {
         _state.update { it.copy(dialog = dialog) }
@@ -130,11 +144,25 @@ class ConsoleViewModel(
         }
     }
 
+    fun stopTtsPolling() {
+        ttsPollJob?.cancel()
+        ttsPollJob = null
+        activeTab = null
+    }
+
     fun clearAll() {
+        stopTtsPolling()
+        lastSettledTtsSignature = null
+        pendingSwitchTarget = null
         _state.value = ConsoleUiState()
     }
 
     fun loadTab(tab: ConsoleTab, forceRefresh: Boolean = false) {
+        activeTab = tab
+        if (tab != ConsoleTab.TTS) {
+            ttsPollJob?.cancel()
+            ttsPollJob = null
+        }
         scope.launch {
             _state.update { it.copy(loading = true, action = it.action.copy(errorMessage = null)) }
             runCatching {
@@ -176,7 +204,7 @@ class ConsoleViewModel(
                     }
                     ConsoleTab.TTS -> {
                         val data = repository.fetchTtsEngines()
-                        _state.update { it.copy(ttsEngines = data) }
+                        applyTtsEnginesSnapshot(data)
                     }
                 }
             }.onFailure { err ->
@@ -502,14 +530,30 @@ class ConsoleViewModel(
     fun switchTtsEngine(engine: String) {
         runAction("切换本地语音引擎失败") {
             val res = repository.switchTtsEngine(engine)
-            val refreshed = runCatching { repository.fetchTtsEngines() }.getOrNull()
+            pendingSwitchTarget = engine
             _state.update { cur ->
-                cur.copy(
-                    ttsEngines = refreshed ?: cur.ttsEngines,
-                    action = cur.action.copy(
-                        transientNotice = res.message.ifBlank { "已触发切换至 $engine" },
+                val optimistic = (cur.ttsEngines ?: TtsEnginesResponse()).copy(
+                    activeEngine = engine,
+                    serviceActive = true,
+                    live = TtsLiveHealth(
+                        status = "loading",
+                        loaded = false,
+                        engine = null,
+                        model = null,
                     ),
                 )
+                cur.copy(
+                    ttsEngines = optimistic,
+                    action = cur.action.copy(
+                        transientNotice = res.message.ifBlank { "已触发切换至 $engine，正在加载…" },
+                    ),
+                )
+            }
+            val refreshed = runCatching { repository.fetchTtsEngines() }.getOrNull()
+            if (refreshed != null) {
+                applyTtsEnginesSnapshot(refreshed)
+            } else {
+                ensureTtsPolling()
             }
         }
     }
@@ -518,10 +562,26 @@ class ConsoleViewModel(
         val fallback = if (action == "stop") "停止本地语音引擎失败" else "启动本地语音引擎失败"
         runAction(fallback) {
             val res = repository.powerTtsEngine(action)
-            val refreshed = runCatching { repository.fetchTtsEngines() }.getOrNull()
+            if (action == "stop") {
+                pendingSwitchTarget = null
+                ttsPollJob?.cancel()
+                ttsPollJob = null
+            } else {
+                _state.update { cur ->
+                    val optimistic = (cur.ttsEngines ?: TtsEnginesResponse()).copy(
+                        serviceActive = true,
+                        live = TtsLiveHealth(
+                            status = "loading",
+                            loaded = false,
+                            engine = null,
+                            model = null,
+                        ),
+                    )
+                    cur.copy(ttsEngines = optimistic)
+                }
+            }
             _state.update { cur ->
                 cur.copy(
-                    ttsEngines = refreshed ?: cur.ttsEngines,
                     action = cur.action.copy(
                         transientNotice = res.message.ifBlank {
                             if (action == "stop") "已停止本地语音引擎" else "已触发启动本地语音引擎"
@@ -529,6 +589,82 @@ class ConsoleViewModel(
                     ),
                 )
             }
+            val refreshed = runCatching { repository.fetchTtsEngines() }.getOrNull()
+            if (refreshed != null) {
+                applyTtsEnginesSnapshot(refreshed)
+            } else if (action == "start") {
+                ensureTtsPolling()
+            }
+            if (action == "stop") {
+                onVoiceConfigChanged()
+            }
+        }
+    }
+
+    private fun isTtsTransitioning(data: TtsEnginesResponse?): Boolean {
+        if (data == null) return false
+        val stopped = !data.serviceActive || data.live.status == "stopped"
+        if (stopped) return false
+        return !data.live.loaded || (data.live.engine != null && data.live.engine != data.activeEngine)
+    }
+
+    private fun applyTtsEnginesSnapshot(raw: TtsEnginesResponse) {
+        val pending = pendingSwitchTarget
+        val sanitized = if (pending != null) {
+            val targetReady = raw.serviceActive && raw.live.loaded && raw.live.engine == pending
+            val failed = !raw.live.error.isNullOrBlank()
+            if (targetReady || failed) {
+                pendingSwitchTarget = null
+                raw
+            } else {
+                raw.copy(
+                    activeEngine = pending,
+                    serviceActive = true,
+                    live = TtsLiveHealth(
+                        status = "loading",
+                        loaded = false,
+                        engine = null,
+                        model = null,
+                        sampleRate = raw.live.sampleRate,
+                        nativeSampleRate = raw.live.nativeSampleRate,
+                        error = raw.live.error,
+                    ),
+                )
+            }
+        } else {
+            raw
+        }
+
+        _state.update { it.copy(ttsEngines = sanitized) }
+
+        val transitioning = isTtsTransitioning(sanitized)
+        if (transitioning) {
+            ensureTtsPolling()
+        } else {
+            val sig = "${sanitized.serviceActive}:${sanitized.live.loaded}:${sanitized.live.engine}:${sanitized.activeEngine}"
+            if (lastSettledTtsSignature != null && lastSettledTtsSignature != sig) {
+                onVoiceConfigChanged()
+            }
+            lastSettledTtsSignature = sig
+            ttsPollJob?.cancel()
+            ttsPollJob = null
+        }
+    }
+
+    private fun ensureTtsPolling() {
+        if (activeTab != ConsoleTab.TTS) return
+        if (ttsPollJob?.isActive == true) return
+        ttsPollJob = scope.launch {
+            repeat(TTS_POLL_MAX_ATTEMPTS) {
+                delay(TTS_POLL_INTERVAL_MS)
+                if (activeTab != ConsoleTab.TTS) return@launch
+                val next = runCatching { repository.fetchTtsEngines() }.getOrNull() ?: return@repeat
+                applyTtsEnginesSnapshot(next)
+                if (!isTtsTransitioning(_state.value.ttsEngines)) {
+                    return@launch
+                }
+            }
+            pendingSwitchTarget = null
         }
     }
 
