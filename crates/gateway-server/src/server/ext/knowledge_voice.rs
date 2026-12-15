@@ -285,11 +285,15 @@ impl GatewayApp {
             .filter(|s| !s.trim().is_empty())
         {
             const COSYVOICE_SPEAKERS_CACHE_KEY: &str = "cache:cosyvoice:speakers";
-            let health_json = if let Some(cached) = self
-                .redis_cache
-                .get_cached(COSYVOICE_SPEAKERS_CACHE_KEY)
-                .await
-            {
+            let transitioning = crate::domains::console::http::is_tts_transition_active();
+            let health_json = if !transitioning {
+                self.redis_cache
+                    .get_cached(COSYVOICE_SPEAKERS_CACHE_KEY)
+                    .await
+            } else {
+                None
+            };
+            let health_json = if let Some(cached) = health_json {
                 Some(cached)
             } else {
                 let health_url = format!("{}/health", base.trim_end_matches('/'));
@@ -302,9 +306,22 @@ impl GatewayApp {
                 {
                     Ok(resp) if resp.is_success() => {
                         let body = resp.text_lossy();
-                        self.redis_cache
-                            .set_cached(COSYVOICE_SPEAKERS_CACHE_KEY, &body, 30)
-                            .await;
+                        let cacheable = !transitioning
+                            && parse_json(&body)
+                                .ok()
+                                .map(|v| {
+                                    v.get_bool("loaded") == Some(true)
+                                        && matches!(
+                                            v.get("speakers"),
+                                            Some(crate::json::JsonValue::Array(arr)) if !arr.is_empty()
+                                        )
+                                })
+                                .unwrap_or(false);
+                        if cacheable {
+                            self.redis_cache
+                                .set_cached(COSYVOICE_SPEAKERS_CACHE_KEY, &body, 30)
+                                .await;
+                        }
                         Some(body)
                     }
                     _ => None,
@@ -520,11 +537,14 @@ impl GatewayApp {
         HttpResponse::json(
             200,
             format!(
-                r#"{{"session_id":{},"livekit_url":{},"token":{},"room_name":{},"voice_id":{},"output_sample_rate":24000}}"#,
+                r#"{{"session_id":{},"livekit_url":{},"url":{},"token":{},"room_name":{},"room":{},"identity":{},"voice_id":{},"output_sample_rate":24000}}"#,
                 json_string(&session_id),
+                json_string(&voice_cfg.livekit_public_url),
                 json_string(&voice_cfg.livekit_public_url),
                 json_string(&token),
                 json_string(&room_name),
+                json_string(&room_name),
+                json_string(&identity),
                 json_string(voice_id),
             ),
         )

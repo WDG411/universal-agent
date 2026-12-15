@@ -414,7 +414,11 @@ export function useLiveKitVoiceCall(
     });
 
     try {
-      await room.connect(session.url, session.token);
+      const livekitUrl = (session.url || session.livekit_url || '').trim();
+      if (!livekitUrl) {
+        throw new Error('服务端未返回 LiveKit 连接地址');
+      }
+      await room.connect(livekitUrl, session.token);
       if (isStale()) {
         cleanupStaleRoom();
         return { ok: false, message: '通话已取消' };
