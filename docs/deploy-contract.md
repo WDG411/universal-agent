@@ -33,6 +33,7 @@
 - **注入方式**：部署端在启动 `gateway-server` 二进制进程时通过运行环境注入：
   - `APP_GIT_SHA`：目标提交完整或短 SHA；
   - `APP_DEPLOYED_AT`：本次部署时间戳（ISO 8601，可选）。
+- **使用约束（严禁定时轮询）**：`/health` 与 `/health/ready` 仅用于发布切流验收与人工按需排障，**严禁配置任何后台定时轮询健康检查**（包括容器 `healthcheck` 与外部 `systemd timer` / cron 周期探活）。
 - **存活探针**：`GET /health`（免鉴权，轻量无外部 I/O）固定返回：
   ```json
   {
