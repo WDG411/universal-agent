@@ -539,9 +539,10 @@ private fun GalleryPhotoTile(
             .clickable(onClick = onToggle),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (bitmap != null) {
+            val resolvedBitmap = bitmap
+            if (resolvedBitmap != null) {
                 Image(
-                    bitmap = bitmap!!,
+                    bitmap = resolvedBitmap,
                     contentDescription = photo.displayName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

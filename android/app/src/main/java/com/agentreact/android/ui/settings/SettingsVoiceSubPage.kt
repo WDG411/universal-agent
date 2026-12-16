@@ -56,10 +56,8 @@ import com.agentreact.android.ui.theme.FlPickerField
 
 private const val DEFAULT_PREVIEW_SENTENCE =
     "你好，我是你的智能助手，现在正在为你播报这段自定义试听内容。"
-private const val VOICE_CLONE_UNAVAILABLE_NOTICE =
-    "云端音色复刻接口尚未开放，当前请选用下方预置音色"
-private const val LOCAL_MODEL_UPLOAD_NOTICE =
-    "本地模型文件上传暂未开放，请前往模型配置添加自定义 API 模型"
+private const val CUSTOM_MODEL_CONFIG_SUBTITLE =
+    "前往模型配置页面管理自定义 API 模型与默认角色绑定"
 
 @Composable
 internal fun SettingsVoiceSubPage(
@@ -159,7 +157,6 @@ internal fun SettingsVoiceSubPage(
                     )
 
                     VoiceCloneAndCustomModelSection(
-                        onOpenVoicePicker = onOpenVoicePicker,
                         onOpenModelsConfig = onOpenModelsConfig,
                     )
 
@@ -357,7 +354,6 @@ private fun VoiceSelectorSection(
 
 @Composable
 private fun VoiceCloneAndCustomModelSection(
-    onOpenVoicePicker: () -> Unit,
     onOpenModelsConfig: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -372,64 +368,11 @@ private fun VoiceCloneAndCustomModelSection(
                 modifier = Modifier.size(20.dp),
             )
             Text(
-                text = "音色复刻与自定义模型",
+                text = "自定义 API 模型",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "云端音色复刻",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Button(
-                        onClick = {},
-                        enabled = false,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(32.dp),
-                    ) {
-                        Text(
-                            text = "复刻音色（暂未开放）",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
-                Text(
-                    text = VOICE_CLONE_UNAVAILABLE_NOTICE,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                TextButton(
-                    onClick = onOpenVoicePicker,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                ) {
-                    Text(
-                        text = "选用预置音色",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
         }
 
         DashedUploadBox(
@@ -437,7 +380,7 @@ private fun VoiceCloneAndCustomModelSection(
             iconBg = MaterialTheme.colorScheme.surfaceContainer,
             iconTint = MaterialTheme.colorScheme.onSurface,
             title = "自定义 API 模型配置",
-            subtitle = LOCAL_MODEL_UPLOAD_NOTICE,
+            subtitle = CUSTOM_MODEL_CONFIG_SUBTITLE,
             actionLabel = "前往配置",
             onClick = onOpenModelsConfig,
         )

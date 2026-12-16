@@ -488,9 +488,10 @@ internal fun PendingAttachmentChip(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                if (thumb != null) {
+                val resolvedThumb = thumb
+                if (resolvedThumb != null) {
                     Image(
-                        bitmap = thumb!!,
+                        bitmap = resolvedThumb,
                         contentDescription = attachment.displayName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

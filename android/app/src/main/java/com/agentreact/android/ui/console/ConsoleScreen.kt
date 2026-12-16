@@ -143,7 +143,8 @@ fun ConsoleScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (visibleTabs.isEmpty() || activeTab == null) {
+            val currentTab = activeTab
+            if (visibleTabs.isEmpty() || currentTab == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -163,7 +164,7 @@ fun ConsoleScreen(
 
             FlPillTabRow(
                 items = visibleTabs,
-                selectedItem = activeTab!!,
+                selectedItem = currentTab,
                 labelProvider = { it.label },
                 iconProvider = { it.icon() },
                 onSelect = { tab ->
@@ -189,7 +190,7 @@ fun ConsoleScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                when (activeTab!!) {
+                when (currentTab) {
                     ConsoleTab.ANALYTICS -> AnalyticsTab(
                         days = uiState.analyticsDays,
                         subTab = uiState.analyticsSubTab,
