@@ -160,7 +160,7 @@ pub fn compute_rms_dbfs(samples: &[i16]) -> f32 {
 }
 
 /// Resamples mono 16-bit PCM from `src_rate_hz` to `dst_rate_hz` into `out` using
-/// Google WebRTC's official polyphase anti-aliasing `AudioResampler`.
+/// Google WebRTC's official polyphase anti-aliasing `AudioResampler` in strict 10ms frames.
 pub fn resample_linear_into(
     input: &[i16],
     src_rate_hz: u32,
@@ -175,16 +175,42 @@ pub fn resample_linear_into(
         out.extend_from_slice(input);
         return;
     }
+    let src_10ms = (src_rate_hz / 100) as usize;
+    if src_10ms == 0 {
+        return;
+    }
+    let target_len = ((input.len() as u64 * dst_rate_hz as u64) / src_rate_hz as u64) as usize;
+    out.reserve(target_len);
+
     let mut resampler = livekit::webrtc::native::audio_resampler::AudioResampler::default();
-    let resampled = resampler.remix_and_resample(
-        input,
-        input.len() as u32,
-        1,
-        src_rate_hz,
-        1,
-        dst_rate_hz,
-    );
-    out.extend_from_slice(resampled);
+    let mut offset = 0usize;
+    while offset + src_10ms <= input.len() {
+        let resampled = resampler.remix_and_resample(
+            &input[offset..offset + src_10ms],
+            src_10ms as u32,
+            1,
+            src_rate_hz,
+            1,
+            dst_rate_hz,
+        );
+        out.extend_from_slice(resampled);
+        offset += src_10ms;
+    }
+    let rem = input.len() - offset;
+    if rem > 0 {
+        let mut padded = vec![0i16; src_10ms];
+        padded[..rem].copy_from_slice(&input[offset..]);
+        let resampled = resampler.remix_and_resample(
+            &padded,
+            src_10ms as u32,
+            1,
+            src_rate_hz,
+            1,
+            dst_rate_hz,
+        );
+        let want = ((rem as u64 * dst_rate_hz as u64) / src_rate_hz as u64) as usize;
+        out.extend_from_slice(&resampled[..want.min(resampled.len())]);
+    }
 }
 
 /// Linearly resamples 16kHz PCM to 24kHz PCM into `out`.

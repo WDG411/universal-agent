@@ -3,7 +3,7 @@
 use std::env;
 use std::sync::Arc;
 
-use pstn_bridge::audio_dsp::{DcBlocker, NlmsEchoCanceller, Upsampler8kTo16k};
+use pstn_bridge::audio_dsp::{WebRtcAudioResampler, WebRtcPstnAudioProcessor};
 use pstn_bridge::bridge_session::BridgeCallManager;
 use pstn_bridge::driver::hfp_at::HfpCallTracker;
 use pstn_bridge::driver::mock::MockPstnDriver;
@@ -14,19 +14,19 @@ fn run_self_check() -> Result<(), String> {
     if normalize_phone_number("+86 138-0013-8000")? != "+8613800138000" {
         return Err("phone normalization check failed".to_string());
     }
-    let mut dc = DcBlocker::default();
-    let mut frame = vec![2000i16; 160];
-    dc.process_in_place(&mut frame);
-
-    let mut aec = NlmsEchoCanceller::new(64, 0.2);
-    let mut clean = Vec::new();
-    aec.process_frame(&frame, &vec![0i16; 160], &mut clean);
-
-    let mut up = Upsampler8kTo16k::new();
+    let mut resampler = WebRtcAudioResampler::new();
+    let frame_8k = vec![2000i16; 160];
     let mut pcm_16k = Vec::new();
-    up.process(&clean, &mut pcm_16k);
+    resampler.resample_mono(&frame_8k, 8_000, 16_000, &mut pcm_16k);
     if pcm_16k.len() != 320 {
-        return Err("upsampler 8k->16k length check failed".to_string());
+        return Err("WebRTC AudioResampler 8k->16k length check failed".to_string());
+    }
+
+    let mut apm = WebRtcPstnAudioProcessor::new(40);
+    let _ = apm.feed_far_8k(&vec![0i16; 160]);
+    let (_, _, samples) = apm.process_near_8k(&frame_8k, &mut pcm_16k);
+    if samples != 320 || pcm_16k.len() != 320 || apm.apm_errors() != 0 {
+        return Err("WebRTC APM self-check failed".to_string());
     }
 
     let mut tracker = HfpCallTracker::default();

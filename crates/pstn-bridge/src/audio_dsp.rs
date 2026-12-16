@@ -30,8 +30,13 @@ pub fn configured_aec_delay_ms() -> i32 {
 }
 
 /// Official WebRTC polyphase anti-aliasing resampler wrapper (1-channel `i16` PCM).
+///
+/// Internally chunks input into exact 10ms frames (`src_hz / 100`) as required by
+/// `webrtc::voe::RemixAndResample` (`webrtc-sys` `AudioResampler::remix_and_resample`).
 pub struct WebRtcAudioResampler {
     inner: AudioResampler,
+    pending: Vec<i16>,
+    last_src_hz: u32,
 }
 
 impl Default for WebRtcAudioResampler {
@@ -44,10 +49,12 @@ impl WebRtcAudioResampler {
     pub fn new() -> Self {
         Self {
             inner: AudioResampler::default(),
+            pending: Vec::with_capacity(320),
+            last_src_hz: 0,
         }
     }
 
-    /// Resamples mono `i16` PCM from `src_hz` to `dst_hz` into `out`.
+    /// Resamples mono `i16` PCM from `src_hz` to `dst_hz` into `out` in strict 10ms WebRTC slices.
     pub fn resample_mono(&mut self, input: &[i16], src_hz: u32, dst_hz: u32, out: &mut Vec<i16>) {
         out.clear();
         if input.is_empty() || src_hz == 0 || dst_hz == 0 {
@@ -57,15 +64,38 @@ impl WebRtcAudioResampler {
             out.extend_from_slice(input);
             return;
         }
-        let resampled = self.inner.remix_and_resample(
-            input,
-            input.len() as u32,
-            1,
-            src_hz,
-            1,
-            dst_hz,
-        );
-        out.extend_from_slice(resampled);
+        if self.last_src_hz != src_hz {
+            self.pending.clear();
+            self.last_src_hz = src_hz;
+        }
+        self.pending.extend_from_slice(input);
+
+        let chunk_10ms = (src_hz / 100) as usize;
+        if chunk_10ms == 0 {
+            return;
+        }
+        let frames = self.pending.len() / chunk_10ms;
+        if frames == 0 {
+            return;
+        }
+        let consume = frames * chunk_10ms;
+        let out_chunk_10ms = (dst_hz / 100) as usize;
+        out.reserve(frames * out_chunk_10ms);
+
+        for f in 0..frames {
+            let start = f * chunk_10ms;
+            let slice = &self.pending[start..start + chunk_10ms];
+            let resampled = self.inner.remix_and_resample(
+                slice,
+                chunk_10ms as u32,
+                1,
+                src_hz,
+                1,
+                dst_hz,
+            );
+            out.extend_from_slice(resampled);
+        }
+        self.pending.drain(..consume);
     }
 }
 
@@ -363,27 +393,27 @@ mod tests {
 
     #[test]
     fn webrtc_apm_decoupled_far_and_near_attenuates_echo() {
-        let mut proc = WebRtcPstnAudioProcessor::new(10);
+        let mut proc = WebRtcPstnAudioProcessor::new(0);
         let mut out = Vec::new();
         let mut last_in_energy = 0.0f64;
         let mut last_out_energy = 0.0f64;
-        // 1.5 seconds of 8kHz synthetic voice-band echo in 20ms (160-sample) chunks.
-        for block in 0..75 {
-            let far_8k: Vec<i16> = (0..160)
-                .map(|i| {
-                    let t = (block * 160 + i) as f32;
-                    let sig = (t * 0.31).sin() * 0.5
-                        + (t * 0.73).sin() * 0.35
-                        + (t * 1.19).sin() * 0.15;
-                    (sig * 12000.0) as i16
-                })
-                .collect();
+        // Deterministic broadband voice-like signal (xorshift32) over 2.0s in 20ms (160-sample) chunks
+        // so WebRTC AEC3's linear filter converges cleanly.
+        let mut seed: u32 = 0x1234_5678;
+        let mut next_sample = || -> i16 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (((seed >> 16) as i16) as i32 / 2) as i16
+        };
+        for block in 0..100 {
+            let far_8k: Vec<i16> = (0..160).map(|_| next_sample()).collect();
             let near_8k: Vec<i16> = far_8k.iter().map(|&s| (s as f32 * 0.45) as i16).collect();
             let _ = proc.feed_far_8k(&far_8k);
             let (near_sq, out_sq, samples) = proc.process_near_8k(&near_8k, &mut out);
             assert_eq!(samples, 320);
             assert_eq!(out.len(), 320);
-            if block >= 60 {
+            if block >= 80 {
                 last_in_energy += near_sq;
                 last_out_energy += out_sq;
             }
