@@ -1,0 +1,51 @@
+package com.agentreact.android.ui.navigation
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.ui.voice.PstnCallMonitorOverlay
+import com.agentreact.android.ui.voice.PstnCallSetupSheet
+
+@Composable
+internal fun PstnSetupSheetRoute(
+    viewModel: AppShellViewModel,
+    prefs: AppPreferences,
+) {
+    val pstnState by viewModel.pstnCoordinator.state.collectAsState()
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    val activeThreadId = viewModel.chatViewModel.state.value.activeThreadId
+    val activeVoiceLabel = rememberActiveVoiceLabel(prefs, sessionState.voiceConfig)
+
+    PstnCallSetupSheet(
+        uiState = pstnState,
+        contactsRepository = viewModel.contactsRepository,
+        voiceLabel = activeVoiceLabel,
+        activeThreadId = activeThreadId,
+        onRefreshStatus = viewModel.pstnCoordinator::refreshBridgeStatus,
+        onEnableBluetoothPairing = { viewModel.pstnCoordinator.enableBluetoothPairing(60) },
+        onPrepareCall = viewModel.pstnCoordinator::prepareCall,
+        onConfirmStartCall = viewModel.pstnCoordinator::confirmAndStartCall,
+        onClearProposal = viewModel.pstnCoordinator::clearProposal,
+        onDismiss = viewModel.pstnCoordinator::closeSetupSheet,
+    )
+}
+
+@Composable
+internal fun PstnMonitorOverlayRoute(
+    viewModel: AppShellViewModel,
+    prefs: AppPreferences,
+) {
+    val pstnState by viewModel.pstnCoordinator.state.collectAsState()
+    val sessionState by viewModel.sessionCoordinator.state.collectAsState()
+    val activeVoiceLabel = rememberActiveVoiceLabel(prefs, sessionState.voiceConfig)
+
+    PstnCallMonitorOverlay(
+        uiState = pstnState,
+        voiceLabel = activeVoiceLabel,
+        onToggleTakeover = viewModel.pstnCoordinator::toggleHumanTakeover,
+        onSendDtmf = viewModel.pstnCoordinator::sendDtmfDigit,
+        onHangUp = viewModel.pstnCoordinator::hangUpCall,
+        onDismissEnded = viewModel.pstnCoordinator::dismissEndedOverlay,
+    )
+}

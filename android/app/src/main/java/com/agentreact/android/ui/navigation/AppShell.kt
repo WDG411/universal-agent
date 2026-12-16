@@ -72,6 +72,12 @@ fun AppShell(viewModel: AppShellViewModel) {
     val callActive by remember(viewModel) {
         viewModel.callController.state.map { it.active }.distinctUntilChanged()
     }.collectAsState(initial = viewModel.callController.state.value.active)
+    val pstnOverlayVisible by remember(viewModel) {
+        viewModel.pstnCoordinator.state.map { it.isCallOverlayVisible }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.pstnCoordinator.state.value.isCallOverlayVisible)
+    val pstnSetupVisible by remember(viewModel) {
+        viewModel.pstnCoordinator.state.map { it.showSetupSheet }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.pstnCoordinator.state.value.showSetupSheet)
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     var activePage by remember { mutableStateOf(WorkspacePage.CHAT) }
@@ -185,8 +191,14 @@ fun AppShell(viewModel: AppShellViewModel) {
         }
     }
 
-    BackHandler(enabled = callActive || drawerState.isOpen || activePage != WorkspacePage.CHAT) {
+    BackHandler(enabled = callActive || pstnOverlayVisible || drawerState.isOpen || activePage != WorkspacePage.CHAT) {
         when {
+            pstnOverlayVisible -> {
+                val phase = viewModel.pstnCoordinator.state.value.callPhase
+                if (phase == "ended" || phase == "failed") {
+                    viewModel.pstnCoordinator.dismissEndedOverlay()
+                }
+            }
             callActive -> viewModel.hangUpVoiceCall()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             activePage == WorkspacePage.CONSOLE -> {
@@ -221,7 +233,7 @@ fun AppShell(viewModel: AppShellViewModel) {
 
         Box(modifier = Modifier.fillMaxSize()) {
             val drawerGesturesEnabled = shouldEnableNavigationDrawerGestures(
-                callActive = callActive,
+                callActive = callActive || pstnOverlayVisible,
                 activePage = activePage,
                 inspectorOpen = isInspectorOpen,
                 drawerOpenOrAnimating = drawerOpenOrAnimating,
@@ -270,6 +282,14 @@ fun AppShell(viewModel: AppShellViewModel) {
                             scope.launch { drawerState.open() }
                         },
                         onStartVoiceCall = ::requestStartVoiceCall,
+                        onOpenPstnCall = { contactName, phoneNumber, objective ->
+                            dismissKeyboard()
+                            viewModel.pstnCoordinator.openSetupSheet(
+                                contactName = contactName,
+                                phoneNumber = phoneNumber,
+                                objective = objective,
+                            )
+                        },
                     )
 
                     WorkspacePage.KNOWLEDGE -> KnowledgeRoute(
@@ -312,6 +332,24 @@ fun AppShell(viewModel: AppShellViewModel) {
                 exit = fadeOut(),
             ) {
                 VoiceCallOverlayRoute(
+                    viewModel = viewModel,
+                    prefs = prefs,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = pstnOverlayVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                PstnMonitorOverlayRoute(
+                    viewModel = viewModel,
+                    prefs = prefs,
+                )
+            }
+
+            if (pstnSetupVisible) {
+                PstnSetupSheetRoute(
                     viewModel = viewModel,
                     prefs = prefs,
                 )
@@ -405,6 +443,7 @@ private fun ChatRoute(
     onInspectorOpenChange: (Boolean) -> Unit,
     onOpenDrawer: () -> Unit,
     onStartVoiceCall: () -> Unit,
+    onOpenPstnCall: (contactName: String, phoneNumber: String, objective: String) -> Unit,
 ) {
     val chatState by viewModel.chatViewModel.state.collectAsState()
     val sessionState by viewModel.sessionCoordinator.state.collectAsState()
@@ -429,6 +468,7 @@ private fun ChatRoute(
         onChatIntent = viewModel.chatViewModel::onIntent,
         onOpenDrawer = onOpenDrawer,
         onStartVoiceCall = onStartVoiceCall,
+        onOpenPstnCall = onOpenPstnCall,
         onToggleKb = { kbId -> viewModel.chatViewModel.onIntent(ChatIntent.ToggleKnowledgeBase(kbId)) },
         onSelectRoleModel = viewModel::updateRoleModel,
         onClearRoleModels = viewModel::clearSelectedModels,
@@ -544,7 +584,7 @@ private fun VoiceCallOverlayRoute(
 }
 
 @Composable
-private fun rememberActiveVoiceLabel(
+internal fun rememberActiveVoiceLabel(
     prefs: AppPreferences,
     voiceConfig: VoiceConfiguration?,
 ): String = remember(prefs.selectedVoiceId, prefs.selectedVoiceIsSystem, voiceConfig) {

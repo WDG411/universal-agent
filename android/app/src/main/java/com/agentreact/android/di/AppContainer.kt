@@ -2,6 +2,7 @@ package com.agentreact.android.di
 
 import android.app.Application
 import com.agentreact.android.core.audio.VoicePreviewPlayer
+import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.AuthorizedHttpTransport
@@ -13,9 +14,12 @@ import com.agentreact.android.data.repository.AuthRepository
 import com.agentreact.android.data.repository.ChatRepository
 import com.agentreact.android.data.repository.KnowledgeRepository
 import com.agentreact.android.data.repository.ModelConsoleRepository
+import com.agentreact.android.data.repository.PstnCallRepository
 import com.agentreact.android.data.repository.VoiceConfigRepository
 import com.agentreact.android.voice.AndroidCallForegroundGuard
 import com.agentreact.android.voice.LiveKitVoiceTransport
+import com.agentreact.android.voice.PstnCallCoordinator
+import com.agentreact.android.voice.PstnLiveKitObserver
 import com.agentreact.android.voice.VoiceCallController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,12 +90,17 @@ class AppContainer(
     )
 
     val deviceMediaRepository = DeviceMediaRepository(application)
+    val deviceContactsRepository = DeviceContactsRepository(application)
+    val pstnCallRepository = PstnCallRepository(httpTransport)
     val appUpdater = AppUpdater(application)
     val previewPlayer = VoicePreviewPlayer(application)
 
     private val voiceTransport = LiveKitVoiceTransport(
         appContext = application.applicationContext,
         transport = httpTransport,
+    )
+    private val pstnObserver = PstnLiveKitObserver(
+        appContext = application.applicationContext,
     )
     private val foregroundGuard = AndroidCallForegroundGuard(application)
 
@@ -102,6 +111,15 @@ class AppContainer(
         foregroundGuard = foregroundGuard,
         prefsProvider = { livePrefs.get() },
         ensureThreadId = ensureThreadId,
+    )
+
+    fun createPstnCallCoordinator(
+        onCallArchived: (threadId: String?) -> Unit,
+    ): PstnCallCoordinator = PstnCallCoordinator(
+        repository = pstnCallRepository,
+        observerTransport = pstnObserver,
+        prefsProvider = { livePrefs.get() },
+        onCallArchived = onCallArchived,
     )
 
     init {

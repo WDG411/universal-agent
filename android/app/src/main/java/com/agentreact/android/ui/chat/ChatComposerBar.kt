@@ -67,6 +67,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PhoneForwarded
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
@@ -127,6 +128,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.media.AttachmentMessageComposer
+import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.media.ComposerAttachment
 import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AnnouncementItem
@@ -161,8 +163,12 @@ internal fun ChatComposerBar(
     onSend: (text: String, attachments: List<ComposerAttachment>) -> Unit,
     onStop: () -> Unit,
     onStartVoiceCall: () -> Unit,
+    onOpenPstnCall: (contactName: String, phoneNumber: String, objective: String) -> Unit = { _, _, _ -> },
 ) {
     val text = composerState.inputText
+    val detectedCallIntent = remember(text) {
+        DeviceContactsRepository.parseOutboundCallIntent(text)
+    }
     val pendingAttachments = composerState.pendingAttachments
     val attachmentPanelOpen = composerState.showAttachmentSheet
     val canSend = text.isNotBlank() || pendingAttachments.isNotEmpty()
@@ -249,6 +255,48 @@ internal fun ChatComposerBar(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if (detectedCallIntent != null && !isStreaming) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            composerState.showAttachmentSheet = false
+                            composerState.inputText = ""
+                            onHideKeyboard()
+                            onOpenPstnCall(
+                                detectedCallIntent.contactName,
+                                detectedCallIntent.phoneNumber,
+                                detectedCallIntent.objective,
+                            )
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhoneForwarded,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "识别为代打电话给「${detectedCallIntent.contactName.ifBlank { detectedCallIntent.phoneNumber }}」· 点此核对并外呼",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -349,6 +397,17 @@ internal fun ChatComposerBar(
                                 onClick = onOpenModelPicker,
                             )
                         }
+
+                        ComposerToolPill(
+                            icon = Icons.Rounded.PhoneForwarded,
+                            label = "代打",
+                            active = false,
+                            onClick = {
+                                composerState.showAttachmentSheet = false
+                                onHideKeyboard()
+                                onOpenPstnCall("", "", "")
+                            },
+                        )
 
                         Spacer(modifier = Modifier.weight(1f))
 

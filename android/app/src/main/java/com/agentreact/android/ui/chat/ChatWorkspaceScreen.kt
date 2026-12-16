@@ -130,6 +130,7 @@ fun ChatWorkspaceScreen(
     onChatIntent: (ChatIntent) -> Unit,
     onOpenDrawer: () -> Unit,
     onStartVoiceCall: () -> Unit,
+    onOpenPstnCall: (contactName: String, phoneNumber: String, objective: String) -> Unit = { _, _, _ -> },
     onToggleKb: (String) -> Unit,
     onSelectRoleModel: (role: String, modelId: String?) -> Unit,
     onClearRoleModels: () -> Unit,
@@ -395,6 +396,7 @@ fun ChatWorkspaceScreen(
                     },
                     onStop = onStopStreaming,
                     onStartVoiceCall = onStartVoiceCall,
+                    onOpenPstnCall = onOpenPstnCall,
                 )
             },
         ) { innerPadding ->
