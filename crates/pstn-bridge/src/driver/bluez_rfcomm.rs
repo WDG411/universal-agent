@@ -365,11 +365,15 @@ pub(crate) async fn query_device_identity(conn: &Connection, path: &str) -> Opti
 }
 
 pub(crate) fn prop_bool(map: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
-    map.get(key).and_then(|v| bool::try_from(v.clone()).ok())
+    map.get(key)
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| bool::try_from(v).ok())
 }
 
 pub(crate) fn prop_str(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
-    map.get(key).and_then(|v| String::try_from(v.clone()).ok())
+    map.get(key)
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| String::try_from(v).ok())
 }
 
 pub(crate) fn extract_mac_from_path(path: &str) -> String {

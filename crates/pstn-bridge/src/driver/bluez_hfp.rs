@@ -145,7 +145,7 @@ impl AutoPairAgent {
         passkey: u32,
     ) -> zbus::fdo::Result<()> {
         if !self.is_pair_window_open() {
-            return Err(zbus::fdo::Error::Rejected(
+            return Err(zbus::fdo::Error::Failed(
                 "蓝牙配对窗口未开启，请先在客户端点击开启配对".to_string(),
             ));
         }
@@ -159,7 +159,7 @@ impl AutoPairAgent {
 
     async fn request_authorization(&mut self, device: ObjectPath<'_>) -> zbus::fdo::Result<()> {
         if !self.is_pair_window_open() {
-            return Err(zbus::fdo::Error::Rejected("蓝牙配对窗口未开启".to_string()));
+            return Err(zbus::fdo::Error::Failed("蓝牙配对窗口未开启".to_string()));
         }
         let _ = set_dbus_property(&self.conn, device.as_str(), "org.bluez.Device1", "Trusted", Value::from(true)).await;
         Ok(())

@@ -212,8 +212,8 @@ pub fn consume_proposal_and_record_call(
         ));
     }
 
-    guard.proposals.remove(proposal_id);
     list.push(now);
+    guard.proposals.remove(proposal_id);
     Ok(prop)
 }
 
