@@ -17,7 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 
 /**
- * AI 代打电话领域仓储（`/api/pstn/*`）：
+ * AI 代打电话领域仓储（/api/pstn 接口族）：
  * - 当后端切回 `main` 基线返回 `404` 时执行静默特性降级（`featureSupported = false`），绝不影响正常聊天与 1v1 语音。
  */
 class PstnCallRepository(

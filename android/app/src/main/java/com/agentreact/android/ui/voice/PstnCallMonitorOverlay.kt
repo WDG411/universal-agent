@@ -113,8 +113,7 @@ fun PstnCallMonitorOverlay(
                 ) {
                     FlStatusPill(
                         text = if (uiState.driverKind == "bluez_hfp") "蓝牙免提 HFP" else "4G VoLTE 专线",
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        dotColor = MaterialTheme.colorScheme.primary,
                     )
                     Text(
                         text = formattedDuration,
@@ -141,17 +140,11 @@ fun PstnCallMonitorOverlay(
 
                 FlStatusPill(
                     text = phaseLabel,
-                    containerColor = when (uiState.callPhase) {
-                        "human_takeover" -> MaterialTheme.colorScheme.tertiaryContainer
-                        "active" -> MaterialTheme.colorScheme.primaryContainer
-                        "failed" -> MaterialTheme.colorScheme.errorContainer
-                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    contentColor = when (uiState.callPhase) {
-                        "human_takeover" -> MaterialTheme.colorScheme.onTertiaryContainer
-                        "active" -> MaterialTheme.colorScheme.onPrimaryContainer
-                        "failed" -> MaterialTheme.colorScheme.onErrorContainer
-                        else -> MaterialTheme.colorScheme.onSurface
+                    dotColor = when (uiState.callPhase) {
+                        "human_takeover" -> MaterialTheme.colorScheme.tertiary
+                        "active" -> MaterialTheme.colorScheme.primary
+                        "failed" -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
 

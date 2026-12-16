@@ -148,7 +148,7 @@ fun FlSheetSearchBar(
  * - 所有单元格严格 Modifier.clipToBounds()，拖窄绝不溢出或重叠
  */
 @Composable
-private fun <T> DataTableHeaderCell(
+internal fun <T> DataTableHeaderCell(
     col: FlTableColumn<T>,
     width: Dp,
     columnFilters: List<FlTableFilter<T>>,

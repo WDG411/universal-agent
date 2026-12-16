@@ -13,6 +13,7 @@ import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioProcessorInterface
 import io.livekit.android.audio.AudioProcessorOptions
+import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
@@ -21,6 +22,7 @@ import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
 import io.livekit.android.room.track.DataPublishReliability
 import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.RemoteAudioTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -205,7 +207,7 @@ class LiveKitVoiceTransport(
                 if (closedByUser.get()) return@launch
 
                 val audioSwitchHandler = AudioSwitchHandler(appContext).apply {
-                    preferredDeviceList = preferredDevicesFor(desiredAudioRoute)
+                    preferredDeviceList = preferredLiveKitDevicesFor(desiredAudioRoute)
                 }
                 val roomOptions = RoomOptions(
                     audioTrackCaptureDefaults = LocalAudioTrackOptions(
