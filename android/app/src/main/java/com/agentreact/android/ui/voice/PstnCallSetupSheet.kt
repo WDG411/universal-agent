@@ -76,14 +76,20 @@ fun PstnCallSetupSheet(
     activeThreadId: String?,
     onRefreshStatus: () -> Unit,
     onEnableBluetoothPairing: () -> Unit,
+    onSavePersona: (selfName: String, speakingStyle: String, background: String) -> Unit,
     onPrepareCall: (
         phoneNumber: String,
         contactName: String,
         objective: String,
+        extraContext: String?,
         openingLine: String?,
         threadId: String?,
     ) -> Unit,
-    onConfirmStartCall: (objectiveOverride: String?) -> Unit,
+    onConfirmStartCall: (
+        objectiveOverride: String?,
+        openingLineOverride: String?,
+        extraContextOverride: String?,
+    ) -> Unit,
     onClearProposal: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -99,9 +105,16 @@ fun PstnCallSetupSheet(
     var objective by remember(uiState.prefillObjective) {
         mutableStateOf(uiState.prefillObjective)
     }
+    var extraContext by remember { mutableStateOf("") }
     var customOpeningLine by remember { mutableStateOf("") }
     var editedProposalObjective by remember(uiState.pendingProposal?.proposalId) {
         mutableStateOf(uiState.pendingProposal?.objective.orEmpty())
+    }
+    var editedProposalOpeningLine by remember(uiState.pendingProposal?.proposalId) {
+        mutableStateOf(uiState.pendingProposal?.openingLine.orEmpty())
+    }
+    var editedProposalExtraContext by remember(uiState.pendingProposal?.proposalId) {
+        mutableStateOf(uiState.pendingProposal?.extraContext.orEmpty())
     }
 
     var contactsGranted by remember { mutableStateOf(contactsRepository.hasContactsPermission()) }
@@ -181,6 +194,15 @@ fun PstnCallSetupSheet(
                 onEnableBluetoothPairing = onEnableBluetoothPairing,
             )
 
+            // 1B. 本人分身档案（折叠卡）
+            PstnPersonaEditorCard(
+                persona = uiState.persona,
+                isLoading = uiState.isLoadingPersona,
+                isSaving = uiState.isSavingPersona,
+                statusMessage = uiState.personaStatusMessage,
+                onSave = onSavePersona,
+            )
+
             if (!uiState.error.isNullOrBlank()) {
                 Surface(
                     shape = FlInnerShape,
@@ -234,24 +256,30 @@ fun PstnCallSetupSheet(
                             shape = FlInnerShape,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Surface(
-                            shape = FlInnerShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = "首句开场白预览",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = proposal.openingLine,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
+                        val openingSourceLabel = when (proposal.openingLineSource) {
+                            "llm" -> "首句开场白（AI 已润色，可修改）"
+                            "user" -> "首句开场白（手动输入，可修改）"
+                            else -> "首句开场白（默认模板，可修改）"
                         }
+                        OutlinedTextField(
+                            value = editedProposalOpeningLine,
+                            onValueChange = { editedProposalOpeningLine = it },
+                            label = { Text(openingSourceLabel) },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = FlInnerShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = editedProposalExtraContext,
+                            onValueChange = { editedProposalExtraContext = it },
+                            label = { Text("临场补充说明（可选，可微调）") },
+                            placeholder = { Text("例如备选时间、底线条件等") },
+                            minLines = 1,
+                            maxLines = 3,
+                            shape = FlInnerShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -267,7 +295,13 @@ fun PstnCallSetupSheet(
                                 Text("返回修改")
                             }
                             Button(
-                                onClick = { onConfirmStartCall(editedProposalObjective) },
+                                onClick = {
+                                    onConfirmStartCall(
+                                        editedProposalObjective,
+                                        editedProposalOpeningLine,
+                                        editedProposalExtraContext,
+                                    )
+                                },
                                 enabled = !uiState.isStartingCall && editedProposalObjective.isNotBlank(),
                                 shape = FlPillShape,
                                 modifier = Modifier.weight(1.4f),
@@ -405,9 +439,20 @@ fun PstnCallSetupSheet(
                 )
 
                 OutlinedTextField(
+                    value = extraContext,
+                    onValueChange = { extraContext = it },
+                    label = { Text("临场补充说明（可选）") },
+                    placeholder = { Text("例如：备选时间、特殊要求或注意事项") },
+                    minLines = 1,
+                    maxLines = 3,
+                    shape = FlInnerShape,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
                     value = customOpeningLine,
                     onValueChange = { customOpeningLine = it },
-                    label = { Text("自定义首句开场白（可选，留空自动生成）") },
+                    label = { Text("自定义首句开场白（留空由 AI 按本人语气生成）") },
                     singleLine = true,
                     shape = FlInnerShape,
                     modifier = Modifier.fillMaxWidth(),
@@ -419,6 +464,7 @@ fun PstnCallSetupSheet(
                             phoneNumber,
                             contactName,
                             objective,
+                            extraContext,
                             customOpeningLine,
                             activeThreadId,
                         )

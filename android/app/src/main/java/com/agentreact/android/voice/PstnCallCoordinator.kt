@@ -2,6 +2,7 @@ package com.agentreact.android.voice
 
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.PstnCallPrepareRequest
+import com.agentreact.android.core.network.PstnPersonaSaveRequest
 import com.agentreact.android.data.repository.PstnCallRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -49,10 +50,71 @@ class PstnCallCoordinator(
                 prefillContactName = contactName,
                 prefillPhoneNumber = phoneNumber,
                 prefillObjective = objective,
+                personaStatusMessage = null,
                 error = null,
             )
         }
         refreshBridgeStatus()
+        refreshPersona()
+    }
+
+    fun refreshPersona() {
+        scope.launch {
+            updateUi { it.copy(isLoadingPersona = true) }
+            try {
+                val persona = repository.fetchPersona()
+                updateUi {
+                    it.copy(
+                        isLoadingPersona = false,
+                        persona = persona,
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: Exception) {
+                updateUi { it.copy(isLoadingPersona = false) }
+            }
+        }
+    }
+
+    fun savePersona(
+        selfName: String,
+        speakingStyle: String,
+        background: String,
+    ) {
+        val prefs = prefsProvider()
+        val cur = _state.value.persona
+        scope.launch {
+            updateUi { it.copy(isSavingPersona = true, personaStatusMessage = null, error = null) }
+            try {
+                val saved = repository.savePersona(
+                    PstnPersonaSaveRequest(
+                        name = cur.name.ifBlank { "默认分身" },
+                        selfName = selfName.trim(),
+                        speakingStyle = speakingStyle.trim(),
+                        background = background.trim(),
+                        defaultVoiceId = prefs.selectedVoiceId.ifBlank { cur.defaultVoiceId },
+                        defaultSpeed = prefs.speechSpeed,
+                    ),
+                )
+                updateUi {
+                    it.copy(
+                        isSavingPersona = false,
+                        persona = saved,
+                        personaStatusMessage = "分身档案已保存，下次拨号生效",
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isSavingPersona = false,
+                        error = err.message ?: "保存分身档案失败",
+                    )
+                }
+            }
+        }
     }
 
     fun closeSetupSheet() {
@@ -126,6 +188,7 @@ class PstnCallCoordinator(
         phoneNumber: String,
         contactName: String,
         objective: String,
+        extraContext: String?,
         openingLine: String?,
         threadId: String?,
     ) {
@@ -139,6 +202,7 @@ class PstnCallCoordinator(
                         phoneNumber = phoneNumber.trim(),
                         contactName = contactName.trim(),
                         objective = objective.trim(),
+                        extraContext = extraContext?.trim()?.takeIf { it.isNotEmpty() },
                         openingLine = openingLine?.trim()?.takeIf { it.isNotEmpty() },
                         voiceId = voiceId,
                         speed = prefs.speechSpeed,
@@ -165,7 +229,11 @@ class PstnCallCoordinator(
         }
     }
 
-    fun confirmAndStartCall(objectiveOverride: String? = null) {
+    fun confirmAndStartCall(
+        objectiveOverride: String? = null,
+        openingLineOverride: String? = null,
+        extraContextOverride: String? = null,
+    ) {
         val proposal = _state.value.pendingProposal ?: return
         scope.launch {
             updateUi { it.copy(isStartingCall = true, error = null) }
@@ -173,6 +241,8 @@ class PstnCallCoordinator(
                 val started = repository.startCall(
                     proposalId = proposal.proposalId,
                     objectiveOverride = objectiveOverride,
+                    openingLineOverride = openingLineOverride,
+                    extraContextOverride = extraContextOverride,
                 )
                 reducerState = PstnReducerState(
                     ui = _state.value.copy(

@@ -50,6 +50,29 @@ data class PstnStatusResponse(
 )
 
 @Serializable
+data class PstnPersona(
+    val id: String? = null,
+    val name: String = "默认分身",
+    @SerialName("self_name") val selfName: String = "",
+    @SerialName("speaking_style") val speakingStyle: String = "",
+    val background: String = "",
+    @SerialName("default_voice_id") val defaultVoiceId: String = "",
+    @SerialName("default_speed") val defaultSpeed: Float = 1.0f,
+    @SerialName("is_default") val isDefault: Boolean = true,
+    @SerialName("updated_at") val updatedAt: String? = null,
+)
+
+@Serializable
+data class PstnPersonaSaveRequest(
+    val name: String = "默认分身",
+    @SerialName("self_name") val selfName: String = "",
+    @SerialName("speaking_style") val speakingStyle: String = "",
+    val background: String = "",
+    @SerialName("default_voice_id") val defaultVoiceId: String = "",
+    @SerialName("default_speed") val defaultSpeed: Float = 1.0f,
+)
+
+@Serializable
 data class PstnBluetoothPairRequest(
     val enabled: Boolean = true,
     @SerialName("duration_secs") val durationSecs: Int = 60,
@@ -60,6 +83,7 @@ data class PstnCallPrepareRequest(
     @SerialName("phone_number") val phoneNumber: String,
     @SerialName("contact_name") val contactName: String = "",
     val objective: String,
+    @SerialName("extra_context") val extraContext: String? = null,
     @SerialName("opening_line") val openingLine: String? = null,
     @SerialName("voice_id") val voiceId: String? = null,
     val speed: Float = 1.0f,
@@ -72,7 +96,9 @@ data class PstnCallProposalResponse(
     @SerialName("phone_number") val phoneNumber: String = "",
     @SerialName("contact_name") val contactName: String = "",
     val objective: String = "",
+    @SerialName("extra_context") val extraContext: String = "",
     @SerialName("opening_line") val openingLine: String = "",
+    @SerialName("opening_line_source") val openingLineSource: String = "template",
     @SerialName("voice_id") val voiceId: String = "",
     val speed: Float = 1.0f,
     @SerialName("thread_id") val threadId: String? = null,
@@ -83,6 +109,8 @@ data class PstnCallProposalResponse(
 data class PstnCallStartRequest(
     @SerialName("proposal_id") val proposalId: String,
     val objective: String? = null,
+    @SerialName("opening_line") val openingLine: String? = null,
+    @SerialName("extra_context") val extraContext: String? = null,
 )
 
 @Serializable

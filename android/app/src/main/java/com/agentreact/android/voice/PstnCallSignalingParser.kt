@@ -2,6 +2,7 @@ package com.agentreact.android.voice
 
 import com.agentreact.android.core.network.PstnCallProposalResponse
 import com.agentreact.android.core.network.PstnDriverStatus
+import com.agentreact.android.core.network.PstnPersona
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,6 +54,10 @@ data class PstnMonitorUiState(
     val bridgeAvailable: Boolean = false,
     val driverStatus: PstnDriverStatus? = null,
     val statusDetail: String = "",
+    val persona: PstnPersona = PstnPersona(),
+    val isLoadingPersona: Boolean = false,
+    val isSavingPersona: Boolean = false,
+    val personaStatusMessage: String? = null,
     val isPreparing: Boolean = false,
     val pendingProposal: PstnCallProposalResponse? = null,
     val isStartingCall: Boolean = false,

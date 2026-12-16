@@ -24,6 +24,7 @@ internal fun PstnSetupSheetRoute(
         activeThreadId = activeThreadId,
         onRefreshStatus = viewModel.pstnCoordinator::refreshBridgeStatus,
         onEnableBluetoothPairing = { viewModel.pstnCoordinator.enableBluetoothPairing(60) },
+        onSavePersona = viewModel.pstnCoordinator::savePersona,
         onPrepareCall = viewModel.pstnCoordinator::prepareCall,
         onConfirmStartCall = viewModel.pstnCoordinator::confirmAndStartCall,
         onClearProposal = viewModel.pstnCoordinator::clearProposal,

@@ -9,6 +9,8 @@ import com.agentreact.android.core.network.PstnCallStartResponse
 import com.agentreact.android.core.network.PstnDriverStatus
 import com.agentreact.android.core.network.PstnDtmfRequest
 import com.agentreact.android.core.network.PstnHangupRequest
+import com.agentreact.android.core.network.PstnPersona
+import com.agentreact.android.core.network.PstnPersonaSaveRequest
 import com.agentreact.android.core.network.PstnStatusResponse
 import com.agentreact.android.core.network.PstnTakeoverRequest
 import kotlinx.serialization.json.JsonObject
@@ -42,6 +44,25 @@ class PstnCallRepository(
         }
     }
 
+    suspend fun fetchPersona(): PstnPersona = try {
+        transport.getJson<PstnPersona>("/pstn/persona")
+    } catch (err: IOException) {
+        if (err.message.orEmpty().contains("HTTP 404")) {
+            PstnPersona()
+        } else {
+            throw IOException(extractErrorMessage(err), err)
+        }
+    }
+
+    suspend fun savePersona(request: PstnPersonaSaveRequest): PstnPersona = try {
+        transport.postJson<PstnPersonaSaveRequest, PstnPersona>(
+            path = "/pstn/persona",
+            body = request,
+        )
+    } catch (err: IOException) {
+        throw IOException(extractErrorMessage(err), err)
+    }
+
     suspend fun setBluetoothPairable(
         enabled: Boolean = true,
         durationSecs: Int = 60,
@@ -66,12 +87,16 @@ class PstnCallRepository(
     suspend fun startCall(
         proposalId: String,
         objectiveOverride: String? = null,
+        openingLineOverride: String? = null,
+        extraContextOverride: String? = null,
     ): PstnCallStartResponse = try {
         transport.postJson<PstnCallStartRequest, PstnCallStartResponse>(
             path = "/pstn/calls/start",
             body = PstnCallStartRequest(
                 proposalId = proposalId,
                 objective = objectiveOverride?.trim()?.takeIf { it.isNotEmpty() },
+                openingLine = openingLineOverride?.trim()?.takeIf { it.isNotEmpty() },
+                extraContext = extraContextOverride?.trim(),
             ),
         )
     } catch (err: IOException) {
