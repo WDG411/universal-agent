@@ -111,6 +111,10 @@ export interface RetrievedChunkItem {
   score: number;
 }
 
+export interface KnowledgeFeatureStatusResponse {
+  enabled: boolean;
+}
+
 export interface KnowledgeSettingsResponse {
   has_mineru_token: boolean;
   mineru_token: string | null;

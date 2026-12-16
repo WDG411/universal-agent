@@ -34,6 +34,14 @@ const DEFAULT_MANAGED_APIS: &[ManagedApiSpec] = &[
         default_enabled: true,
     },
     ManagedApiSpec {
+        key: "knowledge_entry",
+        method: "ALL",
+        path: "/api/knowledge/*",
+        name: "知识库功能入口",
+        description: "总控开关：关闭后所有用户无法使用知识库管理与对话检索，并停止本机 Milvus 服务；开启后恢复入口并启动 Milvus。",
+        default_enabled: true,
+    },
+    ManagedApiSpec {
         key: "knowledge_upload",
         method: "POST",
         path: "/api/knowledge/document-upload",
@@ -107,6 +115,31 @@ impl GatewayApp {
         HttpResponse::json(200, format!("[{}]", rows.join(",")))
     }
 
+    pub(crate) async fn handle_knowledge_status(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req).await {
+            return resp;
+        }
+        let enabled = self.is_api_switch_enabled("knowledge_entry").await;
+        HttpResponse::json(200, format!(r#"{{"enabled":{}}}"#, enabled))
+    }
+
+    async fn persist_managed_api_states(
+        &self,
+        states: &BTreeMap<String, bool>,
+        actor_uid: Option<i64>,
+    ) -> Option<String> {
+        let pg = self.pg.as_ref()?;
+        let pairs: Vec<String> = states
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_string(k), if *v { "true" } else { "false" }))
+            .collect();
+        let val_json = format!("{{{}}}", pairs.join(","));
+        console_pg::upsert_setting(pg, "managed_apis", &val_json, actor_uid)
+            .await
+            .ok()
+            .map(|rec| format_unix_iso(rec.updated_at))
+    }
+
     pub(crate) async fn handle_console_toggle_api(&self, req: &HttpRequest) -> HttpResponse {
         let principal = match self.authenticate(req).await {
             Ok(p) => p,
@@ -128,26 +161,51 @@ impl GatewayApp {
             Some(s) => s,
             None => return HttpResponse::error(404, "API_NOT_FOUND", "unknown managed api key"),
         };
-        let (mut states, _) = self.load_managed_api_states().await;
+        let (prev_states, _) = self.load_managed_api_states().await;
+        let mut states = prev_states.clone();
         states.insert(spec.key.to_string(), enabled);
-        let mut updated_iso = Some(format_unix_iso(unix_now_secs()));
-        if let Some(ref pg) = self.pg {
-            let actor_uid = principal.user_id.trim().parse::<i64>().ok();
-            let pairs: Vec<String> = states
-                .iter()
-                .map(|(k, v)| format!("{}:{}", json_string(k), if *v { "true" } else { "false" }))
-                .collect();
-            let val_json = format!("{{{}}}", pairs.join(","));
-            if let Ok(rec) = console_pg::upsert_setting(pg, "managed_apis", &val_json, actor_uid).await {
-                updated_iso = Some(format_unix_iso(rec.updated_at));
+        let actor_uid = principal.user_id.trim().parse::<i64>().ok();
+        let milvus_configured = self.config.milvus_endpoint.is_some() || self.milvus_v2.is_some();
+
+        if spec.key == "knowledge_entry" && enabled && milvus_configured {
+            if let Err(err) = super::milvus_control::start_milvus_service().await {
+                eprintln!("[console-kb] failed to start milvus: {err}");
+                return HttpResponse::error(
+                    500,
+                    "MILVUS_START_FAILED",
+                    &format!("启动 Milvus 服务失败: {err}"),
+                );
             }
-            if spec.key == "auth_register" {
+            eprintln!("[console-kb] started milvus service");
+        }
+
+        let mut updated_iso = Some(format_unix_iso(unix_now_secs()));
+        if let Some(ts) = self.persist_managed_api_states(&states, actor_uid).await {
+            updated_iso = Some(ts);
+        }
+
+        if spec.key == "knowledge_entry" && !enabled && milvus_configured {
+            if let Err(err) = super::milvus_control::stop_milvus_service().await {
+                eprintln!("[console-kb] failed to stop milvus: {err}");
+                let _ = self.persist_managed_api_states(&prev_states, actor_uid).await;
+                return HttpResponse::error(
+                    500,
+                    "MILVUS_STOP_FAILED",
+                    &format!("停止 Milvus 服务失败，已回滚开关状态: {err}"),
+                );
+            }
+            eprintln!("[console-kb] stopped milvus service");
+        }
+
+        if spec.key == "auth_register" {
+            if let Some(ref pg) = self.pg {
                 let _ = console_pg::upsert_setting(
                     pg,
                     "registration_enabled",
                     if enabled { "true" } else { "false" },
                     actor_uid,
-                ).await;
+                )
+                .await;
             }
         }
         HttpResponse::json(

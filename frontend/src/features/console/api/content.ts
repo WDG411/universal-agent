@@ -26,11 +26,17 @@ export function useConsoleApis() {
 export function useToggleConsoleApi() {
   return useConsoleMutation<ToggleManagedApiRequest, ManagedApiItem>({
     mutationFn: (body) => httpPost('/console/apis/toggle', body),
-    invalidate: [consoleQueryKeys.apis],
+    invalidate: [consoleQueryKeys.apis, ['knowledge', 'status'], ['knowledge', 'list']],
     onSuccess: (updated, _vars, queryClient) => {
       queryClient.setQueryData<ManagedApiItem[]>(consoleQueryKeys.apis, (prev) =>
         prev ? prev.map((item) => (item.key === updated.key ? updated : item)) : prev,
       );
+      if (updated.key === 'knowledge_entry') {
+        queryClient.setQueryData(['knowledge', 'status'], { enabled: updated.enabled });
+        if (!updated.enabled) {
+          queryClient.setQueryData(['knowledge', 'list'], []);
+        }
+      }
     },
   });
 }

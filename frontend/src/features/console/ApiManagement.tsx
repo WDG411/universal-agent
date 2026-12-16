@@ -220,7 +220,15 @@ export function ApiManagement() {
       { key: item.key, enabled: nextEnabled },
       {
         onSuccess: (updated) => {
-          toast.success(updated.enabled ? `已开放${updated.name}` : `已关闭${updated.name}`);
+          if (updated.key === 'knowledge_entry') {
+            toast.success(
+              updated.enabled
+                ? '已开放知识库功能入口，并已启动 Milvus 服务'
+                : '已关闭知识库功能入口，并已停止 Milvus 服务',
+            );
+          } else {
+            toast.success(updated.enabled ? `已开放${updated.name}` : `已关闭${updated.name}`);
+          }
         },
         onError: (err) => {
           toast.error(getErrorMessage(err, '切换接口状态失败'));
@@ -282,7 +290,12 @@ export function ApiManagement() {
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2.5">
+                {pending && item.key === 'knowledge_entry' && (
+                  <span className="text-xs text-on-surface-variant">
+                    {toggleMutation.variables?.enabled ? '正在启动 Milvus…' : '正在停止 Milvus…'}
+                  </span>
+                )}
                 <Switch
                   checked={item.enabled}
                   disabled={pending || !canWrite}

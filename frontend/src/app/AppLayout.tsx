@@ -1,7 +1,7 @@
 // 登录后的工作台外壳：桌面端常驻侧栏，移动端切换为顶部导航条与带过渡动效的滑出抽屉。
 
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { Menu, PanelRight } from 'lucide-react';
+import { BookOpen, Menu, PanelRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -18,10 +18,18 @@ import {
 import { ThreadSidebar, type WorkspaceSection } from '@/features/conversations/components/ThreadSidebar';
 import { forgetKnowledgeAttachment } from '@/features/conversations/runtime/attachments';
 import { useDiagnostics } from '@/features/diagnostics/controller';
-import { useKnowledgeBaseList, useKnowledgeIngestionEvents } from '@/features/knowledge/api';
+import {
+  useKnowledgeBaseList,
+  useKnowledgeFeatureStatus,
+  useKnowledgeIngestionEvents,
+} from '@/features/knowledge/api';
 import { useAutoSelectDefaultRoles } from '@/features/models/useAutoSelectDefaultRoles';
+import type { KnowledgeBaseItem } from '@/protocol/api';
+import { Button } from '@/shared/components/ui/Button';
 import { ThemeToggleButton } from '@/shared/components/ui/ThemeToggleButton';
 import { cn } from '@/shared/lib/cn';
+
+const EMPTY_KNOWLEDGE_BASES: KnowledgeBaseItem[] = [];
 
 const KnowledgeWorkspace = lazy(() =>
   import('@/features/knowledge/components/KnowledgeWorkspace').then((m) => ({ default: m.KnowledgeWorkspace })),
@@ -39,8 +47,11 @@ export function AppLayout() {
   const user = useAuthStore((s) => s.user);
   useAutoSelectDefaultRoles();
   const { isInspectorOpen, toggleInspector } = useDiagnostics();
-  const { data: knowledgeBases = [] } = useKnowledgeBaseList();
-  useKnowledgeIngestionEvents();
+  const knowledgeStatusQuery = useKnowledgeFeatureStatus();
+  const knowledgeEnabled = knowledgeStatusQuery.data?.enabled ?? true;
+  const kbListQuery = useKnowledgeBaseList(knowledgeEnabled);
+  const knowledgeBases = knowledgeEnabled ? (kbListQuery.data ?? EMPTY_KNOWLEDGE_BASES) : EMPTY_KNOWLEDGE_BASES;
+  useKnowledgeIngestionEvents(knowledgeEnabled);
   const threadListQuery = useThreadList();
   const { mutateAsync: createThreadAsync } = useCreateThread();
   const renameThreadMutation = useRenameThread();
@@ -72,8 +83,12 @@ export function AppLayout() {
   }, [createThreadAsync, navigate]);
 
   const handleOpenKnowledgeWorkspace = useCallback(() => {
+    if (!knowledgeEnabled) {
+      toast.info('知识库功能已被管理员关闭');
+      return;
+    }
     navigate('/knowledge');
-  }, [navigate]);
+  }, [knowledgeEnabled, navigate]);
 
   async function handleRenameThread(targetId: string, title: string) {
     try {
@@ -102,6 +117,10 @@ export function AppLayout() {
   function handleSelectSection(section: WorkspaceSection) {
     setMobileMenuOpen(false);
     if (section === 'knowledge') {
+      if (!knowledgeEnabled) {
+        toast.info('知识库功能已被管理员关闭');
+        return;
+      }
       navigate('/knowledge');
     } else if (threadId) {
       navigate(`/threads/${threadId}`);
@@ -112,7 +131,8 @@ export function AppLayout() {
 
   const sidebarProps = {
     username: user?.username ?? '未知用户',
-    activeSection,
+    activeSection: knowledgeEnabled ? activeSection : ('chat' as WorkspaceSection),
+    knowledgeEnabled,
     threads,
     activeThreadId: threadId,
     isLoading: threadListQuery.isLoading,
@@ -211,20 +231,38 @@ export function AppLayout() {
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           {activeSection === 'knowledge' ? (
-            <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center text-xs text-on-surface-variant">
-                  正在加载知识库工作区…
+            !knowledgeEnabled ? (
+              <div className="flex flex-1 items-center justify-center bg-background p-6">
+                <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border border-outline-variant bg-surface-container-lowest px-7 py-8 text-center shadow-subtle dark:bg-surface-container-low">
+                  <span className="inline-flex size-11 items-center justify-center rounded-full border border-outline-variant bg-surface-container text-on-surface-variant">
+                    <BookOpen aria-hidden="true" className="size-5" />
+                  </span>
+                  <h2 className="font-headline text-base font-semibold text-on-surface">知识库功能已关闭</h2>
+                  <p className="text-xs leading-relaxed text-on-surface-variant">
+                    管理员已关闭全站知识库功能入口并停止向量检索服务，当前无法使用知识库管理与对话检索。
+                  </p>
+                  <Button size="sm" onClick={() => navigate('/', { replace: true })}>
+                    返回对话
+                  </Button>
                 </div>
-              }
-            >
-              <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />
-            </Suspense>
+              </div>
+            ) : (
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center text-xs text-on-surface-variant">
+                    正在加载知识库工作区…
+                  </div>
+                }
+              >
+                <KnowledgeWorkspace onKnowledgeBaseDeleted={forgetKnowledgeAttachment} />
+              </Suspense>
+            )
           ) : (
             <ConversationWorkspace
               accountId={user?.id}
               threadId={threadId}
               threadTitle={activeThread?.title}
+              knowledgeEnabled={knowledgeEnabled}
               knowledgeBases={knowledgeBases}
               onEnsureThread={handleEnsureThread}
               onOpenKnowledgeWorkspace={handleOpenKnowledgeWorkspace}

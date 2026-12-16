@@ -27,6 +27,7 @@ export type WorkspaceSection = 'chat' | 'knowledge';
 interface ThreadSidebarProps {
   username: string;
   activeSection: WorkspaceSection;
+  knowledgeEnabled?: boolean;
   threads: ChatThreadItem[];
   activeThreadId?: string;
   isLoading: boolean;
@@ -43,6 +44,7 @@ interface ThreadSidebarProps {
 export function ThreadSidebar({
   username,
   activeSection,
+  knowledgeEnabled = true,
   threads = [],
   activeThreadId,
   isLoading,
@@ -298,48 +300,50 @@ export function ThreadSidebar({
         </button>
       </div>
 
-      {/* 一级工作区滑动胶囊切换：对话 / 知识库 */}
-      <div className="px-3 pb-3">
-        <div
-          role="tablist"
-          aria-label="工作区切换"
-          className="relative grid grid-cols-2 gap-1 rounded-full border border-outline-variant/60 bg-surface-container p-1"
-        >
-          <span
-            aria-hidden="true"
-            className={cn(
-              'pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-surface-container-lowest shadow-subtle transition-transform duration-200 ease-out dark:bg-surface-container-high',
-              activeSection === 'knowledge' && 'translate-x-full',
-            )}
-          />
-          <button
-            role="tab"
-            type="button"
-            aria-selected={activeSection === 'chat'}
-            onClick={() => onSelectSection('chat')}
-            className={cn(
-              'relative z-10 flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition-colors duration-150',
-              activeSection === 'chat' ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface',
-            )}
+      {/* 一级工作区滑动胶囊切换：对话 / 知识库（管理员关闭知识库入口时隐藏） */}
+      {knowledgeEnabled && (
+        <div className="px-3 pb-3">
+          <div
+            role="tablist"
+            aria-label="工作区切换"
+            className="relative grid grid-cols-2 gap-1 rounded-full border border-outline-variant/60 bg-surface-container p-1"
           >
-            <MessageSquare className="size-3.5" />
-            <span>对话</span>
-          </button>
-          <button
-            role="tab"
-            type="button"
-            aria-selected={activeSection === 'knowledge'}
-            onClick={() => onSelectSection('knowledge')}
-            className={cn(
-              'relative z-10 flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition-colors duration-150',
-              activeSection === 'knowledge' ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface',
-            )}
-          >
-            <Library className="size-3.5" />
-            <span>知识库</span>
-          </button>
+            <span
+              aria-hidden="true"
+              className={cn(
+                'pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-full bg-surface-container-lowest shadow-subtle transition-transform duration-200 ease-out dark:bg-surface-container-high',
+                activeSection === 'knowledge' && 'translate-x-full',
+              )}
+            />
+            <button
+              role="tab"
+              type="button"
+              aria-selected={activeSection === 'chat'}
+              onClick={() => onSelectSection('chat')}
+              className={cn(
+                'relative z-10 flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition-colors duration-150',
+                activeSection === 'chat' ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface',
+              )}
+            >
+              <MessageSquare className="size-3.5" />
+              <span>对话</span>
+            </button>
+            <button
+              role="tab"
+              type="button"
+              aria-selected={activeSection === 'knowledge'}
+              onClick={() => onSelectSection('knowledge')}
+              className={cn(
+                'relative z-10 flex cursor-pointer items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-medium transition-colors duration-150',
+                activeSection === 'knowledge' ? 'text-primary' : 'text-on-surface-variant hover:text-on-surface',
+              )}
+            >
+              <Library className="size-3.5" />
+              <span>知识库</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 历史会话标题 + 批量操作切换按钮 */}
       <div className="flex items-center justify-between px-4 pb-2">

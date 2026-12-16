@@ -13,6 +13,7 @@ export interface ComposerOptions {
   modelPreferencesPending: boolean;
   attachedEmbeddingModels: string[];
   embeddingConflict: boolean;
+  knowledgeEnabled?: boolean;
   knowledgeBases: KnowledgeBaseItem[];
   attachedKbIds: string[];
   onSelectModel: (role: ModelRole, model: string) => void;
@@ -32,14 +33,16 @@ interface ChatComposerProps extends ComposerOptions {
 const MAX_TEXTAREA_HEIGHT = 128;
 
 export function ChatComposer({
-  models, attachedEmbeddingModels, embeddingConflict, knowledgeBases, attachedKbIds,
+  models, attachedEmbeddingModels, embeddingConflict, knowledgeEnabled = true, knowledgeBases, attachedKbIds,
   modelPreferencesPending,
   onSelectModel, onToggleKnowledgeBase, onOpenKnowledgeWorkspace, onSendMessage,
   onStopStreaming, isStreaming, isInterrupted, voiceControls, onFocusInput,
 }: ChatComposerProps) {
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const attachedKbs = knowledgeBases.filter((kb) => attachedKbIds.includes(kb.kb_id));
+  const attachedKbs = knowledgeEnabled
+    ? knowledgeBases.filter((kb) => attachedKbIds.includes(kb.kb_id))
+    : [];
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -99,13 +102,15 @@ export function ChatComposer({
       )}
 
       <div className="flex items-end gap-1 sm:gap-1.5">
-        <KnowledgePicker
-          knowledgeBases={knowledgeBases}
-          selectedKbIds={attachedKbIds}
-          disabled={isStreaming}
-          onToggleKb={onToggleKnowledgeBase}
-          onOpenWorkspace={onOpenKnowledgeWorkspace}
-        />
+        {knowledgeEnabled && (
+          <KnowledgePicker
+            knowledgeBases={knowledgeBases}
+            selectedKbIds={attachedKbIds}
+            disabled={isStreaming}
+            onToggleKb={onToggleKnowledgeBase}
+            onOpenWorkspace={onOpenKnowledgeWorkspace}
+          />
+        )}
 
         <textarea
           ref={textareaRef}

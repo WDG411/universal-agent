@@ -127,7 +127,7 @@ impl GatewayApp {
 
         let voice_mode = ctx.force_voice_mode || json.get_bool("voice_mode").unwrap_or(false);
         let custom_system_prompt = json.get_str("system_prompt");
-        let kb_ids: Vec<String> = json
+        let mut kb_ids: Vec<String> = json
             .get("kb_ids")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -138,6 +138,9 @@ impl GatewayApp {
                     .collect()
             })
             .unwrap_or_default();
+        if !kb_ids.is_empty() && !self.is_api_switch_enabled("knowledge_entry").await {
+            kb_ids.clear();
+        }
         let kb_count = kb_ids.len();
         let bindings = self
             .model_catalog

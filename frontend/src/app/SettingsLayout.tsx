@@ -17,6 +17,7 @@ import { matchPath, NavLink, useLocation, useNavigate, useSearchParams } from 'r
 import { toast } from 'sonner';
 import { hasPermission, PERMISSIONS } from '@/features/auth/permissions';
 import { useAuthStore } from '@/features/auth/store';
+import { useKnowledgeFeatureStatus } from '@/features/knowledge/api';
 import type { ModelSettingsTab } from '@/features/models/ModelSettings';
 import { logoutAuthSession } from '@/shared/api/token';
 import { ThemeToggleButton } from '@/shared/components/ui/ThemeToggleButton';
@@ -68,6 +69,7 @@ export function SettingsLayout() {
   const [params, setParams] = useSearchParams();
   const user = useAuthStore((state) => state.user);
   const canAccessConsole = hasPermission(user, PERMISSIONS.CONSOLE_ACCESS);
+  const knowledgeEnabled = useKnowledgeFeatureStatus().data?.enabled ?? true;
   const state = location.state as { returnTo?: string } | null;
   const returnTo = state?.returnTo ?? '/';
   const selected = params.get('tab');
@@ -100,13 +102,15 @@ export function SettingsLayout() {
           icon: Boxes,
           matchPaths: ['/settings/models'],
         },
-        {
-          key: 'knowledge',
-          to: '/settings/knowledge',
-          label: '知识库管理',
-          icon: BookOpen,
-          matchPaths: ['/settings/knowledge'],
-        },
+        ...(knowledgeEnabled
+          ? [{
+              key: 'knowledge',
+              to: '/settings/knowledge',
+              label: '知识库管理',
+              icon: BookOpen,
+              matchPaths: ['/settings/knowledge'],
+            }]
+          : []),
         ...(canAccessConsole
           ? [{
               key: 'console',
@@ -259,9 +263,21 @@ export function SettingsLayout() {
         ) : isKnowledgePage ? (
           <main className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background">
             <div className="mx-auto max-w-5xl px-4 py-5 sm:px-8 sm:py-7">
-              <Suspense fallback={settingsFallback}>
-                <KnowledgeSettings />
-              </Suspense>
+              {!knowledgeEnabled ? (
+                <div className="flex flex-col items-center gap-3 rounded-2xl border border-outline-variant bg-surface-container-lowest px-6 py-12 text-center shadow-subtle dark:bg-surface-container-low">
+                  <span className="inline-flex size-11 items-center justify-center rounded-full border border-outline-variant bg-surface-container text-on-surface-variant">
+                    <BookOpen aria-hidden="true" className="size-5" />
+                  </span>
+                  <h2 className="font-headline text-base font-semibold text-on-surface">知识库功能已关闭</h2>
+                  <p className="max-w-md text-xs leading-relaxed text-on-surface-variant">
+                    管理员已关闭全站知识库功能入口并停止 Milvus 服务，当前无法查看或修改知识库解析配置。
+                  </p>
+                </div>
+              ) : (
+                <Suspense fallback={settingsFallback}>
+                  <KnowledgeSettings />
+                </Suspense>
+              )}
             </div>
           </main>
         ) : isAppearancePage ? (

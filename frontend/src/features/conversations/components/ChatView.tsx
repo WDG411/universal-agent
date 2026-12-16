@@ -182,6 +182,7 @@ const ChatFooterPane = memo(function ChatFooterPane({
   modelPreferencesPending,
   attachedEmbeddingModels,
   embeddingConflict,
+  knowledgeEnabled = true,
   knowledgeBases,
   attachedKbIds,
   onSelectModel,
@@ -230,6 +231,7 @@ const ChatFooterPane = memo(function ChatFooterPane({
           modelPreferencesPending={modelPreferencesPending}
           attachedEmbeddingModels={attachedEmbeddingModels}
           embeddingConflict={embeddingConflict}
+          knowledgeEnabled={knowledgeEnabled}
           knowledgeBases={knowledgeBases}
           attachedKbIds={attachedKbIds}
           onSelectModel={onSelectModel}
@@ -265,6 +267,7 @@ export function ChatView({
   modelPreferencesPending,
   attachedEmbeddingModels,
   embeddingConflict,
+  knowledgeEnabled = true,
   knowledgeBases = [],
   attachedKbIds = [],
   onSelectModel,
@@ -344,6 +347,7 @@ export function ChatView({
         modelPreferencesPending={modelPreferencesPending}
         attachedEmbeddingModels={attachedEmbeddingModels}
         embeddingConflict={embeddingConflict}
+        knowledgeEnabled={knowledgeEnabled}
         knowledgeBases={knowledgeBases}
         attachedKbIds={attachedKbIds}
         onSelectModel={onSelectModel}

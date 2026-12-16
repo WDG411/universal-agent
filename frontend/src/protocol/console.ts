@@ -78,7 +78,7 @@ export interface DeleteRoleRequest {
 
 export interface ManagedApiItem {
   key: string;
-  method: 'GET' | 'POST';
+  method: 'GET' | 'POST' | 'ALL';
   path: string;
   name: string;
   description: string;

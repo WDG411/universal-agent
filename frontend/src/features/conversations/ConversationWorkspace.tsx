@@ -25,6 +25,7 @@ interface ConversationWorkspaceProps {
   accountId?: number;
   threadId?: string;
   threadTitle?: string;
+  knowledgeEnabled?: boolean;
   knowledgeBases: KnowledgeBaseItem[];
   onEnsureThread: () => Promise<string>;
   onOpenKnowledgeWorkspace: () => void;
@@ -34,6 +35,7 @@ export function ConversationWorkspace({
   accountId,
   threadId,
   threadTitle,
+  knowledgeEnabled = true,
   knowledgeBases,
   onEnsureThread,
   onOpenKnowledgeWorkspace,
@@ -58,10 +60,10 @@ export function ConversationWorkspace({
     const ids = s.attachedByThread?.[attachmentKey];
     return Array.isArray(ids) ? ids : EMPTY_IDS;
   });
-  // 同时核对服务端知识库清单，已删除或失去访问权的 ID 不会作为挂载提交。
+  // 同时核对服务端知识库清单，已删除、失去访问权或知识库总开关关闭时不会作为挂载提交。
   const attachedKbIds = useMemo(
-    () => rawAttachedKbIds.filter((id) => knowledgeBases.some((kb) => kb.kb_id === id)),
-    [knowledgeBases, rawAttachedKbIds],
+    () => (knowledgeEnabled ? rawAttachedKbIds.filter((id) => knowledgeBases.some((kb) => kb.kb_id === id)) : EMPTY_IDS),
+    [knowledgeBases, knowledgeEnabled, rawAttachedKbIds],
   );
   const toggleThreadAttachment = useKnowledgeStore((s) => s.toggleThreadAttachment);
   const migrateThreadAttachments = useKnowledgeStore((s) => s.migrateThreadAttachments);
@@ -193,6 +195,7 @@ export function ConversationWorkspace({
         modelPreferencesPending={catalogQuery.isPending || isSaving}
         attachedEmbeddingModels={attachedEmbeddingModels}
         embeddingConflict={embeddingConflict}
+        knowledgeEnabled={knowledgeEnabled}
         knowledgeBases={knowledgeBases}
         attachedKbIds={attachedKbIds}
         onSelectModel={handleSelectModel}

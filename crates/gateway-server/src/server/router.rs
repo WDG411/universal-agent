@@ -58,6 +58,8 @@ impl GatewayApp {
             }
         };
 
+        let knowledge_enabled = self.is_api_switch_enabled("knowledge_entry").await;
+
         if let Some(ref probe) = self.dependency_probe {
             let pg = if probe.postgres_addr.is_some() {
                 probe.probe_postgres().await
@@ -74,17 +76,22 @@ impl GatewayApp {
             } else {
                 self.minio.health_check().await
             };
-            let milvus = if probe.milvus_endpoint.is_some() {
-                probe.probe_milvus().await
+            let (milvus_ok, milvus_json) = if !knowledge_enabled {
+                (true, json_string("disabled"))
             } else {
-                self.milvus.health_check().await
+                let res = if probe.milvus_endpoint.is_some() {
+                    probe.probe_milvus().await
+                } else {
+                    self.milvus.health_check().await
+                };
+                (res.is_ok(), fmt_check(res))
             };
             let rabbitmq = probe.probe_rabbitmq().await;
 
             let all_ok = pg.is_ok()
                 && redis.is_ok()
                 && minio.is_ok()
-                && milvus.is_ok()
+                && milvus_ok
                 && rabbitmq.is_ok();
             let status_code = if all_ok { 200 } else { 503 };
             let overall = if all_ok { "ok" } else { "degraded" };
@@ -97,7 +104,7 @@ impl GatewayApp {
                 fmt_check(pg),
                 fmt_check(redis),
                 fmt_check(minio),
-                fmt_check(milvus),
+                milvus_json,
                 fmt_check(rabbitmq),
             );
             return HttpResponse::json(status_code, body);
@@ -106,9 +113,14 @@ impl GatewayApp {
         let pg = self.auth.user_store().ping().await;
         let redis = self.streams.ping().await;
         let minio = self.minio.health_check().await;
-        let milvus = self.milvus.health_check().await;
+        let (milvus_ok, milvus_json) = if !knowledge_enabled {
+            (true, json_string("disabled"))
+        } else {
+            let res = self.milvus.health_check().await;
+            (res.is_ok(), fmt_check(res))
+        };
 
-        let all_ok = pg.is_ok() && redis.is_ok() && minio.is_ok() && milvus.is_ok();
+        let all_ok = pg.is_ok() && redis.is_ok() && minio.is_ok() && milvus_ok;
         let status_code = if all_ok { 200 } else { 503 };
         let overall = if all_ok { "ok" } else { "degraded" };
 
@@ -120,7 +132,7 @@ impl GatewayApp {
             fmt_check(pg),
             fmt_check(redis),
             fmt_check(minio),
-            fmt_check(milvus),
+            milvus_json,
         );
         HttpResponse::json(status_code, body)
     }
@@ -171,6 +183,12 @@ impl GatewayApp {
     pub async fn handle_request(&self, req: &HttpRequest) -> HttpResponse {
         let path = req.path.split('?').next().unwrap_or(req.path.as_str());
         let method = req.method.as_str();
+
+        if path.starts_with("/api/knowledge/") && path != "/api/knowledge/status" {
+            if !self.is_api_switch_enabled("knowledge_entry").await {
+                return HttpResponse::error(403, "KNOWLEDGE_DISABLED", "知识库功能已被管理员关闭");
+            }
+        }
 
         match (method, path) {
             ("GET", "/health") => self.health_response(),
@@ -254,6 +272,7 @@ impl GatewayApp {
             | ("GET", "/api/voice/asr-model/streaming-zipformer/download") => {
                 self.handle_voice_asr_model(req).await
             }
+            ("GET", "/api/knowledge/status") => self.handle_knowledge_status(req).await,
             ("GET", "/api/knowledge/bases") => self.handle_knowledge_list_aligned(req).await,
             ("POST", "/api/knowledge/bases") | ("POST", "/api/knowledge/create") => {
                 self.handle_knowledge_create_aligned(req).await

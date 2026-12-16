@@ -10,6 +10,7 @@ import type {
   IngestDocumentRequest,
   KnowledgeBaseItem,
   KnowledgeDocumentItem,
+  KnowledgeFeatureStatusResponse,
   KnowledgeSettingsResponse,
   OkResponse,
   RecommendChunkingRequest,
@@ -28,18 +29,28 @@ import { useReconnectingSse, type ReconnectingSseFrameContext } from '@/shared/h
 import { getClientPubkeyHeaders } from '@/shared/lib/secretTransport';
 
 export const knowledgeQueryKeys = {
+  status: ['knowledge', 'status'] as const,
   list: ['knowledge', 'list'] as const,
   settings: ['knowledge', 'settings'] as const,
 };
 
-export function useKnowledgeBaseList() {
+export function useKnowledgeFeatureStatus() {
   return useQuery({
-    queryKey: knowledgeQueryKeys.list,
-    queryFn: ({ signal }) => httpGet<KnowledgeBaseItem[]>('/knowledge/list', undefined, signal),
+    queryKey: knowledgeQueryKeys.status,
+    queryFn: ({ signal }) => httpGet<KnowledgeFeatureStatusResponse>('/knowledge/status', undefined, signal),
+    staleTime: 15_000,
   });
 }
 
-export function useKnowledgeIngestionEvents() {
+export function useKnowledgeBaseList(enabled = true) {
+  return useQuery({
+    queryKey: knowledgeQueryKeys.list,
+    queryFn: ({ signal }) => httpGet<KnowledgeBaseItem[]>('/knowledge/list', undefined, signal),
+    enabled,
+  });
+}
+
+export function useKnowledgeIngestionEvents(enabled = true) {
   const queryClient = useQueryClient();
 
   const handleFrame = useCallback(
@@ -61,6 +72,7 @@ export function useKnowledgeIngestionEvents() {
 
   useReconnectingSse({
     path: '/knowledge/events',
+    enabled,
     onFrame: handleFrame,
   });
 }
@@ -185,9 +197,10 @@ export function useRetrievePreview() {
   });
 }
 
-export function useKnowledgeSettings() {
+export function useKnowledgeSettings(enabled = true) {
   return useQuery({
     queryKey: knowledgeQueryKeys.settings,
+    enabled,
     queryFn: async ({ signal }) => {
       const headers = await getClientPubkeyHeaders();
       return httpGet<KnowledgeSettingsResponse>('/knowledge/settings', undefined, signal, headers);

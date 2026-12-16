@@ -4,6 +4,7 @@
 
 mod apis_analytics;
 mod mail_prompts;
+mod milvus_control;
 mod tts_engines;
 mod users_roles;
 
