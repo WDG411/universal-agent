@@ -73,17 +73,19 @@ impl SenseVoiceOfflineAsr {
             return Err(format!("tokens.txt not found in {}", model_dir.display()));
         }
 
-        let model_c = CString::new(model.to_string_lossy().as_bytes()).unwrap();
-        let tokens_c = CString::new(tokens.to_string_lossy().as_bytes()).unwrap();
+        let model_c = CString::new(model.to_string_lossy().as_bytes())
+            .map_err(|_| "invalid sensevoice model path")?;
+        let tokens_c = CString::new(tokens.to_string_lossy().as_bytes())
+            .map_err(|_| "invalid sensevoice tokens path")?;
         let lang_c = CString::new(if language.trim().is_empty() {
             "auto"
         } else {
             language.trim()
         })
-        .unwrap();
-        let provider_c = CString::new("cpu").unwrap();
-        let method_c = CString::new("greedy_search").unwrap();
-        let empty_c = CString::new("").unwrap();
+        .map_err(|_| "invalid sensevoice language")?;
+        let provider_c = CString::new("cpu").map_err(|_| "invalid provider")?;
+        let method_c = CString::new("greedy_search").map_err(|_| "invalid decoding method")?;
+        let empty_c = CString::new("").map_err(|_| "invalid empty cstring")?;
 
         let cfg = SherpaOnnxOfflineRecognizerConfig {
             feat_config: SherpaOnnxFeatureConfig {

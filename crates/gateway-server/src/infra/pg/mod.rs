@@ -514,7 +514,9 @@ fn normalize_text_casts(sql: &str) -> std::borrow::Cow<'_, str> {
             }
             out.push_str(&sql[start..i]);
         } else {
-            let ch = sql[i..].chars().next().unwrap();
+            let Some(ch) = sql[i..].chars().next() else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
         }

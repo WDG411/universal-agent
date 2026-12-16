@@ -68,7 +68,7 @@ impl SileroVadFactory {
     pub fn create_session(&self) -> Result<SileroVadV5, String> {
         let model_c = CString::new(self.cfg.model_path.to_string_lossy().as_bytes())
             .map_err(|_| "invalid silero model path")?;
-        let provider_c = CString::new("cpu").unwrap();
+        let provider_c = CString::new("cpu").map_err(|_| "invalid provider")?;
 
         let vad_cfg = SherpaOnnxVadModelConfig {
             silero_vad: SherpaOnnxSileroVadModelConfig {

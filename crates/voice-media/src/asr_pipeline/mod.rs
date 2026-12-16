@@ -96,7 +96,9 @@ impl UtteranceFilter {
             return false;
         }
         let mut chars = core.chars();
-        let first = chars.next().unwrap();
+        let Some(first) = chars.next() else {
+            return false;
+        };
         if chars.next().is_none() {
             // Single-character utterance: reject single ASCII letters/digits (e.g. "W.", "a")
             // and meaningless Chinese filler/cough/breath particles.

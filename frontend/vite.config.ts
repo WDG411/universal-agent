@@ -52,6 +52,8 @@ export default defineConfig({
     ] }),
   ],
   build: {
+    // livekit-client is a lazily imported external WebRTC SDK (~613 kB single ESM bundle).
+    chunkSizeWarningLimit: 650,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -63,6 +65,13 @@ export default defineConfig({
             id.includes('/scheduler/')
           ) {
             return 'react-vendor';
+          }
+          if (
+            id.includes('/recharts/') ||
+            id.includes('/victory-vendor/') ||
+            id.includes('/d3-')
+          ) {
+            return 'charts-vendor';
           }
           if (
             id.includes('/react-markdown/') ||

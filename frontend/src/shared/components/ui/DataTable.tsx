@@ -125,6 +125,8 @@ export function DataTable<T>({
     [currentPage, pagination],
   );
 
+  // TanStack Table v8 returns unstable object methods by design; opt out of React Compiler memoization check.
+  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data: filteredData,
     columns,

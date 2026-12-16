@@ -118,10 +118,16 @@ impl SherpaStreamingAsr {
                 joiner,
                 tokens,
             } => (
-                CString::new(encoder.to_string_lossy().as_bytes()).unwrap(),
-                CString::new(decoder.to_string_lossy().as_bytes()).unwrap(),
-                Some(CString::new(joiner.to_string_lossy().as_bytes()).unwrap()),
-                CString::new(tokens.to_string_lossy().as_bytes()).unwrap(),
+                CString::new(encoder.to_string_lossy().as_bytes())
+                    .map_err(|_| "invalid encoder path")?,
+                CString::new(decoder.to_string_lossy().as_bytes())
+                    .map_err(|_| "invalid decoder path")?,
+                Some(
+                    CString::new(joiner.to_string_lossy().as_bytes())
+                        .map_err(|_| "invalid joiner path")?,
+                ),
+                CString::new(tokens.to_string_lossy().as_bytes())
+                    .map_err(|_| "invalid tokens path")?,
                 false,
                 "zipformer-streaming",
             ),
@@ -130,17 +136,20 @@ impl SherpaStreamingAsr {
                 decoder,
                 tokens,
             } => (
-                CString::new(encoder.to_string_lossy().as_bytes()).unwrap(),
-                CString::new(decoder.to_string_lossy().as_bytes()).unwrap(),
+                CString::new(encoder.to_string_lossy().as_bytes())
+                    .map_err(|_| "invalid encoder path")?,
+                CString::new(decoder.to_string_lossy().as_bytes())
+                    .map_err(|_| "invalid decoder path")?,
                 None,
-                CString::new(tokens.to_string_lossy().as_bytes()).unwrap(),
+                CString::new(tokens.to_string_lossy().as_bytes())
+                    .map_err(|_| "invalid tokens path")?,
                 true,
                 "paraformer-streaming",
             ),
         };
-        let prov_c = CString::new("cpu").unwrap();
-        let method_c = CString::new("greedy_search").unwrap();
-        let empty_c = CString::new("").unwrap();
+        let prov_c = CString::new("cpu").map_err(|_| "invalid provider")?;
+        let method_c = CString::new("greedy_search").map_err(|_| "invalid decoding method")?;
+        let empty_c = CString::new("").map_err(|_| "invalid empty cstring")?;
 
         let (transducer_cfg, paraformer_cfg) = if is_paraformer {
             (
