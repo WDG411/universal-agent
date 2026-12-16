@@ -1,22 +1,24 @@
 # Universal Agent — Android 客户端（Kotlin + Jetpack Compose）
 
-基于 Material You（Material 3）设计语言的原生 Android 智能助手与全双工实时语音客户端，采用清晰的四层架构（UI / State Coordinator / Domain Repository / Core Transport & Device Seam）与纯 JVM 单元测试底座，全面对齐服务端纯 Rust 网关与 LiveKit WebRTC 全双工实时语音栈。
+基于 Material You（Material 3）设计语言的原生 Android 智能助手与全双工实时语音、AI 代打电话客户端，采用清晰的四层架构（UI / State Coordinator / Domain Repository / Core Transport & Device Seam）与纯 JVM 单元测试底座，全面对齐服务端纯 Rust 网关与 LiveKit WebRTC 全双工实时语音栈。
 
-> 服务端与语音全链路架构规范请参见 `agent-react` 主仓 `docs/voice/*`。
+> 服务端与语音/PSTN 全链路架构规范请参见 `agent-react` 主仓 `docs/voice/*`。
 
 ## 模块分层架构
 
 ```text
 com.agentreact.android
 ├── di/
-│   └── AppContainer.kt                # 统一装配 PreferencesStore、HTTP/SSE、6 个 Repository、媒体与 LiveKit 语音工厂
+│   └── AppContainer.kt                # 统一装配 PreferencesStore、HTTP/SSE、7 个 Repository、通讯录、媒体与 LiveKit/PSTN 协调器
 ├── core/
 │   ├── network/
 │   │   ├── AuthorizedHttpTransport.kt # 可注入 OkHttpClient/Json、IPv6 优先 DNS、协程取消绑定、单飞 401 双令牌刷新锁、SharedFlow 过期广播
 │   │   ├── SecretTransport.kt         # 服务端公钥加密（RSA-OAEP / AES-GCM）密文传输协议
 │   │   ├── SseStreamClient.kt         # 统一 SSE 帧解析、多行 data 拼接、流尾刷新、取消绑定与指数退避重连
 │   │   ├── PreferencesStore.kt        # DataStore 偏好 + Android Keystore AES-GCM 令牌加密（进程内 SecretKey 缓存）
-│   │   └── models/                    # 按业务域拆分（Auth / Chat / Knowledge / ModelConsole / AdminConsole / Voice）
+│   │   └── models/                    # 按业务域拆分（Auth / Chat / Knowledge / ModelConsole / AdminConsole / Voice / Pstn）
+│   ├── contacts/
+│   │   └── DeviceContactsRepository.kt # 系统通讯录检索与号码规范化（供代打电话选号）
 │   ├── media/
 │   │   ├── DeviceMediaRepository.kt   # MediaStore 查询、Android 13/14 权限判定、FileProvider 拍照、16MB LruCache 缩略图
 │   │   └── AttachmentMessageComposer.kt # 纯 JVM 12KB 预算截断、扩展名白名单、Markdown 附件块拼装与 formatFileSize
@@ -32,33 +34,41 @@ com.agentreact.android
 │   ├── ChatRepository.kt              # 会话 CRUD、历史消息、12 种 ChatSseEvent 后台 IO 解码、HITL 恢复与合规事件流
 │   ├── KnowledgeRepository.kt         # 知识库 CRUD、切块检索配置、文档上传入库编排与召回预览
 │   ├── ModelConsoleRepository.kt      # 模型目录、平台/模型/默认职责管理（/api/models/set-role）与百炼目录导入
-│   ├── AdminConsoleRepository.kt      # 数据大屏、用户、角色、接口、提示词、邮箱、公告接口
-│   └── VoiceConfigRepository.kt       # 语音配置拉取与只读音色可用性校验（禁止静默回退）、试听音频拉取
+│   ├── AdminConsoleRepository.kt      # 数据大屏、用户、角色、接口、提示词、邮箱、公告、本地 TTS 引擎管理接口
+│   ├── VoiceConfigRepository.kt       # 语音配置拉取与只读音色可用性校验（禁止静默回退）、试听音频拉取
+│   └── PstnCallRepository.kt          # 代打电话状态、分身档案、常用联系人、场景模板、外呼确认单与通话控制接口
 ├── voice/
 │   ├── VoiceTransport.kt              # VoiceTransport / CallForegroundGuard 端口契约与下行事件模型
 │   ├── VoiceSignalingCodec.kt         # 纯 JVM DataChannel Proto3 oneof JSON 信令编解码与 VoiceTurnGate turn_id 串帧门控
-│   ├── LiveKitVoiceTransport.kt       # 纯 LiveKit WebRTC（libwebrtc）全双工音轨、3A 采集、纯振幅 LocalAmplitudeProcessor 与可靠 DataChannel 信令传输
-│   └── VoiceCallController.kt         # 显式不可变 9 态 CallSessionFsm 状态机（服务端权威驱动，纯 JVM 可测）
+│   ├── LiveKitVoiceTransport.kt         # 纯 LiveKit WebRTC（libwebrtc）全双工音轨、3A 采集、纯振幅 LocalAmplitudeProcessor 与可靠 DataChannel 信令传输
+│   ├── LiveKitAudioHelpers.kt         # LiveKit 音频路由与振幅计算辅助
+│   ├── AndroidCallForegroundGuard.kt  # 前台通话服务生命周期守卫
+│   ├── VoiceCallController.kt         # 显式不可变 9 态 CallSessionFsm 状态机（服务端权威驱动，纯 JVM 可测）
+│   ├── PstnCallCoordinator.kt         # PSTN 代打电话全生命周期状态协调器（准备确认单、蓝牙配对、外呼监看、提词、DTMF、接管）
+│   ├── PstnCallStateReducer.kt        # 纯函数 PSTN 通话状态归约器（含终态防串帧保护与结束原因中文化）
+│   ├── PstnCallSignalingParser.kt     # PSTN DataChannel 控制帧与状态事件解析器
+│   └── PstnLiveKitObserver.kt         # 基于 NoAudioHandler 的同机蓝牙防抢占监看房间订阅器
 └── ui/
     ├── auth/                          # LoginScreen（含注册入口与邮箱验证码流程）
-    ├── navigation/                    # AppShell（路由级局部 StateFlow 收集）、AppShellViewModel、SessionCoordinator、DrawerContent
-    ├── chat/                          # ChatStreamReducer（纯 JVM 归约器）、ChatViewModel、ChatWorkspaceScreen、ChatInspectorDrawer、MarkdownText
-    ├── knowledge/                     # KnowledgeViewModel（KnowledgeDialogState）、KnowledgeScreen
+    ├── navigation/                    # AppShell（路由级局部 StateFlow 收集）、AppShellViewModel、SessionCoordinator、DrawerContent、PstnNavigationRoutes
+    ├── chat/                          # ChatStreamReducer（纯 JVM 归约器）、ChatViewModel、ChatWorkspaceScreen、ChatWelcomeStage、ChatInspectorDrawer、PstnTranscriptClassifier、PstnTranscriptItems
+    ├── knowledge/                     # KnowledgeViewModel（KnowledgeDialogState）、KnowledgeScreen（受控开关关闭时全页面隐藏）
     ├── models/                        # ModelsViewModel（ModelsDialogState）、ModelsScreen
-    ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 7 个独立 Tab 文件
-    ├── settings/                      # SettingsScreen、VoicePreviewController
-    ├── voice/                         # VoiceCallScreen
+    ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 8 个独立 Tab 文件（含 TtsTab）
+    ├── settings/                      # SettingsScreen（8 子页含 SettingsPstnSubPage、SettingsPstnDialogs、SettingsVoiceSubPage）、VoicePreviewController
+    ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnCallMonitorOverlay、PstnAssetsCards、PstnPersonaEditorCard
     └── theme/                         # Theme、FlClashComponents、FlDataTable、FeedbackComponents
 ```
 
 ## `AppContainer` 依赖装配与单向数据流
 
-- **`AppContainer`（`di/AppContainer.kt`）** 在 `AppShellViewModel` 中创建并跨配置变更保活，统一管理 `PreferencesStore`、`livePrefs` 快照、`AuthorizedHttpTransport`、`SseStreamClient`、6 个领域 Repository、`DeviceMediaRepository`、`AppUpdater`、`VoicePreviewPlayer`、`LiveKitVoiceTransport`、`AndroidCallForegroundGuard` 以及 `VoiceCallController` 工厂。
+- **`AppContainer`（`di/AppContainer.kt`）** 在 `AppShellViewModel` 中创建并跨配置变更保活，统一管理 `PreferencesStore`、`livePrefs` 快照、`AuthorizedHttpTransport`、`SseStreamClient`、7 个领域 Repository、`DeviceContactsRepository`、`DeviceMediaRepository`、`AppUpdater`、`VoicePreviewPlayer`、`LiveKitVoiceTransport`、`AndroidCallForegroundGuard`、`VoiceCallController` 工厂以及 `PstnCallCoordinator`。
 - **单向状态流（UDF）与重组隔离**：
   - `AppShell` 将各领域 `StateFlow` 下推至对应路由容器内局部收集，避免聊天流式输出或通话状态更新触发全应用顶层重组。
   - 聊天页通过 `ChatViewModel` 暴露 `StateFlow<ChatUiState>` 与独立诊断流 `diagnosticTurnsByThread` / `liveStateJsonByThread`（仅在右侧 Inspector 打开时收集）；流式事件在 `Dispatchers.IO` 解码后经纯函数 `ChatStreamReducer.reduce(...)` 归约。
   - 会话过期通过 `AuthorizedHttpTransport.sessionExpiredEvents: SharedFlow<Unit>` 由 `SessionCoordinator` 订阅并执行单一全量清场。
   - 知识库、模型控制台、系统控制台各自拥有独立 ViewModel 与类型互斥的 `sealed interface *DialogState`，并通过共享 `FeedbackBanners`（常规提示 2.2s 自动消失、错误保留关闭按钮）统一交互反馈。
+  - 受控开关联动：当后台 `knowledge_entry` 开关关闭时，设置页、聊天页、模型角色绑定与侧栏/附件抽屉自动隐藏知识库相关入口；当服务端切回无 PSTN 的主干版本（`/api/pstn/status` 返回 `404`）时，代打电话入口自动静默隐藏。
 
 ## 核心网络与纯 LiveKit WebRTC 语音协议契约
 
@@ -72,14 +82,14 @@ com.agentreact.android
    - **纯 LiveKit WebRTC 媒体与 DataChannel 信令**：调用 `POST /api/voice/sessions` 获取房间令牌并接入自托管 LiveKit SFU；上行启用 libwebrtc 原生 3A（AEC3 / NS / AGC / HPF）与 Opus SPEECH（`dtx = false`、`red = true`）连续帧推送；控制信令采用可靠 DataChannel 的 Proto3 oneof JSON 格式（已彻底移除旧 WebSocket 的 `AudioMeta` / `AudioAbort`）。
    - **服务端双路精修 ASR（Paraformer + SenseVoiceSmall）与不推草稿字幕**：
      - 音频直走 LiveKit 上行音轨至服务端 Rust `voice-media` 引擎：由 **Silero VAD v5** 负责端点检测与打断门控，**后台流式 Paraformer + SenseVoiceSmall** 完成双路精修转写；服务端**不推草稿字幕**，前端仅展示最终精修后的用户转写，免去草稿抖动与本地模型下载负担。
-     - 下行 TTS 固定由服务端指定音色（**CosyVoice2 GPU** 2 个本地克隆音色或 3 个 **Edge-TTS** 系统音色：晓晓、云希、晓曼粤语）经远端音轨播报，严禁静默跨音色/跨引擎回退。
+     - 下行 TTS 固定由服务端指定音色（本地 GPU 多引擎 TTS 网关 3 个克隆音色 `my_voice` / `my_voice_calm` / `my_voice_bright` 或 3 个 **Edge-TTS** 系统音色：晓晓、云希、晓曼粤语）经远端音轨播报，严禁静默跨音色/跨引擎回退。
    - **9 态服务端权威状态机 + `VoiceTurnGate` + 纯振幅 `LocalAmplitudeProcessor`**：
      - `CallSessionFsm` 维护 9 个显式不可变视觉态：`OFF`、`CONNECTING`、`RECONNECTING`、`MUTED`、`LISTENING_IDLE`、`LISTENING_ACTIVE`、`THINKING`、`SPEAKING`、`SOFT_PAUSED`。
      - `LocalAmplitudeProcessor` **仅负责本地光球振幅动画**，不参与说话状态或打断判定；服务端下行的 `vad_state`（`VadState`）是 `userSpeaking` 的唯一真相源。
      - `VoiceTurnGate` 基于 `turn_start` / `turn_done` 与 `turn_id` 执行线程安全串帧门控：在打断后丢弃旧轮次残余事件，直至新一轮 `turn_start` 到来。
    - **全量 DataChannel 信令集**：
-     - **上行信令**：`session_start`（通话中热更新音色/语速/知识库）、`text_turn`、`interrupt`。
-     - **下行信令（共 11 种）**：`session_ready`、`vad_state`、`turn_start`、`transcript_partial`、`transcript_final`、`soft_pause`、`hard_cancel`、`resume_playback`、`assistant_token`、`turn_done`（含 `ttfa_ms` / `e2e_ms`）、`error`（含 `code`，收到 `SESSION_REVOKED` 时立即触发全局会话过期清场）。
+     - **上行信令（共 9 种）**：`session_start`（通话中热更新音色/语速/知识库）、`text_turn`、`interrupt`、`speech_end`、`call_active`、`human_takeover`、`send_dtmf`、`whisper_hint`、`hangup_call`。
+     - **下行信令（共 13 种）**：`session_ready`、`vad_state`、`turn_start`、`transcript_partial`、`transcript_final`、`soft_pause`、`hard_cancel`、`resume_playback`、`assistant_token`、`turn_done`（含 `ttfa_ms` / `e2e_ms`）、`error`（含 `code`，收到 `SESSION_REVOKED` 时立即触发全局会话过期清场）、`call_state`、`dtmf_sent`。
 
 ## 本地开发与单元测试
 
@@ -98,7 +108,7 @@ com.agentreact.android
 ./gradlew :app:assembleRelease --stacktrace
 ```
 
-GitHub Actions（`.github/workflows/android-build.yml`）在 PR 阶段执行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug` 门禁；正式发版只需推送 Gitee `origin/android`，由 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 `workflow_dispatch` 后经 `sync-from-gitee` 主动拉取同步，并执行单测与固定签名 `:app:assembleRelease` 发布至 `android-dev` Pre-release。
+GitHub Actions（`.github/workflows/android-build.yml`）在 PR 阶段执行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug` 门禁；正式发版推送 Gitee `origin/android`（或直接推送 GitHub `android` / `feat/pstn-call-android` 分支），由 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 `workflow_dispatch` 后经 `sync-from-gitee` 主动拉取同步，并执行单测与固定签名 `:app:assembleRelease` 发布至 `android-dev` Pre-release。
 
 ## Release 混淆（ProGuard / R8）规则清单
 
@@ -112,4 +122,4 @@ GitHub Actions（`.github/workflows/android-build.yml`）在 PR 阶段执行 `./
 3. **OkHttp / Okio / Kotlin Coroutines**：
    - 依赖内置 consumer ProGuard 规则；`proguard-rules.pro` 中通过 `-dontwarn okhttp3.**` 与 `-dontwarn okio.**` 抑制可选平台警告。
 4. **Android 四大组件与 FileProvider**：
-   - `MainActivity`、`VoiceCallForegroundService` 及 `androidx.core.content.FileProvider` 由 AGP 自动生成 keep 规则。
+   - `MainActivity`、`VoiceCallForegroundService`、`FileProvider` 及 `androidx.core.content.FileProvider` 由 AGP 自动生成 keep 规则。

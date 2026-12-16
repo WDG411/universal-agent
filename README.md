@@ -1,14 +1,15 @@
-# Universal Agent — Android 客户端仓（`android` 分支）
+# Universal Agent — Android 客户端仓（`android` / `feat/pstn-call-android`）
 
-本分支承载 **Universal Agent** 的原生 Android 客户端（Kotlin + Jetpack Compose + Material 3 + LiveKit WebRTC）及其 GitHub Actions CI 固定签名发版流水线。
+本仓承载 **Universal Agent** 的原生 Android 客户端（Kotlin + Jetpack Compose + Material 3 + LiveKit WebRTC）及其 GitHub Actions CI 固定签名发版流水线。
 
-> **架构边界说明**：本仓 `android` 分支仅聚焦 Android 客户端开发与发版。全 Rust 后端网关、前端工作台、数据库字典与语音全链路架构（LiveKit SFU / `voice-media` / `agent-turn-detector` / 可插拔本地 GPU TTS 网关：默认 Qwen3-TTS，支持热切 CosyVoice3 & CosyVoice2）请统一查阅 `agent-react` 主仓 `docs/`（语音专题见主仓 `docs/voice/*`），Dell G15 生产运维与排障请查阅 `agent-react-ops` 仓 `docs/voice-runbook.md`。
+> **架构边界说明**：本仓聚焦 Android 客户端开发与发版。全 Rust 后端网关、前端工作台、数据库字典与语音/PSTN 全链路架构（LiveKit SFU / `voice-media` / `pstn-bridge` / `agent-turn-detector` / 可插拔本地 GPU TTS 网关：默认 Qwen3-TTS，支持热切 CosyVoice3 & CosyVoice2）请统一查阅 `agent-react` 主仓 `docs/`（语音与代打电话专题见主仓 `docs/voice/*`），Dell G15 生产运维与排障请查阅 `agent-react-ops` 仓 `docs/voice-runbook.md`。
 
 ## 核心能力
 
-- **全双工实时语音通话**：纯 LiveKit WebRTC 媒体通道 + 可靠 DataChannel Proto3 oneof JSON（11 种下行事件含 `turn_start`），配合服务端 **Silero VAD v5 + 后台流式 Paraformer + SenseVoiceSmall** 双路精修与双阶段柔和打断（`soft_pause` / `resume_playback` / `hard_cancel`）；客户端采用 9 态不可变 FSM + `VoiceTurnGate`，`LocalAmplitudeProcessor` 仅驱动光球振幅，服务端 `VadState` 为唯一 `userSpeaking` 真相源。
+- **全双工实时语音通话**：纯 LiveKit WebRTC 媒体通道 + 可靠 DataChannel Proto3 oneof JSON（13 种下行事件 + 9 种上行指令），配合服务端 **Silero VAD v5 + 后台流式 Paraformer + SenseVoiceSmall** 双路精修与双阶段柔和打断（`soft_pause` / `resume_playback` / `hard_cancel`）；客户端采用 9 态不可变 FSM + `VoiceTurnGate`，`LocalAmplitudeProcessor` 仅驱动光球振幅，服务端 `VadState` 为唯一 `userSpeaking` 真相源。
+- **AI 代打电话（PSTN 三方房间）**：支持通讯录查号、多套第一人称分身档案、常用联系人与场景模板管理（设置页「代打电话管理」）、HITL 可编辑开场白确认单、蓝牙配对窗口引导、同机蓝牙防抢占监看（`PstnLiveKitObserver` + `NoAudioHandler`）、纯函数终态防串帧归约器（`PstnCallStateReducer`）、实时提词（`whisper_hint`）、DTMF 分机按键与一键真身接管；新对话欢迎页与输入 `+` 托盘均提供代打电话入口，服务端切回 `main` 返回 `404` 时自动静默隐藏。
 - **实时流式对话与 HITL**：统一 POST-SSE 协议（`SseStreamClient`），支持弱网重连、旁路合规拦截卡片、工具调用追踪与人工决策恢复。
-- **知识库、模型控制台与系统管理**：覆盖个人知识库管理与召回预览、多租户模型平台配置（`RSA-OAEP / AES-GCM` 密文传输）及 RBAC 管理控制台。
+- **知识库、模型控制台与系统管理**：覆盖个人知识库管理与召回预览（当管理员关闭 `knowledge_entry` 受控开关时全页面自动隐藏知识库入口）、多租户模型平台配置（`RSA-OAEP / AES-GCM` 密文传输）及 8 标签页 RBAC 管理控制台（含本地 GPU TTS 引擎切换与启停）。
 - **在线站点与自动更新**：默认接入 `https://agent.wdg.ccwu.cc`，客户端内置版本检查与 `android-dev` Pre-release 自动更新。
 
 ## 目录说明
@@ -16,7 +17,7 @@
 ```text
 .
 ├── android/                           # Android 客户端源码与 Gradle 工程（核心开发目录）
-├── .github/workflows/android-build.yml # PR 校验门禁与 android 分支固定签名发版工作流
+├── .github/workflows/android-build.yml # PR 校验门禁与 android / feat/pstn-call-android 固定签名发版工作流
 ├── AGENTS.md                          # Android 客户端开发、架构约束与 CI 发版规范
 └── android/README.md                  # 客户端模块分层、协议契约、本地命令与 R8 混淆清单
 ```
@@ -48,11 +49,11 @@
 ## CI 与发版流水线
 
 - **PR 门禁（`.github/workflows/android-build.yml`）**：自动运行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug`。
-- **单源自动发版**：只需推送 Gitee `origin/android`（无需国内直连推 GitHub），Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，由 `sync-from-gitee` Job 主动拉取 Gitee `android` 同步至 GitHub 镜像仓，随后执行固定签名 `:app:assembleRelease`（使用仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_ALIAS` / `APP_SECRET_KEY`），自动发布至 GitHub `android-dev` Pre-release 并通过 Webhook（`DEPLOY_SECRET`）回传上线通知。
+- **单源自动发版**：推送 Gitee `origin/android`（或直接推送 GitHub `android` / `feat/pstn-call-android` 分支），Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，由 `sync-from-gitee` Job 主动拉取 Gitee 同步至 GitHub 镜像仓，随后执行固定签名 `:app:assembleRelease`（使用仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_ALIAS` / `APP_SECRET_KEY`），自动发布至 GitHub `android-dev` Pre-release 并通过 Webhook（`DEPLOY_SECRET`）回传上线通知。
 
 ## 文档索引
 
 - Android 客户端详细架构与协议：[android/README.md](./android/README.md)
 - AI 代理工程约束与发版规范：[AGENTS.md](./AGENTS.md)
-- 服务端与语音全链路架构：`agent-react` 主仓 `docs/voice/*`、`docs/architecture.md`、`docs/protocol.md`
+- 服务端与语音/PSTN 全链路架构：`agent-react` 主仓 `docs/voice/*`、`docs/architecture.md`、`docs/voice/protocol.md`、`docs/voice/pstn-design.md`
 - Dell G15 语音栈运维手册：`agent-react-ops` 仓 `docs/voice-runbook.md`
