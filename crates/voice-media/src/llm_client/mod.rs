@@ -10,6 +10,8 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::control_tags::{ControlTagStreamFilter, PstnControlTag};
+
 /// Maximum wait time for a single SSE chunk before aborting a hung upstream stream.
 const SSE_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -21,79 +23,12 @@ pub struct ChatTurnRequest {
     pub models: serde_json::Map<String, serde_json::Value>,
     pub kb_ids: Vec<String>,
     pub user_jwt: String,
+    pub system_prompt_override: Option<String>,
+    pub control_tag_tx: Option<mpsc::UnboundedSender<PstnControlTag>>,
 }
 
-/// Parsed SSE event emitted by `gateway-server` `/api/chat/stream`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SseChatEvent {
-    Delta(String),
-    Error(String),
-}
-
-/// Incremental SSE line buffer parser for `/api/chat/stream`.
-///
-/// Buffers raw bytes and slices on `\n` BEFORE UTF-8 decoding so multi-byte
-/// UTF-8 characters split across TCP/HTTP chunks are never corrupted into U+FFFD.
-#[derive(Debug, Default)]
-pub struct SseLineParser {
-    line_buf: Vec<u8>,
-    cur_event: String,
-}
-
-impl SseLineParser {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Feeds raw UTF-8 bytes and returns any complete parsed events.
-    pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseChatEvent> {
-        self.line_buf.extend_from_slice(bytes);
-        let mut events = Vec::new();
-
-        while let Some(nl_pos) = self.line_buf.iter().position(|&b| b == b'\n') {
-            let line_end = if nl_pos > 0 && self.line_buf[nl_pos - 1] == b'\r' {
-                nl_pos - 1
-            } else {
-                nl_pos
-            };
-            let line_cow = String::from_utf8_lossy(&self.line_buf[..line_end]);
-            let raw_line = line_cow.as_ref();
-
-            if raw_line.is_empty() {
-                self.cur_event.clear();
-            } else if let Some(ev_name) = raw_line.strip_prefix("event:") {
-                self.cur_event.clear();
-                self.cur_event.push_str(ev_name.trim());
-            } else if let Some(data_str) = raw_line.strip_prefix("data:") {
-                let data_str = data_str.trim();
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(data_str) {
-                    let ev_type = val
-                        .get("type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(self.cur_event.as_str());
-                    if ev_type == "delta" {
-                        if let Some(delta) = val.get("text").and_then(|v| v.as_str()) {
-                            if !delta.is_empty() {
-                                events.push(SseChatEvent::Delta(delta.to_string()));
-                            }
-                        }
-                    } else if ev_type == "error" {
-                        let msg = val
-                            .get("message")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("模型回复异常")
-                            .to_string();
-                        events.push(SseChatEvent::Error(msg));
-                    }
-                }
-            }
-
-            self.line_buf.drain(..=nl_pos);
-        }
-
-        events
-    }
-}
+mod sse_parsers;
+pub use sse_parsers::{OpenAiSseParser, SseChatEvent, SseLineParser};
 
 /// Low-latency clause splitter with an aggressive first-clause threshold for fast TTFA.
 #[derive(Debug, Default)]
@@ -177,70 +112,6 @@ struct VoicePrepareResponse {
     model_id: String,
 }
 
-/// Incremental OpenAI-compatible SSE line parser for direct keep-alive upstream streaming.
-///
-/// Buffers raw bytes and slices on `\n` BEFORE UTF-8 decoding so multi-byte
-/// UTF-8 characters split across TCP/HTTP chunks are never corrupted into U+FFFD.
-#[derive(Debug, Default)]
-pub struct OpenAiSseParser {
-    line_buf: Vec<u8>,
-    pub total_tokens: u64,
-}
-
-impl OpenAiSseParser {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<SseChatEvent> {
-        self.line_buf.extend_from_slice(bytes);
-        let mut events = Vec::new();
-        while let Some(nl_pos) = self.line_buf.iter().position(|&b| b == b'\n') {
-            let line_end = if nl_pos > 0 && self.line_buf[nl_pos - 1] == b'\r' {
-                nl_pos - 1
-            } else {
-                nl_pos
-            };
-            let line_cow = String::from_utf8_lossy(&self.line_buf[..line_end]);
-            let raw_line = line_cow.trim();
-            if let Some(data_str) = raw_line.strip_prefix("data:") {
-                let data_str = data_str.trim();
-                if !data_str.is_empty() && data_str != "[DONE]" {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(data_str) {
-                        if let Some(toks) = val
-                            .get("usage")
-                            .and_then(|u| u.get("total_tokens"))
-                            .and_then(|n| n.as_u64())
-                        {
-                            self.total_tokens = toks;
-                        }
-                        if let Some(err_msg) = val
-                            .get("error")
-                            .and_then(|e| e.get("message"))
-                            .and_then(|m| m.as_str())
-                        {
-                            events.push(SseChatEvent::Error(err_msg.to_string()));
-                        } else if let Some(delta) = val
-                            .get("choices")
-                            .and_then(|c| c.as_array())
-                            .and_then(|arr| arr.first())
-                            .and_then(|ch| ch.get("delta"))
-                            .and_then(|d| d.get("content"))
-                            .and_then(|s| s.as_str())
-                        {
-                            if !delta.is_empty() {
-                                events.push(SseChatEvent::Delta(delta.to_string()));
-                            }
-                        }
-                    }
-                }
-            }
-            self.line_buf.drain(..=nl_pos);
-        }
-        events
-    }
-}
-
 /// HTTP SSE client for `gateway-server` chat streaming (with direct keep-alive upstream streaming).
 #[derive(Clone)]
 pub struct GatewayLlmClient {
@@ -310,6 +181,7 @@ impl GatewayLlmClient {
         thread_id: &str,
         user_jwt: &str,
         models: &serde_json::Map<String, serde_json::Value>,
+        system_prompt_override: Option<&str>,
     ) -> Result<(String, u64), String> {
         if self.internal_secret.is_empty() || user_jwt.trim().is_empty() {
             return Err("warmup skipped: missing credentials".to_string());
@@ -324,6 +196,9 @@ impl GatewayLlmClient {
         body.insert("content".to_string(), serde_json::Value::String("hi".to_string()));
         body.insert("voice_mode".to_string(), serde_json::Value::Bool(true));
         body.insert("warmup".to_string(), serde_json::Value::Bool(true));
+        if let Some(sp) = system_prompt_override.filter(|s| !s.trim().is_empty()) {
+            body.insert("system_prompt".to_string(), serde_json::Value::String(sp.to_string()));
+        }
         if !models.is_empty() {
             body.insert("models".to_string(), serde_json::Value::Object(models.clone()));
         }
@@ -394,6 +269,9 @@ impl GatewayLlmClient {
             body.insert("thread_id".to_string(), serde_json::Value::String(req.thread_id.clone()));
             body.insert("content".to_string(), serde_json::Value::String(req.user_text.clone()));
             body.insert("voice_mode".to_string(), serde_json::Value::Bool(true));
+            if let Some(ref sp) = req.system_prompt_override {
+                body.insert("system_prompt".to_string(), serde_json::Value::String(sp.clone()));
+            }
             if !req.models.is_empty() {
                 body.insert("models".to_string(), serde_json::Value::Object(req.models.clone()));
             }
@@ -434,6 +312,9 @@ impl GatewayLlmClient {
         body.insert("thread_id".to_string(), serde_json::Value::String(req.thread_id));
         body.insert("content".to_string(), serde_json::Value::String(req.user_text));
         body.insert("voice_mode".to_string(), serde_json::Value::Bool(true));
+        if let Some(sp) = req.system_prompt_override {
+            body.insert("system_prompt".to_string(), serde_json::Value::String(sp));
+        }
         if !req.models.is_empty() {
             body.insert("models".to_string(), serde_json::Value::Object(req.models));
         }
@@ -459,6 +340,7 @@ impl GatewayLlmClient {
         let mut sse_stream = resp.bytes_stream();
         let mut parser = SseLineParser::new();
         let mut splitter = clause_tx.map(|_| ClauseSplitter::new());
+        let mut tag_filter = ControlTagStreamFilter::new();
 
         loop {
             let next_chunk = tokio::select! {
@@ -473,30 +355,28 @@ impl GatewayLlmClient {
             let bytes = chunk_res.map_err(|e| format!("chat stream read error: {}", e))?;
             for event in parser.push_bytes(&bytes) {
                 match event {
-                    SseChatEvent::Delta(delta) => {
-                        on_delta(delta.clone()).await;
-                        if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
-                            sp.push_delta(&delta);
-                            while let Some(clause) = sp.pop_ready() {
-                                if tx.send(clause).await.is_err() {
-                                    break;
-                                }
-                            }
+                    SseChatEvent::Delta(raw_delta) => {
+                        let filtered = tag_filter.push(&raw_delta);
+                        emit_control_tags(req.control_tag_tx.as_ref(), filtered.tags);
+                        if !filtered.spoken_text.is_empty() {
+                            on_delta(filtered.spoken_text.clone()).await;
+                            push_spoken_to_clauses(clause_tx, splitter.as_mut(), &filtered.spoken_text).await;
                         }
                     }
-                    SseChatEvent::Error(msg) => {
-                        return Err(msg);
-                    }
+                    SseChatEvent::Error(msg) => return Err(msg),
                 }
             }
         }
 
         if !cancel.is_cancelled() {
-            if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
-                if let Some(tail) = sp.finish() {
-                    let _ = tx.send(tail).await;
+            let tail_bracket = tag_filter.finish();
+            if !tail_bracket.is_empty() {
+                on_delta(tail_bracket.clone()).await;
+                if let Some(ref mut sp) = splitter {
+                    sp.push_delta(&tail_bracket);
                 }
             }
+            flush_clause_tail(clause_tx, splitter.as_mut()).await;
         }
         Ok(())
     }
@@ -536,6 +416,7 @@ impl GatewayLlmClient {
         let mut sse_stream = resp.bytes_stream();
         let mut parser = OpenAiSseParser::new();
         let mut splitter = clause_tx.map(|_| ClauseSplitter::new());
+        let mut tag_filter = ControlTagStreamFilter::new();
         let mut full_reply = String::new();
 
         loop {
@@ -551,31 +432,30 @@ impl GatewayLlmClient {
             let bytes = chunk_res.map_err(|e| format!("upstream LLM stream read error: {}", e))?;
             for event in parser.push_bytes(&bytes) {
                 match event {
-                    SseChatEvent::Delta(delta) => {
-                        full_reply.push_str(&delta);
-                        on_delta(delta.clone()).await;
-                        if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
-                            sp.push_delta(&delta);
-                            while let Some(clause) = sp.pop_ready() {
-                                if tx.send(clause).await.is_err() {
-                                    break;
-                                }
-                            }
+                    SseChatEvent::Delta(raw_delta) => {
+                        let filtered = tag_filter.push(&raw_delta);
+                        emit_control_tags(req.control_tag_tx.as_ref(), filtered.tags);
+                        if !filtered.spoken_text.is_empty() {
+                            full_reply.push_str(&filtered.spoken_text);
+                            on_delta(filtered.spoken_text.clone()).await;
+                            push_spoken_to_clauses(clause_tx, splitter.as_mut(), &filtered.spoken_text).await;
                         }
                     }
-                    SseChatEvent::Error(msg) => {
-                        return Err(msg);
-                    }
+                    SseChatEvent::Error(msg) => return Err(msg),
                 }
             }
         }
 
         if !cancel.is_cancelled() {
-            if let (Some(tx), Some(ref mut sp)) = (clause_tx, splitter.as_mut()) {
-                if let Some(tail) = sp.finish() {
-                    let _ = tx.send(tail).await;
+            let tail_bracket = tag_filter.finish();
+            if !tail_bracket.is_empty() {
+                full_reply.push_str(&tail_bracket);
+                on_delta(tail_bracket.clone()).await;
+                if let Some(ref mut sp) = splitter {
+                    sp.push_delta(&tail_bracket);
                 }
             }
+            flush_clause_tail(clause_tx, splitter.as_mut()).await;
         }
 
         // Only persist the assistant turn if it was NOT cancelled by barge-in or disconnect.
@@ -602,6 +482,42 @@ impl GatewayLlmClient {
     }
 }
 
+fn emit_control_tags(
+    tag_tx: Option<&mpsc::UnboundedSender<PstnControlTag>>,
+    tags: Vec<PstnControlTag>,
+) {
+    if let Some(tx) = tag_tx {
+        for tag in tags {
+            let _ = tx.send(tag);
+        }
+    }
+}
+
+async fn push_spoken_to_clauses(
+    clause_tx: Option<&mpsc::Sender<String>>,
+    splitter: Option<&mut ClauseSplitter>,
+    text: &str,
+) {
+    if let (Some(tx), Some(sp)) = (clause_tx, splitter) {
+        sp.push_delta(text);
+        while let Some(clause) = sp.pop_ready() {
+            if tx.send(clause).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+async fn flush_clause_tail(
+    clause_tx: Option<&mpsc::Sender<String>>,
+    splitter: Option<&mut ClauseSplitter>,
+) {
+    if let (Some(tx), Some(sp)) = (clause_tx, splitter) {
+        if let Some(tail) = sp.finish() {
+            let _ = tx.send(tail).await;
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests;

@@ -20,6 +20,8 @@ message VoiceSignalingEvent {
     TurnDone turn_done = 18;
     VoiceError error = 19;
     TurnStart turn_start = 20;
+    CallState call_state = 21;
+    DtmfSent dtmf_sent = 22;
   }
 }
 
@@ -72,4 +74,19 @@ message TurnDone {
 message VoiceError {
   string code = 1;
   string message = 2;
+}
+
+message CallState {
+  string call_id = 1;
+  string state = 2;
+  string phone_number = 3;
+  string contact_name = 4;
+  string driver = 5;
+  string reason = 6;
+  uint64 duration_ms = 7;
+}
+
+message DtmfSent {
+  string call_id = 1;
+  string digit = 2;
 }

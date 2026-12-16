@@ -30,6 +30,20 @@ pub struct JoinSessionRequest {
     pub speed: f32,
     #[serde(default)]
     pub asr_mode: String,
+    #[serde(default)]
+    pub call_mode: Option<String>,
+    #[serde(default)]
+    pub target_audio_identity: Option<String>,
+    #[serde(default)]
+    pub system_prompt_override: Option<String>,
+    #[serde(default)]
+    pub opening_line: Option<String>,
+    #[serde(default)]
+    pub call_id: Option<String>,
+    #[serde(default)]
+    pub phone_number: Option<String>,
+    #[serde(default)]
+    pub contact_name: Option<String>,
 }
 
 fn default_speed() -> f32 {
@@ -149,6 +163,7 @@ impl VoiceEngine {
         user_jwt: String,
         voice_id: String,
         models: serde_json::Map<String, serde_json::Value>,
+        system_prompt_override: Option<String>,
     ) {
         let should_warm_tts = {
             let mut guard = self.last_tts_warmup.lock().unwrap_or_else(|e| e.into_inner());
@@ -171,7 +186,12 @@ impl VoiceEngine {
         let llm_client = self.llm_client.clone();
         let tts_client = self.tts_client.clone();
         tokio::spawn(async move {
-            let llm_fut = llm_client.warmup_voice_llm(&thread_id, &user_jwt, &models);
+            let llm_fut = llm_client.warmup_voice_llm(
+                &thread_id,
+                &user_jwt,
+                &models,
+                system_prompt_override.as_deref(),
+            );
             let tts_fut = async {
                 if should_warm_tts {
                     Some(tts_client.warmup_cosyvoice(&voice_id, &warmup_cancel).await)

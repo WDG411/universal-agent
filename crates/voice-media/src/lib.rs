@@ -4,6 +4,7 @@ pub mod asr_pipeline;
 pub mod asr_sensevoice;
 pub mod asr_streaming;
 pub mod audio;
+pub mod control_tags;
 pub mod greeting;
 pub mod llm_client;
 pub mod playback;

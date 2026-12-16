@@ -15,6 +15,7 @@ pub const MIN_SECRET_KEY_LEN: usize = 16;
 pub const DEFAULT_LIVEKIT_PUBLIC_URL: &str = "wss://agent.wdg.ccwu.cc/livekit";
 pub const DEFAULT_LIVEKIT_INTERNAL_URL: &str = "ws://127.0.0.1:7880";
 pub const DEFAULT_VOICE_MEDIA_HTTP_URL: &str = "http://127.0.0.1:18201";
+pub const DEFAULT_PSTN_BRIDGE_HTTP_URL: &str = "http://127.0.0.1:18203";
 
 /// Voice, LiveKit, and `voice-media` runtime configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,8 @@ pub struct VoiceConfig {
     /// Base HTTP URL of local `voice-media` service (`VOICE_MEDIA_HTTP_URL`,
     /// falling back to `VOICE_MEDIA_GRPC_ADDR` / `VOICE_MEDIA_BIND`).
     pub voice_media_http_url: String,
+    /// Base HTTP URL of local `pstn-bridge` service (`PSTN_BRIDGE_HTTP_URL`).
+    pub pstn_bridge_http_url: String,
 }
 
 impl VoiceConfig {
@@ -67,12 +70,23 @@ impl VoiceConfig {
             format!("http://{}", trimmed_media)
         };
 
+        let raw_pstn = get_non_empty("PSTN_BRIDGE_HTTP_URL")
+            .unwrap_or_else(|| DEFAULT_PSTN_BRIDGE_HTTP_URL.to_string());
+        let trimmed_pstn = raw_pstn.trim().trim_end_matches('/');
+        let pstn_bridge_http_url =
+            if trimmed_pstn.starts_with("http://") || trimmed_pstn.starts_with("https://") {
+                trimmed_pstn.to_string()
+            } else {
+                format!("http://{}", trimmed_pstn)
+            };
+
         Self {
             livekit_public_url,
             livekit_internal_url,
             livekit_api_key,
             livekit_api_secret,
             voice_media_http_url,
+            pstn_bridge_http_url,
         }
     }
 }
@@ -85,6 +99,7 @@ impl Default for VoiceConfig {
             livekit_api_key: None,
             livekit_api_secret: None,
             voice_media_http_url: DEFAULT_VOICE_MEDIA_HTTP_URL.to_string(),
+            pstn_bridge_http_url: DEFAULT_PSTN_BRIDGE_HTTP_URL.to_string(),
         }
     }
 }

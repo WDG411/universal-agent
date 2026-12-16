@@ -6,24 +6,25 @@
 //!    interleaving or audio crosstalk).
 //! 3. `PlaybackBuffer::clear_and_resume()` resets the playout queue cleanly.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::control_tags::PstnControlTag;
 use crate::greeting::is_pure_greeting;
 use crate::llm_client::ChatTurnRequest;
 use crate::playback::PlaybackBuffer;
 use crate::rtc::registry::VoiceEngine;
 use crate::rtc::room_session::touch_activity;
 use crate::rtc::SignalingBus;
-use crate::rtc_control::MutableSessionState;
-use crate::signaling::SignalingPayload;
+use crate::rtc_control::{MutableSessionState, TurnTrigger};
+use crate::signaling::{ClientControlCommand, SignalingPayload};
 use crate::tts_client::{clean_text_for_tts, resolve_voice_route, TtsVoiceRoute};
 
-/// Dependencies bundled for `spawn_turn_executor` (replaces 9 positional args).
+/// Dependencies bundled for `spawn_turn_executor`.
 pub(crate) struct TurnExecutorDeps {
     pub engine: VoiceEngine,
     pub signaling: SignalingBus,
@@ -32,8 +33,20 @@ pub(crate) struct TurnExecutorDeps {
     pub active_turn_cancel: Arc<Mutex<Option<(String, CancellationToken)>>>,
     pub last_activity: Arc<Mutex<Instant>>,
     pub user_jwt: String,
-    pub turn_rx: mpsc::Receiver<(String, bool)>,
+    pub turn_rx: mpsc::Receiver<TurnTrigger>,
     pub session_cancel: CancellationToken,
+}
+
+enum TurnMode {
+    Chat {
+        user_text: String,
+        is_first_valid_turn: bool,
+        is_pstn_call: bool,
+        system_prompt_override: Option<String>,
+    },
+    DirectOpening {
+        opening_text: String,
+    },
 }
 
 /// Self-contained parameters for a single voice assistant turn.
@@ -41,8 +54,7 @@ struct VoiceTurnRequest {
     signaling: SignalingBus,
     playback: Arc<PlaybackBuffer>,
     turn_id: String,
-    is_first_valid_turn: bool,
-    user_text: String,
+    mode: TurnMode,
     thread_id: String,
     voice_id: String,
     speed: f32,
@@ -91,37 +103,70 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
         let mut valid_user_turns: u64 = 0;
         let mut active_turn_handle: Option<tokio::task::JoinHandle<()>> = None;
 
-        while let Some((user_text, from_client_text_turn)) = tokio::select! {
+        while let Some(trigger) = tokio::select! {
             _ = session_cancel.cancelled() => None,
             item = turn_rx.recv() => item,
         } {
-            let cleaned = user_text.trim().to_string();
-            if cleaned.is_empty() {
-                continue;
-            }
             touch_activity(&last_activity);
 
-            // Deduplicate if both client on-device ASR and server ASR fire for the same utterance.
-            {
-                let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
-                if from_client_text_turn {
-                    st.client_asr_active = true;
+            let mode = match trigger {
+                TurnTrigger::UserUtterance {
+                    text,
+                    from_client_text_turn,
+                } => {
+                    let cleaned = text.trim().to_string();
+                    if cleaned.is_empty() {
+                        continue;
+                    }
+                    let (is_pstn_call, sys_override, skip) = {
+                        let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.human_takeover {
+                            (st.is_pstn_call(), st.system_prompt_override.clone(), true)
+                        } else {
+                            if from_client_text_turn {
+                                st.client_asr_active = true;
+                            }
+                            let dup = st.last_turn_text == cleaned
+                                && st.last_turn_at.elapsed() < Duration::from_secs(3);
+                            if !dup {
+                                st.last_turn_text = cleaned.clone();
+                                st.last_turn_at = Instant::now();
+                                st.opening_fired = true;
+                            }
+                            (st.is_pstn_call(), st.system_prompt_override.clone(), dup)
+                        }
+                    };
+                    if skip {
+                        continue;
+                    }
+                    valid_user_turns += 1;
+                    TurnMode::Chat {
+                        user_text: cleaned,
+                        is_first_valid_turn: valid_user_turns == 1,
+                        is_pstn_call,
+                        system_prompt_override: sys_override,
+                    }
                 }
-                if st.last_turn_text == cleaned
-                    && st.last_turn_at.elapsed() < Duration::from_secs(3)
-                {
-                    continue;
+                TurnTrigger::OpeningLine { text } => {
+                    let cleaned = text.trim().to_string();
+                    if cleaned.is_empty() {
+                        continue;
+                    }
+                    let takeover = session_state
+                        .lock()
+                        .map(|s| s.human_takeover)
+                        .unwrap_or(false);
+                    if takeover || valid_user_turns > 0 {
+                        continue;
+                    }
+                    TurnMode::DirectOpening {
+                        opening_text: cleaned,
+                    }
                 }
-                st.last_turn_text = cleaned.clone();
-                st.last_turn_at = Instant::now();
-            }
+            };
 
-            // Strictly serialize turns: cancel the previous turn AND await its task handle
-            // to full termination BEFORE clearing the playback buffer and starting the new turn.
             let turn_id = format!("t-{}", turn_counter);
             turn_counter += 1;
-            valid_user_turns += 1;
-            let is_first_valid_turn = valid_user_turns == 1;
 
             let this_cancel = session_cancel.child_token();
             {
@@ -156,8 +201,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                 signaling: signaling.clone(),
                 playback: playback.clone(),
                 turn_id: turn_id.clone(),
-                is_first_valid_turn,
-                user_text: cleaned,
+                mode,
                 thread_id,
                 voice_id,
                 speed,
@@ -199,14 +243,18 @@ async fn drain_playback_until_done(playback: &PlaybackBuffer, cancel: &Cancellat
     }
 }
 
-/// First valid user turn pure greeting fast-path: play pre-synthesized 24kHz PCM from RAM
-/// (<10ms TTFA) and persist the turn asynchronously to gateway conversation history.
+/// First valid user turn pure greeting fast-path: strictly disabled in PSTN outbound/inbound
+/// mode so callee greetings like "喂？你好" always go through the PSTN task prompt.
 async fn try_greeting_fast_path(
     engine: &VoiceEngine,
     req: &VoiceTurnRequest,
+    user_text: &str,
+    is_first_valid_turn: bool,
+    is_pstn_call: bool,
+    system_prompt_override: Option<String>,
     turn_start: Instant,
 ) -> bool {
-    if !req.is_first_valid_turn || !is_pure_greeting(&req.user_text) {
+    if is_pstn_call || !is_first_valid_turn || !is_pure_greeting(user_text) {
         return false;
     }
     let Some(cached) = engine.greeting_cache.pick(&req.voice_id, req.speed) else {
@@ -226,7 +274,7 @@ async fn try_greeting_fast_path(
     let commit_client = engine.llm_client.clone();
     let commit_thread = req.thread_id.clone();
     let commit_jwt = req.user_jwt.clone();
-    let commit_user = req.user_text.clone();
+    let commit_user = user_text.to_string();
     let commit_reply = cached.text.clone();
     let commit_voice = req.voice_id.clone();
     let commit_models = req.models.clone();
@@ -247,6 +295,7 @@ async fn try_greeting_fast_path(
             commit_jwt,
             commit_voice,
             commit_models,
+            system_prompt_override,
         );
     });
 
@@ -286,7 +335,6 @@ fn spawn_tts_synthesis_task(
         TtsVoiceRoute::CosyVoice2 { .. }
     );
 
-    // Local GPU TTS uses native bi-streaming WS (skipping ClauseSplitter); Edge-TTS uses clauses.
     let (clause_tx, clause_rx) = if is_local_bistream {
         (None, None)
     } else {
@@ -373,27 +421,113 @@ fn spawn_tts_synthesis_task(
     }
 }
 
+async fn execute_direct_opening(
+    engine: &VoiceEngine,
+    req: &VoiceTurnRequest,
+    opening_text: &str,
+    turn_start: Instant,
+) -> Result<(), String> {
+    let first_audio_ms = Arc::new(AtomicU64::new(0));
+    engine.cancel_in_flight_warmup();
+    let TtsTaskPipeline {
+        clause_tx,
+        bistream_tx,
+        tts_cancel: _,
+        tts_task,
+    } = spawn_tts_synthesis_task(engine, req, turn_start, first_audio_ms.clone());
+
+    if let Some(ref tx) = bistream_tx {
+        let _ = tx.send(opening_text.to_string()).await;
+    }
+    if let Some(ref tx) = clause_tx {
+        let _ = tx.send(opening_text.to_string()).await;
+    }
+    drop(bistream_tx);
+    drop(clause_tx);
+
+    req.signaling
+        .publish(SignalingPayload::AssistantToken {
+            turn_id: req.turn_id.clone(),
+            text: opening_text.to_string(),
+        })
+        .await;
+
+    let _ = tts_task.await;
+    drain_playback_until_done(req.playback.as_ref(), &req.cancel).await;
+
+    if !req.cancel.is_cancelled() {
+        let client = engine.llm_client.clone();
+        let thread_id = req.thread_id.clone();
+        let jwt = req.user_jwt.clone();
+        let reply = opening_text.to_string();
+        tokio::spawn(async move {
+            client
+                .commit_voice_turn(&thread_id, &jwt, None, &reply, None, 0)
+                .await;
+        });
+        let ttfa_ms = first_audio_ms.load(Ordering::Relaxed) as u32;
+        let e2e_ms = turn_start.elapsed().as_millis() as u32;
+        req.signaling
+            .publish(SignalingPayload::TurnDone {
+                turn_id: req.turn_id.clone(),
+                ttfa_ms,
+                e2e_ms,
+            })
+            .await;
+    }
+    Ok(())
+}
+
 async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Result<(), String> {
     let turn_start = Instant::now();
-    let first_llm_ms = Arc::new(AtomicU64::new(0));
-    let first_audio_ms = Arc::new(AtomicU64::new(0));
-    eprintln!(
-        "[voice-media] turn={} start thread={} voice={} text={:?}",
-        req.turn_id, req.thread_id, req.voice_id, req.user_text
-    );
-
-    // Notify clients explicitly that a new assistant turn has started so turn_id gates unlock cleanly.
     req.signaling
         .publish(SignalingPayload::TurnStart {
             turn_id: req.turn_id.clone(),
         })
         .await;
 
-    if try_greeting_fast_path(engine, &req, turn_start).await {
+    let (user_text, is_first_valid_turn, is_pstn_call, system_prompt_override) = match &req.mode {
+        TurnMode::DirectOpening { opening_text } => {
+            eprintln!(
+                "[voice-media] turn={} PSTN opening thread={} voice={} text={:?}",
+                req.turn_id, req.thread_id, req.voice_id, opening_text
+            );
+            return execute_direct_opening(engine, &req, opening_text, turn_start).await;
+        }
+        TurnMode::Chat {
+            user_text,
+            is_first_valid_turn,
+            is_pstn_call,
+            system_prompt_override,
+        } => (
+            user_text.clone(),
+            *is_first_valid_turn,
+            *is_pstn_call,
+            system_prompt_override.clone(),
+        ),
+    };
+
+    let first_llm_ms = Arc::new(AtomicU64::new(0));
+    let first_audio_ms = Arc::new(AtomicU64::new(0));
+    eprintln!(
+        "[voice-media] turn={} start thread={} voice={} pstn={} text={:?}",
+        req.turn_id, req.thread_id, req.voice_id, is_pstn_call, user_text
+    );
+
+    if try_greeting_fast_path(
+        engine,
+        &req,
+        &user_text,
+        is_first_valid_turn,
+        is_pstn_call,
+        system_prompt_override.clone(),
+        turn_start,
+    )
+    .await
+    {
         return Ok(());
     }
 
-    // Cancel any in-flight background TTS warmup before opening this real turn's TTS stream.
     engine.cancel_in_flight_warmup();
 
     let TtsTaskPipeline {
@@ -403,12 +537,35 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
         tts_task,
     } = spawn_tts_synthesis_task(engine, &req, turn_start, first_audio_ms.clone());
 
+    let (tag_tx, mut tag_rx) = mpsc::unbounded_channel::<PstnControlTag>();
+    let end_call_requested = Arc::new(AtomicBool::new(false));
+    let end_call_flag = end_call_requested.clone();
+    let tag_sig = req.signaling.clone();
+    let tag_task = tokio::spawn(async move {
+        while let Some(tag) = tag_rx.recv().await {
+            match tag {
+                PstnControlTag::Dtmf(digit) => {
+                    tag_sig
+                        .publish_command(&ClientControlCommand::SendDtmf {
+                            digits: digit.to_string(),
+                        })
+                        .await;
+                }
+                PstnControlTag::EndCall => {
+                    end_call_flag.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    });
+
     let llm_req = ChatTurnRequest {
-        thread_id: req.thread_id,
-        user_text: req.user_text,
-        models: req.models,
-        kb_ids: req.kb_ids,
-        user_jwt: req.user_jwt,
+        thread_id: req.thread_id.clone(),
+        user_text,
+        models: req.models.clone(),
+        kb_ids: req.kb_ids.clone(),
+        user_jwt: req.user_jwt.clone(),
+        system_prompt_override,
+        control_tag_tx: Some(tag_tx),
     };
     let delta_sig = req.signaling.clone();
     let delta_turn_id = req.turn_id.clone();
@@ -442,18 +599,15 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
 
     drop(bistream_tx);
     drop(clause_tx);
+    let _ = tag_task.await;
 
-    // On LLM error, immediately cancel and reap `tts_task` so no background TTS leaks.
     if let Err(err) = llm_res {
         tts_cancel.cancel();
         let _ = tts_task.await;
         return Err(err);
     }
 
-    // Wait for TTS synthesis to finish enqueueing all audio frames.
     let _ = tts_task.await;
-
-    // Wait for audio pacer to finish playing out buffered samples (unless cancelled).
     drain_playback_until_done(req.playback.as_ref(), &req.cancel).await;
 
     if !req.cancel.is_cancelled() {
@@ -472,6 +626,19 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
                 e2e_ms,
             })
             .await;
+
+        if end_call_requested.load(Ordering::Relaxed) {
+            tokio::select! {
+                _ = req.cancel.cancelled() => {}
+                _ = tokio::time::sleep(Duration::from_millis(400)) => {
+                    req.signaling
+                        .publish_command(&ClientControlCommand::HangupCall {
+                            reason: Some("ai_completed".to_string()),
+                        })
+                        .await;
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -1,0 +1,113 @@
+//! `pstn-bridge` daemon entry point (`--check` self-test & `--serve` loopback daemon).
+
+use std::env;
+use std::sync::Arc;
+
+use pstn_bridge::audio_dsp::{DcBlocker, NlmsEchoCanceller, Upsampler8kTo16k};
+use pstn_bridge::bridge_session::BridgeCallManager;
+use pstn_bridge::driver::hfp_at::HfpCallTracker;
+use pstn_bridge::driver::mock::MockPstnDriver;
+use pstn_bridge::driver::{normalize_phone_number, PstnDriver};
+use pstn_bridge::http_api::{build_router, HttpApiState};
+
+fn run_self_check() -> Result<(), String> {
+    if normalize_phone_number("+86 138-0013-8000")? != "+8613800138000" {
+        return Err("phone normalization check failed".to_string());
+    }
+    let mut dc = DcBlocker::default();
+    let mut frame = vec![2000i16; 160];
+    dc.process_in_place(&mut frame);
+
+    let mut aec = NlmsEchoCanceller::new(64, 0.2);
+    let mut clean = Vec::new();
+    aec.process_frame(&frame, &vec![0i16; 160], &mut clean);
+
+    let mut up = Upsampler8kTo16k::new();
+    let mut pcm_16k = Vec::new();
+    up.process(&clean, &mut pcm_16k);
+    if pcm_16k.len() != 320 {
+        return Err("upsampler 8k->16k length check failed".to_string());
+    }
+
+    let mut tracker = HfpCallTracker::default();
+    tracker.apply_cind_test(r#"+CIND: ("call",(0,1)),("callsetup",(0-3))"#);
+    if tracker.map.call_idx != Some(1) || tracker.map.callsetup_idx != Some(2) {
+        return Err("HFP +CIND parser self-check failed".to_string());
+    }
+    Ok(())
+}
+
+async fn resolve_driver() -> Arc<dyn PstnDriver> {
+    let requested = env::var("PSTN_DRIVER")
+        .unwrap_or_else(|_| "bluez_hfp".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    let alias = env::var("PSTN_BT_ALIAS").unwrap_or_else(|_| "Universal-Agent-G15".to_string());
+
+    if requested == "mock" {
+        eprintln!("[pstn-bridge] starting with MockPstnDriver");
+        return Arc::new(MockPstnDriver::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    if requested == "bluez_hfp" || requested == "auto" {
+        match pstn_bridge::driver::bluez_hfp::BluezHfpDriver::init(&alias).await {
+            Ok(drv) => {
+                eprintln!("[pstn-bridge] BluezHfpDriver initialized (alias={})", alias);
+                return Arc::new(drv);
+            }
+            Err(err) => {
+                eprintln!(
+                    "[pstn-bridge] WARN: BluezHfpDriver init failed ({}); falling back to MockPstnDriver unless PSTN_DRIVER_STRICT=true",
+                    err
+                );
+                if env::var("PSTN_DRIVER_STRICT")
+                    .map(|v| v == "true" || v == "1")
+                    .unwrap_or(false)
+                {
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
+    Arc::new(MockPstnDriver::new())
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--check") {
+        if let Err(err) = run_self_check() {
+            eprintln!("PSTN_BRIDGE_CHECK_FAILED: {}", err);
+            std::process::exit(1);
+        }
+        println!("PSTN_BRIDGE_CHECK_OK");
+        return;
+    }
+
+    if let Err(err) = run_self_check() {
+        eprintln!("PSTN_BRIDGE_STARTUP_SELF_CHECK_FAILED: {}", err);
+        std::process::exit(1);
+    }
+
+    let bind_addr = env::var("PSTN_BRIDGE_BIND").unwrap_or_else(|_| "127.0.0.1:18203".to_string());
+    let gateway_url =
+        env::var("GATEWAY_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18000".to_string());
+    let internal_secret = env::var("APP_SECRET_KEY").unwrap_or_default();
+
+    let driver = resolve_driver().await;
+    let manager = BridgeCallManager::new(driver, gateway_url, internal_secret.clone());
+    let router = build_router(HttpApiState {
+        manager,
+        internal_secret: Arc::new(internal_secret),
+    });
+
+    let listener = tokio::net::TcpListener::bind(&bind_addr)
+        .await
+        .unwrap_or_else(|e| panic!("failed to bind pstn-bridge on {}: {}", bind_addr, e));
+    eprintln!("[pstn-bridge] listening on http://{}", bind_addr);
+    axum::serve(listener, router)
+        .await
+        .expect("pstn-bridge server error");
+}

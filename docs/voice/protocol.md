@@ -166,6 +166,8 @@
 | 9 | `assistant_token` | `{ "turn_id": string, "text": string }` | 助手流式字幕增量（或首句问候快路径整句文本） |
 | 10 | `turn_done` | `{ "turn_id": string, "ttfa_ms": u32, "e2e_ms": u32 }` | 本轮播报结束，释放 `VoiceTurnGate` 并上报 TTFA / E2E 延迟指标 |
 | 11 | `error` | `{ "code": string, "message": string }` | 显式错误上报（如 `VOICE_TURN_ERROR`、`TTS_STREAM_ERROR`），绝不静默降级 |
+| 12 | `call_state` | `{ "call_id": string, "state": string, "phone_number": string, "contact_name": string, "driver": string, "reason": string, "duration_ms": u64 }` | PSTN 通话状态广播（`dialing` / `ringing` / `active` / `human_takeover` / `ended` / `failed`） |
+| 13 | `dtmf_sent` | `{ "call_id": string, "digit": string }` | PSTN 分机号/IVR 按键已下发回执 |
 
 ### 3.2 上行控制指令（Client → Server，共 4 种）
 
@@ -177,6 +179,10 @@
 | 2 | `text_turn` | `{ "type": "text_turn", "text": string }` | 客户端文本直接触发一轮助手回复（置位 `client_asr_active` 并 3s 内文本去重） |
 | 3 | `interrupt` | `{ "type": "interrupt" }` | 立即取消在途轮次、清空 `PlaybackBuffer` 并下发 `hard_cancel` |
 | 4 | `speech_end` | `{ "type": "speech_end" }` | 唤醒 `speech_end_notify`，通知 `TurnAsrPipeline` 立即 `flush()` 提交当前语句 |
+| 5 | `call_active` | `{ "type": "call_active", "opening_line"?: string }` | `pstn-bridge` 捕获对端接通后触发 AI 首句开场白 |
+| 6 | `human_takeover` | `{ "type": "human_takeover", "active": bool }` | 切换人工接管（暂停/恢复 AI 回复，保持实时 ASR 字幕） |
+| 7 | `send_dtmf` | `{ "type": "send_dtmf", "digits": string }` | 请求 `pstn-bridge` 发送 DTMF 按键（`0-9`, `*`, `#`） |
+| 8 | `hangup_call` | `{ "type": "hangup_call", "reason"?: string }` | 请求 `pstn-bridge` 挂断当前电话 |
 
 ### 3.3 线格式示例
 

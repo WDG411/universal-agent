@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use livekit::prelude::{DataPacket, Room};
 
-use crate::signaling::{SignalingPayload, VoiceSignalingEvent};
+use crate::signaling::{ClientControlCommand, SignalingPayload, VoiceSignalingEvent};
 
 pub use registry::{
     JoinSessionRequest, JoinSessionResponse, LeaveSessionRequest, VoiceEngine, VoiceEngineConfig,
@@ -69,6 +69,20 @@ impl SignalingBus {
         };
         let packet = DataPacket {
             payload: ev.to_json().into_bytes(),
+            reliable: true,
+            destination_identities: Vec::new(),
+            topic: None,
+        };
+        let _ = room.local_participant().publish_data(packet).await;
+    }
+
+    /// Publishes a flat control command frame (e.g. `send_dtmf` or `hangup_call`) to room peers.
+    pub async fn publish_command(&self, cmd: &ClientControlCommand) {
+        let Some(ref room) = self.room else {
+            return;
+        };
+        let packet = DataPacket {
+            payload: cmd.to_json().into_bytes(),
             reliable: true,
             destination_identities: Vec::new(),
             topic: None,

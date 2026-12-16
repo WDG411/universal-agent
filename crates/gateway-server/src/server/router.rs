@@ -370,6 +370,9 @@ impl GatewayApp {
     }
 
     async fn handle_dynamic_routes(&self, method: &str, path: &str, req: &HttpRequest) -> HttpResponse {
+        if path.starts_with("/api/pstn/") {
+            return self.handle_pstn_route(method, path, req).await;
+        }
         if let Some(rest) = path.strip_prefix("/api/conversations/") {
             let segs: Vec<&str> = rest.split('/').collect();
             match (method, segs.as_slice()) {

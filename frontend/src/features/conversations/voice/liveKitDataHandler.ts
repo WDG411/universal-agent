@@ -193,5 +193,8 @@ export function handleVoiceDataChannelEvent(
       }
       break;
     }
+    case 'call_state':
+    case 'dtmf_sent':
+      break;
   }
 }

@@ -1,0 +1,28 @@
+[package]
+name = "pstn-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "Bluetooth HFP-HF and USB VoLTE PSTN gateway bridge for LiveKit three-party AI phone calls"
+
+[lib]
+name = "pstn_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pstn-bridge"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1"
+axum = "0.8"
+futures-util = "0.3"
+libc = "0.2"
+livekit = { version = "=0.10.0", default-features = false, features = ["rustls-tls-webpki-roots", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal", "fs"] }
+tokio-util = "0.7"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }

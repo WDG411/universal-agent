@@ -15,10 +15,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::asr_pipeline::{AsrPipelineFactory, FinalUtterance};
 use crate::audio::{compute_rms, OUTPUT_SAMPLE_RATE_HZ};
+use crate::llm_client::GatewayLlmClient;
 use crate::playback::PlaybackBuffer;
 use crate::rtc::room_session::touch_activity;
 use crate::rtc::SignalingBus;
-use crate::rtc_control::MutableSessionState;
+use crate::rtc_control::{MutableSessionState, TurnTrigger};
 use crate::signaling::SignalingPayload;
 use crate::turn::{BargeInAction, BargeInController, TurnConfig};
 use crate::turn_detector::{DualTurnDetectorClient, TurnPrediction, MAX_TURN_AUDIO_SAMPLES_16K};
@@ -217,11 +218,13 @@ pub(crate) fn spawn_uplink_audio_pipeline(
     mut stream: NativeAudioStream,
     asr_factory: AsrPipelineFactory,
     turn_detector: DualTurnDetectorClient,
+    llm_client: GatewayLlmClient,
+    user_jwt: String,
     signaling: SignalingBus,
     playback: Arc<PlaybackBuffer>,
     session_state: Arc<Mutex<MutableSessionState>>,
     active_turn_cancel: Arc<Mutex<Option<(String, CancellationToken)>>>,
-    turn_tx: mpsc::Sender<(String, bool)>,
+    turn_tx: mpsc::Sender<TurnTrigger>,
     speech_end_notify: Arc<Notify>,
     last_activity: Arc<Mutex<Instant>>,
     cancel: CancellationToken,
@@ -297,6 +300,9 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                 emit_final_utterance(
                                     &room_name,
                                     &signaling,
+                                    &session_state,
+                                    &llm_client,
+                                    &user_jwt,
                                     &turn_tx,
                                     &mut active_asr_turn_seq,
                                     utt,
@@ -390,6 +396,9 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                     emit_final_utterance(
                                         &room_name,
                                         &signaling,
+                                        &session_state,
+                                        &llm_client,
+                                        &user_jwt,
                                         &turn_tx,
                                         &mut active_asr_turn_seq,
                                         utt,
@@ -451,18 +460,27 @@ pub(crate) fn spawn_uplink_audio_pipeline(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn emit_final_utterance(
     room_name: &str,
     signaling: &SignalingBus,
-    turn_tx: &mpsc::Sender<(String, bool)>,
+    session_state: &Arc<Mutex<MutableSessionState>>,
+    llm_client: &GatewayLlmClient,
+    user_jwt: &str,
+    turn_tx: &mpsc::Sender<TurnTrigger>,
     active_asr_turn_seq: &mut u64,
     utt: FinalUtterance,
 ) {
     let tid = format!("asr-{}", *active_asr_turn_seq);
     *active_asr_turn_seq += 1;
+    let (takeover, thread_id) = {
+        let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
+        st.asr_utterance_count = st.asr_utterance_count.saturating_add(1);
+        (st.human_takeover, st.thread_id.clone())
+    };
     eprintln!(
-        "[voice-media] room={} ASR final [engine={} lang={} emotion={}]: {:?}",
-        room_name, utt.engine, utt.lang, utt.emotion, utt.text
+        "[voice-media] room={} ASR final [engine={} lang={} emotion={} takeover={}]: {:?}",
+        room_name, utt.engine, utt.lang, utt.emotion, takeover, utt.text
     );
     signaling
         .publish(SignalingPayload::TranscriptFinal {
@@ -470,5 +488,21 @@ async fn emit_final_utterance(
             text: utt.text.clone(),
         })
         .await;
-    let _ = turn_tx.send((utt.text, false)).await;
+    if takeover {
+        let client = llm_client.clone();
+        let jwt = user_jwt.to_string();
+        let text = utt.text;
+        tokio::spawn(async move {
+            client
+                .commit_voice_turn(&thread_id, &jwt, Some(&text), "", None, 0)
+                .await;
+        });
+    } else {
+        let _ = turn_tx
+            .send(TurnTrigger::UserUtterance {
+                text: utt.text,
+                from_client_text_turn: false,
+            })
+            .await;
+    }
 }
