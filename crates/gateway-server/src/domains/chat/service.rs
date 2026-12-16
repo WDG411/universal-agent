@@ -217,6 +217,8 @@ pub trait ConversationStore: Send + Sync {
 
     async fn append_message(&self, msg: MessageRecord);
     async fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord>;
+    async fn list_recent_messages(&self, conversation_id: &str, limit: usize)
+        -> Vec<MessageRecord>;
 
     async fn append_tool_call(&self, call: ToolCallRecord);
     async fn list_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord>;
@@ -462,6 +464,14 @@ impl ConversationService {
 
     pub async fn get_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {
         self.store.list_messages(conversation_id).await
+    }
+
+    pub async fn get_recent_messages(
+        &self,
+        conversation_id: &str,
+        limit: usize,
+    ) -> Vec<MessageRecord> {
+        self.store.list_recent_messages(conversation_id, limit).await
     }
 
     pub async fn get_tool_calls(&self, conversation_id: &str) -> Vec<ToolCallRecord> {

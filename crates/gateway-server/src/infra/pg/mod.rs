@@ -538,8 +538,12 @@ fn normalize_text_casts(sql: &str) -> std::borrow::Cow<'_, str> {
             )
         })?;
         let effective_sql = Self::normalize_text_casts(sql);
+        let stmt = conn
+            .prepare_cached(effective_sql.as_ref())
+            .await
+            .map_err(|e| format_pg_error(&e))?;
         let pg_rows = conn
-            .query(effective_sql.as_ref(), params)
+            .query(&stmt, params)
             .await
             .map_err(|e| format_pg_error(&e))?;
         let mut rows = Vec::with_capacity(pg_rows.len());
@@ -563,7 +567,11 @@ fn normalize_text_casts(sql: &str) -> std::borrow::Cow<'_, str> {
             )
         })?;
         let effective_sql = Self::normalize_text_casts(sql);
-        conn.execute(effective_sql.as_ref(), params)
+        let stmt = conn
+            .prepare_cached(effective_sql.as_ref())
+            .await
+            .map_err(|e| format_pg_error(&e))?;
+        conn.execute(&stmt, params)
             .await
             .map_err(|e| format_pg_error(&e))
     }

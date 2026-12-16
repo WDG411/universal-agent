@@ -178,7 +178,7 @@ impl GatewayApp {
             &visited_nodes,
             ai_runtime::graph::GraphRunStatus::Running,
         );
-        self.save_turn_checkpoint(
+        self.spawn_turn_checkpoint(
             conv_id,
             &run_id,
             "start",
@@ -187,8 +187,7 @@ impl GatewayApp {
             vec!["llm_stream".to_string()],
             &visited_nodes,
             start_values.clone(),
-        )
-        .await;
+        );
         let state_start_frame =
             Self::format_sse_state_update(2, &run_id, &["llm_stream"], &start_values);
         if tx.send(Ok(Bytes::from(state_start_frame))).await.is_err() {

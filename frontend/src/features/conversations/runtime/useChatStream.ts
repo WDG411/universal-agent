@@ -130,11 +130,69 @@ export function useChatStream({
       // 仅当前控制器拥有写入资格；切换账号、重发或停止后，旧连接的迟到回调全部忽略。
       const isCurrent = () => isCurrentStreamController(targetThreadId, controller);
 
+      // rAF 合帧缓冲：将同一渲染帧内到达的连续 token 合并为一次 store 写入，降低高频重渲染抖动。
+      let pendingToken: Extract<AgentSseEvent, { event: 'token' }> | null = null;
+      let rafHandle: number | null = null;
+
+      const cancelPendingRaf = () => {
+        if (rafHandle !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafHandle);
+        }
+        rafHandle = null;
+      };
+
+      const flushPendingToken = () => {
+        cancelPendingRaf();
+        if (!pendingToken) return;
+        const tokenEvent = pendingToken;
+        pendingToken = null;
+        if (!isCurrent()) return;
+        dispatchEvent(targetThreadId, tokenEvent);
+        onSseEvent?.(targetThreadId, tokenEvent, context);
+      };
+
+      const scheduleTokenFlush = () => {
+        if (rafHandle !== null) return;
+        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+          rafHandle = window.requestAnimationFrame(() => {
+            rafHandle = null;
+            flushPendingToken();
+          });
+        } else {
+          flushPendingToken();
+        }
+      };
+
       const handleFrame = ({ id, event: rawEvent, data: rawData }: SseFrame) => {
         if (!isCurrent()) return;
         if (id) lastEventId = id;
         const decoded = decodeRustOrAgentSse(rawEvent, rawData, targetThreadId, runId);
         if (!decoded) return;
+        if (decoded.event === 'token') {
+          if (
+            pendingToken &&
+            pendingToken.data.run_id === decoded.data.run_id &&
+            pendingToken.data.message_id === decoded.data.message_id
+          ) {
+            pendingToken = {
+              event: 'token',
+              data: {
+                ...pendingToken.data,
+                content: `${pendingToken.data.content}${decoded.data.content}`,
+                reasoning:
+                  pendingToken.data.reasoning || decoded.data.reasoning
+                    ? `${pendingToken.data.reasoning ?? ''}${decoded.data.reasoning ?? ''}`
+                    : undefined,
+              },
+            };
+          } else {
+            flushPendingToken();
+            pendingToken = decoded;
+          }
+          scheduleTokenFlush();
+          return;
+        }
+        flushPendingToken();
         if (decoded.event === 'run_start') runId = decoded.data.run_id;
         if (decoded.event === 'done') receivedDone = true;
         dispatchEvent(targetThreadId, decoded);
@@ -212,6 +270,7 @@ export function useChatStream({
           setStreamError(targetThreadId, '流式连接中断，请检查后端服务状态');
         }
       } finally {
+        flushPendingToken();
         if (isCurrent()) {
           setController(targetThreadId, undefined);
           onStreamFinished?.(targetThreadId, runId);

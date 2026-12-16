@@ -1,6 +1,9 @@
 //! Chat/voice turn preparation (routing graph, model catalog, Redis memory, Milvus RAG, context
 //! window trimming) and asynchronous auto-title generation for [`GatewayApp`].
 
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use crate::auth::Role;
 use crate::conversations::ConversationError;
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
@@ -11,15 +14,40 @@ use crate::modules::llm_stream::{
 
 use super::{PreparedChatTurn, TurnPersistMode, TurnPrepareContext};
 
+const SYSTEM_PROMPTS_CACHE_TTL: Duration = Duration::from_secs(30);
+const TURN_PREP_RECENT_MESSAGES_LIMIT: usize = 40;
+
+fn system_prompts_cache() -> &'static Mutex<Option<(Instant, Option<String>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Option<String>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
 async fn resolve_admin_system_prompt(
     pg: &crate::pg::PgClient,
     voice_mode: bool,
     preferred_role: &str,
 ) -> Option<String> {
-    let rec = crate::modules::console_pg::get_setting(pg, "system_prompts")
-        .await
-        .ok()??;
-    let crate::json::JsonValue::Object(obj) = parse_json(&rec.value_json).ok()? else {
+    let raw_json = {
+        let cached = system_prompts_cache()
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|(ts, _)| ts.elapsed() < SYSTEM_PROMPTS_CACHE_TTL);
+        if let Some((_, val)) = cached {
+            val
+        } else {
+            let fetched = crate::modules::console_pg::get_setting(pg, "system_prompts")
+                .await
+                .ok()
+                .flatten()
+                .map(|r| r.value_json);
+            if let Ok(mut guard) = system_prompts_cache().lock() {
+                *guard = Some((Instant::now(), fetched.clone()));
+            }
+            fetched
+        }
+    }?;
+    let crate::json::JsonValue::Object(obj) = parse_json(&raw_json).ok()? else {
         return None;
     };
     let candidates: &[&str] = if voice_mode {
@@ -74,24 +102,6 @@ impl GatewayApp {
             TurnPersistMode::PersistUserMessage => true,
             TurnPersistMode::DryRunWarmup => !ctx.conv_id.is_empty(),
         };
-        if check_conv {
-            if let Err(e) = self
-                .conversations
-                .get_conversation_for_user(ctx.conv_id, &principal.user_id, is_admin)
-                .await
-            {
-                let code = if matches!(e, ConversationError::Forbidden) {
-                    403
-                } else {
-                    404
-                };
-                return Err(HttpResponse::error(
-                    code,
-                    "CONVERSATION_ACCESS_ERROR",
-                    &e.to_string(),
-                ));
-            }
-        }
 
         let content = match ctx.persist_mode {
             TurnPersistMode::PersistUserMessage => {
@@ -138,15 +148,47 @@ impl GatewayApp {
                     .collect()
             })
             .unwrap_or_default();
-        if !kb_ids.is_empty() && !self.is_api_switch_enabled("knowledge_entry").await {
+
+        // Concurrently verify conversation ownership, knowledge feature switch, and role bindings.
+        let conv_check_fut = async {
+            if check_conv {
+                self.conversations
+                    .get_conversation_for_user(ctx.conv_id, &principal.user_id, is_admin)
+                    .await
+                    .map(|_| ())
+            } else {
+                Ok(())
+            }
+        };
+        let kb_switch_fut = async {
+            if kb_ids.is_empty() {
+                true
+            } else {
+                self.is_api_switch_enabled("knowledge_entry").await
+            }
+        };
+        let bindings_fut = self.model_catalog.list_role_bindings(&principal.user_id);
+
+        let (conv_res, kb_enabled, bindings_res) =
+            tokio::join!(conv_check_fut, kb_switch_fut, bindings_fut);
+
+        if let Err(e) = conv_res {
+            let code = if matches!(e, ConversationError::Forbidden) {
+                403
+            } else {
+                404
+            };
+            return Err(HttpResponse::error(
+                code,
+                "CONVERSATION_ACCESS_ERROR",
+                &e.to_string(),
+            ));
+        }
+        if !kb_enabled {
             kb_ids.clear();
         }
         let kb_count = kb_ids.len();
-        let bindings = self
-            .model_catalog
-            .list_role_bindings(&principal.user_id)
-            .await
-            .unwrap_or_default();
+        let bindings = bindings_res.unwrap_or_default();
         let chitchat_model_id = bindings
             .iter()
             .find(|b| b.role == "chitchat")
@@ -199,7 +241,10 @@ impl GatewayApp {
                     .add_message(ctx.conv_id, "user", content)
                     .await
                     .map_err(|e| HttpResponse::error(500, "MESSAGE_ERROR", &e.to_string()))?;
-                let raw = self.conversations.get_messages(ctx.conv_id).await;
+                let raw = self
+                    .conversations
+                    .get_recent_messages(ctx.conv_id, TURN_PREP_RECENT_MESSAGES_LIMIT)
+                    .await;
                 let first = raw.len() <= 2;
                 (Some(user_msg.id), raw, first)
             }
@@ -207,7 +252,9 @@ impl GatewayApp {
                 let raw = if ctx.conv_id.is_empty() {
                     Vec::new()
                 } else {
-                    self.conversations.get_messages(ctx.conv_id).await
+                    self.conversations
+                        .get_recent_messages(ctx.conv_id, TURN_PREP_RECENT_MESSAGES_LIMIT)
+                        .await
                 };
                 (None, raw, false)
             }
@@ -225,22 +272,22 @@ impl GatewayApp {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .is_some();
-            let admin_prompt = if !has_custom {
-                if let Some(pg) = self.pg.as_ref() {
-                    resolve_admin_system_prompt(pg, voice_mode, &turn_state.preferred_role).await
+            let admin_prompt_fut = async {
+                if !has_custom {
+                    if let Some(pg) = self.pg.as_ref() {
+                        resolve_admin_system_prompt(pg, voice_mode, &turn_state.preferred_role)
+                            .await
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
-            } else {
-                None
             };
-            let mut sys_prompt = if let Some(admin_p) = admin_prompt {
-                admin_p
-            } else {
-                ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt)
-            };
-            // Hot long-term memory recall from Redis (<5ms) with PG fallback & cache backfill.
-            if !voice_mode {
+            let memories_fut = async {
+                if voice_mode {
+                    return Vec::new();
+                }
                 let mut memories = self.redis_cache.get_user_memories(&principal.user_id).await;
                 if memories.is_empty() {
                     if let (Some(ref pg), Ok(uid)) = (
@@ -279,64 +326,77 @@ impl GatewayApp {
                         }
                     }
                 }
-                if !memories.is_empty() {
-                    sys_prompt.push_str("\n\n[用户长期记忆]\n");
-                    for (k, v) in memories.into_iter().take(6) {
-                        sys_prompt.push_str(&format!("- {}: {}\n", k, v));
-                    }
-                }
-            }
-            // Milvus RAG injection (disabled in voice mode by default; opt-in via VOICE_RAG_ENABLED=true).
-            if (!voice_mode || self.config.voice_rag_enabled)
-                && !kb_ids.is_empty()
-                && matches!(ctx.persist_mode, TurnPersistMode::PersistUserMessage)
-            {
-                if let (Some(ref milvus), Ok(uid)) = (
-                    self.milvus_v2.as_ref(),
-                    principal.user_id.trim().parse::<i64>(),
-                ) {
-                    match GatewayApp::embed_texts_real(
-                        self.pg.as_ref(),
-                        uid,
-                        "",
-                        &[content.to_string()],
-                    )
-                    .await
-                    {
-                        Ok((vecs, _dim)) => {
-                            if let Some(query_vec) =
-                                vecs.into_iter().next().filter(|v| !v.is_empty())
-                            {
-                                if let Ok(hits) = milvus
-                                    .search_chunks(
-                                        crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
-                                        uid,
-                                        &kb_ids,
-                                        &query_vec,
-                                        4,
-                                    )
-                                    .await
+                memories
+            };
+            let rag_fut = async {
+                if (!voice_mode || self.config.voice_rag_enabled)
+                    && !kb_ids.is_empty()
+                    && matches!(ctx.persist_mode, TurnPersistMode::PersistUserMessage)
+                {
+                    if let (Some(ref milvus), Ok(uid)) = (
+                        self.milvus_v2.as_ref(),
+                        principal.user_id.trim().parse::<i64>(),
+                    ) {
+                        match GatewayApp::embed_texts_real(
+                            self.pg.as_ref(),
+                            uid,
+                            "",
+                            &[content.to_string()],
+                        )
+                        .await
+                        {
+                            Ok((vecs, _dim)) => {
+                                if let Some(query_vec) =
+                                    vecs.into_iter().next().filter(|v| !v.is_empty())
                                 {
-                                    if !hits.is_empty() {
-                                        sys_prompt.push_str("\n\n[参考知识库片段]\n");
-                                        for (idx, hit) in hits.iter().enumerate() {
-                                            sys_prompt.push_str(&format!(
-                                                "[{}] (score={:.2}) {}\n",
-                                                idx + 1,
-                                                hit.score,
-                                                hit.chunk_text
-                                            ));
-                                        }
+                                    if let Ok(hits) = milvus
+                                        .search_chunks(
+                                            crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
+                                            uid,
+                                            &kb_ids,
+                                            &query_vec,
+                                            4,
+                                        )
+                                        .await
+                                    {
+                                        return hits;
                                     }
                                 }
                             }
-                        }
-                        Err(err) => {
-                            eprintln!(
-                                "[chat-rag] embedding failed, skipping Milvus RAG injection: {err}"
-                            );
+                            Err(err) => {
+                                eprintln!(
+                                    "[chat-rag] embedding failed, skipping Milvus RAG injection: {err}"
+                                );
+                            }
                         }
                     }
+                }
+                Vec::new()
+            };
+
+            let (admin_prompt, memories, rag_hits) =
+                tokio::join!(admin_prompt_fut, memories_fut, rag_fut);
+
+            let mut sys_prompt = if let Some(admin_p) = admin_prompt {
+                admin_p
+            } else {
+                ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt)
+            };
+            if !memories.is_empty() {
+                sys_prompt.push_str("\n\n[用户长期记忆]\n");
+                for (k, v) in memories.into_iter().take(6) {
+                    sys_prompt.push_str(&format!("- {}: {}\n", k, v));
+                }
+            }
+            if !rag_hits.is_empty() {
+                sys_prompt.push_str("\n\n[参考知识库片段]\n");
+                for (idx, hit) in rag_hits.iter().enumerate() {
+                    sys_prompt.push_str(&format!(
+                        "[{}] (score={:.2}) {}\n",
+                        idx + 1,
+                        hit.score,
+                        hit.chunk_text
+                    ));
                 }
             }
             ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));

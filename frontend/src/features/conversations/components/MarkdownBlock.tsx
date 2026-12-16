@@ -1,6 +1,7 @@
-// 渲染公开正文及引用摘录。内部引用跳转到证据面板，代码块提供复制。
+// 渲染公开正文及引用摘录。内部引用跳转到证据面板，代码块提供复制；
+// 按顶层 Markdown 块（尊重围栏代码块边界）切分并对历史完成块做 memo，流式输出仅重渲尾部活动块。
 
-import { isValidElement, useMemo, type ReactNode } from 'react';
+import { isValidElement, memo, useMemo, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
@@ -8,10 +9,29 @@ import remarkGfm from 'remark-gfm';
 
 import type { KnowledgeSource } from '@/protocol/events';
 import { useClipboardCopy } from '@/shared/hooks/useClipboardCopy';
+import { splitMarkdownBlocks } from './markdownBlocks';
 import { InlineCitation } from './SourceCitations';
 
 const REMARK_PLUGINS = [remarkGfm];
 const REHYPE_PLUGINS = [rehypeHighlight];
+
+const MarkdownSegment = memo(function MarkdownSegment({
+  block,
+  components,
+}: {
+  block: string;
+  components: Components;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={components}
+    >
+      {block}
+    </ReactMarkdown>
+  );
+});
 
 interface MarkdownBlockProps {
   content: string;
@@ -107,15 +127,13 @@ export function MarkdownBlock({
     pre: CodePreBlock,
   }), [kbNameMap, onInspectSource, resolvedNumbers, sources]);
 
+  const blocks = useMemo(() => splitMarkdownBlocks(content), [content]);
+
   return (
     <div className="markdown-body break-words text-sm text-on-surface">
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={components}
-      >
-        {content}
-      </ReactMarkdown>
+      {blocks.map((block, index) => (
+        <MarkdownSegment key={index} block={block} components={components} />
+      ))}
     </div>
   );
 }

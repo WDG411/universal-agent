@@ -217,11 +217,11 @@ pub fn build_stream_request_payload(req: &StreamChatRequest) -> String {
     payload
 }
 
-/// Pure function that parses a single OpenAI SSE `data:` payload (without the `data:` prefix,
-/// though a leading `data:` prefix is also tolerated) into zero or more [`LlmStreamEvent`]s.
-///
-/// Fault-tolerant: malformed JSON or empty payloads return an empty `Vec` instead of panicking.
-pub fn parse_openai_sse_data_line(data: &str) -> Vec<LlmStreamEvent> {
+/// Single-pass OpenAI SSE `data:` parser: parses JSON once, checks for upstream `error` payloads,
+/// and decodes all [`LlmStreamEvent`]s without double-parsing.
+pub(super) fn parse_openai_sse_data_line_checked(
+    data: &str,
+) -> Result<Vec<LlmStreamEvent>, String> {
     let trimmed = data.trim();
     let payload = trimmed
         .strip_prefix("data:")
@@ -229,18 +229,22 @@ pub fn parse_openai_sse_data_line(data: &str) -> Vec<LlmStreamEvent> {
         .unwrap_or(trimmed);
 
     if payload.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if payload == "[DONE]" {
-        return vec![LlmStreamEvent::Done {
+        return Ok(vec![LlmStreamEvent::Done {
             finish_reason: "stop".to_string(),
-        }];
+        }]);
     }
 
     let val = match parse_json(payload) {
         Ok(v) => v,
-        Err(_) => return Vec::new(),
+        Err(_) => return Ok(Vec::new()),
     };
+
+    if let Some(err_msg) = extract_upstream_error(&val) {
+        return Err(format!("上游模型报错: {}", err_msg));
+    }
 
     let mut events = Vec::new();
     let mut finish_reason: Option<String> = None;
@@ -314,7 +318,15 @@ pub fn parse_openai_sse_data_line(data: &str) -> Vec<LlmStreamEvent> {
         events.push(LlmStreamEvent::Done { finish_reason: fr });
     }
 
-    events
+    Ok(events)
+}
+
+/// Pure function that parses a single OpenAI SSE `data:` payload (without the `data:` prefix,
+/// though a leading `data:` prefix is also tolerated) into zero or more [`LlmStreamEvent`]s.
+///
+/// Fault-tolerant: malformed JSON or empty payloads return an empty `Vec` instead of panicking.
+pub fn parse_openai_sse_data_line(data: &str) -> Vec<LlmStreamEvent> {
+    parse_openai_sse_data_line_checked(data).unwrap_or_default()
 }
 
 pub(super) fn extract_upstream_error(val: &JsonValue) -> Option<String> {

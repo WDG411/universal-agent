@@ -134,6 +134,52 @@ impl GatewayApp {
         )
     }
 
+    pub(crate) fn spawn_turn_checkpoint(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        step_tag: &str,
+        status: ai_runtime::graph::GraphRunStatus,
+        current_node: &str,
+        next_nodes: Vec<String>,
+        visited_nodes: &[String],
+        values_json: String,
+    ) {
+        let store = self.graph_checkpoints.clone();
+        let thread_id = thread_id.to_string();
+        let run_id = run_id.to_string();
+        let step_tag = step_tag.to_string();
+        let current_node = current_node.to_string();
+        let visited_nodes = visited_nodes.to_vec();
+        tokio::spawn(async move {
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if let Err(err) = ai_runtime::graph::GraphCheckpointStore::save_snapshot(
+                store.as_ref(),
+                ai_runtime::graph::ThreadGraphSnapshot {
+                    thread_id: thread_id.clone(),
+                    run_id: run_id.clone(),
+                    checkpoint_id: format!("ckpt_{}_{}", run_id, step_tag),
+                    status,
+                    current_node,
+                    next_nodes,
+                    visited_nodes,
+                    values_json,
+                    updated_at_epoch: now_secs,
+                },
+            )
+            .await
+            {
+                eprintln!(
+                    "[checkpoint] spawn_turn_checkpoint failed thread={} step={}: {}",
+                    thread_id, step_tag, err
+                );
+            }
+        });
+    }
+
     pub(crate) async fn save_turn_checkpoint(
         &self,
         thread_id: &str,

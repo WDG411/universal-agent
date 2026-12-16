@@ -220,7 +220,7 @@ impl GatewayApp {
                 "新对话" | "新语音对话" | "语音对话" | "New Chat" | "New Conversation" | "Untitled"
             );
         if !assistant_text.is_empty() && is_default_title {
-            let msgs = self.conversations.get_messages(&conv.id).await;
+            let msgs = self.conversations.get_recent_messages(&conv.id, 6).await;
             let non_system_count = msgs.iter().filter(|m| m.role != "system").count();
             let is_first_turn = json
                 .get_bool("is_first_turn")

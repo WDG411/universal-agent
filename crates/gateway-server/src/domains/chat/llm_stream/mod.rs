@@ -122,14 +122,7 @@ pub async fn stream_chat_completion_to_channel(
             }
             if let Some(data_raw) = trimmed.strip_prefix("data:") {
                 let data = data_raw.trim();
-                if data != "[DONE]" {
-                    if let Ok(val) = parse_json(data) {
-                        if let Some(err_msg) = extract_upstream_error(&val) {
-                            return Err(format!("上游模型报错: {}", err_msg));
-                        }
-                    }
-                }
-                for ev in parse_openai_sse_data_line(data) {
+                for ev in parse::parse_openai_sse_data_line_checked(data)? {
                     if matches!(ev, LlmStreamEvent::Done { .. }) {
                         if done_emitted {
                             continue;
@@ -311,15 +304,7 @@ where
         let mut line_done = false;
         if let Some(data_raw) = trimmed.strip_prefix("data:") {
             let data = data_raw.trim();
-            if data != "[DONE]" {
-                if let Ok(val) = parse_json(data) {
-                    if let Some(err_msg) = extract_upstream_error(&val) {
-                        return Err(format!("上游模型报错: {}", err_msg));
-                    }
-                }
-            }
-
-            let events = parse_openai_sse_data_line(data);
+            let events = parse::parse_openai_sse_data_line_checked(data)?;
             for ev in events {
                 if matches!(ev, LlmStreamEvent::Done { .. }) {
                     if done_emitted {
