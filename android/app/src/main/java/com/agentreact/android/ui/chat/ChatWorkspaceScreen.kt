@@ -445,36 +445,62 @@ fun ChatWorkspaceScreen(
                                     if (!isStreaming) onSendMessage(prompt)
                                 },
                                 onStartVoiceCall = onStartVoiceCall,
+                                onOpenPstnCall = { onOpenPstnCall("", "", "") },
                                 onScrollDismissInput = dismissInputOverlays,
                             )
                         }
                         else -> {
+                            val classifiedMessages = remember(threadTitle, messages) {
+                                PstnTranscriptClassifier.classify(threadTitle, messages)
+                            }
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(18.dp),
                             ) {
-                                val latestAssistantId = messages.lastOrNull { it.role != "user" }?.id
-                                items(messages, key = { it.id }) { msg ->
-                                    if (msg.role == "user") {
-                                        UserMessageBubble(
-                                            message = msg,
-                                            onEditMessage = { content ->
-                                                composerState.inputText = content
-                                            },
-                                        )
-                                    } else {
-                                        AssistantMessageBlock(
-                                            message = msg,
-                                            kbNameMap = kbNameMap,
-                                            isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
-                                            showFooterActions = msg.id == latestAssistantId,
-                                            onInspectCitation = { citation ->
-                                                dismissInputOverlays()
-                                                openCitationTab(citation)
-                                            },
-                                        )
+                                val latestAssistantId = classifiedMessages
+                                    .lastOrNull { it.kind == ChatMessageRenderKind.NORMAL_ASSISTANT }
+                                    ?.message
+                                    ?.id
+                                items(classifiedMessages, key = { it.message.id }) { item ->
+                                    val msg = item.message
+                                    when (item.kind) {
+                                        ChatMessageRenderKind.PSTN_KICKOFF_CARD -> {
+                                            PstnCallEventCard(message = msg, isArchive = false)
+                                        }
+                                        ChatMessageRenderKind.PSTN_ARCHIVE_CARD -> {
+                                            PstnCallEventCard(message = msg, isArchive = true)
+                                        }
+                                        ChatMessageRenderKind.PSTN_REMOTE_SPEECH -> {
+                                            PstnRemoteMessageBubble(
+                                                message = msg,
+                                                remoteLabel = item.remoteLabel,
+                                            )
+                                        }
+                                        ChatMessageRenderKind.PSTN_SELF_CLONE -> {
+                                            PstnSelfCloneMessageBubble(message = msg)
+                                        }
+                                        ChatMessageRenderKind.NORMAL_USER -> {
+                                            UserMessageBubble(
+                                                message = msg,
+                                                onEditMessage = { content ->
+                                                    composerState.inputText = content
+                                                },
+                                            )
+                                        }
+                                        ChatMessageRenderKind.NORMAL_ASSISTANT -> {
+                                            AssistantMessageBlock(
+                                                message = msg,
+                                                kbNameMap = kbNameMap,
+                                                isStreamingThis = isStreaming && msg.id == messages.lastOrNull()?.id,
+                                                showFooterActions = msg.id == latestAssistantId,
+                                                onInspectCitation = { citation ->
+                                                    dismissInputOverlays()
+                                                    openCitationTab(citation)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
 

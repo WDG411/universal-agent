@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PhoneForwarded
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -79,6 +80,7 @@ internal fun ChatWelcomeStage(
     errorMessage: String?,
     onPickPrompt: (String) -> Unit,
     onStartVoiceCall: () -> Unit,
+    onOpenPstnCall: () -> Unit,
     onScrollDismissInput: () -> Unit,
 ) {
     val promptRows = remember { BENTO_QUICK_PROMPTS.chunked(2) }
@@ -117,7 +119,7 @@ internal fun ChatWelcomeStage(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "多轮对话 · 知识库检索 · 全双工实时语音",
+                text = "多轮对话 · 知识库检索 · 实时语音 · 代打电话",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -161,6 +163,59 @@ internal fun ChatWelcomeStage(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "音色：$voiceLabel · 随时开口打断",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        item {
+            FlTonalCard(
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                onClick = onOpenPstnCall,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.secondary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhoneForwarded,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "发起代打电话",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "第一人称本人分身 · 实时旁听与一键接管",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

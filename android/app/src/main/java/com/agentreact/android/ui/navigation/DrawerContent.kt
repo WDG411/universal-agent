@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.PhoneForwarded
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
@@ -70,6 +71,7 @@ fun DrawerContent(
     onCloseDrawer: () -> Unit = {},
     onSelectPage: (WorkspacePage) -> Unit,
     onNewChat: () -> Unit,
+    onOpenPstnCall: () -> Unit = {},
     onSelectThread: (String) -> Unit,
     onRenameThread: (threadId: String, title: String) -> Unit,
     onPinThread: (threadId: String, pinned: Boolean) -> Unit,
@@ -199,6 +201,24 @@ fun DrawerContent(
                 Text("新对话", style = MaterialTheme.typography.labelLarge)
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Button(
+                onClick = {
+                    dismissKeyboard()
+                    exitBatchMode()
+                    onOpenPstnCall()
+                },
+                shape = FlPillShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+            ) {
+                Icon(Icons.Rounded.PhoneForwarded, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("代打电话", style = MaterialTheme.typography.labelLarge)
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             // 对话 / 知识库 双段胶囊滑动 Tab（管理员关闭知识库入口时隐藏）
@@ -284,7 +304,6 @@ fun DrawerContent(
                 Spacer(modifier = Modifier.height(6.dp))
                 val allVisibleSelected = visibleThreads.all { it.threadId in selectedThreadIds }
                 DrawerBatchControlBar(
-                    visibleCount = visibleThreads.size,
                     batchMode = batchMode,
                     allVisibleSelected = allVisibleSelected,
                     selectedCount = selectedThreadIds.size,

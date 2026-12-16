@@ -398,17 +398,6 @@ internal fun ChatComposerBar(
                             )
                         }
 
-                        ComposerToolPill(
-                            icon = Icons.Rounded.PhoneForwarded,
-                            label = "代打",
-                            active = false,
-                            onClick = {
-                                composerState.showAttachmentSheet = false
-                                onHideKeyboard()
-                                onOpenPstnCall("", "", "")
-                            },
-                        )
-
                         Spacer(modifier = Modifier.weight(1f))
 
                         when {

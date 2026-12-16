@@ -261,6 +261,12 @@ fun AppShell(viewModel: AppShellViewModel) {
                             viewModel.chatViewModel.onIntent(ChatIntent.NewChat)
                             scope.launch { drawerState.close() }
                         },
+                        onOpenPstnCall = {
+                            viewModel.voicePreviewController.stop()
+                            dismissKeyboard()
+                            scope.launch { drawerState.close() }
+                            viewModel.pstnCoordinator.openSetupSheet()
+                        },
                         onSelectThread = { threadId ->
                             viewModel.voicePreviewController.stop()
                             activePage = WorkspacePage.CHAT
@@ -404,6 +410,7 @@ private fun DrawerRouteContent(
     onCloseDrawer: () -> Unit,
     onSelectPage: (WorkspacePage) -> Unit,
     onNewChat: () -> Unit,
+    onOpenPstnCall: () -> Unit,
     onSelectThread: (String) -> Unit,
 ) {
     val drawerChatSlice by remember(viewModel) {
@@ -422,6 +429,7 @@ private fun DrawerRouteContent(
         onCloseDrawer = onCloseDrawer,
         onSelectPage = onSelectPage,
         onNewChat = onNewChat,
+        onOpenPstnCall = onOpenPstnCall,
         onSelectThread = onSelectThread,
         onRenameThread = { threadId, title ->
             viewModel.chatViewModel.onIntent(ChatIntent.RenameThread(threadId, title))

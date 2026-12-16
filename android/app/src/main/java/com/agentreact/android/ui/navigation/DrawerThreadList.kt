@@ -20,12 +20,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -52,7 +52,6 @@ import com.agentreact.android.ui.theme.FlPillShape
 
 @Composable
 internal fun DrawerBatchControlBar(
-    visibleCount: Int,
     batchMode: Boolean,
     allVisibleSelected: Boolean,
     selectedCount: Int,
@@ -97,7 +96,7 @@ internal fun DrawerBatchControlBar(
             }
         } else {
             Text(
-                text = "历史会话 · $visibleCount",
+                text = "历史会话",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp),
@@ -163,9 +162,6 @@ internal fun DrawerThreadList(
             }
         } else {
             if (pinnedThreads.isNotEmpty()) {
-                item(key = "section_pinned") {
-                    DrawerSectionLabel("置顶对话")
-                }
                 items(pinnedThreads, key = { it.threadId }) { thread ->
                     DrawerThreadRow(
                         thread = thread,
@@ -181,9 +177,6 @@ internal fun DrawerThreadList(
                 }
             }
             if (recentThreads.isNotEmpty()) {
-                item(key = "section_recent") {
-                    DrawerSectionLabel(if (pinnedThreads.isNotEmpty()) "最近对话" else "历史会话")
-                }
                 items(recentThreads, key = { it.threadId }) { thread ->
                     DrawerThreadRow(
                         thread = thread,
@@ -226,7 +219,7 @@ internal fun DrawerBatchActionBar(
                 onClick = onToggleBatchPin,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.PushPin,
+                    imageVector = Icons.Outlined.PushPin,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                 )
@@ -265,17 +258,6 @@ internal fun DrawerBatchActionBar(
     }
 }
 
-@Composable
-private fun DrawerSectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp),
-    )
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerThreadRow(
@@ -301,11 +283,11 @@ private fun DrawerThreadRow(
     )
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = FlPillShape,
         color = bgColor,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(FlPillShape)
             .combinedClickable(
                 onClick = onSelect,
                 onLongClick = onLongPress,
@@ -314,7 +296,7 @@ private fun DrawerThreadRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = if (batchMode) 4.dp else 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                .padding(start = if (batchMode) 6.dp else 14.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (batchMode) {
@@ -322,24 +304,6 @@ private fun DrawerThreadRow(
                     checked = batchChecked,
                     onCheckedChange = { onSelect() },
                     modifier = Modifier.size(30.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-            } else if (selected) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(16.dp)
-                        .clip(FlPillShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
-            if (thread.isPinned) {
-                Icon(
-                    imageVector = Icons.Rounded.PushPin,
-                    contentDescription = "已置顶",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(13.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
             }
@@ -352,6 +316,19 @@ private fun DrawerThreadRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (thread.isPinned) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Outlined.PushPin,
+                    contentDescription = "已固定",
+                    tint = if (selected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(16.dp),
+                )
+            }
             if (!batchMode) {
                 Box {
                     IconButton(
@@ -373,7 +350,7 @@ private fun DrawerThreadRow(
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (thread.isPinned) "取消置顶" else "置顶") },
-                            leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
                             onClick = {
                                 menuOpen = false
                                 onTogglePin()

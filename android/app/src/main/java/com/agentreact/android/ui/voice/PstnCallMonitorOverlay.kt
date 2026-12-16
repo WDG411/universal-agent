@@ -232,7 +232,11 @@ fun PstnCallMonitorOverlay(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(uiState.captions, key = { it.id }) { line ->
-                            PstnCaptionBubble(line = line, voiceLabel = voiceLabel)
+                            PstnCaptionBubble(
+                                line = line,
+                                contactName = uiState.contactName,
+                                voiceLabel = voiceLabel,
+                            )
                         }
                     }
                 }
@@ -347,6 +351,7 @@ fun PstnCallMonitorOverlay(
 @Composable
 private fun PstnCaptionBubble(
     line: PstnCaptionLine,
+    contactName: String,
     voiceLabel: String,
 ) {
     Row(
@@ -365,7 +370,7 @@ private fun PstnCaptionBubble(
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 Text(
-                    text = if (line.isAi) "AI 代打（$voiceLabel）" else "对方",
+                    text = if (line.isAi) "我（分身 · $voiceLabel）" else contactName.ifBlank { "对方" },
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if (line.isAi) {
