@@ -14,6 +14,7 @@ use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_opt_string, json_string, parse_json};
 use crate::modules::voice_pg;
 
+use super::assets_store::find_contact_by_phone;
 use super::bridge_client::PstnInternalClient;
 use super::policy::{
     consume_proposal_and_record_call, create_proposal, preview_rate_limit, record_rate_limit_slot,
@@ -24,8 +25,8 @@ use super::prompt::{
     assemble_pstn_system_prompt, generate_opening_line, resolve_pstn_outbound_prompt,
 };
 use super::store::{
-    append_call_event, insert_prepared_call, load_prepared_proposal, mark_call_started,
-    touch_contact_call_stats,
+    append_call_event, count_recent_calls_for_rate_limit, insert_prepared_call,
+    load_prepared_proposal, mark_call_started, touch_contact_call_stats,
 };
 use super::summary::{build_call_thread_title, build_kickoff_note};
 
@@ -48,12 +49,22 @@ impl GatewayApp {
             ("GET", "/api/pstn/status") => self.handle_pstn_status(req).await,
             ("GET", "/api/pstn/persona") => self.handle_pstn_get_persona(req).await,
             ("POST", "/api/pstn/persona") => self.handle_pstn_save_persona(req).await,
+            ("GET", "/api/pstn/personas") => self.handle_pstn_list_personas(req).await,
+            ("POST", "/api/pstn/personas") => self.handle_pstn_upsert_persona(req).await,
+            ("POST", "/api/pstn/personas/delete") => self.handle_pstn_delete_persona(req).await,
+            ("GET", "/api/pstn/templates") => self.handle_pstn_list_templates(req).await,
+            ("POST", "/api/pstn/templates") => self.handle_pstn_save_template(req).await,
+            ("POST", "/api/pstn/templates/delete") => self.handle_pstn_delete_template(req).await,
+            ("GET", "/api/pstn/contacts") => self.handle_pstn_list_contacts(req).await,
+            ("POST", "/api/pstn/contacts") => self.handle_pstn_save_contact(req).await,
+            ("POST", "/api/pstn/contacts/delete") => self.handle_pstn_delete_contact(req).await,
             ("GET", "/api/pstn/calls") => self.handle_pstn_list_calls(req).await,
             ("POST", "/api/pstn/bluetooth/pair") => self.handle_pstn_bluetooth_pair(req).await,
             ("POST", "/api/pstn/calls/prepare") => self.handle_pstn_call_prepare(req).await,
             ("POST", "/api/pstn/calls/start") => self.handle_pstn_call_start(req).await,
             ("POST", "/api/pstn/calls/takeover") => self.handle_pstn_call_takeover(req).await,
             ("POST", "/api/pstn/calls/dtmf") => self.handle_pstn_call_dtmf(req).await,
+            ("POST", "/api/pstn/calls/whisper") => self.handle_pstn_call_whisper(req).await,
             ("POST", "/api/pstn/calls/hangup") => self.handle_pstn_call_hangup(req).await,
             ("POST", "/api/pstn/internal/call-ended") => {
                 self.handle_pstn_internal_call_ended(req).await
@@ -132,7 +143,25 @@ impl GatewayApp {
             Ok(n) => n,
             Err((code, err_code, msg)) => return HttpResponse::error(code, err_code, &msg),
         };
-        if let Err(msg) = preview_rate_limit(&principal.user_id) {
+        if let (Some(ref pg), Ok(uid)) = (self.pg.as_ref(), principal.user_id.trim().parse::<i64>())
+        {
+            if let Ok((per_min, per_hour)) = count_recent_calls_for_rate_limit(pg, uid).await {
+                if per_min >= 2 {
+                    return HttpResponse::error(
+                        429,
+                        "PSTN_RATE_LIMITED",
+                        "外呼过于频繁（保号限制：每分钟最多 2 通），请稍候再试",
+                    );
+                }
+                if per_hour >= 12 {
+                    return HttpResponse::error(
+                        429,
+                        "PSTN_RATE_LIMITED",
+                        "已触发每小时外呼上限（保号限制：每小时最多 12 通），请稍后再试",
+                    );
+                }
+            }
+        } else if let Err(msg) = preview_rate_limit(&principal.user_id) {
             return HttpResponse::error(429, "PSTN_RATE_LIMITED", &msg);
         }
 
@@ -167,7 +196,25 @@ impl GatewayApp {
             .take(500)
             .collect::<String>();
 
-        let persona = self.load_user_pstn_persona(&principal.user_id).await;
+        let requested_persona_id = json
+            .get_str("persona_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let saved_contact = match (self.pg.as_ref(), principal.user_id.trim().parse::<i64>()) {
+            (Some(pg), Ok(uid)) => find_contact_by_phone(pg, uid, &phone_number)
+                .await
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        let effective_persona_id = requested_persona_id.or_else(|| {
+            saved_contact
+                .as_ref()
+                .and_then(|c| c.preferred_persona_id.as_deref())
+        });
+        let persona = self
+            .load_user_pstn_persona(&principal.user_id, effective_persona_id)
+            .await;
 
         let (opening_line, opening_line_source) = match json
             .get_str("opening_line")
@@ -369,10 +416,22 @@ impl GatewayApp {
             .unwrap_or("")
             .trim();
 
-        let (l2_template, persona) = tokio::join!(
+        let (l2_template, persona, contact_opt) = tokio::join!(
             resolve_pstn_outbound_prompt(self.pg.as_ref()),
-            self.load_user_pstn_persona(&principal.user_id),
+            self.load_user_pstn_persona(&principal.user_id, prop.persona_id.as_deref()),
+            async {
+                match (self.pg.as_ref(), principal.user_id.trim().parse::<i64>()) {
+                    (Some(pg), Ok(uid)) => find_contact_by_phone(pg, uid, &prop.phone_number)
+                        .await
+                        .ok()
+                        .flatten(),
+                    _ => None,
+                }
+            }
         );
+        let contact_profile = contact_opt
+            .as_ref()
+            .map(|c| (c.relationship.as_str(), c.notes.as_str()));
         let sys_prompt = assemble_pstn_system_prompt(
             &l2_template,
             &persona,
@@ -381,6 +440,7 @@ impl GatewayApp {
             &prop.objective,
             &prop.extra_context,
             &prop.opening_line,
+            contact_profile,
         );
 
         let client = self.pstn_client();

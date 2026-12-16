@@ -31,6 +31,7 @@ pub fn humanize_end_reason(reason: &str) -> &'static str {
         "no_answer_or_rejected" => "对方未接听或拒接",
         "no_answer_timeout" => "响铃超时无人接听，已自动挂机",
         "carrier_no_answer" => "运营商提示无人接听/关机/占线，已自动挂机",
+        "voicemail" => "遇到语音信箱或对方 AI 秘书，已自动挂机",
         "remote_or_local_hangup" => "通话正常挂断",
         "max_duration_exceeded" => "达到 15 分钟安全时长上限",
         "bluetooth_disconnected" | "rfcomm_closed" => "蓝牙连接断开",

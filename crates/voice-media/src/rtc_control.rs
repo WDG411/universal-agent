@@ -32,6 +32,9 @@ pub enum TurnTrigger {
     OpeningLine {
         text: String,
     },
+    WhisperSpeakNow {
+        hint: String,
+    },
 }
 
 /// Mutable per-room session parameters shared across uplink, control, and turn tasks.
@@ -51,7 +54,9 @@ pub struct MutableSessionState {
     pub human_takeover: bool,
     pub pstn_gate: PstnCallLifecycleGate,
     pub opening_fired: bool,
+    pub remote_speech_started: bool,
     pub asr_utterance_count: u64,
+    pub pending_whisper_hints: Vec<String>,
     pub call_id: String,
     pub phone_number: String,
     pub contact_name: String,
@@ -80,7 +85,9 @@ impl MutableSessionState {
             human_takeover: false,
             pstn_gate: PstnCallLifecycleGate::default(),
             opening_fired: false,
+            remote_speech_started: false,
             asr_utterance_count: 0,
+            pending_whisper_hints: Vec::new(),
             call_id: String::new(),
             phone_number: String::new(),
             contact_name: String::new(),
@@ -139,6 +146,7 @@ pub enum ClientControlEvent {
     CallActive { opening_line: Option<String> },
     HumanTakeover { active: bool },
     SendDtmf { digits: String },
+    WhisperHint { text: String, speak_now: bool },
     HangupCall { reason: Option<String> },
 }
 
@@ -217,6 +225,17 @@ pub fn parse_client_control_frame(raw: &str) -> Option<ClientControlEvent> {
                 None
             } else {
                 Some(ClientControlEvent::SendDtmf { digits: cleaned })
+            }
+        }
+        ClientControlCommand::WhisperHint { text, speak_now } => {
+            let cleaned: String = text.trim().chars().take(240).collect();
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(ClientControlEvent::WhisperHint {
+                    text: cleaned,
+                    speak_now,
+                })
             }
         }
         ClientControlCommand::HangupCall { reason } => {
@@ -310,16 +329,19 @@ pub async fn handle_client_control_frame(
                 let tx = turn_tx.clone();
                 let cancel = session_cancel.clone();
                 tokio::spawn(async move {
-                    // Brief settle delay after remote pickup so an immediate "喂？" from
-                    // the callee is captured cleanly without colliding at t=0ms.
+                    // Pure VAD silence window (zero keyword wordlists):
+                    // If the remote party remains silent for 1200ms after answer, deliver the
+                    // prepared opening line directly; if they speak first, let the full LLM reply
+                    // naturally with the opening intent in L4 context.
                     tokio::select! {
                         _ = cancel.cancelled() => return,
-                        _ = tokio::time::sleep(Duration::from_millis(650)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
                     }
                     let should_speak = {
                         let st = st_ref.lock().unwrap_or_else(|e| e.into_inner());
                         st.pstn_gate.is_active()
                             && !st.human_takeover
+                            && !st.remote_speech_started
                             && st.asr_utterance_count == 0
                     };
                     if should_speak {
@@ -369,6 +391,29 @@ pub async fn handle_client_control_frame(
         }
         // `SendDtmf` frames are consumed directly by `pstn-bridge` in the room.
         ClientControlEvent::SendDtmf { .. } => {}
+        ClientControlEvent::WhisperHint { text, speak_now } => {
+            let can_trigger_now = {
+                let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.pending_whisper_hints.len() >= 6 {
+                    st.pending_whisper_hints.remove(0);
+                }
+                st.pending_whisper_hints.push(text.clone());
+                speak_now && !st.human_takeover && !st.is_pstn_audio_gated()
+            };
+            eprintln!(
+                "[voice-media] whisper_hint queued (speak_now={} trigger={}): {:?}",
+                speak_now, can_trigger_now, text
+            );
+            signaling
+                .publish(SignalingPayload::WhisperAck {
+                    text: text.clone(),
+                    speak_now,
+                })
+                .await;
+            if can_trigger_now {
+                let _ = turn_tx.send(TurnTrigger::WhisperSpeakNow { hint: text }).await;
+            }
+        }
         ClientControlEvent::HangupCall { reason } => {
             let transitioned = {
                 let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -463,6 +508,13 @@ mod tests {
             parse_client_control_frame(r#"{"type":"send_dtmf","digits":"1-0-#"}"#),
             Some(ClientControlEvent::SendDtmf {
                 digits: "10#".to_string()
+            })
+        );
+        assert_eq!(
+            parse_client_control_frame(r#"{"type":"whisper_hint","text":" 同意改七点 ","speak_now":true}"#),
+            Some(ClientControlEvent::WhisperHint {
+                text: "同意改七点".to_string(),
+                speak_now: true,
             })
         );
         assert_eq!(

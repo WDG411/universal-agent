@@ -85,6 +85,13 @@ impl UtteranceFilter {
 
     /// Returns `true` when the utterance carries meaningful speech worth sending to the LLM.
     pub fn is_valid(text: &str, event: &str) -> bool {
+        Self::is_valid_with_mode(text, event, false)
+    }
+
+    /// Mode-aware utterance validator: in PSTN mode (`allow_short_backchannels = true`),
+    /// relies solely on SenseVoice acoustic event tags (`BGM`/`Cough`/`Noise`/etc.) and
+    /// alphanumeric presence so valid single-char phone answers like "嗯/好/行/对" are never dropped.
+    pub fn is_valid_with_mode(text: &str, event: &str, allow_short_backchannels: bool) -> bool {
         if Self::is_non_speech_event(event) {
             return false;
         }
@@ -95,13 +102,18 @@ impl UtteranceFilter {
         if core.is_empty() {
             return false;
         }
+        if allow_short_backchannels {
+            let mut chars = core.chars();
+            if let (Some(first), None) = (chars.next(), chars.next()) {
+                return !first.is_ascii();
+            }
+            return true;
+        }
         let mut chars = core.chars();
         let Some(first) = chars.next() else {
             return false;
         };
         if chars.next().is_none() {
-            // Single-character utterance: reject single ASCII letters/digits (e.g. "W.", "a")
-            // and meaningless Chinese filler/cough/breath particles.
             if first.is_ascii() {
                 return false;
             }
@@ -268,6 +280,7 @@ pub struct TurnAsrPipeline {
     silence_ms: u32,
     silence_ceiling_ms: u32,
     last_streaming_text: String,
+    allow_short_backchannels: bool,
 }
 
 impl TurnAsrPipeline {
@@ -289,7 +302,12 @@ impl TurnAsrPipeline {
             silence_ms: 0,
             silence_ceiling_ms: VAD_COMMIT_SILENCE_MS,
             last_streaming_text: String::new(),
+            allow_short_backchannels: false,
         }
+    }
+
+    pub fn set_allow_short_backchannels(&mut self, allow: bool) {
+        self.allow_short_backchannels = allow;
     }
 
     pub fn mode(&self) -> AsrMode {
@@ -502,7 +520,11 @@ impl TurnAsrPipeline {
                         if UtteranceFilter::is_non_speech_event(&event) {
                             rejected_non_speech = true;
                             None
-                        } else if UtteranceFilter::is_valid(&text, &event) {
+                        } else if UtteranceFilter::is_valid_with_mode(
+                            &text,
+                            &event,
+                            self.allow_short_backchannels,
+                        ) {
                             let engine = match self.mode {
                                 AsrMode::Dual => format!("dual({}+sensevoice)", streaming_short),
                                 _ => offline.name().to_string(),
@@ -543,7 +565,9 @@ impl TurnAsrPipeline {
         // Fallback to Streaming ASR result (always used in Zipformer/Paraformer mode,
         // and as zero-loss safety net in Dual mode).
         fallback_text
-            .filter(|text| UtteranceFilter::is_valid(text, ""))
+            .filter(|text| {
+                UtteranceFilter::is_valid_with_mode(text, "", self.allow_short_backchannels)
+            })
             .map(|text| FinalUtterance {
                 text,
                 lang: String::new(),

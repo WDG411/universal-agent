@@ -1,4 +1,4 @@
-//! Streaming interceptor for PSTN LLM control tags (`[DTMF:X]` and `[END_CALL]`).
+//! Streaming interceptor for PSTN LLM control tags (`[DTMF:X]` and `[END_CALL]` / `[END_CALL:<reason>]`).
 //!
 //! Operates directly on incremental LLM `delta` chunks BEFORE tokens reach
 //! `qwen3_tts` (`bistream_tx`), `ClauseSplitter`, `AssistantToken` subtitles, or
@@ -9,8 +9,9 @@
 pub enum PstnControlTag {
     /// Send a single valid DTMF tone (`0-9`, `*`, `#`) to the PSTN line.
     Dtmf(char),
-    /// Politely hang up after the current assistant utterance finishes playing out.
-    EndCall,
+    /// Hang up after the current utterance finishes, with an optional semantic reason
+    /// (e.g. `carrier`, `voicemail`, `completed`).
+    EndCall { reason: Option<String> },
 }
 
 /// Output produced by feeding a single streaming delta into [`ControlTagStreamFilter`].
@@ -20,10 +21,10 @@ pub struct FilteredDelta {
     pub tags: Vec<PstnControlTag>,
 }
 
-const MAX_TAG_BUFFER_BYTES: usize = 20;
+const MAX_TAG_BUFFER_BYTES: usize = 36;
 
-/// Zero-leakage streaming state machine that strips `[DTMF:0-9*#]` and `[END_CALL]`
-/// across arbitrary token chunk boundaries.
+/// Zero-leakage streaming state machine that strips `[DTMF:0-9*#]`, `[END_CALL]`, and
+/// `[END_CALL:<reason>]` across arbitrary token chunk boundaries.
 #[derive(Debug, Default)]
 pub struct ControlTagStreamFilter {
     pending: String,
@@ -51,7 +52,6 @@ impl ControlTagStreamFilter {
             }
 
             if ch == '[' {
-                // Previous '[' was not closed; flush it as normal text and restart on new '['.
                 out.spoken_text.push_str(&self.pending);
                 self.pending.clear();
                 self.pending.push('[');
@@ -71,7 +71,6 @@ impl ControlTagStreamFilter {
                 continue;
             }
 
-            // Fail fast as soon as `pending` cannot possibly be a prefix of `[DTMF:X]` or `[END_CALL]`.
             if self.pending.len() > MAX_TAG_BUFFER_BYTES || !is_possible_tag_prefix(&self.pending) {
                 self.in_bracket = false;
                 out.spoken_text.push_str(&self.pending);
@@ -92,13 +91,29 @@ fn is_valid_dtmf(ch: char) -> bool {
     ch.is_ascii_digit() || ch == '*' || ch == '#'
 }
 
+fn is_valid_reason_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
+}
+
 fn parse_bracket_tag(candidate: &str) -> Option<PstnControlTag> {
     let trimmed = candidate.trim();
     if trimmed.eq_ignore_ascii_case("[END_CALL]") {
-        return Some(PstnControlTag::EndCall);
+        return Some(PstnControlTag::EndCall { reason: None });
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("[END_CALL:") {
+        if let Some(reason_raw) = rest.strip_suffix(']') {
+            if !reason_raw.is_empty()
+                && reason_raw.len() <= 20
+                && reason_raw.chars().all(is_valid_reason_char)
+            {
+                return Some(PstnControlTag::EndCall {
+                    reason: Some(reason_raw.to_ascii_lowercase()),
+                });
+            }
+        }
     }
     if trimmed.len() == 8 {
-        let upper = trimmed.to_ascii_uppercase();
         if let Some(rest) = upper.strip_prefix("[DTMF:") {
             if let Some(digit_str) = rest.strip_suffix(']') {
                 let mut chars = digit_str.chars();
@@ -115,8 +130,12 @@ fn parse_bracket_tag(candidate: &str) -> Option<PstnControlTag> {
 
 fn is_possible_tag_prefix(buf: &str) -> bool {
     let upper = buf.to_ascii_uppercase();
-    if "[END_CALL]".starts_with(&upper) {
+    if "[END_CALL]".starts_with(&upper) || "[END_CALL:".starts_with(&upper) {
         return true;
+    }
+    if let Some(after_colon) = upper.strip_prefix("[END_CALL:") {
+        let body = after_colon.strip_suffix(']').unwrap_or(after_colon);
+        return body.len() <= 20 && body.chars().all(is_valid_reason_char);
     }
     let dtmf_head = "[DTMF:";
     if upper.len() <= dtmf_head.len() {
@@ -144,44 +163,48 @@ mod tests {
 
     #[test]
     fn strips_split_end_call_and_dtmf_tags_across_single_byte_tokens() {
+        let input = "好的，我先按零转人工[DTMF:0]，谢谢再见[END_CALL]";
         let mut filter = ControlTagStreamFilter::new();
-        let chunks = [
-            "好的，请帮我转人工",
-            "[",
-            "DT",
-            "MF:",
-            "0",
-            "]",
-            "，谢谢您，再见！",
-            "[END",
-            "_CALL",
-            "]",
-        ];
         let mut spoken = String::new();
         let mut tags = Vec::new();
-        for c in chunks {
-            let res = filter.push(c);
+        for ch in input.chars() {
+            let mut s = String::new();
+            s.push(ch);
+            let res = filter.push(&s);
             spoken.push_str(&res.spoken_text);
             tags.extend(res.tags);
         }
         spoken.push_str(&filter.finish());
-        assert_eq!(spoken, "好的，请帮我转人工，谢谢您，再见！");
+
+        assert_eq!(spoken, "好的，我先按零转人工，谢谢再见");
         assert_eq!(
             tags,
-            vec![PstnControlTag::Dtmf('0'), PstnControlTag::EndCall]
+            vec![
+                PstnControlTag::Dtmf('0'),
+                PstnControlTag::EndCall { reason: None }
+            ]
         );
     }
 
     #[test]
-    fn releases_non_tag_brackets_immediately_without_swallowing_content() {
+    fn parses_end_call_with_semantic_reason_and_preserves_normal_brackets() {
         let mut filter = ControlTagStreamFilter::new();
-        let r1 = filter.push("请参考[丰巢2号柜]取件码");
-        assert_eq!(r1.spoken_text, "请参考[丰巢2号柜]取件码");
-        assert!(r1.tags.is_empty());
-
-        let r2 = filter.push("末尾未闭合[END");
-        assert_eq!(r2.spoken_text, "末尾未闭合");
-        assert_eq!(filter.finish(), "[END");
+        let r1 = filter.push("[备注] 好的[END_CALL:carrier]");
+        let r2 = filter.push("留言结束[END_CALL:voicemail]");
+        assert_eq!(r1.spoken_text, "[备注] 好的");
+        assert_eq!(
+            r1.tags,
+            vec![PstnControlTag::EndCall {
+                reason: Some("carrier".to_string())
+            }]
+        );
+        assert_eq!(r2.spoken_text, "留言结束");
+        assert_eq!(
+            r2.tags,
+            vec![PstnControlTag::EndCall {
+                reason: Some("voicemail".to_string())
+            }]
+        );
     }
 
     #[test]

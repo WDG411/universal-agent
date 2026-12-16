@@ -1,11 +1,9 @@
-//! Driver-agnostic PSTN call lifecycle gate & carrier prompt detection policies.
+//! Driver-agnostic PSTN call lifecycle gate, semantic hangup reason mapping, and
+//! real-time whisper hint prompt injection helpers.
 //!
-//! Shared across all `PstnDriver` transports (Bluetooth HFP, USB VoLTE modem, Mock) so
-//! `voice-media` enforces identical safety invariants regardless of hardware backend:
-//! - Monotonic lifecycle state (`Unanswered` -> `Active` -> `Ended`): once ended, late
-//!   `call_active` frames can never reopen audio ingestion or LLM turn generation.
-//! - Carrier automated failure prompt detection (unanswered, powered off, busy, invalid
-//!   number) triggers immediate hangup instead of conversing with network recordings.
+//! Zero hard-coded carrier phrase wordlists: carrier announcements, voicemails, and
+//! remote AI secretaries are classified semantically by the LLM via `[END_CALL:<reason>]`,
+//! paired with hardware/network call signaling from `pstn-bridge`.
 
 /// Monotonic PSTN call lifecycle gate embedded in `MutableSessionState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,71 +56,42 @@ impl PstnCallLifecycleGate {
     }
 }
 
-/// Structured classification for detected carrier automated failure prompts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CarrierPromptKind {
-    NoAnswer,
-    PoweredOff,
-    Busy,
-    Unreachable,
-    InvalidOrSuspended,
-}
-
-impl CarrierPromptKind {
-    pub fn hangup_reason(self) -> &'static str {
-        let _ = self;
-        "carrier_no_answer"
-    }
-}
-
-/// Detects unambiguous carrier automated failure announcements (Chinese & English)
-/// in PSTN ASR transcripts. Conservative patterns avoid false positives on natural speech.
-pub fn detect_carrier_failure_prompt(text: &str) -> Option<CarrierPromptKind> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    const NO_ANSWER_ZH: &[&str] = &["暂时无人接听", "无人接听，请", "无人接听请"];
-    if NO_ANSWER_ZH.iter().any(|p| trimmed.contains(p)) {
-        return Some(CarrierPromptKind::NoAnswer);
-    }
-
-    const POWERED_OFF_ZH: &[&str] = &["电话已关机", "号码已关机", "用户已关机", "手机已关机"];
-    if POWERED_OFF_ZH.iter().any(|p| trimmed.contains(p)) {
-        return Some(CarrierPromptKind::PoweredOff);
-    }
-
-    const BUSY_ZH: &[&str] = &["正在通话中", "用户正忙"];
-    if BUSY_ZH.iter().any(|p| trimmed.contains(p)) {
-        return Some(CarrierPromptKind::Busy);
-    }
-
-    const UNREACHABLE_ZH: &[&str] = &["暂时无法接通", "无法接通，请", "无法接通请", "不在服务区"];
-    if UNREACHABLE_ZH.iter().any(|p| trimmed.contains(p)) {
-        return Some(CarrierPromptKind::Unreachable);
-    }
-
-    const INVALID_ZH: &[&str] = &["是空号", "为空号", "已停机", "暂停服务", "请核对后再拨"];
-    if INVALID_ZH.iter().any(|p| trimmed.contains(p)) {
-        return Some(CarrierPromptKind::InvalidOrSuspended);
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("subscriber you dialed")
-        || lower.contains("number you have dialed")
-        || lower.contains("the number you dialed")
-        || lower.contains("user you dialed")
+/// Maps an optional semantic reason from `[END_CALL:<reason>]` into canonical bridge hangup codes.
+pub fn resolve_end_call_reason(tag_reason: Option<&str>) -> &'static str {
+    match tag_reason
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
     {
-        return Some(CarrierPromptKind::NoAnswer);
+        "carrier" | "carrier_no_answer" | "busy" | "invalid" | "unreachable" | "powered_off" => {
+            "carrier_no_answer"
+        }
+        "voicemail" | "assistant" | "secretary" => "voicemail",
+        _ => "ai_completed",
     }
-    if lower.contains("is powered off") {
-        return Some(CarrierPromptKind::PoweredOff);
+}
+
+/// Appends one or more owner whisper hints into the effective system prompt for the upcoming turn.
+pub fn merge_whisper_hints_into_prompt(
+    base_prompt: Option<String>,
+    hints: &[String],
+) -> Option<String> {
+    if hints.is_empty() {
+        return base_prompt;
     }
-    if lower.contains("cannot be reached") || lower.contains("temporarily unavailable") {
-        return Some(CarrierPromptKind::Unreachable);
-    }
-    None
+    let bullets = hints
+        .iter()
+        .map(|h| format!("- {}", h.trim()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let section = format!(
+        "[机主实时耳语指示]\n以下内容是机主本人刚刚在后台偷偷发给你的补充指示，请你自然融入本轮第一人称口语回复中直接传达给对方，绝不要透露有人在提醒你：\n{bullets}"
+    );
+    Some(match base_prompt {
+        Some(base) if !base.trim().is_empty() => format!("{}\n\n{}", base.trim(), section),
+        _ => section,
+    })
 }
 
 #[cfg(test)]
@@ -139,33 +108,25 @@ mod tests {
         assert!(!gate.is_audio_gated(true));
 
         assert!(gate.mark_ended());
-        assert!(!gate.mark_ended()); // idempotent
+        assert!(!gate.mark_ended());
         assert!(gate.is_audio_gated(true));
-        // Terminal Ended state cannot be reopened by a late call_active packet.
         assert!(!gate.mark_active());
         assert!(gate.is_ended());
         assert!(gate.is_audio_gated(true));
     }
 
     #[test]
-    fn detects_carrier_failure_prompts_without_matching_human_speech() {
-        assert_eq!(
-            detect_carrier_failure_prompt("您好，您拨打的号码暂时无人接听。"),
-            Some(CarrierPromptKind::NoAnswer)
-        );
-        assert_eq!(
-            detect_carrier_failure_prompt("您拨打的电话已关机，请稍后再拨"),
-            Some(CarrierPromptKind::PoweredOff)
-        );
-        assert_eq!(
-            detect_carrier_failure_prompt("您拨打的电话正在通话中"),
-            Some(CarrierPromptKind::Busy)
-        );
-        assert_eq!(
-            detect_carrier_failure_prompt("The subscriber you dialed is no answer."),
-            Some(CarrierPromptKind::NoAnswer)
-        );
-        assert_eq!(detect_carrier_failure_prompt("您好，请问哪位？"), None);
-        assert_eq!(detect_carrier_failure_prompt("我一会儿给你回电话"), None);
+    fn maps_semantic_end_call_reasons_and_merges_whispers() {
+        assert_eq!(resolve_end_call_reason(None), "ai_completed");
+        assert_eq!(resolve_end_call_reason(Some("carrier")), "carrier_no_answer");
+        assert_eq!(resolve_end_call_reason(Some("voicemail")), "voicemail");
+
+        let merged = merge_whisper_hints_into_prompt(
+            Some("基础人设".to_string()),
+            &["同意改七点，要靠窗".to_string()],
+        )
+        .unwrap();
+        assert!(merged.contains("基础人设"));
+        assert!(merged.contains("同意改七点，要靠窗"));
     }
 }

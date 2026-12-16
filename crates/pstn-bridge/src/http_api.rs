@@ -53,6 +53,13 @@ pub struct DtmfRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct WhisperRequest {
+    pub text: String,
+    #[serde(default)]
+    pub speak_now: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct HangupRequest {
     #[serde(default)]
     pub reason: Option<String>,
@@ -67,6 +74,7 @@ pub fn build_router(state: HttpApiState) -> Router {
         .route("/v1/calls/start", post(handle_start_call))
         .route("/v1/calls/takeover", post(handle_takeover))
         .route("/v1/calls/dtmf", post(handle_dtmf))
+        .route("/v1/calls/whisper", post(handle_whisper))
         .route("/v1/calls/hangup", post(handle_hangup))
         .with_state(state)
 }
@@ -193,6 +201,24 @@ async fn handle_dtmf(
             (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "code": "DTMF_FAILED", "message": msg })),
+            )
+        })
+}
+
+async fn handle_whisper(
+    State(st): State<HttpApiState>,
+    headers: HeaderMap,
+    Json(req): Json<WhisperRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    verify_secret(&headers, &st.internal_secret)?;
+    st.manager
+        .send_whisper(&req.text, req.speak_now)
+        .await
+        .map(|_| Json(serde_json::json!({ "ok": true })))
+        .map_err(|msg| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "code": "WHISPER_FAILED", "message": msg })),
             )
         })
 }

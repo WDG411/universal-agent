@@ -87,6 +87,11 @@ pub enum SignalingPayload {
         call_id: String,
         digit: String,
     },
+    WhisperAck {
+        text: String,
+        #[serde(default)]
+        speak_now: bool,
+    },
 }
 
 /// Uplink client control commands sent from Web/Android participants over LiveKit DataChannel.
@@ -123,6 +128,11 @@ pub enum ClientControlCommand {
     },
     SendDtmf {
         digits: String,
+    },
+    WhisperHint {
+        text: String,
+        #[serde(default)]
+        speak_now: bool,
     },
     HangupCall {
         #[serde(default)]
@@ -317,6 +327,14 @@ mod tests {
                     digit: "0".to_string(),
                 },
             ),
+            VoiceSignalingEvent::new(
+                14,
+                1_700_000_001_500,
+                SignalingPayload::WhisperAck {
+                    text: "同意改七点".to_string(),
+                    speak_now: true,
+                },
+            ),
         ];
 
         for ev in events {
@@ -367,6 +385,10 @@ mod tests {
             ClientControlCommand::HumanTakeover { active: true },
             ClientControlCommand::SendDtmf {
                 digits: "10#".to_string(),
+            },
+            ClientControlCommand::WhisperHint {
+                text: "同意改七点".to_string(),
+                speak_now: false,
             },
             ClientControlCommand::HangupCall {
                 reason: Some("user_hangup".to_string()),

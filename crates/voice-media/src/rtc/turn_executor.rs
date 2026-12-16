@@ -6,7 +6,7 @@
 //!    interleaving or audio crosstalk).
 //! 3. `PlaybackBuffer::clear_and_resume()` resets the playout queue cleanly.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use crate::control_tags::PstnControlTag;
 use crate::greeting::is_pure_greeting;
 use crate::llm_client::ChatTurnRequest;
 use crate::playback::PlaybackBuffer;
+use crate::pstn_policy::{merge_whisper_hints_into_prompt, resolve_end_call_reason};
 use crate::rtc::registry::VoiceEngine;
 use crate::rtc::room_session::touch_activity;
 use crate::rtc::SignalingBus;
@@ -128,12 +129,17 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                             }
                             let dup = st.last_turn_text == cleaned
                                 && st.last_turn_at.elapsed() < Duration::from_secs(3);
-                            if !dup {
+                            let hints = if !dup {
                                 st.last_turn_text = cleaned.clone();
                                 st.last_turn_at = Instant::now();
                                 st.opening_fired = true;
-                            }
-                            (st.is_pstn_call(), st.system_prompt_override.clone(), dup)
+                                std::mem::take(&mut st.pending_whisper_hints)
+                            } else {
+                                Vec::new()
+                            };
+                            let prompt =
+                                merge_whisper_hints_into_prompt(st.system_prompt_override.clone(), &hints);
+                            (st.is_pstn_call(), prompt, dup)
                         }
                     };
                     if skip {
@@ -154,13 +160,44 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                     }
                     let blocked = session_state
                         .lock()
-                        .map(|s| s.human_takeover || s.is_pstn_audio_gated())
+                        .map(|s| s.human_takeover || s.is_pstn_audio_gated() || s.remote_speech_started)
                         .unwrap_or(false);
                     if blocked || valid_user_turns > 0 {
                         continue;
                     }
                     TurnMode::DirectOpening {
                         opening_text: cleaned,
+                    }
+                }
+                TurnTrigger::WhisperSpeakNow { hint } => {
+                    let (is_pstn_call, prompt, blocked) = {
+                        let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.human_takeover || st.is_pstn_audio_gated() {
+                            (st.is_pstn_call(), None, true)
+                        } else {
+                            let mut hints = std::mem::take(&mut st.pending_whisper_hints);
+                            if !hints.iter().any(|h| h == &hint) {
+                                hints.push(hint.clone());
+                            }
+                            st.opening_fired = true;
+                            (
+                                st.is_pstn_call(),
+                                merge_whisper_hints_into_prompt(
+                                    st.system_prompt_override.clone(),
+                                    &hints,
+                                ),
+                                false,
+                            )
+                        }
+                    };
+                    if blocked {
+                        continue;
+                    }
+                    TurnMode::Chat {
+                        user_text: "（对方正在等待你继续发言，请直接按机主刚刚给的耳语指示自然说出一句第一人称口语）".to_string(),
+                        is_first_valid_turn: false,
+                        is_pstn_call,
+                        system_prompt_override: prompt,
                     }
                 }
             };
@@ -538,8 +575,8 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
     } = spawn_tts_synthesis_task(engine, &req, turn_start, first_audio_ms.clone());
 
     let (tag_tx, mut tag_rx) = mpsc::unbounded_channel::<PstnControlTag>();
-    let end_call_requested = Arc::new(AtomicBool::new(false));
-    let end_call_flag = end_call_requested.clone();
+    let end_call_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let end_call_slot = end_call_reason.clone();
     let tag_sig = req.signaling.clone();
     let tag_task = tokio::spawn(async move {
         while let Some(tag) = tag_rx.recv().await {
@@ -551,8 +588,11 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
                         })
                         .await;
                 }
-                PstnControlTag::EndCall => {
-                    end_call_flag.store(true, Ordering::Relaxed);
+                PstnControlTag::EndCall { reason } => {
+                    let mapped = resolve_end_call_reason(reason.as_deref()).to_string();
+                    if let Ok(mut slot) = end_call_slot.lock() {
+                        *slot = Some(mapped);
+                    }
                 }
             }
         }
@@ -627,13 +667,14 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
             })
             .await;
 
-        if end_call_requested.load(Ordering::Relaxed) {
+        let final_hangup_reason = end_call_reason.lock().ok().and_then(|g| g.clone());
+        if let Some(reason) = final_hangup_reason {
             tokio::select! {
                 _ = req.cancel.cancelled() => {}
                 _ = tokio::time::sleep(Duration::from_millis(400)) => {
                     req.signaling
                         .publish_command(&ClientControlCommand::HangupCall {
-                            reason: Some("ai_completed".to_string()),
+                            reason: Some(reason),
                         })
                         .await;
                 }

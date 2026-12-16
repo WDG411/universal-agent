@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::audio_dsp::{mix_pcm_saturating, DcBlocker, NlmsEchoCanceller, Upsampler8kTo16k};
+use crate::audio_dsp::{
+    configured_aec_delay_ms, mix_pcm_saturating, AudioDiagnosticsTracker, WebRtcPstnAudioProcessor,
+};
 use crate::bridge_io::{
     pop_8k_slice, publish_call_state, publish_dtmf_sent, publish_json_packet,
     spawn_downlink_track_reader,
@@ -234,6 +236,35 @@ impl BridgeCallManager {
         Ok(())
     }
 
+    pub async fn send_whisper(&self, text: &str, speak_now: bool) -> Result<(), String> {
+        let cleaned = text.trim();
+        if cleaned.is_empty() {
+            return Err("提词内容不能为空".to_string());
+        }
+        let (room_opt, call_id) = {
+            let g = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(ref c) = *g else {
+                return Err("当前无活跃通话".to_string());
+            };
+            (c.room.clone(), c.meta.call_id.clone())
+        };
+        if let Some(ref room) = room_opt {
+            let cmd = serde_json::json!({
+                "type": "whisper_hint",
+                "text": cleaned,
+                "speak_now": speak_now,
+            });
+            publish_json_packet(room, cmd.to_string()).await;
+            eprintln!(
+                "[pstn-bridge] call={} broadcast whisper_hint (speak_now={}): {:?}",
+                call_id, speak_now, cleaned
+            );
+            Ok(())
+        } else {
+            Err("实时语音房间尚未连接，请稍后重试".to_string())
+        }
+    }
+
     pub async fn hangup(&self, reason: &str) -> Result<(), String> {
         self.finalize_call(None, None, reason).await;
         Ok(())
@@ -349,13 +380,24 @@ impl BridgeCallManager {
 
         let agent_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(3200)));
         let user_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(3200)));
-        let latest_far_end: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(vec![0i16; 160]));
         let call_answered = Arc::new(AtomicBool::new(false));
+        let delay_ms = configured_aec_delay_ms();
+        let apm_shared = Arc::new(Mutex::new(WebRtcPstnAudioProcessor::new(delay_ms)));
+        let diag_shared = Arc::new(Mutex::new(AudioDiagnosticsTracker::new(
+            req.call_id.clone(),
+            delay_ms,
+        )));
+        eprintln!(
+            "[pstn-bridge][aec] call={} initialized WebRTC APM + AudioResampler (delay_ms={})",
+            req.call_id, delay_ms
+        );
 
-        // Task A: Mix 8kHz downlink queues every 20ms and send to phone + feed NLMS reference.
+        // Task A: Mix 8kHz downlink queues every 20ms, feed WebRTC AEC3 reverse stream continuously,
+        // and send to phone.
         let dl_agent = agent_q.clone();
         let dl_user = user_q.clone();
-        let dl_far = latest_far_end.clone();
+        let dl_apm = apm_shared.clone();
+        let dl_diag = diag_shared.clone();
         let dl_answered = call_answered.clone();
         let tx_phone = media.tx_to_phone_8k.clone();
         let dl_cancel = cancel.clone();
@@ -372,12 +414,14 @@ impl BridgeCallManager {
                         pop_8k_slice(&dl_user, &mut u_buf);
                         if dl_answered.load(Ordering::Relaxed) {
                             mix_pcm_saturating(&a_buf, &u_buf, &mut mixed);
+                            if let Ok(mut apm) = dl_apm.lock() {
+                                let (far_sq, far_n) = apm.feed_far_8k(&mixed);
+                                if let Ok(mut diag) = dl_diag.lock() {
+                                    diag.record_far(far_sq, far_n);
+                                }
+                            }
                         } else {
                             mixed.fill(0);
-                        }
-                        if let Ok(mut far) = dl_far.lock() {
-                            far.clear();
-                            far.extend_from_slice(&mixed);
                         }
                         let _ = tx_phone.try_send(mixed.clone());
                     }
@@ -385,17 +429,13 @@ impl BridgeCallManager {
             }
         });
 
-        // Task B: Process 8kHz uplink from phone -> DC block -> NLMS AEC -> 16kHz LiveKit track.
-        // While unanswered (dialing/ringing), emit clean 16kHz silence so ringback tones and
-        // carrier early-media never enter VAD/ASR while keeping the WebRTC track settled.
-        let ul_far = latest_far_end.clone();
+        // Task B: Process 8kHz uplink from phone via WebRTC AudioResampler + APM (AEC3+NS+HPF+AGC).
+        // While unanswered, emit clean 16kHz silence so ringback tones never enter VAD/ASR.
+        let ul_apm = apm_shared.clone();
+        let ul_diag = diag_shared.clone();
         let ul_answered = call_answered.clone();
         let ul_cancel = cancel.clone();
         let ul_task = tokio::spawn(async move {
-            let mut dc = DcBlocker::default();
-            let mut aec = NlmsEchoCanceller::new(256, 0.20);
-            let mut upsampler = Upsampler8kTo16k::new();
-            let mut clean_8k = Vec::with_capacity(160);
             let mut pcm_16k = Vec::with_capacity(320);
 
             loop {
@@ -403,17 +443,17 @@ impl BridgeCallManager {
                     _ = ul_cancel.cancelled() => None,
                     c = media.rx_from_phone_8k.recv() => c,
                 };
-                let Some(mut near_8k) = maybe_chunk else {
+                let Some(near_8k) = maybe_chunk else {
                     break;
                 };
                 if ul_answered.load(Ordering::Relaxed) {
-                    dc.process_in_place(&mut near_8k);
-                    let far_ref = ul_far
-                        .lock()
-                        .map(|g| g.clone())
-                        .unwrap_or_else(|_| vec![0i16; near_8k.len()]);
-                    aec.process_frame(&near_8k, &far_ref, &mut clean_8k);
-                    upsampler.process(&clean_8k, &mut pcm_16k);
+                    if let Ok(mut apm) = ul_apm.lock() {
+                        let (near_sq, out_sq, samples) = apm.process_near_8k(&near_8k, &mut pcm_16k);
+                        let errs = apm.apm_errors();
+                        if let Ok(mut diag) = ul_diag.lock() {
+                            diag.record_near_out(near_sq, out_sq, samples, errs);
+                        }
+                    }
                 } else {
                     pcm_16k.resize(near_8k.len() * 2, 0);
                     pcm_16k.fill(0);
@@ -427,6 +467,10 @@ impl BridgeCallManager {
                     };
                     let _ = uplink_source.capture_frame(&frame).await;
                 }
+            }
+            let errs = ul_apm.lock().map(|a| a.apm_errors()).unwrap_or(0);
+            if let Ok(mut diag) = ul_diag.lock() {
+                diag.flush_final(errs);
             }
         });
 

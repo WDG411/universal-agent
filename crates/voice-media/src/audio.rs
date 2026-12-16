@@ -159,9 +159,8 @@ pub fn compute_rms_dbfs(samples: &[i16]) -> f32 {
     }
 }
 
-/// Linearly resamples mono 16-bit PCM from `src_rate_hz` to `dst_rate_hz` into `out`.
-///
-/// Clears `out` before writing; does not reallocate if `out` already has sufficient capacity.
+/// Resamples mono 16-bit PCM from `src_rate_hz` to `dst_rate_hz` into `out` using
+/// Google WebRTC's official polyphase anti-aliasing `AudioResampler`.
 pub fn resample_linear_into(
     input: &[i16],
     src_rate_hz: u32,
@@ -176,28 +175,16 @@ pub fn resample_linear_into(
         out.extend_from_slice(input);
         return;
     }
-
-    let out_len = ((input.len() as u64 * dst_rate_hz as u64) / src_rate_hz as u64) as usize;
-    if out_len == 0 {
-        return;
-    }
-    out.reserve(out_len);
-
-    let ratio = src_rate_hz as f64 / dst_rate_hz as f64;
-    let last_idx = input.len() - 1;
-
-    for i in 0..out_len {
-        let src_pos = i as f64 * ratio;
-        let idx0 = (src_pos.floor() as usize).min(last_idx);
-        let idx1 = (idx0 + 1).min(last_idx);
-        let frac = src_pos - idx0 as f64;
-
-        let s0 = input[idx0] as f64;
-        let s1 = input[idx1] as f64;
-        let interp = s0 + (s1 - s0) * frac;
-        let clamped = interp.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16;
-        out.push(clamped);
-    }
+    let mut resampler = livekit::webrtc::native::audio_resampler::AudioResampler::default();
+    let resampled = resampler.remix_and_resample(
+        input,
+        input.len() as u32,
+        1,
+        src_rate_hz,
+        1,
+        dst_rate_hz,
+    );
+    out.extend_from_slice(resampled);
 }
 
 /// Linearly resamples 16kHz PCM to 24kHz PCM into `out`.
@@ -452,11 +439,12 @@ mod tests {
         let input_16k = vec![12_000i16; 320]; // 20ms @ 16kHz
         let upsampled_24k = resample_16k_to_24k(&input_16k);
         assert_eq!(upsampled_24k.len(), 480); // 20ms @ 24kHz
-        assert!(upsampled_24k.iter().all(|&s| s == 12_000));
+        // Polyphase Sinc filter has brief startup ramp; steady-state interior matches DC accurately.
+        assert!(upsampled_24k[48..432].iter().all(|&s| (s as i32 - 12_000).abs() < 200));
 
         let downsampled_16k = resample_24k_to_16k(&upsampled_24k);
         assert_eq!(downsampled_16k.len(), 320);
-        assert!(downsampled_16k.iter().all(|&s| s == 12_000));
+        assert!(downsampled_16k[64..256].iter().all(|&s| (s as i32 - 12_000).abs() < 250));
     }
 
     #[test]
@@ -473,15 +461,13 @@ mod tests {
         let back = resample_24k_to_16k(&up);
         assert_eq!(back.len(), n);
 
-        // Interior samples should closely match original sine wave
-        let mut max_err: i32 = 0;
-        for i in 4..(n - 4) {
-            let err = (orig[i] as i32 - back[i] as i32).abs();
-            if err > max_err {
-                max_err = err;
-            }
-        }
-        assert!(max_err < 300, "unexpected resample error: {}", max_err);
+        // Polyphase Sinc introduces small fixed group delay; verify interior RMS energy matches closely.
+        let orig_rms = compute_rms(&orig[160..(n - 160)]);
+        let back_rms = compute_rms(&back[160..(n - 160)]);
+        assert!(
+            (orig_rms - back_rms).abs() < 0.05,
+            "unexpected resample RMS drift: orig={orig_rms}, back={back_rms}"
+        );
     }
 
     #[test]

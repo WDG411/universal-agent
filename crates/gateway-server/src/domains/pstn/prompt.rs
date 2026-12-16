@@ -35,7 +35,9 @@ const PSTN_PROTOCOL_BASE: &str = "\
 [通话底层协议]\n\
 - 仅输出可直接朗读的纯口语文本，不要输出 Markdown 符号、编号列表、括号旁白或表情符号。\n\
 - 听到语音导航提示按键（如“转人工请按0”）时，直接输出 `[DTMF:0]`（仅限 `0-9`、`*`、`#`），不要朗读方括号。\n\
-- 说完道别语准备挂断时，在句尾紧跟 `[END_CALL]`。";
+- 正常道别准备挂断时，在句尾紧跟 `[END_CALL]`。\n\
+- 若确认对方是运营商自动语音提示（空号、停机、关机、占线、无人接听、无法接通等），无需多说，直接输出 `[END_CALL:carrier]` 挂断。\n\
+- 若确认对方是语音信箱或手机 AI 通话秘书且本次无需留言，直接输出 `[END_CALL:voicemail]` 挂断。";
 
 /// Loads the effective L2 prompt from `system.settings['system_prompts']['pstn_outbound']`.
 pub async fn resolve_pstn_outbound_prompt(pg: Option<&PgClient>) -> String {
@@ -192,6 +194,7 @@ pub async fn generate_opening_line(
 }
 
 /// Assembles the full 4-layer System Prompt sent to `voice-media` for an outbound PSTN call.
+#[allow(clippy::too_many_arguments)]
 pub fn assemble_pstn_system_prompt(
     l2_template: &str,
     persona: &PstnPersona,
@@ -200,6 +203,7 @@ pub fn assemble_pstn_system_prompt(
     objective: &str,
     extra_context: &str,
     opening_line: &str,
+    contact_profile: Option<(&str, &str)>,
 ) -> String {
     let mut sections: Vec<String> = Vec::with_capacity(4);
 
@@ -231,11 +235,22 @@ pub fn assemble_pstn_system_prompt(
         format!("- 呼叫对象：{target_desc}"),
         format!("- 本次通话目标：{}", objective.trim()),
     ];
+    if let Some((rel, notes)) = contact_profile {
+        if !rel.trim().is_empty() {
+            call_lines.push(format!("- 与对方关系：{}", rel.trim()));
+        }
+        if !notes.trim().is_empty() {
+            call_lines.push(format!("- 对方专属备注：{}", notes.trim()));
+        }
+    }
     if !extra_context.trim().is_empty() {
         call_lines.push(format!("- 临场补充说明：{}", extra_context.trim()));
     }
     if !opening_line.trim().is_empty() {
-        call_lines.push(format!("- 已设定的首句开场白：{}", opening_line.trim()));
+        call_lines.push(format!(
+            "- 开场白参考（若对方先开口，请顺着对方的话自然接续，不要生硬重复）：{}",
+            opening_line.trim()
+        ));
     }
     sections.push(format!("[本次通话简报]\n{}", call_lines.join("\n")));
 
@@ -289,10 +304,13 @@ mod tests {
             "快递放门口",
             "没人在家别按门铃",
             "喂张师傅你好，快递放门口就行。",
+            Some(("顺丰快递员", "默认放鞋柜")),
         );
         assert!(prompt.contains("[我的分身档案]"));
         assert!(prompt.contains("我的自称：小王"));
         assert!(prompt.contains("住润园3栋2单元"));
+        assert!(prompt.contains("与对方关系：顺丰快递员"));
+        assert!(prompt.contains("对方专属备注：默认放鞋柜"));
         assert!(prompt.contains("临场补充说明：没人在家别按门铃"));
         assert!(prompt.contains("[END_CALL]"));
         assert!(prompt.contains("[DTMF:0]"));

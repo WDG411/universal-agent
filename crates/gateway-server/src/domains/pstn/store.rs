@@ -14,7 +14,7 @@ use tokio::sync::OnceCell;
 
 use crate::pg::{PgClient, PgRow};
 
-use super::policy::PstnCallProposal;
+use super::policy::{ActivePstnCallRecord, PstnCallProposal};
 
 static PSTN_SCHEMA_READY: OnceCell<()> = OnceCell::const_new();
 
@@ -207,13 +207,13 @@ fn is_uuid_like(raw: &str) -> bool {
     true
 }
 
-fn uuid_param(opt: Option<&str>) -> &str {
+pub(super) fn uuid_param(opt: Option<&str>) -> &str {
     opt.map(str::trim)
         .filter(|s| is_uuid_like(s))
         .unwrap_or("")
 }
 
-fn row_to_persona(row: &PgRow) -> PstnPersona {
+pub(super) fn row_to_persona(row: &PgRow) -> PstnPersona {
     PstnPersona {
         id: row.get("id").map(ToString::to_string),
         name: row.get_str("name"),
@@ -470,35 +470,90 @@ pub async fn mark_call_ended(
     duration_ms: u64,
     turn_count: usize,
     summary: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     ensure_pstn_schema(pg).await?;
     let final_status = if state == "failed" { "failed" } else { "ended" };
     let dur_i64 = i64::try_from(duration_ms).unwrap_or(i64::MAX);
     let turns_i32 = i32::try_from(turn_count).unwrap_or(i32::MAX);
     let clean_reason: String = reason.trim().chars().take(64).collect();
-    pg.execute_params(
-        "UPDATE conversation.pstn_calls \
-         SET status = $1, end_reason = $2, duration_ms = GREATEST(duration_ms, $3), \
-             turn_count = GREATEST(turn_count, $4), summary = $5, ended_at = now() \
-         WHERE call_id = $6",
-        &[
-            &final_status,
-            &clean_reason,
-            &dur_i64,
-            &turns_i32,
-            &summary,
-            &call_id,
-        ],
-    )
-    .await?;
-    let meta = serde_json::json!({
-        "state": final_status,
-        "reason": clean_reason,
-        "duration_ms": dur_i64,
-    })
-    .to_string();
-    let _ = append_call_event(pg, call_id, "state_change", "system", final_status, &meta).await;
-    Ok(())
+    let updated = pg
+        .query_params(
+            "UPDATE conversation.pstn_calls \
+             SET status = $1, end_reason = $2, duration_ms = GREATEST(duration_ms, $3), \
+                 turn_count = GREATEST(turn_count, $4), summary = $5, ended_at = now() \
+             WHERE call_id = $6 AND ended_at IS NULL \
+             RETURNING id::text AS id",
+            &[
+                &final_status,
+                &clean_reason,
+                &dur_i64,
+                &turns_i32,
+                &summary,
+                &call_id,
+            ],
+        )
+        .await?;
+    let claimed = !updated.is_empty();
+    if claimed {
+        let meta = serde_json::json!({
+            "state": final_status,
+            "reason": clean_reason,
+            "duration_ms": dur_i64,
+        })
+        .to_string();
+        let _ = append_call_event(pg, call_id, "state_change", "system", final_status, &meta).await;
+    }
+    Ok(claimed)
+}
+
+pub async fn count_recent_calls_for_rate_limit(
+    pg: &PgClient,
+    user_id: i64,
+) -> Result<(i64, i64), String> {
+    ensure_pstn_schema(pg).await?;
+    let rows = pg
+        .query_params(
+            "SELECT \
+               COUNT(*) FILTER (WHERE started_at >= now() - interval '1 minute')::bigint AS per_min, \
+               COUNT(*) FILTER (WHERE started_at >= now() - interval '1 hour')::bigint AS per_hour \
+             FROM conversation.pstn_calls \
+             WHERE user_id = $1 AND started_at IS NOT NULL",
+            &[&user_id],
+        )
+        .await?;
+    let row = rows.first();
+    Ok((
+        row.and_then(|r| r.get_i64("per_min")).unwrap_or(0),
+        row.and_then(|r| r.get_i64("per_hour")).unwrap_or(0),
+    ))
+}
+
+pub async fn find_call_by_call_id(
+    pg: &PgClient,
+    call_id: &str,
+) -> Result<Option<ActivePstnCallRecord>, String> {
+    ensure_pstn_schema(pg).await?;
+    let rows = pg
+        .query_params(
+            "SELECT call_id, user_id, thread_id::text AS thread_id, room_name, \
+             phone_number, contact_name, objective, (ended_at IS NOT NULL) AS is_ended \
+             FROM conversation.pstn_calls WHERE call_id = $1 LIMIT 1",
+            &[&call_id],
+        )
+        .await?;
+    let Some(r) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(ActivePstnCallRecord {
+        call_id: r.get_str("call_id"),
+        user_id: r.get_i64("user_id").map(|u| u.to_string()).unwrap_or_default(),
+        thread_id: r.get_str("thread_id"),
+        room_name: r.get_str("room_name"),
+        phone_number: r.get_str("phone_number"),
+        contact_name: r.get_str("contact_name"),
+        objective: r.get_str("objective"),
+        summary_archived: r.get_bool("is_ended"),
+    }))
 }
 
 pub async fn append_call_event(

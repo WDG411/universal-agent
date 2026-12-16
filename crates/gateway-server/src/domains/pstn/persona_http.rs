@@ -7,7 +7,7 @@ use super::store::{
     get_default_persona, list_recent_calls, upsert_default_persona, PstnPersona, UpsertPersonaInput,
 };
 
-fn format_persona_json(p: &PstnPersona) -> String {
+pub(super) fn format_persona_json(p: &PstnPersona) -> String {
     format!(
         r#"{{"id":{},"name":{},"self_name":{},"speaking_style":{},"background":{},"default_voice_id":{},"default_speed":{:.2},"is_default":{},"updated_at":{}}}"#,
         json_opt_string(p.id.as_deref()),
@@ -23,10 +23,19 @@ fn format_persona_json(p: &PstnPersona) -> String {
 }
 
 impl GatewayApp {
-    pub(super) async fn load_user_pstn_persona(&self, user_id: &str) -> PstnPersona {
+    pub(super) async fn load_user_pstn_persona(
+        &self,
+        user_id: &str,
+        persona_id: Option<&str>,
+    ) -> PstnPersona {
         let (Some(ref pg), Ok(uid)) = (self.pg.as_ref(), user_id.trim().parse::<i64>()) else {
             return PstnPersona::empty_default();
         };
+        if let Some(pid) = persona_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(Some(found)) = super::assets_store::get_persona_by_id(pg, uid, pid).await {
+                return found;
+            }
+        }
         get_default_persona(pg, uid)
             .await
             .unwrap_or_else(|_| PstnPersona::empty_default())
