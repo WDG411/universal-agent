@@ -48,6 +48,7 @@ export interface UseVoiceCallControllerResult {
   stop: (message?: string) => void;
   toggleMute: () => void;
   interrupt: () => void;
+  resumeAudioPlayback: () => Promise<void>;
 }
 
 const VOICE_SETTINGS_CHANGED = '语音设置已变化，请检查模型和音色，再开启语音通话';
@@ -64,6 +65,7 @@ export function useVoiceCallController({
   const mutedRef = useRef(false);
   const startingRef = useRef(false);
   const activeSelectionRef = useRef<VoiceSelection | null>(null);
+  const lastConfigSignatureRef = useRef<string | null>(null);
   const activeAdapterRef = useRef<VoiceTransportAdapter | null>(null);
   const callSessionAbortRef = useRef<AbortController | null>(null);
   const callThreadIdRef = useRef<string | undefined>(threadId);
@@ -82,6 +84,7 @@ export function useVoiceCallController({
     startingRef.current = false;
     activeAdapterRef.current = null;
     activeSelectionRef.current = null;
+    lastConfigSignatureRef.current = null;
     mutedRef.current = false;
     callSessionAbortRef.current = null;
   }, []);
@@ -136,6 +139,7 @@ export function useVoiceCallController({
     (message?: string) => {
       startingRef.current = false;
       activeSelectionRef.current = null;
+      lastConfigSignatureRef.current = null;
       callSessionAbortRef.current?.abort();
       callSessionAbortRef.current = null;
       mutedRef.current = false;
@@ -154,8 +158,12 @@ export function useVoiceCallController({
   }, []);
 
   const interrupt = useCallback(() => {
-    dispatch({ type: 'INTERRUPT' });
+    dispatch({ type: 'INTERRUPT', hint: '已手动打断' });
     activeAdapterRef.current?.interrupt();
+  }, []);
+
+  const resumeAudioPlayback = useCallback(async () => {
+    await activeAdapterRef.current?.resumeAudioPlayback();
   }, []);
 
   // 从一个已有会话切换到另一个会话时自动挂断通话；草稿态首次发声建会话时保持连续通话
@@ -174,20 +182,52 @@ export function useVoiceCallController({
     return undefined;
   }, [stop, threadId]);
 
+  // 通话中支持热更新音色/语速/知识库/模型（对齐 Android session_start），仅在 ASR 变化或音色失效时自动挂断
   useEffect(() => {
     const expected = activeSelectionRef.current;
-    if (state.connectionPhase === 'off' || !expected || matchesVoiceSelection(expected, { asrId, voiceId })) {
+    const adapter = activeAdapterRef.current;
+    if (state.connectionPhase !== 'active' || !expected || !adapter) {
       return;
     }
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled || activeSelectionRef.current !== expected || selectionIsCurrent(expected)) return;
-      stop(VOICE_SETTINGS_CHANGED);
+    const asrChanged = expected.asrId !== asrId;
+    const target = voiceId
+      ? voicePlaybackTarget(queryClient.getQueryData(voiceConfigurationKey(accountId)), voiceId)
+      : undefined;
+    if (asrChanged || !voiceId || !target) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (cancelled || activeSelectionRef.current !== expected || selectionIsCurrent(expected)) return;
+        stop(VOICE_SETTINGS_CHANGED);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const activeThreadId = callThreadIdRef.current;
+    if (!activeThreadId) return;
+    const configSignature = JSON.stringify({
+      threadId: activeThreadId,
+      voiceId,
+      speed,
+      kbIds,
+      models,
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [asrId, selectionIsCurrent, state.connectionPhase, stop, voiceId]);
+    if (lastConfigSignatureRef.current === configSignature) {
+      return undefined;
+    }
+    lastConfigSignatureRef.current = configSignature;
+    const nextSelection: VoiceSelection = { asrId, voiceId, speed };
+    activeSelectionRef.current = nextSelection;
+    adapter.updateSessionConfig({
+      threadId: activeThreadId,
+      voiceId: target.voice_id,
+      systemModelId: target.system_model_id,
+      speed,
+      kbIds,
+      models,
+    });
+    return undefined;
+  }, [accountId, asrId, kbIds, models, queryClient, selectionIsCurrent, speed, state.connectionPhase, stop, voiceId]);
 
   const start = useCallback(async () => {
     if (startingRef.current || activeAdapterRef.current) {
@@ -227,6 +267,13 @@ export function useVoiceCallController({
     try {
       const activeThreadId = await resolveThreadId();
       if (callAbort.signal.aborted || !isCurrent()) return;
+      lastConfigSignatureRef.current = JSON.stringify({
+        threadId: activeThreadId,
+        voiceId,
+        speed,
+        kbIds,
+        models,
+      });
       activeAdapterRef.current = liveKitAdapter;
       dispatch({ type: 'START_CONNECTING', transport: liveKitAdapter.kind });
       const result = await liveKitAdapter.start(
@@ -287,5 +334,6 @@ export function useVoiceCallController({
     stop,
     toggleMute,
     interrupt,
+    resumeAudioPlayback,
   };
 }

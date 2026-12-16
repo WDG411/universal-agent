@@ -49,6 +49,7 @@ export const VoiceControls = memo(function VoiceControls({
     stop,
     toggleMute,
     interrupt,
+    resumeAudioPlayback,
   } = useVoiceCallController({
     accountId,
     threadId,
@@ -104,6 +105,7 @@ export const VoiceControls = memo(function VoiceControls({
               kbCount={kbIds.length}
               onToggleMute={toggleMute}
               onManualInterrupt={interrupt}
+              onResumeAudioPlayback={() => void resumeAudioPlayback()}
               onOpenSettings={handleOpenSettings}
               onHangUp={handleHangUp}
             />

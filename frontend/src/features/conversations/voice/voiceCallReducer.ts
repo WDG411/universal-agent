@@ -5,6 +5,8 @@
 
 export type ActiveVoiceTransport = 'webrtc';
 
+export type VoiceConnectionQuality = 'excellent' | 'good' | 'poor' | 'lost' | 'unknown';
+
 export type VoiceCallConnectionPhase = 'off' | 'connecting' | 'reconnecting' | 'active';
 
 export type VoiceCallPhaseState =
@@ -30,6 +32,10 @@ export interface VoiceCallState {
   bargeInHint?: string;
   lastTranscript: string;
   assistantCaption: string;
+  connectionQuality?: VoiceConnectionQuality;
+  audioPlaybackBlocked: boolean;
+  lastTtfaMs?: number;
+  lastE2eMs?: number;
   error?: string;
 }
 
@@ -48,7 +54,10 @@ export type VoiceCallAction =
   | { type: 'SET_ASSISTANT_CAPTION'; text: string }
   | { type: 'APPEND_ASSISTANT_CAPTION'; chunk: string }
   | { type: 'RESET_CAPTIONS' }
-  | { type: 'INTERRUPT' }
+  | { type: 'INTERRUPT'; hint?: string }
+  | { type: 'SET_CONNECTION_QUALITY'; quality?: VoiceConnectionQuality }
+  | { type: 'SET_AUDIO_PLAYBACK_BLOCKED'; blocked: boolean }
+  | { type: 'SET_TURN_METRICS'; ttfaMs?: number; e2eMs?: number }
   | { type: 'SET_ERROR'; error?: string }
   | { type: 'HANG_UP'; error?: string };
 
@@ -87,6 +96,10 @@ export const initialVoiceCallState: VoiceCallState = withDerivedPhase({
   bargeInHint: undefined,
   lastTranscript: '',
   assistantCaption: '',
+  connectionQuality: undefined,
+  audioPlaybackBlocked: false,
+  lastTtfaMs: undefined,
+  lastE2eMs: undefined,
   error: undefined,
 });
 
@@ -107,6 +120,10 @@ export function voiceCallReducer(
         bargeInHint: undefined,
         lastTranscript: '',
         assistantCaption: '',
+        connectionQuality: undefined,
+        audioPlaybackBlocked: false,
+        lastTtfaMs: undefined,
+        lastE2eMs: undefined,
         error: undefined,
       });
 
@@ -138,6 +155,7 @@ export function voiceCallReducer(
       return withDerivedPhase({
         ...state,
         connectionPhase: action.connectionPhase,
+        ...(action.connectionPhase === 'active' ? { error: undefined } : {}),
       });
 
     case 'RECONNECTING':
@@ -206,7 +224,7 @@ export function voiceCallReducer(
       return withDerivedPhase({
         ...state,
         checkingBargeIn: true,
-        bargeInHint: action.hint,
+        bargeInHint: action.hint ?? '已暂停播报',
       });
     }
 
@@ -214,6 +232,7 @@ export function voiceCallReducer(
       if (state.phase !== 'checking_barge_in') return state;
       return withDerivedPhase({
         ...state,
+        aiPlaying: true,
         checkingBargeIn: false,
         bargeInHint: undefined,
       });
@@ -250,10 +269,32 @@ export function voiceCallReducer(
     case 'INTERRUPT':
       return withDerivedPhase({
         ...state,
+        userSpeaking: false,
         aiStreaming: false,
         aiPlaying: false,
         checkingBargeIn: false,
-        bargeInHint: undefined,
+        bargeInHint: action.hint,
+      });
+
+    case 'SET_CONNECTION_QUALITY':
+      if (state.connectionQuality === action.quality) return state;
+      return withDerivedPhase({
+        ...state,
+        connectionQuality: action.quality,
+      });
+
+    case 'SET_AUDIO_PLAYBACK_BLOCKED':
+      if (state.audioPlaybackBlocked === action.blocked) return state;
+      return withDerivedPhase({
+        ...state,
+        audioPlaybackBlocked: action.blocked,
+      });
+
+    case 'SET_TURN_METRICS':
+      return withDerivedPhase({
+        ...state,
+        lastTtfaMs: action.ttfaMs ?? state.lastTtfaMs,
+        lastE2eMs: action.e2eMs ?? state.lastE2eMs,
       });
 
     case 'SET_ERROR':
@@ -273,6 +314,10 @@ export function voiceCallReducer(
         aiPlaying: false,
         checkingBargeIn: false,
         bargeInHint: undefined,
+        connectionQuality: undefined,
+        audioPlaybackBlocked: false,
+        lastTtfaMs: undefined,
+        lastE2eMs: undefined,
         error: action.error,
       });
   }

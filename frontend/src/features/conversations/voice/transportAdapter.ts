@@ -18,6 +18,15 @@ export type VoiceTransportStartResult =
   | { ok: true }
   | { ok: false; message: string };
 
+export interface VoiceSessionConfigUpdate {
+  threadId: string;
+  voiceId?: string;
+  systemModelId?: string;
+  speed: number;
+  kbIds: string[];
+  models: ModelSelections;
+}
+
 export interface VoiceTransportAdapter {
   readonly kind: ActiveVoiceTransport;
   readonly label: string;
@@ -29,6 +38,8 @@ export interface VoiceTransportAdapter {
   stop: () => void;
   setMuted: (muted: boolean) => void;
   interrupt: () => void;
+  updateSessionConfig: (config: VoiceSessionConfigUpdate) => void;
+  resumeAudioPlayback: () => Promise<void>;
 }
 
 export interface LiveKitAdapterDeps {
@@ -39,6 +50,8 @@ export interface LiveKitAdapterDeps {
   stop: () => void;
   setMuted: (muted: boolean) => void;
   interrupt: () => void;
+  updateSessionConfig: (config: VoiceSessionConfigUpdate) => void;
+  resumeAudioPlayback: () => Promise<void>;
 }
 
 export class LiveKitTransportAdapter implements VoiceTransportAdapter {
@@ -71,5 +84,13 @@ export class LiveKitTransportAdapter implements VoiceTransportAdapter {
 
   interrupt(): void {
     this.deps.interrupt();
+  }
+
+  updateSessionConfig(config: VoiceSessionConfigUpdate): void {
+    this.deps.updateSessionConfig(config);
+  }
+
+  resumeAudioPlayback(): Promise<void> {
+    return this.deps.resumeAudioPlayback();
   }
 }

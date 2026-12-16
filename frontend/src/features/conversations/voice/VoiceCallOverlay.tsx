@@ -2,12 +2,21 @@
 
 import { useState } from 'react';
 import { motion } from 'motion/react';
-import { Captions, CaptionsOff, Mic, MicOff, PhoneOff, Settings2, Square } from 'lucide-react';
+import { Captions, CaptionsOff, Mic, MicOff, PhoneOff, Settings2, Square, Volume2 } from 'lucide-react';
 import { ThemeToggleButton } from '@/shared/components/ui/ThemeToggleButton';
 import { cn } from '@/shared/lib/cn';
-import type { VoiceCallPhaseState, VoiceCallState } from './voiceCallReducer';
+import type { VoiceCallPhaseState, VoiceCallState, VoiceConnectionQuality } from './voiceCallReducer';
 
 type ActiveVoiceVisualState = Exclude<VoiceCallPhaseState, 'off'>;
+
+const QUALITY_BADGE: Partial<
+  Record<VoiceConnectionQuality, { label: string; className: string }>
+> = {
+  excellent: { label: '信号极佳', className: 'border-success/30 bg-success/12 text-success' },
+  good: { label: '信号良好', className: 'border-outline-variant bg-surface-container-low text-on-surface-variant' },
+  poor: { label: '网络较弱', className: 'border-warning/35 bg-warning/15 text-warning' },
+  lost: { label: '连接中断', className: 'border-error/35 bg-error-container text-on-error-container' },
+};
 
 interface VoiceCallOverlayProps {
   state: VoiceCallState;
@@ -17,6 +26,7 @@ interface VoiceCallOverlayProps {
   kbCount: number;
   onToggleMute: () => void;
   onManualInterrupt: () => void;
+  onResumeAudioPlayback?: () => void;
   onOpenSettings: () => void;
   onHangUp: () => void;
 }
@@ -83,10 +93,12 @@ export function VoiceCallOverlay({
   kbCount,
   onToggleMute,
   onManualInterrupt,
+  onResumeAudioPlayback,
   onOpenSettings,
   onHangUp,
 }: VoiceCallOverlayProps) {
   const [showCaptions, setShowCaptions] = useState(true);
+  const qualityBadge = state.connectionQuality ? QUALITY_BADGE[state.connectionQuality] : undefined;
   const visualState: ActiveVoiceVisualState =
     state.phase === 'off' ? 'listening_idle' : state.phase;
   const meta = STATE_META[visualState];
@@ -147,6 +159,11 @@ export function VoiceCallOverlay({
           {transportLabel && (
             <span className="rounded-full border border-success/30 bg-success/12 px-2.5 py-1 text-[11px] font-medium text-success">
               {transportLabel}
+            </span>
+          )}
+          {qualityBadge && (
+            <span className={cn('rounded-full border px-2.5 py-1 text-[11px] font-medium', qualityBadge.className)}>
+              {qualityBadge.label}
             </span>
           )}
           {kbCount > 0 && (
@@ -220,6 +237,16 @@ export function VoiceCallOverlay({
       {/* 底部状态指示点 + 圆形控制坞 */}
       <footer className="flex flex-col items-center gap-5 px-6 pb-[max(2rem,env(safe-area-inset-bottom))] pt-4">
         <div className="flex flex-col items-center gap-1.5 text-center">
+          {state.audioPlaybackBlocked && onResumeAudioPlayback && (
+            <button
+              type="button"
+              onClick={onResumeAudioPlayback}
+              className="mb-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-warning/40 bg-warning/18 px-3.5 py-1.5 text-xs font-medium text-on-surface transition-colors hover:bg-warning/28"
+            >
+              <Volume2 className="size-3.5" />
+              浏览器已静音，点击恢复扬声器声音
+            </button>
+          )}
           {state.bargeInHint && (
             <span className="mb-1 inline-flex items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3 py-1 text-xs font-medium text-primary">
               {state.bargeInHint}

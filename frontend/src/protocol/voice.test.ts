@@ -263,4 +263,75 @@ describe('decodeVoiceDataChannelEvent', () => {
     expect(decodeVoiceDataChannelEvent(JSON.stringify({ type: 'vad_state', speaking: 'yes' }))).toBeNull();
     expect(decodeVoiceDataChannelEvent(JSON.stringify({ vad_state: { speaking: 1 } }))).toBeNull();
   });
+
+  it('decodes extended telemetry fields from voice-media proto3 payloads', () => {
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 20,
+          timestamp_ms: 1734150002000,
+          session_ready: { session_id: 's-2', output_sample_rate: 24000 },
+        }),
+      ),
+    ).toEqual({
+      seq: 20,
+      timestamp_ms: 1734150002000,
+      type: 'session_ready',
+      thread_id: undefined,
+      session_id: 's-2',
+      output_sample_rate: 24000,
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 21,
+          timestamp_ms: 1734150002100,
+          vad_state: { speaking: true, amplitude: 0.45, turn_complete_prob: 0.82 },
+        }),
+      ),
+    ).toEqual({
+      seq: 21,
+      timestamp_ms: 1734150002100,
+      type: 'vad_state',
+      speaking: true,
+      amplitude: 0.45,
+      turn_complete_prob: 0.82,
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 22,
+          timestamp_ms: 1734150002200,
+          soft_pause: { turn_id: 't-3', fade_out_ms: 30 },
+        }),
+      ),
+    ).toEqual({
+      seq: 22,
+      timestamp_ms: 1734150002200,
+      type: 'soft_pause',
+      turn_id: 't-3',
+      reason: undefined,
+      fade_out_ms: 30,
+    });
+
+    expect(
+      decodeVoiceDataChannelEvent(
+        JSON.stringify({
+          seq: 23,
+          timestamp_ms: 1734150002300,
+          turn_done: { turn_id: 't-3', ttfa_ms: 210, e2e_ms: 1450 },
+        }),
+      ),
+    ).toEqual({
+      seq: 23,
+      timestamp_ms: 1734150002300,
+      type: 'turn_done',
+      turn_id: 't-3',
+      status: undefined,
+      ttfa_ms: 210,
+      e2e_ms: 1450,
+    });
+  });
 });

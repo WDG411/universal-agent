@@ -55,14 +55,14 @@ interface VoiceDataChannelEnvelopeMeta {
 
 export type VoiceDataChannelEvent = VoiceDataChannelEnvelopeMeta &
   (
-    | { type: 'session_ready'; thread_id?: string; session_id?: string }
+    | { type: 'session_ready'; thread_id?: string; session_id?: string; output_sample_rate?: number }
     | { type: 'turn_start'; turn_id?: string }
-    | { type: 'vad_state'; speaking: boolean; amplitude?: number }
+    | { type: 'vad_state'; speaking: boolean; amplitude?: number; turn_complete_prob?: number }
     | { type: 'transcript_partial'; turn_id?: string; text: string }
     | { type: 'transcript_final'; turn_id?: string; text: string }
     | { type: 'assistant_token'; turn_id?: string; message_id?: string; content: string }
-    | { type: 'turn_done'; turn_id?: string; status?: string }
-    | { type: 'soft_pause'; turn_id?: string; reason?: string }
+    | { type: 'turn_done'; turn_id?: string; status?: string; ttfa_ms?: number; e2e_ms?: number }
+    | { type: 'soft_pause'; turn_id?: string; reason?: string; fade_out_ms?: number }
     | { type: 'hard_cancel'; turn_id?: string; reason?: string }
     | { type: 'resume_playback'; turn_id?: string; reason?: string }
     | { type: 'error'; turn_id?: string; code?: string; message?: string }
@@ -89,13 +89,16 @@ function decodeOneofPayload(
   const turn_id = asOptionalString(payload.turn_id) ?? rootTurnId;
 
   switch (kind) {
-    case 'session_ready':
+    case 'session_ready': {
+      const outputSampleRate = asOptionalInt(payload.output_sample_rate);
       return {
         ...meta,
         type: 'session_ready',
         thread_id: asOptionalString(payload.thread_id),
         session_id: asOptionalString(payload.session_id),
+        ...(outputSampleRate !== undefined ? { output_sample_rate: outputSampleRate } : {}),
       };
+    }
     case 'turn_start':
       return {
         ...meta,
@@ -108,11 +111,13 @@ function decodeOneofPayload(
       } else if (payload.speaking !== undefined && typeof payload.speaking !== 'boolean') {
         return null;
       }
+      const turnCompleteProb = asOptionalNumber(payload.turn_complete_prob);
       return {
         ...meta,
         type: 'vad_state',
         speaking: payload.speaking === true,
         amplitude: asOptionalNumber(payload.amplitude) ?? asOptionalNumber(payload.energy),
+        ...(turnCompleteProb !== undefined ? { turn_complete_prob: turnCompleteProb } : {}),
       };
     }
     case 'transcript_partial': {
@@ -147,20 +152,28 @@ function decodeOneofPayload(
         content,
       };
     }
-    case 'turn_done':
+    case 'turn_done': {
+      const ttfaMs = asOptionalInt(payload.ttfa_ms);
+      const e2eMs = asOptionalInt(payload.e2e_ms);
       return {
         ...meta,
         type: 'turn_done',
         turn_id,
         status: asOptionalString(payload.status) ?? asOptionalString(payload.reason),
+        ...(ttfaMs !== undefined ? { ttfa_ms: ttfaMs } : {}),
+        ...(e2eMs !== undefined ? { e2e_ms: e2eMs } : {}),
       };
-    case 'soft_pause':
+    }
+    case 'soft_pause': {
+      const fadeOutMs = asOptionalInt(payload.fade_out_ms);
       return {
         ...meta,
         type: 'soft_pause',
         turn_id,
         reason: asOptionalString(payload.reason) ?? asOptionalString(payload.hint),
+        ...(fadeOutMs !== undefined ? { fade_out_ms: fadeOutMs } : {}),
       };
+    }
     case 'hard_cancel':
       return {
         ...meta,

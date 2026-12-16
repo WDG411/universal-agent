@@ -161,4 +161,40 @@ describe('voiceCallReducer', () => {
     expect(state.lastTranscript).toBe('');
     expect(state.assistantCaption).toBe('');
   });
+
+  it('tracks connection quality, autoplay block, turn metrics, and interrupt hints aligned with Android', () => {
+    let state = activeCallState();
+    state = voiceCallReducer(state, { type: 'SET_CONNECTION_QUALITY', quality: 'poor' });
+    state = voiceCallReducer(state, { type: 'SET_AUDIO_PLAYBACK_BLOCKED', blocked: true });
+    state = voiceCallReducer(state, { type: 'SET_TURN_METRICS', ttfaMs: 180, e2eMs: 1240 });
+    expect(state.connectionQuality).toBe('poor');
+    expect(state.audioPlaybackBlocked).toBe(true);
+    expect(state.lastTtfaMs).toBe(180);
+    expect(state.lastE2eMs).toBe(1240);
+
+    // SOFT_PAUSE provides default hint when reason is omitted, RESUME_PLAYBACK restores speaking
+    state = voiceCallReducer(state, { type: 'SET_AI_STREAMING', streaming: true });
+    state = voiceCallReducer(state, { type: 'SOFT_PAUSE' });
+    expect(state.phase).toBe('checking_barge_in');
+    expect(state.bargeInHint).toBe('已暂停播报');
+
+    state = voiceCallReducer(state, { type: 'RESUME_PLAYBACK' });
+    expect(state.phase).toBe('speaking');
+    expect(state.aiPlaying).toBe(true);
+    expect(state.bargeInHint).toBeUndefined();
+
+    // INTERRUPT clears userSpeaking and preserves explicit hint
+    state = voiceCallReducer(state, { type: 'SET_USER_SPEAKING', speaking: true });
+    state = voiceCallReducer(state, { type: 'INTERRUPT', hint: '已打断' });
+    expect(state.userSpeaking).toBe(false);
+    expect(state.aiPlaying).toBe(false);
+    expect(state.bargeInHint).toBe('已打断');
+
+    // HANG_UP resets quality, playback block, and metrics
+    state = voiceCallReducer(state, { type: 'HANG_UP' });
+    expect(state.connectionQuality).toBeUndefined();
+    expect(state.audioPlaybackBlocked).toBe(false);
+    expect(state.lastTtfaMs).toBeUndefined();
+    expect(state.lastE2eMs).toBeUndefined();
+  });
 });
