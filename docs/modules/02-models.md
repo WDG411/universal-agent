@@ -1,7 +1,7 @@
 # 02 模型目录与上游路由模块（Model Catalog & Upstream Routing）设计文档
 
-> **文档版本**：2026-12-13  
-> **基线对照**：历史基线 `f5a4fd9` × 数据库基线 `deploy/migrations/001_schema.sql` × 当前实现 `crates/gateway-server/src/{models,llm,pg_stores,http,crypto,lib}.rs` & `frontend/src/features/console/{ModelCatalogPanel,ModelConfigWorkspace,consoleApi}.*`
+> **文档版本**：2026-12-16（已全量落地 PostgreSQL + SEC-01/02 + SSRF + 百炼同步与连接测试）  
+> **基线对照**：历史基线 `f5a4fd9` × 数据库基线 `deploy/migrations/001_schema.sql` × 当前实现 `crates/gateway-server/src/{domains/models/*,infra/llm.rs,infra/ssrf.rs,core/crypto/*}` & `frontend/src/features/models/`
 
 ---
 
@@ -19,11 +19,11 @@
 ### 1.2 明确边界（不做什么）
 - **不负责对话历史落库、Agent Loop 编排与 RAG 检索逻辑**：对话与知识库模块仅通过本模块解析 `ResolvedModelTarget`（含协议策略、Base URL、解密后的 API Key 与生成参数）或调用上游客户端，不直接读写 `model_catalog.*` 表。
 - **不负责知识库物理重建与语音克隆执行**：当向量模型 `catalog_id` 变更或删除模型前，本模块通过插件化的引用守卫（`ModelReferenceGuard`）与重建钩子（`ModelReindexHook`）回调 `knowledge` / `voice` 域，保持模块解耦。
-- **不提供全局共享收费 API Key**：除用户自身配置的平台外，本模块不代管或分摊平台级商业 API Key（本地自托管免费 CosyVoice2 音色由 `voice` 模块独立治理）。
+- **不提供全局共享收费 API Key**：除用户自身配置的平台外，本模块不代管或分摊平台级商业 API Key（本地自托管免费克隆音色由 `voice` 模块与本地 GPU TTS 网关独立治理）。
 
 ### 1.3 对外提供的 Rust Trait / Service 接口与跨模块依赖
 
-#### 对外暴露的核心 Trait 与 Service（位于 `crates/gateway-server/src/models/` 与 `llm/`）
+#### 对外暴露的核心 Trait 与 Service（位于 `crates/gateway-server/src/domains/models/` 与 `infra/llm.rs`）
 ```rust
 /// 1. 目录持久化抽象（PG 实现：PgModelCatalogStore；单测实现：InMemoryModelCatalogStore）
 pub trait ModelCatalogStore: Send + Sync {
@@ -85,24 +85,18 @@ pub trait LlmProviderAdapter: Send + Sync {
 
 ---
 
-## 2. 历史实现继承与现状缺口对照
+## 2. 生产实现基线（已全量落地）
 
-下表逐项核对 `f5a4fd9`（`backend/app/modules/models/*`、`backend/app/infra/llm/*`、`backend/app/infra/model_quota.py`、`frontend/src/features/models/*`）与当前 Rust/React 实现及 `001_schema.sql` 的状态差异。
+以下能力均已在 `crates/gateway-server/src/domains/models/` 与 `infra/{llm,ssrf}.rs` 中完整实现：
 
-| 能力项 | 历史基线 `f5a4fd9` 实现 | 当前 Rust/React 现状 | 状态 | 缺口与整改要点 |
-|---|---|---|---|---|
-| **平台与模型 PG 持久化 + 零假模型** | `model_catalog.{platforms,models,role_bindings,revision}` 全量按 `user_id` 隔离，无硬编码假模型 | `PgModelCatalogStore` 已对接 `platforms`/`models`/`role_bindings`，`InMemoryModelCatalogStore` 初始为空，无假模型 | **已基本实现** | 存在**历史遗留双轨**：`crates/gateway-server/src/models.rs`（旧全局 `ModelService`/`InMemoryModelStore`）仍在 `lib.rs:136` 挂载但无业务路由调用，需彻底清理合并，避免维护两套模型抽象。 |
-| **SEC-01 API Key 加密落库** | `api_key_ciphertext bytea` 存 AES-256-GCM 密文；更换 `provider`/`base_url` 时强制重新输入或清除密钥（`MODEL_KEY_REENTRY_REQUIRED`） | `UserModelCatalogService` 已调用 `CipherEngine::encrypt_reversible` 存入 `api_key_ciphertext` | **部分实现** | 1) 更换 `provider` 或 `base_url` 时未强制要求重填/清除 API Key（存在将旧密钥误发往新地址的凭据泄露风险）；2) `handle_model_update`（`http.rs:1396`）在前端仅传 `{id, enabled}` 开关模型时，会把 `display_name`/`upstream_name`/`platform_id` 覆盖为空字符串导致 SQL 报错，需改为支持部分更新或独立 toggle 路由。 |
-| **SEC-02 可选信封下发** | `GET /api/models/list?include_secrets=true\|false` + `X-Client-Pubkey`；`false` 剥离密文，`true` 时缺公钥返 `null`，非法公钥返 `400 INVALID_CLIENT_PUBKEY` | `handle_models_console_list` 已实现 `include_secrets=true` 时校验 `X-Client-Pubkey` 并用 `wrap_optional_secret` 封装 | **部分实现** | 默认行为偏差：历史基线默认 `include_secrets=true`（按 `X-Client-Pubkey` Fail-Closed），当前仅当 query 显式包含 `include_secrets=true` 时返回；前端编辑平台时未展示/回填加密后的 Key 或安全占位状态。需统一参数语义与前端调用。 |
-| **出站 SSRF 校验与 Base URL 归一化** | `schemas.py` + `outbound_guard.py`：禁止 URL 含账密/query/fragment；生产环境拒绝回环/私网/链路本地/`.local`/`.internal`；自动补全裸主机 `https://`；百炼 `/api/v1` 或裸域自动归一化为 `/compatible-mode/v1`；请求前 DNS 解析后二次校验 IP | 当前 `pg_stores.rs` 与 `llm.rs` **完全无 SSRF 校验**，仅做 `trim`，直接将用户填写的 `base_url` 拼给 `curl` 发起请求 | **高危缺口（尚未迁移）** | 必须实现出站 SSRF 防护（写入口静态校验 + 请求前 DNS 解析 IP 校验，仅当 `provider == "ollama"` 且显式开启 `ALLOW_PRIVATE_OLLAMA` 或本地开发模式时允许私网回环），并补齐百炼 URL 自动归一化。 |
-| **多 Provider 与多模态上游适配** | `strategies.py` + `rerank.py`：支持 Ollama（`num_predict`、`think=false`）、DashScope（Chat `enable_thinking=false`、Embedding、原生 Cross-Encoder Rerank、ASR/TTS/Vision）、OpenAI、DeepSeek；支持 `reasoning_content` 与 `content` 分离流式返回 | `llm.rs` 仅通过外部进程 `curl` 实现单一 OpenAI 兼容 `/chat/completions`，**忽略 `disable_thinking`**、无 Embedding/Rerank/Vision 客户端、将 `reasoning_content` 直接混拼进 `content`、**全量收集完再一次性返回 SSE（伪流式）** | **部分实现（核心缺口）** | 1) 改为真异步/流式逐帧推送 SSE（严禁等上游结束才吐字）；2) 分离 `reasoning_delta` 与 `text_delta`；3) 按 Provider 透传 `disable_thinking`（DashScope `extra_body.enable_thinking=false`、Ollama `think: false`）；4) 补齐 Embedding 与 DashScope 原生 Rerank 适配器。 |
-| **`model_catalog.revision` 版本号与运行时缓存** | 每次写操作持 `revision` 行锁（`FOR UPDATE`），提交时 `version += 1` + `pg_notify('model_catalog_changed', user_id)`；读路径维护进程内 `ModelRegistry` 快照与单飞刷新锁 | 完全未使用 `model_catalog.revision` 表；每次 `/api/models/*` 与每次聊天都直查 PG 并重复解密 API Key | **尚未迁移** | 接入 `model_catalog.revision` 行锁序列化目录写操作，维护 `UserCatalogCache`（按 `user_id -> (version, Arc<UserCatalogSnapshot>)`），通过 PG `LISTEN` 或 Redis Pub/Sub 跨进程失效。 |
-| **跨领域引用守卫与向量代际 `catalog_id`** | `reference_guard.py`：删除/停用/改类型前检查 `roles`、`knowledge_bases`、`ingestion_jobs`、`voice_profiles`，冲突返 `409 MODEL_IN_USE` 及结构化 `detail`；支持 `force=true` 级联清理；修改向量模型 `upstream_name/platform_id/dimensions` 时重置 `catalog_id = uuid4()` 并触发重建钩子 | `delete_platform`/`delete_model` 直接静默删除 `role_bindings` 和 `models`，无引用检查，不更新 `catalog_id`，未读取/返回 `catalog_id` | **尚未迁移** | 补齐 `ModelReferenceGuard` 机制、删除平台前 `model_ids` 防竞态核对（`MODEL_PLATFORM_MODELS_CHANGED`）、向量空间变更时刷新 `catalog_id` 并返回 `reindex_documents`。 |
-| **百炼动态同步与免费额度追踪** | `bailian_service.py` + `bailian_catalog.py` + `model_quota.py`：一键导入百炼免费额度预设模型（严格大小写去重、初始化 `quota_total/unit/reset_policy/expires_at`）；查询百炼限流定价（Redis 缓存 30min + `force_refresh`）；运行期累加 `quota_used`，遇 `403 AllocationQuota.FreeTierOnly` 立即置 `quota_exhausted = true` | `http.rs:1145` 硬编码返回 `"quota_used":0,"quota_exhausted":false`；完全未迁移百炼一键导入、限流查询与额度熔断 | **尚未迁移** | 补齐 `models` 表额度 6 列读写、`quota_remaining` 计算字段、百炼导入与限流查询接口，以及上游调用后的异步额度记账与 `FreeTierOnly` 熔断。 |
-| **模型连接测试 / 探测** | 历史基线通过百炼查询与实际对话暴露故障，缺少独立统一的「测试连接」按钮与探活接口 | 当前无连接测试接口 | **新增高价值能力** | 新增 `POST /api/models/test-connection`：支持按 `platform_id`（调 `/models` 或轻量探活）或 `model_id`（发最小 `max_tokens=1` 请求 / 单句 embed / 单条 rerank）验证连通性、延迟与鉴权状态，错误原样透传便于排障。 |
-| **管理端路由权限缺陷** | 历史基线按 `user_id` 隔离个人模型目录，无无鉴权跨权风险 | `handle_admin_list_models` / `handle_admin_toggle_model`（`http.rs:1022,1043`）命名带 `/api/admin/models` 却未校验 `Admin` 权限且实际操作的是当前用户自己的模型 | **契约混乱** | 收敛统一路由：用户自管理全部走 `/api/models/*`；`/api/admin/models` 若保留则须校验 `console:access` 权限或明确废弃由前端统一迁移至 `/api/models/*`。 |
-
----
+| 能力项 | 生产实现机制 | 关键保障 |
+| :--- | :--- | :--- |
+| **多租户目录 PG 持久化与零假模型** | `PgModelCatalogStore`（`domains/models/catalog_pg.rs`）按 `user_id` 隔离管理 `platforms`、`models`、`role_bindings` 与 `revision` | 初始目录严格为空，未配置模型时显式返回 `400 NO_MODEL_CONFIGURED` |
+| **SEC-01 落库与 SEC-02 信封传输** | 平台 `api_key` 采用 AES-256-GCM 加密存 `api_key_ciphertext`；`GET /api/models/list` 强制校验 `X-Client-Pubkey` 封装 `enc:v1:...` | 缺公钥 Fail-Closed 返回 `null`，非法公钥返回 `400 INVALID_CLIENT_PUBKEY`；变更端点/提供商时校验密钥重填 |
+| **出站 SSRF 防护与 URL 归一化** | `infra/ssrf.rs` 在配置保存与请求前双重校验协议、域名与解析 IP，拦截回环/私网/云元数据网段，自动归一化 DashScope 兼容端点 | 仅显式配置允许的本地 Ollama 实例可豁免私网限制 |
+| **多 Provider 与多模态上游适配** | `infra/llm.rs` 原生异步流式适配 OpenAI、DeepSeek、DashScope、Ollama 与 Custom Provider，分离 `reasoning_content` 与 `content`，按需注入 `disable_thinking` | 覆盖 `chat`、`embedding`、`rerank`、`asr`、`tts`、`vision` 六类模型 |
+| **目录版本乐观锁与引用守卫** | 写操作通过 `model_catalog.revision` 行锁递增版本号；删除或停用模型前执行跨领域引用检查（`role_bindings`、`knowledge.bases`、`identity.voice_profiles`） | 存在活跃引用且未传 `force=true` 时返回 `409 MODEL_IN_USE`；向量空间变更自动刷新 `catalog_id` |
+| **百炼目录同步、连接测试与免费额度熔断** | `domains/models/bailian/{mod,presets}.rs` 支持百炼预设导入与额度同步；`POST /api/models/test-connection` 实测连通性；运行期累加 `quota_used` | 遇 `403 AllocationQuota.FreeTierOnly` 自动标记 `quota_exhausted = true` |
 
 ## 3. 数据模型与存储映射
 
@@ -290,19 +284,16 @@ pub trait LlmProviderAdapter: Send + Sync {
 1. **解析优先级**：显式 `requested_model_id`（精确匹配已启用 `chat` 模型的 `id` 或 `upstream_name`）→ 未指定时依次回退 `role_bindings['normal']` → `role_bindings['chitchat']` → 用户首个已启用 `chat` 模型 → 若仍为空则直接返回 `400 NO_MODEL_CONFIGURED`。
 2. **模型额度生命周期**：`UNLIMITED`（`quota_total IS NULL`）| `ACTIVE`（`quota_used < quota_total && !quota_exhausted`）→（每次成功调用累加 `usage.total_tokens` 或中英经验估算 `(len+1)/2`）→ 若上游返回 `403 AllocationQuota.FreeTierOnly` 或达到上限，立即转入 `EXHAUSTED`（`quota_exhausted = true`）并在前端置红提示。
 
-### 5.2 目标 Rust / React 代码文件拆分落点
+### 5.2 现役 Rust / React 代码落点
 
-- **Rust 后端（`crates/gateway-server/src/`）**：
-  - `models/mod.rs`：删除旧全局 `models.rs` 死代码，导出 `UserModelCatalogService`、`ModelCatalogError`、常量与 DTO。
-  - `models/store.rs` & `models/pg_store.rs`：`ModelCatalogStore` Trait、`PgModelCatalogStore`（含 `revision` 锁与额度 6 列）、`InMemoryModelCatalogStore`。
-  - `models/cache.rs`：`UserCatalogCache`（按 `user_id` 缓存解密后的 `UserCatalogSnapshot` + 版本号校验 + 单飞刷新）。
-  - `models/guard.rs`：`ModelReferenceGuard` Trait、`RoleBindingReferenceGuard` 与外部域插件注册表。
-  - `models/ssrf.rs`：静态 URL 规则校验、百炼端点归一化、DNS 解析后私网/链路本地/保留 IP 拦截。
-  - `models/bailian.rs`：百炼免费额度预设清单、一键导入、限流定价客户端与 Redis 缓存。
-  - `llm/mod.rs` & `llm/{openai_compat,dashscope,ollama,rerank,probe}.rs`：多 Provider 策略实现、真流式 SSE 转发（分离 `reasoning` 与 `content`）、Embedding/Rerank 客户端与连接探测器。
-  - `http/model_routes.rs`：拆出 `/api/models/*` 与 `/api/meta/models` 全部 HTTP 处理器。
+- **Rust 后端**：
+  - `crates/gateway-server/src/domains/models/http/{mod,mutations}.rs`：`/api/models/*` 与 `/api/meta/models` 路由处理。
+  - `crates/gateway-server/src/domains/models/catalog.rs` & `catalog_pg.rs`：`UserModelCatalogService`、`ModelCatalogStore` 与 PostgreSQL 仓储。
+  - `crates/gateway-server/src/domains/models/bailian/{mod,presets}.rs`：阿里云百炼目录同步与免费额度追踪。
+  - `crates/gateway-server/src/domains/models/ext/`：连接测试探测与跨模块引用守卫。
+  - `crates/gateway-server/src/infra/llm.rs` & `infra/ssrf.rs`：多协议上游推理客户端与出站 SSRF 防护。
 - **React 前端（`frontend/src/features/models/`）**：
-  - 从 `features/console/ModelCatalogPanel.tsx` 独立迁移至 `features/models/`，拆分为：`api.ts`（含 `useModelCatalog`、0ms 乐观更新职责绑定）、`PlatformEditor.tsx`（含连接测试与 SEC-02 密钥安全态）、`ModelEditor.tsx`（含 `temperature`/`max_tokens`/`disable_thinking`/`dimensions` 完整参数）、`CatalogTable.tsx`（含额度进度条与耗尽标记）、`BailianQuotaDialog.tsx`、`CatalogReferenceDialog.tsx`（`409 MODEL_IN_USE` 冲突引导与 `force` 确认）。
+  - 独立业务域目录，涵盖平台配置、模型参数管理、职责默认绑定、百炼导入与连通性测试。
 
 ### 5.3 并发与安全红线
 1. **零假模型红线**：任何代码路径（生产、预发、单测默认构造）均不得预置假模型或模拟 AI 文本回复；缺失模型/密钥必须显式报 `400 NO_MODEL_CONFIGURED`。

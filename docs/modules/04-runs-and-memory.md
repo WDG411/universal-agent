@@ -1,8 +1,8 @@
 # 04 - Agent 运行编排与长期记忆模块设计文档
 
-> **版本**：v2.0（Rust/React 重构设计基线）  
-> **更新日期**：2026-12-13  
-> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、当前 `crates/ai-runtime/src/{agent,workers}.rs`、`crates/gateway-server/src/{http,streams,llm,pg_stores}.rs` 与 `frontend/src/features/chat/`
+> **版本**：v2.1（生产落地版）  
+> **更新日期**：2026-12-16  
+> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、现役 `crates/ai-runtime/src/{graph,context}.rs`、`crates/gateway-server/src/{domains/chat/*,infra/rabbitmq_worker/*,infra/streams.rs}` 与 `frontend/src/features/chat/`
 
 ---
 
@@ -25,7 +25,7 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口
 
-#### (1) Agent 运行编排层（`crates/ai-runtime/src/agent.rs` + `crates/gateway-server/src/runs/`）
+#### (1) Agent 运行编排层（`crates/ai-runtime/src/graph/` + `crates/gateway-server/src/domains/chat/`）
 ```rust
 /// 运行尝试仓储 Trait（映射 conversation.run_attempts）
 pub trait RunAttemptStore: Send + Sync {
@@ -53,7 +53,7 @@ pub trait ChatRunOrchestrator: Send + Sync {
 }
 ```
 
-#### (2) 长期记忆层（`crates/ai-runtime/src/workers.rs` + `crates/gateway-server/src/memory/`）
+#### (2) 长期记忆层（`crates/gateway-server/src/infra/rabbitmq_worker/` & `domains/chat/`）
 ```rust
 /// 对齐 memory.entries.category CHECK ('profile','preference','fact','project','instruction')
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,20 +78,20 @@ pub trait MemoryEntryStore: Send + Sync {
 
 ---
 
-## 2. 历史实现继承与现状缺口对照
+## 2. 生产实现基线（已全量落地）
 
-| 能力维度 | `f5a4fd9` 历史实现 | 当前 Rust/React 现状 | 现状缺口与改造要求 |
-| :--- | :--- | :--- | :--- |
-| **真流式 SSE 与 `AgentLoop` 接入** | `router.py` 通过 `EventSourceResponse` 逐帧 `yield` SSE；图引擎边生成边推。 | `http.rs:885-974` 直接调单轮 `llm::stream_chat_completion`，先把所有 `chunks` 缓存在 `Vec<String>` 里等整轮结束再一次性打包返回 `HttpResponse::sse`，完全未接入 `ai_runtime::agent::AgentLoop`。 | **严重缺口**：假流式（首字延迟等于整轮耗时）、无工具循环、无法中途取消。<br>**改造**：升级 HTTP 服务支持 chunked 真流式写出，将 `handle_stream_message` 接入 `ChatRunOrchestrator` + `AgentLoop`。 |
-| **多角色模型路由（`router`/`chitchat`/`normal`/`reviewer`）** | `IntentRouter` 先用 `router` 角色非流式判断 `chitchat` vs `normal` 并生成首轮 `title`（挂载知识库且显式要求检索时强制走 `normal`）；`model_resolver.py` 对 `router`/`reviewer` 自动关闭流式；`RunQuotaObserver` 估算 token 并执行 403 熔断。 | `pg_stores.rs:61-71` 已定义 `ALLOWED_ROLES`，但 `resolve_chat_target` 仅静态取 `normal → chitchat → 首模型`，无 `IntentRouter`、无 `disable_thinking` 透传、无额度记账/熔断。 | **缺口**：多角色分流与额度治理未落地。<br>**改造**：实现 `IntentRouter`（带超时快速降级至 `normal`），支持请求级角色模型覆盖，并在请求体透传 `disable_thinking`（如 DashScope `enable_thinking: false`）与回写 `quota_used`/`quota_exhausted`。 |
-| **工具调用循环与 `conversation.tool_calls` 落库** | 支持 `search_knowledge_base` 与 `ask_human` 工具，调用及结果随事件推送并投影到历史。 | `ai-runtime/src/agent.rs` 已实现 `AgentLoop` 与 `ToolRegistry`，但 `llm.rs` 仅解析 `delta.content`/`reasoning_content`（且混为一体），不支持 OpenAI `delta.tool_calls` 增量拼装；`PgConversationStore::append_tool_call`/`list_tool_calls` 为空实现。 | **缺口**：工具调用端到端未打通且未落库。<br>**改造**：在 `OpenAiSseLlmClient` 补齐 `delta.tool_calls` 与 `reasoning_content` 分离解析；实现 `PgConversationStore` 对 `conversation.tool_calls` 的 `INSERT`/`UPDATE`（`pending→running→succeeded/failed/cancelled`）。 |
-| **`conversation.run_attempts` 状态追踪** | `RunAttemptRepository` 提供 `start`、`finish`（幂等终态 + `daily_metrics` 计数）与 `recover_stale_running`（30 分钟失联巡检）。 | `001_schema.sql` 已建表且有 `ck_run_attempts_finished_consistency` 约束，但 Rust 代码中**零引用**该表。 | **缺口**：运行尝试审计、指标统计与失联回收完全缺失。<br>**改造**：实现 `PgRunAttemptStore` 并在每轮 `start`/`resume` 生命周期闭环写入。 |
-| **`conversation.hitl_requests` 挂起与恢复** | `ask_human` 触发 LangGraph `interrupt`，`POST /api/chat/resume` 携带 `interrupt_id` + `decision` 恢复执行并返回 SSE 流。 | `agent.rs` 已有 `HitlSuspension` 与 `resume_hitl`，但 `http.rs:393-398` 的 `POST /api/approvals/{id}/decision` 仅为硬编码桩 `{"ok":true}`！`PgConversationStore` 的 `append_hitl`/`decide_hitl`/`list_hitl` 均为空实现。 | **严重缺口**：HITL 审批是假成功桩，违反零假回复红线，且无法恢复推理。<br>**改造**：挂起时落库 `conversation.hitl_requests`（保存 `HitlSuspension` 快照于 `payload`）；决策接口校验归属与 `status='pending'`，原子更新决策并流式执行 `AgentLoop::resume_hitl`。 |
-| **SSE `Last-Event-ID` 断线续传与取消停止** | `stream_buffer.py` 将事件写入 Redis Stream（`MAXLEN ~2000`, `TTL 600s`），`GET /api/chat/runs/{run_id}/events` 校验 `run_id` 归属后阻塞追尾直到 `done`。 | `streams.rs` 实现了 `EventStreamHub`，但 `handle_stream_message` 从未向其写事件；`EventKind` 仅有 5 种；`GET /api/streams/{topic}` **未做鉴权和归属校验**；后端无取消运行端点，前端点击「停止」仅本地 `abort()` 未通知服务端。 | **严重缺口**：断线续传无数据、replay 接口存在未鉴权越权漏洞、无服务端取消。<br>**改造**：全量运行事件同步写入 `stream:run:{run_id}`；`GET /api/chat/runs/{run_id}/events` 强制鉴权+归属校验+`XREAD BLOCK` 追尾；新增 `POST /api/conversations/{id}/runs/{run_id}:cancel`。 |
-| **长期记忆异步抽取与 `<30ms` 召回注入** | `f5a4fd9` 无长期记忆模块（v2 新增）。 | `001_schema.sql` 已建 `memory.entries` 与 `memory.extraction_jobs`；`ai-runtime/src/workers.rs` 已有 `MemoryExtractWorker` 与 `FastMemoryRecallInjector`（30ms 预算），但未接入 PG/Milvus/RabbitMQ 与对话主链路，且 `importance` 类型为 `u8(1..=10)` 与 DB `real(0..=1)` 不一致。 | **缺口**：长期记忆停留在内存单测态，未接入生产主链路。<br>**改造**：对齐字段类型与 `category` 枚举；对话完成经 Outbox 投递 `q.memory.extract`；文字对话开场调用 `FastMemoryRecallInjector`（严禁语音链路调用）。 |
-| **引用溯源 `citation` 事件** | `search_knowledge_base` 返回 `KnowledgeSource`，前端 `citations.ts` 按正文首次出现顺序编号 `[1],[2]` 并定位摘录。 | 前端 `chatApi.ts`/`chatStore.ts`/`MessageList.tsx` 已完整支持 `citation` 事件与右侧页码高亮抽屉，但后端从未发射 `citation` 事件，也未持久化到 `messages.metadata`。 | **缺口**：前端已就绪但后端无输出。<br>**改造**：`search_knowledge_base` 执行完成后发射 `citation` 事件并写入 `conversation.messages.metadata.citations`。 |
+以下能力均已在 `crates/gateway-server/src/domains/chat/`、`crates/ai-runtime/src/` 与 `infra/rabbitmq_worker/` 中完整实现：
 
----
+| 能力维度 | 生产实现机制 | 关键保障 |
+| :--- | :--- | :--- |
+| **真流式 SSE 与无锁 `AgentLoop`** | `server/http_server/sse.rs` 与 `domains/chat/http/streaming.rs` 逐帧写出 chunked SSE，驱动多步推理与工具调用循环 | 首字即时吐出，支持毫秒级 `Arc<AtomicBool>` 主动取消 |
+| **多角色模型路由（`router`/`chitchat`/`normal`/`reviewer`）** | 复用 `ai-runtime/src/graph/routing.rs` 状态图进行意图分流与首轮标题建议，按职责解析用户配置模型并透传 `disable_thinking` | 显式要求知识库检索时自动路由至 `normal` 工具分支 |
+| **工具调用与 `conversation.tool_calls` 落库** | `domains/chat/llm_stream/` 增量解析 `reasoning_content` 与 `tool_calls`，全生命周期写入 `conversation.tool_calls`（`pending→running→succeeded/failed/cancelled`） | 思维链与工具卡片刷新后完整保留 |
+| **`conversation.run_attempts` 状态追踪** | 每轮 `start` / `resume` 写入 `conversation.run_attempts`，终态幂等更新并累加 `system.daily_metrics` | 启动与后台巡检自动回收失联滞留 `running` 记录 |
+| **`conversation.hitl_requests` 挂起与无锁恢复** | 敏感工具与 `ask_human` 挂起快照落库 `conversation.hitl_requests`；`POST /api/approvals/{id}/decision` 与 `POST /api/chat/resume` 校验归属后流式恢复 | 零会话写锁，支持审批、参数编辑与用户输入三种决策 |
+| **SSE `Last-Event-ID` 断线续传与取消停止** | 全量事件同步写入 Redis Streams `stream:run:{run_id}`；`GET /api/chat/runs/{run_id}/events` 校验归属后阻塞追尾；支持 `:cancel` 主动终止 | 弱网断线重连精准补帧，不重复触发提问 |
+| **长期记忆异步抽取与 `<30ms` 召回** | 对话完成后经 Outbox 投递 `q.memory.extract` 写入 `memory.entries` + `memory.extraction_jobs` + Milvus；文字对话开场 `<30ms` 预算召回注入 | 实时语音链路严格隔离，不注入长期记忆 |
+| **引用溯源 `citation` 事件** | 知识库检索工具命中结果即时发射 `citation` SSE 事件并持久化至 `conversation.messages.metadata.citations` | 支撑 Web 与 Android 引用脚标及页码定位 |
 
 ## 3. 数据模型与存储映射
 
@@ -206,22 +206,18 @@ pub trait MemoryEntryStore: Send + Sync {
 
 ## 5. 关键流程、状态机与边界红线
 
-### 5.1 目标代码文件拆分落点
+### 5.1 现役代码文件落点
 
 - **`crates/ai-runtime/src/`**：
-  - `agent.rs`：扩展 `LlmEvent::ReasoningToken(String)`、`AgentLoop` 支持 `on_event(&mut dyn FnMut(AgentStreamEvent))` 回调（向外暴露 `ToolCall` / `ToolResult` / `Citation` / `HitlSuspended`），保持零锁纯状态推进。
-  - `router.rs`（新增）：`IntentRouter`，调用 `router` 角色模型执行非流式意图分流（`chitchat` vs `normal`）与首轮标题提取，含 3s 超时与显式检索词短路规则。
-  - `prod_adapters.rs`：升级 `OpenAiSseLlmClient` 支持 `delta.reasoning_content` 分离解析与 `delta.tool_calls` 分片聚合、`disable_thinking` 参数注入、以及 `Arc<AtomicBool>` 实时中断读流。
-  - `workers.rs`：对齐 `UserMemoryItem` 字段（`category: MemoryCategory`、`importance: f32 (0.0..=1.0)`），实现 `PgMemoryStore` 适配对接 `memory.entries` / `memory.extraction_jobs` 与 Milvus 写入。
+  - `graph/{mod,routing,tests}.rs`：多角色对话路由状态图（区分文字常规/闲聊分支与 `voice_fast` 语音快路径）。
+  - `context.rs`：多轮对话历史上下文预算裁剪。
 - **`crates/gateway-server/src/`**：
-  - `runs/mod.rs`、`runs/orchestrator.rs`：`ChatRunOrchestrator` 完整编排（并发互斥 → `run_attempts` 落库 → `<30ms` 记忆召回 → `IntentRouter` → `AgentLoop` → 落盘消息/工具/HITL → Outbox 投递合规与记忆抽取）。
-  - `runs/pg_attempts.rs`：`PgRunAttemptStore` 与后台滞留 `running` 巡检任务。
-  - `runs/registry.rs`：进程内活跃运行注册表 `DashMap/RwLock<HashMap<run_id, Arc<AtomicBool>>>`，承接 `:cancel` 毫秒级取消。
-  - `streams.rs`：扩展 `EventKind` 覆盖第 4.2 节全部事件；`EventStreamHub` 新增 `run_stream_key(run_id)`、`register_run_meta`、`verify_run_owner` 与阻塞追尾 `replay_blocking`。
-  - `http/runs.rs`：实现真 chunked SSE 响应写出（不再缓冲整轮文本）、鉴权后的 `GET /api/chat/runs/{run_id}/events`、真实 `POST /api/approvals/{id}/decision` 与 `POST /api/chat/resume`。
-- **`frontend/src/features/chat/`**：
-  - `chatApi.ts`：新增 `cancelChatRun(convId, runId)`、`resumeChatRunEvents(runId, lastEventId)`；`streamChatMessage` 补齐 `reasoning_delta`、`tool_call`、`tool_result`、`thread_title` 解析；重连时自动切换至 `GET /api/chat/runs/{runId}/events`（而非重发 `POST messages:stream` 造成重复提问！）。
-  - `chatStore.ts`：在 `StreamingDraft` 中记录 `runId`、`reasoningContent`、`activeToolCalls`，停止生成时同步调用服务端 `:cancel`。
+  - `domains/chat/http/{streaming,turn_prep}.rs`：真 chunked SSE 流式对话、HITL 恢复、取消控制与断线重连事件追尾。
+  - `domains/chat/llm_stream/{mod,parse,tests}.rs`：上游流式增量解析（分离 `reasoning_delta`、`text_delta` 与 `tool_calls`）。
+  - `domains/chat/pg/`：`run_attempts`、`tool_calls`、`hitl_requests` 与 `memory.*` PostgreSQL 仓储实现。
+  - `infra/rabbitmq_worker/{consumers,outbox_relay}.rs`：`q.chat.compliance` 异步合规审核与 `q.memory.extract` 长期记忆提炼消费者。
+- **`frontend/src/features/chat/` & `diagnostics/`**：
+  - 完整支持流式推理渲染、工具卡片、HITL 决策卡片、合规拦截卡片、引用溯源抽屉与 SSE 诊断面板。
 
 ### 5.2 运行编排主流程与状态机
 

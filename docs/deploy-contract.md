@@ -18,7 +18,7 @@
 | `auto` | 默认动作；由部署端对比「上次成功部署 SHA → 目标 SHA」的文件变更自动推导动作 | **仅可单独使用** |
 | `migrate` | 备份数据库后执行编号增量迁移（`deploy/migrations/001_schema.sql` 等） | 可多选组合 |
 | `frontend` | 使用 Node.js 22.13+（22.x）构建前端静态产物并原子切换 | 可多选组合 |
-| `backend` | 编译全 Rust Cargo Workspace（`gateway-server` 与按需 `voice-media`）并原子切换重启控制面服务；语音媒体进程 `voice-media` 与 GPU `cosyvoice-tts.service :19880` 独立常驻，业务发版不中断在线通话 | 可多选组合 |
+| `backend` | 构建全 Rust Cargo Workspace（`gateway-server`、`voice-media` 与 `pstn-bridge`）并原子切换重启控制面服务；语音媒体进程 `voice-media` 与 GPU `cosyvoice-tts.service :19880` 独立常驻，业务发版不中断在线通话 | 可多选组合 |
 | `all` | 等价于 `migrate, frontend, backend`（不包含 `seed`） | 可与 `seed` 组合 |
 | `seed` | 显式执行私有系统基线种子；`auto` 与 `all` 均不包含它 | 显式指定 |
 
@@ -29,7 +29,7 @@
 为区分代码版本与产物哈希（例如仅改动后端或文档时前端 JS 文件名不变），前后端各自独立注入目标提交 SHA，并在切流时原子生效。
 
 ### 2.1 后端运行时注入与探针
-- **运行架构**：全 Rust Cargo Workspace（`gateway-server` 控制面二进制 + `ai-runtime` 共享推理库 + `voice-media` 独立 LiveKit WebRTC 媒体二进制），配合独立 GPU `cosyvoice-tts.service :19880` 与 LiveKit SFU。
+- **运行架构**：全 Rust Cargo Workspace（`gateway-server` 控制面二进制 + `voice-media` 独立 LiveKit WebRTC 媒体二进制 + `pstn-bridge` 独立 PSTN 电话桥接二进制 + `ai-runtime` 共享核心库），配合独立 GPU `cosyvoice-tts.service :19880` 与 LiveKit SFU。
 - **注入方式**：部署端在启动 `gateway-server` 二进制进程时通过运行环境注入：
   - `APP_GIT_SHA`：目标提交完整或短 SHA；
   - `APP_DEPLOYED_AT`：本次部署时间戳（ISO 8601，可选）。

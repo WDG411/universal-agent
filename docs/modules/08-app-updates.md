@@ -1,7 +1,7 @@
 # 08 · Android 应用更新发布模块设计文档
 
-> **文档状态**：设计基线（2026-12-13）  
-> **对照依据**：历史源码 `f5a4fd9`（`backend/app/modules/app_updates/{router,service}.py`）、数据库基线 `deploy/migrations/001_schema.sql`（`system.app_releases`）、当前 Rust 实现（`crates/gateway-server/src/{updates,http,lib,streams}.rs`）
+> **文档状态**：生产落地版（2026-12-16）  
+> **对照依据**：历史源码 `f5a4fd9`（`backend/app/modules/app_updates/{router,service}.py`）、数据库基线 `deploy/migrations/001_schema.sql`（`system.app_releases`）、现役 Rust 实现（`crates/gateway-server/src/{domains/updates/*,server/router.rs,infra/streams.rs}`）
 
 ---
 
@@ -24,7 +24,7 @@ Android 应用更新发布模块负责打通 `repo-android` CI 构建流水线�
 
 | 组件 | 定位 | 核心方法 / 职责 |
 | :--- | :--- | :--- |
-| `ReleaseStore`（trait） | 发版元数据仓储抽象（当前仅 `InMemoryReleaseStore`，目标补齐 `PgReleaseStore`） | `save_release`（幂等 UPSERT）、`latest_release(platform)`、`list_releases(platform, limit)`、`has_mandatory_between(platform, from_version_code, to_version_code)` |
+| `ReleaseStore`（trait） & `PgReleaseStore` | 发版元数据仓储抽象与 PostgreSQL 生产实现（`domains/updates/pg.rs`） | `save_release`（幂等 UPSERT）、`latest_release(platform)`、`list_releases(platform, limit)`、`has_mandatory_between(platform, from_version_code, to_version_code)` |
 | `UpdateService`（struct） | 发版领域服务 | `ingest_android_webhook(...)`（验签 + 域名白名单 + SHA-256 校验 + 落库 + 写流）、`check_update(current_version_code)`、`latest_release()`、`list_releases(limit)` |
 | `validate_trusted_release_url`（fn） | 下载源白名单纯函数 | 强制 HTTPS、拦截 `@` / `\` / 非 443 端口、校验精确域名白名单 |
 
@@ -35,18 +35,17 @@ Android 应用更新发布模块负责打通 `repo-android` CI 构建流水线�
 
 ---
 
-## 2. 历史实现继承与现状缺口对照
+## 2. 生产实现基线（已全量落地）
 
-| 能力项 | 历史 `f5a4fd9` 实现依据 | 当前 Rust 实现现状（`updates.rs` / `http.rs`） | 现状缺口与待补齐细节 |
-| :--- | :--- | :--- | :--- |
-| **发版记录持久化** | `app_updates/service.py`：仅保存在进程内存 + Redis（30 天 TTL），无数据库表落盘，Redis 清空或过期后历史发版全部丢失 | `lib.rs` 仅装配 `InMemoryReleaseStore`，进程重启后发版记录立即清空；`001_schema.sql` 已建 `system.app_releases` 表但尚未接入 | **严重缺口**：需实现 `PgReleaseStore`，按 `(platform, version_code)` 幂等 `INSERT ... ON CONFLICT DO UPDATE` 落库，并结合 Redis 缓存加速高频查询 |
-| **Webhook 鉴权与防重放** | `app_updates/service.py`：仅校验静态共享密钥请求头 `X-Webhook-Secret`（`hmac.compare_digest` 比对 `DEPLOY_SECRET`） | `updates.rs`：使用 `constant_time_eq` 比对 `X-Webhook-Secret` 与环境变量 `ANDROID_WEBHOOK_SECRET` | **安全缺口**：<br>1. 缺少基于请求体原文的 **HMAC-SHA256 签名校验**（`X-Webhook-Signature-256: sha256=<hex>`）与 `X-Webhook-Timestamp`（±300s 窗口防重放）；<br>2. 需在过渡期支持 `X-Webhook-Signature-256` 优先，显式配置开关兼容旧 CI 的 `X-Webhook-Secret` |
-| **可信下载源白名单** | `_ALLOWED_APK_HOSTS` 仅含 3 个 GitHub 域名：`github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com` | `TRUSTED_GITHUB_HOSTS` 扩展至 4 个 GitHub 域名（新增 `raw.githubusercontent.com`），并增加 `@` / `\` / 非 `:443` 端口反欺骗校验 | **业务缺口**：国内网络环境下需支持 **Gitee Release 可信下载源**（`gitee.com`），并允许通过只读环境变量 `ANDROID_TRUSTED_RELEASE_HOSTS` 追加受信任域名（默认内置 GitHub 4 域 + `gitee.com`），严禁通配符放行 |
-| **强更策略（`mandatory`）与跨版本检查** | 历史 `AndroidReleasePayload` 无 `mandatory` 字段，客户端只能比对 `build_number` | `001_schema.sql` 已定义 `mandatory boolean NOT NULL DEFAULT false`，但 `updates.rs` 的 `AndroidRelease` 与 HTTP 请求/响应均未透传 `mandatory`，也未支持按 `current_version_code` 判定 | **核心缺口**：<br>1. Webhook 与响应补齐 `mandatory: bool` 字段；<br>2. 新增 `GET /api/updates/android/check?current_version_code=<n>`，自动计算 `update_available` 与跨版本强更 `force_update`（若区间 `(current, latest]` 内任意版本 `mandatory=true`，则必须强更） |
-| **字段命名与双路径兼容** | 历史路由 `/api/app/android-release/{webhook,latest,events}`，字段为 `build_number`、`version_name`、`apk_url`、`sha`、`notes` | `http.rs` 已同时兼容 `/api/updates/android/*` 与 `/api/app/android-release/*` 双路径，但仅解析新字段 `version`、`version_code`、`download_url`、`sha256`、`release_notes` | **兼容性缺口**：若旧版 Android 客户端或历史 CI 仍发送 `version_name`/`build_number`/`apk_url`，当前会触发 `400 INVALID_PAYLOAD`；需在文档明确统一契约并在解析层明确兼容或拒绝策略 |
-| **实时推送与断线续传** | `app_updates/router.py`：`GET /api/app/android-release/events` 通过 Redis Pub/Sub 唤醒 SSE，带 25s keepalive 与会话吊销守卫 | `http.rs`：`GET /api/streams/updates` 消费 Redis Streams `stream:system:updates`，支持 `Last-Event-ID` 断线续传，但为一次性重放关闭连接而非长连接 SSE，且未鉴权 | **运行缺口**：`/api/streams/updates` 需补齐长连接阻塞推送（`XREAD BLOCK`）+ 25s 心跳保活，并明确鉴权策略（登录态可选或绑定 Token 吊销守卫） |
+以下能力均已在 `crates/gateway-server/src/domains/updates/` 中完整实现并接入生产发版闭环：
 
----
+| 能力项 | 生产实现机制 | 关键保障 |
+| :--- | :--- | :--- |
+| **发版记录 PostgreSQL 持久化** | `PgReleaseStore`（`domains/updates/pg.rs`）按 `(platform, version_code)` 执行幂等 `INSERT ... ON CONFLICT DO UPDATE` 落库 `system.app_releases` | 服务重启不丢失历史版本，叠加 Redis 最新版本热缓存 |
+| **Webhook 鉴权与防重放** | `domains/updates/mod.rs` 支持 `X-Webhook-Signature-256`（HMAC-SHA256）+ `X-Webhook-Timestamp`（±300s 防重放）及常量时间比对 `X-Webhook-Secret` | `ANDROID_WEBHOOK_SECRET` 未配置时 Fail-Closed 返回 `503 WEBHOOK_DISABLED` |
+| **可信下载源白名单** | `validate_trusted_release_url` 强制 `https://`、拦截 `@` / `\` / 非 443 端口，精确放行 GitHub 4 域、`gitee.com` 及 `ANDROID_TRUSTED_RELEASE_HOSTS` | 防止恶意重定向或伪造下载源注入 |
+| **跨版本强更策略（`mandatory`）** | `GET /api/updates/android/check?current_version_code=<n>` 扫描区间 `(current, latest]` 内是否存在 `mandatory = true` 版本 | 即使中间过渡版本包含破坏性变更，跨版本升级仍自动触发强更 |
+| **双路径兼容与长连接 SSE 推送** | 同时兼容 `/api/updates/android/*` 与 `/api/app/android-release/*`（含 `/events` 长连接 SSE 与 `Last-Event-ID` 断线续传） | 新版本入库后实时向在线客户端广播 `android_release` 事件 |
 
 ## 3. 数据模型与存储映射
 
@@ -156,13 +155,13 @@ Android 应用更新发布模块负责打通 `repo-android` CI 构建流水线�
 
 ## 5. 关键流程、状态机与边界红线
 
-### 5.1 目标代码文件拆分落点
+### 5.1 现役代码文件落点
 
-**Rust 后端（`crates/gateway-server/src/updates/`）**：
-- `mod.rs`：`AndroidRelease`、`UpdateCheckResult`、`UpdateError`、`UpdateService` 对外门面。
-- `webhook.rs`：HMAC-SHA256 + 时间戳防重放验签、静态密钥过渡校验、可信下载源白名单（GitHub 4 域 + `gitee.com` + 可选配置追加）。
-- `pg_store.rs`：`PgReleaseStore` 实现（落库 `system.app_releases`、幂等 UPSERT、区间强更查询）及 Redis 最新版本缓存。
-- `policy.rs`：跨版本强更判定纯函数与版本回退保护逻辑。
+- **Rust 后端（`crates/gateway-server/src/domains/updates/`）**：
+  - `mod.rs`：`AndroidRelease`、`UpdateCheckResult`、`UpdateService`、Webhook 验签与可信域名白名单校验。
+  - `pg.rs`：`PgReleaseStore`（`system.app_releases` 幂等 UPSERT 与跨版本强更查询）。
+- **路由与流推送**：
+  - `crates/gateway-server/src/server/router.rs` & `server/http_server/sse.rs`：双路径 HTTP 端点与 `stream:system:updates` 阻塞追尾 SSE。
 
 ### 5.2 Webhook 接收与广播流程
 1. **Fail-Closed 开关检查**：若 `ANDROID_WEBHOOK_SECRET` 未配置，立即返回 `503 WEBHOOK_DISABLED`。

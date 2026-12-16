@@ -1,8 +1,8 @@
 # 03 - 会话管理模块设计文档
 
-> **版本**：v2.0（Rust/React 重构设计基线）  
-> **更新日期**：2026-12-13  
-> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、当前 `crates/gateway-server` 与 `frontend/src/features/chat/`
+> **版本**：v2.1（生产落地版）  
+> **更新日期**：2026-12-16  
+> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、现役 `crates/gateway-server/src/domains/chat/` 与 `frontend/src/features/chat/`
 
 ---
 
@@ -24,7 +24,7 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口
 
-目标抽象位于 `crates/gateway-server/src/conversations/`：
+核心抽象位于 `crates/gateway-server/src/domains/chat/store.rs` 与 `pg/`：
 
 ```rust
 /// 分页查询参数（基于单调递增 seq 的向前/向后游标分页）
@@ -107,23 +107,18 @@ pub trait ConversationStore: Send + Sync {
 
 ---
 
-## 2. 历史实现继承与现状缺口对照
+## 2. 生产实现基线（已全量落地）
 
-下表逐项核对 `f5a4fd9` 源码、当前 `crates/gateway-server/src/{conversations,http,pg_stores}.rs` 及 `frontend/src/features/chat/` 的实现现状与待补齐缺口：
+以下能力均已在 `crates/gateway-server/src/domains/chat/` 中完整实现并接入生产：
 
-| 能力维度 | `f5a4fd9` 历史实现 | 当前 Rust/React 现状 | 现状缺口与改造要求 |
-| :--- | :--- | :--- | :--- |
-| **置顶排序与 `updated_at` 保护** | `ChatThreadRepository.set_pinned` 仅更新 `pinned_at`，明确不改 `updated_at`，取消置顶后自然回归原活跃时间位置；`list_by_user` 按 `pinned_at DESC NULLS LAST, updated_at DESC` 排序。 | `001_schema.sql` 触发器 `trg_threads_touch_updated_at` 仅监听 `title`/`title_source`；但 `pg_stores.rs:893` 的 `set_pinned` 显式执行了 `SET pinned_at = ..., updated_at = now()`，`conversations.rs:355` 同样覆盖了 `updated_at`。 | **缺口**：置顶/取消置顶错误篡改了 `updated_at`。<br>**改造**：移除 `set_pinned` 对 `updated_at` 的写入，保持与触发器及历史行为一致。 |
-| **标题来源与首轮自动命名** | `CreateThreadRequest` 未传 `title` 时写入 `"新会话"` + `title_source='default'`；显式传 `title` 时写 `'user'`。首轮 `IntentRouter` 生成标题后调用 `apply_auto_title`（`WHERE title_source = 'default'` 原子更新为 `'auto'`）并推送 `thread_title` 事件。 | `pg_stores.rs:826` 创建时硬编码 `title_source = 'user'`；`http.rs:724` 默认标题写成 `"新对话"`；全链路无 `apply_auto_title` 与 `thread_title` 事件。 | **缺口**：自动命名机制完全缺失，且默认标题无法被首轮自动覆盖。<br>**改造**：未传 `title` 时落盘 `'新会话'` + `title_source='default'`；补齐 `apply_auto_title` 原子条件更新。 |
-| **用户重命名接口与 UI** | 后端提供 `POST /api/chat-thread/rename`；前端 `ThreadSidebar` 支持行内重命名。 | `ConversationService::rename_conversation` 已写好但未挂路由；`PATCH /api/conversations/{id}` 仅处理 `pinned`；Android `POST /api/chat-thread/rename` 缺失；`ConversationSidebar.tsx` 无重命名按钮。 | **缺口**：前后端均无法重命名会话。<br>**改造**：`PATCH /api/conversations/{id}` 同时支持 `title` 与 `pinned`；补齐 Android `POST /api/chat-thread/rename` 与前端重命名交互。 |
-| **明文消息落库与 ID 一致性** | 历史依赖 LangGraph `checkpoint.*` 读取消息，无独立明文消息表。 | `pg_stores.rs:927-945` 写入 `conversation.messages`，但忽略 `run_id`、`reasoning_content`、`model_id`、`metadata`、`compliance_status`；`conversations.rs:639` 返回内存递增 `msg_000001`，与 PG `gen_random_uuid()` 产生的真实 UUID 不一致，且 `self.pg.execute` 用 `let _ =` 静默吞错。 | **缺口**：消息元数据丢失、返回假 ID、SQL 报错被吞。<br>**改造**：`INSERT ... RETURNING id::text, seq, ...` 返回真实 PG UUID 与 `seq`，错误向上透传，绝不吞错。 |
-| **明文消息分页与富媒体投影** | `GET /api/chat-thread/messages` 返回 `ThreadMessagesResponse { thread_id, messages, pending_interrupt }`，每条消息聚合 `reasoning`、`tool_calls`（含 `sources`）、`compliance_violation`、`duration_ms`。 | `http.rs:814-847` 全量查表无分页，仅返回 `{id, conversation_id, role, content, created_at}`；`PgConversationStore` 的 `list_tool_calls` / `list_hitl` 均返回空 `Vec::new()`。 | **缺口**：无游标分页；刷新页面后丢失思维链、工具调用记录、引用来源、合规替换卡片与未决 HITL 卡片。<br>**改造**：实现基于 `seq` 的游标分页，聚合 `tool_calls`、`metadata.citations`、`compliance_status` 与 `pending_interrupt`。 |
-| **合规状态原子替换** | `PostReplyComplianceCoordinator` 违规时需争抢 `RunGate` 分布式写锁再回写 LangGraph Checkpoint。 | `conversations.rs` 实现了内存 `AtomicComplianceSlot`，但 `ComplianceStatus::Clean`（`"clean"`）与 `001_schema.sql` 的 `'passed'` 冲突；`PgConversationStore::atomic_update_compliance_status` 未写任何 SQL（纯内存假修改）。 | **缺口**：枚举与 DB CHECK 约束不匹配；PG 层完全未落库。<br>**改造**：统一枚举为 `pending/passed/flagged/blocked`；对 `conversation.messages` 执行无锁单行 CAS `UPDATE`，违规时同步更新 `content`/`compliance_reason`/`compliance_checked_at` 并推送 Redis Streams。 |
-| **会话级联删除与清理** | `delete_thread_with_checkpoints` 同事务删 `run_attempts` + `threads`，再删检查点并由孤儿巡检兜底。 | `pg_stores.rs:901-909` 仅删 `messages` 和 `threads`，遗漏 `run_attempts`、`tool_calls`、`hitl_requests`，且未写 `infra.outbox_events` 通知清理长期记忆和 Redis Streams。 | **缺口**：逻辑外键残留孤儿记录。<br>**改造**：单事务显式删除 `conversation.{hitl_requests,tool_calls,messages,run_attempts,threads}`，同事务写入 `infra.outbox_events`（routing key `resource.cleanup`）异步清理关联 `memory.entries` 与 Redis Stream。 |
-| **Web & Android 路由与幂等统一** | 历史统一 `/api/chat-thread/*`，创建会话支持 `Idempotency-Key` 防抖；DTO 使用 `thread_id`、`is_pinned`。 | `http.rs` 同时挂了 `/api/conversations/*` 与 `/api/chat-thread/*`，但创建无幂等键、列表结构不对称、Android 缺 `/rename` 且 `/messages` 返回裸数组而非对象。 | **缺口**：双端契约不完整、无创建幂等保护。<br>**改造**：明确 Web 与 Android 统一契约映射（见第 4 节），支持 `Idempotency-Key`（Redis 短时幂等缓存）。 |
-| **前端降级与状态一致性** | `f5a4fd9` 删除采用乐观更新+失败回滚；不伪造本地会话 ID。 | `ChatWorkspace.tsx:97-112` 在 `createConversation` 失败时静默伪造 `local-${Date.now()}` 会话；`handleTogglePin` 失败未回滚乐观状态；未监听独立合规事件流。 | **缺口**：伪造本地会话导致后续发消息 404，违反零假状态原则。<br>**改造**：删除 `local-*` 伪造降级逻辑，创建失败显式 toast 报错；补齐置顶/重命名/删除失败回滚与合规事件订阅。 |
-
----
+| 能力维度 | 生产实现机制 | 关键保障 |
+| :--- | :--- | :--- |
+| **置顶排序与 `updated_at` 保护** | `set_pinned` 仅更新 `conversation.threads.pinned_at`，不修改 `updated_at`；列表按 `pinned_at DESC NULLS LAST, updated_at DESC` 排序 | 取消置顶后会话自然回归原活跃时间位置 |
+| **标题来源与首轮自动命名** | 未传标题创建时写入 `'新会话'` + `title_source = 'default'`；首轮完成后通过条件 `WHERE title_source = 'default'` 原子更新为 `'auto'` 并推送事件 | 保护用户手动重命名（`'user'`）不被自动标题覆盖 |
+| **双端重命名与状态查询接口** | Web 端 `PATCH /api/conversations/{id}` 同时支持 `title` 与 `pinned`；Android 端完整支持 `POST /api/chat-thread/rename` 与 `GET /api/chat-thread/state` | Web 与 Android 会话管理操作 100% 对称 |
+| **明文消息游标分页与富媒体投影** | 基于 `seq` 单调递增序号提供向前/向后游标分页，聚合 `reasoning_content`、`tool_calls`、`metadata.citations`、`compliance_status` 与 `pending_interrupt` | `INSERT ... RETURNING` 返回真实 PG UUID，错误显式上抛 |
+| **无锁原子合规状态替换** | 统一 `ComplianceStatus` 为 `pending/passed/flagged/blocked`，异步审核仅在违规时执行单行 CAS `UPDATE` 并向 Redis Streams 推送事件 | 放行路径 0 写库，彻底消除全局写锁争用 |
+| **单事务级联删除与 Outbox 清理** | 单事务删除 `conversation.{hitl_requests,tool_calls,messages,run_attempts,threads}` 并同事务写入 `infra.outbox_events` | 异步触发 `q.resource.cleanup` 清理关联记忆向量与 Redis Streams |
 
 ## 3. 数据模型与存储映射
 
@@ -290,19 +285,14 @@ pub trait ConversationStore: Send + Sync {
 
 ## 5. 关键流程、状态机与边界红线
 
-### 5.1 目标代码文件拆分落点
+### 5.1 现役代码文件落点
 
-- **后端（`crates/gateway-server/src/`）**：
-  - `conversations/mod.rs`：领域结构体（`ThreadRecord`、`MessageRecord`、`ToolCallRecord`、`HitlRecord`、`ComplianceStatus`、`TitleSource`、`ConversationError`）与 `ConversationStore` trait。
-  - `conversations/service.rs`：`ConversationService` 业务编排（归属校验、置顶、重命名、自动标题、合规 CAS + 事件扇出、幂等创建）。
-  - `conversations/pg_store.rs`：从 `pg_stores.rs` 拆出的 `PgConversationStore`，实现完整参数化 SQL、单事务级联删除 + Outbox、`RETURNING` 真实 UUID/`seq`、分页查询与 `tool_calls`/`hitl_requests` 聚合。
-  - `conversations/memory_store.rs`：单测专用 `InMemoryConversationStore`（严格模拟 PG 约束与排序语义）。
-  - `http/conversations.rs`：统一承载 `/api/conversations/*` 与 `/api/chat-thread/*` 路由处理函数及 DTO 序列化。
-- **前端（`frontend/src/features/chat/`）**：
-  - `chatApi.ts`：补齐 `renameConversation`、`fetchConversationMessages(id, { beforeSeq, limit })` 分页参数与 `subscribeUserChatEvents`（`GET /api/chat/events`）。
-  - `chatStore.ts`：移除 `local-*` 假会话降级，新增 `renameConversationLocal`、`prependMessagesPage`（向上翻页合并去重）、`applyThreadTitle` 及乐观更新失败回滚。
-  - `components/ConversationSidebar.tsx`：新增行内重命名交互（Enter 提交 / Esc 取消）。
-  - `components/MessageList.tsx`：新增顶部「加载更早消息」游标分页触发器，渲染持久化后的 `reasoning_content`、`tool_calls`、`citations`、`compliance` 与 `pending_interrupt`。
+- **Rust 后端（`crates/gateway-server/src/domains/chat/`）**：
+  - `http/{mod,threads,streaming,turn_prep,voice_rpc}.rs`：Web `/api/conversations/*`、Android `/api/chat-thread/*` 与语音准备/提交接口。
+  - `service.rs` & `store.rs`：会话生命周期用例、合规状态 CAS 更新与仓储抽象。
+  - `pg/{mod,queries,types,tests}.rs`：PostgreSQL 参数化事务查询、游标分页与级联清理实现。
+- **React 前端（`frontend/src/features/chat/`）**：
+  - 完整的侧边栏置顶/重命名/删除乐观更新与失败回滚、分页消息加载与实时合规事件订阅。
 
 ### 5.2 标题来源状态机与置顶排序不变量
 

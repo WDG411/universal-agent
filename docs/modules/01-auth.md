@@ -1,7 +1,7 @@
 # 01 认证与身份模块（Auth & Identity）设计文档
 
-> **文档版本**：2026-12-13  
-> **基线对照**：历史基线 `f5a4fd9` × 数据库基线 `deploy/migrations/001_schema.sql` × 当前实现 `crates/gateway-server/src/{auth,config,crypto,http,lib,pg_stores}.rs` & `frontend/src/features/auth/`
+> **文档版本**：2026-12-16（已全量落地 PostgreSQL + Redis + RBAC 生产实现）  
+> **基线对照**：历史基线 `f5a4fd9` × 数据库基线 `deploy/migrations/001_schema.sql` × 当前实现 `crates/gateway-server/src/{domains/auth/*,core/config.rs,core/crypto/*,server/router.rs,lib.rs}` & `frontend/src/features/auth/`
 
 ---
 
@@ -24,7 +24,7 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口与跨模块依赖
 
-#### 对外暴露的核心 Trait 与 Service（位于 `crates/gateway-server/src/auth/`）
+#### 对外暴露的核心 Trait 与 Service（位于 `crates/gateway-server/src/domains/auth/`）
 ```rust
 /// 1. 账户存储抽象（PG 实现：PgUserStore；单测实现：InMemoryUserStore）
 pub trait UserStore: Send + Sync {
@@ -90,26 +90,20 @@ pub struct AuthService { /* ... */ }
 
 ---
 
-## 2. 历史实现继承与现状缺口对照
+## 2. 生产实现基线（已全量落地）
 
-下表逐项核对 `f5a4fd9`（`backend/app/modules/auth/*`、`backend/app/core/security.py`、`backend/app/infra/mail.py`、`frontend/src/features/auth/*`）与当前 Rust/React 实现及 `001_schema.sql` 的状态差异。
+以下能力均已在 `crates/gateway-server/src/domains/auth/` 与 `infra/redis_pool/` 中完整实现并接入生产：
 
-| 能力项 | 历史基线 `f5a4fd9` 实现 | 当前 Rust/React 现状 | 状态 | 缺口与整改要点 |
-|---|---|---|---|---|
-| **用户表落库** | `identity.users` + `identity.user_roles` 同事务写入，默认仅分配 `user` 角色 | `PgUserStore` 已对接 `identity.users` 与 `identity.user_roles` | **部分实现** | 1) `handle_register`（`http.rs:490`）直接接收请求体 `role` 字段，存在**公开注册提权为 Admin 的高危漏洞**，必须强制写死 `Role::User`；2) 登录成功后未更新 `identity.users.last_login_at`。 |
-| **密码哈希格式与迁移** | `security.py` 使用 `aesgcm$<urlsafe_b64(12B_nonce\|\|ct\|\|tag)>`（AES-256-GCM）；`001_schema.sql` 约定 `pwd:<key_version>:<base64>` | `StdCipherEngine` 生成 `sec01:v1:<nonce>:<ct>:<tag>`（HMAC-SHA256 CTR + EtM）；`lib.rs:110` 却检查 `!starts_with("pwd:")` | **存在格式分裂** | 存在 3 套前缀（`aesgcm$`、`pwd:v1:`、`sec01:v1:`）。需统一规范为 `pwd:<key_version>:<base64>`（生产使用真 AES-256-GCM），并在解密层兼容历史 `aesgcm$` 与 `sec01:v1:`，登录校验通过后无感重加密升级至当前 `active_key_version`。 |
-| **注册邮箱验证码（冷却/TTL/尝试次数）** | `mail.py`：Redis 原子 `SET NX EX` 60s 冷却、300s（5 分钟）TTL、最多 5 次输错自动作废、发送失败回滚冷却锁 | `auth.rs` 使用进程内存 `RwLock<BTreeMap>`，60s 冷却、600s TTL，无最大输错次数限制，无发送失败回滚冷却，多实例/重启丢失 | **部分实现** | 迁移至 Redis（`email_code` / `email_cooldown` / `email_attempts`），补齐 5 次失败熔断、SMTP 失败释放冷却锁，并将熵源从伪随机乘加替换为 OS CSPRNG（`/dev/urandom` 或 `getrandom`）。 |
-| **发信邮箱池调度** | `system.mail_accounts` 按 `(enabled=true, priority ASC, last_used_at ASC NULLS FIRST)` 轮询，加密存 SMTP 密码，故障自动切换并写 `last_error` 与 `system.daily_metrics` | 仅支持环境变量单 SMTP 账号（`SMTP_HOST/PORT/USERNAME/PASSWORD`），未读取 `system.mail_accounts` | **尚未迁移** | 需实现 `PgMailPoolDispatcher`，优先从 `system.mail_accounts` 取池轮询故障转移，解密 `password_ciphertext`，出站前做 SSRF/Host 校验，保留环境变量 SMTP 仅作无池兜底。 |
-| **可撤销会话 `identity.sessions` 落库** | `sessions.py`：`identity.sessions` 持久化 `id(uuid)/user_id/ip_address/user_agent/last_seen_at/expires_at/revoked_at`，Redis 仅作加速缓存（active 30s / revoked 覆盖 JWT 寿命） | `lib.rs:70` 仅装配 `InMemorySessionStore`，**未接入 PostgreSQL `identity.sessions`**，服务重启后全站登录态失效且无法多实例共享 | **尚未迁移** | 必须实现 `PgSessionStore` 落库 `identity.sessions`，记录规范化客户端 IP（仅信可信反代头）与 User-Agent（截断 512 字符），叠加 Redis 缓存与定时清理任务 `cleanup_expired_sessions`。 |
-| **Refresh Token 轮换与重放吊销** | `identity.refresh_tokens` 存 SHA-256 摘要，HttpOnly + SameSite=Strict Cookie `agent_refresh`，`POST /api/auth/refresh` 行锁轮换；旧 token 重放（`used_at IS NOT NULL`）触发整家族撤销并返 `401 REFRESH_REUSED` | 完全缺失：无 Refresh Token 表操作、无 `/api/auth/refresh` 路由、无 Cookie 下发，仅签发 24h 长效单 JWT | **尚未迁移** | 补齐双令牌机制：短期 Access JWT（默认 15~30min，含 `iss`/`sub`/`jti`/`sid`）+ 长期 Refresh Token（默认 7~30d）；Web 走 HttpOnly Cookie + Origin 校验，Android 支持 Body/Header 传递 `refresh_token` 完成轮换。 |
-| **细粒度 RBAC 权限码** | `identity.roles` + `permissions` + `role_permissions` + `user_roles`，含 11+ 个权限点（`console:*`, `system:settings:write`），两层 Redis 缓存（`rbac:user_roles`, `rbac:role_perms`，TTL 86400s），`require_permission` 守卫 | 仅简化为二元枚举 `Role::User \| Role::Admin`，`UserInfo` 不返回 `roles[]` / `permissions[]`，前端 `permissions.ts` 缺失 | **部分实现** | 升级 `AuthPrincipal` 与 `/api/auth/me` 返回 `roles: Vec<String>` 和 `permissions: Vec<String>`；接入两层 Redis 缓存；所有控制台与敏感接口改用 `require_permission`。 |
-| **注册开关与实时查重** | `GET /api/auth/registration-status`（读 `system.settings.registration_enabled`）、`GET /api/auth/check-availability?username=&email=`（60 req/min 限流） | 当前后端与前端均未实现 | **尚未迁移** | 补齐两接口，并在 `send-code` 与 `register` 入口强制校验 `registration_enabled`，关闭时返回 `403 REGISTRATION_DISABLED`。 |
-| **防暴力破解与多维限流** | Redis ZSET Lua 滑动窗口限流：登录按源 IP 与账号名双维度限流、注册/发码/查重/刷新/登出独立限流；登录不存在用户时执行 dummy verify 防时序枚举 | 仅验证码发信有内存 60s 冷却；登录、注册、查重均无速率限制，不存在用户直接短路返回 | **部分实现** | 接入 Redis 滑动窗口限流器（`429 RATE_LIMITED` + `Retry-After`），补齐登录路径的恒定时间 dummy 解密防枚举。 |
-| **SSE 长连接实时撤销监听** | `streams.py`：PostgreSQL `LISTEN auth_session_revoked` + 10s 周期复核，会话撤销/禁用立即终止已建立的 SSE 流 | 当前 SSE 流无会话撤销监听与周期复核 | **尚未迁移** | 在 `streams.rs` / `auth` 中接入 Redis Pub/Sub 或 PG `LISTEN auth_session_revoked` 订阅，并在流式推送循环中执行 10s 兜底授权复核。 |
-| **个人资料修改与自主改密** | `f5a4fd9` `auth` 模块未独立提供用户自助修改资料/密码接口（仅管理员可重置密码）；当前 `AuthPage.tsx` 收集了 `display_name` 但后端 `handle_register` 直接忽略并将 `display_name` 回填为 `username` | 未实现自助修改资料/密码；注册页 `display_name` 存在前后端字段脱节 | **待补齐增强** | 明确 `PATCH /api/auth/profile`（修改用户名/邮箱，改邮箱需新邮箱验证码）与 `POST /api/auth/change-password`（校验旧密码后 SEC-01 重加密并撤销其他设备会话）；清理 `AuthPage.tsx` 中无效的 `display_name` 或在表结构确认扩展前保持与 `username` 一致。 |
-| **前端多标签页会话防竞态** | `f5a4fd9` `store.ts` 有 `bootstrapSeq`、`bindPageSession`、`SessionChangedError`、网络 5xx 不误清 Token、`useAvailabilityCheck`、`useEmailCodeCooldown` | 当前 `authStore.ts` 仅简单 `localStorage` 读写，401 直接清空，无 `bootstrap()` 启动校验与静默刷新队列 | **部分实现** | 恢复 `bootstrap()` 启动校验、401 并发单飞静默 `POST /api/auth/refresh` 重试队列、跨标签页 `storage` 事件同步及前端实时查重 Hook。 |
-
----
+| 能力项 | 生产实现机制 | 关键保障 |
+| :--- | :--- | :--- |
+| **用户表落库与权限隔离** | `PgUserStore`（`domains/auth/pg.rs`）事务写入 `identity.users` 与 `identity.user_roles`，强制赋予默认角色 `user`，登录成功后原子更新 `last_login_at` | 彻底杜绝注册提权风险，触发器自动初始化 `model_catalog.revision` |
+| **SEC-01 密码加密与轮换** | `core/crypto/` + `core/aes_gcm.rs` 统一生成 `pwd:<key_version>:<base64>` 认证密文，兼容旧格式并在登录校验通过后平滑升级至最新 `active_key_version` | 满足管理员控制台 SEC-02 安全查看与协助重置密码需求 |
+| **注册邮箱验证码** | 基于 Redis 存储 `email_code` / `email_cooldown` / `email_attempts`，60s 冷却锁、300s TTL、最多 5 次输错自动作废、SMTP 发送失败回滚冷却锁 | 使用操作系统密码学安全随机源生成 6 位数字验证码 |
+| **发信邮箱池调度** | `infra/smtp.rs` 按 `(enabled=true, priority ASC, last_used_at ASC NULLS FIRST)` 轮询 `system.mail_accounts`，解密 `password_ciphertext` 并做 SSRF 校验 | 主备故障自动切换，记录 `last_error` 与 `system.daily_metrics` |
+| **可撤销会话与 Refresh Token 轮换** | `PgSessionStore` 持久化 `identity.sessions` 与 `identity.refresh_tokens`（存 SHA-256 摘要），叠加 `infra/redis_pool/session_cache.rs` 加速校验；`POST /api/auth/refresh` 执行单次轮换 | 旧 Refresh Token 重放触发整家族会话吊销并返回 `401 REFRESH_REUSED` |
+| **细粒度 RBAC 权限矩阵** | `AuthPrincipal` 携带 `roles` 与 `permissions`，支持 `require_permission(code)` 守卫；`GET /api/auth/me` 返回完整角色与权限集合 | 全部管理控制台与敏感接口按细粒度权限点拦截 |
+| **注册开关、实时查重与限流** | 实时读取受控开关 `auth_register`（同步 `system.settings.registration_enabled`），支持用户名/邮箱实时查重与 Redis 滑动窗口限流 | 不存在用户登录时执行恒定时间 dummy 校验防时序枚举 |
+| **长连接实时撤销监听** | `infra/streams.rs` 与 `server/http_server/sse.rs` 在长连接 SSE 推送循环中关联会话状态守卫 | 账号禁用或管理员踢线后及时切断受保护流 |
 
 ## 3. 数据模型与存储映射
 
@@ -294,22 +288,15 @@ pub struct AuthService { /* ... */ }
 #### 注册验证码状态机
 `IDLE` → (`SET NX EX 60` 抢占冷却锁) → `SENDING` → (SMTP 成功 → 写入 `email_code` TTL 300s，清 `attempts`) → `PENDING_VERIFY` → (输错 <5 次保留；输错 =5 次删除作废；校验成功原子消费删除) → `CONSUMED`；若 `SENDING` 阶段 SMTP 失败则立即 `DEL email_cooldown` 回到 `IDLE`。
 
-### 5.2 目标 Rust / React 代码文件拆分落点
+### 5.2 现役 Rust / React 代码落点
 
-- **Rust 后端（`crates/gateway-server/src/`）**：
-  - `auth/mod.rs`：对外导出 `AuthService`、`AuthPrincipal`、`AuthError`、`Role`/`Permission` 常量与守卫函数。
-  - `auth/store.rs`：`UserStore`、`RbacStore`、`SessionStore`、`EmailCodeStore` Trait 及 `InMemory*` 单测实现。
-  - `auth/pg_store.rs`：`PgUserStore`（含 `last_login_at` 与 `profile` 更新）、`PgRbacStore`（含 Redis 两层缓存）、`PgSessionStore`（`FOR UPDATE` 家族行锁、Refresh 轮换、定时清理）。
-  - `auth/mail_pool.rs`：`PgMailPoolDispatcher`（读取 `system.mail_accounts` 优先级轮询 + 故障切换 + `last_error` 回写）与 Redis 验证码操作。
-  - `auth/revocation.rs`：会话撤销事件订阅（PG `LISTEN` / Redis Pub/Sub）与 SSE 流 10s 周期复核守卫。
-  - `crypto.rs`：升级 `CipherEngine` 生产实现为真 AES-256-GCM（`pwd:<ver>:<b64>`）+ RSA-OAEP-2048，兼容解密历史 `aesgcm$` 与 `sec01:v1:` 并支持登录时无感升级。
-  - `http/auth_routes.rs`：从当前 2000+ 行的 `http.rs` 中拆出 `/api/auth/*` 全部处理器、Cookie 与 Origin 校验、可信反代 IP 提取。
+- **Rust 后端**：
+  - `crates/gateway-server/src/domains/auth/http.rs`：`/api/auth/*` 全部 HTTP 路由处理器（登录、注册、发码、查重、刷新、登出、个人资料与改密）。
+  - `crates/gateway-server/src/domains/auth/service/{mod,tokens,types}.rs`：`AuthService` 业务逻辑、双令牌签发与单次轮换状态机。
+  - `crates/gateway-server/src/domains/auth/pg.rs` & `store.rs`：`UserStore`、`SessionStore`、`RbacStore` 抽象与 PostgreSQL 实现。
+  - `crates/gateway-server/src/core/crypto/` & `core/aes_gcm.rs`：JWT、SEC-01 与 SEC-02 密码学原语。
 - **React 前端（`frontend/src/features/auth/`）**：
-  - `authApi.ts`：补齐 `fetchRegistrationStatus`、`checkAuthAvailability`、`refreshSession`、`updateProfile`、`changePassword`、`listSessions`、`revokeSession`。
-  - `authStore.ts`：补齐 `bootstrap()`、`bootstrapSeq` 防竞态、跨标签页同步与 401 单飞刷新锁。
-  - `permissions.ts`：定义全量 `PERMISSIONS` 常量与 `hasPermission(user, code)`。
-  - `hooks/useAvailabilityCheck.ts` & `hooks/useEmailCodeCooldown.ts`：防抖实时查重与持久化倒计时。
-  - `components/{AuthPage,LoginForm,RegisterForm,ProfileSettingsModal}.tsx`：拆分登录、注册与个人资料/改密视图。
+  - 统一通过 `shared/api/http.ts` 自动注入 `Authorization`、`X-Client-Pubkey` 与 401 单飞刷新重试。
 
 ### 5.3 并发与安全红线
 1. **严禁公开注册提权**：`POST /api/auth/register` 严禁读取客户端传入的 `role` 字段，强制写入 `user` 角色；管理员仅允许通过 `BOOTSTRAP_ADMIN_*` 或数据库/已有管理员授权。

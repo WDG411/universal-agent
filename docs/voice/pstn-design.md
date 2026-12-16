@@ -11,7 +11,7 @@
 1. **`debian-g15` 硬件与蓝牙栈基线**：
    - 内核：`Linux 6.12 (Debian 13 x86_64)`，板载 Intel Alder Lake-P CNVi 蓝牙控制器（`hci0`，`btintel` / `btusb`，`rfkill` 未阻塞）。
    - 系统蓝牙服务：`bluez 5.82`（`bluetooth.service`），**不安装** `pulseaudio-module-bluetooth`，避免无头 SSH 环境下桌面音频会话抢占或断开 SCO 语音链路。
-   - **HFP-HF 直连架构**：`pstn-bridge` 直接通过 D-Bus 向 `org.bluez.ProfileManager1` 注册 HFP-HF（UUID `0000111e-0000-1000-8000-00805f9b34fb`）及可选配对 `org.bluez.Agent1`，直接持有 `RFCOMM` AT 控制套接字与内核 `AF_BLUETOOTH / SOCK_SEQPACKET / BTPROTO_SCO`（`BT_VOICE_CVSD_16BIT` 8kHz `s16le` 同步双向语音套接字，并保留 16kHz mSBC 宽带语音扩展演进位），零桌面音频守护进程依赖。
+   - **HFP-HF 直连架构**：`pstn-bridge` 直接通过 D-Bus 向 `org.bluez.ProfileManager1` 注册 HFP-HF（UUID `0000111e-0000-1000-8000-00805f9b34fb`）及可选配对 `org.bluez.Agent1`，直接持有 `RFCOMM` AT 控制套接字与内核 `AF_BLUETOOTH / SOCK_SEQPACKET / BTPROTO_SCO`（`BT_DEFER_SETUP` 动态协商 **16kHz mSBC 宽带语音** `BT_VOICE_TRANSPARENT` + BlueZ `libsbc` + `spandsp` PLC 丢包隐藏，并自动回退 **8kHz CVSD** `BT_VOICE_CVSD_16BIT`），零桌面音频守护进程依赖。
 2. **业务与发版安全红线**：
    - 所有新增源码单文件严格 `<= 650` 行；数据库零物理外键；网关与运维侧**零后台定时轮询探活**（按需查询 `/api/pstn/status` + DataChannel 实时状态推送）。
    - 非 `main` 分支云端构建强制发布至独立 Pre-release Tag `server-pstn-dev`，严禁覆写 `server-latest`；宿主机保留 `$HOME/agent-react-deploy/restore-main-baseline.sh`（原子恢复 `rust-current`、`rust-runtime.env` 与 `/srv/agent-react-web`）。
@@ -24,8 +24,8 @@
 每通代打电话创建一个独立 LiveKit 房间（`pstn-<call_id>`），包含 3 个参与者：
 
 1. **`pstn-gateway`（`crates/pstn-bridge` 进程，`:18203`）**：
-   - 上行发布 `pstn-uplink`（16kHz mono PCM：经 Google WebRTC 官方 `AudioResampler` 10ms 分帧多相 Sinc 重采样 `8kHz -> 16kHz` 与 `AudioProcessingModule` 的 AEC3 回声消除 + NS 降噪 + HPF 高通 + AGC 自动增益处理后的电话对端人声，`PSTN_AEC_DELAY_MS` 默认 `40ms`）。**未接通静音门控（驱动无关）**：在收到 `DriverEvent::Active` 前，上下行统一泵入静音帧，拦截回铃音与早媒体且维持 WebRTC 轨道就绪；振铃超过 `55 s`（`MAX_UNANSWERED_DURATION`）自动挂断并标记 `failed`（`no_answer_timeout`）。
-   - 下行订阅房间内的 `agent-*`（AI 克隆音色轨）与 `user-*`（远程人工接管轨，仅在非同机蓝牙方案 A/Mock 下启用），混音限幅并经 WebRTC `AudioResampler` 降采样为 `8kHz` 后按硬件时钟同步泵入电话上行。
+   - 上行发布 `pstn-uplink`（16kHz mono PCM：经 Google WebRTC 官方 `AudioProcessingModule` 的 AEC3 回声消除 + NS 降噪 + HPF 高通 + AGC 自动增益处理后的电话对端人声，`PSTN_AEC_DELAY_MS` 默认 `40ms`；mSBC 模式下 16kHz 零重采样直通，CVSD 回退模式下经 WebRTC `AudioResampler` 10ms 分帧多相 Sinc 重采样 `8kHz -> 16kHz`）。**未接通静音门控（驱动无关）**：在收到 `DriverEvent::Active` 前，上下行统一泵入静音帧，拦截回铃音与早媒体且维持 WebRTC 轨道就绪；振铃超过 `55 s`（`MAX_UNANSWERED_DURATION`）自动挂断并标记 `failed`（`no_answer_timeout`）。
+   - 下行订阅房间内的 `agent-*`（AI 克隆音色轨）与 `user-*`（远程人工接管轨，仅在非同机蓝牙方案 A/Mock 下启用），混音限幅后按协商编解码（mSBC 16kHz 直通或 CVSD 经 WebRTC `AudioResampler` 降采样为 `8kHz`）按硬件时钟同步泵入电话上行。
    - 监听 DataChannel 控制帧（`send_dtmf`、`hangup_call`、`human_takeover`）并通过唯一幂等收口 `finalize_call()` 统一处理所有终态出口（挂断、超时、失败、断连）：广播 `hangup_call` 与 `call_state`（留 `80ms` flush 窗口）并向网关上报真实接通时长。
 2. **`agent-<session_id>`（`crates/voice-media` 进程，`:18201`）**：
    - `JoinSessionRequest` 指定 `call_mode = "pstn_outbound"`、`target_audio_identity = "pstn-gateway"`、`system_prompt_override` 与 `opening_line`。
@@ -56,7 +56,7 @@ pub trait PstnDriver: Send + Sync {
 }
 ```
 
-- **方案 B（`BluezHfpDriver`）**：RFCOMM 执行 HFP 1.7 SLC 握手（`AT+BRSF` → `AT+CIND=?` 动态解析指标序号 → `AT+CIND?` → `AT+CMER=3,0,0,1` → `AT+CMEE=1`），使用 `ATD<num>;`、`AT+VTS=<d>`、`AT+CHUP` 控制通话，通过 `+CIEV` 精确捕获 `ringing`（`callsetup=3`）与 `active`（`call=1`），音频走 `BTPROTO_SCO`（`BT_VOICE_CVSD_16BIT` 8kHz `s16le` 同步收发）。
+- **方案 B（`BluezHfpDriver`）**：RFCOMM 执行 HFP 1.7 SLC 握手（`AT+BRSF=159` → `AT+BAC=1,2` → `AT+CIND=?` 动态解析指标序号 → `AT+CIND?` → `AT+CMER=3,0,0,1` → `AT+CMEE=1` → `AT+NREC=0`），通过 `+BCS:1/2` 动态切换 **16kHz mSBC 宽带语音**（`BT_VOICE_TRANSPARENT` + `libsbc` + `spandsp` PLC）与 **8kHz CVSD**（`BT_VOICE_CVSD_16BIT`）；使用 `ATD<num>;`、`AT+VTS=<d>`、`AT+CHUP` 控制通话，通过 `+CIEV` 精确捕获 `ringing`（`callsetup=3`）与 `active`（`call=1`）。
 - **方案 A（`UsbModemDriver`，预留接口）**：串口 `/dev/ttyUSB*` 执行 `ATD<num>;`、`AT+CLCC`、`AT+VTS`、`ATH`，音频走 Linux ALSA UAC 16kHz PCM。
 
 ---

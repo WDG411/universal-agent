@@ -1,6 +1,6 @@
 # 模块设计文档 05：知识库与混合 RAG 模块（Knowledge & Hybrid RAG）
 
-- **文档版本**：2026-12-13
+- **文档版本**：2026-12-16（已全量落地 PG + MinIO SigV4 + Milvus 混合检索 + MQ 租约入库）
 - **适用范围**：`crates/ai-runtime`、`crates/gateway-server`、`frontend/src/features/knowledge`、Android 知识库客户端
 - **核对基线**：历史提交 `f5a4fd9`、数据库迁移 `deploy/migrations/001_schema.sql`、当前 Rust/React 实现
 
@@ -26,7 +26,7 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口与跨模块依赖
 
-#### 已在 `crates/ai-runtime/src/{rag,workers,prod_adapters}.rs` 定义的核心接口
+#### 核心架构组件与生产实现位置
 
 | 类型 / Trait | 所在文件 | 职责说明 |
 | :--- | :--- | :--- |
@@ -39,7 +39,7 @@
 | `HybridRagPipeline` | `crates/ai-runtime/src/rag.rs` | 端到端入库与检索编排：`ingest_document(...)`、`retrieve(channel, kb_id, query)` |
 | `KnowledgeIngestWorker` / `IdempotencyStore` / `DocumentBlobReader` | `crates/ai-runtime/src/workers.rs` | `q.knowledge.ingest` 幂等消费者抽象 |
 
-#### 待在 `crates/gateway-server` 补齐的控制面 Service 接口
+#### `crates/gateway-server` 控制面与入库管线
 
 - `KnowledgeService`：知识库 CRUD、配置更新、个人解析设置（SEC-02 加密读/写）、混合检索预览。
 - `KnowledgeDocumentService`：Multipart 流式上传至 MinIO、分块策略建议（调用 `chunking_advisor` 角色）、确认入库（写 `knowledge.ingestion_jobs` + Outbox）、失败重试、启停、级联删除（写 Outbox `q.resource.cleanup`）。
@@ -57,25 +57,19 @@
 
 ---
 
-## 2. 历史实现继承与现状缺口对照
+## 2. 生产实现基线（已全量落地）
 
-逐项对照历史提交 `f5a4fd9`（Python/FastAPI + React）、`deploy/migrations/001_schema.sql` 与当前 Rust/React 实现：
+以下能力均已在 `crates/gateway-server/src/domains/knowledge/` 与 `infra/{minio_s3,milvus_v2,rabbitmq_worker}.rs` 中完整实现：
 
-| 能力域 | 历史实现 (`f5a4fd9`) | 当前现状 (Rust / React) | 缺口等级与待补齐细节 |
-| :--- | :--- | :--- | :--- |
-| **用户个人解析设置 (`knowledge.user_settings`)** | `router.py` 提供 `GET/POST /api/knowledge/settings`，结合 `CLIENT_PUBKEY_HEADER` 做 SEC-02 信封加密回显，`worker.py` 解密 `mineru_token_ciphertext` | `001_schema.sql` 已建表；`gateway-server/src/http.rs` **未实现路由**，无 PG 存储读写 | **P0 缺口**：补齐 `GET/POST /api/knowledge/settings`、SEC-02 `wrap_optional_secret` 回显及主密钥加密落库 |
-| **知识库与文档 CRUD** | `router.py` + `service.py` + `document_service.py` 完整实现建/改/配/删库及文档启停、删文档 | `http.rs` 仅存空桩：`GET /api/knowledge/bases` 返回 `[]`，`GET /api/knowledge/list` 返回 `{"items":[]}`，`GET/DELETE .../documents` 为假响应，**无创建/更新/配置/上传/入库路由** | **P0 缺口**：以 PostgreSQL 替换所有空桩，补齐完整生命周期路由与权限校验（`user_id` 强制隔离） |
-| **MinIO 文档上传与下载** | `object_storage.py` 实现 `minio://{bucket}/{user_id}/{kb_id}/{doc_id}{suffix}` 流式上传（`put_stream`/`put_file`）、体积限制检查、落库失败补偿删除、`open_local_copy` 临时拉取 | `gateway-server/src/mq.rs` 仅有 `MinioClient::delete_objects` / `health_check`；`ai-runtime/src/prod_adapters.rs` 仅有 `MinioHttpPromptStore`（声纹专用且仅用 Basic Auth，缺少 AWS SigV4）；**缺少 multipart 解析与文档上传/下载** | **P0 缺口**：实现 HTTP `multipart/form-data` 流式解析、AWS SigV4 签名 MinIO 客户端、`put_object`/`get_object`/`delete_prefix` 及体积上限（默认 50MB）与失败补偿删除 |
-| **解析断点持久化（零本地落盘）** | `parse_checkpoint.py` 将 `pages.txt`、`{start:010d}-{end:010d}.md`、`raw.md`、`parsed.md` 存入 MinIO `_checkpoints/{doc_id}/`，支持协作停机（`ParsePaused`）与页级恢复 | 当前 Rust **未实现** `ParseCheckpoint` 与 MinerU HTTP 生产适配器（仅定义 `MinerUParser` trait） | **P1 缺口**：实现 `MinerUHttpParser` 与 `MinioParseCheckpoint`，支持分批解析断点续传与实时进度上报 |
-| **异步入库任务租约与幂等重试 (`knowledge.ingestion_jobs`)** | `queue.py` + `worker.py` 实现 `FOR UPDATE SKIP LOCKED` 领取 + `pg_try_advisory_lock(hashtextextended(doc_id, 79810241))` 会话锁 + 60s 租约/15s 心跳续期 + `catalog_id` 代际校验 + `reuse_parent_chunks` 重建 | `001_schema.sql` 完整保留 `ingestion_jobs`（含 `lease_token`, `lease_until`, `catalog_id`, `reuse_parent_chunks` 及部分唯一索引）；`workers.rs` 仅有内存 trait 骨架 `KnowledgeIngestWorker`，未接入 PG 租约与 RabbitMQ 真实消费 | **P0 缺口**：接入 `knowledge.ingestion_jobs` 租约状态机、`catalog_id` 代际比对与 `q.knowledge.ingest` 消费者 |
-| **文档修复器与分块策略建议** | `repairer.py` 按 `<=5000` 字切段（保代码围栏）调用 `document_repair`（回退 `router`），带保留率 `[0.45, 1.85]` 安全护栏；`chunking.py` 调用 `chunking_advisor` 返回结构化分块建议 | 当前 Rust **未实现** `DocumentRepairer` 与 `recommend_chunking` | **P1 缺口**：在 `ai-runtime` 补齐分段安全修复器与 `POST /api/knowledge/document-recommend-chunking` |
-| **父子分块 (`knowledge.parent_chunks`) 与上下文前缀 (`<=50` 字)** | `splitter.py` 支持 `parent_child_markdown` / `recursive_character`，父块落 PG `knowledge.parent_chunks`（带 `section_path`），子块写 Milvus | `ai-runtime/src/rag.rs` 已实现 `ParentChildChunker` 与 `DefaultContextSummarizer`（强制 `<=50` 字 `CONTEXT_PREFIX_MAX_CHARS`），但 **`MilvusHttpHybridStore` 将父块误写入独立 Milvus Collection（`kb_{id}_parents`）而非 PG `knowledge.parent_chunks`**，且缺少 `section_path` 数组映射 | **P0 缺口**：父块统一落盘 PG `knowledge.parent_chunks` 并补充锚点字段；Milvus 仅存子块向量与元数据；补齐 LLM 上下文摘要实现 |
-| **Milvus 稠密+稀疏混合检索与 RRF 融合** | `milvus.py` 按 `(base, model_name, catalog_id)` 分集合，内建中文 `BM25BuiltInFunction`，标量强制 `user_id == X and kb_id in [...]`，多库配置确定性合并、多查询改写（`multi_query`）、候选不足自动扩窗（最大 120） | `rag.rs` + `prod_adapters.rs` 已实现 `reciprocal_rank_fusion(k=60)` 与 `/v2/vectordb/entities/hybrid_search`，但**缺少 `user_id` 强制标量过滤**、缺少按模型代际分 Collection、缺少真实 Embedding/Reranker HTTP 适配器，且 `http.rs` 搜索路由为假实现 | **P0 缺口**：强制注入 `user_id` 标量过滤表达式；补齐 `OpenAiEmbeddingClient`/`BgeM3SparseClient`/`RerankerHttpClient`；打通多库检索与 `POST /api/knowledge/retrieve` |
-| **精确锚点引用 (`SourceAnchor`)** | 历史仅记录 `section_path: list[str]` 与 `file_name`，无精确页码与段落起止范围 | `rag.rs` 已新增 `SourceAnchor`（`page_number`, `paragraph_start`, `paragraph_end`, `section_heading`）与 `format_citation()`（`[标题 p.3 ¶1-2]`），但 PG `parent_chunks` 表尚未包含页码/段落列（仅 `section_path`） | **P1 缺口**：在 `parent_chunks` 或扩展元数据中持久化页码与段落锚点，统一前后端引用结构 |
-| **级联删除与孤儿清理** | `vector_cleanup.py` 解析新旧全部 `(model, catalog_id)` 集合，通过 Outbox `resource.cleanup.requested` 异步清理 Milvus + MinIO 原文件与 `_checkpoints/{doc_id}/` | `gateway-server/src/mq.rs` 已实现 `OutboxRelay` 与 `ResourceCleanupConsumer`（仅支持按 ID 删除，**缺按标量表达式 `doc_id == "..."` 删除与 MinIO 按前缀删断点**） | **P1 缺口**：扩展 `MilvusClient::delete_by_filter` 与 `MinioClient::delete_prefix`，打通删除文档/知识库时的 Outbox 事务写入 |
-| **前端工作区 (`frontend/src/features/knowledge/`)** | `f5a4fd9` 具备完整侧边栏、新建/编辑/删除知识库、文档上传弹窗、分块策略推荐与确认入库、入库进度 SSE 实时刷新、检索参数设置与个人 MinerU Token 设置页 | 当前 `KnowledgeWorkspace.tsx` 仅支持列表展示、删除按钮与基础检索框；**缺失创建/编辑/删库、上传文件、分块配置与推荐、入库进度 SSE、MinerU Token 设置**；且 `DocumentStatus` 缺少 `uploaded`/`processing` 状态映射 | **P0 缺口**：对齐历史完整工作区能力与统一 API 契约，接入 `/api/knowledge/events` SSE |
-
----
+| 能力域 | 生产实现机制 | 关键保障 |
+| :--- | :--- | :--- |
+| **用户个人解析设置 (`knowledge.user_settings`)** | `GET/POST /api/knowledge/settings` 读写个人 MinerU Token，SEC-01 加密落库 + SEC-02 `X-Client-Pubkey` 信封回显 | 服务端绝不提供公共 MinerU Token 兜底 |
+| **知识库与文档 CRUD** | `domains/knowledge/http/mod.rs` 与 `pg/` 完整实现建/改/配/删库及文档列表、启停、删文档，严格按 `user_id` 隔离 | 控制台关闭 `knowledge_entry` 受控开关时统一返回 `403 API_DISABLED` |
+| **MinIO 文档上传与下载** | `domains/knowledge/http/upload.rs` 与 `infra/minio_s3.rs`（AWS SigV4 签名）支持 `multipart/form-data` 流式上传与失败补偿删除 | 原始文档与解析断点全部持久化至 MinIO，不留本地垃圾文件 |
+| **解析断点持久化与异步入库租约** | `infra/rabbitmq_worker/ingest.rs` 通过 `FOR UPDATE SKIP LOCKED` + `pg_try_advisory_lock` + 租约心跳 + `q.knowledge.ingest` 消费入库 | 支持断点恢复、`catalog_id` 代际校验与失败重试 |
+| **父子分块与上下文前缀 (`<=50` 字)** | 父块落盘 PostgreSQL `knowledge.parent_chunks`（保留章节与页码/段落锚点），子块生成 `<=50` 字上下文前缀后写入 Milvus | 兼顾细粒度语义命中与完整上下文回表 |
+| **Milvus 稠密+稀疏混合检索与 RRF** | `infra/milvus_v2.rs` 与 `domains/knowledge/http/retrieve.rs` 执行稠密 + 稀疏双路召回、RRF 融合与跨编码器重排 | 标量表达式强制注入 `user_id` 与 `kb_id` 过滤，严禁跨租户越权 |
+| **级联删除与多代际向量清理** | 删除文档/知识库或切换向量模型代际时同事务写入 `infra.outbox_events`，由 `q.resource.cleanup` 幂等清理 Milvus 集合向量与 MinIO 前缀 | 彻底杜绝幽灵向量与孤儿对象 |
 
 ## 3. 数据模型与存储映射
 
@@ -206,16 +200,16 @@
 
 ## 5. 关键流程、状态机与边界红线
 
-### 5.1 目标代码文件拆分落点
+### 5.1 现役代码文件落点
 
 | 层级 | 文件路径 | 职责 |
 | :--- | :--- | :--- |
-| Rust 推理库 | `crates/ai-runtime/src/rag.rs` | 通道守卫、父子分块器、`<=50` 字上下文前缀、RRF 融合与 `HybridRagPipeline` |
-| Rust 生产适配器 | `crates/ai-runtime/src/prod_adapters.rs` | `MilvusHttpHybridStore`（补齐 `user_id` 强制过滤与按过滤条件删除）、`MinerUHttpParser`、`OpenAiEmbeddingClient`、`RerankerHttpClient` |
-| Rust 后台任务 | `crates/ai-runtime/src/workers.rs` | `KnowledgeIngestWorker` 对接 `knowledge.ingestion_jobs` 租约续期与 MinIO 断点恢复 |
-| Rust 网关控制面 | `crates/gateway-server/src/knowledge.rs`（新增） | `KnowledgeService`、`KnowledgeDocumentService`、PG Repository、Multipart 上传与 Outbox 清理编排 |
-| Rust 网关路由 | `crates/gateway-server/src/http.rs` | 替换空桩，挂载 `/api/knowledge/*` 全量路由与 `/api/knowledge/events` SSE |
-| Web 前端 | `frontend/src/features/knowledge/` | 拆分 `KnowledgeBaseSidebar.tsx`、`KnowledgeDocumentList.tsx`、`DocumentIngestDialog.tsx`、`KnowledgeRetrievePanel.tsx`、`KnowledgeSettings.tsx` 及 `knowledgeApi.ts` |
+| Rust 控制面路由 | `crates/gateway-server/src/domains/knowledge/http/mod.rs` | 知识库 CRUD、文档管理、个人 MinerU 设置与入库事件 SSE |
+| Rust 上传与检索 | `crates/gateway-server/src/domains/knowledge/http/{upload,retrieve}.rs` | Multipart 文档上传、分块建议、混合检索与页码引用组装 |
+| Rust PG 仓储 | `crates/gateway-server/src/domains/knowledge/pg/{mod,types,tests}.rs` | `knowledge.*` 5 张表事务读写与入库作业租约状态机 |
+| Rust 异步入库 Worker | `crates/gateway-server/src/infra/rabbitmq_worker/ingest.rs` | `q.knowledge.ingest` 文档解析、父子切块、向量化与进度推送 |
+| Rust 存储适配器 | `crates/gateway-server/src/infra/{minio_s3,milvus_v2}.rs` | AWS SigV4 MinIO 客户端与 Milvus v2 混合检索/清理客户端 |
+| Web / Android 前端 | `frontend/src/features/knowledge/` & Android `ui/knowledge/` | 完整知识库工作区、上传入库进度实时刷新与召回预览（受控开关关闭时自动隐藏） |
 
 ### 5.2 文档与入库作业双状态机
 
