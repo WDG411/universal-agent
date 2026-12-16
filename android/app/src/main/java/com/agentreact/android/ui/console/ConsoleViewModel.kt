@@ -89,6 +89,7 @@ class ConsoleViewModel(
     private val repository: AdminConsoleRepository,
     private val scope: CoroutineScope,
     private val onVoiceConfigChanged: () -> Unit = {},
+    private val onKnowledgeFeatureChanged: (Boolean) -> Unit = {},
 ) {
     companion object {
         private const val TTS_POLL_INTERVAL_MS = 2_500L
@@ -346,7 +347,24 @@ class ConsoleViewModel(
     fun toggleApi(key: String, enabled: Boolean) {
         runAction("切换接口状态失败") {
             val updated = repository.toggleApi(key, enabled)
-            _state.update { cur -> cur.copy(apis = cur.apis.map { if (it.key == updated.key) updated else it }) }
+            val notice = if (updated.key == "knowledge_entry") {
+                if (updated.enabled) {
+                    "已开放知识库功能入口，并已启动 Milvus 服务"
+                } else {
+                    "已关闭知识库功能入口，并已停止 Milvus 服务"
+                }
+            } else {
+                if (updated.enabled) "已开放 ${updated.name}" else "已关闭 ${updated.name}"
+            }
+            _state.update { cur ->
+                cur.copy(
+                    apis = cur.apis.map { if (it.key == updated.key) updated else it },
+                    action = cur.action.copy(transientNotice = notice),
+                )
+            }
+            if (updated.key == "knowledge_entry") {
+                onKnowledgeFeatureChanged(updated.enabled)
+            }
         }
     }
 

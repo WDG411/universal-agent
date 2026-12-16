@@ -6,6 +6,7 @@ import com.agentreact.android.core.network.DeleteDocumentRequest
 import com.agentreact.android.core.network.IngestDocumentRequest
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
+import com.agentreact.android.core.network.KnowledgeFeatureStatusResponse
 import com.agentreact.android.core.network.KnowledgeRetrievalConfig
 import com.agentreact.android.core.network.KnowledgeSettingsResponse
 import com.agentreact.android.core.network.OkResponse
@@ -32,6 +33,9 @@ class KnowledgeRepository(
 ) {
     private fun encodeSegment(value: String): String =
         URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+
+    suspend fun fetchKnowledgeStatus(): KnowledgeFeatureStatusResponse =
+        transport.getJson("/knowledge/status")
 
     suspend fun listKnowledgeBases(): List<KnowledgeBaseItem> =
         transport.getJson("/knowledge/bases")

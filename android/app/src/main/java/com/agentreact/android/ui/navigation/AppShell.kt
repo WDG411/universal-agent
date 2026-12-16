@@ -142,6 +142,21 @@ fun AppShell(viewModel: AppShellViewModel) {
     }
 
     val isLoggedIn = prefs.accessToken.isNotBlank()
+    val knowledgeEnabled by remember(viewModel) {
+        viewModel.sessionCoordinator.state
+            .map { it.knowledgeEnabled }
+            .distinctUntilChanged()
+    }.collectAsState(initial = viewModel.sessionCoordinator.state.value.knowledgeEnabled)
+
+    LaunchedEffect(knowledgeEnabled) {
+        if (!knowledgeEnabled) {
+            viewModel.chatViewModel.onIntent(ChatIntent.ClearMountedKnowledgeBases)
+            if (activePage == WorkspacePage.KNOWLEDGE) {
+                activePage = WorkspacePage.CHAT
+            }
+        }
+    }
+
     LaunchedEffect(isLoggedIn, prefs.serverUrl, prefs.username) {
         if (isLoggedIn) {
             viewModel.onAuthContextActive()
@@ -220,8 +235,10 @@ fun AppShell(viewModel: AppShellViewModel) {
                         viewModel = viewModel,
                         username = prefs.username,
                         activePage = activePage,
+                        knowledgeEnabled = knowledgeEnabled,
                         onCloseDrawer = { scope.launch { drawerState.close() } },
                         onSelectPage = { page ->
+                            if (page == WorkspacePage.KNOWLEDGE && !knowledgeEnabled) return@DrawerRouteContent
                             if (page != WorkspacePage.SETTINGS) viewModel.voicePreviewController.stop()
                             activePage = page
                             scope.launch { drawerState.close() }
@@ -345,6 +362,7 @@ private fun DrawerRouteContent(
     viewModel: AppShellViewModel,
     username: String,
     activePage: WorkspacePage,
+    knowledgeEnabled: Boolean,
     onCloseDrawer: () -> Unit,
     onSelectPage: (WorkspacePage) -> Unit,
     onNewChat: () -> Unit,
@@ -360,6 +378,7 @@ private fun DrawerRouteContent(
     DrawerContent(
         username = username,
         activePage = activePage,
+        knowledgeEnabled = knowledgeEnabled,
         threads = drawerChatSlice.first,
         activeThreadId = drawerChatSlice.second,
         onCloseDrawer = onCloseDrawer,
@@ -396,7 +415,8 @@ private fun ChatRoute(
         diagnosticTurnsFlow = viewModel.chatViewModel.diagnosticTurnsByThread,
         liveStateJsonFlow = viewModel.chatViewModel.liveStateJsonByThread,
         workspace = ChatWorkspaceContext(
-            knowledgeBases = sessionState.knowledgeBases,
+            knowledgeEnabled = sessionState.knowledgeEnabled,
+            knowledgeBases = if (sessionState.knowledgeEnabled) sessionState.knowledgeBases else emptyList(),
             modelCatalog = sessionState.modelCatalog,
             selectedModels = prefs.selectedModels,
             announcements = sessionState.announcements,
@@ -446,6 +466,7 @@ private fun SettingsRoute(
     SettingsScreen(
         uiState = SettingsUiState(
             prefs = prefs,
+            knowledgeEnabled = sessionState.knowledgeEnabled,
             knowledgeBases = sessionState.knowledgeBases,
             modelCatalog = sessionState.modelCatalog,
             voiceConfig = sessionState.voiceConfig,

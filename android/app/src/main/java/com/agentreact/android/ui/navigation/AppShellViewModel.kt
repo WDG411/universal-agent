@@ -103,6 +103,13 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         repository = container.adminConsoleRepository,
         scope = scope,
         onVoiceConfigChanged = { sessionCoordinator.refreshVoiceConfig() },
+        onKnowledgeFeatureChanged = { enabled ->
+            sessionCoordinator.applyKnowledgeFeatureEnabled(enabled)
+            if (!enabled) {
+                chatViewModel.onIntent(ChatIntent.ClearMountedKnowledgeBases)
+                knowledgeViewModel.clearAll()
+            }
+        },
     )
 
     fun refreshAll() {

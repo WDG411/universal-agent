@@ -28,6 +28,7 @@ data class SessionUiState(
     val loginError: String? = null,
     val loginInfo: String? = null,
     val settingsStatus: String? = null,
+    val knowledgeEnabled: Boolean = true,
     val knowledgeBases: List<KnowledgeBaseItem> = emptyList(),
     val modelCatalog: ModelMetaResponse? = null,
     val announcements: List<AnnouncementItem> = emptyList(),
@@ -199,10 +200,7 @@ class SessionCoordinator(
                         .onSuccess { user -> _state.update { it.copy(currentUser = user) } }
                 }
                 launch {
-                    runCatching { knowledgeRepository.listKnowledgeBases() }
-                        .onSuccess { list ->
-                            _state.update { it.copy(knowledgeBases = list) }
-                        }
+                    refreshKnowledgeDataInternal()
                 }
                 launch {
                     refreshModelCatalogInternal()
@@ -224,6 +222,34 @@ class SessionCoordinator(
                 }
             }
         }
+    }
+
+    fun applyKnowledgeFeatureEnabled(enabled: Boolean) {
+        _state.update {
+            it.copy(
+                knowledgeEnabled = enabled,
+                knowledgeBases = if (enabled) it.knowledgeBases else emptyList(),
+            )
+        }
+        if (enabled && prefsProvider().accessToken.isNotBlank()) {
+            scope.launch {
+                refreshKnowledgeDataInternal()
+            }
+        }
+    }
+
+    private suspend fun refreshKnowledgeDataInternal() {
+        val enabled = runCatching { knowledgeRepository.fetchKnowledgeStatus().enabled }
+            .getOrDefault(true)
+        if (!enabled) {
+            _state.update { it.copy(knowledgeEnabled = false, knowledgeBases = emptyList()) }
+            return
+        }
+        _state.update { it.copy(knowledgeEnabled = true) }
+        runCatching { knowledgeRepository.listKnowledgeBases() }
+            .onSuccess { list ->
+                _state.update { it.copy(knowledgeBases = list) }
+            }
     }
 
     fun refreshModelCatalog() {

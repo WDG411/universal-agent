@@ -64,6 +64,7 @@ enum class WorkspacePage {
 fun DrawerContent(
     username: String,
     activePage: WorkspacePage,
+    knowledgeEnabled: Boolean = true,
     threads: List<ChatThreadItem>,
     activeThreadId: String?,
     onCloseDrawer: () -> Unit = {},
@@ -200,20 +201,22 @@ fun DrawerContent(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 对话 / 知识库 双段胶囊滑动 Tab
-            SegmentedPillTabs(
-                items = listOf(WorkspacePage.CHAT, WorkspacePage.KNOWLEDGE),
-                selectedItem = if (activePage == WorkspacePage.KNOWLEDGE) WorkspacePage.KNOWLEDGE else WorkspacePage.CHAT,
-                labelProvider = { if (it == WorkspacePage.KNOWLEDGE) "知识库" else "对话" },
-                onSelect = { page ->
-                    dismissKeyboard()
-                    exitBatchMode()
-                    onSelectPage(page)
-                },
-                height = 38.dp,
-            )
+            // 对话 / 知识库 双段胶囊滑动 Tab（管理员关闭知识库入口时隐藏）
+            if (knowledgeEnabled) {
+                SegmentedPillTabs(
+                    items = listOf(WorkspacePage.CHAT, WorkspacePage.KNOWLEDGE),
+                    selectedItem = if (activePage == WorkspacePage.KNOWLEDGE) WorkspacePage.KNOWLEDGE else WorkspacePage.CHAT,
+                    labelProvider = { if (it == WorkspacePage.KNOWLEDGE) "知识库" else "对话" },
+                    onSelect = { page ->
+                        dismissKeyboard()
+                        exitBatchMode()
+                        onSelectPage(page)
+                    },
+                    height = 38.dp,
+                )
 
-            Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+            }
 
             // 搜索历史会话胶囊条
             Surface(

@@ -83,6 +83,7 @@ private enum class SettingsHomeDialog {
 
 data class SettingsUiState(
     val prefs: AppPreferences,
+    val knowledgeEnabled: Boolean = true,
     val knowledgeBases: List<KnowledgeBaseItem>,
     val modelCatalog: ModelMetaResponse? = null,
     val voiceConfig: VoiceConfiguration?,
@@ -189,6 +190,12 @@ fun SettingsScreen(
         }
     }
 
+    LaunchedEffect(uiState.knowledgeEnabled) {
+        if (!uiState.knowledgeEnabled && activeSubPage == SettingsSubPage.KNOWLEDGE) {
+            activeSubPage = SettingsSubPage.HOME
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -260,6 +267,7 @@ fun SettingsScreen(
             when (activeSubPage) {
                 SettingsSubPage.HOME -> SettingsHomeSubPage(
                     username = prefs.username,
+                    knowledgeEnabled = uiState.knowledgeEnabled,
                     canAccessConsole = uiState.canAccessConsole,
                     themeModeShortLabel = themeModeShortLabel,
                     voiceSummaryLabel = voiceSummaryLabel,
@@ -377,6 +385,7 @@ fun SettingsScreen(
 @Composable
 private fun SettingsHomeSubPage(
     username: String,
+    knowledgeEnabled: Boolean,
     canAccessConsole: Boolean,
     themeModeShortLabel: String,
     voiceSummaryLabel: String,
@@ -406,12 +415,14 @@ private fun SettingsHomeSubPage(
                     title = "模型目录",
                     onClick = { onOpenSubPage(SettingsSubPage.MODELS) },
                 )
-                SettingsRowDivider()
-                SettingsListRow(
-                    icon = Icons.AutoMirrored.Rounded.MenuBook,
-                    title = "知识库管理",
-                    onClick = { onOpenSubPage(SettingsSubPage.KNOWLEDGE) },
-                )
+                if (knowledgeEnabled) {
+                    SettingsRowDivider()
+                    SettingsListRow(
+                        icon = Icons.AutoMirrored.Rounded.MenuBook,
+                        title = "知识库管理",
+                        onClick = { onOpenSubPage(SettingsSubPage.KNOWLEDGE) },
+                    )
+                }
                 if (canAccessConsole) {
                     SettingsRowDivider()
                     SettingsListRow(

@@ -150,6 +150,7 @@ internal fun ChatComposerBar(
     mediaRepository: DeviceMediaRepository,
     composerState: ChatComposerStateHolder,
     isStreaming: Boolean,
+    knowledgeEnabled: Boolean = true,
     mountedKbs: List<KnowledgeBaseItem>,
     customModelCount: Int,
     hasModelCatalog: Boolean,
@@ -409,7 +410,8 @@ internal fun ChatComposerBar(
         AnimatedVisibility(visible = attachmentPanelOpen) {
             ComposerAttachmentTray(
                 mediaRepository = mediaRepository,
-                mountedKbCount = mountedKbs.size,
+                knowledgeEnabled = knowledgeEnabled,
+                mountedKbCount = if (knowledgeEnabled) mountedKbs.size else 0,
                 pendingAttachments = pendingAttachments,
                 onClose = { composerState.showAttachmentSheet = false },
                 onOpenKnowledgeBase = onOpenKnowledgeBase,

@@ -112,6 +112,11 @@ data class UpdateKnowledgeConfigRequest(
 )
 
 @Serializable
+data class KnowledgeFeatureStatusResponse(
+    val enabled: Boolean = true,
+)
+
+@Serializable
 data class KnowledgeSettingsResponse(
     @SerialName("has_mineru_token") val hasMineruToken: Boolean = false,
     @SerialName("mineru_token") val mineruToken: String? = null,

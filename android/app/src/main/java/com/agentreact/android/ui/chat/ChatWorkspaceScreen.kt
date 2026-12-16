@@ -83,6 +83,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 
 data class ChatWorkspaceContext(
+    val knowledgeEnabled: Boolean = true,
     val knowledgeBases: List<KnowledgeBaseItem>,
     val modelCatalog: ModelMetaResponse?,
     val selectedModels: Map<String, String>,
@@ -140,8 +141,9 @@ fun ChatWorkspaceScreen(
     val isStreaming = chatState.isStreaming
     val streamError = chatState.streamError
     val pendingInterrupt = chatState.pendingInterrupt
-    val knowledgeBases = workspace.knowledgeBases
-    val mountedKbIds = chatState.mountedKbIds
+    val knowledgeEnabled = workspace.knowledgeEnabled
+    val knowledgeBases = if (knowledgeEnabled) workspace.knowledgeBases else emptyList()
+    val mountedKbIds = if (knowledgeEnabled) chatState.mountedKbIds else emptySet()
     val modelCatalog = workspace.modelCatalog
     val selectedModels = workspace.selectedModels
     val announcements = workspace.announcements
@@ -171,6 +173,12 @@ fun ChatWorkspaceScreen(
 
     BackHandler(enabled = isInspectorOpen) {
         onInspectorOpenChange(false)
+    }
+
+    LaunchedEffect(knowledgeEnabled) {
+        if (!knowledgeEnabled) {
+            showKbSheet = false
+        }
     }
 
     LaunchedEffect(chatState.activeThreadId) {
@@ -363,6 +371,7 @@ fun ChatWorkspaceScreen(
                     mediaRepository = mediaRepository,
                     composerState = composerState,
                     isStreaming = isStreaming,
+                    knowledgeEnabled = knowledgeEnabled,
                     mountedKbs = mountedKbs,
                     customModelCount = selectedModels.size,
                     hasModelCatalog = modelCatalog?.roleOptions?.any { it.models.isNotEmpty() } == true,
@@ -557,7 +566,7 @@ fun ChatWorkspaceScreen(
         )
     }
 
-    if (showKbSheet) {
+    if (showKbSheet && knowledgeEnabled) {
         KnowledgeBaseMountSheet(
             knowledgeBases = knowledgeBases,
             mountedKbIds = mountedKbIds,

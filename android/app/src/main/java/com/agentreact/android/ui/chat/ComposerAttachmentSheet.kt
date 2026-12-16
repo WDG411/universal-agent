@@ -87,6 +87,7 @@ import com.agentreact.android.ui.theme.FlTonalCard
 @Composable
 fun ComposerAttachmentTray(
     mediaRepository: DeviceMediaRepository,
+    knowledgeEnabled: Boolean = true,
     mountedKbCount: Int,
     pendingAttachments: List<ComposerAttachment>,
     onClose: () -> Unit,
@@ -228,26 +229,28 @@ fun ComposerAttachmentTray(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AttachmentActionTile(
-                icon = Icons.AutoMirrored.Rounded.MenuBook,
-                label = "知识库",
-                badge = if (mountedKbCount > 0) "$mountedKbCount" else null,
-                containerColor = if (mountedKbCount > 0) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                iconTint = if (mountedKbCount > 0) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-                onClick = {
-                    onClose()
-                    onOpenKnowledgeBase()
-                },
-                modifier = Modifier.weight(1f),
-            )
+            if (knowledgeEnabled) {
+                AttachmentActionTile(
+                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                    label = "知识库",
+                    badge = if (mountedKbCount > 0) "$mountedKbCount" else null,
+                    containerColor = if (mountedKbCount > 0) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    iconTint = if (mountedKbCount > 0) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    onClick = {
+                        onClose()
+                        onOpenKnowledgeBase()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
             AttachmentActionTile(
                 icon = Icons.Rounded.Call,
                 label = "打电话",
