@@ -7,11 +7,10 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
 use livekit::webrtc::audio_frame::AudioFrame;
@@ -23,9 +22,15 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::audio_dsp::{mix_pcm_saturating, DcBlocker, NlmsEchoCanceller, Upsampler8kTo16k};
+use crate::bridge_io::{
+    pop_8k_slice, publish_call_state, publish_dtmf_sent, publish_json_packet,
+    spawn_downlink_track_reader,
+};
 use crate::driver::{DriverEvent, PstnDriver};
 
 const MAX_CALL_DURATION: Duration = Duration::from_secs(15 * 60);
+const MAX_UNANSWERED_DURATION: Duration = Duration::from_secs(55);
+const HANGUP_SIGNAL_FLUSH_DELAY: Duration = Duration::from_millis(80);
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StartBridgeCallRequest {
@@ -154,6 +159,14 @@ impl BridgeCallManager {
     }
 
     pub async fn set_takeover(&self, active: bool) -> Result<(), String> {
+        self.apply_takeover_internal(active, true).await
+    }
+
+    async fn apply_takeover_internal(
+        &self,
+        active: bool,
+        broadcast_control_cmd: bool,
+    ) -> Result<(), String> {
         self.driver.set_audio_takeover(active).await?;
         let (room_opt, seq, meta, dur_ms) = {
             let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -173,11 +186,13 @@ impl BridgeCallManager {
             (c.room.clone(), c.seq.clone(), c.meta.clone(), d)
         };
         if let Some(room) = room_opt {
-            publish_json_packet(
-                &room,
-                serde_json::json!({ "type": "human_takeover", "active": active }).to_string(),
-            )
-            .await;
+            if broadcast_control_cmd {
+                publish_json_packet(
+                    &room,
+                    serde_json::json!({ "type": "human_takeover", "active": active }).to_string(),
+                )
+                .await;
+            }
             publish_call_state(
                 &room,
                 &seq,
@@ -220,33 +235,61 @@ impl BridgeCallManager {
     }
 
     pub async fn hangup(&self, reason: &str) -> Result<(), String> {
+        self.finalize_call(None, None, reason).await;
+        Ok(())
+    }
+
+    /// Single idempotent terminal exit for every call outcome (user hangup, remote hangup,
+    /// carrier failure prompt, unanswered timeout, driver failure, or room disconnect).
+    async fn finalize_call(
+        &self,
+        expected_call_id: Option<&str>,
+        forced_state: Option<&str>,
+        reason: &str,
+    ) {
         let _ = self.driver.hangup().await;
         let ended = {
             let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
-            g.take()
+            let matches_target = match (g.as_ref(), expected_call_id) {
+                (Some(c), Some(id)) => c.meta.call_id == id,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if matches_target {
+                g.take()
+            } else {
+                None
+            }
         };
         if let Some(c) = ended {
+            let answered = c.answered_at.is_some();
             let dur_ms = c
                 .answered_at
                 .map(|t| t.elapsed().as_millis() as u64)
                 .unwrap_or(0);
+            let final_state = forced_state.unwrap_or_else(|| resolve_final_state(answered, reason));
             if let Some(ref room) = c.room {
+                publish_json_packet(
+                    room,
+                    serde_json::json!({ "type": "hangup_call", "reason": reason }).to_string(),
+                )
+                .await;
                 publish_call_state(
                     room,
                     &c.seq,
                     &c.meta,
                     self.driver.driver_kind(),
-                    "ended",
+                    final_state,
                     reason,
                     dur_ms,
                 )
                 .await;
+                tokio::time::sleep(HANGUP_SIGNAL_FLUSH_DELAY).await;
             }
             c.cancel.cancel();
-            self.notify_gateway_call_ended(&c.meta, "ended", reason, dur_ms)
+            self.notify_gateway_call_ended(&c.meta, final_state, reason, dur_ms)
                 .await;
         }
-        Ok(())
     }
 
     async fn run_session_loop(
@@ -307,11 +350,13 @@ impl BridgeCallManager {
         let agent_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(3200)));
         let user_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(3200)));
         let latest_far_end: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(vec![0i16; 160]));
+        let call_answered = Arc::new(AtomicBool::new(false));
 
         // Task A: Mix 8kHz downlink queues every 20ms and send to phone + feed NLMS reference.
         let dl_agent = agent_q.clone();
         let dl_user = user_q.clone();
         let dl_far = latest_far_end.clone();
+        let dl_answered = call_answered.clone();
         let tx_phone = media.tx_to_phone_8k.clone();
         let dl_cancel = cancel.clone();
         let dl_task = tokio::spawn(async move {
@@ -325,7 +370,11 @@ impl BridgeCallManager {
                     _ = ticker.tick() => {
                         pop_8k_slice(&dl_agent, &mut a_buf);
                         pop_8k_slice(&dl_user, &mut u_buf);
-                        mix_pcm_saturating(&a_buf, &u_buf, &mut mixed);
+                        if dl_answered.load(Ordering::Relaxed) {
+                            mix_pcm_saturating(&a_buf, &u_buf, &mut mixed);
+                        } else {
+                            mixed.fill(0);
+                        }
                         if let Ok(mut far) = dl_far.lock() {
                             far.clear();
                             far.extend_from_slice(&mixed);
@@ -337,7 +386,10 @@ impl BridgeCallManager {
         });
 
         // Task B: Process 8kHz uplink from phone -> DC block -> NLMS AEC -> 16kHz LiveKit track.
+        // While unanswered (dialing/ringing), emit clean 16kHz silence so ringback tones and
+        // carrier early-media never enter VAD/ASR while keeping the WebRTC track settled.
         let ul_far = latest_far_end.clone();
+        let ul_answered = call_answered.clone();
         let ul_cancel = cancel.clone();
         let ul_task = tokio::spawn(async move {
             let mut dc = DcBlocker::default();
@@ -354,13 +406,18 @@ impl BridgeCallManager {
                 let Some(mut near_8k) = maybe_chunk else {
                     break;
                 };
-                dc.process_in_place(&mut near_8k);
-                let far_ref = ul_far
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_else(|_| vec![0i16; near_8k.len()]);
-                aec.process_frame(&near_8k, &far_ref, &mut clean_8k);
-                upsampler.process(&clean_8k, &mut pcm_16k);
+                if ul_answered.load(Ordering::Relaxed) {
+                    dc.process_in_place(&mut near_8k);
+                    let far_ref = ul_far
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| vec![0i16; near_8k.len()]);
+                    aec.process_frame(&near_8k, &far_ref, &mut clean_8k);
+                    upsampler.process(&clean_8k, &mut pcm_16k);
+                } else {
+                    pcm_16k.resize(near_8k.len() * 2, 0);
+                    pcm_16k.fill(0);
+                }
                 if !pcm_16k.is_empty() {
                     let frame = AudioFrame {
                         data: Cow::Borrowed(&pcm_16k),
@@ -375,6 +432,9 @@ impl BridgeCallManager {
 
         let safety_deadline = tokio::time::sleep(MAX_CALL_DURATION);
         tokio::pin!(safety_deadline);
+        let unanswered_deadline = tokio::time::sleep(MAX_UNANSWERED_DURATION);
+        tokio::pin!(unanswered_deadline);
+        let mut is_answered = false;
 
         loop {
             tokio::select! {
@@ -382,6 +442,15 @@ impl BridgeCallManager {
                 _ = &mut safety_deadline => {
                     eprintln!("[pstn-bridge] call={} reached 15m safety cap, hanging up", req.call_id);
                     let _ = self.hangup("max_duration_exceeded").await;
+                    break;
+                }
+                _ = &mut unanswered_deadline, if !is_answered => {
+                    eprintln!(
+                        "[pstn-bridge] call={} unanswered after {}s, hanging up",
+                        req.call_id,
+                        MAX_UNANSWERED_DURATION.as_secs()
+                    );
+                    let _ = self.hangup("no_answer_timeout").await;
                     break;
                 }
                 maybe_dev_ev = driver_events.recv() => {
@@ -396,6 +465,8 @@ impl BridgeCallManager {
                             publish_call_state(&room, &seq, &req, self.driver.driver_kind(), "ringing", "", 0).await;
                         }
                         DriverEvent::Active => {
+                            is_answered = true;
+                            call_answered.store(true, Ordering::Relaxed);
                             self.update_state(&req.call_id, "active", true);
                             publish_call_state(&room, &seq, &req, self.driver.driver_kind(), "active", "", 0).await;
                             let cmd = serde_json::json!({
@@ -405,14 +476,12 @@ impl BridgeCallManager {
                             publish_json_packet(&room, cmd.to_string()).await;
                         }
                         DriverEvent::Ended { reason } => {
-                            let _ = self.hangup(&reason).await;
+                            self.finalize_call(Some(&req.call_id), None, &reason).await;
                             break;
                         }
                         DriverEvent::Failed { reason } => {
-                            let _ = self.driver.hangup().await;
-                            let dur_ms = self.clear_active(&req.call_id);
-                            publish_call_state(&room, &seq, &req, self.driver.driver_kind(), "failed", &reason, dur_ms).await;
-                            self.notify_gateway_call_ended(&req, "failed", &reason, dur_ms).await;
+                            self.finalize_call(Some(&req.call_id), Some("failed"), &reason)
+                                .await;
                             break;
                         }
                     }
@@ -477,16 +546,7 @@ impl BridgeCallManager {
             }
             "human_takeover" => {
                 if let Some(active) = v.get("active").and_then(|a| a.as_bool()) {
-                    let _ = self.driver.set_audio_takeover(active).await;
-                    let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(ref mut c) = *g {
-                        c.human_takeover = active;
-                        c.state = if active {
-                            "human_takeover".to_string()
-                        } else {
-                            "active".to_string()
-                        };
-                    }
+                    let _ = self.apply_takeover_internal(active, false).await;
                 }
             }
             "hangup_call" => {
@@ -509,17 +569,6 @@ impl BridgeCallManager {
                     c.answered_at = Some(Instant::now());
                 }
             }
-        }
-    }
-
-    fn clear_active(&self, call_id: &str) -> u64 {
-        let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|c| c.meta.call_id == call_id) {
-            g.take()
-                .and_then(|c| c.answered_at.map(|t| t.elapsed().as_millis() as u64))
-                .unwrap_or(0)
-        } else {
-            0
         }
     }
 
@@ -557,90 +606,25 @@ impl BridgeCallManager {
     }
 }
 
-fn spawn_downlink_track_reader(
-    mut stream: NativeAudioStream,
-    queue: Arc<Mutex<VecDeque<i16>>>,
-    cancel: CancellationToken,
-) {
-    tokio::spawn(async move {
-        loop {
-            let maybe_frame = tokio::select! {
-                _ = cancel.cancelled() => None,
-                f = stream.next() => f,
-            };
-            let Some(frame) = maybe_frame else { break };
-            let samples: &[i16] = frame.data.as_ref();
-            if samples.is_empty() {
-                continue;
-            }
-            if let Ok(mut g) = queue.lock() {
-                if g.len() > 2400 {
-                    let drop_n = g.len() - 1200;
-                    g.drain(..drop_n);
-                }
-                g.extend(samples.iter().copied());
-            }
-        }
-    });
-}
-
-fn pop_8k_slice(queue: &Arc<Mutex<VecDeque<i16>>>, out: &mut [i16]) {
-    if let Ok(mut g) = queue.lock() {
-        for dst in out.iter_mut() {
-            *dst = g.pop_front().unwrap_or(0);
-        }
+pub(crate) fn resolve_final_state(answered: bool, reason: &str) -> &'static str {
+    if reason == "carrier_no_answer" || (!answered && reason != "user_hangup") {
+        "failed"
     } else {
-        out.fill(0);
+        "ended"
     }
 }
 
-fn now_epoch_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-async fn publish_call_state(
-    room: &Arc<Room>,
-    seq: &Arc<AtomicU64>,
-    meta: &StartBridgeCallRequest,
-    driver: &str,
-    state: &str,
-    reason: &str,
-    duration_ms: u64,
-) {
-    let payload = serde_json::json!({
-        "seq": seq.fetch_add(1, Ordering::Relaxed),
-        "timestamp_ms": now_epoch_ms(),
-        "call_state": {
-            "call_id": meta.call_id,
-            "state": state,
-            "phone_number": meta.phone_number,
-            "contact_name": meta.contact_name,
-            "driver": driver,
-            "reason": reason,
-            "duration_ms": duration_ms,
-        }
-    });
-    publish_json_packet(room, payload.to_string()).await;
-}
-
-async fn publish_dtmf_sent(room: &Arc<Room>, seq: &Arc<AtomicU64>, call_id: &str, digit: char) {
-    let payload = serde_json::json!({
-        "seq": seq.fetch_add(1, Ordering::Relaxed),
-        "timestamp_ms": now_epoch_ms(),
-        "dtmf_sent": { "call_id": call_id, "digit": digit.to_string() }
-    });
-    publish_json_packet(room, payload.to_string()).await;
-}
-
-async fn publish_json_packet(room: &Arc<Room>, json_str: String) {
-    let packet = DataPacket {
-        payload: json_str.into_bytes(),
-        reliable: true,
-        destination_identities: Vec::new(),
-        topic: None,
-    };
-    let _ = room.local_participant().publish_data(packet).await;
+    #[test]
+    fn resolves_final_call_state_consistently_across_unanswered_and_answered_paths() {
+        assert_eq!(resolve_final_state(false, "no_answer_timeout"), "failed");
+        assert_eq!(resolve_final_state(false, "no_answer_or_rejected"), "failed");
+        assert_eq!(resolve_final_state(false, "user_hangup"), "ended");
+        assert_eq!(resolve_final_state(true, "carrier_no_answer"), "failed");
+        assert_eq!(resolve_final_state(true, "ai_completed"), "ended");
+        assert_eq!(resolve_final_state(true, "remote_or_local_hangup"), "ended");
+    }
 }

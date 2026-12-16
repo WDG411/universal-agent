@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::asr_pipeline::AsrMode;
 use crate::audio::OUTPUT_SAMPLE_RATE_HZ;
 use crate::playback::PlaybackBuffer;
+use crate::pstn_policy::PstnCallLifecycleGate;
 use crate::rtc::SignalingBus;
 use crate::signaling::{ClientControlCommand, SignalingPayload};
 use crate::tts_client::normalize_voice_id;
@@ -48,7 +49,7 @@ pub struct MutableSessionState {
     pub system_prompt_override: Option<String>,
     pub opening_line: Option<String>,
     pub human_takeover: bool,
-    pub call_active: bool,
+    pub pstn_gate: PstnCallLifecycleGate,
     pub opening_fired: bool,
     pub asr_utterance_count: u64,
     pub call_id: String,
@@ -77,7 +78,7 @@ impl MutableSessionState {
             system_prompt_override: None,
             opening_line: None,
             human_takeover: false,
-            call_active: false,
+            pstn_gate: PstnCallLifecycleGate::default(),
             opening_fired: false,
             asr_utterance_count: 0,
             call_id: String::new(),
@@ -88,6 +89,12 @@ impl MutableSessionState {
 
     pub fn is_pstn_call(&self) -> bool {
         matches!(self.call_mode.as_str(), "pstn_outbound" | "pstn_inbound")
+    }
+
+    /// Returns true when a PSTN session is unanswered or already ended, so uplink
+    /// ringback/early-media and post-hangup turns are strictly gated.
+    pub fn is_pstn_audio_gated(&self) -> bool {
+        self.pstn_gate.is_audio_gated(self.is_pstn_call())
     }
 
     pub fn apply_session_start(&mut self, update: SessionStartUpdate) {
@@ -244,6 +251,7 @@ pub async fn handle_client_control_frame(
     active_turn_cancel: &Arc<Mutex<Option<(String, CancellationToken)>>>,
     turn_tx: &mpsc::Sender<TurnTrigger>,
     speech_end_notify: &Arc<Notify>,
+    session_cancel: &CancellationToken,
 ) {
     let Some(event) = parse_client_control_frame(raw) else {
         return;
@@ -285,8 +293,9 @@ pub async fn handle_client_control_frame(
         ClientControlEvent::CallActive { opening_line } => {
             let scheduled_opening = {
                 let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
-                st.call_active = true;
-                if st.opening_fired || st.human_takeover {
+                if !st.pstn_gate.mark_active() {
+                    None
+                } else if st.opening_fired || st.human_takeover {
                     None
                 } else {
                     let resolved = opening_line.or_else(|| st.opening_line.clone());
@@ -299,13 +308,19 @@ pub async fn handle_client_control_frame(
             if let Some(line) = scheduled_opening {
                 let st_ref = session_state.clone();
                 let tx = turn_tx.clone();
+                let cancel = session_cancel.clone();
                 tokio::spawn(async move {
                     // Brief settle delay after remote pickup so an immediate "喂？" from
                     // the callee is captured cleanly without colliding at t=0ms.
-                    tokio::time::sleep(Duration::from_millis(650)).await;
+                    tokio::select! {
+                        _ = cancel.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_millis(650)) => {}
+                    }
                     let should_speak = {
                         let st = st_ref.lock().unwrap_or_else(|e| e.into_inner());
-                        !st.human_takeover && st.asr_utterance_count == 0
+                        st.pstn_gate.is_active()
+                            && !st.human_takeover
+                            && st.asr_utterance_count == 0
                     };
                     if should_speak {
                         let _ = tx.send(TurnTrigger::OpeningLine { text: line }).await;
@@ -352,8 +367,30 @@ pub async fn handle_client_control_frame(
                 })
                 .await;
         }
-        // `SendDtmf` and `HangupCall` frames are consumed directly by `pstn-bridge` in the room.
-        ClientControlEvent::SendDtmf { .. } | ClientControlEvent::HangupCall { .. } => {}
+        // `SendDtmf` frames are consumed directly by `pstn-bridge` in the room.
+        ClientControlEvent::SendDtmf { .. } => {}
+        ClientControlEvent::HangupCall { reason } => {
+            let transitioned = {
+                let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
+                st.pstn_gate.mark_ended()
+            };
+            if transitioned {
+                let tid = cancel_active_turn(playback, active_turn_cancel);
+                let cancel_reason = reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("call_ended")
+                    .to_string();
+                signaling
+                    .publish(SignalingPayload::HardCancel {
+                        turn_id: tid,
+                        reason: cancel_reason,
+                    })
+                    .await;
+                session_cancel.cancel();
+            }
+        }
     }
 }
 

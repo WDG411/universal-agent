@@ -120,7 +120,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                     }
                     let (is_pstn_call, sys_override, skip) = {
                         let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
-                        if st.human_takeover {
+                        if st.human_takeover || st.is_pstn_audio_gated() {
                             (st.is_pstn_call(), st.system_prompt_override.clone(), true)
                         } else {
                             if from_client_text_turn {
@@ -152,11 +152,11 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                     if cleaned.is_empty() {
                         continue;
                     }
-                    let takeover = session_state
+                    let blocked = session_state
                         .lock()
-                        .map(|s| s.human_takeover)
+                        .map(|s| s.human_takeover || s.is_pstn_audio_gated())
                         .unwrap_or(false);
-                    if takeover || valid_user_turns > 0 {
+                    if blocked || valid_user_turns > 0 {
                         continue;
                     }
                     TurnMode::DirectOpening {

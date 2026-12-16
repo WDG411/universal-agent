@@ -89,7 +89,7 @@
 | :--- | :---: | :--- |
 | `GET /health`、`GET /healthz` | 无 | 返回 `{ status: "ok", service: "voice-media", output_sample_rate: 24000, preroll_ms: 280, asr_ready, vad_engine, default_asr_mode, streaming_asr_ready, sensevoice_ready, active_sessions }` |
 | `GET /readyz` | 无 | 执行启动自检（环形缓冲、重采样、淡出、VAD、打断机、信令编解码、PlaybackBuffer），成功 `200`，失败 `503` |
-| `POST /v1/sessions/join` | `X-Internal-Secret` | 接收 `{ session_id, room_name, livekit_url, agent_token, user_jwt, conversation_id, voice_id, speed, asr_mode }`，异步接入 LiveKit 房间 |
+| `POST /v1/sessions/join` | `X-Internal-Secret` | 接收 `{ session_id, room_name, livekit_url, agent_token, user_jwt, conversation_id, voice_id, speed, asr_mode, call_mode?, target_audio_identity?, system_prompt_override?, opening_line?, call_id?, phone_number?, contact_name? }`，异步接入 LiveKit 房间 |
 | `POST /v1/sessions/leave` | `X-Internal-Secret` | 接收 `{ room_name }`，取消会话任务并离开房间，返回 `{ status: "ok", removed: bool }` |
 | `POST /v1/signaling/validate` | 无 | 校验并规范化回显 `VoiceSignalingEvent` Proto3 oneof JSON |
 
@@ -139,7 +139,7 @@
 
 严格对齐 `contracts/proto/agent/v2/voice_signaling.proto` 与 `crates/voice-media/src/signaling.rs`（`serde_json` 标准序列化），通过 LiveKit **可靠（`reliable: true`）** DataChannel 传输。
 
-### 3.1 下行事件（Server → Client，共 11 种）
+### 3.1 下行事件（Server → Client，共 13 种）
 
 外层信封结构：
 
@@ -169,7 +169,7 @@
 | 12 | `call_state` | `{ "call_id": string, "state": string, "phone_number": string, "contact_name": string, "driver": string, "reason": string, "duration_ms": u64 }` | PSTN 通话状态广播（`dialing` / `ringing` / `active` / `human_takeover` / `ended` / `failed`） |
 | 13 | `dtmf_sent` | `{ "call_id": string, "digit": string }` | PSTN 分机号/IVR 按键已下发回执 |
 
-### 3.2 上行控制指令（Client → Server，共 4 种）
+### 3.2 上行控制指令（Client → Server，共 8 种）
 
 采用 `serde(tag = "type", rename_all = "snake_case")` 扁平 JSON 格式：
 
@@ -182,7 +182,7 @@
 | 5 | `call_active` | `{ "type": "call_active", "opening_line"?: string }` | `pstn-bridge` 捕获对端接通后触发 AI 首句开场白 |
 | 6 | `human_takeover` | `{ "type": "human_takeover", "active": bool }` | 切换人工接管（暂停/恢复 AI 回复，保持实时 ASR 字幕） |
 | 7 | `send_dtmf` | `{ "type": "send_dtmf", "digits": string }` | 请求 `pstn-bridge` 发送 DTMF 按键（`0-9`, `*`, `#`） |
-| 8 | `hangup_call` | `{ "type": "hangup_call", "reason"?: string }` | 请求 `pstn-bridge` 挂断当前电话 |
+| 8 | `hangup_call` | `{ "type": "hangup_call", "reason"?: string }` | 请求 `pstn-bridge` 挂断电话，同时触发 `voice-media` 立即置终态、`HardCancel` 停播并退出房间 |
 
 ### 3.3 线格式示例
 

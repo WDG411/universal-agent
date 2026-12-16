@@ -223,6 +223,15 @@ pub(crate) async fn run_room_session(
                 );
                 if let Some(ref tid) = target_audio_identity {
                     if saw_target_participant && p.identity().as_str() == tid.as_str() {
+                        if let Ok(mut st) = session_state.lock() {
+                            st.pstn_gate.mark_ended();
+                        }
+                        playback.clear_and_resume();
+                        if let Ok(mut g) = active_turn_cancel.lock() {
+                            if let Some((_, tok)) = g.take() {
+                                tok.cancel();
+                            }
+                        }
                         break;
                     }
                 }
@@ -295,6 +304,7 @@ pub(crate) async fn run_room_session(
                         &active_turn_cancel,
                         &turn_tx,
                         &speech_end_notify,
+                        &session_cancel,
                     )
                     .await;
                 }

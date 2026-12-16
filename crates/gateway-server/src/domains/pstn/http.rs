@@ -1,4 +1,7 @@
 //! HTTP handlers for `/api/pstn/*` outbound AI calling and Bluetooth pairing endpoints.
+//!
+//! Internal loopback HTTP calls are delegated to [`super::bridge_client::PstnInternalClient`],
+//! and post-call summary formatting lives in [`super::summary`].
 
 use std::time::Duration;
 
@@ -8,14 +11,25 @@ use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_opt_string, json_string, parse_json};
 use crate::modules::voice_pg;
 
+use super::bridge_client::PstnInternalClient;
 use super::policy::{
     build_default_opening_line, build_pstn_system_prompt, claim_call_for_summary,
-    consume_proposal_and_record_call, create_proposal, mask_phone_for_log, preview_rate_limit,
-    register_active_call, validate_and_normalize_pstn_number, verify_call_owner,
-    ActivePstnCallRecord,
+    consume_proposal_and_record_call, create_proposal, preview_rate_limit, register_active_call,
+    validate_and_normalize_pstn_number, verify_call_owner, ActivePstnCallRecord,
+};
+use super::summary::{
+    build_call_thread_title, build_kickoff_note, format_call_archive_summary, KICKOFF_NOTE_PREFIX,
 };
 
 impl GatewayApp {
+    fn pstn_client(&self) -> PstnInternalClient<'_> {
+        PstnInternalClient::new(
+            &self.config.voice.pstn_bridge_http_url,
+            &self.config.voice.voice_media_http_url,
+            &self.config.app_secret_key,
+        )
+    }
+
     pub(crate) async fn handle_pstn_route(
         &self,
         method: &str,
@@ -41,17 +55,7 @@ impl GatewayApp {
         if let Err(resp) = self.authenticate(req).await {
             return resp;
         }
-        let url = format!(
-            "{}/v1/status",
-            self.config.voice.pstn_bridge_http_url.trim_end_matches('/')
-        );
-        match crate::infra::internal_http::get_bytes(
-            &url,
-            &[("X-Internal-Secret", &self.config.app_secret_key)],
-            Duration::from_secs(2),
-        )
-        .await
-        {
+        match self.pstn_client().get_bridge_status().await {
             Ok(resp) if resp.is_success() => {
                 let raw = resp.text_lossy();
                 if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -83,20 +87,10 @@ impl GatewayApp {
             r#"{{"enabled":{},"duration_secs":{}}}"#,
             enabled, duration_secs
         );
-        let url = format!(
-            "{}/v1/bluetooth/pair",
-            self.config.voice.pstn_bridge_http_url.trim_end_matches('/')
-        );
-        match crate::infra::internal_http::post_bytes(
-            &url,
-            &[
-                ("Content-Type", "application/json"),
-                ("X-Internal-Secret", &self.config.app_secret_key),
-            ],
-            payload.as_bytes(),
-            Duration::from_secs(4),
-        )
-        .await
+        match self
+            .pstn_client()
+            .post_bridge_raw("/v1/bluetooth/pair", &payload, Duration::from_secs(4))
+            .await
         {
             Ok(resp) if resp.is_success() => HttpResponse::json(200, resp.text_lossy()),
             Ok(resp) => HttpResponse::error(
@@ -227,7 +221,6 @@ impl GatewayApp {
             Ok(p) => p,
             Err((code, err_code, msg)) => return HttpResponse::error(code, err_code, &msg),
         };
-        // Allow user edits on the HITL confirmation card right before dialing.
         if let Some(edited_opening) = json
             .get_str("opening_line")
             .map(str::trim)
@@ -258,41 +251,17 @@ impl GatewayApp {
             }
         };
 
-        let is_admin = principal.role == Role::Admin;
-        let thread_id = if let Some(ref tid) = prop.thread_id {
-            match self
-                .conversations
-                .get_conversation_for_user(tid, &principal.user_id, is_admin)
-                .await
-            {
-                Ok(c) => c.id,
-                Err(_) => {
-                    let title = build_call_thread_title(&prop.contact_name, &prop.phone_number);
-                    self.conversations
-                        .create_conversation(&principal.user_id, &title, "default", None)
-                        .await
-                        .id
-                }
-            }
-        } else {
-            let title = build_call_thread_title(&prop.contact_name, &prop.phone_number);
-            self.conversations
-                .create_conversation(&principal.user_id, &title, "default", None)
-                .await
-                .id
-        };
+        let thread_id = self
+            .resolve_or_create_pstn_thread(
+                prop.thread_id.as_deref(),
+                &principal.user_id,
+                principal.role == Role::Admin,
+                &prop.contact_name,
+                &prop.phone_number,
+            )
+            .await;
 
-        let kickoff_note = if prop.contact_name.is_empty() {
-            format!(
-                "📞 【发起 AI 代打电话】\n- 号码：{}\n- 沟通目标：{}",
-                prop.phone_number, prop.objective
-            )
-        } else {
-            format!(
-                "📞 【发起 AI 代打电话】\n- 联系人：{}（{}）\n- 沟通目标：{}",
-                prop.contact_name, prop.phone_number, prop.objective
-            )
-        };
+        let kickoff_note = build_kickoff_note(&prop.contact_name, &prop.phone_number, &prop.objective);
         let _ = self
             .conversations
             .add_message(&thread_id, "user", &kickoff_note)
@@ -333,6 +302,7 @@ impl GatewayApp {
             &prop.opening_line,
         );
 
+        let client = self.pstn_client();
         let vm_join_body = format!(
             r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{:.2},"asr_mode":"dual","call_mode":"pstn_outbound","target_audio_identity":"pstn-gateway","system_prompt_override":{},"opening_line":{},"call_id":{},"phone_number":{},"contact_name":{}}}"#,
             json_string(&call_id),
@@ -349,22 +319,7 @@ impl GatewayApp {
             json_string(&prop.phone_number),
             json_string(&prop.contact_name),
         );
-
-        let vm_join_url = format!(
-            "{}/v1/sessions/join",
-            voice_cfg.voice_media_http_url.trim_end_matches('/')
-        );
-        match crate::infra::internal_http::post_bytes(
-            &vm_join_url,
-            &[
-                ("Content-Type", "application/json"),
-                ("X-Internal-Secret", &self.config.app_secret_key),
-            ],
-            vm_join_body.as_bytes(),
-            Duration::from_secs(4),
-        )
-        .await
-        {
+        match client.join_voice_media(&vm_join_body).await {
             Ok(r) if r.status == 200 || r.status == 202 => {}
             Ok(r) => {
                 return HttpResponse::error(
@@ -393,24 +348,13 @@ impl GatewayApp {
             json_string(&prop.contact_name),
             json_string(&prop.opening_line),
         );
-        let bridge_start_url = format!(
-            "{}/v1/calls/start",
-            voice_cfg.pstn_bridge_http_url.trim_end_matches('/')
-        );
-        match crate::infra::internal_http::post_bytes(
-            &bridge_start_url,
-            &[
-                ("Content-Type", "application/json"),
-                ("X-Internal-Secret", &self.config.app_secret_key),
-            ],
-            bridge_start_body.as_bytes(),
-            Duration::from_secs(8),
-        )
-        .await
+        match client
+            .post_bridge_raw("/v1/calls/start", &bridge_start_body, Duration::from_secs(8))
+            .await
         {
             Ok(r) if r.is_success() => {}
             Ok(r) => {
-                self.leave_voice_media_room(&room_name).await;
+                client.leave_voice_media(&room_name).await;
                 let msg = parse_json(&r.text_lossy())
                     .ok()
                     .and_then(|v| v.get_str("message").map(ToString::to_string))
@@ -418,16 +362,16 @@ impl GatewayApp {
                 return HttpResponse::error(400, "PSTN_DIAL_FAILED", &msg);
             }
             Err(err) => {
-                self.leave_voice_media_room(&room_name).await;
+                client.leave_voice_media(&room_name).await;
                 return HttpResponse::error(
                     503,
                     "PSTN_BRIDGE_UNAVAILABLE",
-                    &format!("电话桥接服务不可达，请确认蓝牙服务已启动: {}", err),
+                    &format!("电话桥接服务不可达，请确认电话网关已启动: {}", err),
                 );
             }
         }
 
-        let driver_kind = self.detect_bridge_driver_kind().await;
+        let driver_kind = client.detect_driver_kind().await;
         register_active_call(ActivePstnCallRecord {
             call_id: call_id.clone(),
             user_id: principal.user_id.clone(),
@@ -473,12 +417,10 @@ impl GatewayApp {
             return HttpResponse::error(c, code, &msg);
         }
         let active = json.get_bool("active").unwrap_or(true);
-        let url = format!(
-            "{}/v1/calls/takeover",
-            self.config.voice.pstn_bridge_http_url.trim_end_matches('/')
-        );
         let body = format!(r#"{{"active":{}}}"#, active);
-        self.proxy_pstn_post(&url, &body).await
+        self.pstn_client()
+            .proxy_bridge_action("/v1/calls/takeover", &body)
+            .await
     }
 
     async fn handle_pstn_call_dtmf(&self, req: &HttpRequest) -> HttpResponse {
@@ -495,12 +437,10 @@ impl GatewayApp {
             return HttpResponse::error(c, code, &msg);
         }
         let digits = json.get_str("digits").unwrap_or("").trim();
-        let url = format!(
-            "{}/v1/calls/dtmf",
-            self.config.voice.pstn_bridge_http_url.trim_end_matches('/')
-        );
         let body = format!(r#"{{"digits":{}}}"#, json_string(digits));
-        self.proxy_pstn_post(&url, &body).await
+        self.pstn_client()
+            .proxy_bridge_action("/v1/calls/dtmf", &body)
+            .await
     }
 
     async fn handle_pstn_call_hangup(&self, req: &HttpRequest) -> HttpResponse {
@@ -517,17 +457,33 @@ impl GatewayApp {
             Ok(r) => r,
             Err((c, code, msg)) => return HttpResponse::error(c, code, &msg),
         };
-        let url = format!(
-            "{}/v1/calls/hangup",
-            self.config.voice.pstn_bridge_http_url.trim_end_matches('/')
-        );
-        let resp = self
-            .proxy_pstn_post(&url, r#"{"reason":"user_hangup"}"#)
+        let client = self.pstn_client();
+        let bridge_res = client
+            .post_bridge_raw(
+                "/v1/calls/hangup",
+                r#"{"reason":"user_hangup"}"#,
+                Duration::from_secs(4),
+            )
             .await;
+
+        let (resp, bridge_succeeded) = match bridge_res {
+            Ok(r) if r.is_success() => (HttpResponse::json(200, r.text_lossy()), true),
+            Ok(r) => (
+                HttpResponse::error(400, "PSTN_ACTION_FAILED", &r.text_lossy()),
+                false,
+            ),
+            Err(e) => (HttpResponse::error(503, "PSTN_BRIDGE_UNAVAILABLE", &e), false),
+        };
+
         if let Some(rec) = rec_opt {
-            self.leave_voice_media_room(&rec.room_name).await;
-            self.archive_call_summary_once(&rec.call_id, "ended", "user_hangup", 0)
-                .await;
+            client.leave_voice_media(&rec.room_name).await;
+            // When `pstn-bridge` succeeded, it immediately reports the authoritative answered
+            // duration via `/api/pstn/internal/call-ended`. Only archive locally as fallback
+            // if the bridge could not be reached so we never overwrite real duration with 0s.
+            if !bridge_succeeded {
+                self.archive_call_summary_once(&rec.call_id, "ended", "user_hangup", 0)
+                    .await;
+            }
         }
         resp
     }
@@ -553,7 +509,7 @@ impl GatewayApp {
         let duration_ms = json.get_u64("duration_ms").unwrap_or(0);
 
         if !room_name.is_empty() {
-            self.leave_voice_media_room(room_name).await;
+            self.pstn_client().leave_voice_media(room_name).await;
         }
         if !call_id.is_empty() {
             self.archive_call_summary_once(call_id, state, reason, duration_ms)
@@ -562,56 +518,28 @@ impl GatewayApp {
         HttpResponse::json(200, r#"{"ok":true}"#.to_string())
     }
 
-    async fn proxy_pstn_post(&self, url: &str, body: &str) -> HttpResponse {
-        match crate::infra::internal_http::post_bytes(
-            url,
-            &[
-                ("Content-Type", "application/json"),
-                ("X-Internal-Secret", &self.config.app_secret_key),
-            ],
-            body.as_bytes(),
-            Duration::from_secs(4),
-        )
-        .await
-        {
-            Ok(r) if r.is_success() => HttpResponse::json(200, r.text_lossy()),
-            Ok(r) => HttpResponse::error(400, "PSTN_ACTION_FAILED", &r.text_lossy()),
-            Err(e) => HttpResponse::error(503, "PSTN_BRIDGE_UNAVAILABLE", &e),
-        }
-    }
-
-    async fn leave_voice_media_room(&self, room_name: &str) {
-        let url = format!(
-            "{}/v1/sessions/leave",
-            self.config.voice.voice_media_http_url.trim_end_matches('/')
-        );
-        let body = format!(r#"{{"room_name":{}}}"#, json_string(room_name));
-        let _ = crate::infra::internal_http::post_bytes(
-            &url,
-            &[
-                ("Content-Type", "application/json"),
-                ("X-Internal-Secret", &self.config.app_secret_key),
-            ],
-            body.as_bytes(),
-            Duration::from_secs(3),
-        )
-        .await;
-    }
-
-    async fn detect_bridge_driver_kind(&self) -> String {
-        let url = format!(
-            "{}/healthz",
-            self.config.voice.pstn_bridge_http_url.trim_end_matches('/')
-        );
-        if let Ok(r) = crate::infra::internal_http::get_bytes(&url, &[], Duration::from_secs(2)).await
-        {
-            if let Ok(v) = parse_json(&r.text_lossy()) {
-                if let Some(d) = v.get_str("driver") {
-                    return d.to_string();
-                }
+    async fn resolve_or_create_pstn_thread(
+        &self,
+        requested_tid: Option<&str>,
+        user_id: &str,
+        is_admin: bool,
+        contact_name: &str,
+        phone_number: &str,
+    ) -> String {
+        if let Some(tid) = requested_tid {
+            if let Ok(c) = self
+                .conversations
+                .get_conversation_for_user(tid, user_id, is_admin)
+                .await
+            {
+                return c.id;
             }
         }
-        "bluez_hfp".to_string()
+        let title = build_call_thread_title(contact_name, phone_number);
+        self.conversations
+            .create_conversation(user_id, &title, "default", None)
+            .await
+            .id
     }
 
     async fn archive_call_summary_once(
@@ -630,49 +558,12 @@ impl GatewayApp {
             .await;
         let turns = recent
             .iter()
-            .filter(|m| !m.content.starts_with("📞 【发起 AI 代打电话】"))
+            .filter(|m| !m.content.starts_with(KICKOFF_NOTE_PREFIX))
             .count();
-        let dur_secs = duration_ms / 1000;
-        let target = if rec.contact_name.is_empty() {
-            mask_phone_for_log(&rec.phone_number)
-        } else {
-            format!("{}（{}）", rec.contact_name, mask_phone_for_log(&rec.phone_number))
-        };
-        let status_label = if state == "failed" {
-            "呼叫未接通/失败"
-        } else if dur_secs == 0 && turns == 0 {
-            "未接通即结束"
-        } else {
-            "通话已完成"
-        };
-        let summary = format!(
-            "📋 【代打电话归档】\n- 状态：{status_label}（{reason_label}）\n- 对象：{target}\n- 接通时长：{dur_secs} 秒（共记录 {turns} 条对话轮次）\n- 任务目标：{obj}",
-            reason_label = humanize_end_reason(reason),
-            obj = rec.objective,
-        );
+        let summary = format_call_archive_summary(&rec, state, reason, duration_ms, turns);
         let _ = self
             .conversations
             .add_message(&rec.thread_id, "assistant", &summary)
             .await;
-    }
-}
-
-fn build_call_thread_title(contact_name: &str, phone_number: &str) -> String {
-    if contact_name.trim().is_empty() {
-        format!("📞 代打电话 · {}", mask_phone_for_log(phone_number))
-    } else {
-        format!("📞 代打电话 · {}", contact_name.trim())
-    }
-}
-
-fn humanize_end_reason(reason: &str) -> &'static str {
-    match reason {
-        "ai_completed" => "AI 沟通完毕自动礼貌挂机",
-        "user_hangup" => "机主主动挂断",
-        "no_answer_or_rejected" => "对方未接听或拒接",
-        "remote_or_local_hangup" => "通话正常挂断",
-        "max_duration_exceeded" => "达到 15 分钟安全时长上限",
-        "bluetooth_disconnected" | "rfcomm_closed" => "蓝牙连接断开",
-        _ => "通话结束",
     }
 }

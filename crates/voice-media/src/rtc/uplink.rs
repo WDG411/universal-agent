@@ -17,10 +17,11 @@ use crate::asr_pipeline::{AsrPipelineFactory, FinalUtterance};
 use crate::audio::{compute_rms, OUTPUT_SAMPLE_RATE_HZ};
 use crate::llm_client::GatewayLlmClient;
 use crate::playback::PlaybackBuffer;
+use crate::pstn_policy::detect_carrier_failure_prompt;
 use crate::rtc::room_session::touch_activity;
 use crate::rtc::SignalingBus;
 use crate::rtc_control::{MutableSessionState, TurnTrigger};
-use crate::signaling::SignalingPayload;
+use crate::signaling::{ClientControlCommand, SignalingPayload};
 use crate::turn::{BargeInAction, BargeInController, TurnConfig};
 use crate::turn_detector::{DualTurnDetectorClient, TurnPrediction, MAX_TURN_AUDIO_SAMPLES_16K};
 
@@ -300,7 +301,9 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                 emit_final_utterance(
                                     &room_name,
                                     &signaling,
+                                    &playback,
                                     &session_state,
+                                    &active_turn_cancel,
                                     &llm_client,
                                     &user_jwt,
                                     &turn_tx,
@@ -320,6 +323,13 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             final_utterance,
                             client_asr,
                         } => {
+                            let audio_gated = session_state
+                                .lock()
+                                .map(|s| s.is_pstn_audio_gated())
+                                .unwrap_or(false);
+                            if audio_gated {
+                                continue;
+                            }
                             if speaking || final_utterance.is_some() {
                                 touch_activity(&last_activity);
                             }
@@ -396,7 +406,9 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                     emit_final_utterance(
                                         &room_name,
                                         &signaling,
+                                        &playback,
                                         &session_state,
+                                        &active_turn_cancel,
                                         &llm_client,
                                         &user_jwt,
                                         &turn_tx,
@@ -445,10 +457,13 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             .await;
                     }
 
-                    let client_asr = session_state
+                    let (client_asr, audio_gated) = session_state
                         .lock()
-                        .map(|s| s.client_asr_active)
-                        .unwrap_or(false);
+                        .map(|s| (s.client_asr_active, s.is_pstn_audio_gated()))
+                        .unwrap_or((false, false));
+                    if audio_gated {
+                        continue;
+                    }
                     let _ = cmd_tx.try_send(AsrWorkerCmd::Frame {
                         pcm: pcm.to_vec(),
                         frame_ms,
@@ -464,20 +479,25 @@ pub(crate) fn spawn_uplink_audio_pipeline(
 async fn emit_final_utterance(
     room_name: &str,
     signaling: &SignalingBus,
+    playback: &Arc<PlaybackBuffer>,
     session_state: &Arc<Mutex<MutableSessionState>>,
+    active_turn_cancel: &Arc<Mutex<Option<(String, CancellationToken)>>>,
     llm_client: &GatewayLlmClient,
     user_jwt: &str,
     turn_tx: &mpsc::Sender<TurnTrigger>,
     active_asr_turn_seq: &mut u64,
     utt: FinalUtterance,
 ) {
+    let (is_pstn, takeover, thread_id) = {
+        let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.is_pstn_audio_gated() {
+            return;
+        }
+        st.asr_utterance_count = st.asr_utterance_count.saturating_add(1);
+        (st.is_pstn_call(), st.human_takeover, st.thread_id.clone())
+    };
     let tid = format!("asr-{}", *active_asr_turn_seq);
     *active_asr_turn_seq += 1;
-    let (takeover, thread_id) = {
-        let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
-        st.asr_utterance_count = st.asr_utterance_count.saturating_add(1);
-        (st.human_takeover, st.thread_id.clone())
-    };
     eprintln!(
         "[voice-media] room={} ASR final [engine={} lang={} emotion={} takeover={}]: {:?}",
         room_name, utt.engine, utt.lang, utt.emotion, takeover, utt.text
@@ -488,6 +508,29 @@ async fn emit_final_utterance(
             text: utt.text.clone(),
         })
         .await;
+    if is_pstn && !takeover {
+        if let Some(kind) = detect_carrier_failure_prompt(&utt.text) {
+            if let Ok(mut st) = session_state.lock() {
+                st.pstn_gate.mark_ended();
+            }
+            playback.clear_and_resume();
+            if let Ok(mut g) = active_turn_cancel.lock() {
+                if let Some((_, tok)) = g.take() {
+                    tok.cancel();
+                }
+            }
+            eprintln!(
+                "[voice-media] room={} carrier failure prompt {:?} detected ({:?}), requesting auto-hangup",
+                room_name, kind, utt.text
+            );
+            signaling
+                .publish_command(&ClientControlCommand::HangupCall {
+                    reason: Some(kind.hangup_reason().to_string()),
+                })
+                .await;
+            return;
+        }
+    }
     if takeover {
         let client = llm_client.clone();
         let jwt = user_jwt.to_string();

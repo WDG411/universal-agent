@@ -1,7 +1,7 @@
 # PSTN 代打电话与三方实时房间架构规范（SSOT）
 
-> **版本**：2026-12-16（含 Phase 0.5 审核修正基线）  
-> **适用范围**：`crates/pstn-bridge`、`crates/voice-media`、`crates/gateway-server/src/domains/pstn`、`frontend/`、Android 客户端  
+> **版本**：2026-12-16（含未接通门控、运营商失败提示自动挂断、驱动无关终态收口与模块化拆分基线）  
+> **适用范围**：`crates/pstn-bridge`、`crates/voice-media/src/{pstn_policy,control_tags,rtc_control,rtc/*}`、`crates/gateway-server/src/domains/pstn/{http,bridge_client,policy,summary}.rs`、Android 客户端（`PstnCallCoordinator` / `PstnCallStateReducer`）  
 > **演进路线**：Phase 1（`MockDriver` + 三方房间闭环）→ Phase 2（方案 B：`BluezHfpDriver` 车载蓝牙免提直连主力手机）→ Phase 3（方案 A：`UsbVoLteModemDriver` 副卡 USB 4G 模组远程外呼）
 
 ---
@@ -24,15 +24,16 @@
 每通代打电话创建一个独立 LiveKit 房间（`pstn-<call_id>`），包含 3 个参与者：
 
 1. **`pstn-gateway`（`crates/pstn-bridge` 进程）**：
-   - 上行发布 `pstn-uplink`（16kHz mono PCM：经高通去直流、NLMS 回声抵消与 `8kHz -> 16kHz` 重采样后的电话对端人声）。
-   - 下行订阅房间内的 `agent-*`（AI 克隆音色轨）与 `user-*`（远程人工接管轨，仅在非同机蓝牙方案 A/Mock 下启用），混音限幅后按 SCO `mtu` 时钟同步泵入电话上行。
-   - 监听 DataChannel 控制帧（`send_dtmf`、`hangup_call`、`human_takeover`），并向房间广播 `call_state`（`dialing` → `ringing` → `active` → `human_takeover` → `ended` / `failed`）与 `dtmf_sent`。
+   - 上行发布 `pstn-uplink`（16kHz mono PCM：经高通去直流、NLMS 回声抵消与 `8kHz -> 16kHz` 重采样后的电话对端人声）。**未接通静音门控（驱动无关）**：在收到 `DriverEvent::Active` 前，上下行统一泵入静音帧，拦截回铃音与早媒体且维持 WebRTC 轨道就绪；振铃超过 `55 s`（`MAX_UNANSWERED_DURATION`）自动挂断并标记 `failed`（`no_answer_timeout`）。
+   - 下行订阅房间内的 `agent-*`（AI 克隆音色轨）与 `user-*`（远程人工接管轨，仅在非同机蓝牙方案 A/Mock 下启用），混音限幅后按硬件时钟同步泵入电话上行。
+   - 监听 DataChannel 控制帧（`send_dtmf`、`hangup_call`、`human_takeover`）并通过唯一幂等收口 `finalize_call()` 统一处理所有终态出口（挂断、超时、失败、断连）：广播 `hangup_call` 与 `call_state`（留 `80ms` flush 窗口）并向网关上报真实接通时长。
 2. **`agent-<session_id>`（`crates/voice-media` 进程）**：
    - `JoinSessionRequest` 指定 `call_mode = "pstn_outbound"`、`target_audio_identity = "pstn-gateway"`、`system_prompt_override` 与 `opening_line`。
-   - **严格音轨过滤**：仅对 `participant.identity() == "pstn-gateway"` 启动 `spawn_uplink_audio_pipeline`，忽略旁听端音轨；外呼模式下**强制禁用 `try_greeting_fast_path`**，防止对方说“喂，你好”时误触发通用助手问候语。
+   - **严格音轨过滤与单调生命周期门控（`pstn_policy::PstnCallLifecycleGate`）**：仅对 `participant.identity() == "pstn-gateway"` 启动 `spawn_uplink_audio_pipeline`，忽略旁听端音轨；外呼模式下**强制禁用 `try_greeting_fast_path`**。生命周期门控严格按 `Unanswered -> Active -> Ended` 单调转移：未接通或已结束时 `uplink` 与 `turn_executor` 均拒绝入帧与触发回复；收到 `hangup_call` 或目标参与者离房立即 `mark_ended()` → `HardCancel` → `session_cancel.cancel()` 毫秒级停播退房。
+   - **运营商失败播报自动挂断（`pstn_policy::detect_carrier_failure_prompt`）**：若运营商将“暂时无人接听 / 电话已关机 / 正在通话中 / 暂时无法接通 / 空号 / 停机 / `subscriber you dialed`”等提示按已接通下发，ASR 命中后立即阻断 LLM、停播并下发 `hangup_call(reason="carrier_no_answer")`。
    - **流式控制标签拦截（`ControlTagStreamFilter`）**：在 LLM `delta` 进入 `qwen3_tts` `bistream_tx`、`ClauseSplitter`、`AssistantToken` 字幕及数据库落库**之前**拦截 `[DTMF:0-9*#]` 与 `[END_CALL]`，严禁将控制标签送入 TTS 朗读。检测到 `[END_CALL]` 时待当前告别语播报排空后延迟 400ms 下发 `hangup_call`。
 3. **`user-<user_id>`（Android / Web 监看与接管端）**：
-   - **同机蓝牙防抢占设计（关键）**：在方案 B（主力手机既拨打蜂窝电话连 G15 蓝牙，又打开 App 监看）下，Android 端使用独立的 `PstnLiveKitObserver`（基于 `NoAudioHandler` + `MediaAudioType`，默认远端音量 `0f` 静音看双端实时字幕，不开启本地麦克风、不触碰 `AudioManager.MODE_IN_COMMUNICATION`，彻底杜绝抢占蜂窝蓝牙 SCO 或产生回声环路）。
+   - **同机蓝牙防抢占与纯状态归约器（`PstnCallStateReducer`）**：在方案 B（主力手机既拨打蜂窝电话连 G15 蓝牙，又打开 App 监看）下，Android 端使用独立的 `PstnLiveKitObserver`（基于 `NoAudioHandler`，默认远端音量 `0f` 静音看双端实时字幕，不开启本地麦克风、不触碰 `AudioManager.MODE_IN_COMMUNICATION`）。所有 DataChannel 事件统一经零依赖纯函数 `PstnCallStateReducer` 归约：一旦进入 `ended` / `failed` / `idle` 终态，立即清空流式字幕缓冲并丢弃任何延迟到达的残余字幕/Token。
    - **一键真身接管（`human_takeover`）**：
      - 收到 `human_takeover(active=true)` 时，`voice-media` 立即 `HardCancel` 当前播报并进入纯转写静默态（仅推送对方 ASR 字幕，不触发 LLM）；
      - 在 **方案 B（`bluez_hfp`）** 下，`pstn-bridge` 主动释放蓝牙 SCO 音频连接（保持 RFCOMM 通话状态监听），Android 系统原生在 `<50ms` 内自动将蜂窝通话切回手机自身听筒/免提，用户直接用手机原生通话无延迟沟通；点「交回 AI」时重新建立 SCO 连接恢复 AI 对话；
@@ -48,7 +49,7 @@ pub trait PstnDriver: Send + Sync {
     fn driver_kind(&self) -> &'static str; // "bluez_hfp" | "usb_modem" | "mock"
     async fn status(&self) -> DriverStatus;
     async fn set_pairable(&self, enabled: bool, duration_secs: u32) -> Result<DriverStatus, String>;
-    async fn dial(&self, phone_number: &str, event_tx: mpsc::Sender<DriverEvent>) -> Result<Box<dyn CallMediaIo>, String>;
+    async fn dial(&self, phone_number: &str, event_tx: mpsc::Sender<DriverEvent>) -> Result<CallMediaChannels, String>;
     async fn send_dtmf(&self, digit: char) -> Result<(), String>;
     async fn set_audio_takeover(&self, release_to_handset: bool) -> Result<(), String>;
     async fn hangup(&self) -> Result<(), String>;
@@ -72,7 +73,8 @@ pub trait PstnDriver: Send + Sync {
 | `POST /api/pstn/calls/start` | 校验已审批 `proposal_id`，创建绑定外呼专属 System Prompt 的会话、签发三方 LiveKit Token，调度 `voice-media` 与 `pstn-bridge` 进房并发起真实拨号 |
 | `POST /api/pstn/calls/takeover` | 切换「我来接管 / 交回 AI」（同步广播 DataChannel `human_takeover` 并通知 `pstn-bridge` 切换 SCO 路由） |
 | `POST /api/pstn/calls/dtmf` | 发送分机号/IVR 按键（`0-9`, `*`, `#`） |
-| `POST /api/pstn/calls/hangup` | 立即挂断当前电话、离开房间并在会话内归档通话摘要 |
+| `POST /api/pstn/calls/hangup` | 立即挂断当前电话、通知 `voice-media` 离房；正常时由 `pstn-bridge` 回调 `/api/pstn/internal/call-ended` 携带真实接通时长归档（仅在桥接不可达时由网关兜底归档） |
+| `POST /api/pstn/internal/call-ended` | 内部回环回调（校验 `X-Internal-Secret`）：接收 `pstn-bridge` 上报的终态（`ended`/`failed`）、结束原因与真实 `duration_ms`，幂等写入通话归档摘要 |
 
 ### 4.2 DataChannel 新增事件与指令
 

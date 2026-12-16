@@ -8,6 +8,7 @@ pub mod control_tags;
 pub mod greeting;
 pub mod llm_client;
 pub mod playback;
+pub mod pstn_policy;
 pub mod rtc;
 pub mod rtc_control;
 pub mod sherpa_ffi;
