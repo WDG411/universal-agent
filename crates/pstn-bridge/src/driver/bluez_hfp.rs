@@ -438,7 +438,7 @@ impl PstnDriver for BluezHfpDriver {
         self.try_connect_paired_phone().await?;
 
         let (local_mac, remote_mac, negotiated_codec, at_tx) = {
-            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if g.active_call.is_some() {
                 return Err("当前已有进行中的蓝牙通话".to_string());
             }

@@ -176,9 +176,12 @@ impl MsbcCodec {
             }
             self.rx_expected_seq = Some((seq_idx + 1) & 3);
 
-            let mut decoded = [0i16; MSBC_FRAME_SAMPLES];
-            let ok = self.decode_frame_inner(&self.rx_buf[2..2 + MSBC_ENCODED_BYTES], &mut decoded);
+            let mut frame_bytes = [0u8; MSBC_ENCODED_BYTES];
+            frame_bytes.copy_from_slice(&self.rx_buf[2..2 + MSBC_ENCODED_BYTES]);
             self.rx_buf.drain(..MSBC_H2_PACKET_BYTES);
+
+            let mut decoded = [0i16; MSBC_FRAME_SAMPLES];
+            let ok = self.decode_frame_inner(&frame_bytes, &mut decoded);
 
             if ok {
                 self.decoded_frames = self.decoded_frames.saturating_add(1);
