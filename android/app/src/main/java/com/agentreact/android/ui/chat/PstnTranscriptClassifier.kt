@@ -23,14 +23,14 @@ enum class ChatMessageRenderKind {
 data class ClassifiedChatMessage(
     val message: ThreadMessageItem,
     val kind: ChatMessageRenderKind,
-    val remoteLabel: String = DEFAULT_REMOTE_LABEL,
+    val remoteLabel: String = PstnTranscriptClassifier.DEFAULT_REMOTE_LABEL,
 )
 
 object PstnTranscriptClassifier {
     const val KICKOFF_PREFIX = "📞 【发起 AI 代打电话】"
     const val ARCHIVE_PREFIX = "📋 【代打电话归档】"
     const val PSTN_TITLE_PREFIX = "📞 代打电话"
-    private const val DEFAULT_REMOTE_LABEL = "对方"
+    const val DEFAULT_REMOTE_LABEL = "对方"
 
     fun classify(
         threadTitle: String?,
