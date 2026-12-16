@@ -25,7 +25,7 @@ use crate::audio_dsp::{
     configured_aec_delay_ms, mix_pcm_saturating, AudioDiagnosticsTracker, WebRtcPstnAudioProcessor,
 };
 use crate::bridge_io::{
-    pop_8k_slice, publish_call_state, publish_dtmf_sent, publish_json_packet,
+    pop_pcm_slice, publish_call_state, publish_dtmf_sent, publish_json_packet,
     spawn_downlink_track_reader,
 };
 use crate::driver::{DriverEvent, PstnDriver};
@@ -378,8 +378,8 @@ impl BridgeCallManager {
         )
         .await;
 
-        let agent_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(3200)));
-        let user_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(3200)));
+        let agent_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(6400)));
+        let user_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(6400)));
         let call_answered = Arc::new(AtomicBool::new(false));
         let delay_ms = configured_aec_delay_ms();
         let apm_shared = Arc::new(Mutex::new(WebRtcPstnAudioProcessor::new(delay_ms)));
@@ -388,34 +388,34 @@ impl BridgeCallManager {
             delay_ms,
         )));
         eprintln!(
-            "[pstn-bridge][aec] call={} initialized WebRTC APM + AudioResampler (delay_ms={})",
+            "[pstn-bridge][aec] call={} initialized native 16kHz WebRTC APM (delay_ms={})",
             req.call_id, delay_ms
         );
 
-        // Task A: Mix 8kHz downlink queues every 20ms, feed WebRTC AEC3 reverse stream continuously,
-        // and send to phone.
+        // Task A: Mix 16kHz downlink queues every 20ms, feed WebRTC AEC3 reverse stream natively
+        // at 16kHz, and send to phone driver.
         let dl_agent = agent_q.clone();
         let dl_user = user_q.clone();
         let dl_apm = apm_shared.clone();
         let dl_diag = diag_shared.clone();
         let dl_answered = call_answered.clone();
-        let tx_phone = media.tx_to_phone_8k.clone();
+        let tx_phone = media.tx_to_phone_16k.clone();
         let dl_cancel = cancel.clone();
         let dl_task = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_millis(20));
-            let mut a_buf = [0i16; 160];
-            let mut u_buf = [0i16; 160];
-            let mut mixed = vec![0i16; 160];
+            let mut a_buf = [0i16; 320];
+            let mut u_buf = [0i16; 320];
+            let mut mixed = vec![0i16; 320];
             loop {
                 tokio::select! {
                     _ = dl_cancel.cancelled() => break,
                     _ = ticker.tick() => {
-                        pop_8k_slice(&dl_agent, &mut a_buf);
-                        pop_8k_slice(&dl_user, &mut u_buf);
+                        pop_pcm_slice(&dl_agent, &mut a_buf);
+                        pop_pcm_slice(&dl_user, &mut u_buf);
                         if dl_answered.load(Ordering::Relaxed) {
                             mix_pcm_saturating(&a_buf, &u_buf, &mut mixed);
                             if let Ok(mut apm) = dl_apm.lock() {
-                                let (far_sq, far_n) = apm.feed_far_8k(&mixed);
+                                let (far_sq, far_n) = apm.feed_far_16k(&mixed);
                                 if let Ok(mut diag) = dl_diag.lock() {
                                     diag.record_far(far_sq, far_n);
                                 }
@@ -429,7 +429,7 @@ impl BridgeCallManager {
             }
         });
 
-        // Task B: Process 8kHz uplink from phone via WebRTC AudioResampler + APM (AEC3+NS+HPF+AGC).
+        // Task B: Process 16kHz uplink from phone directly through WebRTC APM (AEC3+NS+HPF+AGC).
         // While unanswered, emit clean 16kHz silence so ringback tones never enter VAD/ASR.
         let ul_apm = apm_shared.clone();
         let ul_diag = diag_shared.clone();
@@ -441,21 +441,21 @@ impl BridgeCallManager {
             loop {
                 let maybe_chunk = tokio::select! {
                     _ = ul_cancel.cancelled() => None,
-                    c = media.rx_from_phone_8k.recv() => c,
+                    c = media.rx_from_phone_16k.recv() => c,
                 };
-                let Some(near_8k) = maybe_chunk else {
+                let Some(near_16k) = maybe_chunk else {
                     break;
                 };
                 if ul_answered.load(Ordering::Relaxed) {
                     if let Ok(mut apm) = ul_apm.lock() {
-                        let (near_sq, out_sq, samples) = apm.process_near_8k(&near_8k, &mut pcm_16k);
+                        let (near_sq, out_sq, samples) = apm.process_near_16k(&near_16k, &mut pcm_16k);
                         let errs = apm.apm_errors();
                         if let Ok(mut diag) = ul_diag.lock() {
                             diag.record_near_out(near_sq, out_sq, samples, errs);
                         }
                     }
                 } else {
-                    pcm_16k.resize(near_8k.len() * 2, 0);
+                    pcm_16k.resize(near_16k.len(), 0);
                     pcm_16k.fill(0);
                 }
                 if !pcm_16k.is_empty() {
@@ -548,7 +548,7 @@ impl BridgeCallManager {
                             };
                             if let Some(q) = target_q {
                                 spawn_downlink_track_reader(
-                                    NativeAudioStream::new(remote_audio.rtc_track(), 8_000, 1),
+                                    NativeAudioStream::new(remote_audio.rtc_track(), 16_000, 1),
                                     q,
                                     cancel.clone(),
                                 );

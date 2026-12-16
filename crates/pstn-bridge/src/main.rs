@@ -34,6 +34,26 @@ fn run_self_check() -> Result<(), String> {
     if tracker.map.call_idx != Some(1) || tracker.map.callsetup_idx != Some(2) {
         return Err("HFP +CIND parser self-check failed".to_string());
     }
+
+    #[cfg(target_os = "linux")]
+    {
+        use pstn_bridge::driver::msbc::{MsbcCodec, MSBC_FRAME_SAMPLES};
+        let mut msbc = MsbcCodec::new()?;
+        let pcm: Vec<i16> = (0..MSBC_FRAME_SAMPLES)
+            .map(|i| (((i as f32) * 0.25).sin() * 8000.0) as i16)
+            .collect();
+        let pkt = msbc.encode_h2_packet(&pcm)?;
+        let mut decoded = Vec::new();
+        msbc.push_rx_bytes(&pkt, &mut decoded);
+        if decoded.len() != MSBC_FRAME_SAMPLES {
+            return Err("mSBC libsbc decode self-check failed".to_string());
+        }
+        let mut plc_out = Vec::new();
+        msbc.conceal_lost_frame(&mut plc_out);
+        if plc_out.len() != MSBC_FRAME_SAMPLES {
+            return Err("spandsp PLC self-check failed".to_string());
+        }
+    }
     Ok(())
 }
 

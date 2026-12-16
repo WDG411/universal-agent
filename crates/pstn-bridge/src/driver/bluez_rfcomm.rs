@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd as StdOwnedFd;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,8 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
 use crate::driver::bluez_hfp::{ActiveRfcommSession, SharedBtState};
-use crate::driver::hfp_at::HfpCallTracker;
-use crate::driver::DriverEvent;
+use crate::driver::hfp_at::{parse_bcs_codec, HfpCallTracker};
+use crate::driver::{DriverEvent, HFP_CODEC_CVSD, HFP_CODEC_MSBC};
 
 pub(crate) fn spawn_rfcomm_slc_session(
     state: Arc<Mutex<SharedBtState>>,
@@ -37,6 +37,7 @@ pub(crate) fn spawn_rfcomm_slc_session(
     };
 
     let (at_cmd_tx, mut at_cmd_rx) = mpsc::channel::<String>(32);
+    let negotiated_codec = Arc::new(AtomicU8::new(HFP_CODEC_CVSD));
     {
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         g.rfcomm = Some(ActiveRfcommSession {
@@ -44,6 +45,7 @@ pub(crate) fn spawn_rfcomm_slc_session(
             device_address: device_address.clone(),
             device_name: device_name.clone(),
             slc_ready: false,
+            negotiated_codec: negotiated_codec.clone(),
             at_cmd_tx,
         });
     }
@@ -52,8 +54,11 @@ pub(crate) fn spawn_rfcomm_slc_session(
         let mut tracker = HfpCallTracker::default();
         let mut line_buf = Vec::<u8>::with_capacity(256);
 
+        // AT+BRSF=159 enables Bit 7 (Codec Negotiation = 128) + baseline HF features (31).
+        // AT+BAC=1,2 advertises CVSD (1) + Wideband mSBC (2) to Android AG.
         let init_cmds = [
-            "AT+BRSF=31\r",
+            "AT+BRSF=159\r",
+            "AT+BAC=1,2\r",
             "AT+CIND=?\r",
             "AT+CIND?\r",
             "AT+CMER=3,0,0,1\r",
@@ -63,12 +68,12 @@ pub(crate) fn spawn_rfcomm_slc_session(
             "AT+NREC=0\r",
         ];
 
-        for (step_idx, cmd) in init_cmds.iter().enumerate() {
+        for cmd in init_cmds.iter() {
             if rfcomm_write_all(&afd, cmd.as_bytes()).await.is_err() {
                 break;
             }
-            let _ = read_until_ok_or_timeout(&afd, &mut line_buf, &mut tracker, 1800).await;
-            if step_idx == 3 {
+            let _ = read_until_ok_or_timeout(&afd, &mut line_buf, &mut tracker, &negotiated_codec, 1800).await;
+            if *cmd == "AT+CMER=3,0,0,1\r" {
                 if let Ok(mut g) = state.lock() {
                     if let Some(ref mut rf) = g.rfcomm {
                         if rf.device_path == device_path {
@@ -78,7 +83,7 @@ pub(crate) fn spawn_rfcomm_slc_session(
                     g.pair_deadline = None;
                 }
                 eprintln!(
-                    "[pstn-bridge] HFP 1.7 SLC READY with {} ({}) map={:?}",
+                    "[pstn-bridge] HFP 1.7 SLC READY (CVSD+mSBC) with {} ({}) map={:?}",
                     device_name, device_address, tracker.map
                 );
             }
@@ -102,6 +107,16 @@ pub(crate) fn spawn_rfcomm_slc_session(
                                 let line = String::from_utf8_lossy(&line_buf).trim().to_string();
                                 line_buf.clear();
                                 if !line.is_empty() {
+                                    if let Some(codec) = parse_bcs_codec(&line) {
+                                        negotiated_codec.store(codec, Ordering::Relaxed);
+                                        let label = if codec == HFP_CODEC_MSBC { "mSBC-16kHz" } else { "CVSD-8kHz" };
+                                        eprintln!("[pstn-bridge] HFP codec selected by phone: +BCS:{} ({})", codec, label);
+                                        let reply = format!("AT+BCS={}\r", codec);
+                                        if rfcomm_write_all(&afd, reply.as_bytes()).await.is_err() {
+                                            break;
+                                        }
+                                        continue;
+                                    }
                                     handle_unsolicited_at_line(&state, &mut tracker, &line).await;
                                 }
                             }
@@ -194,6 +209,7 @@ async fn read_until_ok_or_timeout(
     afd: &AsyncFd<std::fs::File>,
     line_buf: &mut Vec<u8>,
     tracker: &mut HfpCallTracker,
+    negotiated_codec: &Arc<AtomicU8>,
     timeout_ms: u64,
 ) -> bool {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -214,6 +230,10 @@ async fn read_until_ok_or_timeout(
                     if line.starts_with("+CIND:") {
                         tracker.apply_cind_test(&line);
                         tracker.apply_cind_read(&line);
+                    } else if let Some(codec) = parse_bcs_codec(&line) {
+                        negotiated_codec.store(codec, Ordering::Relaxed);
+                        let reply = format!("AT+BCS={}\r", codec);
+                        let _ = rfcomm_write_all(afd, reply.as_bytes()).await;
                     }
                     if line == "OK" || line.starts_with("ERROR") || line.starts_with("+CME ERROR") {
                         return line == "OK";

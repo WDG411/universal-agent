@@ -29,8 +29,8 @@ pub(crate) fn spawn_downlink_track_reader(
                 continue;
             }
             if let Ok(mut g) = queue.lock() {
-                if g.len() > 2400 {
-                    let drop_n = g.len() - 1200;
+                if g.len() > 4800 {
+                    let drop_n = g.len() - 2400;
                     g.drain(..drop_n);
                 }
                 g.extend(samples.iter().copied());
@@ -39,7 +39,7 @@ pub(crate) fn spawn_downlink_track_reader(
     });
 }
 
-pub(crate) fn pop_8k_slice(queue: &Arc<Mutex<VecDeque<i16>>>, out: &mut [i16]) {
+pub(crate) fn pop_pcm_slice(queue: &Arc<Mutex<VecDeque<i16>>>, out: &mut [i16]) {
     if let Ok(mut g) = queue.lock() {
         for dst in out.iter_mut() {
             *dst = g.pop_front().unwrap_or(0);

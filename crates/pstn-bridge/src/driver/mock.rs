@@ -93,8 +93,8 @@ impl PstnDriver for MockPstnDriver {
             guard.call_cancel = Some(cancel.clone());
         }
 
-        let (rx_tx, rx_from_phone_8k) = mpsc::channel::<Vec<i16>>(128);
-        let (tx_to_phone_8k, mut tx_rx) = mpsc::channel::<Vec<i16>>(128);
+        let (rx_tx, rx_from_phone_16k) = mpsc::channel::<Vec<i16>>(128);
+        let (tx_to_phone_16k, mut tx_rx) = mpsc::channel::<Vec<i16>>(128);
         let inner_ref = self.inner.clone();
 
         tokio::spawn(async move {
@@ -122,8 +122,8 @@ impl PstnDriver for MockPstnDriver {
                     _ = cancel.cancelled() => break,
                     _ = tx_rx.recv() => {}
                     _ = ticker.tick() => {
-                        // Feed 20ms of comfort silence (160 samples @ 8kHz).
-                        if rx_tx.try_send(vec![0i16; 160]).is_err() {
+                        // Feed 20ms of comfort silence (320 samples @ 16kHz).
+                        if rx_tx.try_send(vec![0i16; 320]).is_err() {
                             break;
                         }
                     }
@@ -132,8 +132,8 @@ impl PstnDriver for MockPstnDriver {
         });
 
         Ok(CallMediaChannels {
-            rx_from_phone_8k,
-            tx_to_phone_8k,
+            rx_from_phone_16k,
+            tx_to_phone_16k,
         })
     }
 

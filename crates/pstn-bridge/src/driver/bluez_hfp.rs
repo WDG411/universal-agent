@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd as StdOwnedFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,7 @@ pub(crate) struct ActiveRfcommSession {
     pub device_address: String,
     pub device_name: String,
     pub slc_ready: bool,
+    pub negotiated_codec: Arc<AtomicU8>,
     pub at_cmd_tx: mpsc::Sender<String>,
 }
 
@@ -436,7 +437,7 @@ impl PstnDriver for BluezHfpDriver {
         let clean_num = normalize_phone_number(phone_number)?;
         self.try_connect_paired_phone().await?;
 
-        let (local_mac, remote_mac, at_tx) = {
+        let (local_mac, remote_mac, negotiated_codec, at_tx) = {
             let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if g.active_call.is_some() {
                 return Err("当前已有进行中的蓝牙通话".to_string());
@@ -450,6 +451,7 @@ impl PstnDriver for BluezHfpDriver {
             (
                 g.adapter_address.clone(),
                 rf.device_address.clone(),
+                rf.negotiated_codec.clone(),
                 rf.at_cmd_tx.clone(),
             )
         };
@@ -460,12 +462,14 @@ impl PstnDriver for BluezHfpDriver {
         let takeover_released = Arc::new(AtomicBool::new(false));
         let sco_cancel = CancellationToken::new();
 
-        let (rx_tx, rx_from_phone_8k) = mpsc::channel::<Vec<i16>>(128);
-        let (tx_to_phone_8k, tx_rx) = mpsc::channel::<Vec<i16>>(128);
+        let (rx_tx, rx_from_phone_16k) = mpsc::channel::<Vec<i16>>(128);
+        let (tx_to_phone_16k, tx_rx) = mpsc::channel::<Vec<i16>>(128);
 
         spawn_sco_call_pump(
             local_bd,
             remote_bd,
+            negotiated_codec,
+            at_tx.clone(),
             call_active_flag.clone(),
             takeover_released.clone(),
             rx_tx,
@@ -493,8 +497,8 @@ impl PstnDriver for BluezHfpDriver {
         let _ = event_tx.send(DriverEvent::Dialing).await;
 
         Ok(CallMediaChannels {
-            rx_from_phone_8k,
-            tx_to_phone_8k,
+            rx_from_phone_16k,
+            tx_to_phone_16k,
         })
     }
 

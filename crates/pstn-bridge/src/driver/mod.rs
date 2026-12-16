@@ -10,6 +10,11 @@ pub mod bluez_hfp;
 pub mod bluez_rfcomm;
 #[cfg(target_os = "linux")]
 pub mod bluez_sco;
+#[cfg(target_os = "linux")]
+pub mod msbc;
+
+pub const HFP_CODEC_CVSD: u8 = 1;
+pub const HFP_CODEC_MSBC: u8 = 2;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -49,12 +54,15 @@ pub struct PairedBtDevice {
     pub hfp_slc_ready: bool,
 }
 
-/// Bidirectional 8kHz mono `s16le` PCM stream handle for an active PSTN call.
+/// Bidirectional 16kHz mono `s16le` PCM stream handle for an active PSTN call.
+///
+/// Drivers negotiate native wideband audio (e.g. 16kHz mSBC over Bluetooth HFP 1.7) whenever
+/// supported and transparently resample narrowband fallback paths (e.g. 8kHz CVSD) to/from 16kHz.
 pub struct CallMediaChannels {
-    /// Delivers 8kHz mono PCM chunks captured from the remote callee.
-    pub rx_from_phone_8k: mpsc::Receiver<Vec<i16>>,
-    /// Accepts 8kHz mono PCM chunks (e.g. 20ms = 160 samples) to send to the remote callee.
-    pub tx_to_phone_8k: mpsc::Sender<Vec<i16>>,
+    /// Delivers 16kHz mono PCM chunks captured from the remote callee.
+    pub rx_from_phone_16k: mpsc::Receiver<Vec<i16>>,
+    /// Accepts 16kHz mono PCM chunks (e.g. 20ms = 320 samples) to send to the remote callee.
+    pub tx_to_phone_16k: mpsc::Sender<Vec<i16>>,
 }
 
 #[async_trait]

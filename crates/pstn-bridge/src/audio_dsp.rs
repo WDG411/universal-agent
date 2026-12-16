@@ -144,20 +144,14 @@ impl WebRtcPstnAudioProcessor {
         self.apm_errors
     }
 
-    /// Feeds continuous 8kHz far-end downlink audio (AI/user voice sent to phone) into WebRTC AEC3
-    /// reverse stream. Returns RMS^2 sum and sample count of the 16kHz reference for diagnostics.
-    pub fn feed_far_8k(&mut self, far_8k: &[i16]) -> (f64, u64) {
-        if far_8k.is_empty() {
+    /// Feeds continuous 16kHz far-end downlink audio (AI/user voice sent to phone) directly into
+    /// WebRTC AEC3 reverse stream with zero resampling overhead.
+    pub fn feed_far_16k(&mut self, far_16k: &[i16]) -> (f64, u64) {
+        if far_16k.is_empty() {
             return (0.0, 0);
         }
-        self.far_resampler.resample_mono(
-            far_8k,
-            PSTN_NARROWBAND_HZ,
-            APM_SAMPLE_RATE_U32,
-            &mut self.far_scratch_16k,
-        );
-        let stats = energy_sum_sq(&self.far_scratch_16k);
-        self.far_pending_16k.extend_from_slice(&self.far_scratch_16k);
+        let stats = energy_sum_sq(far_16k);
+        self.far_pending_16k.extend_from_slice(far_16k);
 
         let frames = self.far_pending_16k.len() / APM_FRAME_10MS_SAMPLES;
         if frames > 0 {
@@ -165,7 +159,8 @@ impl WebRtcPstnAudioProcessor {
             let mut far_frame = [0i16; APM_FRAME_10MS_SAMPLES];
             for f in 0..frames {
                 let start = f * APM_FRAME_10MS_SAMPLES;
-                far_frame.copy_from_slice(&self.far_pending_16k[start..start + APM_FRAME_10MS_SAMPLES]);
+                far_frame
+                    .copy_from_slice(&self.far_pending_16k[start..start + APM_FRAME_10MS_SAMPLES]);
                 if self
                     .apm
                     .process_reverse_stream(&mut far_frame, APM_SAMPLE_RATE_HZ, APM_CHANNELS)
@@ -179,21 +174,31 @@ impl WebRtcPstnAudioProcessor {
         stats
     }
 
-    /// Processes continuous 8kHz near-end uplink audio (from phone) through WebRTC resampler and
-    /// APM (AEC3 + NS + HPF + AGC), writing clean 16kHz mono PCM into `out_16k`.
-    /// Returns `(near_sq_sum, out_sq_sum, sample_count)` for rolling ERLE diagnostics.
-    pub fn process_near_8k(&mut self, near_8k: &[i16], out_16k: &mut Vec<i16>) -> (f64, f64, u64) {
-        out_16k.clear();
-        if near_8k.is_empty() {
-            return (0.0, 0.0, 0);
+    /// Feeds continuous 8kHz far-end downlink audio (narrowband fallback) into WebRTC AEC3.
+    pub fn feed_far_8k(&mut self, far_8k: &[i16]) -> (f64, u64) {
+        if far_8k.is_empty() {
+            return (0.0, 0);
         }
-        self.near_resampler.resample_mono(
-            near_8k,
+        let mut scratch = std::mem::take(&mut self.far_scratch_16k);
+        self.far_resampler.resample_mono(
+            far_8k,
             PSTN_NARROWBAND_HZ,
             APM_SAMPLE_RATE_U32,
-            &mut self.near_scratch_16k,
+            &mut scratch,
         );
-        self.near_pending_16k.extend_from_slice(&self.near_scratch_16k);
+        let stats = self.feed_far_16k(&scratch);
+        self.far_scratch_16k = scratch;
+        stats
+    }
+
+    /// Processes continuous 16kHz near-end uplink audio directly through WebRTC APM
+    /// (AEC3 + NS + HPF + AGC) with zero resampling overhead.
+    pub fn process_near_16k(&mut self, near_16k: &[i16], out_16k: &mut Vec<i16>) -> (f64, f64, u64) {
+        out_16k.clear();
+        if near_16k.is_empty() {
+            return (0.0, 0.0, 0);
+        }
+        self.near_pending_16k.extend_from_slice(near_16k);
 
         let frames = self.near_pending_16k.len() / APM_FRAME_10MS_SAMPLES;
         if frames == 0 {
@@ -206,7 +211,8 @@ impl WebRtcPstnAudioProcessor {
         let mut near_frame = [0i16; APM_FRAME_10MS_SAMPLES];
         for f in 0..frames {
             let start = f * APM_FRAME_10MS_SAMPLES;
-            near_frame.copy_from_slice(&self.near_pending_16k[start..start + APM_FRAME_10MS_SAMPLES]);
+            near_frame
+                .copy_from_slice(&self.near_pending_16k[start..start + APM_FRAME_10MS_SAMPLES]);
             let _ = self.apm.set_stream_delay_ms(self.delay_ms);
             if self
                 .apm
@@ -221,6 +227,25 @@ impl WebRtcPstnAudioProcessor {
         self.near_pending_16k.drain(..consume);
         let (out_sq, _) = energy_sum_sq(out_16k);
         (near_sq, out_sq, samples)
+    }
+
+    /// Processes continuous 8kHz near-end uplink audio (narrowband fallback) through WebRTC
+    /// resampler and APM (AEC3 + NS + HPF + AGC), writing clean 16kHz mono PCM into `out_16k`.
+    pub fn process_near_8k(&mut self, near_8k: &[i16], out_16k: &mut Vec<i16>) -> (f64, f64, u64) {
+        out_16k.clear();
+        if near_8k.is_empty() {
+            return (0.0, 0.0, 0);
+        }
+        let mut scratch = std::mem::take(&mut self.near_scratch_16k);
+        self.near_resampler.resample_mono(
+            near_8k,
+            PSTN_NARROWBAND_HZ,
+            APM_SAMPLE_RATE_U32,
+            &mut scratch,
+        );
+        let stats = self.process_near_16k(&scratch, out_16k);
+        self.near_scratch_16k = scratch;
+        stats
     }
 }
 

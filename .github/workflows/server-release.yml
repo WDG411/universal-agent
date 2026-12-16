@@ -128,7 +128,9 @@ jobs:
             libssl-dev \
             pkg-config \
             libglib2.0-dev \
-            libasound2-dev
+            libasound2-dev \
+            libsbc-dev \
+            libspandsp-dev
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
           sudo apt-get update
@@ -152,6 +154,7 @@ jobs:
 
       - name: Smoke-check voice-media & pstn-bridge binaries
         run: |
+          ldd ./target/release/pstn-bridge
           ./target/release/voice-media --check
           ./target/release/pstn-bridge --check
 

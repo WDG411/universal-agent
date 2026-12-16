@@ -147,6 +147,17 @@ pub fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
+/// Parses HFP 1.7 codec selection unsolicited result `+BCS:<codec_id>` (`1` = CVSD, `2` = mSBC).
+pub fn parse_bcs_codec(line: &str) -> Option<u8> {
+    let rest = strip_prefix_ci(line.trim(), "+BCS:")?.trim();
+    let codec = rest.parse::<u8>().ok()?;
+    if codec == 1 || codec == 2 {
+        Some(codec)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +214,13 @@ mod tests {
                 reason: "no_answer_or_rejected".to_string()
             })
         );
+    }
+
+    #[test]
+    fn parses_bcs_codec_selection() {
+        assert_eq!(parse_bcs_codec("+BCS: 2"), Some(2));
+        assert_eq!(parse_bcs_codec("+bcs:1"), Some(1));
+        assert_eq!(parse_bcs_codec("+BCS: 3"), None);
+        assert_eq!(parse_bcs_codec("+CIEV: 1,1"), None);
     }
 }
