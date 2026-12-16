@@ -54,22 +54,13 @@ impl GatewayApp {
         {
             Ok(resp) if resp.is_success() => {
                 let raw = resp.text_lossy();
-                if let Ok(parsed) = parse_json(&raw) {
-                    let drv_json = parsed
-                        .get("driver")
-                        .map(crate::json::serialize_json_value)
-                        .unwrap_or_else(|| "null".to_string());
-                    let call_json = parsed
-                        .get("active_call")
-                        .map(crate::json::serialize_json_value)
-                        .unwrap_or_else(|| "null".to_string());
-                    return HttpResponse::json(
-                        200,
-                        format!(
-                            r#"{{"available":true,"driver":{},"active_call":{}}}"#,
-                            drv_json, call_json
-                        ),
-                    );
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let out = serde_json::json!({
+                        "available": true,
+                        "driver": parsed.get("driver").cloned().unwrap_or(serde_json::Value::Null),
+                        "active_call": parsed.get("active_call").cloned().unwrap_or(serde_json::Value::Null),
+                    });
+                    return HttpResponse::json(200, out.to_string());
                 }
                 HttpResponse::json(200, raw)
             }
