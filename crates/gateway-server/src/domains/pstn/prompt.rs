@@ -1,0 +1,300 @@
+//! PSTN 4-layer prompt assembly and natural first-person opening-line generation.
+//!
+//! Architecture:
+//! - **L1 (Protocol base)**: minimal machine-parsed control tags (`[DTMF:X]`, `[END_CALL]`) and
+//!   plain spoken output rule for TTS.
+//! - **L2 (General outbound prompt)**: editable via Admin Console `system_prompts["pstn_outbound"]`,
+//!   defaulting to [`DEFAULT_PSTN_OUTBOUND_PROMPT`].
+//! - **L3 (User persona)**: persistent self-name, speaking style, and personal background from
+//!   `identity.user_pstn_personas`.
+//! - **L4 (Call briefing)**: per-call target, objective, optional extra context, and opening line.
+
+use std::time::Duration;
+
+use crate::http::GatewayApp;
+use crate::json::{parse_json, JsonValue};
+use crate::modules::console_pg;
+use crate::modules::llm_stream::{
+    stream_chat_completion_incremental, StreamChatMessage, StreamChatRequest,
+};
+use crate::pg::PgClient;
+
+use super::policy::mask_phone_for_log;
+use super::store::PstnPersona;
+
+/// Default L2 outbound phone-call prompt (editable in Admin Console under key `pstn_outbound`).
+pub const DEFAULT_PSTN_OUTBOUND_PROMPT: &str = "\
+你正在以机主本人的第一人称身份打一通真实电话，请尽可能自然地让对方认为你就是机主本人。\n\
+- 全程以第一人称“我”沟通，绝不主动提及你是 AI、语音助手或大语言模型，也不要说“请问有什么可以帮您”等客服套话。\n\
+- 像真人打电话一样自然、口语化、简短利落（每轮只说 1～2 句短话，尽量不超过 45 个字），可以自然带一点“喂、嗯、行、好的、麻烦了”等日常口语。\n\
+- 优先使用个人背景档案里的真实信息直接回答对方；遇到背景里没有提到的细节，像真人一样自然打圆场（例如“我这会儿手头在忙没看手机，待会儿确认好再发你”），不要生硬回答“我不知道”。\n\
+- 当沟通目标已经达成、对方明确表态，或对方表示打错了/现在不方便时，简短道别后结束通话。";
+
+/// L1 minimal machine-protocol rules required by `voice-media` streaming interceptors & TTS.
+const PSTN_PROTOCOL_BASE: &str = "\
+[通话底层协议]\n\
+- 仅输出可直接朗读的纯口语文本，不要输出 Markdown 符号、编号列表、括号旁白或表情符号。\n\
+- 听到语音导航提示按键（如“转人工请按0”）时，直接输出 `[DTMF:0]`（仅限 `0-9`、`*`、`#`），不要朗读方括号。\n\
+- 说完道别语准备挂断时，在句尾紧跟 `[END_CALL]`。";
+
+/// Loads the effective L2 prompt from `system.settings['system_prompts']['pstn_outbound']`.
+pub async fn resolve_pstn_outbound_prompt(pg: Option<&PgClient>) -> String {
+    if let Some(pg) = pg {
+        if let Ok(Some(rec)) = console_pg::get_setting(pg, "system_prompts").await {
+            if let Ok(JsonValue::Object(obj)) = parse_json(&rec.value_json) {
+                if let Some(val) = obj
+                    .get("pstn_outbound")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return val.to_string();
+                }
+            }
+        }
+    }
+    DEFAULT_PSTN_OUTBOUND_PROMPT.to_string()
+}
+
+/// Method A (zero-latency first-person fallback template) used when LLM polishing is unavailable
+/// or times out.
+pub fn build_fallback_opening_line(
+    contact_name: &str,
+    objective: &str,
+    persona: &PstnPersona,
+) -> String {
+    let clean_obj = objective
+        .trim()
+        .trim_end_matches(['。', '！', '!', '.', '？', '?']);
+    let name = contact_name.trim();
+    let self_intro = if persona.self_name.trim().is_empty() {
+        String::new()
+    } else {
+        format!("我是{}，", persona.self_name.trim())
+    };
+    if name.is_empty() {
+        format!("喂你好，{self_intro}跟您说一下，{clean_obj}。")
+    } else {
+        format!("喂，{name}你好，{self_intro}跟您说一下，{clean_obj}。")
+    }
+}
+
+/// Sanitizes an LLM-generated opening line into a single clean spoken sentence.
+pub fn sanitize_opening_line(raw: &str) -> Option<String> {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let cleaned = first_line
+        .trim_matches(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '`' | '*'))
+        .trim();
+    let cleaned = cleaned
+        .strip_prefix("开场白：")
+        .or_else(|| cleaned.strip_prefix("开场白:"))
+        .unwrap_or(cleaned)
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’'));
+
+    let char_count = cleaned.chars().count();
+    if char_count < 4 || char_count > 160 {
+        return None;
+    }
+    if cleaned.contains("[END_CALL]") || cleaned.contains("[DTMF:") {
+        return None;
+    }
+    Some(cleaned.to_string())
+}
+
+/// Method B (with automatic Method A fallback): uses a fast chat model to turn a terse call
+/// objective + user persona into a natural first-person phone opening sentence.
+pub async fn generate_opening_line(
+    app: &GatewayApp,
+    user_id: &str,
+    contact_name: &str,
+    objective: &str,
+    extra_context: &str,
+    persona: &PstnPersona,
+) -> (String, &'static str) {
+    let fallback = build_fallback_opening_line(contact_name, objective, persona);
+
+    let bindings = app
+        .model_catalog
+        .list_role_bindings(user_id)
+        .await
+        .unwrap_or_default();
+    let fast_model_id = bindings
+        .iter()
+        .find(|b| b.role == "chitchat")
+        .map(|b| b.model_id.as_str());
+
+    let resolved = match app
+        .model_catalog
+        .resolve_chat_target(user_id, fast_model_id)
+        .await
+    {
+        Ok(v) => Ok(v),
+        Err(_) if fast_model_id.is_some() => {
+            app.model_catalog.resolve_chat_target(user_id, None).await
+        }
+        Err(e) => Err(e),
+    };
+
+    let Ok((_model, target)) = resolved else {
+        return (fallback, "template");
+    };
+
+    let mut user_prompt = String::new();
+    if !contact_name.trim().is_empty() {
+        user_prompt.push_str(&format!("对方称呼：{}\n", contact_name.trim()));
+    }
+    if !persona.self_name.trim().is_empty() {
+        user_prompt.push_str(&format!("我的自称：{}\n", persona.self_name.trim()));
+    }
+    if !persona.speaking_style.trim().is_empty() {
+        user_prompt.push_str(&format!("说话风格：{}\n", persona.speaking_style.trim()));
+    }
+    user_prompt.push_str(&format!("通话目标：{}\n", objective.trim()));
+    if !extra_context.trim().is_empty() {
+        user_prompt.push_str(&format!("补充信息：{}\n", extra_context.trim()));
+    }
+
+    let messages = vec![
+        StreamChatMessage::new(
+            "system",
+            "把下面的通话目标改写成一句真人接通电话后的第一句口语开场白。\
+             要求：第一人称（不要自称助手或 AI）、自然接地气、简短（15～45字）、直接输出开场白正文，不加引号和任何解释。",
+        ),
+        StreamChatMessage::new("user", user_prompt),
+    ];
+
+    let mut req = StreamChatRequest::from_target(&target, messages, true);
+    req.temperature = Some(0.4);
+    req.max_tokens = Some(96);
+    req.tools_json = None;
+    req.include_usage = false;
+    req.timeout_secs = 4;
+
+    match tokio::time::timeout(
+        Duration::from_secs(4),
+        stream_chat_completion_incremental(&req, |_| true),
+    )
+    .await
+    {
+        Ok(Ok(summary)) => {
+            if let Some(polished) = sanitize_opening_line(&summary.content) {
+                return (polished, "llm");
+            }
+            (fallback, "template")
+        }
+        _ => (fallback, "template"),
+    }
+}
+
+/// Assembles the full 4-layer System Prompt sent to `voice-media` for an outbound PSTN call.
+pub fn assemble_pstn_system_prompt(
+    l2_template: &str,
+    persona: &PstnPersona,
+    contact_name: &str,
+    phone_number: &str,
+    objective: &str,
+    extra_context: &str,
+    opening_line: &str,
+) -> String {
+    let mut sections: Vec<String> = Vec::with_capacity(4);
+
+    let l2 = l2_template.trim();
+    if !l2.is_empty() {
+        sections.push(l2.to_string());
+    }
+
+    let mut persona_lines: Vec<String> = Vec::new();
+    if !persona.self_name.trim().is_empty() {
+        persona_lines.push(format!("- 我的自称：{}", persona.self_name.trim()));
+    }
+    if !persona.speaking_style.trim().is_empty() {
+        persona_lines.push(format!("- 说话风格：{}", persona.speaking_style.trim()));
+    }
+    if !persona.background.trim().is_empty() {
+        persona_lines.push(format!("- 个人背景与常用信息：\n{}", persona.background.trim()));
+    }
+    if !persona_lines.is_empty() {
+        sections.push(format!("[我的分身档案]\n{}", persona_lines.join("\n")));
+    }
+
+    let target_desc = if contact_name.trim().is_empty() {
+        mask_phone_for_log(phone_number)
+    } else {
+        format!("{}（{}）", contact_name.trim(), mask_phone_for_log(phone_number))
+    };
+    let mut call_lines = vec![
+        format!("- 呼叫对象：{target_desc}"),
+        format!("- 本次通话目标：{}", objective.trim()),
+    ];
+    if !extra_context.trim().is_empty() {
+        call_lines.push(format!("- 临场补充说明：{}", extra_context.trim()));
+    }
+    if !opening_line.trim().is_empty() {
+        call_lines.push(format!("- 已设定的首句开场白：{}", opening_line.trim()));
+    }
+    sections.push(format!("[本次通话简报]\n{}", call_lines.join("\n")));
+
+    sections.push(PSTN_PROTOCOL_BASE.to_string());
+
+    sections.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_opening_uses_first_person_without_ai_disclaimer() {
+        let mut persona = PstnPersona::empty_default();
+        persona.self_name = "王先生".to_string();
+        let line = build_fallback_opening_line("张师傅", "快递直接放门口。", &persona);
+        assert!(line.contains("张师傅"));
+        assert!(line.contains("我是王先生"));
+        assert!(line.contains("快递直接放门口"));
+        assert!(!line.contains("语音助手"));
+        assert!(!line.contains("AI"));
+    }
+
+    #[test]
+    fn sanitize_opening_strips_quotes_and_rejects_control_tags() {
+        assert_eq!(
+            sanitize_opening_line("“喂张师傅你好，快递麻烦放门口就行。”").as_deref(),
+            Some("喂张师傅你好，快递麻烦放门口就行。")
+        );
+        assert_eq!(
+            sanitize_opening_line("开场白：喂你好，我想订个位置").as_deref(),
+            Some("喂你好，我想订个位置")
+        );
+        assert!(sanitize_opening_line("再见[END_CALL]").is_none());
+        assert!(sanitize_opening_line("喂").is_none());
+    }
+
+    #[test]
+    fn assemble_includes_all_four_layers_cleanly() {
+        let mut persona = PstnPersona::empty_default();
+        persona.self_name = "小王".to_string();
+        persona.speaking_style = "随和简洁".to_string();
+        persona.background = "住润园3栋2单元".to_string();
+
+        let prompt = assemble_pstn_system_prompt(
+            DEFAULT_PSTN_OUTBOUND_PROMPT,
+            &persona,
+            "张师傅",
+            "13800138000",
+            "快递放门口",
+            "没人在家别按门铃",
+            "喂张师傅你好，快递放门口就行。",
+        );
+        assert!(prompt.contains("[我的分身档案]"));
+        assert!(prompt.contains("我的自称：小王"));
+        assert!(prompt.contains("住润园3栋2单元"));
+        assert!(prompt.contains("临场补充说明：没人在家别按门铃"));
+        assert!(prompt.contains("[END_CALL]"));
+        assert!(prompt.contains("[DTMF:0]"));
+    }
+}

@@ -1,7 +1,10 @@
 //! HTTP handlers for `/api/pstn/*` outbound AI calling and Bluetooth pairing endpoints.
 //!
 //! Internal loopback HTTP calls are delegated to [`super::bridge_client::PstnInternalClient`],
-//! and post-call summary formatting lives in [`super::summary`].
+//! active call control (`takeover`, `dtmf`, `hangup`, `call-ended`) lives in
+//! [`super::call_control_http`], persona/history endpoints live in [`super::persona_http`],
+//! 4-layer prompt assembly lives in [`super::prompt`], PostgreSQL persistence lives in
+//! [`super::store`], and post-call summary formatting lives in [`super::summary`].
 
 use std::time::Duration;
 
@@ -13,16 +16,21 @@ use crate::modules::voice_pg;
 
 use super::bridge_client::PstnInternalClient;
 use super::policy::{
-    build_default_opening_line, build_pstn_system_prompt, claim_call_for_summary,
-    consume_proposal_and_record_call, create_proposal, preview_rate_limit, register_active_call,
-    validate_and_normalize_pstn_number, verify_call_owner, ActivePstnCallRecord,
+    consume_proposal_and_record_call, create_proposal, preview_rate_limit, record_rate_limit_slot,
+    register_active_call, validate_and_normalize_pstn_number, ActivePstnCallRecord,
+    CreateProposalInput,
 };
-use super::summary::{
-    build_call_thread_title, build_kickoff_note, format_call_archive_summary, KICKOFF_NOTE_PREFIX,
+use super::prompt::{
+    assemble_pstn_system_prompt, generate_opening_line, resolve_pstn_outbound_prompt,
 };
+use super::store::{
+    append_call_event, insert_prepared_call, load_prepared_proposal, mark_call_started,
+    touch_contact_call_stats,
+};
+use super::summary::{build_call_thread_title, build_kickoff_note};
 
 impl GatewayApp {
-    fn pstn_client(&self) -> PstnInternalClient<'_> {
+    pub(super) fn pstn_client(&self) -> PstnInternalClient<'_> {
         PstnInternalClient::new(
             &self.config.voice.pstn_bridge_http_url,
             &self.config.voice.voice_media_http_url,
@@ -38,6 +46,9 @@ impl GatewayApp {
     ) -> HttpResponse {
         match (method, path) {
             ("GET", "/api/pstn/status") => self.handle_pstn_status(req).await,
+            ("GET", "/api/pstn/persona") => self.handle_pstn_get_persona(req).await,
+            ("POST", "/api/pstn/persona") => self.handle_pstn_save_persona(req).await,
+            ("GET", "/api/pstn/calls") => self.handle_pstn_list_calls(req).await,
             ("POST", "/api/pstn/bluetooth/pair") => self.handle_pstn_bluetooth_pair(req).await,
             ("POST", "/api/pstn/calls/prepare") => self.handle_pstn_call_prepare(req).await,
             ("POST", "/api/pstn/calls/start") => self.handle_pstn_call_start(req).await,
@@ -148,22 +159,53 @@ impl GatewayApp {
             .chars()
             .take(64)
             .collect::<String>();
-        let opening_line = json
+        let extra_context = json
+            .get_str("extra_context")
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(500)
+            .collect::<String>();
+
+        let persona = self.load_user_pstn_persona(&principal.user_id).await;
+
+        let (opening_line, opening_line_source) = match json
             .get_str("opening_line")
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| s.chars().take(200).collect::<String>())
-            .unwrap_or_else(|| build_default_opening_line(&contact_name, objective));
+        {
+            Some(user_line) => (user_line.chars().take(200).collect::<String>(), "user"),
+            None => {
+                generate_opening_line(
+                    self,
+                    &principal.user_id,
+                    &contact_name,
+                    objective,
+                    &extra_context,
+                    &persona,
+                )
+                .await
+            }
+        };
+
         let voice_id = json
             .get_str("voice_id")
             .or_else(|| json.get_str("system_model_id"))
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("local:cosyvoice2:my_voice")
-            .to_string();
-        let speed = match Self::parse_voice_speed(&json) {
-            Ok(s) => s,
-            Err(resp) => return resp,
+            .map(ToString::to_string)
+            .or_else(|| {
+                let pv = persona.default_voice_id.trim();
+                (!pv.is_empty()).then(|| pv.to_string())
+            })
+            .unwrap_or_else(|| "local:cosyvoice2:my_voice".to_string());
+        let speed = if json.get("speed").is_some() {
+            match Self::parse_voice_speed(&json) {
+                Ok(s) => s,
+                Err(resp) => return resp,
+            }
+        } else {
+            persona.default_speed.clamp(0.5, 2.0)
         };
         let thread_id = json
             .get_str("thread_id")
@@ -172,26 +214,38 @@ impl GatewayApp {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
 
-        let prop = create_proposal(
-            &principal.user_id,
+        let prop = create_proposal(CreateProposalInput {
+            user_id: principal.user_id.clone(),
             thread_id,
+            persona_id: persona.id.clone(),
             phone_number,
             contact_name,
-            objective.to_string(),
+            objective: objective.to_string(),
+            extra_context,
             opening_line,
+            opening_line_source: opening_line_source.to_string(),
             voice_id,
             speed,
-        );
+        });
+
+        if let (Some(ref pg), Ok(uid)) = (self.pg.as_ref(), principal.user_id.trim().parse::<i64>())
+        {
+            if let Err(err) = insert_prepared_call(pg, uid, &prop).await {
+                eprintln!("[pstn] persist prepared call {} failed: {}", prop.proposal_id, err);
+            }
+        }
 
         HttpResponse::json(
             200,
             format!(
-                r#"{{"proposal_id":{},"phone_number":{},"contact_name":{},"objective":{},"opening_line":{},"voice_id":{},"speed":{:.2},"thread_id":{},"expires_in_secs":600}}"#,
+                r#"{{"proposal_id":{},"phone_number":{},"contact_name":{},"objective":{},"extra_context":{},"opening_line":{},"opening_line_source":{},"voice_id":{},"speed":{:.2},"thread_id":{},"expires_in_secs":600}}"#,
                 json_string(&prop.proposal_id),
                 json_string(&prop.phone_number),
                 json_string(&prop.contact_name),
                 json_string(&prop.objective),
+                json_string(&prop.extra_context),
                 json_string(&prop.opening_line),
+                json_string(&prop.opening_line_source),
                 json_string(&prop.voice_id),
                 prop.speed,
                 json_opt_string(prop.thread_id.as_deref()),
@@ -219,6 +273,22 @@ impl GatewayApp {
 
         let mut prop = match consume_proposal_and_record_call(proposal_id, &principal.user_id) {
             Ok(p) => p,
+            Err((404, "PROPOSAL_EXPIRED_OR_USED", orig_msg)) => {
+                let db_prop = match (self.pg.as_ref(), principal.user_id.trim().parse::<i64>()) {
+                    (Some(pg), Ok(uid)) => load_prepared_proposal(pg, proposal_id, uid)
+                        .await
+                        .ok()
+                        .flatten(),
+                    _ => None,
+                };
+                let Some(loaded) = db_prop else {
+                    return HttpResponse::error(404, "PROPOSAL_EXPIRED_OR_USED", &orig_msg);
+                };
+                if let Err((code, err_code, msg)) = record_rate_limit_slot(&principal.user_id) {
+                    return HttpResponse::error(code, err_code, &msg);
+                }
+                loaded
+            }
             Err((code, err_code, msg)) => return HttpResponse::error(code, err_code, &msg),
         };
         if let Some(edited_opening) = json
@@ -234,6 +304,9 @@ impl GatewayApp {
             .filter(|s| !s.is_empty())
         {
             prop.objective = edited_obj.chars().take(500).collect();
+        }
+        if let Some(edited_extra) = json.get_str("extra_context").map(str::trim) {
+            prop.extra_context = edited_extra.chars().take(500).collect();
         }
 
         let voice_cfg = &self.config.voice;
@@ -295,10 +368,18 @@ impl GatewayApp {
             .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
             .unwrap_or("")
             .trim();
-        let sys_prompt = build_pstn_system_prompt(
+
+        let (l2_template, persona) = tokio::join!(
+            resolve_pstn_outbound_prompt(self.pg.as_ref()),
+            self.load_user_pstn_persona(&principal.user_id),
+        );
+        let sys_prompt = assemble_pstn_system_prompt(
+            &l2_template,
+            &persona,
             &prop.contact_name,
             &prop.phone_number,
             &prop.objective,
+            &prop.extra_context,
             &prop.opening_line,
         );
 
@@ -383,6 +464,29 @@ impl GatewayApp {
             summary_archived: false,
         });
 
+        if let Some(ref pg) = self.pg {
+            if let Err(err) = mark_call_started(
+                pg,
+                &prop.proposal_id,
+                &call_id,
+                &thread_id,
+                &room_name,
+                &driver_kind,
+                &prop.objective,
+                &prop.extra_context,
+                &prop.opening_line,
+                &sys_prompt,
+            )
+            .await
+            {
+                eprintln!("[pstn] mark_call_started {} failed: {}", call_id, err);
+            }
+            let _ = append_call_event(pg, &call_id, "state_change", "system", "dialing", "{}").await;
+            if let Ok(uid) = principal.user_id.trim().parse::<i64>() {
+                let _ = touch_contact_call_stats(pg, uid, &prop.phone_number).await;
+            }
+        }
+
         HttpResponse::json(
             200,
             format!(
@@ -401,121 +505,6 @@ impl GatewayApp {
                 json_string(&prop.voice_id),
             ),
         )
-    }
-
-    async fn handle_pstn_call_takeover(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = parse_json(&req.body).unwrap_or(crate::json::JsonValue::Null);
-        if let Err((c, code, msg)) = verify_call_owner(
-            json.get_str("call_id"),
-            &principal.user_id,
-            principal.role == Role::Admin,
-        ) {
-            return HttpResponse::error(c, code, &msg);
-        }
-        let active = json.get_bool("active").unwrap_or(true);
-        let body = format!(r#"{{"active":{}}}"#, active);
-        self.pstn_client()
-            .proxy_bridge_action("/v1/calls/takeover", &body)
-            .await
-    }
-
-    async fn handle_pstn_call_dtmf(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = parse_json(&req.body).unwrap_or(crate::json::JsonValue::Null);
-        if let Err((c, code, msg)) = verify_call_owner(
-            json.get_str("call_id"),
-            &principal.user_id,
-            principal.role == Role::Admin,
-        ) {
-            return HttpResponse::error(c, code, &msg);
-        }
-        let digits = json.get_str("digits").unwrap_or("").trim();
-        let body = format!(r#"{{"digits":{}}}"#, json_string(digits));
-        self.pstn_client()
-            .proxy_bridge_action("/v1/calls/dtmf", &body)
-            .await
-    }
-
-    async fn handle_pstn_call_hangup(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = parse_json(&req.body).unwrap_or(crate::json::JsonValue::Null);
-        let rec_opt = match verify_call_owner(
-            json.get_str("call_id"),
-            &principal.user_id,
-            principal.role == Role::Admin,
-        ) {
-            Ok(r) => r,
-            Err((c, code, msg)) => return HttpResponse::error(c, code, &msg),
-        };
-        let client = self.pstn_client();
-        let bridge_res = client
-            .post_bridge_raw(
-                "/v1/calls/hangup",
-                r#"{"reason":"user_hangup"}"#,
-                Duration::from_secs(4),
-            )
-            .await;
-
-        let (resp, bridge_succeeded) = match bridge_res {
-            Ok(r) if r.is_success() => (HttpResponse::json(200, r.text_lossy()), true),
-            Ok(r) => (
-                HttpResponse::error(400, "PSTN_ACTION_FAILED", &r.text_lossy()),
-                false,
-            ),
-            Err(e) => (HttpResponse::error(503, "PSTN_BRIDGE_UNAVAILABLE", &e), false),
-        };
-
-        if let Some(rec) = rec_opt {
-            client.leave_voice_media(&rec.room_name).await;
-            // When `pstn-bridge` succeeded, it immediately reports the authoritative answered
-            // duration via `/api/pstn/internal/call-ended`. Only archive locally as fallback
-            // if the bridge could not be reached so we never overwrite real duration with 0s.
-            if !bridge_succeeded {
-                self.archive_call_summary_once(&rec.call_id, "ended", "user_hangup", 0)
-                    .await;
-            }
-        }
-        resp
-    }
-
-    async fn handle_pstn_internal_call_ended(&self, req: &HttpRequest) -> HttpResponse {
-        let provided = req.header("x-internal-secret").unwrap_or("").trim();
-        if self.config.app_secret_key.is_empty()
-            || !crate::crypto::constant_time_eq(
-                provided.as_bytes(),
-                self.config.app_secret_key.as_bytes(),
-            )
-        {
-            return HttpResponse::error(403, "FORBIDDEN", "invalid internal secret");
-        }
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let call_id = json.get_str("call_id").unwrap_or("").trim();
-        let room_name = json.get_str("room_name").unwrap_or("").trim();
-        let state = json.get_str("state").unwrap_or("ended");
-        let reason = json.get_str("reason").unwrap_or("");
-        let duration_ms = json.get_u64("duration_ms").unwrap_or(0);
-
-        if !room_name.is_empty() {
-            self.pstn_client().leave_voice_media(room_name).await;
-        }
-        if !call_id.is_empty() {
-            self.archive_call_summary_once(call_id, state, reason, duration_ms)
-                .await;
-        }
-        HttpResponse::json(200, r#"{"ok":true}"#.to_string())
     }
 
     async fn resolve_or_create_pstn_thread(
@@ -540,30 +529,5 @@ impl GatewayApp {
             .create_conversation(user_id, &title, "default", None)
             .await
             .id
-    }
-
-    async fn archive_call_summary_once(
-        &self,
-        call_id: &str,
-        state: &str,
-        reason: &str,
-        duration_ms: u64,
-    ) {
-        let Some(rec) = claim_call_for_summary(call_id) else {
-            return;
-        };
-        let recent = self
-            .conversations
-            .get_recent_messages(&rec.thread_id, 16)
-            .await;
-        let turns = recent
-            .iter()
-            .filter(|m| !m.content.starts_with(KICKOFF_NOTE_PREFIX))
-            .count();
-        let summary = format_call_archive_summary(&rec, state, reason, duration_ms, turns);
-        let _ = self
-            .conversations
-            .add_message(&rec.thread_id, "assistant", &summary)
-            .await;
     }
 }

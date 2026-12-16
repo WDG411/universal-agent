@@ -15,6 +15,7 @@ const ROLE_LABELS: Record<SystemPromptRole, string> = {
   normal: '通用模型',
   reviewer: '合规审核',
   document_repair: '解析修复',
+  pstn_outbound: '代打电话',
 };
 
 export function PromptManagement() {

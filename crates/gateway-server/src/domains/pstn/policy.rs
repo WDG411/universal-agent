@@ -1,5 +1,5 @@
 //! PSTN safety policy: emergency number hard-blocking, carrier anti-ban sliding-window
-//! rate limiting, single-use HITL call proposals, and phone-call System Prompt builder.
+//! rate limiting, single-use HITL call proposals, and active call ownership registry.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,13 +19,31 @@ pub struct PstnCallProposal {
     pub proposal_id: String,
     pub user_id: String,
     pub thread_id: Option<String>,
+    pub persona_id: Option<String>,
     pub phone_number: String,
     pub contact_name: String,
     pub objective: String,
+    pub extra_context: String,
     pub opening_line: String,
+    pub opening_line_source: String,
     pub voice_id: String,
     pub speed: f64,
     pub created_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateProposalInput {
+    pub user_id: String,
+    pub thread_id: Option<String>,
+    pub persona_id: Option<String>,
+    pub phone_number: String,
+    pub contact_name: String,
+    pub objective: String,
+    pub extra_context: String,
+    pub opening_line: String,
+    pub opening_line_source: String,
+    pub voice_id: String,
+    pub speed: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -145,28 +163,43 @@ pub fn preview_rate_limit(user_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn create_proposal(
-    user_id: &str,
-    thread_id: Option<String>,
-    phone_number: String,
-    contact_name: String,
-    objective: String,
-    opening_line: String,
-    voice_id: String,
-    speed: f64,
-) -> PstnCallProposal {
+/// Records a call rate-limit slot (used when consuming a DB-persisted proposal after restart).
+pub fn record_rate_limit_slot(user_id: &str) -> Result<(), (u16, &'static str, String)> {
+    let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let list = guard.call_timestamps.entry(user_id.to_string()).or_default();
+    list.retain(|t| now.saturating_duration_since(*t) < Duration::from_secs(3600));
+    let last_min = list
+        .iter()
+        .filter(|t| now.saturating_duration_since(**t) < Duration::from_secs(60))
+        .count();
+    if last_min >= MAX_CALLS_PER_MIN || list.len() >= MAX_CALLS_PER_HOUR {
+        return Err((
+            429,
+            "PSTN_RATE_LIMITED",
+            "外呼触发频控保护（每分钟最多 2 通 / 每小时最多 12 通）".to_string(),
+        ));
+    }
+    list.push(now);
+    Ok(())
+}
+
+pub fn create_proposal(input: CreateProposalInput) -> PstnCallProposal {
     let now_secs = crate::crypto::unix_now_secs();
     let proposal_id = format!("prop_{}_{}", now_secs, next_seq());
     let prop = PstnCallProposal {
         proposal_id: proposal_id.clone(),
-        user_id: user_id.to_string(),
-        thread_id,
-        phone_number,
-        contact_name,
-        objective,
-        opening_line,
-        voice_id,
-        speed,
+        user_id: input.user_id,
+        thread_id: input.thread_id,
+        persona_id: input.persona_id,
+        phone_number: input.phone_number,
+        contact_name: input.contact_name,
+        objective: input.objective,
+        extra_context: input.extra_context,
+        opening_line: input.opening_line,
+        opening_line_source: input.opening_line_source,
+        voice_id: input.voice_id,
+        speed: input.speed,
         created_at: Instant::now(),
     };
     let mut guard = registry().lock().unwrap_or_else(|e| e.into_inner());
@@ -261,42 +294,6 @@ pub fn claim_call_for_summary(call_id: &str) -> Option<ActivePstnCallRecord> {
     Some(rec)
 }
 
-pub fn build_default_opening_line(contact_name: &str, objective: &str) -> String {
-    let clean_obj = objective.trim().trim_end_matches(['。', '！', '!', '.']);
-    let name = contact_name.trim();
-    if name.is_empty() {
-        format!("您好，我是机主本人的语音助手，帮他跟您说一下：{}。", clean_obj)
-    } else {
-        format!(
-            "您好，请问是{}吗？我是机主本人的语音助手，帮他跟您说一下：{}。",
-            name, clean_obj
-        )
-    }
-}
-
-pub fn build_pstn_system_prompt(
-    contact_name: &str,
-    phone_number: &str,
-    objective: &str,
-    opening_line: &str,
-) -> String {
-    let target_desc = if contact_name.trim().is_empty() {
-        mask_phone_for_log(phone_number)
-    } else {
-        format!("{}（{}）", contact_name.trim(), mask_phone_for_log(phone_number))
-    };
-    format!(
-        "你正在替机主本人拨打一通真实的电话。请严格遵守以下电话沟通准则：\n\
-         1. 【呼叫对象】：{target_desc}\n\
-         2. 【本次通话唯一目标】：{objective}\n\
-         3. 【已设定的首句开场白】：{opening_line}\n\
-         4. 【口语化与短句铁律】：每次回复必须像真人打电话一样自然、礼貌、极简（每次只说 1–2 句短话，不超过 45 个字），严禁输出任何 Markdown 符号、列表或书面长文。\n\
-         5. 【身份诚实】：你代表机主本人沟通，绝不冒充公检法、银行或官方机构，也绝不说“我是大语言模型/有什么可以帮您”等客服套话。\n\
-         6. 【自动按键（IVR）】：如果听到语音导航提示按键（如“转人工请按0”），请直接在回复中输出 `[DTMF:0]`（仅限 `0-9`、`*`、`#`），不要朗读方括号。\n\
-         7. 【礼貌挂机】：当沟通目标已经达成、对方明确表态，或对方表示打错了/不方便时，简短礼貌道别（如“好的，太感谢您了，再见！”），并在句尾紧跟控制标记 `[END_CALL]`。"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,19 +312,21 @@ mod tests {
 
     #[test]
     fn proposal_is_single_use_and_owner_bound() {
-        let p = create_proposal(
-            "u_test_1",
-            None,
-            "13800138000".to_string(),
-            "张师傅".to_string(),
-            "快递放门口".to_string(),
-            "您好".to_string(),
-            "local:cosyvoice2:my_voice".to_string(),
-            1.0,
-        );
+        let p = create_proposal(CreateProposalInput {
+            user_id: "u_test_1".to_string(),
+            thread_id: None,
+            persona_id: None,
+            phone_number: "13800138000".to_string(),
+            contact_name: "张师傅".to_string(),
+            objective: "快递放门口".to_string(),
+            extra_context: String::new(),
+            opening_line: "喂张师傅你好，快递麻烦放门口就行。".to_string(),
+            opening_line_source: "template".to_string(),
+            voice_id: "local:cosyvoice2:my_voice".to_string(),
+            speed: 1.0,
+        });
         assert!(consume_proposal_and_record_call(&p.proposal_id, "other_user").is_err());
         assert!(consume_proposal_and_record_call(&p.proposal_id, "u_test_1").is_ok());
-        // Second consumption must fail (replay protection).
         assert!(consume_proposal_and_record_call(&p.proposal_id, "u_test_1").is_err());
     }
 }

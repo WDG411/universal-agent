@@ -1,7 +1,7 @@
 # PSTN 代打电话与三方实时房间架构规范（SSOT）
 
-> **版本**：2026-12-16（含未接通门控、运营商失败提示自动挂断、驱动无关终态收口与模块化拆分基线）  
-> **适用范围**：`crates/pstn-bridge`、`crates/voice-media/src/{pstn_policy,control_tags,rtc_control,rtc/*}`、`crates/gateway-server/src/domains/pstn/{http,bridge_client,policy,summary}.rs`、Android 客户端（`PstnCallCoordinator` / `PstnCallStateReducer`）  
+> **版本**：2026-12-16（含第一人称 4 层 Prompt 装配、个人分身持久化、LLM 开场白润色、5 张 PSTN 数据库表及未接通静音门控基线）  
+> **适用范围**：`crates/pstn-bridge`、`crates/voice-media/src/{pstn_policy,control_tags,rtc_control,rtc/*}`、`crates/gateway-server/src/domains/pstn/{http,persona_http,prompt,store,bridge_client,policy,summary}.rs`、Android 客户端（`PstnCallCoordinator` / `PstnCallStateReducer` / `PstnPersonaEditorCard`）  
 > **演进路线**：Phase 1（`MockDriver` + 三方房间闭环）→ Phase 2（方案 B：`BluezHfpDriver` 车载蓝牙免提直连主力手机）→ Phase 3（方案 A：`UsbVoLteModemDriver` 副卡 USB 4G 模组远程外呼）
 
 ---
@@ -68,13 +68,24 @@ pub trait PstnDriver: Send + Sync {
 | 方法与路径 | 说明 |
 | :--- | :--- |
 | `GET /api/pstn/status` | 按需查询 `pstn-bridge` 在线状态、驱动类型、蓝牙配对手机名称、HFP 就绪状态及当前活跃通话 |
+| `GET /api/pstn/persona` | 读取当前用户的第一人称代打分身档案（`identity.user_pstn_personas`，含自称、说话风格、个人背景） |
+| `POST /api/pstn/persona` | 保存当前用户的第一人称代打分身档案 |
+| `GET /api/pstn/calls` | 查询当前用户的历史外呼记录（`conversation.pstn_calls`） |
 | `POST /api/pstn/bluetooth/pair` | 开启/关闭 G15 蓝牙 60 秒可发现与自动确认配对窗口（仅管理员或本人可用） |
-| `POST /api/pstn/calls/prepare` | 校验号码合规（拦截 110/119/120/122/999 等紧急特服号及高频呼出限流），创建外呼审批单并返回 HITL 确认载荷（号码、联系人、任务目标、开场白、克隆音色） |
-| `POST /api/pstn/calls/start` | 校验已审批 `proposal_id`，创建绑定外呼专属 System Prompt 的会话、签发三方 LiveKit Token，调度 `voice-media` 与 `pstn-bridge` 进房并发起真实拨号 |
-| `POST /api/pstn/calls/takeover` | 切换「我来接管 / 交回 AI」（同步广播 DataChannel `human_takeover` 并通知 `pstn-bridge` 切换 SCO 路由） |
-| `POST /api/pstn/calls/dtmf` | 发送分机号/IVR 按键（`0-9`, `*`, `#`） |
+| `POST /api/pstn/calls/prepare` | 校验号码合规与频控，结合用户分身档案调用快速模型润色第一人称口语开场白（超时自动回退第一人称模板），写入 `conversation.pstn_calls` 草稿并返回 HITL 确认单 |
+| `POST /api/pstn/calls/start` | 校验已审批 `proposal_id`（支持重启后从数据库恢复未过期草稿），按 4 层结构（L1 控制协议 + L2 `system_prompts["pstn_outbound"]` + L3 个人分身档案 + L4 本次目标/补充说明/开场白）拼装 System Prompt 并记录快照，调度 `voice-media` 与 `pstn-bridge` 进房拨号 |
+| `POST /api/pstn/calls/takeover` | 切换「我来接管 / 交回 AI」（同步广播 DataChannel `human_takeover`、通知 `pstn-bridge` 切换 SCO 路由并记录事件） |
+| `POST /api/pstn/calls/dtmf` | 发送分机号/IVR 按键（`0-9`, `*`, `#`）并记入 `dtmf_history` 与事件时间线 |
 | `POST /api/pstn/calls/hangup` | 立即挂断当前电话、通知 `voice-media` 离房；正常时由 `pstn-bridge` 回调 `/api/pstn/internal/call-ended` 携带真实接通时长归档（仅在桥接不可达时由网关兜底归档） |
-| `POST /api/pstn/internal/call-ended` | 内部回环回调（校验 `X-Internal-Secret`）：接收 `pstn-bridge` 上报的终态（`ended`/`failed`）、结束原因与真实 `duration_ms`，幂等写入通话归档摘要 |
+| `POST /api/pstn/internal/call-ended` | 内部回环回调（校验 `X-Internal-Secret`）：接收 `pstn-bridge` 上报的终态（`ended`/`failed`）、结束原因与真实 `duration_ms`，幂等写入聊天归档与 `conversation.pstn_calls` |
+
+### 4.3 数据库持久化模型（零物理外键，全幂等 DDL）
+
+- `identity.user_pstn_personas`：用户代打分身档案（支持每人多套人设，默认单套 `is_default = true`）
+- `identity.pstn_contacts`：常用外呼联系人档案（关系标签、专属备注、偏好分身、外呼次数统计）
+- `identity.pstn_call_templates`：高频外呼场景模板（目标模板、开场白模板、补充说明）
+- `conversation.pstn_calls`：外呼全生命周期主表（确认单草稿、真实拨号、`system_prompt_snapshot` 快照、接通时长、结束原因、通话总结）
+- `conversation.pstn_call_events`：通话过程时间线（对方 ASR、AI 发言、预留 `whisper_hint` 实时提词、DTMF 按键、接管切换与状态流转）
 
 ### 4.2 DataChannel 新增事件与指令
 
