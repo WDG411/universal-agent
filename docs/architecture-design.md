@@ -14,7 +14,7 @@
 
 - **全 Rust 后端（零 Python 业务运行时）**：后端收口为单一 Cargo Workspace（`Cargo.toml`），编译产出 **2 个独立常驻二进制**（`gateway-server`、`voice-media`）并共享 **1 个核心推理与后台库 Crate**（`ai-runtime`）。实时语音专题设计详见 [`docs/voice/architecture.md`](./voice/architecture.md)、[`docs/voice/state-machine.md`](./voice/state-machine.md) 与 [`docs/voice/protocol.md`](./voice/protocol.md)。
 - **独立语音推理进程**：宿主机独立运行两个本地推理进程，均仅绑定 `127.0.0.1` 且不承载任何业务状态或数据库访问：
-  - `cosyvoice-tts.service`（CosyVoice2-0.5B GPU，监听 `127.0.0.1:19880`，`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`），提供 `/ws/tts` 双向 WebSocket 流式合成与 `/tts` 试听/预热；
+  - `cosyvoice-tts.service`（本地 GPU 多引擎 TTS 网关，监听 `127.0.0.1:19880`，`MemoryMax=8G`，默认 `Qwen3-TTS` 原生双工流，控制台支持热切 `CosyVoice3` / `CosyVoice2`），提供 `/ws/tts` 双向 WebSocket 流式合成与 `/tts` 试听/预热；
   - `agent-turn-detector.service`（CPU ONNX 双信号神经判停，监听 `127.0.0.1:18202`，`MemoryMax=1536M`），融合 Smart Turn v3.2 与 LiveKit turn-detector v0.4.1-intl。
 - **React 19 Web 客户端（Host Caddy 直出，无 nginx）**：基于 React 19 + TypeScript + Vite + Tailwind CSS v4 构建，静态产物直接发布至宿主机 `/srv/agent-react-web`，由宿主机 `caddy.service` 直出（传统容器化 nginx `agent-react-web.service` 已退役）。
 - **Android 原生客户端**：基于 Kotlin + Jetpack Compose + OkHttp + LiveKit SDK（位于 `repo-android/android/`），与 Web 共享同一套 `gateway-server` HTTP/SSE/WebRTC 控制面契约，并保留历史移动端路径兼容。
@@ -24,7 +24,7 @@
 1. **零假模型 / 零假音色 / 零假回复**：
    - 严禁在后端代码、种子数据或前端状态中硬编码虚构模型、假音色或模拟 AI 回复。
    - 用户必须通过模型控制台配置自己的上游平台与 API Key（支持 `ollama`、`dashscope`、`openai`、`deepseek`、`custom`），未配置时显式返回空目录或明确错误提示。
-   - 实时语音 TTS（CosyVoice2-0.5B）推理失败时必须显式返回 `Err(TtsError::Unavailable(_))`，严禁静默降级至其他音色或引擎。
+   - 实时语音本地 GPU TTS（`cosyvoice-tts.service`）推理失败时必须显式返回 `Err(TtsError::Unavailable(_))`，严禁静默降级至其他音色或引擎。
 2. **用户自带 API Key 与双层安全契约（SEC-01 / SEC-02）**：
    - **SEC-01（落库可逆认证加密）**：用户密码（`identity.users.password_hash` + `password_key_version`）、用户模型平台 API Key（`model_catalog.platforms.api_key_ciphertext`）、用户 MinerU 解析 Token（`knowledge.user_settings.mineru_token_ciphertext`）及系统发信邮箱密码（`system.mail_accounts.password_ciphertext`）均采用服务端主密钥认证加密落库，支持 `key_version` 平滑轮换；其中用户密码的可逆加密满足管理员控制台查看与协助重置的运维需求。
    - **SEC-02（传输层 Fail-Closed 混合信封）**：所有返回敏感凭据的接口强制校验请求头 `X-Client-Pubkey`（DER 长度 `256..=4096` 字节），采用 `RSA-OAEP-2048/SHA-256 + AES-256-GCM` 混合信封格式（`enc:v1:...`）返回；缺失公钥时对应敏感字段严格返回 `null`，非法或弱公钥直接拒绝并返回 `400 INVALID_CLIENT_PUBKEY`。
@@ -62,7 +62,7 @@ flowchart TB
         VoiceMedia["agent-react-voice-media.service<br/>Rust voice-media · 127.0.0.1:18201 (MemoryMax=3G)<br/>Silero VAD v5 · Paraformer · SenseVoice · 两阶段打断"]
         TurnDetector["agent-turn-detector.service<br/>双信号神经判停 · 127.0.0.1:18202 (MemoryMax=1536M)<br/>Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl"]
         LiveKit["agent-react-livekit.service<br/>livekit-server (宿主二进制优先)<br/>127.0.0.1:7880 信令 · 7881 TCP · 50000-50100 UDP"]
-        CosyVoice["cosyvoice-tts.service<br/>CosyVoice2-0.5B GPU TTS (MemoryMax=8G)<br/>127.0.0.1:19880 (/health, /tts, WS /ws/tts)"]
+        CosyVoice["cosyvoice-tts.service<br/>多引擎本地 GPU TTS 网关 (MemoryMax=8G)<br/>127.0.0.1:19880 (Qwen3-TTS / CosyVoice3 / CosyVoice2)"]
         OpsSvcs["运维辅助服务<br/>agent-ops-agent :19101 · deploy-receiver :19100<br/>deploy-worker · cf-ipv6-ddns · agent-pg-backup.timer"]
     end
 

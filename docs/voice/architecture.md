@@ -22,7 +22,7 @@ flowchart LR
         LK["agent-react-livekit.service<br/>LiveKit SFU<br/>127.0.0.1:7880 · 7881 TCP<br/>50000-50100/udp"]
         VM["agent-react-voice-media.service<br/>Rust voice-media (127.0.0.1:18201)<br/>MemoryMax=3G<br/>Silero VAD v5 + Paraformer + SenseVoiceSmall"]
         TD["agent-turn-detector.service<br/>双信号神经判停 (127.0.0.1:18202)<br/>MemoryMax=1536M<br/>Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl"]
-        TTS["cosyvoice-tts.service<br/>CosyVoice2-0.5B GPU (127.0.0.1:19880)<br/>MemoryMax=8G · HOP_LEN=25<br/>/ws/tts 双向流 · /tts 试听/预热"]
+        TTS["cosyvoice-tts.service<br/>多引擎 GPU TTS 网关 (127.0.0.1:19880)<br/>MemoryMax=8G · Qwen3-TTS / CosyVoice3 / CosyVoice2<br/>/ws/tts 双向流 · /tts 试听/预热"]
     end
 
     subgraph ControlPlane["控制面与上游 LLM"]
@@ -174,7 +174,7 @@ sequenceDiagram
 ## 5. 音色目录与语音红线
 
 ### 5.1 系统音色与推理路由
-- **2 个本地 GPU 克隆音色（CosyVoice2-0.5B `:19880`，`COSYVOICE_TOKEN_HOP_LEN=25`）**：
+- **2 个本地 GPU 克隆音色（`cosyvoice-tts.service` `:19880`，默认 Qwen3-TTS 原生双工流，支持控制台热切 CosyVoice3 / CosyVoice2）**：
   - `local:cosyvoice2:my_voice`（专属音色 · 自然对话）
   - `local:cosyvoice2:my_voice_calm`（专属音色 · 舒缓讲述）
   - 走 `/ws/tts` 双向 WebSocket 流式合成，输出原生 `24000 Hz / 1 ch / s16le PCM`。

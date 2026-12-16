@@ -20,7 +20,7 @@
 2. **独立实时媒体引擎（`voice-media :18201`，`MemoryMax=3G`）**：
    - 模块化拆分于 `crates/voice-media/src/rtc/{mod.rs,registry.rs,room_session.rs,uplink.rs,turn_executor.rs}` + `SignalingBus`（已彻底移除旧 `session.rs`、`livekit_bridge.rs`、`rtc_engine.rs`）。
    - **ASR 与判停链路**：Silero VAD v5（`min_silence_duration=0.10`，`ONSET_CONFIRM_MS=60ms`，`MIN_SPEECH_MS=120ms`，`SHORT_NOISE_DISCARD_MS=250ms`）+ 后台流式 **Paraformer**（仅辅助判停与打断确认，**不向前端推送 `transcript_partial` 草稿**）+ 双信号神经判停 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`，Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl，160ms 超时回退启发式）+ **SenseVoiceSmall** 句尾精修 + `UtteranceFilter` 滤噪。
-   - **低延迟推理与播报**：首句问候 RAM 预合成快路径（`<10ms` TTFA）+ 进房/首句并发预热 + 持久 HTTP/2 直连上游 LLM SSE + CosyVoice2-0.5B（`:19880`，`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`）`/ws/tts` 双向流原生 24kHz mono s16le PCM + 20ms WebRTC Pacer。
+   - **低延迟推理与播报**：首句问候 RAM 预合成快路径（`<10ms` TTFA）+ 进房/首句并发预热 + 持久 HTTP/2 直连上游 LLM SSE + 本地 GPU 多引擎 TTS 网关（`cosyvoice-tts.service` `:19880`，`MemoryMax=8G`，默认 Qwen3-TTS 原生双工流，支持热切 CosyVoice3 / CosyVoice2）`/ws/tts` 双向流原生 24kHz mono s16le PCM + 20ms WebRTC Pacer。
 3. **双端同构状态机（Web & Android）**：
    - 统一 9 态 FSM（`off > connecting > reconnecting > muted > checking_barge_in > speaking > thinking > listening_active > listening_idle`）+ `VoiceTurnGate` 防打断串帧 + 服务端 `VadState` 为唯一 `userSpeaking` 真相源。
    - 协议采用 `serde_json` 标准 Proto3 oneof JSON（`contracts/proto/agent/v2/voice_signaling.proto`），覆盖 **11 种下行事件**（含 `turn_start`）与 **4 种上行指令**（含 `kb_ids`）。

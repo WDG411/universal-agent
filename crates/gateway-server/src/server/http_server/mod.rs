@@ -4,7 +4,7 @@
 
 mod sse;
 
-use std::io::{self, BufRead};
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,52 +44,6 @@ pub(super) async fn wait_for_shutdown(shutdown: &mut tokio::sync::watch::Receive
             break;
         }
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn read_chunked_body<R: BufRead>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    loop {
-        let mut size_line = String::new();
-        if reader.read_line(&mut size_line)? == 0 {
-            break;
-        }
-        let hex = size_line
-            .trim()
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let chunk_len = usize::from_str_radix(hex, 16).unwrap_or(0);
-        if chunk_len == 0 {
-            // Drain trailing headers until empty line
-            loop {
-                let mut trailer = String::new();
-                if reader.read_line(&mut trailer)? == 0 {
-                    break;
-                }
-                if trailer.trim_end_matches(&['\r', '\n'][..]).is_empty() {
-                    break;
-                }
-            }
-            break;
-        }
-        if out.len().saturating_add(chunk_len) > max_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "PAYLOAD_TOO_LARGE",
-            ));
-        }
-        let mut chunk = vec![0u8; chunk_len];
-        reader.read_exact(&mut chunk)?;
-        out.extend_from_slice(&chunk);
-        let mut crlf = String::new();
-        let _ = reader.read_line(&mut crlf);
-    }
-    Ok(out)
 }
 
 fn resolve_live_chat_stream_conv_id(req: &HttpRequest) -> Option<String> {

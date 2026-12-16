@@ -203,26 +203,6 @@ impl HttpResponse {
             ),
         )
     }
-
-    #[allow(dead_code)]
-    pub(crate) fn reason_phrase(status: u16) -> &'static str {
-        match status {
-            200 => "OK",
-            201 => "Created",
-            204 => "No Content",
-            400 => "Bad Request",
-            401 => "Unauthorized",
-            403 => "Forbidden",
-            404 => "Not Found",
-            409 => "Conflict",
-            413 => "Payload Too Large",
-            429 => "Too Many Requests",
-            501 => "Not Implemented",
-            502 => "Bad Gateway",
-            503 => "Service Unavailable",
-            _ => "Internal Server Error",
-        }
-    }
 }
 
 

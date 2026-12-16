@@ -23,6 +23,35 @@ use crate::rtc_control::MutableSessionState;
 use crate::signaling::SignalingPayload;
 use crate::tts_client::{clean_text_for_tts, resolve_voice_route, TtsVoiceRoute};
 
+/// Dependencies bundled for `spawn_turn_executor` (replaces 9 positional args).
+pub(crate) struct TurnExecutorDeps {
+    pub engine: VoiceEngine,
+    pub signaling: SignalingBus,
+    pub playback: Arc<PlaybackBuffer>,
+    pub session_state: Arc<Mutex<MutableSessionState>>,
+    pub active_turn_cancel: Arc<Mutex<Option<(String, CancellationToken)>>>,
+    pub last_activity: Arc<Mutex<Instant>>,
+    pub user_jwt: String,
+    pub turn_rx: mpsc::Receiver<(String, bool)>,
+    pub session_cancel: CancellationToken,
+}
+
+/// Self-contained parameters for a single voice assistant turn.
+struct VoiceTurnRequest {
+    signaling: SignalingBus,
+    playback: Arc<PlaybackBuffer>,
+    turn_id: String,
+    is_first_valid_turn: bool,
+    user_text: String,
+    thread_id: String,
+    voice_id: String,
+    speed: f32,
+    models: serde_json::Map<String, serde_json::Value>,
+    kb_ids: Vec<String>,
+    user_jwt: String,
+    cancel: CancellationToken,
+}
+
 /// RAII guard clearing `active_turn_cancel` when a turn finishes (only if it still holds this `turn_id`).
 struct ActiveTurnCleanupGuard {
     active_turn_cancel: Arc<Mutex<Option<(String, CancellationToken)>>>,
@@ -44,18 +73,19 @@ impl Drop for ActiveTurnCleanupGuard {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn spawn_turn_executor(
-    engine: VoiceEngine,
-    signaling: SignalingBus,
-    playback: Arc<PlaybackBuffer>,
-    session_state: Arc<Mutex<MutableSessionState>>,
-    active_turn_cancel: Arc<Mutex<Option<(String, CancellationToken)>>>,
-    last_activity: Arc<Mutex<Instant>>,
-    user_jwt: String,
-    mut turn_rx: mpsc::Receiver<(String, bool)>,
-    session_cancel: CancellationToken,
-) -> tokio::task::JoinHandle<()> {
+pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHandle<()> {
+    let TurnExecutorDeps {
+        engine,
+        signaling,
+        playback,
+        session_state,
+        active_turn_cancel,
+        last_activity,
+        user_jwt,
+        mut turn_rx,
+        session_cancel,
+    } = deps;
+
     tokio::spawn(async move {
         let mut turn_counter: u64 = 1;
         let mut valid_user_turns: u64 = 0;
@@ -120,33 +150,28 @@ pub(crate) fn spawn_turn_executor(
 
             let eng = engine.clone();
             let sig = signaling.clone();
-            let pb = playback.clone();
-            let jwt = user_jwt.clone();
             let tid = turn_id.clone();
             let active_ref = active_turn_cancel.clone();
-            let cancel_for_task = this_cancel.clone();
+            let req = VoiceTurnRequest {
+                signaling: signaling.clone(),
+                playback: playback.clone(),
+                turn_id: turn_id.clone(),
+                is_first_valid_turn,
+                user_text: cleaned,
+                thread_id,
+                voice_id,
+                speed,
+                models,
+                kb_ids,
+                user_jwt: user_jwt.clone(),
+                cancel: this_cancel.clone(),
+            };
             active_turn_handle = Some(tokio::spawn(async move {
                 let _cleanup = ActiveTurnCleanupGuard {
                     active_turn_cancel: active_ref,
                     turn_id: tid.clone(),
                 };
-                if let Err(err) = execute_voice_turn(
-                    &eng,
-                    sig.clone(),
-                    pb,
-                    tid.clone(),
-                    is_first_valid_turn,
-                    cleaned,
-                    thread_id,
-                    voice_id,
-                    speed,
-                    models,
-                    kb_ids,
-                    jwt,
-                    cancel_for_task,
-                )
-                .await
-                {
+                if let Err(err) = execute_voice_turn(&eng, req).await {
                     if !this_cancel.is_cancelled() {
                         eprintln!("[voice-media] turn={} failed: {}", tid, err);
                         sig.publish(SignalingPayload::Error {
@@ -165,118 +190,110 @@ pub(crate) fn spawn_turn_executor(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_voice_turn(
-    engine: &VoiceEngine,
-    signaling: SignalingBus,
-    playback: Arc<PlaybackBuffer>,
-    turn_id: String,
-    is_first_valid_turn: bool,
-    user_text: String,
-    thread_id: String,
-    voice_id: String,
-    speed: f32,
-    models: serde_json::Map<String, serde_json::Value>,
-    kb_ids: Vec<String>,
-    user_jwt: String,
-    cancel: CancellationToken,
-) -> Result<(), String> {
-    let turn_start = Instant::now();
-    let first_llm_ms = Arc::new(AtomicU64::new(0));
-    let first_audio_ms = Arc::new(AtomicU64::new(0));
-    eprintln!(
-        "[voice-media] turn={} start thread={} voice={} text={:?}",
-        turn_id, thread_id, voice_id, user_text
-    );
+async fn drain_playback_until_done(playback: &PlaybackBuffer, cancel: &CancellationToken) {
+    while !cancel.is_cancelled() && playback.pending_samples() > 0 {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+    }
+}
 
-    // Notify clients explicitly that a new assistant turn has started so turn_id gates unlock cleanly.
-    signaling
-        .publish(SignalingPayload::TurnStart {
-            turn_id: turn_id.clone(),
+/// First valid user turn pure greeting fast-path: play pre-synthesized 24kHz PCM from RAM
+/// (<10ms TTFA) and persist the turn asynchronously to gateway conversation history.
+async fn try_greeting_fast_path(
+    engine: &VoiceEngine,
+    req: &VoiceTurnRequest,
+    turn_start: Instant,
+) -> bool {
+    if !req.is_first_valid_turn || !is_pure_greeting(&req.user_text) {
+        return false;
+    }
+    let Some(cached) = engine.greeting_cache.pick(&req.voice_id, req.speed) else {
+        return false;
+    };
+
+    let ttfa_ms = turn_start.elapsed().as_millis().max(1) as u32;
+    req.playback.push_pcm24k(&cached.pcm_24k);
+    req.signaling
+        .publish(SignalingPayload::AssistantToken {
+            turn_id: req.turn_id.clone(),
+            text: cached.text.clone(),
         })
         .await;
 
-    // First valid user turn pure greeting fast-path: play pre-synthesized 24kHz PCM from RAM
-    // (<10ms TTFA) and persist the turn asynchronously to gateway conversation history.
-    if is_first_valid_turn && is_pure_greeting(&user_text) {
-        if let Some(cached) = engine.greeting_cache.pick(&voice_id, speed) {
-            let ttfa_ms = turn_start.elapsed().as_millis().max(1) as u32;
-            playback.push_pcm24k(&cached.pcm_24k);
-            signaling
-                .publish(SignalingPayload::AssistantToken {
-                    turn_id: turn_id.clone(),
-                    text: cached.text.clone(),
-                })
-                .await;
+    let commit_engine = engine.clone();
+    let commit_client = engine.llm_client.clone();
+    let commit_thread = req.thread_id.clone();
+    let commit_jwt = req.user_jwt.clone();
+    let commit_user = req.user_text.clone();
+    let commit_reply = cached.text.clone();
+    let commit_voice = req.voice_id.clone();
+    let commit_models = req.models.clone();
+    tokio::spawn(async move {
+        commit_client
+            .commit_voice_turn(
+                &commit_thread,
+                &commit_jwt,
+                Some(&commit_user),
+                &commit_reply,
+                None,
+                0,
+            )
+            .await;
+        commit_engine.spawn_session_warmup(
+            "greeting_fast_path",
+            commit_thread,
+            commit_jwt,
+            commit_voice,
+            commit_models,
+        );
+    });
 
-            let commit_engine = engine.clone();
-            let commit_client = engine.llm_client.clone();
-            let commit_thread = thread_id.clone();
-            let commit_jwt = user_jwt.clone();
-            let commit_user = user_text.clone();
-            let commit_reply = cached.text.clone();
-            let commit_voice = voice_id.clone();
-            let commit_models = models.clone();
-            tokio::spawn(async move {
-                commit_client
-                    .commit_voice_turn(
-                        &commit_thread,
-                        &commit_jwt,
-                        Some(&commit_user),
-                        &commit_reply,
-                        None,
-                        0,
-                    )
-                    .await;
-                commit_engine.spawn_session_warmup(
-                    "greeting_fast_path",
-                    commit_thread,
-                    commit_jwt,
-                    commit_voice,
-                    commit_models,
-                );
-            });
-
-            while !cancel.is_cancelled() && playback.pending_samples() > 0 {
-                tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-                }
-            }
-            if !cancel.is_cancelled() {
-                let e2e_ms = turn_start.elapsed().as_millis() as u32;
-                eprintln!(
-                    "[voice-media] turn={} GREETING_FAST_PATH done ttfa_ms={} e2e_ms={} reply={:?}",
-                    turn_id, ttfa_ms, e2e_ms, cached.text
-                );
-                signaling
-                    .publish(SignalingPayload::TurnDone {
-                        turn_id,
-                        ttfa_ms,
-                        e2e_ms,
-                    })
-                    .await;
-            }
-            return Ok(());
-        }
+    drain_playback_until_done(req.playback.as_ref(), &req.cancel).await;
+    if !req.cancel.is_cancelled() {
+        let e2e_ms = turn_start.elapsed().as_millis() as u32;
+        eprintln!(
+            "[voice-media] turn={} GREETING_FAST_PATH done ttfa_ms={} e2e_ms={} reply={:?}",
+            req.turn_id, ttfa_ms, e2e_ms, cached.text
+        );
+        req.signaling
+            .publish(SignalingPayload::TurnDone {
+                turn_id: req.turn_id.clone(),
+                ttfa_ms,
+                e2e_ms,
+            })
+            .await;
     }
+    true
+}
 
-    // Cancel any in-flight background TTS warmup before opening this real turn's TTS stream.
-    engine.cancel_in_flight_warmup();
+struct TtsTaskPipeline {
+    clause_tx: Option<mpsc::Sender<String>>,
+    bistream_tx: Option<mpsc::Sender<String>>,
+    tts_cancel: CancellationToken,
+    tts_task: tokio::task::JoinHandle<()>,
+}
 
-    let is_cosyvoice = matches!(
-        resolve_voice_route(&voice_id),
+fn spawn_tts_synthesis_task(
+    engine: &VoiceEngine,
+    req: &VoiceTurnRequest,
+    turn_start: Instant,
+    first_audio_ms: Arc<AtomicU64>,
+) -> TtsTaskPipeline {
+    let is_local_bistream = matches!(
+        resolve_voice_route(&req.voice_id),
         TtsVoiceRoute::CosyVoice2 { .. }
     );
 
-    // CosyVoice2 uses native bi-streaming WS (skipping ClauseSplitter); Edge-TTS uses clauses.
-    let (clause_tx, clause_rx) = if is_cosyvoice {
+    // Local GPU TTS uses native bi-streaming WS (skipping ClauseSplitter); Edge-TTS uses clauses.
+    let (clause_tx, clause_rx) = if is_local_bistream {
         (None, None)
     } else {
         let (tx, rx) = mpsc::channel::<String>(32);
         (Some(tx), Some(rx))
     };
-    let (bistream_tx, bistream_rx) = if is_cosyvoice {
+    let (bistream_tx, bistream_rx) = if is_local_bistream {
         let (tx, rx) = mpsc::channel::<String>(128);
         (Some(tx), Some(rx))
     } else {
@@ -284,12 +301,12 @@ async fn execute_voice_turn(
     };
 
     let tts_client = engine.tts_client.clone();
-    let tts_voice = voice_id.clone();
-    let tts_playback = playback.clone();
-    let tts_cancel = cancel.child_token();
+    let tts_voice = req.voice_id.clone();
+    let speed = req.speed;
+    let tts_playback = req.playback.clone();
+    let tts_cancel = req.cancel.child_token();
     let tts_cancel_task = tts_cancel.clone();
-    let tts_ttfa = first_audio_ms.clone();
-    let tts_turn_id = turn_id.clone();
+    let tts_turn_id = req.turn_id.clone();
 
     let tts_task = tokio::spawn(async move {
         if let Some(text_rx) = bistream_rx {
@@ -301,13 +318,13 @@ async fn execute_voice_turn(
                     tts_playback.as_ref(),
                     &tts_cancel_task,
                     turn_start,
-                    &tts_ttfa,
+                    &first_audio_ms,
                 )
                 .await
             {
                 if !tts_cancel_task.is_cancelled() {
                     eprintln!(
-                        "[voice-media] turn={} cosyvoice bistream failed: {}",
+                        "[voice-media] turn={} local bistream tts failed: {}",
                         tts_turn_id, err
                     );
                 }
@@ -333,7 +350,7 @@ async fn execute_voice_turn(
                     tts_playback.as_ref(),
                     &tts_cancel_task,
                     turn_start,
-                    &tts_ttfa,
+                    &first_audio_ms,
                 )
                 .await
             {
@@ -348,21 +365,59 @@ async fn execute_voice_turn(
         }
     });
 
+    TtsTaskPipeline {
+        clause_tx,
+        bistream_tx,
+        tts_cancel,
+        tts_task,
+    }
+}
+
+async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Result<(), String> {
+    let turn_start = Instant::now();
+    let first_llm_ms = Arc::new(AtomicU64::new(0));
+    let first_audio_ms = Arc::new(AtomicU64::new(0));
+    eprintln!(
+        "[voice-media] turn={} start thread={} voice={} text={:?}",
+        req.turn_id, req.thread_id, req.voice_id, req.user_text
+    );
+
+    // Notify clients explicitly that a new assistant turn has started so turn_id gates unlock cleanly.
+    req.signaling
+        .publish(SignalingPayload::TurnStart {
+            turn_id: req.turn_id.clone(),
+        })
+        .await;
+
+    if try_greeting_fast_path(engine, &req, turn_start).await {
+        return Ok(());
+    }
+
+    // Cancel any in-flight background TTS warmup before opening this real turn's TTS stream.
+    engine.cancel_in_flight_warmup();
+
+    let TtsTaskPipeline {
+        clause_tx,
+        bistream_tx,
+        tts_cancel,
+        tts_task,
+    } = spawn_tts_synthesis_task(engine, &req, turn_start, first_audio_ms.clone());
+
     let llm_req = ChatTurnRequest {
-        thread_id,
-        user_text,
-        models,
-        kb_ids,
-        user_jwt,
+        thread_id: req.thread_id,
+        user_text: req.user_text,
+        models: req.models,
+        kb_ids: req.kb_ids,
+        user_jwt: req.user_jwt,
     };
-    let delta_sig = signaling.clone();
-    let delta_turn_id = turn_id.clone();
+    let delta_sig = req.signaling.clone();
+    let delta_turn_id = req.turn_id.clone();
     let delta_llm_ttft = first_llm_ms.clone();
     let delta_bistream_tx = bistream_tx.clone();
 
     let llm_res = engine
         .llm_client
-        .stream_chat_turn(llm_req, clause_tx.as_ref(), &cancel, move |delta| {
+        .stream_chat_turn(llm_req, clause_tx.as_ref(), &req.cancel, move |delta| {
             let _ = delta_llm_ttft.compare_exchange(
                 0,
                 turn_start.elapsed().as_millis() as u64,
@@ -399,25 +454,20 @@ async fn execute_voice_turn(
     let _ = tts_task.await;
 
     // Wait for audio pacer to finish playing out buffered samples (unless cancelled).
-    while !cancel.is_cancelled() && playback.pending_samples() > 0 {
-        tokio::select! {
-            _ = cancel.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-        }
-    }
+    drain_playback_until_done(req.playback.as_ref(), &req.cancel).await;
 
-    if !cancel.is_cancelled() {
+    if !req.cancel.is_cancelled() {
         let llm_ttft_ms = first_llm_ms.load(Ordering::Relaxed) as u32;
         let ttfa_ms = first_audio_ms.load(Ordering::Relaxed) as u32;
         let tts_ttfa_ms = ttfa_ms.saturating_sub(llm_ttft_ms);
         let e2e_ms = turn_start.elapsed().as_millis() as u32;
         eprintln!(
             "[voice-media] turn={} done llm_ttft_ms={} tts_ttfa_ms={} ttfa_ms={} e2e_ms={}",
-            turn_id, llm_ttft_ms, tts_ttfa_ms, ttfa_ms, e2e_ms
+            req.turn_id, llm_ttft_ms, tts_ttfa_ms, ttfa_ms, e2e_ms
         );
-        signaling
+        req.signaling
             .publish(SignalingPayload::TurnDone {
-                turn_id,
+                turn_id: req.turn_id,
                 ttfa_ms,
                 e2e_ms,
             })

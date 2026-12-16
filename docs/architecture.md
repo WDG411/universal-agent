@@ -8,7 +8,7 @@
 - **`voice-media`（二进制，`:18201`，`MemoryMax=3G`）**：独立 LiveKit WebRTC 实时语音媒体网关，内部拆分 `src/rtc/{mod,registry,room_session,uplink,turn_executor}.rs` + `SignalingBus`，负责 280ms 预滚环形缓冲、零堆分配 RMS/重采样、Silero VAD v5 + 后台流式 **Paraformer**（仅辅助判停与打断确认，不向前端推送 `transcript_partial`）+ 双信号神经判停 `agent-turn-detector.service`（`:18202`，`MemoryMax=1536M`，160ms 超时回退启发式）+ SenseVoiceSmall 句尾精修 + `UtteranceFilter` 滤噪、双阶段柔和打断（`SoftPause` 30ms 淡出 → 150ms 确认 `HardCancel` 或咳嗽恢复 `ResumePlayback`）、首句问候 RAM 预合成快路径（`<10ms` TTFA）、进房/首句并发预热、`voice-prepare` + 持久 HTTP/2 直连上游 LLM SSE + `voice-commit`、CosyVoice2（`:19880`，`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`）`/ws/tts` 双向流与 `serde_json` 标准 Proto3 oneof JSON（11 下行含 `turn_start` + 4 上行含 `kb_ids`）。与控制面解耦部署，业务发版不中断在线通话。详参 [`docs/voice/architecture.md`](./voice/architecture.md)。
 - **`crates/ai-runtime`（共享库 Crate）**：
   - 轻量无锁 Agent Loop（直接落盘明文关系表，支持多轮工具调用与 HITL 挂起恢复）；
-  - 语音纯对话推理桥接（编译期 + 运行时双重断言 `voice_rag_enabled = false`，支持毫秒级 `Arc<AtomicBool>` 硬取消、单遍流式 ASR、CosyVoice2-0.5B `:19880` 双向流式克隆、MinIO+内存声纹特征缓存、4–6 字首包微切分，失败显式报错严禁静默降级）；
+  - 语音纯对话推理桥接（编译期 + 运行时双重断言 `voice_rag_enabled = false`，支持毫秒级 `Arc<AtomicBool>` 硬取消、单遍流式 ASR、本地 GPU 多引擎 TTS 网关 `:19880` [默认 Qwen3-TTS，支持热切 CosyVoice3 / CosyVoice2] 双向流式克隆、MinIO+内存声纹特征缓存、4–6 字首包微切分，失败显式报错严禁静默降级）；
   - 文字聊天混合检索 RAG（MinerU 解析、50 字 Contextual Retrieval 上下文前缀、父子切块、Milvus 稠密 + 稀疏原生混合召回 + RRF + Reranker + 页码/段落溯源）；
   - RabbitMQ 后台 Workers（`q.knowledge.ingest`、`q.chat.compliance` 放行 0 写库、`q.memory.extract` 长期记忆提炼与 `<30ms` 召回注入）；
   - 纯标准库生产协议适配器（OpenAI/DashScope SSE 流式客户端、CosyVoice2-0.5B `:19880` 24kHz PCM 流、Milvus REST 混合召回、MinIO S3 声纹存储）与独立零依赖 `json_lite` 编解码模块（O(N) 分块 UTF-8 解析与零中间分配向量序列化）。

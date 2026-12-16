@@ -15,7 +15,7 @@ use crate::asr_pipeline::AsrMode;
 use crate::audio::OUTPUT_SAMPLE_RATE_HZ;
 use crate::playback::{spawn_audio_pacer, PlaybackBuffer};
 use crate::rtc::registry::{JoinSessionRequest, VoiceEngine};
-use crate::rtc::turn_executor::spawn_turn_executor;
+use crate::rtc::turn_executor::{spawn_turn_executor, TurnExecutorDeps};
 use crate::rtc::uplink::spawn_uplink_audio_pipeline;
 use crate::rtc::SignalingBus;
 use crate::rtc_control::{handle_client_control_frame, MutableSessionState};
@@ -106,17 +106,17 @@ pub(crate) async fn run_room_session(
     // Channel for triggering assistant turns (from either Sherpa ASR or client text_turn).
     let (turn_tx, turn_rx) = mpsc::channel::<(String, bool)>(16);
 
-    let turn_task = spawn_turn_executor(
-        engine.clone(),
-        signaling.clone(),
-        playback.clone(),
-        session_state.clone(),
-        active_turn_cancel.clone(),
-        last_activity.clone(),
-        req.user_jwt.clone(),
+    let turn_task = spawn_turn_executor(TurnExecutorDeps {
+        engine: engine.clone(),
+        signaling: signaling.clone(),
+        playback: playback.clone(),
+        session_state: session_state.clone(),
+        active_turn_cancel: active_turn_cancel.clone(),
+        last_activity: last_activity.clone(),
+        user_jwt: req.user_jwt.clone(),
         turn_rx,
-        session_cancel.clone(),
-    );
+        session_cancel: session_cancel.clone(),
+    });
 
     let mut saw_remote_participant = !room.remote_participants().is_empty();
     let mut active_uplink_cancel: Option<CancellationToken> = None;

@@ -26,7 +26,7 @@ agent-react/
 宿主机独立推理与媒体进程（均仅绑定 `127.0.0.1`，不承载业务状态）：
 - **LiveKit SFU**（`agent-react-livekit.service`）：`127.0.0.1:7880`（HTTP/WS，经 Host Caddy `/livekit/*` 暴露）、`7881`（TCP）、`50000-50100/udp`（WebRTC 媒体）。
 - **双信号神经判停**（`agent-turn-detector.service`）：`127.0.0.1:18202`（`MemoryMax=1536M`），Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl。
-- **CosyVoice2-0.5B GPU TTS**（`cosyvoice-tts.service`）：`127.0.0.1:19880`（`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`），提供 `/ws/tts` 双向流与 `/tts` 试听/预热。
+- **本地 GPU 多引擎 TTS 网关**（`cosyvoice-tts.service`）：`127.0.0.1:19880`（`MemoryMax=8G`，默认 `Qwen3-TTS` 原生双工流，控制台支持热切换 `CosyVoice3` / `CosyVoice2`），提供 `/ws/tts` 双向流与 `/tts` 试听/预热。
 
 ---
 
