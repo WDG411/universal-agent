@@ -58,7 +58,16 @@ jobs:
         run: |
           TARGET_BRANCH="${INPUT_BRANCH:-${GITHUB_REF_NAME}}"
           echo "Fetching Gitee branch: ${TARGET_BRANCH}"
-          git fetch https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"
+          FETCH_OK=0
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 fetch https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"; then
+              FETCH_OK=1
+              break
+            fi
+            echo "Retry ${attempt}/3 fetching Gitee ${TARGET_BRANCH}..."
+            sleep 3
+          done
+          [ "${FETCH_OK}" = "1" ]
           TARGET_SHA="$(git rev-parse FETCH_HEAD)"
           if ! git push origin "${TARGET_SHA}:refs/heads/${TARGET_BRANCH}" --force; then
             echo "::warning::Mirror push to GitHub ref ${TARGET_BRANCH} skipped (e.g. workflow file modified); downstream jobs will checkout ${TARGET_SHA} directly from Gitee."
@@ -87,9 +96,27 @@ jobs:
           TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha }}
           TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch }}
         run: |
-          git fetch --depth=1 https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"
-          git checkout --detach FETCH_HEAD
-          echo "Checked out Gitee HEAD: $(git rev-parse HEAD) (expected ${TARGET_SHA})"
+          if [ "$(git rev-parse HEAD)" = "${TARGET_SHA}" ]; then
+            echo "Already at exact target SHA ${TARGET_SHA}"
+            exit 0
+          fi
+          if git fetch --depth=1 origin "${TARGET_SHA}" 2>/dev/null || git fetch --depth=1 origin "${TARGET_BRANCH}" 2>/dev/null; then
+            if [ "$(git rev-parse FETCH_HEAD)" = "${TARGET_SHA}" ]; then
+              git checkout --detach FETCH_HEAD
+              echo "Checked out mirrored GitHub HEAD: $(git rev-parse HEAD)"
+              exit 0
+            fi
+          fi
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 fetch --depth=1 https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"; then
+              git checkout --detach FETCH_HEAD
+              echo "Checked out Gitee HEAD: $(git rev-parse HEAD) (expected ${TARGET_SHA})"
+              exit 0
+            fi
+            echo "Retry ${attempt}/3 fetching Gitee ${TARGET_BRANCH}..."
+            sleep 3
+          done
+          exit 1
 
       - name: Install native build dependencies for LiveKit WebRTC (Clang 21+)
         run: |
@@ -166,10 +193,29 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && needs.sync-from-gitee.outputs.commit_sha != ''
         working-directory: .
         env:
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha }}
           TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch }}
         run: |
-          git fetch --depth=1 https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"
-          git checkout --detach FETCH_HEAD
+          if [ "$(git rev-parse HEAD)" = "${TARGET_SHA}" ]; then
+            echo "Already at exact target SHA ${TARGET_SHA}"
+            exit 0
+          fi
+          if git fetch --depth=1 origin "${TARGET_SHA}" 2>/dev/null || git fetch --depth=1 origin "${TARGET_BRANCH}" 2>/dev/null; then
+            if [ "$(git rev-parse FETCH_HEAD)" = "${TARGET_SHA}" ]; then
+              git checkout --detach FETCH_HEAD
+              echo "Checked out mirrored GitHub HEAD: $(git rev-parse HEAD)"
+              exit 0
+            fi
+          fi
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 fetch --depth=1 https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"; then
+              git checkout --detach FETCH_HEAD
+              exit 0
+            fi
+            echo "Retry ${attempt}/3 fetching Gitee ${TARGET_BRANCH}..."
+            sleep 3
+          done
+          exit 1
 
       - name: Set up Node 22
         uses: actions/setup-node@v4

@@ -226,10 +226,11 @@ impl BluezHfpDriver {
             }
         }
 
-        // Register HFP-HF Profile1 so bluetoothd advertises 0x111e Handsfree UUID + Audio Class bit!
+        // Register HFP-HF Profile1 WITHOUT forcing Role="client" so bluetoothd publishes the
+        // 0x111E Hands-Free SDP record, listens for phone-initiated HFP connections, and sets the
+        // Audio Class bit (required for Android to enable "通话音频 / Phone calls").
         let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
         opts.insert("Name", Value::from("Universal Agent Hands-Free"));
-        opts.insert("Role", Value::from("client"));
         opts.insert("AutoConnect", Value::from(true));
         opts.insert("Version", Value::from(0x0107u16));
         opts.insert("Features", Value::from(0x001fu16));
