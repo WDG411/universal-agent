@@ -1,7 +1,6 @@
 package com.agentreact.android.di
 
 import android.app.Application
-import com.agentreact.android.core.audio.AndroidCallForegroundGuard
 import com.agentreact.android.core.audio.VoicePreviewPlayer
 import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AppPreferences
@@ -15,6 +14,7 @@ import com.agentreact.android.data.repository.ChatRepository
 import com.agentreact.android.data.repository.KnowledgeRepository
 import com.agentreact.android.data.repository.ModelConsoleRepository
 import com.agentreact.android.data.repository.VoiceConfigRepository
+import com.agentreact.android.voice.AndroidCallForegroundGuard
 import com.agentreact.android.voice.LiveKitVoiceTransport
 import com.agentreact.android.voice.VoiceCallController
 import kotlinx.coroutines.CoroutineScope

@@ -531,115 +531,21 @@ fun <T> FlDataTable(
             }
 
             // 底部分页栏（严格内嵌于 20dp 表格卡片底部，对齐 Stitch table-interactive）
-            HorizontalDivider(color = strongDividerColor, thickness = 1.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(cardSurface)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "共 $totalCount 条",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (hasActiveFilters) {
-                        TextButton(
-                            onClick = {
-                                selectedFilters = emptyMap()
-                                pageIndex = 0
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier.height(26.dp),
-                        ) {
-                            Text(
-                                text = "重置筛选",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    }
-                    if (customColumnWidths.isNotEmpty()) {
-                        TextButton(
-                            onClick = { customColumnWidths.clear() },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier.height(26.dp),
-                        ) {
-                            Text(
-                                text = "重置列宽",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    val canPrev = safePageIndex > 0
-                    val canNext = safePageIndex + 1 < totalPages
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(
-                            1.dp,
-                            strongDividerColor.copy(alpha = if (canPrev) 1f else 0.4f),
-                        ),
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = canPrev) { pageIndex = safePageIndex - 1 },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronLeft,
-                                contentDescription = "上一页",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                    alpha = if (canPrev) 1f else 0.4f,
-                                ),
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                    Text(
-                        text = "${safePageIndex + 1} / $totalPages",
-                        style = AppMonoTypography.monoSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(
-                            1.dp,
-                            strongDividerColor.copy(alpha = if (canNext) 1f else 0.4f),
-                        ),
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = canNext) { pageIndex = safePageIndex + 1 },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = "下一页",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                    alpha = if (canNext) 1f else 0.4f,
-                                ),
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-            }
+            FlDataTableFooter(
+                totalCount = totalCount,
+                safePageIndex = safePageIndex,
+                totalPages = totalPages,
+                hasActiveFilters = hasActiveFilters,
+                hasCustomColumnWidths = customColumnWidths.isNotEmpty(),
+                cardSurface = cardSurface,
+                strongDividerColor = strongDividerColor,
+                onResetFilters = {
+                    selectedFilters = emptyMap()
+                    pageIndex = 0
+                },
+                onResetColumnWidths = { customColumnWidths.clear() },
+                onPageChange = { nextPage -> pageIndex = nextPage },
+            )
         }
     }
 }

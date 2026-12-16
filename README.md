@@ -2,7 +2,7 @@
 
 本分支承载 **Universal Agent** 的原生 Android 客户端（Kotlin + Jetpack Compose + Material 3 + LiveKit WebRTC）及其 GitHub Actions CI 固定签名发版流水线。
 
-> **架构边界说明**：本仓 `android` 分支仅聚焦 Android 客户端开发与发版。全 Rust 后端网关、前端工作台、数据库字典与语音全链路架构（LiveKit SFU / `voice-media` / `agent-turn-detector` / CosyVoice2-0.5B）请统一查阅 `agent-react` 主仓 `docs/`（语音专题见主仓 `docs/voice/*`），Dell G15 生产运维与排障请查阅 `agent-react-ops` 仓 `docs/voice-runbook.md`。
+> **架构边界说明**：本仓 `android` 分支仅聚焦 Android 客户端开发与发版。全 Rust 后端网关、前端工作台、数据库字典与语音全链路架构（LiveKit SFU / `voice-media` / `agent-turn-detector` / 可插拔本地 GPU TTS 网关：默认 Qwen3-TTS，支持热切 CosyVoice3 & CosyVoice2）请统一查阅 `agent-react` 主仓 `docs/`（语音专题见主仓 `docs/voice/*`），Dell G15 生产运维与排障请查阅 `agent-react-ops` 仓 `docs/voice-runbook.md`。
 
 ## 核心能力
 
