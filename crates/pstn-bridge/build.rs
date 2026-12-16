@@ -6,7 +6,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn has_static_archive(name: &str) -> bool {
+fn find_static_archive_dir(name: &str) -> Option<&'static str> {
     let filename = format!("lib{name}.a");
     let dirs = [
         "/usr/lib/x86_64-linux-gnu",
@@ -14,7 +14,8 @@ fn has_static_archive(name: &str) -> bool {
         "/usr/lib",
         "/usr/local/lib",
     ];
-    dirs.iter().any(|d| Path::new(d).join(&filename).exists())
+    dirs.into_iter()
+        .find(|d| Path::new(d).join(&filename).exists())
 }
 
 fn main() {
@@ -57,14 +58,17 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=msbc_shim");
 
-    if has_static_archive("sbc") {
+    if let Some(dir) = find_static_archive_dir("sbc") {
+        println!("cargo:rustc-link-search=native={dir}");
         println!("cargo:rustc-link-lib=static=sbc");
     } else {
         println!("cargo:rustc-link-lib=dylib=sbc");
     }
 
-    if has_static_archive("spandsp") {
+    if let Some(dir) = find_static_archive_dir("spandsp") {
+        println!("cargo:rustc-link-search=native={dir}");
         println!("cargo:rustc-link-lib=static=spandsp");
+        println!("cargo:rustc-link-lib=dylib=m");
     } else {
         println!("cargo:rustc-link-lib=dylib=spandsp");
     }
